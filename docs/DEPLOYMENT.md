@@ -1113,6 +1113,13 @@ is built):
 4. Once a few builds have finished there, scale the Fly `worker` group to zero. Rolling
    back is `BUILD_RUNNER=fly` and scaling it back to one.
 
+**A test copy** deploys its own app and secret in its own Modal environment, so a test
+build never reads production's database or bucket:
+`BUILD_MODAL_APP=twin-builds-test BUILD_MODAL_SECRET=twin-builds-test-env modal deploy --env staging infra/modal/builds.py`,
+and the test API sets `BUILD_MODAL_APP=twin-builds-test` and `BUILD_MODAL_ENVIRONMENT=staging`. Its GPU stages look up
+`WORKER_MODAL_APP` (default `twin-pipeline`) in the same environment, so `infra/modal/app.py`
+is deployed there too, with that environment's own `twin-object-storage` secret.
+
 A container that dies loses its lease; Modal retries the call (3 times), and the next
 container reclaims the job from its recorded stages. A job queued and never claimed still
 trips `QUEUE_CHECK_URL`.

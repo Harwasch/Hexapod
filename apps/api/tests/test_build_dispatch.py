@@ -53,10 +53,10 @@ def no_fly() -> httpx.MockTransport:
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch) -> FakeFunction:
     function = FakeFunction()
-    looked_up: list[tuple[str, str]] = []
+    looked_up: list[tuple[str, str, str | None]] = []
 
-    def lookup(app_name: str, name: str) -> FakeFunction:
-        looked_up.append((app_name, name))
+    def lookup(app_name: str, name: str, environment: str | None) -> FakeFunction:
+        looked_up.append((app_name, name, environment))
         return function
 
     monkeypatch.setattr(build_dispatch, "_modal_lookup", lookup)
@@ -68,16 +68,22 @@ def test_spawn_names_the_deployed_function_and_returns_call_ids(fake: FakeFuncti
     calls = build_dispatch.spawn(modal_settings(), count=3)
     assert calls == ["fc-1", "fc-2", "fc-3"]
     assert fake.spawns == [{"reason": "enqueue"}] * 3
-    assert fake.looked_up == [("twin-builds", "run_build")]  # type: ignore[attr-defined]
+    assert fake.looked_up == [("twin-builds", "run_build", None)]  # type: ignore[attr-defined]
+
+
+def test_a_test_copy_spawns_its_own_app_in_its_own_environment(fake: FakeFunction) -> None:
+    settings = modal_settings(build_modal_app="twin-builds-test", build_modal_environment="staging")
+    build_dispatch.spawn(settings)
+    assert fake.looked_up == [("twin-builds-test", "run_build", "staging")]  # type: ignore[attr-defined]
 
 
 def test_spawn_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    def missing(app_name: str, name: str) -> Any:
+    def missing(app_name: str, name: str, environment: str | None) -> Any:
         raise ModuleNotFoundError("modal")
 
     assert build_dispatch.spawn(modal_settings(), lookup=missing) == []
     failing = FakeFunction(fail=True)
-    assert build_dispatch.spawn(modal_settings(), lookup=lambda a, n: failing) == []
+    assert build_dispatch.spawn(modal_settings(), lookup=lambda a, n, e: failing) == []
     assert build_dispatch.spawn(modal_settings(), count=0, lookup=missing) == []
 
 

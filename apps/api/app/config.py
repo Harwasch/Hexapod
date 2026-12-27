@@ -343,6 +343,9 @@ class Settings(BaseSettings):
     # The Modal app and function `modal` spawns (infra/modal/builds.py).
     build_modal_app: str = "twin-builds"
     build_modal_function: str = "run_build"
+    # The Modal environment it is deployed in; None is the workspace's default. A test
+    # copy uses its own (e.g. `staging`), never production's.
+    build_modal_environment: str | None = None
     # A finished model kept in object storage (app/services/blob_store.py) is answered
     # with a 307 to a short-lived bucket link instead of being streamed through the API.
     # Off until the web viewer is checked against the bucket's CORS rule.

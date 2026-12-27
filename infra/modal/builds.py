@@ -46,8 +46,12 @@ import modal
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent.parent
 
-#: The name the API spawns under (Settings.build_modal_app).
-APP_NAME = "twin-builds"
+#: The name the API spawns under (Settings.build_modal_app). A test copy deploys under its
+#: own name and secret, e.g. `BUILD_MODAL_APP=twin-builds-test
+#: BUILD_MODAL_SECRET=twin-builds-test-env modal deploy --env staging infra/modal/builds.py`,
+#: so a test build never reads production's database or bucket.
+APP_NAME = os.environ.get("BUILD_MODAL_APP", "twin-builds")
+SECRET_NAME = os.environ.get("BUILD_MODAL_SECRET", "twin-builds-env")
 #: Real cores and memory of one build container. Frame extraction decodes 4K HEVC and the
 #: packing stages are numpy over whole scans: 8 cores and 32 GB is ~4x the Fly worker's
 #: shared cores at $0.047/core-hour (modal.com/pricing, read 2026-12-27), about $0.38/h.
@@ -115,7 +119,7 @@ app = modal.App(APP_NAME)
     max_containers=MAX_BUILDS,
     # DATABASE_URL, OBJECT_STORAGE_* and the publish bucket, QUEUE_CHECK_URL and
     # WORKER_HEARTBEAT_URL: the Fly worker's secrets, nothing more (docs/DEPLOYMENT.md).
-    secrets=[modal.Secret.from_name("twin-builds-env")],
+    secrets=[modal.Secret.from_name(SECRET_NAME)],
     # Never reuse a container across calls: one job's workdir never meets another's.
     single_use_containers=True,
 )

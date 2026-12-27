@@ -30,14 +30,15 @@ log = logging.getLogger("twin.build_dispatch")
 
 Reason = Literal["enqueue", "reap"]
 
-#: Looks up the deployed function. A test passes its own; the default uses the SDK.
-Lookup = Callable[[str, str], Any]
+#: Looks up the deployed function: (app, function, environment). A test passes its own;
+#: the default uses the SDK.
+Lookup = Callable[[str, str, str | None], Any]
 
 
-def _modal_lookup(app_name: str, function: str) -> Any:
+def _modal_lookup(app_name: str, function: str, environment: str | None) -> Any:
     import modal
 
-    return modal.Function.from_name(app_name, function)
+    return modal.Function.from_name(app_name, function, environment_name=environment)
 
 
 def spawn(
@@ -52,7 +53,9 @@ def spawn(
         return []
     try:
         function = (lookup or _modal_lookup)(
-            settings.build_modal_app, settings.build_modal_function
+            settings.build_modal_app,
+            settings.build_modal_function,
+            settings.build_modal_environment,
         )
     except Exception as error:  # the SDK missing, no token, the app not deployed
         log.warning(
