@@ -134,7 +134,15 @@ class Tracker:
 
     def step(self, views: list[View], ms: int, shell: Shell) -> list[Track]:
         self.tracks = [t for t in self.tracks if 0 <= ms - t.motion.ms <= 900]
-        measurements = fuse(views)
+        # A rebuilt object's edges can shift together in several views. A pet
+        # needs ground contact, so don't let residuals inside furniture start
+        # or refresh a track. Keep predicting through brief occlusions.
+        measurements = [
+            (kind, xz, group)
+            for kind, xz, group in fuse(views)
+            if kind != "pet"
+            or not any(np.all((box[:2] < xz) & (xz < box[2:])) for box in shell.furniture)
+        ]
 
         # Prefer consensus. During occlusion a single silhouette can still
         # constrain lateral motion, but its ground range is much less reliable.
