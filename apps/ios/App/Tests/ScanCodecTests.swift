@@ -196,34 +196,29 @@ import Testing
   /// The phone sends 4 MiB ranges of the movie while it is still being written, and after
   /// Stop sends again only those whose hash changed. So closing the file must leave them alone,
   /// except the first, which holds the header. Same writer, container and one-second fragments
-  /// as the recorder. JPEG frames, because the simulator encodes HEVC in software, too slowly.
+  /// as the recorder, fed ready-made samples of the phone's size: the simulator encodes HEVC
+  /// too slowly, and closing rewrites the container, not the samples.
   @Test(.tags(.appleOnly)) func closingTheMovieKeepsThePiecesAlreadySent() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
     let url = directory.appendingPathComponent("rgb.mov")
     let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-    let (width, height) = (1920, 1080)
-    let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-      AVVideoCodecKey: AVVideoCodecType.jpeg,
-      AVVideoWidthKey: width,
-      AVVideoHeightKey: height,
-      AVVideoCompressionPropertiesKey: [AVVideoQualityKey: 0.5],
-    ])
+    var described: CMFormatDescription?
+    #expect(CMVideoFormatDescriptionCreate(allocator: nil, codecType: kCMVideoCodecType_JPEG,
+      width: 1920, height: 1080, extensions: nil, formatDescriptionOut: &described) == noErr)
+    let format = try #require(described)
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
     input.expectsMediaDataInRealTime = true
     input.mediaTimeScale = 1_000_000_000
-    let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input,
-      sourcePixelBufferAttributes: [
-        kCVPixelBufferWidthKey as String: width,
-        kCVPixelBufferHeightKey as String: height,
-        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-      ])
-    try #require(writer.canAdd(input), "Simulator cannot add the video input")
+    try #require(writer.canAdd(input), "Cannot add the video input")
     writer.add(input)
     writer.movieFragmentInterval = CMTime(seconds: 1, preferredTimescale: 600)
     guard writer.startWriting() else { throw writer.error ?? CaptureError.recordingFailed }
     writer.startSession(atSourceTime: .zero)
-    let pool = try #require(adaptor.pixelBufferPool)
+    // 59 Mbit/s at 15 frames a second, as measured on a real scan.
+    var size = 490_000
+    var bytes = [UInt8](repeating: 0, count: size)
     let deadline = ContinuousClock.now + .seconds(120)
     var copies: [MoviePiece] = []
     for i in 0..<300 {
@@ -235,16 +230,23 @@ import Testing
         try await Task.sleep(for: .milliseconds(5))
       }
       try autoreleasepool {
-        var pixel: CVPixelBuffer?
-        #expect(CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixel) == kCVReturnSuccess)
-        let buffer = try #require(pixel)
-        #expect(CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess)
-        // Noise prevents a static fixture compressing to less than one range.
-        let base = try #require(CVPixelBufferGetBaseAddress(buffer))
-        arc4random_buf(base, CVPixelBufferGetDataSize(buffer))
-        CVPixelBufferUnlockBaseAddress(buffer, [])
-        guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(i), timescale: 15))
-        else { throw writer.error ?? CaptureError.recordingFailed }
+        arc4random_buf(&bytes, size)
+        var block: CMBlockBuffer?
+        #expect(CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: size,
+          blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: size,
+          flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == noErr)
+        let data = try #require(block)
+        #expect(CMBlockBufferReplaceDataBytes(with: bytes, blockBuffer: data,
+          offsetIntoDestination: 0, dataLength: size) == noErr)
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 15),
+          presentationTimeStamp: CMTime(value: Int64(i), timescale: 15), decodeTimeStamp: .invalid)
+        var made: CMSampleBuffer?
+        #expect(CMSampleBufferCreateReady(allocator: nil, dataBuffer: data, formatDescription: format,
+          sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+          sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &made) == noErr)
+        guard input.append(try #require(made)) else {
+          throw writer.error ?? CaptureError.recordingFailed
+        }
         let movie = try FileHandle(forReadingFrom: url)
         defer { try? movie.close() }
         let length = try movie.seekToEnd()
