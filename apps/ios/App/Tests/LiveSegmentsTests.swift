@@ -10,6 +10,11 @@ import Testing
 /// The API's segment, bucket and diff routes in memory, with an in-flight gauge.
 private actor SegmentServer: APITransport {
   let advertise: Bool
+  private var hold: CheckedContinuation<Void, Never>?
+  private var blockPhoto = false
+  func blockNextPhoto() { blockPhoto = true }
+  var blocked: Bool { hold != nil }
+  func releasePhoto() { hold?.resume(); hold = nil }
   var rejectPhoto = false
   func rejectPhotos() { rejectPhoto = true }
   var uploads: [Data] = []
@@ -62,8 +67,12 @@ private actor SegmentServer: APITransport {
     #expect(request.httpMethod == "PUT" && request.value(forHTTPHeaderField: PhoneHistory.header) != nil)
     let id = url.lastPathComponent
     begun[id] = body?["members"] as? [[String: Any]]
-    if rejectPhoto, (begun[id]?.first?["path"] as? String)?.hasPrefix("photo_") == true {
-      return try reply(503)
+    if (begun[id]?.first?["path"] as? String)?.hasPrefix("photo_") == true {
+      if rejectPhoto { return try reply(503) }
+      if blockPhoto {
+        blockPhoto = false
+        await withCheckedContinuation { hold = $0 }
+      }
     }
     return try reply(200, [
       "segment": ["status": "in-progress"],
@@ -279,4 +288,35 @@ func livePhotoRequiresBothSwitches(phone: Bool, server: Bool) async throws {
   #expect(!live.acceptsPhotos)
   #expect(await live.sent == names)
   await live.stop()
+}
+
+@Test func slowUploadKeepsOnlyNewestWaitingPhotoAheadOfRecoverableDepth() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let (folder, _, names) = try recording(root, frames: 3)
+  let service = SegmentServer(advertise: true)
+  let live = LiveSegments(bundle: folder, bundleID: UUID(uuidString: folder.lastPathComponent)!,
+    api: api, token: { "k" }, transport: service, phone: PhoneInstance(store: MemoryInstances()),
+    photos: true, sleep: { _ in await Task.yield() })
+  await live.enqueue(Array(names.prefix(2)))
+  try await drain(live, until: 2)
+  await service.blockNextPhoto()
+  await live.photo(depthFrame(0), jpeg: Data([1]))
+  for _ in 0..<500 {
+    if await service.blocked { break }
+    try await Task.sleep(for: .milliseconds(5))
+  }
+  try #require(await service.blocked)
+  await live.enqueue(Array(names.dropFirst(2)))
+  await live.photo(depthFrame(1), jpeg: Data([2]))
+  await live.photo(depthFrame(2), jpeg: Data([3]))
+  await service.releasePhoto()
+  try await drain(live, until: 10)
+  await live.stop()
+  let sent = await live.sent
+  #expect(Array(sent.dropFirst(2).prefix(4)) == [
+    "photo_00000000.jpg", "photo_00000000.json", "photo_00000002.jpg", "photo_00000002.json",
+  ])
+  #expect(sent.filter(LiveSegments.eligible) == names)
+  #expect(await service.maxInFlight == 1)
 }

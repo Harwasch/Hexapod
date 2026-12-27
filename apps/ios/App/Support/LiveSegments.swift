@@ -138,7 +138,7 @@ actor LiveSegments {
         do { try await sleep(policy.batchDelay) } catch { return }
       }
       // Separate from archive promises. Never retry a stale view or charge
-      // its failure to depth. Give queued depth a turn before another photo.
+      // its failure to depth. Only depth can catch up in the archive.
       if let photo = nextPhoto {
         nextPhoto = nil
         let began = ContinuousClock.now
@@ -155,6 +155,7 @@ actor LiveSegments {
         }
         let took = began.duration(to: .now)
         do { try await sleep(took * ((1 - policy.duty) / policy.duty)) } catch { return }
+        if nextPhoto != nil { continue }
       }
       let batch = take()
       guard !batch.isEmpty, !stopped else { continue }
