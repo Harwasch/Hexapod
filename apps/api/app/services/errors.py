@@ -2,10 +2,13 @@ from __future__ import annotations
 
 
 class NotFoundError(Exception):
-    def __init__(self, resource: str, identifier: object) -> None:
+    """A 404. `code`, where given, says machine-readably why (`sim_pending`)."""
+
+    def __init__(self, resource: str, identifier: object, *, code: str | None = None) -> None:
         super().__init__(f"{resource} {identifier} not found")
         self.resource = resource
         self.identifier = identifier
+        self.code = code
 
 
 class ConflictError(Exception):
@@ -22,12 +25,28 @@ class ConflictError(Exception):
         self.code = code
 
 
-class UnauthorizedError(Exception):
-    """A write was attempted without the shared write token.
+class GoneError(Exception):
+    """A resource that existed and cannot come back, or an upload that expired. A 410.
 
-    Only raised when a token is configured: an unset `API_WRITE_TOKEN` leaves writes
-    open, and `create_app` refuses to start in production without one.
+    `code` is machine-readable (`upload_expired`, `purge_due`) so a client can stop
+    retrying and start over.
     """
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class ForbiddenError(Exception):
+    """An authenticated credential does not grant this operation."""
+
+
+class UnauthorizedError(Exception):
+    """Missing or rejected credentials. Clients may act on an explicit reason code."""
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class InvalidInputError(ValueError):

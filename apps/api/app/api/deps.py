@@ -8,13 +8,14 @@ from typing import Annotated
 
 from fastapi import Depends, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security.utils import get_authorization_scheme_param
 from sqlalchemy.orm import Session
 from starlette.routing import compile_path
 
 from app.config import Settings
 from app.db import get_db
-from app.services import handoff, phone_access, phone_key
-from app.services.errors import UnauthorizedError
+from app.services import browser_pairing, handoff, phone_access, phone_device, phone_key
+from app.services.errors import ForbiddenError, UnauthorizedError
 from app.services.ion import IonClient
 from app.services.planner import Planner, build_planner
 from app.services.ratelimit import client_key, limits_of
@@ -70,9 +71,30 @@ write_token_scheme = HTTPBearer(
 )
 
 
+def cleared_by_gate(request: Request | None) -> bool:
+    """Whether app.api.gate already matched this request to a customer route or a place
+    key's scope, and owner-checked every id in its path. Those callers carry no write
+    token; the gate is their whole check, and it is deny-by-default."""
+    caller = getattr(request.state, "caller", None) if request is not None else None
+    cleared = bool(
+        caller is not None
+        and (caller.customer_route or caller.place_key is not None or caller.kind == "service")
+    )
+    if (
+        cleared
+        and caller is not None
+        and request is not None
+        and not hasattr(request.state, "api_credential")
+    ):
+        # Handlers branch on it (phone vs write); these callers are neither.
+        request.state.api_credential = caller.kind
+    return cleared
+
+
 def require_write_token(
     settings: SettingsDep,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(write_token_scheme)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> None:
     """Gate every mutating endpoint on the single shared write token.
 
@@ -83,6 +105,8 @@ def require_write_token(
     `create_app` refuses to start a production environment without a token -- the
     unset case cannot reach production, it can only stay local.
     """
+    if cleared_by_gate(request):
+        return
     expected = settings.api_write_token
     if not expected:
         return
@@ -100,11 +124,78 @@ def require_write_token(
 RequireWriteToken = Depends(require_write_token)
 
 
+# Only the canonical API, never /v1 aliases. Typed slots keep literal siblings
+# such as /scenes/active outside the grant.
+_AGENT_SCENE = "/api/v1/scenes/{scene_id:uuid}"
+_AGENT_OPERATIONS = {
+    "GET": (
+        "/api/v1/scenes",
+        _AGENT_SCENE,
+        _AGENT_SCENE + "/snapshot",
+        _AGENT_SCENE + "/previews/{version:int}",
+        _AGENT_SCENE + "/library",
+        _AGENT_SCENE + "/agent",
+        _AGENT_SCENE + "/agent/versions/{version:int}",
+    ),
+    "POST": (
+        _AGENT_SCENE + "/agent/claim",
+        _AGENT_SCENE + "/agent/steps",
+        _AGENT_SCENE + "/agent/versions",
+        _AGENT_SCENE + "/token",  # room_grant further restricts the role
+    ),
+}
+_AGENT_PATTERNS = {
+    method: tuple(compile_path(path)[0] for path in paths)
+    for method, paths in _AGENT_OPERATIONS.items()
+}
+
+
+def scope_agent_request(request: Request, settings: Settings) -> bool:
+    """Consume the modeling bearer before validation or any other auth scheme.
+
+    Even public writes and routes with no dependencies must refuse it. Unlisted
+    reads retain anonymous access only. Only the scene dependency grants rights.
+    """
+    token = settings.agent_write_token
+    if not token:
+        return True
+    headers = request.headers.getlist("authorization")
+    for header in headers:
+        scheme, supplied = get_authorization_scheme_param(header)
+        if scheme.lower() == "bearer" and hmac.compare_digest(supplied.encode(), token.encode()):
+            request.state.api_credential = "agent"
+            if len(headers) != 1:
+                return False
+            # Downstream HTTPBearer (including phone and upload auth) must never
+            # receive this credential. The ASGI state survives the middleware.
+            request.scope["headers"] = [
+                pair for pair in request.scope["headers"] if pair[0] != b"authorization"
+            ]
+            request.state.agent_allowed = any(
+                pattern.fullmatch(request.scope["path"])
+                for pattern in _AGENT_PATTERNS.get(request.method, ())
+            )
+            return request.method in {"GET", "HEAD", "OPTIONS"} or request.state.agent_allowed
+    return True
+
+
+def require_scene_operator(
+    request: Request,
+    settings: SettingsDep,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(write_token_scheme)],
+) -> None:
+    if getattr(request.state, "api_credential", None) == "agent":
+        if not request.state.agent_allowed:
+            raise ForbiddenError("Outside the modeling worker's scope.")
+        return
+    require_write_token(settings, credentials, request)
+
+
 write_or_phone_key_scheme = HTTPBearer(
     auto_error=False,
     scheme_name="writeOrPhoneKey",
     description=(
-        "The write token or a PBKDF2-checked phone key. Phone keys reach only their "
+        "The write token or a PBKDF2-checked phone key. Phone keys reach only new scan rooms, their "
         "own capture bundles and questions, and property reads for their captures' sites."
     ),
 )
@@ -124,6 +215,8 @@ def require_write_or_phone_key(
     settings: SettingsDep,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(write_or_phone_key_scheme)],
 ) -> None:
+    if cleared_by_gate(request):
+        return
     supplied = credentials.credentials if credentials is not None else ""
     if settings.api_write_token and hmac.compare_digest(
         supplied.encode("utf-8"), settings.api_write_token.encode("utf-8")
@@ -148,7 +241,7 @@ RequireWriteOrPhoneKey = Depends(require_write_or_phone_key)
 
 def scoped_phone_capture(capture_id: uuid.UUID, request: Request, db: DbSession) -> None:
     if getattr(request.state, "api_credential", None) == "phone":
-        phone_access.capture(db, capture_id)
+        phone_access.controlled_capture(db, capture_id, phone_device.device_hash(request))
 
 
 PhoneCaptureScope = Depends(scoped_phone_capture)
@@ -173,6 +266,26 @@ PhoneRead = Depends(optional_phone_read)
 PHONE_OPERATIONS = frozenset(
     {
         ("POST", "/api/v1/phone/check"),
+        ("POST", "/api/v1/live/wake"),
+        ("POST", "/api/v1/places/phone"),
+        ("POST", "/api/v1/places/phone/{scan_id}/stop"),
+        ("POST", "/api/v1/places/phone/{scan_id}/match"),
+        ("POST", "/api/v1/places/phone/history"),
+        ("POST", "/api/v1/places/pairing/redeem"),
+        ("POST", "/api/v1/places/pairing/browser/details"),
+        ("POST", "/api/v1/places/pairing/browser/approve"),
+        ("DELETE", "/api/v1/places/pairing/browser/{session_id}"),
+        ("POST", "/api/v1/captures/bundles/{bundle_id}/diff"),
+        ("PUT", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}"),
+        ("POST", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}/complete"),
+        ("POST", "/api/v1/scenes/phone"),
+        ("POST", "/api/v1/scenes/phone/{scan_id}/stop"),
+        ("POST", "/api/v1/scenes/phone/{scan_id}/match"),
+        ("POST", "/api/v1/scenes/{scene_id}/build"),
+        ("POST", "/api/v1/scenes/{scene_id}/scans/{scan_id}/upload-progress"),
+        ("POST", "/api/v1/scenes/{scene_id}/scans/{scan_id}/improve"),
+        ("POST", "/api/v1/scenes/{scene_id}/scans/{scan_id}/events"),
+        ("POST", "/v1/scenes/phone"),
         ("POST", "/api/v1/phone/captures"),
         *(
             ("POST", f"/api/v1/phone/captures/{{capture_id}}/{action}")
@@ -194,6 +307,24 @@ _MUTATING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _PHONE_OPERATION_PATTERNS = tuple(
     (method, compile_path(template)[0]) for method, template in PHONE_OPERATIONS
 )
+# These POSTs authenticate only a random bridge code or credential in tapo.py.
+# Keep them out of PHONE_OPERATIONS: a phone key grants none of these rights.
+_TAPO_BEARER_LENGTHS = {
+    "/api/v1/tapo/exchange": 32,
+    "/api/v1/tapo/poll": 43,
+    "/api/v1/tapo/publish": 43,
+    "/api/v1/tapo/lease": 43,
+}
+
+
+_BROWSER_WRITES = (
+    ("POST", compile_path("/api/v1/live/wake")[0]),
+    ("POST", compile_path("/api/v1/scenes/{scene_id}/token")[0]),
+    ("POST", compile_path("/api/v1/scenes/{scene_id}/build")[0]),
+    ("POST", compile_path("/api/v1/scenes/{scene_id}/scans/{scan_id}/improve")[0]),
+    ("PATCH", compile_path("/api/v1/scenes/{scene_id}")[0]),
+    ("PATCH", compile_path("/api/v1/places/{scene_id}")[0]),
+)
 
 
 def _allowed_for_phone(method: str, path: str) -> bool:
@@ -212,17 +343,42 @@ def restrict_phone_routes(request: Request, settings: SettingsDep) -> None:
     # key hash, and spend the phone-key rate limit, on every bearer read.
     if request.method not in _MUTATING:
         return
-    scheme, _, supplied = request.headers.get("authorization", "").partition(" ")
+    scheme, supplied = get_authorization_scheme_param(request.headers.get("authorization"))
     if scheme.lower() != "bearer" or not supplied:
         return
     if settings.api_write_token and hmac.compare_digest(
         supplied.encode("utf-8"), settings.api_write_token.encode("utf-8")
     ):
         return
+    path = request.scope.get("path", "")
+    if supplied.startswith("wo_pk_") or (supplied.count(".") == 2 and supplied.startswith("eyJ")):
+        # Place keys and customer sign-ins: app.api.gate checks these, deny by default.
+        # Never run them through the slow phone-key hash.
+        return
+    if supplied.startswith(browser_pairing.PREFIX):
+        # These handlers independently validate the bearer and its place. Reject
+        # other writes even in the open development configuration.
+        if not any(
+            method == request.method and pattern.fullmatch(path)
+            for method, pattern in _BROWSER_WRITES
+        ):
+            raise UnauthorizedError("Browser operation unavailable")
+        return
     if not phone_key.enabled(settings):
         return
-    if _allowed_for_phone(request.method, request.scope.get("path", "")):
+    if _allowed_for_phone(request.method, path):
         return
+    # A two-second lease would exhaust the wrong-phone-key bucket for the
+    # entire household. The bridge endpoints still verify the stored digest.
+    if request.method == "POST" and len(supplied) == _TAPO_BEARER_LENGTHS.get(path):
+        return
+    if settings.api_service_keys:
+        # A live worker can send many writes per scan. A verified machine
+        # credential is not a phone attempt. The gate still checks its scope.
+        from app.api.gate import service_of
+
+        if service_of(settings, supplied) is not None:
+            return
     # Bound password hashing on public endpoints, just as on /phone/check.
     bucket = limits_of(request).phone_key
     client = client_key(request, settings)
@@ -330,8 +486,8 @@ def require_bundle_part_token(
             pass
     require_write_or_phone_key(request, settings, phone_credentials)
     if getattr(request.state, "api_credential", None) == "phone":
-        row = phone_access.capture(db, capture_id)
-        if row.metadata_.get("bundleFormat") != "hex-capture-v1" or not any(
+        row = phone_access.controlled_capture(db, capture_id, phone_device.device_hash(request))
+        if row.metadata_.get("bundleFormat") not in ("hex-capture-v1", "hex-capture-v2") or not any(
             file.id == file_id
             and file.filename == "capture.hexcap"
             and file.content_type == "application/x-hex-capture"
@@ -375,8 +531,21 @@ def limit_cell_map(request: Request, settings: SettingsDep) -> None:
     limits_of(request).cell_map.take(client_key(request, settings))
 
 
+def limit_pairing(request: Request, settings: SettingsDep) -> None:
+    """One pairing-code redemption per token: see app/services/ratelimit.py. Listed after
+    the phone key on its route, so a request without one is refused first."""
+    limits_of(request).pairing.take(client_key(request, settings))
+
+
+def limit_live_wake(request: Request, settings: SettingsDep) -> None:
+    """Limit live pre-wakes per client IP or IPv6 /64: see app/services/ratelimit.py."""
+    limits_of(request).live_wake.take(client_key(request, settings))
+
+
 LimitReconcile = Depends(limit_reconcile)
+LimitPairing = Depends(limit_pairing)
 LimitStepLog = Depends(limit_step_log)
 LimitPlace = Depends(limit_place)
 LimitTopoTile = Depends(limit_topo_tile)
 LimitCellMap = Depends(limit_cell_map)
+LimitLiveWake = Depends(limit_live_wake)

@@ -42,7 +42,9 @@ import Upload
     let capture = LocalCapture(directory: root.appendingPathComponent("Captures/test"), upload: nil)
     let api: any FixtureCaptureServing = InProcessFixtureCaptureAPI()
     let queue = CaptureUploadQueue(fixtureAPI: api)
+    let revision = queue.uploadRevision
     await queue.enqueue(capture)
+    #expect(queue.uploadRevision > revision)
     let stored = try #require(queue.states[capture.id])
     let config = ServiceConfiguration(baseURL: nil)
     let before = try #require(try await CaptureStatus.fetch(capture, configuration: config, fixture: api))

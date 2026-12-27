@@ -81,7 +81,7 @@ public struct CaptureFrame: Codable, Sendable {
     let manifest = try JSONDecoder().decode(
       Manifest.self,
       from: Data(contentsOf: bundle.appendingPathComponent("manifest.json")))
-    guard manifest.version == 1, manifest.format == "hex-capture",
+    guard [1, 2].contains(manifest.version), manifest.format == "hex-capture",
       manifest.video == "rgb.mov", manifest.frameLog == "frames.jsonl"
     else {
       throw PrepError.invalid("Unsupported capture bundle")

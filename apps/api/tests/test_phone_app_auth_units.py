@@ -102,6 +102,7 @@ def test_phone_parts_require_own_bundle_archive(configured_write: str | None) ->
     )
     db = Mock(spec=Session)
     db.get.return_value = row
+    db.scalar.return_value = None  # no installation binding: the legacy rule
     req = request(config)
     require_bundle_part_token(
         cid, fid, req, config, db, Response(), credential(KEY), credential(KEY)
@@ -127,6 +128,7 @@ def test_phone_begin_forces_origin_and_resume_refuses_desktop(
     config = settings()
     db = Mock(spec=Session)
     db.scalar.side_effect = [None, 0]
+    db.get.return_value = None  # no live scan holds this bundle id
     create = Mock(return_value=Capture())
     monkeypatch.setattr(captures, "create_capture", create)
     bid = uuid.uuid4()
@@ -157,3 +159,32 @@ def test_existing_write_token_surface_contracts() -> None:
     contracts.test_no_mutating_route_is_left_ungated(surface)
     contracts.test_only_the_upload_endpoints_accept_anything_but_the_write_token(surface)
     contracts.test_the_phone_key_opens_the_phone_routes_and_nothing_else(surface)
+
+
+def test_legacy_phone_routes_set_the_credential_for_capture_scope() -> None:
+    from app.api.v1.phone import require_phone_key
+
+    config = settings()
+    req = request(config, KEY)
+    require_phone_key(req, config, credential(KEY))
+    assert getattr(req.state, "api_credential", None) == "phone"
+
+
+def test_phone_bundle_cannot_claim_a_desktop_visit() -> None:
+    from app.models.scene import Scene, SceneScan
+    from app.schemas.capture import CaptureCreate
+    from app.services.errors import NotFoundError
+
+    db = Mock(spec=Session)
+    db.scalar.return_value = None
+    scan = SceneScan(id=uuid.uuid4(), scene_id=uuid.uuid4())
+    db.get.side_effect = [scan, Scene(id=scan.scene_id, phone_owned=False)]
+    with pytest.raises(NotFoundError):
+        capture_bundles.begin(
+            db,
+            scan.id,
+            CaptureCreate(name="Phone", kind="video"),
+            phone_settings=settings(),
+            device="mine",
+        )
+    assert scan.device_hash is None

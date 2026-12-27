@@ -115,6 +115,7 @@ from cloud import (
     StageRequest,
     container_billing,
 )
+from live import MESH_IMPLS
 from providers import (
     MODAL_CORE_HOUR_USD,
     MODAL_GIB_HOUR_USD,
@@ -369,7 +370,12 @@ class ModalAdapter:
         if chain != registered:
             chain = (chain[0],)
         submitted_at = time.time()
-        if len(chain) > 1:
+        if request.impl in MESH_IMPLS:
+            if request.tier != "l4":
+                raise ValueError("the mesh image targets L4")
+            chain = ("l4",)
+            call = self._function("mesh_l4").spawn(request.to_dict())
+        elif len(chain) > 1:
             try:
                 call = self._function(fallback_tier(request.tier)).spawn(request.to_dict())
             except Exception as error:

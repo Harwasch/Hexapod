@@ -1,5 +1,7 @@
 """Rotation keeps existing phone keys valid, without changing human normalization."""
 
+import hashlib
+
 import pytest
 
 from app.config import Settings
@@ -53,3 +55,31 @@ def test_stdin_helper_prints_only_a_hash() -> None:
     assert result.stdout.startswith("pbkdf2_sha256$200000$")
     assert "Mixed-Case-Key" not in result.stdout
     phone_key.check(Settings(api_phone_key_hash=result.stdout.strip()), "mixed-case-key")
+
+
+def test_an_accepted_key_is_derived_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """200,000 rounds per configured hash is the point against a leaked hash, and ~0.1 s of
+    the API's one CPU on every phone request (every keyframe a phone streams). A key once
+    accepted against the same configuration is remembered; a wrong key never is."""
+    stored = phone_key.hash_key("right", salt=b"salt", iterations=1000)
+    settings = Settings(api_phone_key_hash=stored)
+    rotated = Settings(api_phone_key_hash=phone_key.hash_key("new", salt=b"s", iterations=1000))
+    calls: list[int] = []
+    original = hashlib.pbkdf2_hmac
+
+    def counted(name: str, password: bytes, salt: bytes, iterations: int) -> bytes:
+        calls.append(1)
+        return original(name, password, salt, iterations)
+
+    monkeypatch.setattr(hashlib, "pbkdf2_hmac", counted)
+    for key in ("right", " RIGHT ", "right"):
+        phone_key.check(settings, key)
+    assert len(calls) == 1
+    for _ in range(2):
+        with pytest.raises(UnauthorizedError):
+            phone_key.check(settings, "wrong")
+    assert len(calls) == 3
+    # A rotated configuration derives again, and refuses what it no longer holds.
+    with pytest.raises(UnauthorizedError):
+        phone_key.check(rotated, "right")
+    assert len(calls) == 4

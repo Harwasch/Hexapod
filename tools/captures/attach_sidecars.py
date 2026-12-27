@@ -124,12 +124,21 @@ def api_url(api: str | None) -> str:
     return (api or os.environ.get("TWIN_API_URL") or DEFAULT_API).rstrip("/")
 
 
+def _signed(request: urllib.request.Request) -> urllib.request.Request:
+    """The API's scans are closed to signed-out reads (docs/SCAN_LOCKDOWN.md): send
+    ``API_WRITE_TOKEN`` to it when set. Unredirected, so a file's bucket never sees it."""
+    token = os.environ.get("API_WRITE_TOKEN", "")
+    if token and "/api/v1/" in urllib.parse.urlsplit(request.full_url).path:
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+    return request
+
+
 def get_json(url: str) -> Any:
     request = urllib.request.Request(
         url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}
     )
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
+        with urllib.request.urlopen(_signed(request), timeout=60) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         raise AttachError(f"GET {url}: {error.code} {_body(error)}") from error

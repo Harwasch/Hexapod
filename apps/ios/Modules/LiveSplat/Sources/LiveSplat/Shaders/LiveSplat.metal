@@ -73,12 +73,9 @@ float3 worldPoint(float2 uv, float d, constant Uniforms &u) {
   return (u.world * float4(xy.x, -xy.y, -d, 1)).xyz;
 }
 bool validDepth(float d, float confidence) { return isfinite(d) && d >= 0.1f && d <= 8 && confidence > 1.5f / 255; }
+#include "ScanRGB.h"
 float3 rgb(float y, float2 cbcr, constant Uniforms &u) {
-  float yy = u.flags.y ? (y * 255 - 16) / 219 : y;
-  float2 c = (cbcr * 255 - 128) / (u.flags.y ? 224.0f : 255.0f);
-  return clamp(float3(yy + (u.flags.z ? 1.5748f : 1.402f) * c.y,
-    yy - (u.flags.z ? 0.187324f : 0.344136f) * c.x - (u.flags.z ? 0.468124f : 0.714136f) * c.y,
-    yy + (u.flags.z ? 1.8556f : 1.772f) * c.x), 0.0f, 1.0f);
+  return scanRGB(y, cbcr, u.flags.y != 0, u.flags.z != 0);
 }
 // One winner per bucket per keyframe. Claims reset with a blit before the next fusion pass.
 // No lock release within a dispatch: no cross-thread publication or spin waiting.

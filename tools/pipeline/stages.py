@@ -30,6 +30,7 @@ import subprocess
 import time
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, NoReturn
@@ -103,6 +104,10 @@ FRAMES_META = ArtifactDecl(
     "frames_meta.json",
     content_type="application/json",
     summary="one record per kept frame, read from the original upload before shrinking",
+)
+LIDAR = ArtifactDecl(
+    "lidar.npz",
+    summary="the phone's LiDAR depth and confidence for each kept frame (fill_depth.py)",
 )
 FRAMES = ArtifactDecl(
     "frames",
@@ -802,6 +807,27 @@ def ffmpeg_frames(ctx: StageContext) -> StageOutcome:
         metrics["motionScale"] = round(segmentation.scale, 4)
         metrics["unmeasuredPairs"] = segmentation.unmeasured_pairs
     return StageOutcome(metrics=metrics, summary=f"{len(written)} frames by {applied}")
+
+
+@stage_impl(
+    "phone_frames",
+    consumes=("upload",),
+    produces=(FRAMES, SOURCE_META, FRAMES_META, LIDAR),
+    summary="ffmpeg_frames for a phone scan, with each kept frame's LiDAR beside it",
+)
+def phone_frames(ctx: StageContext) -> StageOutcome:
+    """A capture bundle's frames plus `lidar.npz`; empty when the phone had no LiDAR."""
+    import fill_depth
+
+    outcome = arkit_ingest.normalize(ctx)
+    meta = json.loads(ctx.output(FRAMES_META.name).read_text())
+    saved = fill_depth.save_lidar(
+        ctx.work_dir / "capture-bundle",
+        meta["arkit"],
+        [frame["name"] for frame in meta["frames"]],
+        ctx.output(LIDAR.name),
+    )
+    return replace(outcome, metrics={**outcome.metrics, "lidarFrames": saved})
 
 
 #: `hdr`: `auto` tonemaps an HLG or PQ clip to 8-bit BT.709 before frames are taken;
@@ -4881,3 +4907,91 @@ def _tool_versions() -> dict[str, str]:
         "numpy": np.__version__,
         "pillow": PIL.__version__,
     }
+
+
+@stage_impl(
+    "model_stills",
+    consumes=("upload",),
+    produces=(
+        FRAMES,
+        FRAMES_META,
+        ArtifactDecl(
+            "holdout",
+            kind="dir",
+            required_members=("cameras.json",),
+            stub_members=("cameras.json",),
+        ),
+    ),
+    summary="Validate high resolution JPEGs and reserve unseen cameras",
+)
+def model_stills(ctx: StageContext) -> StageOutcome:
+    import model_scan
+
+    return model_scan.normalize(ctx)
+
+
+@stage_impl(
+    "textured_mesh",
+    consumes=("frames", "poses", "holdout"),
+    produces=(
+        ArtifactDecl("model.glb", content_type="model/gltf-binary"),
+        ArtifactDecl(
+            "scene",
+            kind="dir",
+            required_members=("scene.blend", "lod0.glb", "lod1.glb", "lod2.glb"),
+            stub_members=("scene.blend", "lod0.glb", "lod1.glb", "lod2.glb"),
+        ),
+    ),
+    summary="Reconstruct, bake, score and compress textured geometry",
+)
+def textured_mesh(ctx: StageContext) -> StageOutcome:
+    import model_scan
+
+    return model_scan.reconstruct(ctx)
+
+
+@stage_impl(
+    "textured_mesh_lods",
+    consumes=("frames", "poses"),
+    optional_consumes=("lidar.npz",),
+    produces=(
+        ArtifactDecl(
+            "real",
+            kind="dir",
+            required_members=("real.json",),
+            stub_members=("real.json",),
+        ),
+    ),
+    summary="Reconstruct and texture a scan mesh, then pack web GLB levels of detail",
+)
+def textured_mesh_lods(ctx: StageContext) -> StageOutcome:
+    import mesh_lods
+
+    return mesh_lods.build(ctx)
+
+
+@stage_impl(
+    "browser_frames",
+    consumes=("upload",),
+    produces=(FRAMES, SOURCE_META, FRAMES_META),
+    summary="A browser camera's recording to frames, with the poses the browser measured",
+)
+def browser_frames(ctx: StageContext) -> StageOutcome:
+    import browser_track
+
+    outcome = ffmpeg_frames(ctx)
+    browser_track.keep_seeds(ctx)
+    return outcome
+
+
+@stage_impl(
+    "browser_poses",
+    consumes=("frames", "frames_meta.json"),
+    optional_consumes=("source_meta.json",),
+    produces=(POSES,),
+    summary="COLMAP poses of a browser recording, sized and placed by its live track",
+)
+def browser_poses(ctx: StageContext) -> StageOutcome:
+    import browser_track
+
+    return browser_track.place(ctx, colmap(ctx))

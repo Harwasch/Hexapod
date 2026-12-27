@@ -92,6 +92,7 @@ class NullStorage:
         upload_id: str,
         part_number: int,
         *,
+        content_length: int | None = None,
         expires_in: int = DEFAULT_EXPIRES_IN,
     ) -> str:
         raise StorageUnavailableError(_UNAVAILABLE)

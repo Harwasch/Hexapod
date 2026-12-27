@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import itertools
 import json
 import sqlite3
 import subprocess
@@ -388,7 +389,9 @@ def test_seed_uses_database_image_ids_and_per_frame_calibration(tmp_path: Path) 
     np.testing.assert_array_equal(np.frombuffer(params, dtype="<f8"), [600, 520, 160, 120])
 
 
-def normalized_bundle(tmp_path: Path, records: list[dict[str, Any]]) -> Path:
+def normalized_bundle(
+    tmp_path: Path, records: list[dict[str, Any]], impl: str = "ffmpeg_frames", **params: Any
+) -> Path:
     from test_normalize import make_clip
 
     from conftest import make_recipe
@@ -413,7 +416,13 @@ def normalized_bundle(tmp_path: Path, records: list[dict[str, Any]]) -> Path:
     upload.mkdir()
     archive(source, upload / "capture.hexcap")
     recipe = make_recipe(
-        [{"id": "normalize", "impl": "ffmpeg_frames", "params": {"capture_bundle": True}}],
+        [
+            {
+                "id": "normalize",
+                "impl": impl,
+                "params": {"capture_bundle": True, **params},
+            }
+        ],
         inputs=["upload"],
     )
     execute(recipe, work, RunnerSet(cpu=LocalRunner()))
@@ -448,6 +457,100 @@ def test_normalize_keeps_every_frame_at_native_size(tmp_path: Path) -> None:
     )
     assert stages._sole_location(ctx, ()) == (37.002, -122, 102)
     assert stages._video_location_accuracy(ctx) == 5
+
+
+def test_phone_frames_also_saves_the_lidar_of_each_kept_frame(tmp_path: Path) -> None:
+    records = [frame(i) for i in range(4)]
+    out = normalized_bundle(tmp_path, records, impl="phone_frames")
+    names = [f["name"] for f in json.loads((out / "frames_meta.json").read_text())["frames"]]
+    with_depth = {
+        Path(name).stem
+        for name, record in zip(names, records, strict=True)
+        if isinstance(record.get("depth"), dict)
+    }
+    assert with_depth
+    with np.load(out / "lidar.npz") as lidar:
+        assert {key.split(".")[0] for key in lidar.files} == with_depth
+        one = sorted(with_depth)[0]
+        assert lidar[f"{one}.depth"].shape == lidar[f"{one}.confidence"].shape
+
+
+def moving(index: int, x: float, yaw_deg: float = 0.0) -> dict[str, Any]:
+    record = frame(index)
+    angle = np.radians(yaw_deg)
+    transform = np.eye(4)
+    transform[:3, :3] = [
+        [np.cos(angle), 0, np.sin(angle)],
+        [0, 1, 0],
+        [-np.sin(angle), 0, np.cos(angle)],
+    ]
+    transform[0, 3] = x
+    record["transform"] = transform.ravel().tolist()
+    return record
+
+
+def test_mesh_selection_gates_motion_then_thins_evenly() -> None:
+    # 0.01 m a frame: the 0.05 m gate keeps every fifth; untracked frames never count.
+    records = [moving(i, 0.01 * i) for i in range(200)]
+    records[5]["trackingState"] = "limited:excessiveMotion"
+    gated = arkit_ingest.select_frames(records, 1000, min_move_m=0.05)
+    assert gated[:3] == [0, 6, 11] and 5 not in gated
+    thinned = arkit_ingest.select_frames(records, 12, min_move_m=0.05)
+    assert len(thinned) == 12 and thinned[0] == 0 and thinned[-1] == gated[-1]
+    # A turn on the spot is new evidence even without moving.
+    turning = [moving(i, 0.0, 2.0 * i) for i in range(30)]
+    assert arkit_ingest.select_frames(turning, 100, min_move_m=0.05, min_turn_deg=5.0)[:3] == [
+        0,
+        3,
+        6,
+    ]
+    with pytest.raises(ValueError, match="at least"):
+        arkit_ingest.select_frames(records, 3)
+
+
+def test_mesh_selection_keeps_cameras_that_see_the_focus() -> None:
+    # Cameras on the x axis looking down -Z; the focus sits 1 m in front of x = 2.
+    records = [moving(i, 0.1 * i) for i in range(60)]
+    focus = arkit_ingest.focus_of({"center": [2.0, 0.0, -1.0], "radiusM": 0.5})
+    kept = arkit_ingest.select_frames(records, 100, focus=focus, reach_m=0.7)
+    positions = [0.1 * i for i in kept]
+    assert positions and all(abs(x - 2.0) < 1.0 for x in positions)
+    # A camera turned away (looking +Z) does not see it.
+    away = [moving(i, 2.0, 180.0) for i in range(20)]
+    with pytest.raises(ValueError, match="see the focus"):
+        arkit_ingest.select_frames(away, 100, focus=focus, reach_m=0.7)
+    for bad in ({"center": [0, 0], "radiusM": 1}, {"center": [0, 0, 0], "radiusM": 0}, [1]):
+        with pytest.raises(ValueError, match="focus"):
+            arkit_ingest.focus_of(bad)
+
+
+def test_bounded_normalize_decodes_only_the_selected_frames(tmp_path: Path) -> None:
+    records = [moving(i, 0.03 * i) for i in range(24)]
+    out = normalized_bundle(tmp_path, records, max_frames=10, min_move_m=0.05)
+    names = sorted(p.name for p in (out / "frames").glob("*.png"))
+    assert len(names) == 10 and names[0] == "frame_00000000.png"
+    meta = json.loads((out / "frames_meta.json").read_text())
+    log = meta["arkit"]
+    assert [r["index"] for r in log] == list(range(10))
+    assert log[0]["timestamp"] == 0 and all(
+        b["timestamp"] > a["timestamp"] for a, b in itertools.pairwise(log)
+    )
+    chosen = arkit_ingest.select_frames(records, 10, min_move_m=0.05)
+    assert [r["transform"] for r in log] == [records[i]["transform"] for i in chosen]
+    previous = -1.0
+    for index, record in enumerate(log):
+        previous = bundle.validate_frame(record, index, previous)
+    # The decoded frames are the chosen ones: the clip's frames differ from each other.
+    from PIL import Image
+
+    first = np.asarray(Image.open(out / "frames" / names[1]))
+    (tmp_path / "all").mkdir()
+    reference = normalized_bundle(tmp_path / "all", records)
+    assert np.array_equal(
+        first, np.asarray(Image.open(reference / "frames" / f"frame_{chosen[1]:08d}.png"))
+    )
+    source = json.loads((out / "source_meta.json").read_text())
+    assert source["selection"] == "10/24"
 
 
 def test_placement_keeps_arkit_metres_and_gravity(tmp_path: Path) -> None:
@@ -794,3 +897,185 @@ def test_optional_live_splat_is_inventoried_validated_and_not_a_frame(tmp_path: 
     (root / "manifest.json").write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="referenced"):
         bundle.read_bundle(root)
+
+
+@pytest.mark.parametrize("video", [False, True])
+def test_model_bundle(tmp_path: Path, video: bool) -> None:
+    from PIL import Image
+
+    root = tmp_path / "scan"
+    data = io.BytesIO()
+    Image.new("RGB", (320, 240)).save(data, format="JPEG")
+    still = frame()
+    del still["depth"]
+    still.update(timestamp=0.3, exposureDurationS=0.001)
+    row = {"file": "still_00000000.jpg", "frame": still, "blurPixels": 1.9}
+    manifest = make_bundle(
+        root,
+        payloads={
+            str(row["file"]): data.getvalue(),
+            "stills.json": json.dumps([row]).encode(),
+            "session.jsonl": b'{"version":1}\n',
+            "session.bin": b"",
+            "shutters.bin": b"rejected still",
+        },
+    )
+    manifest.update(version=2, mode="model", stillLog="stills.json")
+    if not video:
+        del manifest["video"]
+        (root / "rgb.mov").unlink()
+        manifest["files"] = [e for e in manifest["files"] if e["path"] != "rgb.mov"]
+    (root / "manifest.json").write_text(json.dumps(manifest))
+    assert bundle.read_bundle(root).stills == (row,)
+    row["blurPixels"] = 2.0
+    (root / "stills.json").write_text(json.dumps([row]))
+    with pytest.raises(ValueError, match="still metadata"):
+        bundle.read_bundle(root)
+
+
+@pytest.mark.parametrize("area", [False, True])
+def test_model_archive_to_pose_inputs(tmp_path: Path, area: bool) -> None:
+    from PIL import Image
+
+    from conftest import make_recipe
+    from executor import execute
+    from runners import LocalRunner, RunnerSet
+    from workdir import Workdir
+
+    source = tmp_path / "capture"
+    payloads = {"mesh.ply": b"opaque lidar snapshot"}
+    rows: list[dict[str, Any]] = []
+    for i in range(11):
+        still = frame(i)
+        del still["depth"]
+        still.update(timestamp=i + 0.25, exposureDurationS=0.002)
+        name = f"still_{i:08d}.jpg"
+        rows.append({"file": name, "frame": still, "blurPixels": 1})
+        photo = io.BytesIO()
+        Image.new("RGB", (320, 240), (i * 20, 0, 0)).save(photo, format="JPEG")
+        payloads[name] = photo.getvalue()
+    if area:
+        members = []
+        for i, row in enumerate(rows):
+            original = f"area_{i:08d}.bin"
+            payloads[original] = b"heic"
+            members.append({"file": original, "bytes": 4, "path": f"images/{i}.HEIC"})
+            row.pop("blurPixels")
+            row["frame"].pop("exposureDurationS")
+            row["frame"]["timestamp"] = i
+            row["original"] = original
+        payloads["area_00000011.bin"] = b"state"
+        members.append({"file": "area_00000011.bin", "bytes": 5, "path": "checkpoints/run/a"})
+        payloads["area.json"] = json.dumps({"version": 1, "members": members}).encode()
+        payloads["session.jsonl"] = b"{}\n"
+        payloads["session.bin"] = b""
+    payloads["stills.json"] = json.dumps(rows).encode()
+    manifest = make_bundle(source, payloads=payloads)
+    (source / "rgb.mov").unlink()
+    del manifest["video"]
+    manifest.update(version=2, mode="model", stillLog="stills.json")
+    if area:
+        for name in ("depth_0.f16", "depth_0.u8"):
+            (source / name).unlink()
+        (source / "frames.jsonl").write_text("".join(json.dumps(r["frame"]) + "\n" for r in rows))
+        manifest.update(engine="area", frameCount=len(rows), depthFrameCount=0)
+        manifest["files"] = [
+            {"path": p.name, "bytes": p.stat().st_size}
+            for p in source.iterdir()
+            if p.name != "manifest.json"
+        ]
+    manifest["files"] = [f for f in manifest["files"] if f["path"] != "rgb.mov"]
+    (source / "manifest.json").write_text(json.dumps(manifest))
+    if area:
+        area_index = source / "area.json"
+        for bad in (b"images/../abc", b"images/0.HEIC"):
+            area_index.write_bytes(payloads["area.json"].replace(b"images/1.HEIC", bad))
+            with pytest.raises(ValueError, match="area path"):
+                bundle.read_bundle(source)
+        area_index.write_bytes(payloads["area.json"])
+        still_log = source / "stills.json"
+        still_log.write_bytes(payloads["stills.json"].replace(b"area_00000001", b"area_00000000"))
+        with pytest.raises(ValueError, match="area derivative"):
+            bundle.read_bundle(source)
+        still_log.write_bytes(payloads["stills.json"])
+    work = Workdir.create(tmp_path / "run")
+    upload = work.input_path("upload")
+    upload.mkdir()
+    archive(source, upload / "capture.hexcap")
+    recipe = make_recipe([{"id": "normalize", "impl": "model_stills"}], inputs=["upload"])
+    execute(recipe, work, RunnerSet(cpu=LocalRunner()))
+    out = work.stage_dir("normalize") / "out"
+    assert (out / "holdout/still_00000005.jpg").read_bytes() == payloads["still_00000005.jpg"]
+    assert (out / "frames/frame_00000005.jpg").read_bytes() == payloads["still_00000006.jpg"]
+    meta = json.loads((out / "frames_meta.json").read_text())
+    assert meta["format"] == "hex-capture-v2"
+    assert len(meta["arkit"]) == 10
+    previous = -1.0
+    for index, record in enumerate(meta["arkit"]):
+        previous = bundle.validate_frame(record, index, previous)
+
+
+def test_session_journal_is_a_bounded_pair(tmp_path: Path) -> None:
+    root = tmp_path / "journal"
+    make_bundle(root, payloads={"session.jsonl": b'{"version":1}\n', "session.bin": b""})
+    assert bundle.read_bundle(root).frames
+    half = tmp_path / "half"
+    make_bundle(half, payloads={"session.bin": b"x"})
+    with pytest.raises(ValueError, match="session journal"):
+        bundle.read_bundle(half)
+
+
+@pytest.mark.parametrize("suffix", ["f16", "f32", "f32z"])
+def test_depth_formats_in_inventory_and_photo_reader(tmp_path: Path, suffix: str) -> None:
+    import fullres_photo
+    from scripts import bench_depth
+
+    row = frame()
+    ref = row["depth"]
+    ref.update(width=3, height=3, file=f"depth.{suffix}", confidence="depth.u8")
+    if suffix == "f32z":
+        ref["confidence"] += "z"
+        payloads = bench_depth.golden()
+        for name, data in payloads.items():
+            assert (bench_depth.GOLDEN / name).read_bytes() == data
+    else:
+        raw = np.array(bench_depth.BITS, dtype="<u4")
+        data = np.arange(9, dtype="<f2").tobytes() if suffix == "f16" else raw.tobytes()
+        payloads = {ref["file"]: data, ref["confidence"]: bench_depth.MASK}
+    directory = tmp_path / "capture"
+    make_bundle(directory, [row], payloads=payloads)
+    parsed = bundle.read_bundle(directory)
+    z, c = fullres_photo.read_depth(directory, parsed.frames[0]["depth"])
+    assert z.dtype == np.float32 and z.shape == c.shape == (3, 3)
+    assert c.tobytes() == bench_depth.MASK
+    if suffix == "f16":
+        assert z.ravel().tolist() == list(range(9))
+    else:
+        assert tuple(z.view("<u4").ravel()) == bench_depth.BITS
+
+
+@pytest.mark.parametrize(
+    "bad", ["magic", "version", "type", "shuffle", "shape", "short", "trailing", "large", "mask"]
+)
+def test_bad_depth_rejected_even_if_inventory_size_matches(tmp_path: Path, bad: str) -> None:
+    from scripts import bench_depth
+
+    row = frame()
+    row["depth"].update(width=3, height=3, file="depth.f32z", confidence="depth.u8z")
+    files = bench_depth.golden()
+    data = bytearray(files["depth.f32z"])
+    if bad == "short":
+        data.pop()
+    elif bad == "trailing":
+        data.append(0)
+    elif bad == "large":
+        data[:] = bench_depth.encode(bytes(10000), 3, 3)
+    elif bad == "mask":
+        files["depth.u8z"] = files["depth.u8z"][:-1]
+    else:
+        data[{"magic": 0, "version": 4, "type": 5, "shuffle": 6, "shape": 8}[bad]] ^= 1
+    files["depth.f32z"] = bytes(data)
+    directory = tmp_path / "capture"
+    make_bundle(directory, [row], payloads=files)
+    with pytest.raises(ValueError, match="depth"):
+        bundle.read_bundle(directory)

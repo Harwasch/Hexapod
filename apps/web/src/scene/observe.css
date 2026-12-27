@@ -1,0 +1,54 @@
+.registration {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: #b7c0cd;
+  text-transform: capitalize;
+  margin-top: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.registration span {
+  margin-left: auto;
+  text-transform: none;
+}
+.registration i {
+  background: #6b7380;
+}
+.registration[data-registration="registered"] i {
+  background: #0a5cff;
+}
+.registration[data-registration="drift"] i {
+  background: #ffb400;
+}
+.mount-editor,
+.placement-status {
+  margin-top: 8px;
+  font-size: 13px;
+  color: #b7c0cd;
+}
+.mount-editor div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mount-editor button,
+.placement-status button {
+  color: white;
+  border-radius: 7px;
+  background: #283647;
+  padding: 6px 9px;
+}
+.mount-editor button:disabled {
+  opacity: 0.5;
+}
+.placement-status .registration {
+  flex-wrap: wrap;
+  text-transform: none;
+}
+.placement-status button {
+  margin-top: 6px;
+}
+.registration[data-registration="lost"] i {
+  background: #ffb400;
+}

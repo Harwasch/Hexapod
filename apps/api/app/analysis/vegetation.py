@@ -7,17 +7,12 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import numpy as np
-import rasterio
 from numpy.typing import NDArray
 from pydantic import HttpUrl
-from rasterio.enums import Resampling
-from rasterio.io import MemoryFile
-from rasterio.shutil import copy as copy_raster
-from rasterio.vrt import WarpedVRT
 from shapely.geometry import shape
 
 from app.analysis.raster_grid import AnalysisGrid, make_grid
@@ -34,6 +29,10 @@ from app.schemas.land_rasters import (
     VegetationPeriod,
     VegetationTimeline,
 )
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    pass
 
 COLLECTION = "sentinel-2-c1-l2a"
 PREFIX = "https://e84-earth-search-sentinel-data.s3.us-west-2.amazonaws.com/sentinel-2-c1-l2a/"
@@ -138,6 +137,10 @@ def catalog_candidates(
 def read_band(
     client: httpx.Client, budget: ReadBudget, item: dict[str, Any], key: str, grid: AnalysisGrid
 ) -> tuple[NDArray[np.float32], RasterSource]:
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.vrt import WarpedVRT
+
     asset = item.get("assets", {}).get(key, {})
     href = asset.get("href", "")
     if (
@@ -310,6 +313,9 @@ def encode(
     name: str = "vegetation",
     interleave: str | None = None,
 ) -> bytes:
+    from rasterio.io import MemoryFile
+    from rasterio.shutil import copy as copy_raster
+
     with MemoryFile() as source, MemoryFile() as output:
         with source.open(
             driver="GTiff",
@@ -353,6 +359,8 @@ def encode(
 
 
 def analyze(boundary: Footprint, request: RasterRequest, client: httpx.Client) -> TerrainResult:
+    import rasterio
+
     grid = make_grid(boundary, request)
     total = int(np.count_nonzero(grid.inside))
     budget = ReadBudget(max_bytes=128 * 1024 * 1024, max_requests=768, max_seconds=140)

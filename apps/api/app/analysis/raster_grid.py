@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 from affine import Affine
 from numpy.typing import NDArray
 from pyproj import CRS, Transformer
-from rasterio.features import geometry_mask
-from rasterio.transform import from_origin
 from shapely.geometry import mapping, shape
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import transform as transform_geometry
 
 from app.schemas.geojson import Footprint
 from app.schemas.land_rasters import RasterRequest
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    pass
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,9 @@ class AnalysisGrid:
 
 
 def make_grid(boundary: Footprint, request: RasterRequest) -> AnalysisGrid:
+    from rasterio.features import geometry_mask
+    from rasterio.transform import from_origin
+
     geometry = shape(boundary.model_dump())
     west, south, east, north = geometry.bounds
     if east - west > 10 or north - south > 10:

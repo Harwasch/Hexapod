@@ -15,7 +15,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import Field
 from sqlalchemy import select
 
-from app.api.deps import DbSession, SettingsDep, Storage
+from app.api.deps import DbSession, PhoneCaptureScope, SettingsDep, Storage
 from app.models import Capture
 from app.models.enums import CaptureKind
 from app.models.job import Job
@@ -250,6 +250,7 @@ def require_phone_key(
     bucket.take(client)
     phone_key.check(settings, credentials.credentials if credentials is not None else "")
     bucket.give_back(client)
+    request.state.api_credential = "phone"
 
 
 RequirePhoneKey = Depends(require_phone_key)
@@ -313,7 +314,7 @@ def create_phone_capture(
     "/captures/{capture_id}/process",
     response_model=JobRead,
     status_code=status.HTTP_202_ACCEPTED,
-    dependencies=[RequirePhoneKey],
+    dependencies=[RequirePhoneKey, PhoneCaptureScope],
     summary="Queue a run over a capture this phone key started",
 )
 def process_phone_capture(
@@ -365,7 +366,7 @@ class PhoneRefine(CamelModel):
     "/captures/{capture_id}/refine",
     response_model=JobRead,
     status_code=status.HTTP_202_ACCEPTED,
-    dependencies=[RequirePhoneKey],
+    dependencies=[RequirePhoneKey, PhoneCaptureScope],
     summary="Refine a finished preview: train it again at full quality, inside its region",
     description=(
         "Resumes the capture's latest finished photo-reconstruct run at `train` with new "
@@ -462,7 +463,7 @@ def refine_phone_capture(
 @router.post(
     "/captures/{capture_id}/stop",
     response_model=JobRead,
-    dependencies=[RequirePhoneKey],
+    dependencies=[RequirePhoneKey, PhoneCaptureScope],
     summary="Stop the run in progress over a capture this phone key started",
 )
 def stop_phone_capture(

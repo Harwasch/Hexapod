@@ -209,3 +209,57 @@ import Testing
   let plain = CaptureVideoFormat(kind: "4k", width: 3840, height: 2160, framesPerSecond: 30)
   #expect(!String(decoding: try JSONEncoder().encode(plain), as: UTF8.self).contains("fallback"))
 }
+
+@Test(arguments: [10, 11]) func modelArchiveWithOptionalVideo(count: Int) throws {
+  for video in [false, true] {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let folder = root.appendingPathComponent("capture")
+    let writer = try CaptureBundleWriter(directory: folder, device: "fixture")
+    if video { try Data([1]).write(to: folder.appendingPathComponent("rgb.mov")) }
+    var frame = CaptureFrame(index: 0, timestamp: 0,
+      transform: [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],
+      intrinsics: [100,0,50,0,100,40,0,0,1], imageWidth: 100, imageHeight: 80,
+      trackingState: "normal", exposure: .init(durationS: 0.002))
+    try writer.append(frame)
+    frame.timestamp = 0.4
+    #expect(throws: CaptureError.self) { try writer.appendStill(frame, blurPixels: 2, jpeg: Data([1])) }
+    for i in 0..<count {
+      frame.index = i
+      frame.timestamp = Double(i) + 0.4
+      try writer.appendStill(frame, blurPixels: 1.9, jpeg: Data([1]))
+    }
+    _ = try writer.finish(model: true, video: video)
+    let archive = root.appendingPathComponent("capture.hexcap")
+    try CaptureArchive.write(bundle: folder, to: archive)
+    let manifest = try CaptureArchive.readManifest(from: archive)
+    #expect(manifest.version == 2 && manifest.mode == "model")
+    #expect(manifest.enoughViews == (count >= 11))
+    #expect((manifest.video != nil) == video)
+    #expect(manifest.files.contains { $0.path == "still_00000000.jpg" })
+  }
+}
+
+// Builds 41–44 listed the growing lifecycle tail with its Stop-time size.
+@Test func archiveDropsStaleLifecycleTailFromOldManifests() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let folder = root.appendingPathComponent("capture")
+  let writer = try CaptureBundleWriter(directory: folder, device: "fixture")
+  try Data([1, 2, 3]).write(to: folder.appendingPathComponent("rgb.mov"))
+  try writer.append(CaptureFrame(
+    index: 0, timestamp: 0, transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+    intrinsics: [100, 0, 50, 0, 100, 40, 0, 0, 1], imageWidth: 100, imageHeight: 80,
+    trackingState: "normal"))
+  let fresh = try writer.finish()
+  var old = fresh
+  old.files.append(BundleFile(path: "lifecycle.jsonl", bytes: 4))
+  try JSONEncoder().encode(old).write(to: folder.appendingPathComponent("manifest.json"))
+  try Data("{}\n{}\n".utf8).write(to: folder.appendingPathComponent("lifecycle.jsonl"))
+  let archive = root.appendingPathComponent("capture.hexcap")
+  try CaptureArchive.write(bundle: folder, to: archive)
+  #expect(try CaptureArchive.readManifest(from: archive) == fresh)
+  #expect(try CaptureArchive.transportManifest(bundle: folder).manifest == fresh)
+  let data = try Data(contentsOf: archive)
+  #expect(data.range(of: Data("lifecycle.jsonl".utf8)) == nil)
+}

@@ -10,7 +10,7 @@ export function ProductHeader({
   current,
   children,
 }: {
-  current: ProductPage;
+  current?: ProductPage;
   children?: ReactNode;
 }) {
   return (

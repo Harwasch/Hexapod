@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="referrer" content="no-referrer" />
+<title>Signed in</title>
+<!-- Neon Auth returns Google and Apple sign-ins only to a website. This hands the one-time
+     verifier to the iPhone app, which alone holds the cookie that makes it worth anything. -->
+<p><a id="open" href="hex://signed-in">Return to the app</a></p>
+<script>
+  const verifier = new URLSearchParams(location.search).get("neon_auth_session_verifier");
+  if (verifier) {
+    const target = "hex://signed-in?neon_auth_session_verifier=" + encodeURIComponent(verifier);
+    document.getElementById("open").href = target;
+    location.replace(target);
+  }
+</script>

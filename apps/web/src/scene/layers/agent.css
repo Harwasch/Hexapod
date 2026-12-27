@@ -1,0 +1,134 @@
+.agent-card {
+  position: absolute;
+  left: 22px;
+  bottom: 78px;
+  width: 268px;
+  padding: 16px;
+  font-weight: 500;
+  border-radius: 14px;
+  background: #161c25ed;
+  border: 1px solid #36404e;
+  box-shadow: 0 12px 36px #05080d30;
+  color: #dfe8f5;
+  backdrop-filter: blur(16px);
+  font-variant-numeric: tabular-nums;
+}
+.agent-meta,
+.agent-meta span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  text-transform: capitalize;
+}
+.agent-card h3 {
+  text-transform: capitalize;
+  font-size: 18px;
+  margin-bottom: 10px;
+}
+.agent-card h3 > svg {
+  color: #79aaff;
+}
+.agent-card h3 button {
+  margin-left: auto;
+  padding: 4px;
+}
+.agent-meta {
+  font-size: 12px;
+  color: #b9c6d9;
+  gap: 12px;
+}
+.agent-meta span:first-child {
+  font-family: monospace;
+  text-transform: none;
+}
+@media (max-width: 800px) {
+  .agent-card {
+    bottom: 8px;
+    left: 8px;
+    padding: 10px;
+  }
+}
+.sim-tools {
+  display: flex;
+  gap: 6px;
+  margin-top: 12px;
+}
+.sim-tools button {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  min-height: 40px;
+  border-radius: 10px;
+  border: 1px solid #36404e;
+  background: #1f2732;
+  color: inherit;
+}
+.sim-tools button:hover,
+.sim-tools button:focus-visible {
+  background: #2a3442;
+}
+.sim-failed {
+  margin: 10px 0 0;
+  color: #ff9b85;
+  font-size: 13px;
+}
+.sim-hidden {
+  position: absolute;
+  right: 22px;
+  bottom: 78px;
+  max-height: 40vh;
+  overflow: auto;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: #161c25ed;
+  border: 1px solid #36404e;
+  color: #dfe8f5;
+}
+.sim-hidden summary {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  cursor: pointer;
+  list-style: none;
+}
+.sim-hidden button {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  margin-top: 6px;
+  text-transform: capitalize;
+}
+.stage[data-dragging="true"] canvas {
+  cursor: grabbing;
+}
+@media (max-width: 800px) {
+  .sim-hidden {
+    right: 10px;
+    bottom: 72px;
+    max-height: 120px;
+  }
+}
+.sim-save {
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 14px;
+  border-radius: 999px;
+  background: #161c25ed;
+  border: 1px solid #36404e;
+  color: #dfe8f5;
+  font-variant-numeric: tabular-nums;
+}
+.sim-save button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+}

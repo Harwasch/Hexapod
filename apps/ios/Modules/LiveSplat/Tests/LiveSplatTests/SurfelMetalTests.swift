@@ -5,7 +5,7 @@
   import simd
   @testable import LiveSplat
 
-  @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
+  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
   func metalFusionMatchesReferenceForExactlyRepresentableFixture() async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let queue = try #require(device.makeCommandQueue())

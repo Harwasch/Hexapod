@@ -7,21 +7,24 @@ object itself goes browser -> object storage.
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import time
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import segno
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import Settings
-from app.models import Artifact, Capture, CaptureFile, Job, JobStep, Site
+from app.models import Artifact, Capture, CaptureDevice, CaptureFile, Job, JobStep, Site
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.enums import ArtifactKind, CaptureStatus, RunStatus, UploadStatus
+from app.models.scene import SceneScan
 from app.schemas.capture import (
     CaptureCreate,
     CaptureDetail,
@@ -39,47 +42,33 @@ from app.schemas.capture import (
 from app.schemas.common import Attribution, LicenseMetadata, Provenance, TemporalExtent
 from app.schemas.job import JobRead
 from app.services import handoff
-from app.services.errors import ConflictError, InvalidInputError, NotFoundError
+from app.services.errors import ConflictError, GoneError, InvalidInputError, NotFoundError
 from app.services.slugs import slugify
 from app.storage import DEFAULT_EXPIRES_IN, MultipartPart, ObjectStorage
 
+logger = logging.getLogger(__name__)
+# Production keeps INFO only for the twin.* loggers (app/observability.py APP_LOGGERS).
+upload_log = logging.getLogger("twin.uploads")
+
 _MIB = 1024 * 1024
 
-#: Part size for a multipart upload. 8 MiB is A0's figure: comfortably over S3's 5 MiB
-#: floor for a non-final part, small enough that a dropped part on a phone costs one
-#: retry of 8 MiB rather than of 100 MiB.
-PART_SIZE_BYTES = 8 * _MIB
+# New phones halve PUT count while limiting each retransmission to 16 MiB.
+LEGACY_PART_SIZE_BYTES = 8 * _MIB
+PART_SIZE_BYTES = 16 * _MIB
 
-#: How many parts one presign call hands out.
-#:
-#: Presigning a whole upload does not work: A0 measured a 12 GB video at 8 MiB parts as
-#: 1536 parts, about 590 KB of URL JSON in a single response -- and the last of those
-#: URLs would expire (DEFAULT_EXPIRES_IN, one hour) hours before a phone on cellular
-#: reached it. 32 is chosen against both limits at once: it is 256 MiB of upload per
-#: window, which is ~7 minutes at 5 Mbps and ~36 minutes even at 1 Mbps, so a window
-#: is used well inside the hour its URLs are signed for; and it is ~13 KB of JSON,
-#: three orders of magnitude off the 590 KB. The cost is 48 presign calls across that
-#: 12 GB upload, which is nothing next to the transfer itself.
+# URLs are cheap to sign ahead. Staging files on the phone has its own smaller cap.
 PRESIGN_WINDOW_PARTS = 32
 
-#: S3's hard ceiling on parts in one multipart upload. Past 78 GiB (10 000 x 8 MiB)
-#: the part size grows instead of the part count.
 MAX_MULTIPART_PARTS = 10_000
 
 _UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 _DEFAULT_CONTENT_TYPE = "application/octet-stream"
 
 
-def choose_part_size(total_bytes: int | None) -> int:
-    """Part size for a declared upload size, rounded up to whole MiB.
-
-    Pure in `total_bytes`, and `total_bytes` is stored on the row, so the same file
-    yields the same part size on every later window -- which is why no part_size column
-    is needed to resume an upload.
-    """
-    if total_bytes is None or total_bytes <= PART_SIZE_BYTES * MAX_MULTIPART_PARTS:
-        return PART_SIZE_BYTES
-    return math.ceil(total_bytes / MAX_MULTIPART_PARTS / _MIB) * _MIB
+def choose_part_size(total_bytes: int | None, minimum: int = PART_SIZE_BYTES) -> int:
+    """Grow past the requested floor in whole MiB to stay under the provider limit."""
+    required = math.ceil((total_bytes or 0) / MAX_MULTIPART_PARTS / _MIB) * _MIB
+    return max(minimum, required)
 
 
 def count_parts(total_bytes: int | None, part_size: int) -> int | None:
@@ -113,7 +102,14 @@ def _unique_slug(db: Session, base: str) -> str:
     return slug
 
 
-def create_capture(db: Session, payload: CaptureCreate) -> Capture:
+def create_capture(
+    db: Session,
+    payload: CaptureCreate,
+    *,
+    scan_id: uuid.UUID | None = None,
+    device: str | None = None,
+    owner: uuid.UUID = FOUNDER_ACCOUNT_ID,
+) -> Capture:
     """A new capture, awaiting its files.
 
     `siteId` names the site the capture is a new epoch of. It is kept in
@@ -124,10 +120,12 @@ def create_capture(db: Session, payload: CaptureCreate) -> Capture:
         raise ConflictError(f"capture slug '{payload.slug}' already exists")
     metadata = dict(payload.metadata)
     if payload.site_id is not None:
-        if db.get(Site, payload.site_id) is None:
+        site = db.get(Site, payload.site_id)
+        if site is None or site.owner_id != owner:
             raise NotFoundError("site", payload.site_id)
         metadata["siteId"] = str(payload.site_id)
     capture = Capture(
+        owner_id=owner,
         slug=payload.slug or _unique_slug(db, slugify(payload.name)),
         name=payload.name,
         description=payload.description,
@@ -147,16 +145,32 @@ def create_capture(db: Session, payload: CaptureCreate) -> Capture:
         else None,
     )
     db.add(capture)
+    if scan_id is not None:
+        # Link the preview and archive in the same transaction, including lost-response retries.
+        db.flush()
+        db.execute(
+            update(SceneScan)
+            .where(SceneScan.id == scan_id, SceneScan.capture_id.is_(None))
+            .values(capture_id=capture.id)
+        )
+    if device:
+        # The installation binding commits with the row, so no window exists in
+        # which another phone could claim a just-created bundle.
+        db.flush()
+        db.add(CaptureDevice(capture_id=capture.id, device_hash=device))
     db.commit()
     db.refresh(capture)
     return capture
 
 
-def list_captures(db: Session, *, limit: int = 50, offset: int = 0) -> list[Capture]:
+def list_captures(
+    db: Session, *, limit: int = 50, offset: int = 0, owners: Sequence[uuid.UUID]
+) -> list[Capture]:
     """Newest first: a capture panel is about what was just uploaded."""
     stmt = (
         select(Capture)
         .options(selectinload(Capture.files))
+        .where(Capture.owner_id.in_(owners))
         .order_by(Capture.created_at.desc(), Capture.id.desc())
         .limit(limit)
         .offset(offset)
@@ -224,7 +238,9 @@ def create_handoff(db: Session, settings: Settings, capture_id: uuid.UUID) -> Ca
 
 
 def get_file(db: Session, capture_id: uuid.UUID, file_id: uuid.UUID) -> CaptureFile:
-    file = db.get(CaptureFile, file_id)
+    # Match bundle registration lock order before any provider-side effects.
+    db.execute(select(Capture.id).where(Capture.id == capture_id).with_for_update())
+    file = db.get(CaptureFile, file_id, with_for_update=True)
     if file is None or file.capture_id != capture_id:
         raise NotFoundError("capture file", file_id)
     return file
@@ -235,7 +251,7 @@ def _presign_window(
 ) -> UploadWindow:
     if file.upload_id is None:  # pragma: no cover - guarded by the callers
         raise ConflictError(f"capture file {file.id} has no upload in progress")
-    part_size = choose_part_size(file.bytes)
+    part_size = file.part_size or choose_part_size(file.bytes, LEGACY_PART_SIZE_BYTES)
     total = file.parts_total
     if total is not None and first_part_number > total:
         raise InvalidInputError(
@@ -278,7 +294,7 @@ def register_file(
     file_id = uuid.uuid4()
     key = storage_key_for(capture.id, file_id, payload.filename)
     content_type = payload.content_type or _DEFAULT_CONTENT_TYPE
-    part_size = choose_part_size(payload.bytes)
+    part_size = choose_part_size(payload.bytes, payload.part_size or PART_SIZE_BYTES)
     upload_id = storage.create_multipart(key, content_type)
     file = CaptureFile(
         id=file_id,
@@ -289,6 +305,7 @@ def register_file(
         storage_key=key,
         status=UploadStatus.IN_PROGRESS,
         upload_id=upload_id,
+        part_size=part_size,
         parts_total=count_parts(payload.bytes, part_size),
         parts_completed=0,
     )
@@ -301,6 +318,67 @@ def register_file(
     )
 
 
+#: An upload with no register, presign or completion for this long is abandoned. The
+#: provider's own multipart lifetime (R2's lifecycle rule) can end sooner; past it every
+#: part PUT fails, so retrying forever only blocks the phone's queue behind it.
+STALE_UPLOAD = timedelta(hours=24)
+
+
+def drop_upload(storage: ObjectStorage, file: CaptureFile) -> None:
+    """Abort the provider's multipart if it still exists, and forget its handle."""
+    if file.upload_id is not None:
+        try:
+            storage.abort_multipart(file.storage_key, file.upload_id)
+        except Exception as exc:  # an expired upload is already gone at the provider
+            logger.warning("Abort of %s failed (%s)", file.id, type(exc).__name__)
+    file.upload_id = None
+    file.parts_completed = 0
+
+
+def expire_if_stale(storage: ObjectStorage, file: CaptureFile, now: datetime | None = None) -> bool:
+    now = now or datetime.now(tz=UTC)
+    if file.status is not UploadStatus.IN_PROGRESS or now - file.updated_at < STALE_UPLOAD:
+        return False
+    if not file.capture.metadata_.get("bundleFormat"):
+        return False
+    drop_upload(storage, file)
+    file.status = UploadStatus.ABORTED
+    _refresh_capture_status(file.capture)
+    return True
+
+
+def expire_stale_uploads(
+    db: Session, storage: ObjectStorage, now: datetime | None = None, *, limit: int = 50
+) -> int:
+    """Abandon silent uploads, oldest first. Bounded, so any request may call it."""
+    now = now or datetime.now(tz=UTC)
+    stale = db.scalars(
+        select(CaptureFile)
+        .join(Capture)
+        .where(
+            Capture.metadata_["bundleFormat"].as_string().is_not(None),
+            CaptureFile.status == UploadStatus.IN_PROGRESS,
+            CaptureFile.updated_at < now - STALE_UPLOAD,
+        )
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+        .order_by(CaptureFile.updated_at)
+        .limit(limit)
+    ).all()
+    # Keep every lock until all selected handles have been checked.
+    count = sum(expire_if_stale(storage, file, now) for file in stale)
+    if stale:
+        db.commit()
+    return count
+
+
+def expired(file: CaptureFile) -> GoneError:
+    return GoneError(
+        f"capture file {file.id} upload expired; register the bundle upload again to restart",
+        code="upload_expired",
+    )
+
+
 def presign_parts(
     db: Session,
     storage: ObjectStorage,
@@ -310,6 +388,12 @@ def presign_parts(
 ) -> UploadWindow:
     """The next window, or the same one again — this is also how a resume works."""
     file = get_file(db, capture_id, file_id)
+    if expire_if_stale(storage, file):
+        db.commit()
+        raise expired(file)
+    if file.status is UploadStatus.ABORTED:
+        # Terminal for this upload id. The phone stops retrying and registers again.
+        raise expired(file)
     if file.status is not UploadStatus.IN_PROGRESS or file.upload_id is None:
         raise ConflictError(
             f"capture file {file.id} is {file.status.value}; only an upload in progress "
@@ -318,11 +402,10 @@ def presign_parts(
     window = _presign_window(
         storage, file, first_part_number=payload.first_part_number, count=payload.count
     )
-    # Asking for the window at part N says the client has N-1 parts behind it. That is
-    # the only progress signal the API gets -- the parts themselves go to storage -- and
-    # it never moves backwards, so a client re-presigning an earlier window (a retry)
-    # does not undo recorded progress.
+    # Legacy resume high-water mark only. No storage acknowledgement is implied.
     file.parts_completed = max(file.parts_completed, payload.first_part_number - 1)
+    # Activity, even when a retry re-presigns the same window.
+    file.updated_at = datetime.now(tz=UTC)
     db.commit()
     return window
 
@@ -335,6 +418,11 @@ def complete_file(
     payload: CaptureFileComplete,
 ) -> CaptureFile:
     file = get_file(db, capture_id, file_id)
+    if expire_if_stale(storage, file):
+        db.commit()
+        raise expired(file)
+    if file.status is UploadStatus.ABORTED:
+        raise expired(file)
     if file.status is not UploadStatus.IN_PROGRESS or file.upload_id is None:
         raise ConflictError(
             f"capture file {file.id} is {file.status.value}; only an upload in progress "
@@ -355,6 +443,15 @@ def complete_file(
     _refresh_capture_status(file.capture)
     db.commit()
     db.refresh(file)
+    elapsed = (datetime.now(UTC) - file.created_at).total_seconds()
+    upload_log.info(
+        "Upload complete capture=%s bytes=%d seconds=%.2f MB/s=%.2f parts=%d",
+        capture_id,
+        stored.size,
+        elapsed,
+        stored.size / elapsed / 1_000_000 if elapsed > 0 else 0,
+        len(parts),
+    )
     return file
 
 
@@ -480,4 +577,25 @@ def latest_splat_key(db: Session, capture_id: uuid.UUID) -> str:
     )
     if key is None:
         raise NotFoundError("finished splat for capture", capture_id)
+    return key
+
+
+def latest_model_key(db: Session, capture_id: uuid.UUID) -> str:
+    get_capture(db, capture_id)
+    key = db.scalar(
+        select(Artifact.storage_key)
+        .join(JobStep, Artifact.job_step_id == JobStep.id)
+        .join(Job, JobStep.job_id == Job.id)
+        .where(
+            Job.capture_id == capture_id,
+            Job.status == RunStatus.COMPLETE,
+            Job.recipe == "model-reconstruct",
+            Artifact.kind == ArtifactKind.MESH,
+            Artifact.storage_key.endswith("/model.glb"),
+        )
+        .order_by(Job.finished_at.desc())
+        .limit(1)
+    )
+    if key is None:
+        raise NotFoundError("finished mesh for capture", capture_id)
     return key

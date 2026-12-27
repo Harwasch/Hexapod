@@ -1,5 +1,7 @@
 # Test each iOS piece independently
 
+For Model, also run the [same-room phone comparison](MILESTONE4.md#same-room-phone-comparison) and interruption checks. The Linux suites exercise the file contract and queue with a test renderer.
+
 Run from the repository root with the installed Swift toolchain (Swift 6.2 on
 Linux; Xcode 26 on macOS). No downloads, services, credentials or phone are needed
 for these Linux package tests. Dependencies are local on Linux; PhoneTrain adds
@@ -10,12 +12,28 @@ first run `. ~/hw-tools/swift/env.sh`.
 Create the local temporary directories once:
 
 ```bash
-mkdir -p .tmp-test .swift-scratch
-export TMPDIR="$PWD/.tmp-test"
+export TMPDIR="$HOME/.cache/tmp-ios-mesh"
+mkdir -p "$TMPDIR" .swift-scratch
+export HEAVY_CPUS=4
 ```
 
-Run one command for the piece you are changing. Each command limits build jobs to
-two; run them sequentially. `--disable-sandbox` accommodates the restricted Linux
+**Before any push, every Linux package suite must pass on HWGeekom.**
+Run the following loop from the repository root, including AppSupport and
+the packages with no Apple-only tests. The Mac dispatch assumes this gate
+has passed.
+
+```bash
+set -e
+for package in apps/ios/Modules/* apps/ios/App; do
+  [ -f "$package/Package.swift" ] || continue
+  heavy swift test --package-path "$package" --jobs 2 --disable-sandbox --no-parallel \
+    --scratch-path "$PWD/.swift-scratch/$(basename "$package")"
+done
+python3 -m unittest discover -s apps/ios/ci_scripts
+```
+
+For focused development, run one command for the piece you are changing.
+Each command limits build jobs to two. Run them sequentially. `--disable-sandbox` accommodates the restricted Linux
 runner. Scratch output stays in this worktree.
 
 | Piece        | One command                                                                                                                            | What it exercises                                                                       |
@@ -119,17 +137,16 @@ in UserDefaults, or `HEX_API_BASE_URL` and `HEX_WEB_BASE_URL` in Info.plist.
 The write credential comes only from the runtime Keychain API. Supply credentials
 in Settings; never commit a token. API URLs may be an origin, `/api`, or `/api/v1`.
 With URL and token, release defaults use Cloud; otherwise deep answering is offline.
-LiveSplat training defaults on. Home → Settings has the Live splat row; the scan
-screen has an icon-only toggle. Both use `LiveSplatPreference.shared`, also injected
-into the real renderer. Off switches immediately to the LiDAR point preview without
-resetting the scan; on requests training again (device fallback still applies).
-The hidden menu selects the provider first: **off** removes the renderer and **fake**
-uses simulated training independent of the user preference. Only **real** follows
-the user toggle. Applying providers keeps the same real camera renderer; standalone
-probes have separate renderers so they cannot reset an active scan.
-App support tests cover the default, live mode changes, override precedence and
-shared preference identity. On a phone, verify the Settings preference persists across navigation and relaunch,
-and repeat with off/fake debug overrides. Globe defaults to the real source;
+Settings → Live splat uses the existing `hex.liveSplat.training` key. Missing means
+off (mesh). Explicit true and false survive upgrades, including previously saved
+style and colour choices. A runtime fallback never writes the preference. With
+Live splat enabled the existing Discs/Splat picker and coverage controls apply.
+An opt-in uses Gaussians unless an explicit Discs choice is stored.
+Both modes collect the same local mesh and coverage when reconstruction works.
+The debug provider still takes precedence. Off removes the renderer, fake uses
+a simulated preview and only real follows the shared preference. Verify settings
+persistence across navigation and relaunch, including the off/fake overrides.
+Globe defaults to the real source;
 missing configuration displays Server unavailable. Saved debug provider
 choices are ignored outside DEBUG or an explicitly enabled TestFlight menu.
 
@@ -226,12 +243,121 @@ xcrun xcresulttool export attachments --path apps/ios/build/HexUITests.xcresult 
   --output-path apps/ios/build/ui-screenshots
 ```
 
-The workflow runs package `tests` and `ui-tests` in parallel after `app`, retaining the full
-result bundle and `ios-ui-screenshots`. Every UI step attaches a screenshot with
-`lifetime = .keepAlways`. Screenshots are evidence produced by the simulator run;
-Linux does not produce substitutes for these attachments. The UI job has a 40-minute
-limit, boots the selected simulator and waits for `bootstatus -b` before Xcode runs,
-and gives each test a 300-second default and maximum execution allowance.
+The default smoke suite targets about three minutes of test execution, excluding
+simulator boot and compilation. Both flows retain screenshots.
+
+- `testRecordUploadAndOpenCapture` launches the camera, records a fixture scan,
+  waits for upload, opens Your captures and checks the native viewer and cutaway.
+- `testSettingsLiveSplatToggle` changes Live splat, reopens Settings to check the
+  change and restores the original switch value.
+
+For release validation, select **full_ui_tests** on the iOS workflow dispatch
+(default false) or run `FULL_UI_TESTS=true python3 apps/ios/ci_scripts/ui_tests.py`
+on macOS. This removes the test filters and includes both smoke flows, the globe,
+training, Ask, providers and sign-in.
+
+### iOS workflow and package timing
+
+After Linux builds the globe, the two `tests` shards and `app` start together.
+The `app` job runs `xcodebuild build-for-testing` on the `HexUITests` scheme
+for a generic iOS Simulator. This builds the unsigned Debug app and its UI
+runner. Once `app` passes, `ui-tests` and the optional `archive` job start.
+The `testflight` job exports and uploads only after both shards, the selected
+UI suite and the archive succeed. See the
+[signing handover](../../docs/DEPLOYMENT.md#iphone-app--testflight-optional).
+
+The app and each package shard cache compiler intermediates and module caches
+separately. A fresh checkout recovers input timestamps only for matching paths
+with identical SHA-256 digests, including shaders and the downloaded globe.
+A source miss can reuse intermediates only within the same OS, architecture,
+Xcode version and build, package manifests, lockfiles and project definition.
+Xcode always runs. Final products, indexes, result bundles and signing outputs
+stay out of the cache. Only the app saves the shared SwiftPM download cache.
+Set `clean_build=true` to skip all Xcode and SwiftPM restores and publish
+fresh entries on success. Normal hits avoid writing a second copy.
+
+The one-day `ios-ui-products` artifact contains `HexUITests.tar`. Extract it
+in a clean `apps/ios` directory on a matching Xcode 26 Mac. Keep the generated
+`.xctestrun` beside the simulator products so `__TESTROOT__` still resolves.
+Run the prebuilt smoke suite from the repository root.
+
+```bash
+python3 apps/ios/ci_scripts/ui_tests.py --products apps/ios/build/DerivedData/Build/Products
+```
+
+This uses [Apple's test-without-building command](https://developer.apple.com/library/archive/technotes/tn2339/_index.html)
+with `-xctestrun` and both smoke filters. For the full suite use a `full_ui_tests=true`
+artifact and set `FULL_UI_TESTS=true` to remove the filters. Only that artifact
+includes the embedded globe. The smoke archive omits `GlobeWeb` because neither
+smoke flow opens the map. Both builds still check the real resources in the app.
+Missing or multiple run files fail the command. If the artifact expired, rerun
+the app job or use the local build command above.
+
+On macOS the default is **Apple-only package tests**. Run
+`python3 apps/ios/ci_scripts/packages.py test` after building the globe.
+Use `--shard 1` or `--shard 2` for one runner. The runner skips unselected
+manifests before invoking SwiftPM. Selected schemes can still build those
+libraries as dependencies. For example, AppSupport needs PhoneTrain.
+
+| Shard | Package    | Simulator tests | Coverage                                                       |
+| ----- | ---------- | --------------- | -------------------------------------------------------------- |
+| 1     | ARAnswer   | 3               | RealityKit highlight lifecycle and Metal library               |
+| 1     | LiveSplat  | 18              | Metal shaders, fusion, sorting, mesh, cutaway, RGB and Combine |
+| 1     | Perception | 2               | Camera buffer ownership and Vision input validation            |
+| 2     | AppSupport | 2               | Codec, depth, photogrammetry samples and upload observation    |
+| 2     | Capture    | 1               | AVFoundation compression settings                              |
+| 2     | Networking | 1               | Darwin connectivity waiting                                    |
+| 2     | Voice      | 1               | Single delivery of each microphone buffer to the converter     |
+
+Counts are test functions. Two parameterized functions each cover two cases.
+Metal availability checks still apply. Two additional LiveSplat performance
+tests require hardware and explicit opt-in. Globe's single WebKit test is
+disabled without an app host. Cloud, EntitySchema, Globe, PhoneTrain, Router
+and Upload have no runnable Apple-only simulator tests.
+
+For all 13 package schemes, select `full_package_tests=true` (default false)
+or append `--full` locally. This removes the tag and XCTest filters, including
+for AppSupport, and builds any testless packages for a generic simulator.
+The setting is independent of `full_ui_tests`. A failure leaves the other
+packages and shard running. Download `ios-test-logs-1` and `ios-test-logs-2`
+for raw logs and `summary.md` with elapsed time per package.
+
+When adding an Apple-only test, copy `AppleOnly.swift` into its test target
+if needed. Keep `@Test(.tags(.appleOnly))` on one line inside the platform
+guard. Put additional traits after the tag. Split guarded assertions out
+of otherwise portable tests. Run `python3 apps/ios/ci_scripts/packages.py check`.
+The Linux globe job runs this check too. It flags unmarked Apple imports and
+guarded tests, treating unknown imports as Apple-only until reviewed.
+Update the counts in `test_packages.py` and assign every new package to
+`SHARDS` once. The runner uses Xcode's
+[`-only-testing-tags` filter](https://developer.apple.com/documentation/xcode-release-notes/xcode-16_3-release-notes)
+and checks the Swift Testing log count to catch a filter matching nothing.
+
+In [run 49183101461](https://github.com/Harwasch/Hexapod/actions/runs/49183101461),
+test bodies took 67.734 seconds of about 18 minutes, including 50.900 seconds
+for LiveSplat. From destination selection through successive Xcode completion
+timestamps, the six selected schemes accounted for roughly 283 and 265 seconds
+on the new shards. The full split is about 548 and 543 seconds. These are
+estimates from serial, unfiltered builds. Use the new elapsed column to
+rebalance after measuring simulator startup, cache transfers and compilation.
+
+### UI results
+
+The UI job starts simulator discovery and boot in the background before
+downloading products. It checks the `bootstatus -b` result immediately before
+running Xcode on that same UDID. The job has a 40-minute limit and gives each
+test a 300-second default and maximum execution allowance. Every UI step
+attaches a screenshot with `lifetime = .keepAlways`. Even on failure, look for
+`ios-ui-screenshots` and the result bundle, boot log and test log in `ios-ui-result`.
+
+Run 49183101461 spent 4m39s selecting and booting the simulator, 7m25s between
+launching Xcode and the start of its test operation, and 3m39s in that operation
+(including 2m30s in the two smoke tests). Exporting 25 attachments took another
+14s. The job printed only the tail of Xcode's log, so the 7m25s cannot be split
+between package resolution, compilation, linking and other startup work. Check
+the build timing summary in `ios-app-log` and the boot elapsed time in
+`ui-boot.log` when comparing runs. The wait step measures only the boot time
+left after restoring the products.
 
 UI fixtures launch with `-uiTestFixture yard-small`. The Xcode build copies the
 recorded bundle under `UITestFixtures/yard-small` only in Debug and removes it in
@@ -254,15 +380,19 @@ In UI-test mode:
 - The camera shows the fixture's first RGB frame, without constructing an ARView or
   starting ARKit, the live perception driver or Vision inference. The answer flow uses
   fixture perception, voice and answers.
-- Recording seeds one tracked CPU splat frame after tracking pre-roll. A static Canvas
-  displays its initial coverage colours at time zero, without Metal or a display link.
-  Guidance resolves once from that frame and freezes, including the tip and coverage ring.
+- Recording seeds one tracked CPU frame after tracking pre-roll. The simulated
+  Canvas uses its footprint to display stripes and freezes the tip and ring.
+  The fixture predates mesh anchors. Debug saves a classified synthetic room
+  beside the replay to exercise the native Metal viewer and cutaway on simulator.
 - Camera timelines use one date; UIKit/SwiftUI animations and haptics are disabled.
   Capture screens refresh once. Replay uses a still image. Standalone developer probes
   and the hardware training benchmark are disabled.
 - Cesium is created and loaded when its screen opens. The test session forces bundled
   resources, bundled Natural Earth imagery and ellipsoid terrain; no online map providers
   or heap polling. Its clock stops, flights are instant and rendering is on request.
+  The fixture hides WebKit descendants from accessibility snapshots while the native
+  controls remain available. The empty-globe test requires a single hittable Back
+  button and verifies that tapping it returns to the camera.
 - Captures and upload state live in Application Support/UITest/{Captures,Uploads}.
   `-uiTestResetCaptures` clears only that isolated inventory before launch. The harness
   uses it by default; omit it for a relaunch/resume test. `-uiTestGlobeEmpty` selects the
@@ -274,8 +404,11 @@ In UI-test mode:
 `FixtureCaptureServing`, only in Debug UI-test mode. This is the chosen API stub:
 `CaptureUploadQueue` uses it for store/refine, and the capture catalog refresh uses
 it for status. It constructs no URLSession or background upload. Site selection and
-globe snapshots use `FakeGlobeDataSource`. The tests enter a fixture credential through
-Settings and remove it afterward, exercising the existing Keychain UI.
+globe snapshots use `FakeGlobeDataSource`. These fixtures need no credentials.
+Only the full suite's `testSettingsAndKeychainSignIn` enters and removes a token.
+The simulator has intermittently kept the Sign in label after tapping. The test
+still requires Saved. Unsigned Debug UI tests use a process-local token store.
+Verify actual Keychain writes separately on a signed device.
 
 Store writes the real durable `UploadState` to the isolated upload folder, with
 `storedInCloud=true`, no job, and catalog status `not-started`/empty jobs. The real
@@ -295,13 +428,14 @@ still select the in-process API. This is a selection check; the Linux default-mo
 regression test separately verifies that ordinary launches select no fixture client.
 
 The existing UI tests use `home.record`, `scan.stop`, `scan.tip`, `fixture.still`,
-`splat.staticPreview`, `upload.done`, `upload.complete`, `home.captures`, `home.globe`,
+`scan.mesh`, `upload.done`, `upload.complete`, `home.captures`, `home.globe`,
 `home.settings`, `ask.microphone`, `answer.pin.1` and `entity.card`. Capture screens
 provide `capture.row.<local-id>`, `capture.detail`, `capture.status`, `capture.refine`,
-`capture.share`, `capture.delete`, `capture.confirmDelete` and `capture.openGlobe`.
+`capture.share`, `capture.delete`, `capture.cancelDelete`, `capture.confirmDelete` and `capture.openGlobe`.
 The globe provides `globe.scanPicker`, `globe.scan.<capture-id>`, `globe.empty` and
-`globe.back`; Settings provides `settings.token`, `settings.signIn`, `settings.signOut`,
-`settings.server`, `settings.providers` and the test-mode `settings.back`.
+`globe.back`. In Settings, `settings.account` reveals `settings.token`, `settings.signIn` and
+`settings.signOut`. Other controls include
+`settings.liveSplat`, `settings.server`, `settings.providers` and the test-mode `settings.back`.
 `ci_scripts/test_ui_tests.py` checks the identifiers used by XCUITest against app/module
 accessibility declarations, including generated identifiers.
 
@@ -351,9 +485,9 @@ those screens and identifiers land:
    Wait for identifiers/state predicates, attach a screenshot at every transition,
    and assert the Simulated label and final Ready state. Test cancel/resume separately;
    for relaunch persistence use `launch("yard-small", resetCaptures: false)`.
-6. Run the relevant Linux seam tests and identifier audit, then run `ui_tests.py` on
+6. Run the relevant Linux seam tests and identifier audit, then run `FULL_UI_TESTS=true python3 apps/ios/ci_scripts/ui_tests.py` on
    macOS. Inspect `ios-ui-screenshots` and the xcresult even on failure. Keep the
-   300-second per-test limit and four-job TestFlight gate; do not add a bypass input.
+   300-second per-test limit and require both package shards and UI success before upload.
 
 For the bundled globe's browser acceptance on a separate port:
 
@@ -380,7 +514,7 @@ XCTest on Linux and in the existing simulator package-test job. `ScanCodecTests`
 checks real HEVC decoded counts against frame/depth metadata on Apple platforms.
 
 Run every module and App package sequentially through `heavy`, with `--jobs 1`,
-`--scratch-path ./.swift-scratch/<Name>` and `TMPDIR="$PWD/.tmp-test"`. Then run:
+`--scratch-path ./.swift-scratch/<Name>` and `TMPDIR="$HOME/.cache/tmp-ios-mesh"`. Then run:
 
 ```bash
 (cd tools/pipeline && uv run --no-sync pytest -q tests/test_capture_bundle.py tests/test_fixture_bundles.py)
@@ -396,19 +530,12 @@ visual density and real-bundle frame counts. Linux cannot substitute for these c
 
 ## Phone training Build A
 
-PhoneTrain's Foundation-only dataset preparation and training/report policy tests
-need no network or Apple framework. Keep scratch and temporary files in the
-worktree; `.build` is not git-ignored and must never be staged. Remove scratch
-before running Prettier, which otherwise scans its generated manifests.
+Run the portable PhoneTrain tests after the setup above. Use the same temporary
+directory and job limit as the other mesh checks.
 
 ```bash
-. ~/hw-tools/swift/env.sh
-mkdir -p .build/tmp
-TMPDIR="$PWD/.build/tmp" swift test --package-path apps/ios/Modules/PhoneTrain \
-  --scratch-path "$PWD/.build/swift/PhoneTrain" --jobs 2 --disable-sandbox
-TMPDIR="$PWD/.build/tmp" swift test --package-path apps/ios/App \
-  --scratch-path "$PWD/.build/swift/App" --jobs 2 --disable-sandbox
-TMPDIR="$PWD/.build/tmp" python3 -m unittest discover -s apps/ios/ci_scripts
+heavy swift test --package-path apps/ios/Modules/PhoneTrain \
+  --scratch-path "$PWD/.swift-scratch/PhoneTrain" --jobs 1 --disable-sandbox
 ```
 
 Settings → Testing → **Benchmark train** is present only with
@@ -418,4 +545,234 @@ live beside Captures in Application Support/PhoneTrain. Preset time budgets,
 quality, actual cap growth, memory headroom, thermal handling and checkpoint
 recovery remain phone measurements. See the [module README](Modules/PhoneTrain/README.md)
 for the sweep, complete Apple-only inventory, pinned source API references and
-phone acceptance steps. No user-facing post-scan training UI is included.
+phone acceptance steps.
+
+On the phone, use the post-scan card or capture detail to train the same 4K
+scan with Quick and Best. Check Best starts at 480 × 270, reaches 960 × 540 at
+step 3,000 and finishes 5,000 steps including evaluation, export and result
+display. Record available process memory at session creation and peak
+footprint. A plan estimate at or above 70% of available memory should show
+**Not enough memory for Best** and offer **Try Quick**. Check both retry paths.
+The 600-step benchmark uses a different schedule.
+
+Set a short Auto-Lock interval. Leave the ready scan screen open, record, then
+train for longer than the interval. Each active screen should stay awake.
+Check the prior setting returns on navigation away, save, failure, cancellation,
+pause, cooling and background. Resume to check the timer is acquired again.
+Check idle training choices and completed results can dim.
+
+## Mesh scan and native viewer
+
+Run the package commands above sequentially through `heavy` with `--jobs 1`.
+Capture covers the instantaneous rotation limit and motion cue. LiveSplat covers
+world voxel deduplication, fading, classification, finite slabs, picking, stable
+radix sorting and cloud placement. AppSupport covers sidecar isolation, deletion,
+source selection, admission during a stalled mesh worker, and UI source guards.
+Its 30 and 60 fps wall replays sweep sideways at 0.3 m/s from 1.2 m away.
+At 4K and 1/250 s the fixed-height 20°/s turn earns partial credit. The
+80°/s turn must earn none. A short 0.2 m/s sweep without rotation earns centre
+credit while Slower is visible. The seven-second tracked sweep adds ±20 cm
+of height variation and phone tilt. All five wall points must clear for both
+starting phases. Turning in place changes sharpness and visibility but supplies
+no new viewpoint.
+
+LiveSplat also compares K = 3 and K = 4 over 1,080 six-second passes at
+0.3 m/s. It varies wall distance (0.8, 1.2, 1.5 m), mean height offset
+(−10, 0, +10 cm), vertical motion period (1, 1.5, 2, 3, 4 s) and 24 phases.
+This geometry-only sweep assumes sharp views at 12 Hz. Inspect the printed
+counts. K = 3 should clear more passes, and no half-pass should clear.
+Linux also checks the first missing view, nearest open sector, tabletop and
+wall directions, distance-only hints, temporal smoothing and the 20-byte
+scan vertex. AppSupport checks depth, winding and blur for distant hits.
+Run `python3 apps/ios/ci_scripts/packages.py check` to audit Apple-only markers.
+
+On Metal, `coverageReachesStripePixels` reads back two adjacent lines and
+their gap through all four fade steps. `MeshFadeMetalTests` also samples
+the dimmed background, white edges, red contour and dots. A quarter second
+must move the stripe notches four pixels right, or up after a 90° rotation.
+Reduce Motion and unobserved patches must stay still.
+`coveredFacesPreserveCameraAndHideRearStripes` checks exact camera pixels
+on BGRA8, sRGB, RGBA16Float and supported 10-bit XR targets, including
+overlapping foreground and rear faces.
+Separate tests check scaled input, a shader-write-only target and unknown format passthrough.
+A separate Metal test reads back the centre pixel before and after the wall cut
+for both an original Gaussian and a merged parent, reusing the published order.
+The unhosted package tests give the renderer a 512 MiB memory budget because
+[`os_proc_available_memory`](https://developer.apple.com/documentation/os/os_proc_available_memory)
+can return zero outside an app. Actual allocations still depend on the fixture
+size and Metal buffer limits. The app always checks process headroom.
+
+### Capture compatibility and measurement
+
+Apple describes [4K video in ARKit 6](https://developer.apple.com/videos/play/wwdc2022/10126/),
+[scene reconstruction support](https://developer.apple.com/documentation/arkit/arworldtrackingconfiguration/scenereconstruction)
+and [resetting only the mesh](https://developer.apple.com/documentation/arkit/arsession/runoptions/resetscenereconstruction).
+These and the local API audits give no per-format guarantee for classified
+reconstruction plus raw and smoothed depth on a 15 Pro. Validate the combination
+on real hardware. Start applies reconstruction to a copy of the running
+configuration, keeping the video format and both depth semantics. Before writer
+admission the depth probe must pass. A session error, image-size mismatch or
+rejected depth probe with mesh retries without mesh first. Only the original
+4K probe without mesh can persist a format fallback. If reconstruction is
+unavailable or no drawable mesh arrives within two seconds, check for coloured
+depth discs. Never reset the tracking origin during an admitted recording.
+
+1. On iPhone 15 Pro and newer, compare five-minute recordings with Live splat
+   off and on. Verify 3840 × 2160 where supported, paired raw/smoothed depth
+   and confidence, pose, exposure and timestamps for every decoded sample.
+   Compare 15 Hz admission, codec backpressure, gaps, memory and thermal state
+   to a mesh-disabled run. A stalled worker test cannot establish zero drops.
+2. Scan white, dark and red surfaces under different lighting. Check alignment,
+   occlusion and readability. At full need, look for 55% camera brightness,
+   opaque red stripes 4 drawable pixels wide every 16 pixels, a 1.5 px white
+   edge at 75% opacity and a 2 px solid red contour where need crosses ⅛.
+   Watch the overlay fade to the exact camera image on completed patches.
+   Verify TestFlight shows no Vision or pipeline diagnostics.
+   - Before the first useful view, expect static 45° stripes. Turn quickly,
+     then hold still. Repeats, blur and duplicate seams must earn no extra credit.
+   - Aim straight at a fresh wall from beyond 2.5 m. White-edged red dots
+     (3 px radius) ask for a closer view. Move inside 2 m and sweep sideways
+     with natural height variation. Leave a sector open on the left and
+     approach it. Check the notches move left along the stripes.
+   - Circle a table with the phone 65 cm above the top and 80 cm from the
+     centre horizontally. Check the centre keeps asking for a move up and
+     over the table until seen from above. Check for flicker as bins change.
+   - Toggle Reduce Motion during the scan. Direction should follow the view
+     with the crawl stopped. Turn it off and check one period per second.
+     Inspect a small object from both sides at object height. Start a second
+     scan and check for stale anchors and directions.
+3. Inspect `Application Support/ScanData/<local-id>/mesh.ply` and
+   `coverage.jsonl`. Binary little-endian PLY stores world XYZ floats and
+   three uint indices plus an ARKit classification byte per face. Each JSON
+   line has `key`, `centre`, `normal`, `binWeights` and `filledBins`. The seven
+   weights store the strongest sharp sample per bin. The integer mask uses
+   bit 0 for centre and bits 1–6 for the ring in increasing azimuth, matching
+   the array indices. A zero mask can still have weak views. These fields
+   replace the old `weightedViews` and `spreadDegrees` scores.
+   Join locally by capture ID for holdout PSNR analysis. Both files are
+   deleted with the local scan. Neither enters the manifest or `capture.hexcap`.
+   The API registers that one archive and pipeline normalization rejects
+   unreferenced inventory. A failed sidecar write leaves recording valid.
+
+In Console, filter subsystem `Hex` and category `ScanMesh`. Save the source and
+target Metal format IDs, sizes and usage flags logged on layout changes. During
+the sweep, compare the once-per-second cue blur, sensor focal length, shutter
+and centre depth (zero means unavailable) with the submitted vertex count
+whose fade is below one. This count includes offscreen vertices in drawn batches.
+It measures the uploaded data, not visibility or GPU completion. Compare with
+the per-frame `exposureDurationS` in the recording and the local coverage log.
+
+The worker accepts at most one retained frame at 12 Hz, processes up to 16,384
+vertices for observation per update across the nearest 512 mesh anchors, and
+caps preview submission at 200,000 vertices. Oversized anchors rotate through
+triangle batches. The draw pass refreshes cached vertex fades from the same
+world cells, including seams shared with other batches. The 5 cm map retains
+up to 200,000 depth-confirmed cells in range. At capacity a new sample can
+replace a cell last seen more than five seconds ago. The first accepted ray
+fixes the voxel's normal. Azimuth starts on world up crossed with that normal
+(use world −Z instead of up when |normal.y| ≥ 0.95). It increases toward the
+normal crossed with the first tangent. The six 60° sectors start at 0°, so
+a horizontal wall sweep can cross a boundary with modest height changes.
+
+Centre includes rays within 25° of the normal. The ring extends to 65°,
+effectively 60° under the incidence gate. Weight is 1 through 1.5 m and
+falls linearly to zero at 2.5 m. A bin fills at weight ≥ 0.5. Fade is
+`1 - (centre + min(3, filled ring sectors)) / 4`. Even six ring sectors
+leave a quarter of the stripe strength until a head-on view arrives.
+
+Hints use the same 16,384-vertex observation budget. A sharp, depth-confirmed
+ray gets dots only if the same angle at full weight would reduce need. The
+default bin threshold still admits views through 2 m. Distant hits outside
+the coverage map can show dots without allocating a cell. Otherwise target
+the normal first, then the nearest unfilled sector centre at 42.5° from
+the normal. The movement vector runs from the camera to that ray at the
+current radius. Matching vertices in the same voxel blend directions with
+a 0.20 s time constant. The extra four bytes hold signed XYZ and a dot
+flag. Each draw projects the vector with the current matrix and normalizes
+the interpolated direction. The saved viewer keeps its 16-byte vertices.
+
+Coverage requires less than 3 px
+of estimated smear per vertex. It scales the displacement between consecutive
+sensor projections by exposure time divided by the frame interval. During a
+tracking sweep, rotation and translation can partly cancel. The separate motion
+cue still adds their magnitudes and uses 1 px for steady and 3 px for too fast.
+
+### Viewer acceptance
+
+In Captures → scan → View 3D, orbit with one finger, pan with two, pinch to
+zoom and double-tap a visible surface. Toggle the house icon. Check wall cuts
+from every side, inside and above, including a room offset from world zero.
+The floor stays visible. The viewer groups classified triangles and takes up
+to 16 outward-facing finite slabs with a 12 cm half-thickness. The floor
+centroid defines the inside of a single room, with the session origin as
+fallback. Complex multi-room geometry can need more precise segmentation.
+
+The local mesh appears while a ready capture's `captures/{id}/splat.ply`
+downloads to a temporary file. The viewer maps the canonical ENU PLY and
+transforms centres and axes by the inverse of verified
+`metadata.entityPlacement.placement`. Missing or unverified placement shows
+the splat upright with cutaway disabled. Test offline fallback, retry and the
+real signed redirect. The download still happens on a cache hit.
+
+### Large saved scans
+
+From the repository root on Linux, run the normal LiveSplat suite above and
+then this opt-in scale test. Allow about 3 GB of free temporary disk space.
+
+```bash
+. ~/hw-tools/swift/env.sh
+export TMPDIR="$HOME/.cache/tmp-ios-mesh" HEAVY_CPUS=4
+mkdir -p "$TMPDIR" .swift-scratch
+SPLAT_SCALE=1 heavy swift test --package-path apps/ios/Modules/LiveSplat \
+  --scratch-path "$PWD/.swift-scratch/LiveSplat" --jobs 1 --disable-sandbox \
+  -c release --no-parallel --filter 'streamedFiveAndTwentyMillion|linuxCPUReferenceSort'
+```
+
+The fixtures stream 4,096 rows at a time into temporary binary PLY files.
+The test measures ingestion through cache publication, verifies all 5M and
+20M leaf records, then measures selection over 120 poses at a simulated
+512 MiB available. The separate 1M CPU radix measurement is a reference.
+Linux cannot measure Metal sort or frame time.
+
+- Inspect `Application Support/ScanData/<local-id>/splat.lod`. It is replaced
+  atomically, outside the capture archive, and removed with the scan. Reopen
+  unchanged data, then change just the PLY content at the same URL or just
+  the placement. Both changes must invalidate the index. Apple uses SHA-256
+  over the PLY. Linux exercises invalidation with a portable full-file hash.
+- Leaves contain up to 16,384 original records each. Internal chunks store
+  opacity-weighted means and diagonal second moments on an 8 × 8 × 8 grid.
+  Inspect near detail, distant silhouettes and transitions across chunk
+  borders. Frustum tests include Gaussian extent. A projected cell diagonal
+  above one pixel requests refinement. The largest errors get priority.
+  Double-tap picking reads full-detail leaves, respecting the same cuts.
+- A GPU record uses 32 bytes for float XYZ, RGBA8, six half-precision
+  covariance factors and a float scale. For N resident records, budget two
+  geometry/order pairs, two key/index scratch arrays and 16 counters per
+  256-record group plus totals. This takes `88*N + 64*(ceil(N/256)+1)`
+  bytes before allocation rounding. Capacity uses a conservative 89 bytes
+  per record plus 128 bytes, leaving at least half of
+  `os_proc_available_memory()` and at least 256 MiB free. Each geometry
+  buffer holds at most half the points, rounded up. For example, with 2 GiB
+  available and a 256 MiB buffer limit, capacity is 12,064,513. Check actual
+  headroom, mapped pages, memory pressure and thermal behaviour on iPhone 15 Pro.
+- Orbit, pan, pinch and toggle the house icon. Projection follows each draw.
+  Movement over 2 cm or rotation over 1° from the published pose, or a
+  viewport change, schedules selection and a stable eight-pass GPU radix
+  sort. A separate queue prepares the inactive pair. Draws use the last
+  completed pair. Clipping alone must cause no sort. Inspect GPU captures for
+  slot reuse, idle redraws and recovery after fast changes. Draws over 1/60 s
+  cut the next movement's budget. Thirty fast frames allow recovery.
+- On Metal hardware, run LiveSplat tests to compare sorted indices across
+  ties, partial groups and multiple prefix tiles. Use a release test plan
+  with `SPLAT_METAL_PERF=1` and parallel testing off for the timing tests.
+  After one warm-up they check p90 across ten GPU samples. The 1M sort
+  target is six refresh intervals (100 ms) on a Metal Mac or iPhone.
+  The 1M draw target on iPhone is one interval (16.67 ms) at 1024 × 1024.
+  These are acceptance targets. Also profile end-to-end gesture latency,
+  60 Hz presentation, cold and warm loading, and sustained 10M+ scans on device.
+
+Run HexUITests on macOS as above. Inspect **Mesh coverage**, **LiDAR mesh**,
+**Dollhouse**, **Focus** and **Orbit** attachments. The scan uses `scan.mesh`.
+The viewer flow waits for `capture.viewer`, `viewer.screen`, `viewer.canvas`,
+`viewer.cutaway` and `viewer.close`. These simulated screens exercise the real
+viewer and the fixture scan layout. Verify actual camera stripes separately.

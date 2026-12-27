@@ -24,13 +24,12 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from affine import Affine
 from numpy.typing import NDArray
 from pyproj import Geod
-from rasterio.features import geometry_mask, rasterize, shapes
 from shapely import set_precision
 from shapely.errors import GEOSException
 from shapely.geometry import MultiPolygon, Polygon, box, mapping, shape
@@ -41,6 +40,10 @@ from shapely.ops import unary_union
 from shapely.validation import make_valid
 
 from app.schemas.land_rasters import SignatureFeature
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    pass
 
 #: Quantized score of a cosine of 1; 255 is "no score here".
 SCORE_SCALE = 250
@@ -207,6 +210,8 @@ def centres_in(
     geometry: BaseGeometry, shape_: tuple[int, int], transform: Affine
 ) -> NDArray[np.bool_]:
     """Analysis cells whose centre lies in a geometry already in the grid's CRS."""
+    from rasterio.features import geometry_mask
+
     if geometry.is_empty:
         return np.zeros(shape_, dtype=bool)
     mask: NDArray[np.bool_] = geometry_mask(
@@ -238,6 +243,8 @@ def alike_patches(
     `boundary` and `protected` are in the grid's metric CRS; `to_geographic` maps it to lon/lat
     (a pyproj `Transformer.transform`). A cell counts in the patch its centre falls in.
     """
+    from rasterio.features import rasterize, shapes
+
     if not alike.any():
         return []
     squares = [

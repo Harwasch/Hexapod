@@ -93,6 +93,7 @@ class Redactor:
         return cls(
             [
                 settings.api_write_token,
+                settings.agent_write_token,
                 settings.api_handoff_secret,
                 settings.api_phone_key_hash,
                 settings.api_phone_app_key_hash,
@@ -101,11 +102,16 @@ class Redactor:
                 settings.anthropic_api_key,
                 settings.cesium_ion_server_token,
                 settings.sentry_dsn,
+                settings.backup_access_key,
+                settings.backup_secret_key,
                 *_worlds_secrets(),
                 *_token_parts(settings.fly_api_token),
+                *_token_parts(settings.live_services_fly_token),
+                *_token_parts(settings.live_room_fly_token),
                 *_database_password(settings.database_url),
                 *_url_secrets(settings.worker_heartbeat_url),
                 *_url_secrets(settings.queue_check_url),
+                *_url_secrets(settings.backup_check_url),
             ]
         )
 
@@ -393,6 +399,12 @@ def _redact_event(event: dict[str, Any], redact: Redactor) -> dict[str, Any]:
             request["query_string"] = REDACTED
         if isinstance(request.get("url"), str):
             request["url"] = redact(request["url"])
+        headers = request.get("headers")
+        if isinstance(headers, dict):
+            for name in list(headers):
+                # The phone's installation UUID identifies one device.
+                if name.lower() == "x-hex-phone-instance":
+                    headers[name] = REDACTED
     # Breadcrumbs pass through `before_breadcrumb` when they are recorded; the copies on
     # the event are redacted again, so nothing depends on that having happened.
     crumbs = event.get("breadcrumbs")

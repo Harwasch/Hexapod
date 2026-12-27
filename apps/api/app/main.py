@@ -2,26 +2,48 @@
 
 from __future__ import annotations
 
+import asyncio
+import gc
+import hmac
+import io
 import logging
 import math
+import struct
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, MutableMapping
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from typing import Any
 
 from fastapi import Depends, FastAPI, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from PIL import Image
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 
-from app.api.deps import restrict_phone_routes
+from app.api.deps import restrict_phone_routes, scope_agent_request
+from app.api.gate import gate
 from app.api.v1.ask import router as ask_router
+from app.api.v1.places import read_view, thumbnail
+from app.api.v1.places import router as places_router
 from app.api.v1.router import api_v1
+from app.api.v1.scenes import router as scenes_router
+from app.api.v1.system import live
 from app.config import REPO_ROOT, Settings, get_settings
+from app.db import get_session_factory
 from app.observability import configure_logging, init_sentry
 from app.schemas.common import Problem
+from app.services import retention_schedule
 from app.services.errors import (
     ConflictError,
+    ForbiddenError,
+    GoneError,
     InvalidInputError,
     NotFoundError,
     UnauthorizedError,
@@ -72,7 +94,11 @@ def _problem(
 #: radius are well under a hundred; a scan request's outline is up to fifty county parcels'
 #: polygons, a few kilobytes each.
 PUBLIC_BODY_LIMITS: dict[str, int] = {
+    "/api/v1/tapo/device": 1024,
+    "/api/v1/places/pairing/browser": 1024,
     "/api/v1/public/": 4_096,
+    # 2,000 characters of reason, each up to 12 bytes as escaped JSON, and the short fields.
+    "/api/v1/reports": 32_768,
     "/api/v1/scan-requests": 262_144,
 }
 BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
@@ -81,7 +107,12 @@ BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 #: Each open route's per-client bucket (an attribute of RateLimits), taken in the same middleware
 #: as the body cap: before the body is read, so a malformed body spends a token like any other.
 PUBLIC_RATE_LIMITS: dict[str, str] = {
+    "/api/v1/tapo/device": "bridge_create",
+    "/api/v1/tapo/poll": "bridge_poll",
+    "/api/v1/places/pairing/browser": "browser_create",
+    "/api/v1/places/pairing/browser/poll": "browser_poll",
     "/api/v1/public/parcels/near": "public_parcels",
+    "/api/v1/reports": "reports",
     "/api/v1/scan-requests": "scan_requests",
 }
 
@@ -100,6 +131,91 @@ def _rate_limited(exc: RateLimited) -> JSONResponse:
     return response
 
 
+def warm_admission() -> None:
+    # Exercise Pillow codecs and OpenCV's first SIFT call on a small valid patch.
+    jpeg = io.BytesIO()
+    Image.new("RGB", (64, 48)).save(jpeg, "JPEG")
+    patch = struct.pack("<4sHH4fH", b"T2KF", 1, 1, 1, 1, 0.5, 0.5, 1000) + jpeg.getvalue()
+    thumbnail(patch)
+    read_view([0, 0, 0, 0, 0, 0, 1], patch)
+    try:
+        with get_session_factory()() as db:
+            db.execute(
+                text("SELECT ST_DWithin('POINT(0 0)'::geography, 'POINT(0 0)'::geography, 150)")
+            )
+    except SQLAlchemyError:
+        logger.warning("Admission database warm-up unavailable")
+
+
+async def warm_routes(app: FastAPI) -> None:
+    """Walk every route table once, so the first visitor after a start does not.
+
+    FastAPI builds an included router's matching table on the first request that walks
+    it, and a path that matches nothing walks them all: about 0.6 s here, paid by
+    whoever opened /scene first after a deploy or a restart. Sent to the router alone,
+    without the middleware, so it is not logged or rate limited as a request."""
+    scope: dict[str, Any] = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/__warm__",
+        "raw_path": b"/__warm__",
+        "root_path": "",
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 0),
+        "server": ("127.0.0.1", 0),
+        "app": app,
+        "state": {},
+    }
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(_: MutableMapping[str, Any]) -> None:
+        return None
+
+    started = time.perf_counter()
+    # The router answers a miss by raising, for the exception middleware to render.
+    with suppress(StarletteHTTPException):
+        await app.router(scope, receive, send)
+    logger.info("route tables built in %.0f ms", (time.perf_counter() - started) * 1000)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    warm = app.state.settings.api_warm_start
+    if warm:
+        await warm_routes(app)
+    backups = None
+    if app.state.settings.backup_target and app.state.settings.is_production:
+        # Production and the test copy only: a checkout's database is nobody's to keep.
+        from app.services.db_backup import Scheduler
+
+        backups = Scheduler(app.state.settings)
+        backups.start()
+    async with worlds_lifespan(app):
+        if app.state.settings.livekit_url:
+            await asyncio.to_thread(warm_admission)
+        if warm:
+            # What start-up loaded (~500,000 objects: the modules, the route tables, the
+            # schemas) lives for the whole process, and every full collection walked it:
+            # 130-180 ms each, every few requests on a place with a long history.
+            # Frozen, a full collection only walks what requests allocate (1-5 ms).
+            gc.collect()
+            gc.freeze()
+        purging = retention_schedule.start(app.state.settings, lambda: get_session_factory()())
+        try:
+            yield
+        finally:
+            if purging is not None:
+                purging.set()
+            if backups:
+                backups.stop()
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     # First: without it the INFO lines below and every `twin.api` line after them went
@@ -115,6 +231,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "API_WRITE_TOKEN must be set when APP_ENV=production: refusing to start an "
             "internet-facing API whose writes are open."
         )
+    if settings.agent_write_token is not None:
+        agent = settings.agent_write_token.encode()
+        if settings.is_production and len(agent) < 32:
+            raise RuntimeError("AGENT_WRITE_TOKEN must be at least 32 bytes in production.")
+        if settings.api_write_token and hmac.compare_digest(
+            agent, settings.api_write_token.encode()
+        ):
+            raise RuntimeError("AGENT_WRITE_TOKEN must be distinct from API_WRITE_TOKEN.")
     # The same instinct, one line later. Production with neither TILES_BASE_URL nor a
     # bucket used to log an error and carry on seeding capture URLs against the static
     # mount -- which production disables and this image has no data/tiles to serve
@@ -159,8 +283,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "set the custom domain the public bucket is served on."
             )
     app = FastAPI(
-        lifespan=worlds_lifespan,
-        dependencies=[Depends(restrict_phone_routes)],
+        lifespan=lifespan,
+        dependencies=[Depends(restrict_phone_routes), Depends(gate)],
         title=settings.app_name,
         version="1.0.0",
         description=API_DESCRIPTION,
@@ -169,14 +293,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None,
     )
 
+    # Every JSON answer leaves compressed when the client accepts it (a place snapshot is
+    # ~40 kB of JSON and ~5 kB gzipped; Fly's proxy does not compress). Innermost: the
+    # http middlewares added after it re-stream each body, and a streamed body is
+    # compressed whatever its size, so outside them a 40-byte answer grew a gzip frame. Not the
+    # binary routes: previews and covers are JPEG already, and LOD meshes and tiles are
+    # large enough that compressing them per request would cost the API's one shared CPU
+    # more than the transfer it saves. Level 6: most of level 9's ratio at a third the CPU.
+    app.add_middleware(
+        GZipMiddleware,
+        minimum_size=1024,
+        compresslevel=6,
+        exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "application/octet-stream"),
+    )
+
     @app.middleware("http")
-    async def public_body_limit(
+    async def guard_requests(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        """Routes open to anyone (PUBLIC_BODY_LIMITS) take bounded bodies only, refused by
+        """Enforce modeling scope before any route parses a request body.
+
+        Routes open to anyone (PUBLIC_BODY_LIMITS) take bounded bodies only, refused by
         their declared length before anything reads them: the body is parsed before a
         route's rate limit runs, so the limit alone does not bound what a request costs.
         Added before CORS, so CORS wraps it and a browser can read the refusal."""
+        if not scope_agent_request(request, settings):
+            return _problem(
+                status.HTTP_403_FORBIDDEN, "Forbidden", "Outside the modeling worker's scope."
+            )
         bucket = PUBLIC_RATE_LIMITS.get(request.url.path)
         if bucket is not None and request.method in BODY_METHODS:
             try:
@@ -246,15 +390,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(NotFoundError)
     async def not_found_handler(_: Request, exc: NotFoundError) -> JSONResponse:
-        return _problem(status.HTTP_404_NOT_FOUND, "Not found", str(exc))
+        return _problem(status.HTTP_404_NOT_FOUND, "Not found", str(exc), code=exc.code)
 
     @app.exception_handler(ConflictError)
     async def conflict_handler(_: Request, exc: ConflictError) -> JSONResponse:
         return _problem(status.HTTP_409_CONFLICT, "Conflict", str(exc), code=exc.code)
 
+    @app.exception_handler(GoneError)
+    async def gone_handler(_: Request, exc: GoneError) -> JSONResponse:
+        return _problem(status.HTTP_410_GONE, "Gone", str(exc), code=exc.code)
+
+    @app.exception_handler(ForbiddenError)
+    async def forbidden_handler(_: Request, exc: ForbiddenError) -> JSONResponse:
+        return _problem(status.HTTP_403_FORBIDDEN, "Forbidden", str(exc))
+
     @app.exception_handler(UnauthorizedError)
     async def unauthorized_handler(_: Request, exc: UnauthorizedError) -> JSONResponse:
-        response = _problem(status.HTTP_401_UNAUTHORIZED, "Unauthorized", str(exc))
+        response = _problem(status.HTTP_401_UNAUTHORIZED, "Unauthorized", str(exc), code=exc.code)
         # RFC 9110 requires this on a 401, and it tells a client which scheme to use.
         response.headers["WWW-Authenticate"] = "Bearer"
         return response
@@ -325,7 +477,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         threads=settings.text_encoder_threads,
     )
     app.state.public_parcels = PublicParcels()
+    app.add_api_route("/healthz", live, include_in_schema=False)
     app.include_router(api_v1)
+    app.include_router(scenes_router, prefix="/v1", include_in_schema=False)
+    app.include_router(places_router, prefix="/v1", include_in_schema=False)
     app.include_router(ask_router, prefix="/v1", include_in_schema=False)
     # **Development only.** Capture tiles kept on a developer's disk
     # (data/tiles/<slug>/<representation>/tileset.json) are served as static 3D Tiles under

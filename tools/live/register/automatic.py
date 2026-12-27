@@ -1,0 +1,413 @@
+"""Camera localization against the place's metric T2 phone keyframes."""
+
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+from scipy.optimize import least_squares  # type: ignore[import-untyped]
+from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
+
+from buildup.geometry import Frame
+from register.adjust import bundle, camera_matrix, linearize, project
+from register.markers import CODES
+from register.mesh import axes
+from register.solve import errors, gray, interior, lift
+from register.surface import Patches
+
+# Rectified C210 prior shared with sim/tapo. Also try square-pixel lenses.
+SIZE = (640, 360)
+FX, FY = np.array(SIZE) / (2 * np.tan(np.deg2rad([83.0, 45.0]) / 2))
+
+
+def preview(image: np.ndarray) -> np.ndarray:
+    """Preserve the sensor aspect ratio, including portrait browser captures."""
+    h, w = image.shape[:2]
+    scale = 640 / max(w, h)
+    size = (max(1, round(w * scale)), max(1, round(h * scale)))
+    return cv2.resize(image, size, interpolation=cv2.INTER_AREA) if size != (w, h) else image
+
+
+def lens(fx: float, fy: float, size: tuple[int, int]) -> np.ndarray:
+    return np.array([[fx, 0, (size[0] - 1) / 2], [0, fy, (size[1] - 1) / 2], [0, 0, 1.0]])
+
+
+def allowed_pixels(luma: np.ndarray) -> np.ndarray | None:
+    """Exclude verification markers and their borders from all matching."""
+    corners, _, _ = cv2.aruco.ArucoDetector(CODES).detectMarkers(luma)
+    if not corners:
+        return None
+    mask = np.full_like(luma, 255)
+    for quad in corners:
+        cv2.fillConvexPoly(mask, quad.astype(np.int32), 0)
+    return cv2.erode(mask, np.ones((21, 21), np.uint8))
+
+
+def sift(luma: np.ndarray, mask: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
+    detector = cv2.SIFT.create(nfeatures=1800, contrastThreshold=0.018)
+    keys, desc = detector.detectAndCompute(luma, mask)
+    return np.array([p.pt for p in keys]), desc
+
+
+def features(rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    luma = gray(rgb) if rgb.ndim == 3 else rgb
+    return sift(luma, allowed_pixels(luma))
+
+
+@dataclass
+class View:
+    xyz: np.ndarray
+    descriptors: np.ndarray
+    patches: Patches | None = None
+
+
+def reference(frame: Frame, *, fixed: bool = True) -> View | None:
+    h, w = frame.rgb.shape[:2]
+    depth = cv2.resize(
+        frame.depth.astype(np.float32) * 0.001, (w, h), interpolation=cv2.INTER_NEAREST_EXACT
+    )
+    fx, fy, cx, cy = frame.k * [w, h, w, h]
+    k = np.array([[fx, 0, cx - 0.5], [0, fy, cy - 0.5], [0, 0, 1]])
+    luma = gray(frame.rgb)
+    mask = interior(depth)
+    allowed = allowed_pixels(luma)
+    if allowed is not None:
+        mask &= allowed
+    xy, desc = sift(luma, mask)
+    if len(xy) < 12:
+        return None
+    patches = Patches.prepare(frame, luma, mask, allowed) if fixed else None
+    return View(lift(xy, depth, frame.pose, k), desc, patches)
+
+
+def refine(
+    xyz: np.ndarray, xy: np.ndarray, k: np.ndarray, initial: np.ndarray, centre_sigma: float
+) -> np.ndarray | None:
+    params = initial
+    # Weak radial and centre priors regularise the fit when most detail
+    # lies near the optical axis. A reported centre is a stronger prior.
+    sigma = np.array([0.2, 0.15, 0.04, centre_sigma, centre_sigma])
+    limits = np.array([np.inf] * 6 + [0.4, 0.45, 0.2, 64, 64])
+    for radius in (7, 3, 2):
+        ok = np.linalg.norm(project(xyz, params, k) - xy, axis=1) < radius
+        if ok.sum() < 12:
+            return None
+
+        def objective(p: np.ndarray, ok: np.ndarray = ok) -> np.ndarray:
+            delta = project(xyz[ok], p, k) - xy[ok]
+            return np.r_[delta.ravel(), p[6:] / sigma]
+
+        def jacobian(p: np.ndarray, ok: np.ndarray = ok) -> np.ndarray:
+            _, camera = linearize(xyz[ok], p, k)
+            return np.vstack((camera, np.column_stack((np.zeros((5, 6)), np.diag(1 / sigma)))))
+
+        solve = least_squares(
+            objective,
+            params,
+            jac=jacobian,
+            loss="soft_l1",
+            f_scale=0.8,
+            bounds=(-limits, limits),
+            max_nfev=25,
+        )
+        params = solve.x
+    # A clipped trial can mimic a pose change by moving the camera along
+    # its viewing axis. Other focal seeds can still reach an interior fit.
+    if not solve.success or solve.active_mask.any():
+        return None
+    return params
+
+
+def pose_of(p: np.ndarray) -> np.ndarray:
+    rotation = cv2.Rodrigues(p[:3])[0].T
+    return np.r_[-rotation @ p[3:6], Rotation.from_matrix(rotation * [1, -1, -1]).as_quat()]
+
+
+def align(
+    views: list[View],
+    image: np.ndarray,
+    allowed: np.ndarray | None,
+    k: np.ndarray,
+    p: np.ndarray,
+    reported: bool,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    for _ in range(3):
+        matches = []
+        centres = []
+        for view in views:
+            patch = view.patches
+            if patch is None:
+                continue
+            uv = project(patch.world.reshape(-1, 3), p, k).reshape(-1, 3, 2)
+            # Points behind the sensor can also project inside the image.
+            uv[(patch.world[:, 0] @ cv2.Rodrigues(p[:3])[0][2] + p[5]) <= 0.1] = 0
+            match = patch.align(uv, image, allowed)
+            if len(match[0]):
+                matches.append(match)
+                centres.append(patch.centre)
+        sizes = [len(m[0]) for m in matches]
+        if sum(sizes) < 48:
+            return None
+        xyz = np.concatenate([m[0] for m in matches])
+        xy = np.concatenate([m[1] for m in matches])
+        group = np.repeat(np.arange(len(matches)), sizes)
+        adjusted = bundle(xyz, xy, group, np.array(centres), k, p, 1.0 if reported else 10.0)
+        if adjusted is None:
+            return None
+        cm, deg = errors(pose_of(p), pose_of(adjusted))
+        p = adjusted
+        if cm < 0.3 and deg < 0.05:
+            break
+    # Check uncorrected reprojections so the per-view corrections cannot
+    # hide a contradictory scan or create support on a single flat patch.
+    mask = np.linalg.norm(project(xyz, p, k) - xy, axis=1) < 2
+    if (
+        cm > 2
+        or deg > 0.5
+        or mask.sum() < max(32, 0.6 * len(xy))
+        or cv2.contourArea(cv2.convexHull(xy[mask].astype(np.float32))) < 0.04 * image.size
+        or np.linalg.eigvalsh(np.cov(xyz[mask].T))[0] < 0.0025
+        or np.any(xyz[mask] @ cv2.Rodrigues(p[:3])[0][2] + p[5] <= 0)
+    ):
+        return None
+    return p, xyz, xy
+
+
+def confirm(
+    day: dict, p: np.ndarray, k: np.ndarray, xyz: np.ndarray, xy: np.ndarray
+) -> np.ndarray | None:
+    """A daylight calibration may refine an independent night fit, never replace it."""
+    anchor = np.array(day["pose"])
+    current = pose_of(p)
+    cm, deg = errors(anchor, current)
+    # Two solves within the target tolerances may be this far apart.
+    if cm > 4 or deg > 1:
+        return None
+    # Interpolate camera centres in world coordinates and orientations on SO(3).
+    night_rotation = Rotation.from_quat(current[3:])
+    relative = Rotation.from_quat(anchor[3:]) * night_rotation.inv()
+    midpoint = Rotation.from_rotvec(relative.as_rotvec() / 2) * night_rotation
+    r = (midpoint.as_matrix() * [1, -1, -1]).T
+    fixed = np.r_[cv2.Rodrigues(r)[0].ravel(), -r @ ((current[:3] + anchor[:3]) / 2)]
+    # Fit the *night* focal length, centre and distortion at this pose. Keep
+    # a weak prior on the independently observed night lens. Do not force
+    # daylight intrinsics onto a camera with a movable IR-cut filter.
+    before = np.linalg.norm(project(xyz, p, k) - xy, axis=1) < 2
+    if before.sum() < 16:
+        return None
+    sigma = np.array([0.02, 0.03, 0.01, 2.0, 2.0])
+
+    def objective(lens_params: np.ndarray) -> np.ndarray:
+        uv = project(xyz[before], np.r_[fixed, lens_params], k)
+        return np.r_[(uv - xy[before]).ravel(), (lens_params - p[6:]) / sigma]
+
+    def jacobian(lens_params: np.ndarray) -> np.ndarray:
+        _, j = linearize(xyz[before], np.r_[fixed, lens_params], k)
+        return np.vstack((j[:, 6:], np.diag(1 / sigma)))
+
+    fit = least_squares(objective, p[6:], jac=jacobian, loss="soft_l1", f_scale=0.5, max_nfev=12)
+    if not fit.success or np.any(abs(fit.x) >= [0.4, 0.45, 0.2, 64, 64]):
+        return None
+    updated = np.r_[fixed, fit.x]
+    matrix = camera_matrix(k, updated)
+    fx, fy, cx, cy = day["intrinsics"]
+    # A substantial zoom or optical-centre jump needs a new calibration.
+    if (
+        np.max(abs(np.diag(matrix)[:2] / [fx, fy] - 1)) > 0.08
+        or np.linalg.norm(matrix[:2, 2] - [cx, cy]) > 6
+    ):
+        return None
+    residual = np.linalg.norm(project(xyz[before], updated, k) - xy[before], axis=1)
+    if np.median(residual) > 1.25 or (residual < 2).mean() < 0.9:
+        return None
+    return updated
+
+
+def locate(
+    views: list[View],
+    image: np.ndarray,
+    prior: dict | None = None,
+    reported: np.ndarray | None = None,
+    temporal: tuple[np.ndarray, ...] = (),
+    check_patches: bool = False,
+    day_prior: dict | None = None,
+) -> dict:
+    """Solve at a common analysis resolution. Frame notices use normalized K."""
+    image = preview(image)
+    h, w = image.shape[:2]
+    size = (w, h)
+    seeds = [lens(FX, FY, size)] if size == SIZE else [lens(460.0, 460.0, size)]
+    if reported is not None:
+        fx, fy, cx, cy = reported * [*size, *size]
+        seeds.insert(0, np.array([[fx, 0, cx - 0.5], [0, fy, cy - 0.5], [0, 0, 1]]))
+    seeds.extend(lens(f, f, size) for f in np.geomspace(180, 1200, 13))
+    if reported is not None:
+        for seed in seeds[1:]:
+            seed[:2, 2] = seeds[0][:2, 2]
+    result: dict = {
+        "pose": [0, 0, 0, 0, 0, 0, 1],
+        "resolution": list(size),
+        "intrinsics": [seeds[0][0, 0], seeds[0][1, 1], seeds[0][0, 2], seeds[0][1, 2]],
+        "registration": "lost",
+        "quality": 0.0,
+        "inliers": 0,
+        "residualPx": None,
+        "method": "T2/SIFT/PnP-RANSAC/radial",
+        "reason": "Need a phone depth scan",
+    }
+    if not views:
+        return result
+    luma = gray(image) if image.ndim == 3 else image
+    allowed = allowed_pixels(luma)
+    current, desc = sift(luma, allowed)
+    result["reason"] = "Too little texture"
+    if len(current) < 16:
+        return result
+    result["reason"] = "Too few scan matches"
+    observations = [(current, desc)] + [features(frame) for frame in temporal]
+    candidates = []
+    for view in views:
+        world, descriptors = view.xyz, view.descriptors
+        # One vote per phone landmark across the entire burst. Do not
+        # multiply support by counting the same camera feature 30 times.
+        points: dict[int, list[np.ndarray]] = {}
+        for uv, observed in observations:
+            if len(uv) < 16:
+                continue
+            pairs = cv2.BFMatcher().knnMatch(descriptors, observed, k=2)
+            matches = {m.trainIdx: m.queryIdx for m, n in pairs if m.distance < 0.75 * n.distance}
+            for i, j in matches.items():
+                points.setdefault(j, []).append(uv[i])
+        if len(points) >= 16:
+            matched = np.array(
+                [row[0] if len(row) == 1 else np.median(row, axis=0) for row in points.values()]
+            )
+            candidates.append((world[list(points)], matched))
+    best = 0.0
+    if not candidates:
+        return result
+    result["reason"] = "Uncertain geometry"
+    winner = None
+    # Pool independent phone views after RANSAC has found a viable basin.
+    # This gives the joint solve depth and edge coverage beyond the winning frame.
+    cloud = np.concatenate([c[0] for c in candidates])
+    pixels = np.concatenate([c[1] for c in candidates])
+    for xyz, xy in sorted(candidates, key=lambda pair: -len(pair[0]))[:3]:
+        # A loose gate only for initialization. Never publish a coarse trial.
+        trials = []
+        for k in seeds:
+            success, r, t, idx = cv2.solvePnPRansac(
+                xyz,
+                xy,
+                k,
+                None,
+                iterationsCount=120,
+                reprojectionError=6.0,
+                confidence=0.995,
+                flags=cv2.SOLVEPNP_EPNP,
+            )
+            if not success or idx is None or len(idx) < 12:
+                continue
+            p = np.r_[r.ravel(), t.ravel(), np.zeros(5)]
+            dist = np.linalg.norm(project(xyz, p, k) - xy, axis=1)
+            trials.append((np.maximum(0, 6 - dist).sum(), k, p))
+        for _, k, p in sorted(trials, key=lambda trial: -trial[0])[:2]:
+            refined = refine(cloud, pixels, k, p, 1.0 if reported is not None else 5.0)
+            if refined is None:
+                continue
+            p = refined
+            dist = np.linalg.norm(project(xyz, p, k) - xy, axis=1)
+            mask = dist < 2
+            count = int(mask.sum())
+            if count < 16 or count < 0.4 * len(xy):
+                continue
+            rms = float(np.sqrt(np.mean(dist[mask] ** 2)))
+            rotation = cv2.Rodrigues(p[:3])[0].T
+            area = cv2.contourArea(cv2.convexHull(xy[mask].astype(np.float32)))
+            if (
+                rms > 1.5
+                or area < 0.04 * np.prod(size)
+                or np.linalg.eigvalsh(np.cov(xyz[mask].T))[0] < 0.0025
+                or np.any((xyz[mask] @ rotation + p[3:6])[:, 2] <= 0)
+            ):
+                continue
+            # Compare every candidate on the same observations, regardless
+            # of how many matches the seed view happened to contribute.
+            residual = np.linalg.norm(project(cloud, p, k) - pixels, axis=1)
+            score = float(np.maximum(0, 1 - (residual / 2) ** 2).sum())
+            if score <= best:
+                continue
+            support = residual < 2
+            count = int(support.sum())
+            rms = float(np.sqrt(np.mean(residual[support] ** 2)))
+            if rms > 1.5:
+                continue
+            fitted = camera_matrix(k, p)
+            cx, cy = fitted[:2, 2]
+            if not (0 <= cx < w and 0 <= cy < h):
+                continue
+            best = score
+            winner = k, p
+    if winner is None:
+        return result
+    k, p = winner
+    if (check_patches or temporal) and any(v.patches is not None for v in views):
+        # Only refine a stationary burst that passed independent sparse PnP.
+        adjustment = align(views, luma, allowed, k, p, reported is not None)
+        if adjustment is None:
+            result["reason"] = "Uncertain patch geometry"
+            return result
+        p, cloud, pixels = adjustment
+    anchored = (
+        day_prior is not None
+        and day_prior.get("registration") == "registered"
+        and day_prior.get("method") != "manual"
+        and day_prior.get("resolution") == list(size)
+    )
+    if anchored:
+        assert day_prior is not None
+        checked = confirm(day_prior, p, k, cloud, pixels)
+        if checked is None:
+            result["reason"] = "Night view disagrees with daytime calibration"
+            return result
+        p = checked
+    fitted = camera_matrix(k, p)
+    cx, cy = fitted[:2, 2]
+    residual = np.linalg.norm(project(cloud, p, k) - pixels, axis=1)
+    support = residual < 2
+    count = int(support.sum())
+    if count < 16 or not (0 <= cx < w and 0 <= cy < h):
+        return result
+    rms = float(np.sqrt(np.mean(residual[support] ** 2)))
+    if rms > 1.5:
+        return result
+    changed = False
+    if prior and prior.get("registration") == "registered":
+        old = prior["intrinsics"]
+        old_k = lens(old[0], old[1], size)
+        old_k[:2, 2] = old[2:]
+        old_pose = np.array(prior["pose"])
+        rot = axes(old_pose)
+        prev = np.r_[
+            cv2.Rodrigues(rot.T)[0].ravel(),
+            -rot.T @ old_pose[:3],
+            0.0,
+            (prior.get("distortion") or [0.0, 0.0])[:2],
+            0.0,
+            0.0,
+        ]
+        delta = project(cloud[support], prev, old_k) - pixels[support]
+        changed = bool(np.median(np.linalg.norm(delta, axis=1)) > 2)
+    result.update(
+        pose=pose_of(p).tolist(),
+        intrinsics=[fitted[0, 0], fitted[1, 1], cx, cy],
+        distortion=[*p[7:9], 0.0, 0.0, 0.0],
+        registration="registered",
+        quality=count / len(cloud) / (1 + rms),
+        inliers=count,
+        residualPx=rms,
+        reason=None,
+        method="T2/SIFT/PnP-RANSAC/radial"
+        + ("/confirmed" if anchored else "")
+        + ("/drift" if changed else ""),
+    )
+    return result

@@ -487,3 +487,75 @@ def test_a_worker_that_lost_its_lease_to_another_detaches_the_call_it_adopted(
 
     assert outcome == "complete"
     assert ledger(fake_modal, "spawned.txt") == [call_id], "one call, picked up by the other"
+
+
+# --------------------------------------------------------------------------------------
+# A database blip in the middle of a stage
+# --------------------------------------------------------------------------------------
+
+
+def blips(monkeypatch: pytest.MonkeyPatch, failures: set[int]) -> list[int]:
+    """`claim.heartbeat` inside the watch loop, failing on the given calls (1-based) the
+    way psycopg does when the server drops the connection."""
+    from sqlalchemy.exc import OperationalError
+
+    from app.worker import claim
+
+    calls: list[int] = []
+    original = claim.heartbeat
+
+    def flaky(db: Session, job_id: Any, **kwargs: Any) -> claim.Heartbeat:
+        calls.append(1)
+        if len(calls) in failures:
+            raise OperationalError("UPDATE jobs", {}, Exception("server closed the connection"))
+        return original(db, job_id, **kwargs)
+
+    monkeypatch.setattr("app.worker.runner.claim.heartbeat", flaky)
+    return calls
+
+
+def test_a_heartbeat_that_meets_a_dropped_connection_is_tried_again_not_fatal(
+    db: Session,
+    sessions: sessionmaker[Session],
+    storage: S3Storage,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Neon restarting a compute, or a network blip between Fly and it, used to end the
+    supervisor on the heartbeat that met it: the recipe process was stopped mid-stage,
+    the job left to its lapsing lease, and the stage run again as a new attempt. A failed
+    renewal now waits for the next tick while the lease still has time."""
+    job = queue_job(db, make_capture(db), "t-three")
+    claimed(sessions, job)
+    calls = blips(monkeypatch, {2, 3})
+
+    result = JobSupervisor(sessions, storage, config(tmp_path)).run(job.id)
+
+    assert result == "complete"
+    assert len(calls) > 3
+    assert {stage: step.attempt for stage, step in steps_by_stage(db, job.id).items()} == {
+        "one": 1,
+        "two": 1,
+        "three": 1,
+    }
+
+
+def test_a_database_that_stays_away_still_ends_the_supervisor_before_the_lease_does(
+    db: Session,
+    sessions: sessionmaker[Session],
+    storage: S3Storage,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retrying must never outlast the lease: past half of it, another worker may be about
+    to take the job, so the supervisor gives up as before and stops its recipe process."""
+    job = queue_job(db, make_capture(db), "t-slow")
+    claimed(sessions, job)
+    blips(monkeypatch, set(range(2, 10_000)))
+    started = time.monotonic()
+
+    result = JobSupervisor(sessions, storage, config(tmp_path)).run(job.id)
+
+    assert result != "complete"
+    assert time.monotonic() - started < 15
+    assert recipe_process() is None, "the recipe process outlived its supervisor"

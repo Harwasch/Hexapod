@@ -77,10 +77,10 @@
             guard depth.width > 0, depth.height > 0 else {
               throw PrepError.invalid("Depth dimensions")
             }
-            let values = try SeedPoints.decodeDepth(depthData, count: depth.width * depth.height)
+            let raster = try SeedPoints.decode(depth, depth: depthData, confidence: confidence)
             seeds.add(
               try SeedPoints.backProject(
-                depth: values, confidence: [UInt8](confidence),
+                depth: raster.metres, confidence: raster.mask,
                 width: depth.width, height: depth.height,
                 intrinsics: frame.scaledIntrinsics(width: depth.width, height: depth.height),
                 pose: keyframe.pose, rgb: rgb, rgbWidth: width, rgbHeight: height, config: config))

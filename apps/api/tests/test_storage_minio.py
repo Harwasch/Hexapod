@@ -251,3 +251,15 @@ def test_list_objects_paginates(storage: S3Storage, prefix: str) -> None:
     assert pages == 3
     assert seen == [f"{prefix}/{index}.txt" for index in range(5)]
     assert all(entry.size == 1 and entry.etag for entry in page.objects)
+
+
+@requires_minio
+def test_live_part_url_rejects_a_different_length(storage: S3Storage, prefix: str) -> None:
+    key = f"{prefix}/depth.hexseg"
+    upload_id = storage.create_multipart(key, "application/x-hex-capture-segment")
+    try:
+        url = storage.presign_part(key, upload_id, 1, content_length=2048)
+        assert httpx.put(url, content=bytes(2049)).status_code == 403
+        assert httpx.put(url, content=bytes(2048)).status_code == 200
+    finally:
+        storage.abort_multipart(key, upload_id)

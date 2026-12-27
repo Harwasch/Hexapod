@@ -3,7 +3,7 @@
   import Testing
   @testable import Perception
 
-  @Test(arguments: [kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange])
+  @Test(.tags(.appleOnly), arguments: [kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange])
   func nativeCameraBufferCopyOwnsEveryPlane(format: OSType) throws {
     var buffer: CVPixelBuffer?
     #expect(

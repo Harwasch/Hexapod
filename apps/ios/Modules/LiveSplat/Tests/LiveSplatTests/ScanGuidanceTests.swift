@@ -113,11 +113,11 @@ import Testing
     #expect(guidance.completedSectors.nonzeroBitCount == 1 && events == 1)
     #expect(guidance.fraction == 1.0 / 24 && guidance.tip == .around)
   }
-  @Test func missingGeometryAndBlurredViewsDoNotFillRing() {
+  @Test func missingGeometryAndTooFastViewsDoNotFillRing() {
     var guidance = ScanGuidance()
     for i in 0...100 {
       let t = Double(i) / 10
-      guidance.update(sample(angle: Float(i) * 4, time: t), blur: 1, now: t)
+      guidance.update(sample(angle: Float(i) * 4, time: t), blur: 2, now: t)
     }
     #expect(guidance.fraction == 0 && guidance.tip == .slower)
     let empty = ScanGuidanceSample(

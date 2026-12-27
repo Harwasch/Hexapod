@@ -623,6 +623,7 @@ def test_property_mock_and_replay_query_bound_memory_without_copying_scan_frames
     assert "1 saved observation" in replayed[-1].text
     # Model arguments cannot change the validated site's binding.
     turn = {
+        "stop_reason": "tool_use",
         "content": [
             {
                 "type": "tool_use",
@@ -630,7 +631,7 @@ def test_property_mock_and_replay_query_bound_memory_without_copying_scan_frames
                 "name": "search_property_entities",
                 "input": {"siteId": str(uuid.UUID(int=2))},
             }
-        ]
+        ],
     }
     model = Model([turn, FINAL_TURN])
     collect(Reasoner(model, Analysis(), memory).answer(request, [], None))

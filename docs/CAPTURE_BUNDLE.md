@@ -1,4 +1,178 @@
-# Hex capture bundle v1
+# Hex capture bundles
+
+## iPhone session journal v1
+
+This journal is additive to both bundle versions. Each new scan includes
+`session.jsonl` and `session.bin` as flat inventory members. Model also writes
+`shutters.bin`. The normalizer accepts the journal pair together and treats
+the sensor payload as opaque. None of these files becomes a reconstruction
+input implicitly. Ship the reader before shipping new archives.
+
+Each newline commits one UTF-8 object with `version: 1`, `elapsed` in seconds
+since the scan began (scans before 2026-12-27 carry raw device `uptime` instead)
+and an `event` object with one tag. Associated values use Swift
+Codable keys, including `_0` for an unlabeled first argument. For example,
+
+```json
+{"version":1,"elapsed":0.4,"event":{"frame":{"index":0,"time":901.2}}}
+{"version":1,"elapsed":5.5,"event":{"finish":{}}}
+```
+
+Read in file order. Sensor `time` is monotonic ARFrame seconds. Use the first
+committed frame's `time` as the origin for the relative timestamps in
+`frames.jsonl` and `stills.json`. Session result frames use absolute ARFrame
+time. The fixture uses its replay clock. A span is a byte `offset` and
+`bytes` length. Writers append the payload before its referencing line.
+
+| Event                       | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `start`, `meshEnabled`      | Device identifier, Model and video Booleans, date in seconds since 2001-01-01 UTC, then whether mesh reconstruction was enabled at admission.                                                                                                                                                                                                                                                                                                                                                                                              |
+| `frame`                     | Index into `frames.jsonl` and sensor time. The indexed row is the pose, intrinsics, image dimensions, tracking state, shutter in seconds, bias in EV, ISO, gains and references to raw depth and confidence as available.                                                                                                                                                                                                                                                                                                                  |
+| `drops`, `skipped`          | Totals for missing depth and full ingress at stop. Timed reasons include pre-origin tracking, codec backpressure and insufficient novelty before requesting a still.                                                                                                                                                                                                                                                                                                                                                                       |
+| `anchors`                   | Time, `changed` as alternating UUID and pose entries, and an array of removed IDs. Each pose has three basis columns `x,y,z` and `origin`, each a three-number array. Transform anchor-local metres into ARKit world metres. Apply deltas in order.                                                                                                                                                                                                                                                                                        |
+| `mesh`                      | Time, anchor UUID and `ply` span in `session.bin`. Binary little-endian PLY in local coordinates with Float32 XYZ vertices, triangle lists of three UInt32 indices and one UInt8 classification per face. Reuse geometry until replaced or removed.                                                                                                                                                                                                                                                                                        |
+| `request`                   | `_0` holds time, manual flag, camera origin, estimated still focal length in pixels, gyro magnitude in rad/s, translation speed in m/s, centre distance in metres and preview shutter seconds when available. `prediction` is estimated smear in pixels. `cells` counts distinct novel cells up to the admission threshold. `surfaces` spans the depth-confirmed candidates in `session.bin`. Each 40-byte record packs 16 UUID bytes in network order, then local position XYZ and facing normal XYZ as six little-endian Float32 values. |
+| `sensor`                    | Sensor time and spans in `shutters.bin`. `rejectedJPEG` preserves a returned but rejected image. An accepted image lives only in its numbered JPEG. Optional shutter `depth` and `confidence` spans use HXDP at the given width and height. Spans without the magic contain legacy Float16 metres or UInt8 confidence. Both dimensions are zero if unavailable. World gravity is negative Y. Apply the inverse camera rotation for a camera-space direction.                                                                               |
+| `result`                    | `_0` holds the shutter frame and pixel format when returned, measured `edgePixels`, optional numeric error code, actual `gained` cells and outcome. Outcomes are `accepted`, `captureError`, `tracking`, `resolution`, `exposure`, `texture`, `blur`, `novelty` or `writer`. Missing measurements stay absent. The index is the next accepted JPEG index and can repeat after rejection.                                                                                                                                                   |
+| `finish`, `saving`, `saved` | Stop nominations, drain a pending shutter and writes, seal the log, then publish the manifest. Only the atomic manifest proves publication.                                                                                                                                                                                                                                                                                                                                                                                                |
+| `error`, `upload`, `limit`  | Stage and categorical or numeric code, transfer state or bounded stream name. No credentials, URLs or server response bodies.                                                                                                                                                                                                                                                                                                                                                                                                              |
+
+Preview admission targets 15 Hz with video and 5 Hz without, with no
+catch-up. V1 pairs every recorded frame with raw depth and confidence. Model
+retains the same pair at 5 Hz. Both require raw confidence for admission.
+During tracking loss, recorded rows after the origin retain the actual state.
+Mesh work admits one frame at a time at up to 12 Hz, limited to 512 nearby
+anchors. Geometry samples changed sources at up to 1 Hz. A still is nominated
+at most once per second. The high-resolution callback has a separate slot.
+Its actual pose, calibration and exposure determine credit. Shutter EXIF takes
+precedence when present. Exposure is never synthesized from the requested plan.
+
+The journal budgets are 32 MiB JSONL (the last quarter reserved for decisions
+and transitions), 256 MiB each for mesh and candidate binary records, and
+1 MiB for the local `lifecycle.jsonl` continuation. A `limit` row identifies
+sample truncation. Replay refuses to assert a full history across that boundary.
+Frame files, JPEGs, video and shutter media have separate storage costs.
+A single file must fit the USTAR limit of less than 8 GiB. A full disk can
+still prevent new writes. Model shutter rejects consume real space.
+Treat raw archives as sensitive, including rejected images and location.
+
+After inventory publication, save and upload changes append inside the local
+directory to `lifecycle.jsonl`, outside the immutable archive. Read this file
+after the session log when available. Upload transport state remains in
+`Uploads/<id>/upload.json`. A process kill can leave a final partial line or
+an unreferenced payload. Recovery reads complete lines, preserves the original
+files, rebuilds the local viewer mesh from the last surviving anchor snapshots
+and lists directories containing `frames.jsonl` without a manifest. These get
+a red icon and remain local. This also exposes older stranded recordings.
+Unfinished video fragments may be unplayable. Missing samples cannot be restored.
+An empty Model still set cannot produce a valid v2 archive. The same red icon
+and raw retention apply. A valid short capture with 1–10 stills can upload but
+cannot request refinement.
+
+### Linux replay
+
+From the repo root on HWGeekom, run the synthetic room walk, correction,
+blur burst, pending shutter and failed write with the disk journal and the
+same admission, projection, coverage, table and publication code used by Hex.
+
+```bash
+source ~/hw-tools/swift/env.sh
+export TMPDIR="$HOME/.cache/tmp-ios-mesh" HEAVY_CPUS=4
+mkdir -p "$TMPDIR"
+heavy swift test --package-path apps/ios/App --jobs 2 --disable-sandbox --no-parallel \
+  --scratch-path "$TMPDIR/Replay" --filter 'replayWalk|replaySessionDirectory'
+```
+
+Set `HEX_REPLAY_DIRECTORY` to an unpacked synthetic session to check its
+recorded decisions. The harness checks frame/depth pairing and replays from
+the actual nominated surfaces and measured edge width. It does not decode
+HEVC, estimate edges from lossy JPEGs or execute Metal. Separate luma tests
+use native steps, ramps and diagonal edges. On phone verify actual shutter
+formats, edge distributions, table uploads, correction timing, codec recovery,
+thermal load and sustained storage rates.
+
+## Model captures (v2)
+
+The existing flat USTAR upload carries `mode=model`, `version=2`,
+`stillLog=stills.json` and an optional `video=rgb.mov`. The client announces
+`metadata.bundleVersion=2` when starting the multipart upload. The API accepts
+both `2` and `2.0` in this numeric metadata field and checks
+the immutable version on resume and schedules `model-reconstruct` on the existing
+processing route. The upload queue and explicit cloud processing controls are
+shared with v1. On dual captures the phone can train a splat from the video.
+
+`frames.jsonl` retains the tracking and depth timeline. With video it follows
+the HEVC samples. Without video it follows the depth samples. Both store raw
+depth with confidence at about 5 Hz. The optional `mesh.ply`
+contains the latest classified LiDAR triangles in world coordinates.
+`stills.json` is an ordered array of `{file, blurPixels, frame}` records. Each
+`frame` uses the v1 row-major ARKit pose, pinhole intrinsics and exposure
+fields, with an independent zero-based index and seconds since the start of
+the depth timeline. The phone encodes each full-resolution frame as an sRGB
+JPEG at quality 0.95. Size varies with detail and sensor noise. The files use
+unrotated sensor coordinates and names such as
+`still_00000000.jpg`. The first still may be later than zero.
+
+The automatic shutter requires eight distinct incomplete 5 cm cells per
+exposure. The manual shutter bypasses this count. Both require normal tracking,
+a recorded depth origin and a measured edge width under two sensor pixels.
+Model locks the shortest metered exposure down to 1/250 s using the format's
+ISO range. Gyro and camera speed inform diagnostics. New captures store the
+median width of strong luma edges across sampled tiles in `blurPixels`.
+Older captures used a motion estimate under 1.5 pixels. The measurement
+still needs validation on phone imagery.
+
+Coverage independently requires at most 1 mm per sensor pixel at the surface.
+At a focal length of 2830 pixels and 2.5 m head-on this is 0.88 mm/px. An
+edge two pixels wide there spans 1.77 mm, so the sampling target alone
+does not guarantee resolving a 1 mm feature. Three qualifying exposures,
+one within 25° of the first surface normal and a pair separated by at least
+15°, turn the edge green. Incidence is limited to 60°.
+
+Use at least eleven stills. Normalize reserves the midpoint of each of
+approximately ten equal groups per hundred images, retaining at least ten
+training images. The CPU pose step reuses the fixed ARKit baseline and the
+gated 4.2 bundle adjustment with a shared OPENCV lens. Inspect
+`poses/poses.json` for the actual acceptance decision. Only the training images
+are undistorted and passed to OpenMVS. The mesh stays in the capture frame.
+
+Deploy the pipeline with its dedicated `run_stage_mesh_l4` function before
+enabling the recipe in a worker. Test the isolated build with
+`modal run --detach infra/modal/mesh_image.py::check`. This builds the image
+and checks the executables without a GPU. The six-hour stage limit allows
+twice a provisional three-hour budget per stage for a small scan. Actual
+throughput and memory limits are unmeasured. Check the forecast and spend
+before running a capture. The full stage timeout can exceed $5.
+
+For a separate test, `heavy modal run --detach infra/modal/mesh_smoke.py::smoke`
+generates a 30-view synthetic orbit on one L4 with no object storage credentials.
+It runs the recipe and up to two rounds of edits, with a 40-minute limit for a
+20-minute forecast, no retries and a single container. Check current rates and
+`modal billing report --for today` before starting. Monitor the detached run to
+completion. The synthetic test exercises the file formats and scoring path.
+It cannot measure iPhone reconstruction quality.
+
+For local tests, put Blender 4.2 and gltfpack 1.3 on PATH. Run
+`heavy tools/pipeline/.venv/bin/python -m pytest -q tools/scan-to-scene/test_scene.py`
+after syncing the pipeline project. This needs no GPU or model downloads.
+
+[RealityScan terms](https://www.realityscan.com/eula) make the download a
+licence decision. This implementation uses [OpenMVS](https://github.com/cdcseacave/openMVS/tree/v2.3.0)
+instead. The material estimator is
+[Marigold IID Appearance](https://huggingface.co/prs-eth/marigold-iid-appearance-v1-1)
+under OpenRAIL++, as [CHORD](https://github.com/ubisoft/ComfyUI-Chord) is
+research-only. Check applicable terms before distribution or service deployment.
+Atlas tiles are processed at native resolution with overlap. The high-to-low
+tangent normal bake uses the measured geometry.
+
+The native viewer fetches `GET /api/v1/captures/{capture_id}/model.glb`.
+The mesh step also stores a packed `scene/scene.blend`, `scene/lod{0,1,2}.glb`
+for Three.js with MeshoptDecoder and KTX2Loader, and the evaluation log under
+`scene/scores/`. For iterative edits use the [Blender skill](../tools/scan-to-scene/SKILL.md)
+with the native GLB and private normalize holdout. The API does not register a
+mesh-only capture as a globe splat.
+
+## Splat captures (v1)
 
 M1 owns `apps/ios/Modules/Capture` and `apps/ios/Modules/Upload`. Both are local
 Swift packages. They use Swift tools 6.0 and `.iOS("26.0")`: PackageDescription
@@ -71,10 +245,8 @@ frames.jsonl
 location.jsonl     (optional)
 capture-info.json (optional app metadata)
 rgb.mov
-depth_00000000.f16
-depth_00000000.u8
-smooth_00000000.f16
-smooth_00000000.u8
+depth_00000000.f32z
+depth_00000000.u8z
 ...
 ```
 
@@ -195,14 +367,46 @@ state remain unchanged in the archive and `frames_meta.json`; only downstream
 conversion of normal poses applies the rotation correction. All other archive,
 frame, timestamp, intrinsics, image and depth checks still apply.
 
-Optional `depth` and `smoothedDepth` objects each contain `file`, `confidence`,
-`width`, and `height`. Missing depth is omitted, never synthesized. Each `.f16`
-is tightly packed row-major IEEE 754 binary16, **little endian**, in metres,
-converted from ARKit's float32 depth buffer with row padding removed. Preserve
-nonfinite/invalid depth samples as reported. Each `.u8` is one tightly packed
-confidence byte per pixel (ARKit low/medium/high: 0/1/2). Both references must
-exist and have exactly `width × height × 2` and `width × height` bytes. Raw and
-smoothed measurements are separate. There is no depth image rotation or resizing.
+### Depth and confidence
+
+Each optional `depth` reference names `file`, `confidence`, `width` and `height`.
+New recordings keep ARKit's raw scene depth, the input used by the full-resolution
+photo stage. The smoothed preview can still guide the blur cue. New frame logs
+omit `smoothedDepth` and set `smoothedDepthFrameCount` to zero in the manifest.
+Existing recordings may have both references. Depth stays in metres in the
+original sensor orientation, without resizing or row padding.
+
+HXDP v1 wraps each raster separately. The 12-byte header uses little-endian
+`<4sBBBBHH` in Python. Bundle and raster versions are independent.
+
+| Offset | Bytes | Field        | Depth (`.f32z`)   | Confidence (`.u8z`) |
+| ------ | ----- | ------------ | ----------------- | ------------------- |
+| 0      | 4     | ASCII magic  | HXDP              | HXDP                |
+| 4      | 1     | Version      | 1                 | 1                   |
+| 5      | 1     | Type         | 1 (IEEE binary32) | 2 (UInt8)           |
+| 6      | 1     | Byte shuffle | 1                 | 0                   |
+| 7      | 1     | Reserved     | 0                 | 0                   |
+| 8      | 2     | Width        | pixels            | pixels              |
+| 10     | 2     | Height       | pixels            | pixels              |
+
+One raw DEFLATE stream follows the header (Apple `COMPRESSION_ZLIB`, Python
+`wbits=-15`). For N row-major pixels, the depth stream expands to four consecutive
+N-byte planes, least significant byte first. Pixel i takes bytes i, N+i, 2N+i
+and 3N+i. This preserves every Float32 bit including NaN payloads and signed zero.
+Confidence expands directly to N bytes (ARKit low, medium and high are 0, 1 and 2).
+The manifest records actual encoded member lengths including headers. Readers
+check dimensions against the reference, enforce exact inflated sizes and reject
+truncated streams and trailing bytes. Each dimension is 1–4096 and a compressed
+member is bounded by the raw size plus one eighth of that size plus 128 bytes.
+Legacy `.f16` and `.f32` members contain tightly packed little-endian samples,
+with a separate packed `.u8` confidence map.
+
+Run `uv run python scripts/bench_depth.py` from `tools/pipeline` for a four-minute
+simulated scan at 5 Hz. The committed yard fixtures already have half-precision
+samples, so the bench generates noisy Float32 planes and missing returns.
+It times the Python reference encoder on the host CPU and adds nominal 55 Mbit/s
+HEVC to the depth and confidence payloads. Timing excludes file I/O and bundle
+validation. Use `--golden` to regenerate the small shared Swift and Python fixtures.
 
 ## Phone location and default placement
 
@@ -258,8 +462,8 @@ are saved in `upload.json`.
    A changed size, type, or conflicting upload is rejected.
 4. Existing `POST /captures/{id}/files/{fileId}/parts` returns fresh presigned
    URLs and the server's part size. Each part is materialized as an on-disk file
-   using bounded reads, then submitted through background URLSession. Only one
-   part is outstanding. No API Authorization header accompanies the storage PUT.
+   using bounded reads, then submitted through background URLSession in windows
+   of up to 32 parts. No API Authorization header accompanies the storage PUT.
 5. Each successful PUT's ETag is atomically persisted before continuing. On
    relaunch, reconnect the same background session identifier before querying
    outstanding tasks. Missing acknowledgments are safely retried at the same
@@ -271,8 +475,19 @@ are saved in `upload.json`.
    job, including after it finishes. Explicit reruns use the existing job retry
    tools. Worker wakeup follows the existing committed-job behavior.
 
-All three new endpoints require the existing write token, not the narrower
-phone-handoff upload token. OpenAPI and TypeScript contracts include the routes.
+The app displays the greater of locally acknowledged bytes and the server's
+reported part fraction. The API learns about progress when the client asks
+for the next window. Only saved ETags let the client skip individual parts.
+The cloud check appears after the API confirms storage.
+
+Each failed upload attempt appends a local record to `upload-diagnostics.jsonl`
+in the capture's upload directory. It includes the time, capture ID (local ID
+before Begin succeeds), phase, part number when applicable, available HTTP
+status or URL error code, and a filtered server message. Under Share, the
+document icon exports this file separately from the capture media.
+
+The bundle endpoints accept the write token or the scoped phone key.
+OpenAPI and TypeScript contracts include the routes.
 Archive validation runs in normalize before Modal pose/training dispatch, so
 acceptance of a job means queued, not validated or reconstructed.
 
@@ -313,8 +528,8 @@ The harness stages an exact copy of the current App `BackgroundWriter.swift`
 alongside a small `CaptureDetails` declaration, avoiding SwiftPM's restriction
 against targets outside their package without source symlinks. It exercises 1, 18,
 and 48 logical seconds through the real cadence, background queue, disk writer,
-bundle writer, and archive writer, with and without capture details. Both depth
-streams and GPS are synthetic. Linux replaces finalized video with nonempty bytes:
+bundle writer, and archive writer, with and without capture details. The one-second case writes HXDP and the longer cases exercise legacy raw and
+smoothed files. Depth and GPS are synthetic. Linux replaces finalized video with nonempty bytes:
 this verifies bundle validation, not AVFoundation, ARKit, or video decoding.
 
 Linux exercises Codable models, folder writing, USTAR layout, chunk planning,
@@ -333,17 +548,14 @@ backpressure, interruption, locked-device file access, and relaunch callbacks.
 The App's shared-session recorder admits coherent packets at a **nominal 15 fps**
 from the 60 Hz ARSession input. Admission and immutable-frame handoff run on a
 dedicated serial delegate queue. A four-packet bound includes queued and active
-work; capacity is checked before retaining/copying a packet. Missing raw/smoothed
+work; capacity is checked before retaining/copying a packet. Missing raw
 depth or confidence drops the whole input frame. HEVC encoding declares
 15 fps expected input and disables frame reordering. Every accepted video sample
 has exactly one `frames.jsonl` row, with the same relative ARKit timestamp, pose,
-raw/smoothed depth and confidence. The first successfully recorded sample is time zero.
+raw depth and confidence. The first successfully recorded sample is time zero.
 
-Depth float32 → float16 uses Accelerate's
-[vImage conversion](<https://developer.apple.com/documentation/accelerate/vimageconvert_planarftoplanar16f(_:_:_:)>)
-on the recording actor, respecting row strides; confidence rows are copied there.
-The iOS little-endian output preserves the v1 format. No depth conversion or codec
-append occurs on MainActor. Saturation or codec backpressure drops an entire packet
+The recording actor packs the sensor rows using their actual strides and encodes
+HXDP off MainActor. Saturation or codec backpressure drops an entire packet
 before conversion/video append. Such gaps preserve real timestamps and may reduce
 the effective video rate below 15 fps; no duplicate frames or synthetic metadata are
 inserted. Partial disk/codec failures prevent manifest publication. Stop first closes
@@ -378,14 +590,13 @@ per pixel: the 3840×2160 format records at 55 Mbit/s (~0.44 bits/pixel/frame). 
 GOP/reordering settings are preserved; no independent quality gain is claimed for
 them. Dropped packets can make the wall-clock GOP longer. `AVVideoQualityKey` is
 omitted: support for quality-based control alongside HEVC average-bitrate control
-is not assumed. The standalone legacy recorder remains unchanged.
+is not assumed. The standalone recorder retains its previous video settings.
 
 At the target rate, 48 seconds of RGB is **161.7 MB** (decimal) at 1920×1440 and
 **330 MB** at 3840×2160. Average bitrate is not a hard byte ceiling: actual encoder output,
 scene complexity and movie overhead need device measurement. Duration remains
-user-controlled. Raw plus smoothed depth/confidence at 256×192 and 720 packets
-adds about **212.3 MB**, so this example's full uncompressed bundle is about
-374 MB plus JSON/USTAR overhead. Budget phone space for the recording folder,
+user-controlled. For 720 depth packets at 256×192, the raw Float32 and UInt8
+inputs total **176.9 MB** before HXDP. Encoded sizes depend on the scene. Budget phone space for the recording folder,
 archive, uploader's retained archive copy and one upload part; RGB size alone is
 not the storage requirement. Higher bitrate cannot undo exposure motion blur;
 the exposure lock and slow-down cue below address that.
@@ -458,7 +669,7 @@ red and pulsing above. One pixel at 1/250 s is about 5°/s at the 4K focal lengt
 The pipeline extracts frames larger than 1920×1440 as JPEG at ffmpeg `-q:v 2`, the
 quality the ordinary video path trains from, instead of PNG: 720 PNGs at 3840×2160 are
 ~11–13 GB, beyond what the 20 GB capture worker holds beside the archive. 1440p bundles
-stay PNG. A 48 s 4K bundle is ~330 MB of RGB plus ~212 MB of depth, and the worker
+stay PNG. A legacy 48 s 4K bundle is ~330 MB of RGB plus ~212 MB of depth, and the worker
 peaks near 4 GB with the archive, the unpacked bundle and the JPEG frames.
 
 Training at native 3840×2160 would lower the memory-bounded splat ceiling (L40S

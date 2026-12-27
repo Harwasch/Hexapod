@@ -9,6 +9,10 @@ settings:
     HEX_API_PHONE_TOKEN: ""
     HEX_API_BASE_URL: https://twin-api.fly.dev
     HEX_WEB_BASE_URL: https://twin-web-f57.pages.dev
+    # Customer sign-in (public address). Must match CUSTOMER_AUTH_BASE_URL in fly.toml.
+    HEX_AUTH_BASE_URL: https://ep-dawn-sunset-b5g9uhqo.neonauth.c-7.us-east-2.aws.neon.tech/neondb/auth
+    # "google,apple" once Neon Auth holds both keys; never Google without Apple (App Store 4.8).
+    HEX_SIGN_IN_PROVIDERS: ""
     HEX_BUNDLE_ID: com.harwasch.hex
     PRODUCT_BUNDLE_IDENTIFIER: $(HEX_BUNDLE_ID)
     TARGETED_DEVICE_FAMILY: "1"
@@ -17,6 +21,16 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
 packages:
+  LiveKit:
+    url: https://github.com/livekit/client-sdk-swift.git
+    exactVersion: 2.9.0
+  Networking:
+    path: Modules/Networking
+  LiveLink:
+    path: Modules/LiveLink
+  GLTFKit2:
+    url: https://github.com/warrenm/GLTFKit2.git
+    exactVersion: 0.5.9
   Cloud:
     path: Modules/Cloud
   Globe:
@@ -69,10 +83,15 @@ targets:
             cp -R "$SRCROOT/Fixtures/bundles/yard-small" "$fixture_dir/yard-small"
           fi
     dependencies:
+      - package: GLTFKit2
       - package: Cloud
       - package: Globe
       - package: Capture
       - package: LiveSplat
+      - package: Networking
+      - package: LiveLink
+      - package: LiveKit
+        product: LiveKit
       - package: PhoneTrain
       - package: Msplat
         product: Msplat
@@ -95,16 +114,33 @@ targets:
       path: build/Info.plist
       properties:
         CFBundleDisplayName: Hex
+        UIAppFonts:
+          - InterVariable.ttf
+          - HexMono-Medium.ttf
+          - SpaceGroteskVariable.ttf
         HEX_API_PHONE_TOKEN: $(HEX_API_PHONE_TOKEN)
         HEX_API_BASE_URL: $(HEX_API_BASE_URL)
         HEX_WEB_BASE_URL: $(HEX_WEB_BASE_URL)
-        NSCameraUsageDescription: Hex uses the camera to scan your surroundings.
-        NSMicrophoneUsageDescription: Hex uses the microphone while you hold the talk button.
-        NSSpeechRecognitionUsageDescription: Hex transcribes your spoken requests.
-        NSLocationWhenInUseUsageDescription: Hex places captures at their geographic location.
+        HEX_AUTH_BASE_URL: $(HEX_AUTH_BASE_URL)
+        HEX_SIGN_IN_PROVIDERS: $(HEX_SIGN_IN_PROVIDERS)
+        NSMotionUsageDescription: Checks how steady the phone is so your scans come out sharp.
+        NSCameraUsageDescription: Uses the camera and LiDAR to build a 3D model of the place you scan.
+        NSMicrophoneUsageDescription: Listens only while you hold the talk button.
+        NSSpeechRecognitionUsageDescription: Turns what you say into text to answer your question.
+        NSLocationWhenInUseUsageDescription: Uses your location to put scans on the map and list nearby places first.
         UIRequiredDeviceCapabilities:
           - arkit
+        # iOS signs upload part windows again with the app closed (App/Support/UploadRefresh.swift).
+        UIBackgroundModes:
+          - processing
+        BGTaskSchedulerPermittedIdentifiers:
+          - hex.upload.refresh
         UILaunchScreen: {}
+        # The laptop's pairing QR code (hex://pair?code=...) opens the app from the Camera app.
+        CFBundleURLTypes:
+          - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER).pair
+            CFBundleURLSchemes:
+              - hex
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         # Standard HTTPS only: exempt, so builds skip the export-compliance question.

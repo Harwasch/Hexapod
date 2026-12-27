@@ -1,7 +1,10 @@
 """Guarded bundle-only BA, isolated in the production pycolmap 4.2 interpreter.
 
 The fixed model is never edited. A candidate is published only after alignment and
-validation. Bounds are policy, not accuracy claims: 15 cm, 5 degrees, 0.5% scale.
+validation. Bounds are policy, not accuracy claims: 15 cm, 5 degrees, 0.5% scale. A few
+frames beyond the pose bounds are left out of the candidate rather than failing it: one
+frame at 5.8 degrees used to throw away the refined poses of all 90, and the mesh of that
+scan then came from 16 photos.
 """
 
 from __future__ import annotations
@@ -22,6 +25,9 @@ F64 = npt.NDArray[np.float64]
 MAX_CM = 15.0
 MAX_DEG = 5.0
 MAX_SCALE_DELTA = 0.005
+#: The largest share of frames that may break the pose bounds and be left out. The bounds
+#: hold for every frame that stays; more bad frames than this and the solve is not trusted.
+MAX_DROPPED = 0.1
 POSITION_PRIOR_SIGMA_M = 0.03
 # pycolmap 4.2's 95% chi-square threshold for a 3D whitened position residual.
 POSITION_PRIOR_LOSS_SCALE = float(np.sqrt(7.815))
@@ -43,6 +49,7 @@ def empty_report(status: str = "fallback") -> dict[str, Any]:
             "rotationDeg": MAX_DEG,
             "sim3ScaleDelta": MAX_SCALE_DELTA,
         },
+        "dropped": [],
     }
 
 
@@ -86,6 +93,9 @@ def guard(report: dict[str, Any]) -> str | None:
             return "mean reprojection error did not improve"
         if cm > MAX_CM or deg > MAX_DEG:
             return "pose correction exceeds 15 cm or 5 degrees"
+        dropped = report.get("dropped") or []
+        if dropped and len(dropped) > MAX_DROPPED * (len(dropped) + len(report["corrections"])):
+            return "too many frames exceed 15 cm or 5 degrees"
     except (KeyError, TypeError, ValueError):
         return "incomplete refinement evidence"
     return None
@@ -103,8 +113,13 @@ def verify(
     if accepted and report is not None and guard(report):
         raise ValueError("invalid ARKit refinement evidence")
     by_name = model.by_name()
+    dropped = set((report.get("dropped") or []) if accepted and report is not None else [])
+    if dropped & set(by_name):
+        raise ValueError("a dropped frame is still in the refined model")
     for record in records:
         name = bundle.frame_name(record["index"], suffix)
+        if name in dropped:
+            continue
         r, t = bundle.world_to_camera(bundle.matrix(record["transform"], 4))
         image = by_name[name]
         if accepted:
@@ -156,6 +171,8 @@ def verified_summary(poses: dict[str, Any]) -> bool:
         ):
             return False
         if not images or {image["name"] for image in images} != set(corrections):
+            return False
+        if set(report.get("dropped") or []) & set(corrections):
             return False
         for image in images:
             item = corrections[image["name"]]
@@ -396,28 +413,31 @@ def refine(
         }
     report["corrections"] = corrections
     model.transform(pycolmap.Sim3d(scale, pycolmap.Rotation3d(rotation), translation))
-    report["translationCm"] = stats(
-        np.array(
-            [
-                np.linalg.norm(
-                    model.images[i].projection_center() - original.images[i].projection_center()
-                )
-                * 100
-                for i in ids
-            ]
+    moved = {
+        i: float(
+            np.linalg.norm(
+                model.images[i].projection_center() - original.images[i].projection_center()
+            )
+            * 100
         )
-    )
-    report["rotationDeg"] = stats(
-        np.array(
-            [
-                angle(
-                    model.images[i].cam_from_world().rotation.matrix()
-                    @ original.images[i].cam_from_world().rotation.matrix().T
-                )
-                for i in ids
-            ]
+        for i in ids
+    }
+    turned = {
+        i: angle(
+            model.images[i].cam_from_world().rotation.matrix()
+            @ original.images[i].cam_from_world().rotation.matrix().T
         )
-    )
+        for i in ids
+    }
+    beyond = [i for i in ids if moved[i] > MAX_CM or turned[i] > MAX_DEG]
+    if 0 < len(beyond) <= MAX_DROPPED * len(ids):
+        report["dropped"] = [model.images[i].name for i in beyond]
+        for i in beyond:
+            corrections.pop(model.images[i].name)
+            model.deregister_frame(model.images[i].frame_id)
+        ids = [i for i in ids if i not in beyond]
+    report["translationCm"] = stats(np.array([moved[i] for i in ids]))
+    report["rotationDeg"] = stats(np.array([turned[i] for i in ids]))
     model.update_point_3d_errors()
     report["reprojectionAfterPx"] = model.compute_mean_reprojection_error()
     report["lensParams"] = {

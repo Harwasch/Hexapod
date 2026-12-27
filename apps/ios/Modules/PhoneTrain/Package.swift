@@ -1,7 +1,7 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-var dependencies: [Package.Dependency] = []
+var dependencies: [Package.Dependency] = [.package(path: "../Capture")]
 var trainerDependencies: [Target.Dependency] = ["PhoneTrainPrep"]
 // Binary XCFrameworks cannot run on Linux. Keep its tests entirely local.
 #if os(macOS)
@@ -18,7 +18,7 @@ let package = Package(
   ],
   dependencies: dependencies,
   targets: [
-    .target(name: "PhoneTrainPrep"),
+    .target(name: "PhoneTrainPrep", dependencies: ["Capture"]),
     .target(name: "PhoneTrain", dependencies: trainerDependencies),
     .testTarget(name: "PhoneTrainPrepTests", dependencies: ["PhoneTrainPrep", "PhoneTrain"]),
   ]

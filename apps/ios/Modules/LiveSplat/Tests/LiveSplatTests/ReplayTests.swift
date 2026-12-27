@@ -296,12 +296,27 @@ private func depthTolerance(_ f: SplatFrame, x: Int, y: Int, depth: Double) -> D
     try await truncated.next()
   }
   #expect(truncated.consumedFrameCount == 0)
+
+  let golden = fixture("yard-small").deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("depth")
+  for name in ["depth.f32z", "depth.u8z"] {
+    try FileManager.default.copyItem(
+      at: golden.appendingPathComponent(name), to: directory.appendingPathComponent(name))
+  }
+  record["depth"] = ["file": "depth.f32z", "confidence": "depth.u8z", "width": 3, "height": 3]
+  try write(record)
+  let compressed = try BundleReplayFrameSource(bundleDirectory: directory, decodeRGB: false)
+  guard case .frame(let frame) = try await compressed.next() else {
+    Issue.record("Missing compressed frame")
+    return
+  }
+  #expect(frame.depths[2] == Float(4).nextUp && frame.confidence[2] == 2)
 }
 
 #if canImport(AVFoundation) && canImport(CoreGraphics)
   import CoreGraphics
 
-  @Test @MainActor func replayAppleRGBPreservesRowsAndIntegerPixelCentres() throws {
+  @Test(.tags(.appleOnly)) @MainActor func replayAppleRGBPreservesRowsAndIntegerPixelCentres() throws {
     // Distinct colours at the four sampled corners detect vertical flips, channel
     // swaps and half-pixel/resizing filters without any codec error tolerance.
     var pixels = [UInt8](repeating: 0, count: 4 * 4 * 4)
@@ -326,7 +341,7 @@ private func depthTolerance(_ f: SplatFrame, x: Int, y: Int, depth: Double) -> D
     #expect(try ReplayRGB.sample(image: image, width: 2, height: 2) == samples.map { $0.2 })
   }
 
-  @Test @MainActor func replayAppleRGBMatchesSyntheticColorClasses() async throws {
+  @Test(.tags(.appleOnly)) @MainActor func replayAppleRGBMatchesSyntheticColorClasses() async throws {
     let root = fixture("yard-small")
     let truth = try JSONDecoder().decode(
       GroundTruth.self, from: Data(contentsOf: root.appendingPathComponent("ground_truth.json")))

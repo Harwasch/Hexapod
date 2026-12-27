@@ -4,6 +4,21 @@ import XCTest
 @testable import PhoneTrain
 
 final class TrainingPolicyTests: XCTestCase {
+  func testBestAvoidsChunkedScratchOnPrepared4K() throws {
+    let best = PhoneTrainingConfig.best
+    try best.validate()
+    XCTAssertEqual(best.iterations, 5_000)
+    XCTAssertEqual(best.shDegree, 2)
+    let stages = best.resolutionStages()
+    XCTAssertEqual(stages.last?.iterations, 3_000...5_000)
+    // msplat 3.0.0 TrainingPlan switches to chunked scratch below 400 tiles.
+    for stage in stages {
+      let width = 960 / Int(stage.downscaleFactor)
+      let height = 540 / Int(stage.downscaleFactor)
+      XCTAssertGreaterThanOrEqual(((width + 15) / 16) * ((height + 15) / 16), 400)
+    }
+  }
+
   func testBoundaryControlAndCriticalLatch() {
     var control = TrainingControl()
     XCTAssertEqual(control.decision(thermal: 0), .step)

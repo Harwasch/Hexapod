@@ -2,6 +2,11 @@ from __future__ import annotations
 
 import gc
 import os
+
+# Every test starts an app, and building its route tables up front costs ~0.5 s each time
+# (app.main.warm_routes), and freezing the heap per app would keep each test's garbage
+# for the rest of the run; tests/test_startup_warm.py turns it on where it is the subject.
+os.environ.setdefault("API_WARM_START", "false")
 from collections.abc import Generator, Iterator
 
 import boto3
@@ -17,6 +22,7 @@ from app.api.deps import _db
 from app.config import get_settings
 from app.db import make_engine
 from app.main import create_app
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.storage import S3Storage
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL") or get_settings().test_database_url
@@ -25,8 +31,17 @@ TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL") or get_settings().test_d
 # other client's on the same database (`tests/idle_transactions.py`).
 os.environ["PGAPPNAME"] = f"twin-tests-{os.getpid()}"
 TABLES = (
+    "access_log",
+    "deletion_receipts",
+    "place_keys",
+    "support_grants",
+    "usage_events",
+    "browser_sessions",
+    "scenes",
+    "live_gpu_days",
     "scan_entities",
     "ask_runs",
+    "reports",
     "scan_requests",
     "land_research_workers",
     "land_views",
@@ -68,6 +83,8 @@ TABLES = (
     "artifacts",
     "job_steps",
     "jobs",
+    "bundle_segments",
+    "capture_devices",
     "capture_files",
     "captures",
     "plan_revisions",
@@ -109,6 +126,9 @@ def db(engine: Engine) -> Iterator[Session]:
         session.close()
         with engine.begin() as connection:
             connection.execute(text(f"TRUNCATE {', '.join(TABLES)} CASCADE"))
+            # The founder row is migration data (0057); customer accounts are not.
+            connection.execute(text(f"DELETE FROM accounts WHERE id <> '{FOUNDER_ACCOUNT_ID}'"))
+            connection.execute(text("UPDATE accounts SET principal_id = NULL, email = NULL"))
 
 
 #: The bucket the worker's tests write to, inside moto.

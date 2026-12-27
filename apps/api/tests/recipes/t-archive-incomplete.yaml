@@ -1,0 +1,7 @@
+# Normalize finds members the archive left out in no live segment: the phone must resend.
+name: t-archive-incomplete
+version: 1
+description: A shortened archive whose live segments storage lost.
+inputs: []
+stages:
+  - { id: normalize, impl: t_archive_incomplete }

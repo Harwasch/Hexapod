@@ -331,3 +331,28 @@ def test_the_process_exits_0_when_idle(tmp_path: Path) -> None:
     )
     assert process.returncode == 0, process.stderr
     assert "exiting so the machine can stop" in process.stderr
+
+
+def test_production_claims_a_job_queued_while_idle_within_a_few_seconds() -> None:
+    """The API starts a stopped worker when it queues a job, but a worker still in its idle
+    window is only found by its next poll: at the default 30 s ceiling a capture queued
+    four minutes into the window waited up to 30 s to start. The backoff exists so a
+    worker that never exits lets Neon suspend; production's exits after
+    WORKER_IDLE_EXIT_S, and Neon suspends five minutes after its last poll either way, so
+    the slower polls bought nothing there."""
+    import tomllib
+
+    from app.config import REPO_ROOT
+
+    env = tomllib.loads((REPO_ROOT / "fly.toml").read_text())["env"]
+    exit_s = float(env["WORKER_IDLE_EXIT_S"])
+    schedule = [
+        poll_delay(
+            t,
+            idle_s=float(env.get("WORKER_IDLE_S", 2.0)),
+            backoff_after_s=float(env.get("WORKER_IDLE_BACKOFF_AFTER_S", 60.0)),
+            max_s=float(env.get("WORKER_IDLE_MAX_S", 30.0)),
+        )
+        for t in range(int(exit_s))
+    ]
+    assert exit_s > 0 and max(schedule) <= 5.0

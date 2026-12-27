@@ -15,8 +15,6 @@ from typing import Any
 
 import httpx
 import numpy as np
-import pandas as pd
-import pvlib
 from numpy.typing import NDArray
 from pydantic import HttpUrl
 from shapely.geometry import shape
@@ -115,6 +113,8 @@ def horizon_at(azimuth: NDArray[np.float64], request: SolarRequest) -> NDArray[n
 
 
 def diffuse_factors(request: SolarRequest) -> tuple[float, float, float, float]:
+    import pvlib  # Not at module level: pvlib and pandas are ~0.3 s of every API start.
+
     # One-degree midpoint solid-angle quadrature on an isotropic hemisphere. Normalize
     # by the numerical open-sky integral, so an empty horizon is exactly unchanged.
     azimuth = np.arange(0.5, 360, 1.0)[None, :]
@@ -157,6 +157,10 @@ def calculate(
     source_url: str,
     headers: dict[str, str] | None = None,
 ) -> SolarResult:
+    # Not at module level: pvlib and pandas are ~0.3 s of every API start.
+    import pandas as pd
+    import pvlib
+
     longitude, latitude, mapped_area = location(boundary, request)
     source = json.loads(raw)
     header = source.get("header", {})

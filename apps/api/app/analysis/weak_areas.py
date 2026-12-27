@@ -56,15 +56,13 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import shapely
 import shapely.ops
 from numpy.typing import ArrayLike, NDArray
 from pyproj import Transformer
-from rasterio.features import rasterize, shapes
-from rasterio.transform import Affine
 from shapely.geometry import Point as ShapelyPoint
 from shapely.geometry import Polygon
 from shapely.geometry.base import BaseGeometry
@@ -72,6 +70,10 @@ from shapely.geometry.polygon import orient
 from shapely.validation import make_valid
 
 from app.analysis.cell_grid import LATTICE_BASE_M, MAX_LEVEL, REASON_BITS, Plane, covered_mask
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    from rasterio.transform import Affine
 
 Pattern = Literal["nadir", "oblique", "orbit"]
 Point = tuple[float, float]
@@ -182,6 +184,8 @@ def polygon_parts(geometry: BaseGeometry) -> list[Polygon]:
 
 def cell_affine(level_cell: float, i0: int, j0: int) -> Affine:
     # Row k of a plane is j = j0 + k, northward: a positive `e` keeps y increasing.
+    from rasterio.transform import Affine
+
     return Affine(level_cell, 0.0, i0 * level_cell, 0.0, level_cell, j0 * level_cell)
 
 
@@ -305,6 +309,8 @@ def zone_polygons(zone: ZonePlane, *, min_area_m2: float) -> list[Polygon]:
     region by region, holes under the smallest zone filled (a re-scan flies over a pinhole
     of strong cells anyway), simplified by half a cell, parts under `min_area_m2` (and two
     cells) dropped -- regions too small are dropped before any geometry is built."""
+    from rasterio.features import shapes
+
     if not zone.closed.any():
         return []
     cell = zone.cell_m
@@ -486,6 +492,8 @@ def _ranked(polygons: list[Polygon], focus_xy: Point | None) -> list[Polygon]:
 
 def _weak_inside(zone: ZonePlane, polygon: Polygon) -> NDArray[np.bool_]:
     """The zone plane's weak cells whose centres `polygon` holds (rasterize's own rule)."""
+    from rasterio.features import rasterize
+
     nj, ni = zone.weak.shape
     inside: NDArray[np.bool_] = (
         rasterize(
@@ -638,6 +646,8 @@ def cell_patches(
     `plane`'s own weak cells whose centres it holds. With `allowed` (site-frame metres:
     the ground a robot may fly, `site_plane`), every zone is clipped to it before the
     budget is spent, so no zone reaches outside it or into one of its holes."""
+    from rasterio.features import rasterize
+
     zone = zone_plane(plane, mask)
     cell = zone.cell_m
     smoothing = smoothing_cells(zone.level) * cell

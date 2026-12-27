@@ -49,7 +49,15 @@ final class PrepTests: XCTestCase {
     }.joined(separator: "\n")
     try log.write(
       to: root.appendingPathComponent("frames.jsonl"), atomically: true, encoding: .utf8)
-    XCTAssertEqual(try CaptureFrame.read(from: root).count, 2)
+    for name in ["mesh.ply", "coverage.jsonl", "splat.lod"] {
+      try Data("unrelated".utf8).write(to: root.appendingPathComponent(name))
+    }
+    XCTAssertEqual(try CaptureFrame.read(from: root).map(\.index), [0, 1])
+    let dual = Data(
+      #"{"version":2,"mode":"model","format":"hex-capture","frameCount":2,"video":"rgb.mov","frameLog":"frames.jsonl"}"#
+        .utf8)
+    try dual.write(to: root.appendingPathComponent("manifest.json"))
+    XCTAssertEqual(try CaptureFrame.read(from: root).map(\.index), [0, 1])
     try "".write(to: root.appendingPathComponent("frames.jsonl"), atomically: true, encoding: .utf8)
     XCTAssertThrowsError(try CaptureFrame.read(from: root))
   }
@@ -122,6 +130,18 @@ final class PrepTests: XCTestCase {
       bad[index] = value
       XCTAssertThrowsError(try Pose.corrected(bad))
     }
+  }
+
+  func testCompressedSeedsKeepFloat32AndConfidence() throws {
+    var root = URL(fileURLWithPath: #filePath)
+    for _ in 0..<5 { root.deleteLastPathComponent() }
+    let folder = root.appendingPathComponent("Fixtures/depth")
+    let ref = CaptureFrame.Depth(file: "depth.f32z", confidence: "depth.u8z", width: 3, height: 3)
+    let raster = try SeedPoints.decode(ref,
+      depth: Data(contentsOf: folder.appendingPathComponent(ref.file)),
+      confidence: Data(contentsOf: folder.appendingPathComponent(ref.confidence)))
+    XCTAssertEqual(raster.metres[2], Double(Float(4).nextUp))
+    XCTAssertEqual(raster.mask, [0, 0, 2, 0, 1, 1, 0, 0, 2])
   }
 
   func testPlaneBackProjectionConfidenceEdgesAndHalfDepth() throws {

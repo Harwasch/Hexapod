@@ -36,17 +36,21 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 from affine import Affine
 from numpy.typing import NDArray
-from rasterio.features import shapes
 from shapely import make_valid
 from shapely.geometry import MultiPolygon, Polygon, shape
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
 from app.analysis.similarity import centres_in, polygon_parts
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    pass
 
 ACRE_M2 = 4046.8564224
 #: Workable pieces smaller than this are slivers: too small to work as a pass.
@@ -120,6 +124,8 @@ def edge_filled(slope_pct: NDArray[np.floating]) -> NDArray[np.float32]:
 
 def cell_region(mask: NDArray[np.bool_], transform: Affine) -> BaseGeometry:
     """The cells of a mask as one geometry of whole cell squares (in the grid's CRS)."""
+    from rasterio.features import shapes
+
     if not mask.any():
         return Polygon()
     squares = [

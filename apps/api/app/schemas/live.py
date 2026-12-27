@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import ConfigDict, Field, model_validator
@@ -286,3 +286,42 @@ class LiveState(CamelModel):
     cameras: LiveCameras | None
     splat: LiveSplat | None
     train: LiveTrain | None = None
+
+
+LiveMachineState = Literal["up", "starting", "unavailable", "unmanaged"]
+
+
+class LiveWakeRead(CamelModel):
+    """`POST /live/wake`: the room and scene services, as this call left them.
+
+    `starting` means a start is under way (poll again in a few seconds, or just scan: the
+    phone's room join retries until the room answers). `unmanaged` means this deployment
+    does not stop them (development), so there is nothing to wake.
+    """
+
+    room: LiveMachineState
+    services: LiveMachineState
+
+
+class LiveGpuCharge(CamelModel):
+    """Reserve with reserveId before dispatch. Report seconds once with the same settleId."""
+
+    seconds: float = Field(default=0, ge=0, le=3600)
+    calls: int = Field(default=0, ge=0, le=1000)
+    reserve_id: uuid.UUID | None = None
+    settle_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def single_operation(self) -> LiveGpuCharge:
+        if self.reserve_id and (self.settle_id or self.seconds or self.calls):
+            raise ValueError("Reserve separately from reporting GPU time")
+        return self
+
+
+class LiveGpuBudget(CamelModel):
+    """A reserveId request grants one call only on gpu. Otherwise keep the CPU tile."""
+
+    day: date
+    used_seconds: float
+    budget_seconds: float
+    state: Literal["gpu", "capped", "off", "busy"]

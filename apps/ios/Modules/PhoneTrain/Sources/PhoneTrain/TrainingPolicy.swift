@@ -1,6 +1,14 @@
 import Foundation
 import PhoneTrainPrep
 
+public struct TrainingMemoryLimit: Error, CustomStringConvertible, Sendable {
+  public let estimate: Int64
+  public let available: UInt64
+  public var description: String {
+    "TrainingPlan estimate \(estimate) exceeds available memory budget"
+  }
+}
+
 /// Initial measurement budgets, not measured duration promises. Quick targets
 /// roughly two minutes; Best six to eight. Phone reports decide future defaults.
 public struct PhoneTrainingConfig: Codable, Sendable, Equatable {
@@ -22,9 +30,17 @@ public struct PhoneTrainingConfig: Codable, Sendable, Equatable {
     seriousSleepMilliseconds: 100, memoryBudgetFraction: 0.7)
   public static let best = Self(
     iterations: 5_000, maxGaussians: 800_000, shDegree: 2,
-    numDownscales: 2, resolutionSchedule: 1_500, warmupLength: 100, gpuStepTimeoutSeconds: 60,
+    // Quarter scale at 960x540 hits msplat's <400-tile chunked scratch path.
+    // Keep the full-resolution transition at step 3000 and start at half scale.
+    numDownscales: 1, resolutionSchedule: 3_000, warmupLength: 100, gpuStepTimeoutSeconds: 60,
     ssimWeight: 0.2,
     seriousSleepMilliseconds: 100, memoryBudgetFraction: 0.7)
+
+  public func checkMemory(estimate: Int64, available: UInt64) throws {
+    guard Double(estimate) < Double(available) * memoryBudgetFraction else {
+      throw TrainingMemoryLimit(estimate: estimate, available: available)
+    }
+  }
 
   public func validate() throws {
     guard (2...1_000_000).contains(iterations), (0...4).contains(shDegree),

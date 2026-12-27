@@ -1,0 +1,210 @@
+import json
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+import capture_bundle
+import model_scan
+from contracts import StageContext
+from plan import plan_recipe
+from recipe import load_recipe
+
+
+def test_split_is_disjoint_and_keeps_exact_camera(tmp_path: Path) -> None:
+    frames = tmp_path / "frames"
+    held = tmp_path / "held"
+    held.mkdir()
+    frames.mkdir()
+    rows: list[dict[str, Any]] = []
+    for i in range(20):
+        file = f"still_{i:08d}.jpg"
+        (tmp_path / file).write_text(str(i))
+        rows.append({"frame": {"timestamp": i + 0.3, "index": i, "intrinsics": [i]}, "file": file})
+    bundle = capture_bundle.Bundle(tmp_path, {}, [], [], None, tuple(rows))
+    meta = model_scan.partition(bundle, frames, held)
+    assert meta["arkit"][0]["timestamp"] == 0
+    assert [f["index"] for f in meta["arkit"]] == list(range(18))
+    assert {int(p.read_text()) for p in frames.iterdir()} == set(range(20)) - {5, 15}
+    assert json.loads((held / "cameras.json").read_text()) == [
+        {**rows[i]["frame"], "file": rows[i]["file"]} for i in [5, 15]
+    ]
+    plan = plan_recipe(load_recipe("model-reconstruct"))
+    assert [s.id for s in plan.stages] == ["normalize", "pose", "mesh"]
+    assert "holdout" not in dict(plan.stages[1].inputs)
+    assert "holdout" in dict(plan.stages[2].inputs)
+    with pytest.raises(ValueError, match="eleven"):
+        model_scan.partition(capture_bundle.Bundle(tmp_path, {}, [], [], None), frames, held)
+
+
+def test_fallback_undistorts_before_dense_mesh(tmp_path: Path) -> None:
+    commands: list[list[str]] = []
+
+    class Stub:
+        work_dir = tmp_path
+        attempt = 1
+
+        def log(self, message: str) -> None:
+            pass
+
+        def input(self, name: str) -> Path:
+            return tmp_path / name
+
+        def param(self, name: str, default: Any = None) -> Any:
+            return default
+
+        def run(self, argv: list[str]) -> None:
+            commands.append(argv)
+
+    assert model_scan.openmvs(cast(StageContext, Stub())) == tmp_path / "atlas.obj"
+    assert [cmd[0] for cmd in commands] == [
+        "colmap",
+        "InterfaceCOLMAP",
+        "DensifyPointCloud",
+        "ReconstructMesh",
+        "RefineMesh",
+        "TextureMesh",
+    ]
+    assert commands[0][1] == "image_undistorter"
+    assert commands[0][commands[0].index("--output_path") + 1] == str(tmp_path)
+    assert "8192" in commands[-1]
+    # model-reconstruct keeps full-resolution depth, refinement and texture.
+    for command in commands[2], commands[4], commands[5]:
+        assert command[command.index("--resolution-level") + 1] == "0"
+
+
+def test_fast_surface_is_capped_as_built_and_fills_holes_before_fusing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import numpy as np
+
+    import fill_depth
+
+    np.savez(tmp_path / "lidar.npz", empty=np.zeros(1))
+    steps: list[Any] = []
+    params: dict[str, Any] = {
+        "fill_lidar": True,
+        "surface_triangles": 1_000_000,
+        "refine": False,
+        "threads": 8,
+    }
+
+    class Stub:
+        work_dir = tmp_path
+        attempt = 1
+
+        def log(self, message: str) -> None:
+            pass
+
+        def has_input(self, name: str) -> bool:
+            return (tmp_path / name).exists()
+
+        def input(self, name: str) -> Path:
+            return tmp_path / name
+
+        def param(self, name: str, default: Any = None) -> Any:
+            return params.get(name, default)
+
+        def run(self, argv: list[str]) -> None:
+            steps.append(argv)
+            if argv[0] == "ReconstructMesh":
+                (tmp_path / "surface.ply").write_text("surface")
+
+    def fill(*_: Any) -> dict[str, float]:
+        steps.append(["fill"])
+        return {}
+
+    monkeypatch.setattr(fill_depth, "fill", fill)
+    model_scan.openmvs(cast(StageContext, Stub()))
+    assert [step[0] for step in steps] == [
+        "colmap",
+        "InterfaceCOLMAP",
+        "DensifyPointCloud",
+        "fill",
+        "DensifyPointCloud",
+        "ReconstructMesh",
+        "TextureMesh",
+    ]
+    estimate, fuse, surface = steps[2], steps[4], steps[5]
+    assert estimate[estimate.index("--fusion-mode") + 1] == "1"
+    # The fusing run loads the filled maps: no new estimate, no second filter.
+    assert "--fusion-mode" not in fuse
+    assert fuse[fuse.index("--geometric-iters") + 1] == "0"
+    assert fuse[fuse.index("--postprocess-dmaps") + 1] == "0"
+    assert surface[surface.index("--target-face-num") + 1] == "1000000"
+    assert surface[-2:] == ["--max-threads", "8"]
+    assert (tmp_path / "high.ply").read_text() == "surface"
+
+    # A phone without LiDAR takes the plain path; refinement keeps the triangle ceiling.
+    (tmp_path / "lidar.npz").unlink()
+    params["refine"] = True
+    steps.clear()
+    model_scan.openmvs(cast(StageContext, Stub()))
+    assert [step[0] for step in steps].count("DensifyPointCloud") == 1
+    refine = steps[4]
+    assert refine[0] == "RefineMesh" and refine[refine.index("--max-face-area") + 1] == "0"
+
+
+def test_mesh_reports_real_commands_and_publishes_native_glb(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    import live
+    import live_payload
+    from artifacts import ArtifactDecl
+
+    commands: list[tuple[str, int, int]] = []
+
+    def run(ctx: StageContext, argv: list[str]) -> None:
+        phase = live.latest(ctx.log_path.read_text())["model"]
+        commands.append((phase["phase"], phase["done"], phase["total"]))
+        if argv[0] == "blender":
+            (ctx.output("scene") / "native.glb").write_bytes(b"glTF-native")
+        if argv[0] == "gltfpack":
+            Path(argv[argv.index("-o") + 1]).write_bytes(b"compressed")
+        if "refine.py" in argv[1]:
+            scores = ctx.output("scene") / "scores"
+            scores.mkdir()
+            (scores / "iterations.jsonl").write_text('{"psnr":30,"lpips":0.1}')
+
+    monkeypatch.setattr(StageContext, "run", run)
+    ctx = StageContext(
+        recipe="model-reconstruct",
+        run_id="test",
+        stage_id="mesh",
+        impl="textured_mesh",
+        params={},
+        attempt=2,
+        gpu_tier="l4",
+        out_dir=tmp_path / "out",
+        work_dir=tmp_path,
+        checkpoint_dir=tmp_path / "checkpoint",
+        log_path=tmp_path / "log.txt",
+        checkpoint_key="key",
+        attempts_path=tmp_path / "attempts.json",
+        _inputs={key: tmp_path / key for key in ("frames", "poses", "holdout")},
+        _produces={
+            "scene": ArtifactDecl("scene", kind="dir"),
+            "model.glb": ArtifactDecl("model.glb"),
+        },
+    )
+    model_scan.reconstruct(ctx)
+    assert commands == [
+        *(("mesh", i, 5) for i in range(5)),
+        ("texture", 0, 1),
+        ("materials", 0, 1),
+        *(("export", i, 5) for i in range(5)),
+    ]
+    assert ctx.output("model.glb").read_bytes() == b"glTF-native"
+
+    class Transfer:
+        def get(self, key: str, target: Path) -> int:
+            assert key == "key/live/telemetry.json"
+            target.write_bytes((ctx.checkpoint_dir / "live/telemetry.json").read_bytes())
+            return target.stat().st_size
+
+    request = SimpleNamespace(impl=ctx.impl, params={}, checkpoint_key="key", checkpoint_every_s=60)
+    assert live_payload.Poller().poll(request, Transfer(), tmp_path, 0) == [
+        ("model", {"phase": "export", "done": 4, "total": 5, "attempt": 2})
+    ]

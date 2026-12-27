@@ -321,6 +321,7 @@ class S3Storage:
         upload_id: str,
         part_number: int,
         *,
+        content_length: int | None = None,
         expires_in: int = DEFAULT_EXPIRES_IN,
     ) -> str:
         """Presign exactly one part.
@@ -336,6 +337,7 @@ class S3Storage:
                 "Key": key,
                 "UploadId": upload_id,
                 "PartNumber": part_number,
+                **({"ContentLength": content_length} if content_length is not None else {}),
             },
             ExpiresIn=expires_in,
         )

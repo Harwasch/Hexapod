@@ -113,12 +113,11 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import shapely
 from numpy.typing import NDArray
-from rasterio.features import rasterize, shapes
 from shapely.geometry import MultiPolygon, Polygon, shape
 from shapely.geometry.polygon import orient
 from shapely.validation import make_valid
@@ -131,6 +130,10 @@ from app.analysis.weak_areas import (
     cell_affine,
     polygon_parts,
 )
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    pass
 
 POLICY = "change-v1"
 #: The threshold's multiple of the combined standard deviation (module docstring).
@@ -978,6 +981,8 @@ def change_areas(planes: ChangePlanes, projection: SiteProjection) -> list[AreaS
     lowered first, then insufficient, largest first within each (unchanged cells are
     counted in `planes`, not outlined). Each area's numbers are of its own cells (its
     region's, at `planes.level`)."""
+    from rasterio.features import rasterize, shapes
+
     codes = group_codes(planes)
     if not codes.any():
         return []

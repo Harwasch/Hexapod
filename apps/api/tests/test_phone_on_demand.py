@@ -2,6 +2,8 @@
 
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 
 import boto3
@@ -9,7 +11,7 @@ import pytest
 from fastapi import BackgroundTasks, Request
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.deps import _db
 from app.api.v1 import captures as capture_routes
@@ -23,6 +25,9 @@ from app.schemas.job import JobCreate
 from app.services import capture_bundles, captures, jobs, phone_access, recipes, worker_wake
 from app.services.errors import ConflictError
 from app.storage import S3Storage, get_storage
+from app.worker.claim import anything_claimable
+from app.worker.config import WorkerConfig
+from app.worker.loop import Worker
 from tests.conftest import WORKER_BUCKET
 from tests.test_phone_app_access import ADMIN, PHONE, settings
 
@@ -36,9 +41,9 @@ def app_client(db: Session, storage: S3Storage) -> Iterator[TestClient]:
         yield client
 
 
-def upload(client: TestClient) -> str:
+def upload(client: TestClient, scan: uuid.UUID | None = None) -> str:
     capture = client.put(
-        f"/api/v1/captures/bundles/{uuid.uuid4()}",
+        f"/api/v1/captures/bundles/{scan or uuid.uuid4()}",
         headers=PHONE,
         json={"name": "Stored phone scan", "kind": "video"},
     ).json()
@@ -81,9 +86,9 @@ def test_phone_upload_waits_for_refine_and_double_press_recovers_job(
     cid = upload(app_client)
     detail = app_client.get(f"/api/v1/captures/{cid}", headers=PHONE).json()
     assert detail["status"] == "not-started"  # Existing stored/unprocessed state.
-    assert len(detail["jobs"]) == int(automatic)
-    assert db.scalar(select(func.count()).select_from(Job)) == int(automatic)
-    assert wake.call_count == int(automatic)
+    assert len(detail["jobs"]) == 0
+    assert db.scalar(select(func.count()).select_from(Job)) == 0
+    assert wake.call_count == 0
 
     url = f"/api/v1/captures/{cid}/process-bundle"
     first = app_client.post(url, headers=PHONE)
@@ -102,7 +107,7 @@ def test_phone_upload_waits_for_refine_and_double_press_recovers_job(
 
 @pytest.mark.parametrize("automatic", [False, True])
 @pytest.mark.parametrize("origin", ["phone-key", "desktop"])
-def test_upload_completion_dispatches_only_when_opted_in(
+def test_upload_completion_never_dispatches_without_build(
     monkeypatch: pytest.MonkeyPatch, automatic: bool, origin: str
 ) -> None:
     capture = Capture(
@@ -128,7 +133,7 @@ def test_upload_completion_dispatches_only_when_opted_in(
         BackgroundTasks(),
     )
     assert result is read
-    assert process.call_count == wake.call_count == int(automatic and origin == "phone-key")
+    assert process.call_count == wake.call_count == 0
 
 
 def test_on_demand_locks_before_creating_and_preserves_legacy_job_ids(
@@ -294,7 +299,7 @@ def test_cloud_refine_gate_distinguishes_phone_and_admin(
         request_for_refine(credential, header),
         Settings(_env_file=None, phone_upload_auto_process=automatic),
     )
-    if credential == "phone" and not automatic and header != "1":
+    if credential == "phone" and header != "1":
         with pytest.raises(ConflictError, match="Update the app to refine in the cloud"):
             capture_routes.process_bundle(*args)
         process.assert_not_called()
@@ -358,3 +363,266 @@ def test_phone_gate_blocks_legacy_automatic_requests(
     accepted = app_client.post(url, headers={**PHONE, "X-Hex-Refine": "1"}, json=payload)
     assert accepted.status_code == 202, accepted.text
     assert db.scalar(select(func.count()).select_from(Job)) == 1
+
+
+@pytest.mark.parametrize(
+    "quality,before", [("fast", True), ("fast", False), ("high", False), ("max", True)]
+)
+def test_scan_build(app_client: TestClient, db: Session, quality: str, before: bool) -> None:
+    import secrets
+
+    config = app_client.app.state.settings  # type: ignore[attr-defined]
+    config.livekit_api_key = secrets.token_hex(10)
+    config.livekit_api_secret = secrets.token_hex(32)
+    config.livekit_url = "ws://localhost"
+    scan = uuid.uuid4()
+    root = "/api/v1/scenes"
+    grant = app_client.post(
+        root + "/phone", headers=PHONE, json={"name": "Room", "scanId": str(scan)}
+    )
+    path = root + "/" + grant.json()["sceneId"]
+    data = {"quality": quality, "keepImproving": True}
+    url = path + "/build"
+    assert app_client.post(url, headers=PHONE, json=data).status_code == 409
+    stop = f"{root}/phone/{scan}/stop"
+    stopped = app_client.post(stop, headers=PHONE).json()
+    assert stopped["stoppedAt"] and stopped["quality"] is None
+    assert app_client.post(stop, headers=PHONE).json() == stopped
+    if before:
+        assert app_client.post(url, headers=PHONE, json=data).status_code == 200
+    assert not db.scalar(select(Job))
+    cid = upload(app_client, scan)
+    if not before:
+        assert not db.scalar(select(Job))
+    result = app_client.post(url, headers=ADMIN, json=data)
+    assert result.status_code == 200, result.text
+    assert result.json()["keepImproving"] and result.json()["captureId"] == cid
+    assert app_client.post(url, headers=PHONE, json=data).json() == result.json()
+    if quality == "fast":
+        # Fast buys only the CPU full-resolution pass, even with Keep improving on, and
+        # it is not the scan's GPU build.
+        job = db.scalars(select(Job)).one()
+        assert job.recipe == "photo-fullres" and job.recipe_version == "1"
+        assert job.id == uuid.uuid5(uuid.UUID(cid), "photo-fullres")
+        assert result.json()["buildJobId"] is None
+    else:
+        assert (
+            app_client.post(
+                url, headers=ADMIN, json={**data, "quality": "max" if quality != "max" else "fast"}
+            ).status_code
+            == 409
+        )
+        job = db.scalars(select(Job)).one()
+        assert str(job.id) == result.json()["buildJobId"]
+        assert job.recipe_version == "18"
+        assert job.params["normalize"]["capture_bundle"]
+        if quality == "max":
+            assert job.params["train"]["budget_mode"] == "gpu-max"
+            assert job.params["train"]["data_factor"] == 1
+    foreign = app_client.post(
+        root, headers=ADMIN, json={"name": "Other", "scanId": str(uuid.uuid4())}
+    ).json()
+    assert (
+        app_client.post(root + "/" + foreign["id"] + "/build", headers=PHONE, json=data).status_code
+        == 401
+    )
+
+
+def test_phone_room_resume_at_budget_and_ownership(app_client: TestClient) -> None:
+    import secrets
+
+    config = app_client.app.state.settings  # type: ignore[attr-defined]
+    config.livekit_api_key = secrets.token_hex(10)
+    config.livekit_api_secret = secrets.token_hex(32)
+    config.livekit_url = "ws://localhost"
+    config.api_phone_daily_captures = 1
+    root = "/api/v1/scenes"
+    scan = uuid.uuid4()
+    data = {"name": "Room", "scanId": str(scan)}
+    start = root + "/phone"
+    first = app_client.post(start, headers=PHONE, json=data)
+    assert first.status_code == 201
+    again = app_client.post(start, headers=PHONE, json=data)
+    assert again.status_code == 201
+    assert again.json()["identity"] == first.json()["identity"]
+    assert again.json()["sceneId"] == first.json()["sceneId"]
+    assert bool(again.json()["token"] != first.json()["token"])
+    another = {"name": "Other", "scanId": str(uuid.uuid4())}
+    assert app_client.post(start, headers=PHONE, json=another).status_code == 409
+    roster = root + "/" + first.json()["sceneId"] + "/sensors"
+    assert len(app_client.get(roster, headers=ADMIN).json()) == 1
+    # A room must not consume its own archive's last slot.
+    upload(app_client, scan)
+    assert app_client.post(start, headers=PHONE, json=data).status_code == 201
+    assert app_client.post(start, headers=PHONE, json=another).status_code == 409
+    assert app_client.post(start, headers=ADMIN, json=another).status_code == 201
+    assert app_client.post(start, headers=PHONE, json=another).status_code == 401
+    sid = first.json()["identity"].split(":")[1]
+    assert app_client.delete(roster + "/" + sid, headers=ADMIN).status_code == 204
+    assert app_client.post(start, headers=PHONE, json=data).status_code == 409
+
+
+def test_phone_room_creation_respects_existing_capture_budget(app_client: TestClient) -> None:
+    import secrets
+
+    config = app_client.app.state.settings  # type: ignore[attr-defined]
+    config.livekit_api_key = secrets.token_hex(10)
+    config.livekit_api_secret = secrets.token_hex(32)
+    config.livekit_url = "ws://localhost"
+    config.api_phone_daily_captures = 1
+    upload(app_client)
+    payload = {"name": "Room", "scanId": str(uuid.uuid4())}
+    assert app_client.post("/api/v1/scenes/phone", headers=PHONE, json=payload).status_code == 409
+
+
+@pytest.mark.parametrize("tier", ["high", "max"])
+def test_upgrade_preserves_fast_until_the_exact_job_completes(
+    app_client: TestClient, db: Session, tier: str
+) -> None:
+    from app.models.base import utcnow
+    from app.models.scene import Scene, SceneScan
+
+    place = Scene(name="Archive", phone_owned=True)
+    db.add(place)
+    db.flush()
+    scan = SceneScan(scene_id=place.id, quality="fast", stopped_at=utcnow())
+    db.add(scan)
+    db.commit()
+    path = f"/api/v1/scenes/{place.id}"
+    payload = {"quality": tier, "keepImproving": False, "scanId": str(scan.id)}
+
+    def request() -> Any:
+        return app_client.post(path + "/build", headers=ADMIN, json=payload)
+
+    assert request().status_code == 409
+    assert db.scalar(select(Job)) is None
+    cid = upload(app_client, scan.id)
+    previous = Job(
+        capture_id=uuid.UUID(cid),
+        recipe="photo-reconstruct",
+        recipe_version="18",
+        status=RunStatus.COMPLETE,
+    )
+    db.add(previous)
+    db.flush()
+    scan.build_job_id = previous.id
+    db.commit()
+    for _ in range(2):
+        response = request()
+        assert response.status_code == 200, response.text
+        head = response.json()
+        assert head["quality"] == "fast" and head["buildJobId"] == str(previous.id)
+        assert head["upgradeQuality"] == tier
+    assert (
+        app_client.post(
+            path + "/build",
+            headers=ADMIN,
+            json={**payload, "quality": "max" if tier == "high" else "high"},
+        ).status_code
+        == 409
+    )
+    job = db.scalars(select(Job).where(Job.id != previous.id)).one()
+    assert job.capture_id == previous.capture_id
+    assert job.params == recipes.scan_params(tier)
+    job.status = RunStatus.ERROR
+    db.commit()
+    current = app_client.get(path, headers=ADMIN).json()
+    assert (
+        current["buildJobId"] == str(previous.id)
+        and current["quality"] == "fast"
+        and current["upgradeQuality"] is None
+    )
+    assert request().status_code == 200
+    retry = db.scalars(select(Job).where(Job.status == RunStatus.NOT_STARTED)).one()
+    assert retry.id != job.id
+    job.status = RunStatus.COMPLETE
+    db.commit()
+    db.expire_all()
+    assert app_client.get(path, headers=ADMIN).json()["quality"] == "fast"
+    retry.status = RunStatus.COMPLETE
+    db.commit()
+    db.expire_all()
+    result = app_client.get(path + "/snapshot", headers=ADMIN).json()["scene"]
+    assert result["quality"] == tier and result["buildJobId"] == str(retry.id)
+    assert result["upgradeQuality"] is None
+    assert db.get(Job, previous.id) is not None
+
+
+@pytest.mark.parametrize(
+    "tier,outcome,late_callback",
+    [
+        ("high", RunStatus.COMPLETE, False),
+        ("high", RunStatus.ERROR, False),
+        ("max", RunStatus.CANCELLED, True),
+    ],
+)
+def test_upgrade_waits_for_fast_photo(
+    app_client: TestClient,
+    db: Session,
+    sessions: sessionmaker[Session],
+    storage: S3Storage,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tier: str,
+    outcome: RunStatus,
+    late_callback: bool,
+) -> None:
+    from app.models.base import utcnow
+    from app.models.scene import Scene, SceneScan, Sensor
+    from app.services import scan_build
+
+    place = Scene(name="Archive", phone_owned=True)
+    db.add(place)
+    db.flush()
+    sensor = Sensor(scene_id=place.id, name="Phone", kind="phone", simulated=False)
+    db.add(sensor)
+    db.flush()
+    scan = SceneScan(scene_id=place.id, sensor_id=sensor.id, stopped_at=utcnow())
+    db.add(scan)
+    db.commit()
+    path = f"/api/v1/scenes/{place.id}"
+    payload = {"quality": "fast", "keepImproving": False, "scanId": str(scan.id)}
+    assert app_client.post(path + "/build", headers=PHONE, json=payload).status_code == 200
+    payload["quality"] = tier
+    with monkeypatch.context() as patch:
+        if late_callback:
+            patch.setattr(scan_build, "archive_ready", Mock())
+        cid = uuid.UUID(upload(app_client, scan.id))
+    if late_callback:
+        # Upgrade wins the scan lock after the file commits but before archive_ready.
+        assert app_client.post(path + "/build", headers=ADMIN, json=payload).status_code == 200
+        scan_build.archive_ready(db, cid, BackgroundTasks())
+        db.commit()
+    photo = db.scalars(select(Job)).one()
+    assert photo.id == uuid.uuid5(cid, "photo-fullres")
+    worker = Worker(sessions, storage, WorkerConfig(workdir_root=tmp_path))
+    for status in (RunStatus.NOT_STARTED, RunStatus.IN_PROGRESS):
+        db.expire_all()
+        assert photo.status == status
+        result = app_client.post(path + "/build", headers=ADMIN, json=payload)
+        assert result.status_code == 200, result.text
+        assert result.json()["upgradeQuality"] == tier
+        assert result.json()["quality"] == "fast" and result.json()["buildJobId"] is None
+        assert scan.upgrade_job_id is None
+        assert db.scalars(select(Job)).one() == photo
+        assert worker.claim() == (photo.id if status == RunStatus.NOT_STARTED else None)
+
+    photo.status = outcome
+    db.commit()
+    assert anything_claimable(db)
+    # A fresh worker picks up the request even if the first one stopped after the pass.
+    next_worker = Worker(sessions, storage, WorkerConfig(workdir_root=tmp_path))
+    job_id = next_worker.claim()
+    assert job_id and job_id != photo.id
+    db.expire_all()
+    job = db.get(Job, job_id)
+    assert job and job.capture_id == cid and job.recipe == "photo-reconstruct"
+    assert job.params == recipes.scan_params(tier)
+    assert scan.upgrade_job_id == job.id and scan.build_job_id is None and scan.quality == "fast"
+    job.status = RunStatus.COMPLETE
+    db.commit()
+    db.expire_all()
+    result = app_client.get(path, headers=ADMIN).json()
+    assert result["quality"] == tier and result["buildJobId"] == str(job_id)
+    assert result["upgradeQuality"] is None
+    assert next_worker.claim() is None

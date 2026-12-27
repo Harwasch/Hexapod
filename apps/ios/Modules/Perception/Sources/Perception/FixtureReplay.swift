@@ -217,7 +217,7 @@ public struct FakePerception: PerceptionServing {
         Button("Replay yard fixture") {
           Task {
             guard let directory else {
-              result = "Select a fixture directory in the debug menu"
+              result = "No fixture"
               return
             }
             do {

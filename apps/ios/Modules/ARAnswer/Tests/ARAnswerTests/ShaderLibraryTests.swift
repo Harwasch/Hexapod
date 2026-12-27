@@ -5,7 +5,7 @@
 
   @testable import ARAnswer
 
-  @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires a Metal device"))
+  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires a Metal device"))
   func packageContainsSubjectHighlightComputeFunction() throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let library = try device.makeDefaultLibrary(bundle: .module)

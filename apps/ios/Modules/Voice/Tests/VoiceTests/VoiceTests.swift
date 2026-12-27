@@ -39,3 +39,13 @@ import Testing
   #expect(oldSteps.allSatisfy { !$0.isFinal })
   #expect(steps == FakeVoice.treeScript)
 }
+
+@Test func meterUsesOnlyInputChannelAndDropsPreviousUtterances() {
+  let meter = VoiceMeter()
+  for _ in 0..<16 { meter.receive([0.25, 1, -0.25, 1], frames: 2, stride: 2) }
+  #expect(meter.snapshot() == Array(repeating: 0.5, count: 14))
+  meter.receive([.nan, 0], frames: 2, stride: 1)
+  #expect(meter.snapshot().last == 0)
+  meter.reset()
+  #expect(meter.snapshot() == Array(repeating: 0, count: 14))
+}

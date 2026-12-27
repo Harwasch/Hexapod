@@ -55,7 +55,7 @@
             Int(
               model.replacingOccurrences(of: "iPhone", with: "").split(separator: ",").first ?? "")
             ?? 0
-          let semantics: ARConfiguration.FrameSemantics = [.sceneDepth, .smoothedSceneDepth]
+          let semantics: ARConfiguration.FrameSemantics = .sceneDepth
           guard model.hasPrefix("iPhone"), generation >= 16,
             ARWorldTrackingConfiguration.isSupported,
             ARWorldTrackingConfiguration.supportsFrameSemantics(semantics)
@@ -139,9 +139,7 @@
             pixel,
             withPresentationTime: CMTime(value: Int64((timestamp * 1e9).rounded()), timescale: 1_000_000_000))
         else { throw video?.error ?? CaptureError.recordingFailed }
-        let raw = try writeDepth(frame.sceneDepth, prefix: "depth", directory: bundle.directory)
-        let smoothed = try writeDepth(
-          frame.smoothedSceneDepth, prefix: "smooth", directory: bundle.directory)
+        let raw = try writeDepth(frame.sceneDepth, directory: bundle.directory)
         let tracking: String
         switch frame.camera.trackingState {
         case .normal: tracking = "normal"
@@ -159,12 +157,12 @@
           CaptureFrame(
             index: index, timestamp: timestamp, transform: transform,
             intrinsics: intrinsics, imageWidth: width, imageHeight: height, trackingState: tracking,
-            depth: raw, smoothedDepth: smoothed))
+            depth: raw))
         index += 1
       } catch { fail(error) }
     }
 
-    private func writeDepth(_ depth: ARDepthData?, prefix: String, directory: URL) throws
+    private func writeDepth(_ depth: ARDepthData?, directory: URL) throws
       -> DepthReference?
     {
       guard let depth else { return nil }
@@ -172,36 +170,14 @@
       let map = depth.depthMap
       let w = CVPixelBufferGetWidth(map)
       let h = CVPixelBufferGetHeight(map)
-      guard CVPixelBufferGetPixelFormatType(map) == kCVPixelFormatType_DepthFloat32,
-        CVPixelBufferGetPixelFormatType(confidence) == kCVPixelFormatType_OneComponent8,
-        CVPixelBufferGetWidth(confidence) == w, CVPixelBufferGetHeight(confidence) == h
-      else { throw CaptureError.unsupported }
-      CVPixelBufferLockBaseAddress(map, .readOnly)
-      CVPixelBufferLockBaseAddress(confidence, .readOnly)
-      defer {
-        CVPixelBufferUnlockBaseAddress(map, .readOnly)
-        CVPixelBufferUnlockBaseAddress(confidence, .readOnly)
-      }
-      guard let base = CVPixelBufferGetBaseAddress(map),
-        let conf = CVPixelBufferGetBaseAddress(confidence)
-      else { throw CaptureError.incomplete }
-      var values = Data(capacity: w * h * 2)
-      var confidences = Data(capacity: w * h)
-      for y in 0..<h {
-        let row = base.advanced(by: y * CVPixelBufferGetBytesPerRow(map)).assumingMemoryBound(
-          to: Float.self)
-        for x in 0..<w {
-          var bits = Float16(row[x]).bitPattern.littleEndian
-          withUnsafeBytes(of: &bits) { values.append(contentsOf: $0) }
-        }
-        confidences.append(
-          conf.advanced(by: y * CVPixelBufferGetBytesPerRow(confidence)).assumingMemoryBound(
-            to: UInt8.self), count: w)
-      }
-      let name = String(format: "%@_%08d", prefix, index)
-      try values.write(to: directory.appendingPathComponent(name + ".f16"))
-      try confidences.write(to: directory.appendingPathComponent(name + ".u8"))
-      return DepthReference(file: name + ".f16", confidence: name + ".u8", width: w, height: h)
+      let values = try DepthCodec.depth.encode(map, width: w, height: h)
+      let mask = try DepthCodec.confidence.encode(confidence, width: w, height: h)
+      let name = String(format: "depth_%08d", index)
+      let ref = DepthReference(file: name + DepthCodec.depth.suffix,
+        confidence: name + DepthCodec.confidence.suffix, width: w, height: h)
+      try values.write(to: directory.appendingPathComponent(ref.file))
+      try mask.write(to: directory.appendingPathComponent(ref.confidence))
+      return ref
     }
 
     public func session(_ session: ARSession, didFailWithError error: Error) { fail(error) }

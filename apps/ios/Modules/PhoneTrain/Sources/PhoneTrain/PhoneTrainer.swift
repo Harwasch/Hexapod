@@ -174,11 +174,7 @@
         }
         if session == nil {
           let estimate = try Self.estimatedPeak(dataset: dataset, config: config)
-          guard Double(estimate) < Double(os_proc_available_memory()) * config.memoryBudgetFraction
-          else {
-            throw PrepError.invalid(
-              "TrainingPlan estimate \(estimate) exceeds available memory budget")
-          }
+          try config.checkMemory(estimate: estimate, available: UInt64(os_proc_available_memory()))
           var native = TrainingConfig()
           native.iterations = config.iterations
           native.shDegree = config.shDegree

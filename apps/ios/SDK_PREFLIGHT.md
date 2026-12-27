@@ -234,3 +234,153 @@ See [Build B compile self-audit](BUILD_B_REPORT.md#compile-self-audit) for the
 complete Apple-only source inventory and SDK ownership checks. The final local
 gates cover PhoneTrain, LiveSplat, Upload, App support, CI scripts and formatting.
 Apple compilation and physical-device acceptance remain required.
+
+## Live Reality room publisher · 2026-12-19
+
+The app target links LiveKit Swift 2.9.0 through XcodeGen. Linux tests cover the
+local LiveLink package, Upload, and AppSupport. The app-only publisher has had
+a Swift syntax parse and source review. Apple SDK type checking, physical camera
+capture and device throughput still need an iOS build.
+
+- `App/SharedSessionRecorder.swift` starts the publisher after writer admission.
+  `ScanIngress` admits the archive first. A waiting room can request one owned
+  snapshot. Observe keeps the room after Stop. Dismissal, replacement and
+  failure cancel it. AreaCapture owns a RealityKit object-capture session without this
+  ARFrame feed and has no room publisher.
+- `App/RoomPublisher.swift` uses the configured API root and phone credential.
+  Device operation needs HTTPS and a reachable secure WebSocket endpoint.
+  No microphone or second camera session is opened. The
+  [buffer track](https://github.com/livekit/client-sdk-swift/blob/2.9.0/Sources/LiveKit/Track/Capturers/BufferCapturer.swift)
+  is started and fed a CVPixelBuffer before publication so dimensions can resolve.
+  Check negotiated dimensions, colour, orientation and frame cadence on 4K and
+  fallback formats. Exercise Scan → Watch → Auto during a still and interruption.
+- The [room delegate](https://github.com/livekit/client-sdk-swift/blob/2.9.0/Sources/LiveKit/Protocols/RoomDelegate.swift)
+  accepts pins only from viewer identities. Its only shared mutable field is lock
+  protected. Inspect reconnect, disconnection at Stop, and thermal pressure on
+  device. Confirm the original archive, resumable parts and relaunch identity when
+  LiveKit is unreachable. New uploads reuse the capture directory UUID. Existing
+  upload state always wins on resume.
+
+## Live Reality · 2026-12-19
+
+Source review from `03def5e94` through the integrated tracks. Linux exercises
+LiveLink, Upload and AppSupport. The following Apple paths still need Xcode,
+the pinned LiveKit dependency and a LiDAR device.
+
+| File in apps/ios                                                                            | API and check                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| App/RoomPublisher.swift and App/RoomPreview.swift                                           | ARFrame timestamps, capturedImage, ARCamera transform, intrinsics and imageResolution, sceneDepth.depthMap, ARMeshAnchor transform, geometry faces and vertices, Metal buffer contents, offsets, formats, strides and 16/32-bit indices. Check simd_quatf and SIMD matrix orientation. Verify CoreVideo planar luma and DepthFloat32 locks, base addresses and row bytes. Check CIImage, CGAffineTransform, CIContext.jpegRepresentation, sRGB CGColorSpace and ImageIO lossy quality bridging. Compile RoomDelegate data callback with EncryptionType, RemoteParticipant identity, Room connect/disconnect, ConnectOptions, LocalParticipant publish, DataPublishOptions destinations, Dimensions, BufferCaptureOptions, LocalVideoTrack.createBufferTrack/start, BufferCapturer.capture, VideoEncoding, VideoPublishOptions and VideoCodec.vp8. Check permission failure, task cancellation, rotation and timing with two peers. |
+| App/ARCameraView.swift                                                                      | ARSessionDelegate frame delivery to the bounded preview mailbox during Quick training.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| App/SharedSessionRecorder.swift                                                             | MainActor preview task, AR session continuity, directory UUID and cancellation on replacement, failure and teardown.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| App/Support/ScanRecordingWorker.swift                                                       | Archive admission under NSLock and synchronous preview handoff outside the lock. Verify preview survives Stop and no further frames reach the archive.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| App/CameraActions.swift                                                                     | MainActor observation state and training camera policy on interruption, background and a subsequent scan.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| App/CameraScreen.swift                                                                      | SwiftUI conditional views, id, sheet transitions, eye symbol, screen-awake policy and Fast training presentation.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| App/ScanQualitySheet.swift                                                                  | SwiftUI State, scenePhase, ForEach, Toggle, accessibility traits, Material, task and onChange. Check URLSession async stop/build responses, retry, site selection, remote decisions and cancellation.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| App/TrainingScreen.swift                                                                    | SwiftUI task and Quick start only while choosing. Check repeated appearance and cancellation.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| App/Support/CaptureUploadQueue.swift and Modules/Upload/Sources/Upload/BundleUploader.swift | UUID forwarding to the upload request. Verify URLSession background restoration and scan association without changing archive contents.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| UITests/HexUITests.swift                                                                    | XCUIApplication switches, descendants, accessibility identifiers, quality selection and result waits. Run fixture and device flows separately.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+
+In `App/RoomPublisher.swift`, interrupt URLSession after admission and
+interrupt Room.connect before publication. Verify that retries reuse the scan
+UUID, that Task.sleep(for:) cancels on teardown and that the preview makes
+no copies while waiting for network, user input or backoff. Denied requests
+stop without retry. Check the first remote sensor identity across a lost response.
+
+The camera and mesh publisher is guarded by iOS, ARKit and LiveKit imports.
+Validate package linkage, Swift concurrency diagnostics and the delegate
+witness against the Apple build. Linux cannot exercise these checks.
+
+## Production scene preflight · 2026-12-20
+
+The Hex target in `project.yml` links product `LiveKit` from
+`client-sdk-swift` at exact version 2.9.0. The Mac build in `ios.yml` now checks
+the Xcode-generated SwiftPM lock after building for testing. Linux can check
+the project declaration, Swift syntax and AppSupport tests. Resolving the
+package and compiling the Apple-only publisher still require the Mac job.
+
+Release archives use `HEX_API_BASE_URL=https://twin-api.fly.dev` through the
+generated Info.plist. The upload and scene paths share `ServiceConfiguration`.
+Release ignores stale debug API preferences. The publisher posts to
+`/api/v1/scenes/phone` with the phone credential and uses the returned WSS URL
+and short-lived grant. No room signing key belongs on a phone. Stop and Build
+use the same scene root. Only Debug permits a loopback HTTP/WS pair.
+
+On device, confirm that a grant names `wss://hex-scene-room.fly.dev` without
+logging the token. Check for video, pose, mesh and a growing preview on Wi-Fi
+and cellular. Repeat with outbound UDP blocked and confirm ICE TCP 7881 in
+connection statistics. Check Stop and Build against the original scan UUID.
+
+## Place registration
+
+- Build RoomPublisher, SharedSessionRecorder, CameraScreen and ScanQualitySheet
+  together with LiveLink. The existing When In Use string covers the optional
+  coarse fix. Test denied, approximate, stale and newly granted location with
+  no additional prompt. Check that diagnostics contain no coordinates or images.
+- Revisit a surveyed room from another doorway. Verify the first three normal
+  tracking frames sampled about 1.3 seconds apart, RGB/depth orientation, and
+  the final grant before video. Check poses, stills and refreshed mesh against
+  the existing room during Scan and Observe. Verify Stop during a pending choice,
+  offline retries, and concurrent builds using each recording's UUID.
+- Test the thumbnail and New buttons with VoiceOver, then interrupt a match
+  response after commit. Confirm one sensor, no duplicate preview and no pause
+  or changes to the local archive.
+
+## Unattended recording · run 10
+
+Reviewed the 2.9.0 tag read-only. Linux does not type-check Apple imports.
+Use the same scan UUID through match, disconnect and retry. Check the following
+on a LiDAR phone with a 4K format and again on the fallback format.
+
+- **RoomPreview.swift** borrows ARFrame only on the serial ARSession delegate.
+  Check `AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(1))`,
+  `makeAsyncIterator().next()`, continuation `yield` and `finish`, and cancellation
+  in Swift 6. Check the ARCamera tracking state, timing, depth and mesh reads
+  listed above, including `MTLBuffer.contents()`. No anchor, Metal pointer,
+  ARFrame or source image may escape the callback.
+- **Core Video and Accelerate** use `CVPixelBufferPoolCreate` with
+  `kCVPixelBufferPixelFormatTypeKey`, `kCVPixelBufferWidthKey`,
+  `kCVPixelBufferHeightKey` and `kCVPixelBufferIOSurfacePropertiesKey`.
+  Test `CVPixelBufferPoolCreatePixelBufferWithAuxAttributes` with
+  `kCVPixelBufferPoolAllocationThresholdKey` set to three. Hold three outputs,
+  check the fourth drops and release one to resume. Check `CVPixelBufferGetPixelFormatType`,
+  `kCVPixelFormatType_420YpCbCr8BiPlanarFullRange` and
+  `kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange`. Verify
+  `CVPixelBufferLockBaseAddress` and `CVPixelBufferUnlockBaseAddress` with read-only
+  source and writable destination, `CVPixelBufferGetWidth`, `CVPixelBufferGetHeight`,
+  `CVPixelBufferGetPlaneCount`, `CVPixelBufferGetBaseAddressOfPlane`,
+  `CVPixelBufferGetWidthOfPlane`, `CVPixelBufferGetHeightOfPlane` and
+  `CVPixelBufferGetBytesPerRowOfPlane` with padded planes. Check `vImage_Buffer`,
+  `vImagePixelCount`, `vImage_Flags(kvImageDoNotTile)`, `vImageScale_Planar8` and
+  [vImageScale_CbCr8](<https://developer.apple.com/documentation/accelerate/vimagescale_cbcr8(_:_:_:_:)>) return `kvImageNoError`.
+  Compare chroma and aspect at 640 pixels wide. Check JPEG orientation from the
+  owned copy with one `CIContext(options: [.cacheIntermediates: false])` per scan.
+- **LiveKit** must set [AudioManager.shared](https://github.com/livekit/client-sdk-swift/blob/2.9.0/Sources/LiveKit/Audio/Manager/AudioManager.swift)
+  `.audioSession.isAutomaticConfigurationEnabled = false` and successfully call
+  `setEngineAvailability(.none)` before `Room(delegate:)`. Verify
+  `ConnectOptions(autoSubscribe: false, enableMicrophone: false)` and unchanged
+  AVAudioSession category and activation on connect, reconnect and disconnect.
+  Force audio setup failure and verify the archive continues without joining.
+  Check `room.connectionState == .disconnected`, thrown publish errors and
+  interrupted URLSession requests back off from 500 ms up to 8 s.
+- **Track lifetime** should span all pins and Observe. Confirm the same track SID,
+  actual BufferCapturer dimensions, `VideoEncoding(maxBitrate:maxFps:)` at
+  900 kbps and 15 fps maximum, and [VideoPublishOptions](https://github.com/livekit/client-sdk-swift/blob/2.9.0/Sources/LiveKit/Types/Options/VideoPublishOptions.swift)
+  with simulcast off and VP8 preferred. [LocalTrackPublication](https://github.com/livekit/client-sdk-swift/blob/2.9.0/Sources/LiveKit/TrackPublications/LocalTrackPublication.swift)
+  recomputes sender parameters internally. Verify input cadence changes to 10 fps
+  in Watch and 1 fps in Idle without another publication. Confirm pose, still,
+  mesh and depth topics survive. Measure delegate time, memory and archive drops.
+- **ARCameraView and CameraScreen** use `sessionWasInterrupted(_:)`,
+  `sessionShouldAttemptRelocalization(_:)`, [sessionInterruptionEnded(_:)](<https://developer.apple.com/documentation/arkit/arsessionobserver/sessioninterruptionended(_:)>)
+  and `session(_:didUpdate:)` with `ARCamera.TrackingState.normal`.
+  Check `DispatchQueue.main.async` event order and SwiftUI `scenePhase` across
+  calls, inactive and background transitions. Expect “Paused” with Stop available,
+  then the same session and writer on normal tracking. Move the phone and verify
+  relocalization before more samples. Check explicit Stop while paused, dismissal,
+  late resume and `session(_:didFailWithError:)`. Kill mid-scan and check the
+  incomplete folder remains local. Validate monotonic timestamps and sample counts.
+- **Archive evidence** must retain `AVAssetWriter.status`, `AVAssetWriter.error`
+  and `AVAssetReader.error` failure paths. Inspect the stage, allowlisted
+  `NSError.domain`, `code` and `NSUnderlyingErrorKey` in the journal and next report.
+  Verify both Scan and Model export after publication. Test disk full and codec
+  failure separately. Tap refusals and preview outages must never show the red
+  document. Verify no paths, descriptions, credentials or images in error records.

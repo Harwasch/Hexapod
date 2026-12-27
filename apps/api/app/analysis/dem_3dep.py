@@ -8,13 +8,11 @@ meant to exclude canopy and buildings, which is what machine slope limits need.
 from __future__ import annotations
 
 import math
+from typing import TYPE_CHECKING
 
 import httpx
 import numpy as np
-import rasterio
 from pydantic import HttpUrl
-from rasterio.enums import Resampling
-from rasterio.vrt import WarpedVRT
 
 from app.analysis.raster_grid import make_grid
 from app.analysis.raster_io import RasterOpener, RasterStatusError, ReadBudget
@@ -29,6 +27,10 @@ from app.research.providers.base import SourceSpec
 from app.research.providers.us_land import covers_us
 from app.schemas.geojson import Footprint
 from app.schemas.land_rasters import RasterMetadata, RasterRequest, RasterSource
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    pass
 
 BASE = "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/13/TIFF/current/"
 LICENSE_URL = "https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits"
@@ -77,6 +79,10 @@ def tile_url(name: str) -> str:
 
 
 def analyze(boundary: Footprint, request: RasterRequest, client: httpx.Client) -> TerrainResult:
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.vrt import WarpedVRT
+
     grid = make_grid(boundary, request)
     point = grid.geometry.representative_point()
     if not covers_us(point.x, point.y):

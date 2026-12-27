@@ -1,0 +1,287 @@
+"""The scene lock serializes phone/web Build and archive completion.
+
+What a finished upload buys depends on the quality the phone chose after Stop:
+
+- High or Max: `photo-reconstruct`, the GPU training run (`build_job_id`), as before.
+- Fast: `photo-fullres`, a CPU-only pass over the same archive that replaces the live
+  640x360 Photo layer with full-resolution keyframes and finer depth tiles
+  (tools/pipeline/fullres_photo.py, published by app/worker/photo.py). It never starts
+  training, whatever Keep improving says; it is not the scan's `build_job_id`.
+
+- Auto (quality omitted, the phone after 2026-12-25): `photo-mesh`, the textured mesh
+  build (tools/pipeline/recipes/photo-mesh.yaml, published by app/worker/mesh_publish.py).
+  It is the scan's `build_job_id`. Make it better queues more photo-mesh runs
+  (app/services/scan_improve.py).
+
+Each fires from whichever comes last: the upload completing or the quality choice.
+An explicit upgrade can follow Fast. While the photo pass owns the capture,
+upgrade_quality records the request and upgrade_job_id stays empty.
+"""
+
+import logging
+from typing import Literal
+from uuid import UUID, uuid4, uuid5
+
+from fastapi import BackgroundTasks
+from sqlalchemy import Select, select
+from sqlalchemy.orm import Session
+
+from app.models import Job
+from app.models.enums import RunStatus, UploadStatus
+from app.models.scene import Scene, SceneScan
+from app.schemas.job import JobCreate
+from app.services import capture_bundles, jobs, phone_access, recipes, worker_wake
+from app.services.errors import (
+    ConflictError,
+    InvalidInputError,
+    NotFoundError,
+    UnauthorizedError,
+)
+
+logger = logging.getLogger(__name__)
+
+FULLRES_RECIPE = "photo-fullres"
+MESH_RECIPE = "photo-mesh"
+
+
+def authorize(head: Scene, *, phone: bool) -> None:
+    if phone and not head.phone_owned:
+        raise UnauthorizedError("Not a phone scan")
+
+
+def archive_ready(db: Session, capture_id: UUID, background: BackgroundTasks) -> None:
+    head = db.scalar(select(SceneScan).where(SceneScan.capture_id == capture_id).with_for_update())
+    if head is not None:
+        dispatch(db, head, background)
+
+
+def dispatch(db: Session, head: SceneScan, background: BackgroundTasks) -> None:
+    if head.quality == "fast":
+        dispatch_fullres(db, head, background)
+        return
+    if head.quality == "auto":
+        dispatch_mesh(db, head, background)
+        return
+    if not head.capture_id or head.quality not in ("high", "max") or head.build_job_id:
+        return
+    cid = head.capture_id
+    capture = capture_bundles.locked_capture(db, cid)
+    place = db.get(Scene, head.scene_id)
+    if place and place.phone_owned:
+        phone_access.check_run(db, phone_access.capture(db, cid))
+    if not any(file.status == UploadStatus.COMPLETE for file in capture.files):
+        return
+    capture_bundles.completed_capture(db, cid)
+    payload = JobCreate(recipe="photo-reconstruct", params=recipes.scan_params(head.quality))
+    if db.scalar(select(Job.id).where(Job.capture_id == cid, Job.recipe == payload.recipe)):
+        raise ConflictError("Capture already has a reconstruction")
+    # The FK is deferred so create_job commits the choice, link and job together.
+    head.build_job_id = uuid5(cid, payload.recipe)
+    jobs.create_job(db, cid, payload, job_id=head.build_job_id)
+    worker_wake.schedule(background)
+
+
+def pending(db: Session, scan: SceneScan) -> Literal["high", "max"] | None:
+    if not scan.upgrade_job_id:
+        return scan.upgrade_quality
+    job = db.get(Job, scan.upgrade_job_id)
+    if job and job.status not in (RunStatus.ERROR, RunStatus.CANCELLED):
+        return scan.upgrade_quality
+    return None
+
+
+def pending_many(db: Session, scans: list[SceneScan]) -> dict[UUID, Literal["high", "max"] | None]:
+    """`pending` for many visits, with one read of their upgrade jobs."""
+    jobs_of = {scan.upgrade_job_id for scan in scans if scan.upgrade_job_id}
+    live = (
+        set(
+            db.scalars(
+                select(Job.id).where(
+                    Job.id.in_(jobs_of), Job.status.not_in((RunStatus.ERROR, RunStatus.CANCELLED))
+                )
+            )
+        )
+        if jobs_of
+        else set()
+    )
+    return {
+        scan.id: scan.upgrade_quality
+        if not scan.upgrade_job_id or scan.upgrade_job_id in live
+        else None
+        for scan in scans
+    }
+
+
+def upgrade(
+    db: Session, scan: SceneScan, quality: Literal["high", "max"], background: BackgroundTasks
+) -> None:
+    """The caller holds the scan lock. Never replace the served result on submission."""
+    if current := pending(db, scan):
+        if current != quality:
+            raise ConflictError("Rebuild in progress")
+        return
+    cid = _upgrade_archive(db, scan)
+    photo = db.scalar(select(Job.status).where(Job.capture_id == cid, Job.recipe == FULLRES_RECIPE))
+    scan.upgrade_quality = quality
+    scan.upgrade_job_id = None
+    if photo in jobs.ACTIVE_STATUSES:
+        # The unique index counts queued jobs too. Persist the request under
+        # the scan lock even if the worker stops before its next claim.
+        db.commit()
+    elif photo is None and scan.sensor_id:
+        # Multipart completion commits before archive_ready takes the scan
+        # lock. If we won that race, queue Fast with the request atomically.
+        _queue_fullres(db, cid)
+    else:
+        _queue_upgrade(db, scan, cid, quality)
+    worker_wake.schedule(background)
+
+
+def _upgrade_archive(db: Session, scan: SceneScan) -> UUID:
+    cid = scan.capture_id
+    if not cid:
+        raise ConflictError("Archive unavailable")
+    capture_bundles.completed_capture(db, cid)
+    place = db.get(Scene, scan.scene_id)
+    if place and place.phone_owned:
+        phone_access.check_run(db, phone_access.controlled_capture(db, cid, scan.device_hash))
+    return cid
+
+
+def _queue_upgrade(
+    db: Session, scan: SceneScan, cid: UUID, quality: Literal["high", "max"]
+) -> None:
+    payload = JobCreate(recipe="photo-reconstruct", params=recipes.scan_params(quality))
+    scan.upgrade_job_id = uuid4()
+    # The deferred FK, queued run and requested tier commit together. The database
+    # promotes the result only in the worker transaction that completes this job.
+    jobs.create_job(db, cid, payload, job_id=scan.upgrade_job_id)
+
+
+def waiting_upgrades() -> Select[tuple[SceneScan]]:
+    """Explicit requests whose capture is free, including after a failed photo pass."""
+    active = select(Job.id).where(
+        Job.capture_id == SceneScan.capture_id, Job.status.in_(jobs.ACTIVE_STATUSES)
+    )
+    return (
+        select(SceneScan)
+        .join(Scene)
+        .where(
+            SceneScan.upgrade_quality.in_(("high", "max")),
+            SceneScan.upgrade_job_id.is_(None),
+            SceneScan.quality == "fast",
+            SceneScan.capture_id.is_not(None),
+            SceneScan.deleted_at.is_(None),
+            Scene.deleted_at.is_(None),
+            ~active.exists(),
+        )
+    )
+
+
+def dispatch_waiting_upgrade(db: Session) -> None:
+    """Queue one waiting rebuild under the same scan lock as an immediate upgrade."""
+    scan = db.scalar(
+        waiting_upgrades()
+        .order_by(SceneScan.started_at, SceneScan.id)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+    )
+    if not scan or not scan.upgrade_quality:
+        return
+    try:
+        cid = _upgrade_archive(db, scan)
+        try:
+            _queue_upgrade(db, scan, cid, scan.upgrade_quality)
+        except ConflictError:
+            # A concurrent run won the capture. Keep the request for a later poll.
+            db.rollback()
+    except (ConflictError, InvalidInputError, NotFoundError, UnauthorizedError) as exc:
+        # A moved or rebound archive may no longer be eligible. Let the user
+        # retry instead of repeatedly attempting a paid run on every poll.
+        logger.warning("Scan upgrade refused for %s (%s)", scan.id, exc)
+        scan.upgrade_quality = None
+        scan.upgrade_job_id = None
+        db.commit()
+
+
+def _queue_fullres(db: Session, cid: UUID) -> None:
+    jobs.create_job(db, cid, JobCreate(recipe=FULLRES_RECIPE), job_id=uuid5(cid, FULLRES_RECIPE))
+
+
+def dispatch_fullres(db: Session, head: SceneScan, background: BackgroundTasks) -> None:
+    """Queue the Fast CPU pass once the archive is complete. Best effort, never fatal.
+
+    A Fast Build must answer the phone even when the pass cannot be queued (an archive
+    still missing live segments, another run of the capture in flight): the live
+    result simply stays. The job id is deterministic, so this queues at most once.
+    """
+    if (
+        not head.capture_id
+        or head.quality != "fast"
+        or not head.sensor_id
+        or head.stopped_at is None
+        or head.deleted_at is not None
+    ):
+        return
+    cid = head.capture_id
+    try:
+        capture = capture_bundles.locked_capture(db, cid)
+        if not any(file.status == UploadStatus.COMPLETE for file in capture.files):
+            return
+        # Another run of this capture in flight (or this one done): leave it. Checked
+        # before create_job, whose index race would roll back the caller's transaction.
+        if db.scalar(
+            select(Job.id).where(
+                Job.capture_id == cid,
+                (Job.recipe == FULLRES_RECIPE) | Job.status.in_(jobs.ACTIVE_STATUSES),
+            )
+        ):
+            return
+        capture_bundles.completed_capture(db, cid)
+        _queue_fullres(db, cid)
+    except (ConflictError, InvalidInputError, NotFoundError) as exc:
+        logger.warning("Full-resolution photo not queued for %s (%s)", cid, exc)
+        return
+    worker_wake.schedule(background)
+
+
+def dispatch_mesh(db: Session, head: SceneScan, background: BackgroundTasks) -> None:
+    """Queue the automatic textured mesh once the archive is complete. Never fatal.
+
+    Called from the Build request and from archive completion; whichever is last queues.
+    A conflict (another run of the capture in flight, an archive still missing live
+    segments) leaves the scan as it is: the live result stays and the progress endpoint
+    says the build has not started. The job id is deterministic, so this queues once.
+    """
+    if (
+        not head.capture_id
+        or head.quality != "auto"
+        or head.build_job_id
+        or head.stopped_at is None
+        or head.deleted_at is not None
+    ):
+        return
+    cid = head.capture_id
+    try:
+        capture = capture_bundles.locked_capture(db, cid)
+        if not any(file.status == UploadStatus.COMPLETE for file in capture.files):
+            return
+        place = db.get(Scene, head.scene_id)
+        if place and place.phone_owned:
+            phone_access.check_run(db, phone_access.capture(db, cid))
+        if db.scalar(
+            select(Job.id).where(
+                Job.capture_id == cid,
+                (Job.recipe == MESH_RECIPE) | Job.status.in_(jobs.ACTIVE_STATUSES),
+            )
+        ):
+            return
+        capture_bundles.completed_capture(db, cid)
+        head.build_job_id = uuid5(cid, MESH_RECIPE)
+        # The FK is deferred so create_job commits the link and the job together.
+        jobs.create_job(db, cid, JobCreate(recipe=MESH_RECIPE), job_id=head.build_job_id)
+    except (ConflictError, InvalidInputError, NotFoundError, UnauthorizedError) as exc:
+        logger.warning("Automatic mesh not queued for %s (%s)", cid, exc)
+        head.build_job_id = None
+        return
+    worker_wake.schedule(background)

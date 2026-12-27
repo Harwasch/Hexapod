@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models import Asset, Epoch, Site
@@ -104,8 +105,14 @@ def create_asset(db: Session, payload: AssetCreate) -> Asset:
     return asset
 
 
-def list_assets(db: Session, site_id: uuid.UUID | None = None) -> list[Asset]:
+def list_assets(
+    db: Session, site_id: uuid.UUID | None = None, *, owners: Sequence[uuid.UUID] | None
+) -> list[Asset]:
+    """`owners` None: the caller has already checked who may read `site_id`."""
     stmt = select(Asset).order_by(Asset.created_at.asc())
+    if owners is not None:
+        owned = select(Site.id).where(Site.owner_id.in_(owners))
+        stmt = stmt.where(or_(Asset.site_id.is_(None), Asset.site_id.in_(owned)))
     if site_id is not None:
         stmt = stmt.where(Asset.site_id == site_id)
     return list(db.scalars(stmt).all())

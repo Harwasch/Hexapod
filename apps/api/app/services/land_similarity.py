@@ -13,10 +13,10 @@ import math
 import threading
 import uuid
 from collections import OrderedDict
+from typing import TYPE_CHECKING
 
 import numpy as np
 from pyproj import Transformer
-from rasterio.io import MemoryFile
 from shapely.geometry import MultiPolygon, Point, Polygon, shape
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import transform as transform_geometry
@@ -60,6 +60,10 @@ from app.schemas.land_similarity import (
 from app.services import land_rasters
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    pass
+
 #: Standardized vectors kept between taps. Oak Bench Ranch's 54,000 cells of 20 features take
 #: 4.6 MB and a 512 x 512 twenty-feature raster about 24 MB, so this keeps several lands'; a
 #: larger stack is kept alone. Sized with the API's other in-process caches (decoded bands,
@@ -98,6 +102,8 @@ def _signature(
 
 
 def _stack(db: Session, row: LandRaster, metadata: RasterMetadata) -> Stack:
+    from rasterio.io import MemoryFile
+
     key = row.sha256
     with _lock:
         cached = _stacks.get(key)

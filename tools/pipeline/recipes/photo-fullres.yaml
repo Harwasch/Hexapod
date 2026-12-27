@@ -1,0 +1,36 @@
+# Quality Fast -- the full-resolution Photo layer of a phone scan, on the CPU.
+#
+# Live scanning sees only the 640x360 LiveKit preview. After Stop the phone uploads the
+# whole .hexcap (4K video, ARKit poses, intrinsics, LiDAR depth); this recipe reads it and
+# writes sharper keyframes and finer depth tiles. No GPU stage and no training: a Fast scan
+# never starts one (rules: apps/api app/services/scan_build.py). The worker publishes the
+# `photo` artifact into the scan's place as new revisions that replace its live photos
+# (apps/api app/worker/photo.py); nothing goes on the globe.
+name: photo-fullres
+version: 1
+description: Full-resolution Photo keyframes and depth tiles from a phone scan, CPU only.
+
+inputs: [upload]
+
+stages:
+  - id: photo
+    impl: fullres_photo
+    params:
+      # Longest edge of a stored keyframe. The API's readers accept up to 2048 (MAX_EDGE);
+      # 1920 is exactly half of 4K, three times the live 640.
+      max_edge: 1920
+      jpeg_quality: 90
+      # The live worker's keyframe spacing (buildup.geometry.Selector), then the sharpest
+      # of `window` frames either side.
+      min_gap_s: 0.35
+      min_move_m: 0.18
+      min_turn_deg: 8.0
+      window: 2
+      # Live tiles use 4 cm cells from the preview depth; these use the full 256x192
+      # LiDAR depth at ARKit confidence >= medium.
+      cell_m: 0.02
+      tile_frames: 8
+      min_confidence: 1
+      # auto: the stream's tag (tv = video range; pc, yuvj or untagged = full range).
+      colour_range: auto
+      threads: 2

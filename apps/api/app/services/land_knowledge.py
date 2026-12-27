@@ -26,13 +26,11 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
-import rasterio
 from numpy.typing import NDArray
 from pydantic import ValidationError
-from rasterio.io import MemoryFile
 from shapely.geometry import mapping, shape
 from shapely.geometry.base import BaseGeometry
 from sqlalchemy import and_, func, or_, select
@@ -84,6 +82,10 @@ from app.schemas.land_knowledge import (
 )
 from app.services.errors import InvalidInputError
 from app.services.land import get_land
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    pass
 
 #: The newest rasters weighed per request: each is a stored GeoTIFF warped onto the fog grid.
 RASTER_LIMIT = 20
@@ -452,6 +454,9 @@ def _raster_masks(
 ) -> dict[int | None, NDArray[np.bool_]]:
     """Valid cells per band on the fog grid (None: any band), each band warped once, then
     cached by raster and grid."""
+    import rasterio
+    from rasterio.io import MemoryFile
+
     masks = {band: _cache_get(_mask_key(grid, row, band)) for band in bands}
     found = {band: mask for band, mask in masks.items() if mask is not None}
     missing = [band for band, mask in masks.items() if mask is None]

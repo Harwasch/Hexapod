@@ -174,7 +174,7 @@ public struct URLSessionGlobeTransport: GlobeTransport {
 }
 
 public struct APIGlobeDataSource: GlobeDataSource {
-  /// API root including /api/v1. No token is needed for the existing public reads.
+  /// API root including /api/v1. The transport carries any credential.
   public let baseURL: URL
   private let transport: any GlobeTransport
   public init(baseURL: URL, transport: any GlobeTransport = URLSessionGlobeTransport()) {
@@ -194,14 +194,15 @@ public struct APIGlobeDataSource: GlobeDataSource {
     var pins: [UUID: GlobePin] = [:]
     for _ in 0..<200 {
       try Task.checkCancellation()
-      var url = URLComponents(
+      guard var url = URLComponents(
         url: baseURL.appendingPathComponent("properties/\(siteID.uuidString)/entities"),
-        resolvingAgainstBaseURL: false)!
+        resolvingAgainstBaseURL: false) else { throw GlobeError.invalidResponse }
       url.queryItems = [
         URLQueryItem(name: "limit", value: "500"),
         URLQueryItem(name: "offset", value: String(offset)),
       ]
-      let page = try JSONDecoder().decode(PinPage.self, from: await transport.get(url.url!))
+      guard let endpoint = url.url else { throw GlobeError.invalidResponse }
+      let page = try JSONDecoder().decode(PinPage.self, from: await transport.get(endpoint))
       guard page.items.allSatisfy({ $0.siteId == siteID }) else { throw GlobeError.invalidResponse }
       for pin in page.items { pins[pin.id] = pin }
       guard let next = page.nextOffset else {

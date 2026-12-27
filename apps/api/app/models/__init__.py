@@ -1,8 +1,19 @@
+from app.models.account import (
+    FOUNDER_ACCOUNT_ID,
+    AccessLog,
+    Account,
+    DeletionReceipt,
+    PlaceKey,
+    SupportGrant,
+    UsageEvent,
+)
+from app.models.agent_consent import AgentConsent
+from app.models.agent_step import AgentStep
 from app.models.ask import AskRun, ScanEntity
 from app.models.asset import Asset
 from app.models.base import Base
 from app.models.bookmark import CameraBookmark
-from app.models.capture import Capture, CaptureFile
+from app.models.capture import BundleSegment, Capture, CaptureDevice, CaptureFile
 from app.models.check_target import SiteCheckTarget
 from app.models.enums import (
     ArtifactKind,
@@ -51,7 +62,9 @@ from app.models.land_solar import LandSolar, LandSolarBlob
 from app.models.land_survey import LandSurvey
 from app.models.land_view import LandView
 from app.models.layer import Layer
+from app.models.live_gpu import LiveGpuDay
 from app.models.plan import Plan, PlanRevision
+from app.models.report import Report
 from app.models.research import (
     Evidence,
     Finding,
@@ -64,10 +77,18 @@ from app.models.research import (
 )
 from app.models.scan_request import ScanRequest
 from app.models.scenario import LandScenario, LandScenarioRevision
+from app.models.scene import Scene
+from app.models.scene_library import LibraryEntry
+from app.models.sim_scene import SimScene
 from app.models.site import Site
 from app.models.workspace import Membership, Workspace, WorkspaceInvitation, WorkspaceProfile
 
 __all__ = [
+    "FOUNDER_ACCOUNT_ID",
+    "AccessLog",
+    "Account",
+    "AgentConsent",
+    "AgentStep",
     "Artifact",
     "ArtifactKind",
     "AskRun",
@@ -75,12 +96,15 @@ __all__ = [
     "AssetProvider",
     "AssetSourceKind",
     "Base",
+    "BundleSegment",
     "CameraBookmark",
     "Capture",
+    "CaptureDevice",
     "CaptureFile",
     "CaptureKind",
     "CaptureStatus",
     "CheckTargetRole",
+    "DeletionReceipt",
     "Epoch",
     "EpochJoinMethod",
     "EpochMap",
@@ -122,10 +146,14 @@ __all__ = [
     "Layer",
     "LayerCategory",
     "LayerSourceType",
+    "LibraryEntry",
+    "LiveGpuDay",
     "Membership",
     "ObservedAtSource",
+    "PlaceKey",
     "Plan",
     "PlanRevision",
+    "Report",
     "Representation",
     "ResearchArtifact",
     "ResearchEvent",
@@ -136,11 +164,15 @@ __all__ = [
     "ScaleSource",
     "ScanEntity",
     "ScanRequest",
+    "Scene",
+    "SimScene",
     "Site",
     "SiteCheckTarget",
     "SiteFrame",
     "SiteFrameSource",
+    "SupportGrant",
     "UploadStatus",
+    "UsageEvent",
     "Workspace",
     "WorkspaceInvitation",
     "WorkspaceProfile",

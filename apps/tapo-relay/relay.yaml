@@ -1,0 +1,14 @@
+app:
+  modules: [api, ws, rtsp, mp4]
+api:
+  listen: "127.0.0.1:1984"
+  allow_paths: ["/", "/api/ws"]
+rtsp:
+  listen: "127.0.0.1:8554"
+log:
+  level: disabled
+  output: ""
+streams:
+  view-01: "${TAPO_RELAY_CAMERA_01}"
+  view-02: "${TAPO_RELAY_CAMERA_02}"
+  view-03: "${TAPO_RELAY_CAMERA_03}"

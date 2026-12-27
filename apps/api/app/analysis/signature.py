@@ -8,11 +8,10 @@ it is never a species identification, cover estimate or habitat assessment.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import httpx
 import numpy as np
-import rasterio
 from numpy.typing import NDArray
 
 from app.analysis.raster_grid import make_grid
@@ -32,6 +31,10 @@ from app.schemas.land_rasters import (
     VegetationObservation,
     VegetationTimeline,
 )
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    pass
 
 ALGORITHM = "sentinel-2-signature-v1"
 SPEC = SourceSpec(
@@ -69,6 +72,8 @@ INTERPRETATION = (
 
 
 def analyze(boundary: Footprint, request: RasterRequest, client: httpx.Client) -> TerrainResult:
+    import rasterio
+
     grid = make_grid(boundary, request)
     total = int(np.count_nonzero(grid.inside))
     budget = ReadBudget(max_bytes=128 * 1024 * 1024, max_requests=1024, max_seconds=180)

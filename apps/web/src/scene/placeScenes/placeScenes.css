@@ -1,0 +1,83 @@
+/* Above the camera buttons, clear of the event log in the top corner. */
+.place-scenes {
+  position: absolute;
+  bottom: 78px;
+  right: 22px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.place-scenes button {
+  display: grid;
+  place-items: center;
+  background: #1a2029;
+  border: 1px solid #353c46;
+  border-radius: 9px;
+  padding: 9px;
+  color: #bbc4d1;
+}
+.place-scenes button[data-placement="approximate"] {
+  color: #ffb400;
+  border-style: dashed;
+}
+.place-scenes button[data-placement="hand"] {
+  color: #4389ff;
+}
+.place-scenes button[data-placement="relocalized"] {
+  color: #6fd3a0;
+}
+.place-scenes button[aria-pressed="true"] {
+  background: #2a3442;
+  border-color: currentColor;
+  border-style: solid;
+}
+.place-scenes .place-done {
+  color: white;
+  background: var(--blue);
+  border-color: var(--blue);
+}
+.place-scenes button:disabled {
+  opacity: 0.6;
+}
+.place-failed {
+  color: #ff6b6b;
+  display: grid;
+}
+.place-handles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.place-handle {
+  position: absolute;
+  left: -18px;
+  top: -18px;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #4389ff;
+  border: 2px solid white;
+  color: white;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 45%);
+}
+.place-handle:active {
+  cursor: grabbing;
+}
+.place-handle[hidden] {
+  display: none;
+}
+.place-handle svg {
+  width: 18px;
+  height: 18px;
+}
+.place-yaw {
+  background: #1a2029;
+  color: #4389ff;
+  border-color: #4389ff;
+}

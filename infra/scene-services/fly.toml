@@ -1,0 +1,37 @@
+app = "hex-scene-services"
+# Beside the room (hex-scene-room, sjc): phone video reaches the workers in-region instead
+# of crossing to iad on Fly's private network. Each API call now crosses sjc -> iad (the
+# API and Neon stay in iad); the supervisor logs `api_latency` every ~2 min to measure it.
+# A region change does not move an existing machine: scene_room.py destroys a services
+# machine outside this region (it is stateless) so the deploy creates one here.
+primary_region = "sjc"
+kill_signal = "SIGTERM"
+kill_timeout = "30s"
+
+[build]
+  # Relative to this file: flyctl resolves [build] paths from the config folder.
+  dockerfile = "../scene.Dockerfile"
+
+# A pool of builders, one per scan (.github/workflows/scene-room.yml sets how many). The
+# API hands each its own scans (apps/api/app/services/live_builders.py). No inbound
+# service, so Fly's proxy never starts one: the API does, through the Machines API (POST
+# /live/wake, a phone grant, a scan with no builder).
+[deploy]
+  strategy = "immediate"
+
+[env]
+  API_BASE_URL = "https://twin-api.fly.dev/api/v1"
+  # Above 1 only for when every builder is busy: then they share instead of refusing.
+  MAX_SCENES = "2"
+  # Exit 0 after 10 minutes with no active scene, no worker group and no wake reported by
+  # the API (X-Live-Wanted-Age). "0" runs forever, the old behaviour.
+  SERVICES_IDLE_EXIT_S = "600"
+
+[[vm]]
+  size = "shared-cpu-4x"
+  memory = "4gb"
+
+# `on-failure`, not `always`: an idle exit is exit 0 and must leave the machine stopped.
+[[restart]]
+  policy = "on-failure"
+  retries = 10

@@ -1,3 +1,4 @@
+import Combine
 import Globe
 import SwiftUI
 import UIKit
@@ -25,13 +26,43 @@ struct HexApp: App {
             transaction.disablesAnimations = true
           }
         }
-        // Retain WebKit early on normal launches; fixture launches wait for the globe.
-        .task {
-          if !LaunchMode.current.isUITest { _ = CesiumGlobeSession.shared }
-          if scenePhase == .active { await CaptureUploadQueue.shared.resumeQueued() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
+          .receive(on: DispatchQueue.main)) { _ in
+          ModelQueue.shared.pauseAll()
         }
-        .onChange(of: scenePhase) { _, phase in
-          if phase == .active { Task { await CaptureUploadQueue.shared.resumeQueued() } }
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)
+          .receive(on: DispatchQueue.main)) { _ in
+          ModelQueue.shared.environment(hot: PhoneModel.tooHot)
+        }
+        .onChange(of: LivePriority.held(background: scenePhase == .background,
+          recording: RoomActivity.shared.recording,
+          stream: ScanPreferences.enabled(ScanPreferences.stream)), initial: true) { _, live in
+          CaptureUploadQueue.shared.setLivePriority(live)
+        }
+        // A sign-in's token lasts 15 minutes; a long scan or upload outlives several.
+        .task(id: scenePhase) {
+          guard scenePhase != .background, !LaunchMode.current.isUITest else { return }
+          while !Task.isCancelled {
+            await PhoneAccount.shared.refresh()
+            try? await Task.sleep(for: .seconds(60))
+          }
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+          ModelQueue.shared.environment(foreground: phase == .active,
+            hot: PhoneModel.tooHot)
+          if phase == .background, !LaunchMode.current.isUITest,
+            CaptureUploadQueue.shared.hasUnfinishedUploads {
+            UploadRefresh.schedule()
+          }
+          guard phase == .active else { return }
+          Task {
+            await PhoneAccount.shared.refresh()
+            await CaptureUploadQueue.shared.resumeQueued(models: .shared)
+          }
+          // Start the idle-stopped room and scene services before anyone presses Scan.
+          if !LaunchMode.current.isUITest {
+            Task { await LiveWake.shared.foreground(configuration: ServiceConfiguration(defaults: .standard)) }
+          }
         }
     }
   }
@@ -40,11 +71,20 @@ struct HexApp: App {
 @MainActor final class UploadLifecycle: NSObject, UIApplicationDelegate {
   func application(
     _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+  ) -> Bool {
+    UploadRefresh.register()
+    return true
+  }
+
+  func application(
+    _ application: UIApplication,
     handleEventsForBackgroundURLSession identifier: String,
     completionHandler: @escaping () -> Void
   ) {
     let completion = UploadCompletion(completionHandler)
     Task {
+      await PhoneAccount.shared.refresh()
       await CaptureUploadQueue.shared.reconnect(identifier: identifier) { completion.finish() }
     }
   }

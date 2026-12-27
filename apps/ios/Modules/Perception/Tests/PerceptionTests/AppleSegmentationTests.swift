@@ -3,7 +3,7 @@
 
   @testable import Perception
 
-  @Test func visionRejectsInvalidCameraBuffersBeforeInference() async {
+  @Test(.tags(.appleOnly)) func visionRejectsInvalidCameraBuffersBeforeInference() async {
     let segmenter = VisionSegmenter()
     for image in [
       CameraImage(width: 0, height: 1, rgba: []),

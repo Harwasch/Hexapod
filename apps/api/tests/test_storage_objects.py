@@ -313,3 +313,11 @@ def test_null_storage_raises_from_every_method() -> None:
         with pytest.raises(StorageUnavailableError) as excinfo:
             call()
         assert "OBJECT_STORAGE_" in str(excinfo.value)
+
+
+def test_segment_part_signature_binds_the_declared_length(storage: S3Storage) -> None:
+    from urllib.parse import parse_qs, urlparse
+
+    url = storage.presign_part("segment", "upload-id", 1, content_length=2048)
+    signed = parse_qs(urlparse(url).query)["X-Amz-SignedHeaders"][0]
+    assert "content-length" in signed.split(";")

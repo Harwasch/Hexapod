@@ -62,6 +62,7 @@ known-first-party = [
   "executor",
   "exposure",
   "frame_meta",
+  "fullres_photo",
   "holdout",
   "holdout_error",
   "holdout_maths",

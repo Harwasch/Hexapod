@@ -46,6 +46,15 @@ def run_migrations_online() -> None:
     configuration["sqlalchemy.url"] = _database_url()
     connectable = engine_from_config(configuration, prefix="sqlalchemy.", poolclass=pool.NullPool)
     with connectable.connect() as connection:
+        # Bound every lock wait. Postgres queues each later reader of a table behind a
+        # waiting ACCESS EXCLUSIVE request, so a deploy's migration stuck behind one long
+        # reader stalled every request that touched the table for as long as it waited.
+        # Failing the release command instead stops the deploy and leaves traffic alone;
+        # run it again once the reader is gone. "0" waits forever, as before.
+        connection.execute(
+            text("SELECT set_config('lock_timeout', :timeout, false)"),
+            {"timeout": os.environ.get("ALEMBIC_LOCK_TIMEOUT", "15s")},
+        )
         extension_rows = connection.execute(
             text("""
             SELECT n.nspname, c.relname, pg_table_is_visible(c.oid)
@@ -66,6 +75,12 @@ def run_migrations_online() -> None:
             connection=connection, target_metadata=target_metadata, include_object=include_object
         )
         with context.begin_transaction():
+            # Again inside the transaction: through a transaction-mode pooler the
+            # session setting above may sit on another server connection.
+            connection.execute(
+                text("SELECT set_config('lock_timeout', :timeout, true)"),
+                {"timeout": os.environ.get("ALEMBIC_LOCK_TIMEOUT", "15s")},
+            )
             context.run_migrations()
 
 

@@ -1,0 +1,421 @@
+{
+  "label": "after",
+  "at": "2026-12-25T12:37:20+00:00",
+  "commit": "ab76e724f",
+  "machine": {
+    "host": "hwgeekom",
+    "cpus": 16,
+    "uptime": {
+      "api": "04:37:09 up 70 days, 22:04,  6 users,  load average: 1.86, 4.13, 6.71",
+      "buildup": "04:34:06 up 70 days, 22:01,  6 users,  load average: 1.49, 5.14, 7.52",
+      "end": "04:37:20 up 70 days, 22:04,  6 users,  load average: 1.73, 4.02, 6.65",
+      "live": "04:35:27 up 70 days, 22:02,  6 users,  load average: 6.10, 5.24, 7.31",
+      "office": "04:32:09 up 70 days, 21:59,  6 users,  load average: 6.70, 7.29, 8.44",
+      "start": "04:32:05 up 70 days, 21:59,  6 users,  load average: 6.33, 7.23, 8.42"
+    }
+  },
+  "command": "bash tools/bench/overnight.sh after",
+  "web": {
+    "bundle": {
+      "jsFiles": 23,
+      "jsRawKB": 260,
+      "jsGzipKB": 87,
+      "cssRawKB": 42,
+      "cssGzipKB": 10,
+      "totalRawKB": 302,
+      "totalGzipKB": 97,
+      "source": "node apps/web/scripts/check-bundle.mjs (static graph of scene.html)"
+    },
+    "office": {
+      "place": "Office (local read-only copy, 95 mesh chunks, 176 elements)",
+      "build": "production (vite preview)",
+      "runs": 5,
+      "ttiMs": 4562.8,
+      "interactiveMs": 934.1,
+      "firstContentfulPaintMs": 192,
+      "firstSceneFrameMs": 445.9,
+      "firstMeshMs": 848.2,
+      "allMeshMs": 5883.1,
+      "firstPhotoMs": 848.2,
+      "firstSplatsMs": 3524.8,
+      "splatsSettledMs": 6540.7,
+      "longTasks": 4,
+      "longTaskMs": 401,
+      "jsHeapUsedMB": 11.0,
+      "orbitFps": 31.6,
+      "orbitFpsRange": [
+        30.4,
+        34.7
+      ],
+      "orbitP95FrameMs": 83.3,
+      "note": "median of runs; headless Chromium, SwiftShader software WebGL, 1440x900; ms from navigation start"
+    }
+  },
+  "live": {
+    "latency": {
+      "presets": {
+        "Idle": {
+          "pose": {
+            "count": 194,
+            "sendToDrawP50": 1203,
+            "sendToDrawP95": 2465,
+            "receiveToDrawP50": 1202,
+            "receiveToDrawP95": 2464,
+            "sendToReceiveP50": 2,
+            "sendToReceiveP95": 67
+          },
+          "mesh": {
+            "count": 0,
+            "sendToDrawP50": null,
+            "sendToDrawP95": null,
+            "receiveToDrawP50": null,
+            "receiveToDrawP95": null,
+            "sendToReceiveP50": null,
+            "sendToReceiveP95": null
+          }
+        },
+        "Watch": {
+          "pose": {
+            "count": 408,
+            "sendToDrawP50": 1699,
+            "sendToDrawP95": 3583,
+            "receiveToDrawP50": 1697,
+            "receiveToDrawP95": 3526,
+            "sendToReceiveP50": 3,
+            "sendToReceiveP95": 74
+          },
+          "mesh": {
+            "count": 0,
+            "sendToDrawP50": null,
+            "sendToDrawP95": null,
+            "receiveToDrawP50": null,
+            "receiveToDrawP95": null,
+            "sendToReceiveP50": null,
+            "sendToReceiveP95": null
+          }
+        },
+        "Live": {
+          "pose": {
+            "count": 126,
+            "sendToDrawP50": 3118,
+            "sendToDrawP95": 6019,
+            "receiveToDrawP50": 3104,
+            "receiveToDrawP95": 6005,
+            "sendToReceiveP50": 7,
+            "sendToReceiveP95": 96
+          },
+          "mesh": {
+            "count": 28,
+            "sendToDrawP50": 2899,
+            "sendToDrawP95": 5997,
+            "receiveToDrawP50": 2721,
+            "receiveToDrawP95": 5900,
+            "sendToReceiveP50": 86,
+            "sendToReceiveP95": 178
+          }
+        },
+        "Scan": {
+          "pose": {
+            "count": 84,
+            "sendToDrawP50": 2207,
+            "sendToDrawP95": 4005,
+            "receiveToDrawP50": 2203,
+            "receiveToDrawP95": 3918,
+            "sendToReceiveP50": 6,
+            "sendToReceiveP95": 98
+          },
+          "mesh": {
+            "count": 20,
+            "sendToDrawP50": 2120,
+            "sendToDrawP95": 3808,
+            "receiveToDrawP50": 2109,
+            "receiveToDrawP95": 3802,
+            "sendToReceiveP50": 83,
+            "sendToReceiveP95": 101
+          }
+        }
+      },
+      "attempts": 1,
+      "reportPassed": true,
+      "note": "ms over a 10 s window per preset, loopback LiveKit, SwiftShader; send-to-draw = publisher stamp to first Three.js render after applying the packet (report.mjs); count 0 = no sample drawn inside the window"
+    },
+    "buildup": {
+      "cold": {
+        "firstPhotoMs": 1151,
+        "firstSplatMs": 2873
+      },
+      "warm": {
+        "firstPhotoMs": 608,
+        "firstSplatMs": 2710
+      },
+      "raw": [
+        {
+          "photo": 1151,
+          "splat": 2873,
+          "first": 6498,
+          "grown": 17736
+        },
+        {
+          "photo": 491,
+          "splat": 2940,
+          "first": 6551,
+          "grown": 19970
+        },
+        {
+          "photo": 608,
+          "splat": 2217,
+          "first": 6442,
+          "grown": 17701
+        },
+        {
+          "photo": 1023,
+          "splat": 2710,
+          "first": 6405,
+          "grown": 17644
+        }
+      ],
+      "note": "ms from the simulated phone's first frame; cold = first run on a fresh dev server, warm = median of the repeats"
+    },
+    "meshSaveLag": {
+      "captureToSaveP50Ms": 498,
+      "captureToSaveP95Ms": 1119,
+      "receiveToSaveP50Ms": 485,
+      "receiveToSaveP95Ms": 1108,
+      "firstMeshMs": 711,
+      "scenes": [
+        {
+          "scene": "f2512c42-789f-4d79-96cc-e7bee0827100",
+          "pieces": 66,
+          "p50": 753,
+          "p95": 1383,
+          "captureP50": 796,
+          "captureP95": 1413,
+          "firstMeshMs": 974
+        },
+        {
+          "scene": "54c30db7-a8d1-4cd1-aebb-e0481919533d",
+          "pieces": 75,
+          "p50": 402,
+          "p95": 801,
+          "captureP50": 409,
+          "captureP95": 835,
+          "firstMeshMs": 548
+        },
+        {
+          "scene": "b941e00a-ba53-43a2-a77b-3a31e1e2ccd0",
+          "pieces": 70,
+          "p50": 411,
+          "p95": 810,
+          "captureP50": 483,
+          "captureP95": 912,
+          "firstMeshMs": 711
+        },
+        {
+          "scene": "2b0c4929-128e-486b-953d-90235ee006b9",
+          "pieces": 63,
+          "p50": 485,
+          "p95": 1108,
+          "captureP50": 498,
+          "captureP95": 1119,
+          "firstMeshMs": 608
+        }
+      ],
+      "note": "sim phone via scene-buildup runs; row created_at minus device_ms/received_ms; production reference: 38 s median"
+    }
+  },
+  "api": {
+    "scene": "54c30db7-a8d1-4cd1-aebb-e0481919533d",
+    "sceneElements": 88,
+    "scenes": 4,
+    "n": 200,
+    "routes": {
+      "health": {
+        "path": "/api/v1/health",
+        "method": "GET",
+        "p50": 1.86,
+        "p95": 3.48,
+        "status": {
+          "200": 200
+        },
+        "bytes": 110
+      },
+      "places_list": {
+        "path": "/api/v1/scenes",
+        "method": "GET",
+        "p50": 7.14,
+        "p95": 14.38,
+        "status": {
+          "200": 200
+        },
+        "bytes": 1605
+      },
+      "place_detail": {
+        "path": "/api/v1/scenes/54c30db7-a8d1-4cd1-aebb-e0481919533d",
+        "method": "GET",
+        "p50": 2.73,
+        "p95": 4.33,
+        "status": {
+          "200": 200
+        },
+        "bytes": 402
+      },
+      "scene_snapshot": {
+        "path": "/api/v1/scenes/54c30db7-a8d1-4cd1-aebb-e0481919533d/snapshot",
+        "method": "GET",
+        "p50": 11.16,
+        "p95": 19.95,
+        "status": {
+          "200": 200
+        },
+        "bytes": 46013
+      },
+      "scene_preview": {
+        "path": "/api/v1/scenes/54c30db7-a8d1-4cd1-aebb-e0481919533d/previews/7",
+        "method": "GET",
+        "p50": 3.43,
+        "p95": 6.73,
+        "status": {
+          "200": 200
+        },
+        "bytes": 35990
+      },
+      "scene_thumbnail": {
+        "path": "/api/v1/scenes/54c30db7-a8d1-4cd1-aebb-e0481919533d/thumbnail/7",
+        "method": "GET",
+        "p50": 3.14,
+        "p95": 6.61,
+        "status": {
+          "200": 200
+        },
+        "bytes": 15152
+      },
+      "pairing_browser": {
+        "path": "/api/v1/places/pairing/browser",
+        "method": "POST",
+        "p50": 7.65,
+        "p95": 10.39,
+        "status": {
+          "201": 200
+        },
+        "bytes": 1692
+      }
+    },
+    "previewVersion": 7
+  },
+  "upload": {
+    "method": "tools/bench/upload_bench.py: real API multipart endpoints (uvicorn, local PostGIS) with S3Storage on moto's S3 server, loopback; web uploader walk (uploads.ts) in Python, one connection, parts in order",
+    "fileMB": 100,
+    "partSizeBytes": 8388608,
+    "parts": 12,
+    "throughputMBps": 168.1,
+    "uploadS": 0.59,
+    "runs": 5,
+    "throughputRangeMBps": [
+      149.1,
+      173.0
+    ],
+    "intactAfterUpload": true,
+    "resume": {
+      "interruptedAtPercent": 50.3,
+      "partsKept": 6,
+      "firstLegS": 0.16,
+      "resumeLegS": 0.43,
+      "resumeToFirstNewPartMs": 31.5,
+      "bytesResent": 0,
+      "intactAfterResume": true
+    }
+  },
+  "photoQuality": {
+    "method": "tools/bench/photo_build.py + photo_quality.py: Office capture (local .hexcap copy, 2026-12-23), Photo layer built by fullres_photo.build at live (640x360, q88) and Fast (1920x1080, q90) size; every 4th keyframe held out; patches of the 8 nearest kept keyframes rendered from the held-out camera at 960x540 (CPU, viewer's depthPatch mesh); scores over covered pixels",
+    "evalSize": [
+      960,
+      540
+    ],
+    "keyframes": 83,
+    "heldOut": 21,
+    "scored": 21,
+    "coverage": 0.9575,
+    "live": {
+      "psnr": 22.2137,
+      "ssim": 0.806,
+      "lpips": 0.1783
+    },
+    "fast": {
+      "psnr": 21.8958,
+      "ssim": 0.7968,
+      "lpips": 0.1473
+    },
+    "lpipsNet": "alex (lpips 0.1, CPU)",
+    "liveSource": "640x360 q88 keyframes from the .hexcap at the live keyframe rule (no LiveKit compression: an upper bound on the live photo)",
+    "note": "higher PSNR/SSIM and lower LPIPS are better; per-frame rows in the run dir",
+    "recordedLive": {
+      "evalSize": [
+        640,
+        360
+      ],
+      "keyframes": 45,
+      "heldOut": 11,
+      "scored": 11,
+      "coverage": 0.9041,
+      "recorded": {
+        "psnr": 16.0366,
+        "ssim": 0.6231,
+        "lpips": 0.3624
+      },
+      "method": "the keyframes the live worker stored for Office (local dump, API read fix applied), every 4th held out, rendered from the 8 nearest others at their own 640x360; ground truth is the stored live frame itself"
+    }
+  },
+  "reconstruction": {
+    "fast": {
+      "method": "fullres_photo.build (the photo-fullres recipe, CPU only, threads=2) on the Office .hexcap, under heavy at 4 cores; bundle unpack excluded",
+      "seconds": 30.11,
+      "unpackS": 1.16,
+      "keyframes": 83,
+      "tiles": 11,
+      "splats": 491689,
+      "decodeS": 27.86,
+      "fitS": 2.13,
+      "outputSize": [
+        1920,
+        1080
+      ],
+      "heldOut": {
+        "psnr": 21.8958,
+        "ssim": 0.7968,
+        "lpips": 0.1473
+      }
+    },
+    "high": {
+      "value": null,
+      "reason": "Quality High (photo-reconstruct: gsplat training) runs only on Modal GPU. Its one cheap config, infra/modal/smoke_remote.py, trains on the synthetic tree (not this capture) against a target app that is not deployed (twin-pipeline-gsplat-upgrade-smoke) or, with --force-production, the production twin-pipeline app and R2 bucket. Deploying or writing production storage is outside a measurement run; $0 of Modal spent."
+    }
+  },
+  "agent": {
+    "timeToFirstCommitS": {
+      "value": 20.1,
+      "byLayer": {
+        "agent/big": 32.2,
+        "agent/shell": 20.1,
+        "agent/small": 20.6
+      },
+      "scanS": 66.4,
+      "method": "recorded Office session 2026-12-23 (local dump): first agent/* element created_at minus scan started_at; not a rerun"
+    },
+    "judge": {
+      "classical": {
+        "psnr": 8.177370294801293,
+        "lpips": 0.7834699511528015,
+        "depthMm": 407.266715932115
+      },
+      "training": 35,
+      "held": 10,
+      "versionsScored": 0,
+      "method": "python -m agent.replay <Office folder> (read-only, CPU LPIPS, EGL), the judge's own scorer; Modal not needed ($0)",
+      "caveat": "the dump has no agent version history (agent/versions is API-only), so only the classical photo-mesh baseline is scored; 42 of 45 stored live keyframes are the pre-fix portrait images (apps/api keyframes.py) and agent.evidence reads them uncorrected, which dominates this score"
+    }
+  },
+  "quality": {
+    "at": "2026-12-25T12:40:21+00:00",
+    "command": "bash tools/bench/quality.sh after"
+  }
+}

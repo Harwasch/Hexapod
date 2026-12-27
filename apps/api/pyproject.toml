@@ -20,11 +20,11 @@ dependencies = [
   "anthropic>=1.6.0",
   "pyjwt[crypto]>=2.10,<3",
   "segno>=1.6",
-  # Not the API's: the worker's. `app/worker/` runs `tools/pipeline`'s stages in this
-  # environment (see app/worker/pipeline_bridge.py), and since A8 those stages read
-  # splats with numpy and draw thumbnails with Pillow. Kept in step with
-  # tools/pipeline/pyproject.toml; nothing under app/api or app/services imports either.
+  # Phone place recognition and rigid registration run in the API.
+  # The pipeline worker also uses numpy and Pillow for splats and thumbnails.
   "numpy>=1.26",
+  "opencv-python-headless>=4.10",
+  "scipy>=1.11",
   "pillow>=10",
   # Not the API's either: the recipe loader's. `recipe.load_recipe` is `yaml.safe_load`,
   # and both `app/services/recipes.py` and the worker call it. It was reaching the venv
@@ -53,6 +53,7 @@ dependencies = [
   "pypdf>=5",
   "pvlib>=0.16.1,<0.17",
   "pandas>=3,<4",
+  "livekit-api>=1.0",
 ]
 
 [project.optional-dependencies]
@@ -79,6 +80,10 @@ modal = ["modal>=1.5.5"]
 # instead of ~700 MB. An extra like `modal`, installed by infra/api.Dockerfile; without it
 # (or without TEXT_ENCODER_DIR) the route answers 503 and the viewer searches by tags.
 text = ["onnxruntime>=1.20", "sentencepiece>=0.2"]
+# The Simulator's physics scenes: what tools/sim/worldops_sim needs beyond numpy and scipy, for
+# the child process app/worker/sim_scene.py starts. Never imported by the API or the worker, so
+# an install without it only fails to build physics scenes. Versions follow tools/sim.
+sim = ["mujoco>=4.2,<4.3", "coacd>=1.0.5", "fast-simplification>=0.1.7"]
 
 [dependency-groups]
 dev = [
@@ -140,6 +145,7 @@ module = [
   "adapters",
   "artifacts",
   "captures_bridge",
+  "check_targets",
   "cloud",
   "contracts",
   "errors",
@@ -174,8 +180,8 @@ module = ["imageio_ffmpeg.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-# The `text` extra: neither ships type information, and CI's mypy runs without extras.
-module = ["onnxruntime.*", "sentencepiece.*"]
+# The `text` and `modal` extras: CI's mypy runs without extras.
+module = ["onnxruntime.*", "sentencepiece.*", "modal", "modal.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

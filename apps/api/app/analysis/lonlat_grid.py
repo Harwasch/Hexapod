@@ -15,19 +15,20 @@ from __future__ import annotations
 import base64
 import math
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from affine import Affine
 from numpy.typing import NDArray
 from pyproj import Geod
-from rasterio.enums import Resampling
-from rasterio.features import geometry_mask
-from rasterio.warp import reproject
 from shapely.geometry import mapping
 from shapely.geometry.base import BaseGeometry
 
 from app.schemas.grids import LonLatGrid
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    from rasterio.enums import Resampling
 
 GEOD = Geod(ellps="WGS84")
 
@@ -118,6 +119,8 @@ def grid_for(
 
 def inside_mask(grid: LonLatGridSpec, geometry: BaseGeometry) -> NDArray[np.bool_]:
     """Cells whose centre lies in the geometry (holes stay out)."""
+    from rasterio.features import geometry_mask
+
     if geometry.is_empty:
         return np.zeros(grid.shape, dtype=bool)
     mask: NDArray[np.bool_] = geometry_mask(
@@ -132,6 +135,8 @@ def inside_mask(grid: LonLatGridSpec, geometry: BaseGeometry) -> NDArray[np.bool
 
 def touched_mask(grid: LonLatGridSpec, geometry: BaseGeometry) -> NDArray[np.bool_]:
     """Cells the geometry touches at all: what a footprint, a buffered line or point covers."""
+    from rasterio.features import geometry_mask
+
     if geometry.is_empty:
         return np.zeros(grid.shape, dtype=bool)
     mask: NDArray[np.bool_] = geometry_mask(
@@ -150,9 +155,13 @@ def reproject_band(
     src_transform: Affine,
     src_crs: Any,
     src_nodata: float | None,
-    resampling: Resampling = Resampling.nearest,
+    resampling: Resampling | None = None,
 ) -> NDArray[np.float32]:
-    """One band of a stored raster on the grid; NaN where the source has no value."""
+    """One band of a stored raster on the grid; NaN where the source has no value.
+    `resampling` defaults to nearest (None here so rasterio loads only when called)."""
+    from rasterio.enums import Resampling
+    from rasterio.warp import reproject
+
     destination = np.full(grid.shape, np.nan, dtype=np.float32)
     reproject(
         source=source.astype(np.float32, copy=False),
@@ -163,7 +172,7 @@ def reproject_band(
         dst_transform=grid.transform,
         dst_crs="EPSG:4326",
         dst_nodata=float("nan"),
-        resampling=resampling,
+        resampling=Resampling.nearest if resampling is None else resampling,
         num_threads=1,
         warp_mem_limit=16,
     )

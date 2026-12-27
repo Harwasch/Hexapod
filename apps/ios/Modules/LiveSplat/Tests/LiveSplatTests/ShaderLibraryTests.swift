@@ -5,7 +5,7 @@
 
   @testable import LiveSplat
 
-  @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires a Metal device"))
+  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires a Metal device"))
   func packageContainsAllLiveSplatComputeFunctions() async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let library = try await device.makeDefaultLibrary(bundle: .module)
@@ -24,7 +24,7 @@
     render.depthAttachmentPixelFormat = .depth32Float
     _ = try await device.makeRenderPipelineState(descriptor: render)
     for pair in [
-      ("gaussianVertex", "gaussianFragment")
+      ("gaussianVertex", "gaussianFragment"), ("scanMeshVertex", "scanMeshFragment"), ("roomMeshVertex", "roomMeshFragment")
     ] {
       render.vertexFunction = try #require(library.makeFunction(name: pair.0))
       render.fragmentFunction = try #require(library.makeFunction(name: pair.1))

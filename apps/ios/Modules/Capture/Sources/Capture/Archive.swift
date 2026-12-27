@@ -31,7 +31,7 @@ public enum CaptureArchive {
         let data = try input.read(upToCount: Int(size)) ?? Data()
         guard data.count == Int(size) else { throw CaptureError.incomplete }
         let manifest = try JSONDecoder().decode(CaptureManifest.self, from: data)
-        guard manifest.version == 1, manifest.format == "hex-capture" else {
+        guard manifest.supported else {
           throw CaptureError.invalidFile
         }
         return manifest
@@ -41,16 +41,68 @@ public enum CaptureArchive {
     throw CaptureError.incomplete
   }
 
-  public static func write(bundle: URL, to destination: URL) throws {
-    let manifestURL = bundle.appendingPathComponent("manifest.json")
-    let manifest = try JSONDecoder().decode(
-      CaptureManifest.self, from: Data(contentsOf: manifestURL))
-    guard manifest.version == 1, manifest.format == "hex-capture",
+  /// The manifest exactly as it travels. Builds 41–44 listed the append-only
+  /// lifecycle.jsonl continuation with its Stop-time size; it never travels, so
+  /// those manifests are re-encoded without it. Other manifests keep their bytes.
+  ///
+  /// Omitted members remain inventoried with their required SHA-256.
+  public static func transportManifest(bundle: URL, omitting: [String: String] = [:], limit: Int = 64 << 20) throws
+    -> (data: Data, manifest: CaptureManifest) {
+    let url = bundle.appendingPathComponent("manifest.json")
+    let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+    guard values.isRegularFile == true, values.isSymbolicLink != true,
+      let size = values.fileSize, size > 0, size <= limit else { throw CaptureError.invalidFile }
+    let data = try Data(contentsOf: url)
+    let stored = try JSONDecoder().decode(CaptureManifest.self, from: data)
+    var manifest = stored.transported
+    for i in manifest.files.indices {
+      let path = manifest.files[i].path
+      if let hash = omitting[path] { manifest.files[i].sha256 = hash }
+    }
+    if manifest == stored { return (data, stored) }
+    let encoded = try JSONEncoder().encode(manifest)
+    guard encoded.count <= limit else { throw CaptureError.invalidFile }
+    return (encoded, manifest)
+  }
+
+  /// One USTAR member header, the same bytes for the archive and live segments.
+  public static func header(name: String, size: UInt64) -> Data {
+    var header = [UInt8](repeating: 0, count: 512)
+    func put(_ text: String, _ offset: Int) {
+      for (i, byte) in text.utf8.enumerated() { header[offset + i] = byte }
+    }
+    func octal(_ n: UInt64, _ width: Int) -> String {
+      let digits = String(n, radix: 8)
+      return String(repeating: "0", count: width - 1 - digits.count) + digits + "\0"
+    }
+    put(name, 0)
+    put("0000600\0", 100)
+    put("0000000\0", 108)
+    put("0000000\0", 116)
+    put(octal(size, 12), 124)
+    put("00000000000\0", 136)
+    put("        ", 148)
+    header[156] = 48
+    put("ustar\0", 257)
+    put("00", 263)
+    put(octal(UInt64(header.reduce(0) { $0 + Int($1) }), 7) + " ", 148)
+    return Data(header)
+  }
+
+  /// Zero bytes after a member of `size`, up to the next 512-byte block.
+  public static func padding(_ size: UInt64) -> Int { Int((512 - size % 512) % 512) }
+
+  /// `omitting` leaves out members the server already holds from the live stream
+  /// (upload diff). The manifest still lists the whole recording.
+  public static func write(bundle: URL, to destination: URL, omitting: [String: String] = [:]) throws {
+    let (manifestData, manifest) = try transportManifest(bundle: bundle, omitting: omitting)
+    guard manifest.supported,
       !FileManager.default.fileExists(atPath: destination.path),
       !destination.standardizedFileURL.path.hasPrefix(bundle.standardizedFileURL.path + "/")
     else { throw CaptureError.invalidFile }
-    let names = ["manifest.json"] + manifest.files.map(\.path)
-    guard Set(names).count == names.count else { throw CaptureError.invalidFile }
+    let names = ["manifest.json"] + manifest.files.map(\.path).filter { omitting[$0] == nil }
+    guard Set(names).count == names.count,
+      Set(manifest.files.map(\.path)).count == manifest.files.count else { throw CaptureError.invalidFile }
     guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
       throw CaptureError.invalidFile
     }
@@ -59,38 +111,27 @@ public enum CaptureArchive {
       for name in names {
         guard CaptureBundleWriter.safeName(name) else { throw CaptureError.invalidFile }
         let url = bundle.appendingPathComponent(name)
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        guard values.isRegularFile == true, values.isSymbolicLink != true else {
-          throw CaptureError.invalidFile
-        }
-        let size = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as! NSNumber)
-          .uint64Value
-        guard size < 8_589_934_592 else { throw CaptureError.invalidFile }
-        if name != "manifest.json" {
-          guard manifest.files.first(where: { $0.path == name })?.bytes == size else {
+        let size: UInt64
+        if name == "manifest.json" {
+          size = UInt64(manifestData.count)
+        } else {
+          let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+          guard values.isRegularFile == true, values.isSymbolicLink != true else {
             throw CaptureError.invalidFile
           }
+          guard let number = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber
+          else { throw CaptureError.invalidFile }
+          size = number.uint64Value
+          guard size < 8_589_934_592,
+            manifest.files.first(where: { $0.path == name })?.bytes == size
+          else { throw CaptureError.invalidFile }
         }
-        var header = [UInt8](repeating: 0, count: 512)
-        func put(_ text: String, _ offset: Int) {
-          for (i, byte) in text.utf8.enumerated() { header[offset + i] = byte }
+        try output.write(contentsOf: header(name: name, size: size))
+        if name == "manifest.json" {
+          try output.write(contentsOf: manifestData)
+          try output.write(contentsOf: Data(repeating: 0, count: Int((512 - size % 512) % 512)))
+          continue
         }
-        func octal(_ n: UInt64, _ width: Int) -> String {
-          let digits = String(n, radix: 8)
-          return String(repeating: "0", count: width - 1 - digits.count) + digits + "\0"
-        }
-        put(name, 0)
-        put("0000600\0", 100)
-        put("0000000\0", 108)
-        put("0000000\0", 116)
-        put(octal(size, 12), 124)
-        put("00000000000\0", 136)
-        put("        ", 148)
-        header[156] = 48
-        put("ustar\0", 257)
-        put("00", 263)
-        put(octal(UInt64(header.reduce(0) { $0 + Int($1) }), 7) + " ", 148)
-        try output.write(contentsOf: Data(header))
         let input = try FileHandle(forReadingFrom: url)
         do {
           var remaining = size

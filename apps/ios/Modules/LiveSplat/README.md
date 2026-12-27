@@ -49,7 +49,8 @@ retain angular gaps with at most 15° bin uncertainty. Range enters Closer beyon
 least two seconds. Thresholds are grouped in `ScanGuidance.Thresholds`.
 
 The record button has a 24-segment viewpoint ring. Each 15° sector needs 0.4 seconds
-of nearby, steady observations; revisits retain credit. A newly completed sector
+of nearby observations. Both steady and slowDown count, while tooFast earns
+no credit. Revisits retain credit. A newly completed sector
 emits one subtle haptic. This measures a loop around the anchored subject, not
 phone heading or a percentage of the whole world. A broad walkthrough or a badly
 framed starting view may give a less useful anchor; judge it on the phone.
@@ -103,8 +104,11 @@ is substituted for a trained result.
 `SavedSplatRenderer` uses the same RealityKit postprocess ownership pattern as
 `MetalPreview`: camera passthrough followed by premultiplied Gaussian quads into
 the existing command buffer. It also draws into the result viewer's MTKView.
-Camera matrices update from every live AR frame; CPU sorting runs one request
-at a time off MainActor. The App retains in-place eligibility through a pause
+Camera matrices update from every live AR frame. Saved results and cloud scans
+share a Metal radix pass that publishes a completed order asynchronously.
+The cloud viewer stages visible chunks from a local octree. See the
+[large scan checks](../../TESTING.md#large-saved-scans) for memory accounting,
+cache invalidation and hardware targets. The App retains in-place eligibility through a pause
 of the same session and invalidates it on interruption, dismantling or world reset. This conservatively hides the action rather than
 pretending to relocalize a saved scan.
 

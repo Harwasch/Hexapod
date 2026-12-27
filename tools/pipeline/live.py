@@ -98,6 +98,10 @@ TILES_TAG = "live-tiles: "
 TILES_TIMEOUT_S = 120.0
 TRAIN_TAG = "live-train: "
 PLAN_TAG = "live-plan: "
+MODEL_TAG = "live-model: "
+MODEL_PHASES = ("mesh", "texture", "materials", "export")
+#: Stage impls that run on the OpenMVS mesh image and report `MODEL_TAG` phases.
+MESH_IMPLS = ("textured_mesh", "textured_mesh_lods")
 SEEDS_TAG = "live-seeds: "
 #: The directory under a stage's `checkpoint/` that live snapshots are written into.
 LIVE_DIR = "live"
@@ -986,7 +990,18 @@ def _valid_plan(payload: Mapping[str, Any]) -> bool:
     )
 
 
+def _valid_model(payload: Mapping[str, Any]) -> bool:
+    return (
+        payload.keys() == {"phase", "done", "total", "attempt"}
+        and payload["phase"] in MODEL_PHASES
+        and all(_count(payload[key]) for key in ("done", "total", "attempt"))
+        and payload["done"] < payload["total"] <= 1000
+        and 0 < payload["attempt"] <= 2**31 - 1
+    )
+
+
 _TAGS: tuple[tuple[str, str, Callable[[Mapping[str, Any]], bool]], ...] = (
+    ("model", MODEL_TAG, _valid_model),
     ("seeds", SEEDS_TAG, _valid_seeds),
     ("cameras", CAMERAS_TAG, _valid_cameras),
     ("splat", SPLAT_TAG, _valid_splat),

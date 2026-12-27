@@ -692,3 +692,17 @@ def test_replanned_call_never_revisits_an_unavailable_tier() -> None:
     assert adapter._chain(req) == ("l4", "a10")
     adapter.submit(req)
     assert looked_up == ["l4"]
+
+
+def test_mesh_routes_to_its_own_image_with_l4_accounting() -> None:
+    asked: list[str] = []
+
+    def lookup(tier: str) -> FakeFunction:
+        asked.append(tier)
+        return FakeFunction(FakeCall())
+
+    adapter = ModalAdapter("twin")
+    adapter._function = lookup  # type: ignore[method-assign]
+    handle = adapter.submit(replace(request(), impl="textured_mesh"))
+    assert asked == ["mesh_l4"]
+    assert handle.tier == "l4"

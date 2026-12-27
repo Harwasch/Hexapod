@@ -66,9 +66,9 @@ export function isLandRequest(request: Request): boolean {
   );
 }
 
-/** Reads the write token gates because they hold contact details: the scan requests visitors
- * send from the landing page (`GET /api/v1/scan-requests`, read in the admin console). */
-const PRIVATE_READS = ["/api/v1/scan-requests"];
+/** Reads the write token gates because they hold contact details: the scan requests and
+ * reports visitors send, read in the admin console. */
+const PRIVATE_READS = ["/api/v1/scan-requests", "/api/v1/reports"];
 
 function isPrivateRead(request: Request): boolean {
   const path = new URL(request.url).pathname;
@@ -89,7 +89,7 @@ function needsToken(request: Request): boolean {
 }
 
 /**
- * Attaches the write token to mutating API calls, and notices when one is demanded.
+ * Attaches the write token to every API call, and notices when one is demanded.
  *
  * Two things this deliberately does not do. It does not read a `VITE_` variable: those
  * are inlined into the bundle, so a shared write token in one is published to every
@@ -113,7 +113,8 @@ export const auth: Middleware = {
       return request;
     }
     const token = useSettings.getState().writeToken.trim();
-    if (token && needsToken(request)) {
+    // Reads too: with SCAN_LOCKDOWN on, the API answers a signed-out read with a 401.
+    if (token) {
       request.headers.set("Authorization", `Bearer ${token}`);
     }
     return request;

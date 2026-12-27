@@ -8,7 +8,8 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import Capture, Site
+from app.models import Capture, CaptureDevice, Site
+from app.models.scene import Scene, SceneScan
 from app.services import epochs
 from app.services.errors import ConflictError, NotFoundError, UnauthorizedError
 
@@ -17,7 +18,7 @@ ORIGIN = "phone-key"
 
 def require_explicit_refine(request: Request, settings: Settings) -> None:
     """Legacy clients auto-call process after upload; refuse those paid requests."""
-    if not settings.phone_upload_auto_process and request.headers.get("X-Hex-Refine") != "1":
+    if request.headers.get("X-Hex-Refine") != "1":
         raise ConflictError("Update the app to refine in the cloud")
 
 
@@ -26,6 +27,27 @@ def capture(db: Session, capture_id: uuid.UUID) -> Capture:
     if row is None or (row.metadata_ or {}).get("origin") != ORIGIN:
         raise UnauthorizedError("That phone key is not right.")
     return row
+
+
+def controlled_capture(db: Session, capture_id: uuid.UUID, device: str | None) -> Capture:
+    """A phone-origin capture this installation may control.
+
+    A bundle bound to an installation (`capture_devices`) answers 404 to every
+    other one, including a request with no `X-Hex-Phone-Instance`: the shared
+    key plus a known capture UUID must not resume, restart, complete or queue
+    another phone's upload. Unbound (legacy) bundles keep the origin-only rule.
+    """
+    row = capture(db, capture_id)
+    check_bound(db, row.id, device)
+    return row
+
+
+def check_bound(db: Session, capture_id: uuid.UUID, device: str | None) -> None:
+    bound = db.scalar(
+        select(CaptureDevice.device_hash).where(CaptureDevice.capture_id == capture_id)
+    )
+    if bound is not None and bound != device:
+        raise NotFoundError("capture", capture_id)
 
 
 def site(db: Session, site_id: uuid.UUID) -> None:
@@ -40,8 +62,8 @@ def site(db: Session, site_id: uuid.UUID) -> None:
         raise UnauthorizedError("That phone key is not right.")
 
 
-def creation_budget(db: Session, settings: Settings) -> None:
-    # Serialize both phone entry points until create_capture commits, so concurrent
+def creation_budget(db: Session, settings: Settings, *, starting_scene: bool = False) -> None:
+    # Serialize phone entry points until their creation commits, so concurrent
     # first requests cannot exceed the shared rolling daily limit.
     db.execute(text("SELECT pg_advisory_xact_lock(7241923401)"))
     since = datetime.now(tz=UTC) - timedelta(hours=24)
@@ -50,7 +72,26 @@ def creation_budget(db: Session, settings: Settings) -> None:
             Capture.metadata_["origin"].as_string() == ORIGIN, Capture.created_at >= since
         )
     )
-    if (recent or 0) >= settings.api_phone_daily_captures:
+    used = recent or 0
+    if starting_scene:
+        # A stream can start without ever uploading. Count those starts for
+        # room admission only. Raw uploads keep their existing budget, and
+        # a linked archive counts once through the capture query above.
+        used += (
+            db.scalar(
+                select(func.count(SceneScan.id))
+                .join(Scene)
+                .where(
+                    Scene.phone_owned,
+                    SceneScan.capture_id.is_(None),
+                    SceneScan.started_at >= since,
+                    # A visit that named an existing place is not a new room.
+                    ~SceneScan.joined,
+                )
+            )
+            or 0
+        )
+    if used >= settings.api_phone_daily_captures:
         raise ConflictError(
             f"The phone key has started {settings.api_phone_daily_captures} captures in "
             "the last 24 hours, which is its limit. Try again later."

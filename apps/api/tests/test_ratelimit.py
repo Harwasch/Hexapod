@@ -302,7 +302,7 @@ def test_step_log_reads_are_limited(
     job_id, step_id = _job_with_a_log(db, storage, capture.id)
     url = f"/api/v1/jobs/{job_id}/steps/{step_id}/log"
     for _ in range(STEP_LOG.burst):
-        assert client.get(url, headers=bearer("anyone")).status_code == 200
-    assert client.get(url, headers=bearer("anyone")).status_code == 429
+        assert client.get(url, headers=bearer(KEY)).status_code == 200
+    assert client.get(url, headers=bearer(KEY)).status_code == 429
     clock.now += 1
-    assert client.get(url, headers=bearer("anyone")).status_code == 200
+    assert client.get(url, headers=bearer(KEY)).status_code == 200

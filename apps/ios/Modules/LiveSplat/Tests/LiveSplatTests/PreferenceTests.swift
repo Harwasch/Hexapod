@@ -6,7 +6,7 @@ import Testing
 #if canImport(Combine)
   import Combine
 
-  @Test @MainActor func preferencePublishesThroughObservableObjectBeforeChanging() {
+  @Test(.tags(.appleOnly)) @MainActor func preferencePublishesThroughObservableObjectBeforeChanging() {
     func publisher<Object: ObservableObject>(_ object: Object) -> Object.ObjectWillChangePublisher {
       object.objectWillChange
     }
@@ -15,10 +15,10 @@ import Testing
     let subscription = publisher(preference).sink {
       previousValues.append(preference.previewEnabled)
     }
-    preference.previewEnabled = false
-    preference.previewEnabled = false
     preference.previewEnabled = true
-    #expect(previousValues == [true, false])
+    preference.previewEnabled = true
+    preference.previewEnabled = false
+    #expect(previousValues == [false, true])
     withExtendedLifetime(subscription) {}
   }
 #endif
@@ -29,10 +29,11 @@ import Testing
   func set(_ value: Bool, forKey key: String) { values[key] = value }
 }
 
-@Test @MainActor func previewIsOnByDefaultAndPreferenceRoundTrips() {
+@Test @MainActor func previewIsOffByDefaultAndPreferenceRoundTrips() {
   let store = MemoryPreferenceStore()
   let preference = LiveSplatPreference(store: store)
-  #expect(preference.previewEnabled)
+  #expect(!preference.previewEnabled)
+  preference.previewEnabled = true
   #expect(LiveSplatConfiguration().mode == .scanPreview)
   let renderer = DefaultLiveSplatRenderer(preference: preference)
   renderer.start()
@@ -46,6 +47,7 @@ import Testing
 
 @Test @MainActor func preferenceSwitchesRunningRendererWithoutResettingScan() async throws {
   let preference = LiveSplatPreference(store: MemoryPreferenceStore())
+  preference.previewEnabled = true
   let renderer = DefaultLiveSplatRenderer(preference: preference)
   renderer.start()
   let source = try FakeFrameSource.plane()
@@ -69,6 +71,7 @@ import Testing
 
 @Test @MainActor func fakeHonoursPreferenceAtStartAndWhileRunning() {
   let preference = LiveSplatPreference(store: MemoryPreferenceStore())
+  preference.previewEnabled = true
   let fake = FakeLiveSplat(preference: preference)
   fake.start()
   #expect(fake.status == .scanPreview)
@@ -86,7 +89,8 @@ import Testing
   let defaults = try #require(UserDefaults(suiteName: domain))
   defer { defaults.removePersistentDomain(forName: domain) }
   let preference = LiveSplatPreference(store: UserDefaultsLiveSplatStore(defaults: defaults))
-  #expect(preference.previewEnabled)
+  #expect(!preference.previewEnabled)
+  preference.previewEnabled = true
   preference.previewEnabled = false
   let restored = LiveSplatPreference(store: UserDefaultsLiveSplatStore(defaults: defaults))
   #expect(!restored.previewEnabled)
@@ -96,6 +100,7 @@ import Testing
 
 @Test @MainActor func coverageOnlyConfigurationRemainsPreviewWhenPreferenceIsOn() {
   let preference = LiveSplatPreference(store: MemoryPreferenceStore())
+  preference.previewEnabled = true
   var configuration = LiveSplatConfiguration()
   configuration.mode = .coverageOnly
   let renderer = DefaultLiveSplatRenderer(configuration: configuration, preference: preference)
@@ -109,6 +114,7 @@ import Testing
   let store = MemoryPreferenceStore()
   let preference = LiveSplatPreference(store: store)
   #expect(preference.coverageColoursEnabled)
+  preference.previewEnabled = true
   let renderer = DefaultLiveSplatRenderer(preference: preference)
   renderer.start()
   let source = try FakeFrameSource.plane()
@@ -120,7 +126,7 @@ import Testing
   preference.coverageColoursEnabled = true
   #expect(LiveSplatPreference(store: store).coverageColoursEnabled)
   #expect(
-    preference.previewEnabled && preference.previewStyle == .discs)
+    preference.previewEnabled && preference.previewStyle == .splat)
   #expect(renderer.sessionGeneration == generation && renderer.splats.count == count)
   preference.previewEnabled = false
   #expect(preference.coverageColoursEnabled && renderer.status == .coverageOnly)
@@ -136,4 +142,16 @@ import Testing
   preference.coverageColoursEnabled = false
   #expect(!LiveSplatPreference(store: store).coverageColoursEnabled)
   #expect(store.values["hex.liveSplat.inset"] == true)
+}
+
+@Test @MainActor func liveOptInSelectsGaussiansUnlessTheUserChoseDiscs() {
+  let store = MemoryPreferenceStore()
+  let preference = LiveSplatPreference(store: store)
+  preference.previewEnabled = true
+  #expect(preference.previewStyle == .splat)
+  preference.previewStyle = .discs
+  preference.previewEnabled = false
+  preference.previewEnabled = true
+  let restored = LiveSplatPreference(store: store)
+  #expect(restored.previewEnabled && restored.previewStyle == .discs)
 }

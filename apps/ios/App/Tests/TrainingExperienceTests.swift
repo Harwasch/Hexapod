@@ -1,4 +1,5 @@
 import Foundation
+import PhoneTrain
 import Testing
 @testable import AppSupport
 
@@ -157,4 +158,20 @@ import Testing
   let legacy = Data("{\"file\":\"trained.ply\",\"sharpness\":50}".utf8)
   let decoded = try JSONDecoder().decode(PhoneSplatRecord.self, from: legacy)
   #expect(decoded.previewFile == nil && decoded.simulated == nil)
+}
+
+@Test func memoryRejectionExplainsThePresetAndRetryClearsTheFailure() {
+  var state = TrainingExperience()
+  state.begin()
+  do {
+    try PhoneTrainingConfig.best.checkMemory(estimate: 3_333_736_272, available: 3 * 1_073_741_824)
+    Issue.record("Expected Best to exceed the budget")
+  } catch {
+    state.fail(error)
+  }
+  #expect(state.failureTitle(best: true) == "Not enough memory for Best")
+  #expect(state.failureTitle(best: false) == "Not enough memory for Quick")
+  state.begin()
+  state.fail()
+  #expect(state.failureTitle(best: true) == "Let’s try that again")
 }

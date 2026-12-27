@@ -418,6 +418,10 @@ set by hand is refused unless `--force`. See the script's docstring.
 | attribution, license     | jsonb                       |                                                                                                                                                           |
 | default_visible, builtin | bool                        | built-in catalog rows cannot be deleted                                                                                                                   |
 
+## Agent model
+
+Only the modeling harness may write `agent/*` elements, through an independently reviewed version commit or a rollback to a committed version.
+
 ## camera_bookmarks
 
 `site_id`, `name`, `longitude`, `latitude`, `height` (ellipsoidal metres), `heading`,

@@ -55,6 +55,15 @@ The resolution stages, iteration counts, SH degree and thermal delay live in
 `PhoneTrainingConfig`. A rejected memory estimate is an explicit failed benchmark
 row, never a silently reduced cap.
 
+Best starts at half resolution and reaches full resolution at step 3,000.
+For 3840 × 2160 video, preparation writes 960 × 540 JPEGs. In msplat-ios
+3.0.0, quarter scale (240 × 135) uses 135 tiles. Below 400 tiles the planner
+adds chunked scratch space. With the default iOS 512 MiB image cache and
+gather mode this raised the Best estimate from 1,844,989,032 to 3,333,736,272
+bytes. Quick estimates 1,040,986,685 bytes. These are plan estimates before
+the app applies its 70% budget. The product reports a preset-specific memory
+limit and offers an explicit Quick retry for Best.
+
 Create one `PhoneTrainer`, subscribe to `progress()`, then await `run()` from a
 Task. Forward scene inactivity immediately with `setActive(false)`; foreground
 return uses `setActive(true)`. Manual `pause()` / `resume()` use the same step

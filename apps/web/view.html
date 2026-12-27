@@ -55,6 +55,7 @@
   <body>
     <main id="gallery" class="gallery" hidden>
       <h1>Scans</h1>
+      <nav id="scene-list" aria-label="Scenes" hidden></nav>
       <p id="gallery-status">Loading…</p>
       <ul id="cards" class="cards"></ul>
     </main>
@@ -109,6 +110,7 @@
           <div id="live-bar"></div>
         </div>
         <p id="live-detail" class="live-detail" aria-live="polite"></p>
+        <a class="live-final scene-link" hidden>Scene</a>
         <a id="live-final" class="live-final" href="#" hidden>Finished — open the final scan</a>
       </div>
 
@@ -120,6 +122,7 @@
             <span id="lc-pill" class="lc-pill" role="status"></span>
             <a id="lc-replacement" class="lc-chip" hidden></a>
           </div>
+          <a class="live-final scene-link" hidden>Scene</a>
           <a id="lc-final" class="live-final" href="#" hidden>Finished — open the final scan</a>
         </header>
         <p id="lc-tiles-note" class="live-detail" hidden>

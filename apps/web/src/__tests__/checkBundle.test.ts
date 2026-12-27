@@ -57,8 +57,13 @@ function cleanBuild(): Record<string, string> {
     "admin.html": page("admin-1.js", ["helpers-1.js", "client-1.js"]),
     "upload.html": page("upload-1.js"),
     "view.html": page("view-1.js"),
+    "scene.html": page("room-1.js"),
+    "assets/room-1.js": `export {};`,
+    "camera.html": page("camera-1.js"),
+    "assets/camera-1.js": `export {};`,
     "worlds.html": page("worlds-1.js"),
     "landing.html": page("landing-1.js"),
+    "report.html": page("report-1.js"),
     "assets/index-1.js": `import{a as e}from"./cesium-1.js";import"./helpers-1.js";e();`,
     "assets/cesium-1.js": `const s="uniform float czm_frameNumber;";export{s as a};`,
     "assets/helpers-1.js": `var o=Object.assign;export{o as a};`,
@@ -67,6 +72,7 @@ function cleanBuild(): Record<string, string> {
     "assets/upload-1.js": `export {};`,
     "assets/worlds-1.js": `export {};`,
     "assets/landing-1.js": `export {};`,
+    "assets/report-1.js": `export {};`,
     "assets/view-1.js": `const later=()=>import("./viewer-1.js");export{later};`,
     "assets/viewer-1.js": `export const spark=1;`,
     // The Land panel, on demand: AppShell's lazy import, never a static one.
@@ -100,7 +106,16 @@ describe("check-bundle.mjs", () => {
     expect(output).toContain("load no CesiumJS");
     expect(output).toMatch(/index\.html\s+JS\s+3 files/);
     expect(output).toMatch(/admin\.html\s+JS\s+3 files/);
+    expect(output).toMatch(/scene\.html\s+JS\s+1 files/);
     expect(status).toBe(0);
+  });
+
+  it("keeps the live scene independent of the globe", () => {
+    const files = cleanBuild();
+    files["assets/room-1.js"] = `import "./cesium-1.js";`;
+    const { status, output } = run(build(files));
+    expect(output).toContain("scene.html loads CesiumJS: assets/cesium-1.js");
+    expect(status).toBe(1);
   });
 
   it("fails when a static import two hops from the page reaches the engine chunk", () => {
