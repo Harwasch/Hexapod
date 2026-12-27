@@ -4,6 +4,7 @@ import type { SimObject } from "../objects";
 import type { Manifest } from "./manifest";
 import { loadMujoco as load } from "./mujoco";
 
+import modelledFixture from "./fixtures/modelled.json";
 import fixture from "./fixtures/room.json";
 
 const room = fixture as Manifest;
@@ -11,6 +12,68 @@ const room = fixture as Manifest;
 // Scene frame (Y up): physics (x, y, z) is scene (x, z, -y). The synthetic room is 6 x 5 m,
 // with a wall across it at physics y = 0 and an 80 cm doorway at x 0.6..1.4.
 const scene = (x: number, y: number) => [x, 0, -y] as [number, number, number];
+
+describe("floor cleaner in a place the agent modelled", () => {
+  // The same room with every wall and the floor a fixed object of its own, and no shell.
+  const modelled = modelledFixture as unknown as Manifest;
+  const wall = (hidden: boolean): SimObject => ({
+    id: "wall-a",
+    offset: null,
+    hidden,
+    version: 1,
+    positions: new Float32Array(),
+    indices: new Uint32Array(),
+  });
+  const go = async (hidden: boolean) => {
+    const e = new Engine(await load(), {
+      scene: modelled,
+      objects: [wall(hidden)],
+      robot: "floor-cleaner",
+      job: { kind: "goto", from: { at: scene(-1.5, -1.6) }, to: scene(-1.5, 1.6) },
+    });
+    const r = e.runAll();
+    e.dispose();
+    return r;
+  };
+
+  it("takes the doorway, or the straight way once the wall is hidden", async () => {
+    const around = await go(false);
+    const through = await go(true);
+    expect(around.failures).toEqual([]);
+    expect(through.failures).toEqual([]);
+    const reach = (r: typeof around) => Math.max(...r.path.map((p) => p[0]));
+    expect(reach(around)).toBeGreaterThan(0.6);
+    expect(reach(through)).toBeLessThan(-1);
+  }, 60_000);
+
+  it("drives in a yard, which has ground and no walls", async () => {
+    const yard: Manifest = {
+      version: 1,
+      up: "z",
+      units: "m",
+      objects: [],
+      shell: [
+        {
+          type: "hfield",
+          nrow: 3,
+          ncol: 3,
+          pos: [0, 0, 0],
+          size: [4, 4, 0.1, 0.3],
+          elevation: [0, 0, 0, 0, 0.3, 0, 0, 0, 0],
+        },
+      ],
+    };
+    const e = new Engine(await load(), {
+      scene: yard,
+      robot: "floor-cleaner",
+      job: { kind: "goto", from: { at: scene(-2, -2) }, to: scene(2, 2) },
+    });
+    const r = e.runAll();
+    e.dispose();
+    expect(r.failures).toEqual([]);
+    expect(r.ok).toBe(true);
+  }, 60_000);
+});
 
 describe("floor cleaner in the scanned room", () => {
   it("drives through the doorway to the far room", async () => {

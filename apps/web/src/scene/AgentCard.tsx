@@ -236,7 +236,7 @@ export function AgentCard({ id }: { id: string }) {
         </form>
         {error && <Failed />}
       </section>
-      {versions.length > 0 && <RobotCard id={id} />}
+      <RobotCard id={id} />
     </>
   );
 }

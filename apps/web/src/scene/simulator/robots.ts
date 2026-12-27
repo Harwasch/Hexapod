@@ -5,7 +5,7 @@ import type { Manifest } from "./physics/manifest";
 import type * as Engine from "./physics";
 import type { Frame, Result, Run, RunMessage, SimEvent } from "./physics";
 import type { RobotName } from "./physics/robots";
-import { read, sceneBase } from "../api";
+import { sceneBase, sceneHeaders } from "../api";
 
 export type Vec3 = [number, number, number];
 export type Miss = SimEvent;
@@ -26,9 +26,49 @@ export function physics() {
   return loading;
 }
 
-/** The place's physics scene from the converter (tools/sim); none yet means no robot card. */
-export function manifest(scene: string, signal: AbortSignal) {
-  return read<Manifest>(sceneBase(scene) + "/sim/manifest", signal).catch(() => undefined);
+const pause = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((done) => {
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", () => {
+      clearTimeout(timer);
+      done();
+    });
+  });
+
+/**
+ * Follows the place's physics scene from the server (tools/sim). The first read queues its
+ * conversion, so `sim_pending` means ask again; the wait grows to 15 s and gives up after about
+ * ten minutes. A scene marked pending is usable now and is replaced once its rebuild is done.
+ */
+export async function followManifest(
+  scene: string,
+  signal: AbortSignal,
+  found: (scene: Manifest) => void,
+) {
+  for (let ask = 0; ask < 45 && !signal.aborted; ask++) {
+    let again = true;
+    try {
+      const response = await fetch(sceneBase(scene) + "/sim/manifest", {
+        signal,
+        cache: "no-store",
+        headers: sceneHeaders(),
+      });
+      if (response.ok) {
+        const value = (await response.json()) as Partial<Manifest>;
+        // A newer server's scene is one this page can't run.
+        if (signal.aborted || value.version !== 1 || !value.shell || !value.objects) return;
+        found(value as Manifest);
+        again = response.headers.get("X-Sim-Pending") === "1";
+      } else {
+        const problem = (await response.json().catch(() => ({}))) as { code?: string };
+        again = problem.code === "sim_pending";
+      }
+    } catch {
+      // Offline for a moment: ask again.
+    }
+    if (!again) return;
+    await pause(Math.min(15_000, 2000 + 1000 * ask), signal);
+  }
 }
 
 export type Phase = "idle" | "from" | "to" | "running" | "done";

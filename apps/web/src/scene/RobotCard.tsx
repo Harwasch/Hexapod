@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { Bot, Check, Crosshair, Flag, Pause, Play, Square } from "lucide-react";
 import {
   advance,
+  followManifest,
   jobs,
-  manifest,
   physics,
   reset,
   robotRun,
@@ -60,12 +60,12 @@ export function RobotCard({ id }: { id: string }) {
   const state = robotRun();
   useEffect(() => {
     const controller = new AbortController();
-    void manifest(id, controller.signal).then(async (scene) => {
-      if (!scene || controller.signal.aborted) return;
-      const loaded = await physics();
-      if (controller.signal.aborted) return;
-      robotRun.getState().set({ scene });
-      setEngine(loaded);
+    void followManifest(id, controller.signal, (scene) => {
+      void physics().then((loaded) => {
+        if (controller.signal.aborted) return;
+        robotRun.getState().set({ scene });
+        setEngine(loaded);
+      });
     });
     return () => {
       controller.abort();

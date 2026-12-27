@@ -242,7 +242,8 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
       .intersectObjects(
         Array.from(items.values())
           .filter((v) => v.node.visible)
-          .flatMap((v) => v.node.children.filter((c) => c instanceof T.Mesh)),
+          .flatMap((v) => v.node.children.filter((c) => c instanceof T.Mesh))
+          .concat(robots.room() ?? []),
         false,
       )
       .filter(
@@ -329,7 +330,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
     }
     if (best) select(best[0]);
   }
-  const robots = robotStage(group, invalidate, nearest);
+  const robots = robotStage(group, invalidate, nearest, cutaway);
   function key(e: KeyboardEvent) {
     if (!group.visible || e.defaultPrevented) return;
     const field = e.target instanceof HTMLElement && e.target.closest("input, textarea, select");
@@ -424,6 +425,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
       if (!dirty) return;
       dirty = false;
       const list = Array.from(items.values());
+      robots.building(list.some((row) => row.element.layer === shell));
       const chosen = selected ? items.get(selected) : undefined;
       highlight.removeFromParent();
       if (chosen?.node.visible) {

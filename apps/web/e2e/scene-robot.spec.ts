@@ -32,15 +32,25 @@ const floor = {
   supersededAt: null,
 };
 
-async function serve(page: Page, physics: boolean) {
+async function serve(page: Page, physics: boolean, modelled = true) {
+  let asked = 0;
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/snapshot"))
-      return route.fulfill({ json: { scene, sensors: [], elements: [floor], events: [] } });
+      return route.fulfill({
+        json: { scene, sensors: [], elements: modelled ? [floor] : [], events: [] },
+      });
     if (path.endsWith("/agent"))
-      return route.fulfill({ json: { versions: [{ version: 2 }], tasks: [], steps: [] } });
+      return route.fulfill({
+        json: { versions: modelled ? [{ version: 2 }] : [], tasks: [], steps: [] },
+      });
     if (path.endsWith("/sim/manifest"))
-      return physics ? route.fulfill({ json: room }) : route.fulfill({ status: 404, json: {} });
+      // The first read of a place queues its conversion and says so.
+      return !physics
+        ? route.fulfill({ status: 404, json: { code: "not_scanned" } })
+        : asked++ === 0
+          ? route.fulfill({ status: 404, json: { code: "sim_pending" } })
+          : route.fulfill({ json: room });
     if (path.endsWith("/token")) return route.fulfill({ status: 503, json: {} });
     if (path.endsWith(scene.id)) return route.fulfill({ json: scene });
     return route.fulfill({ json: [] });
@@ -91,4 +101,27 @@ test("no robot card for a place without a physics scene", async ({ page }) => {
   await page.locator("nav[aria-label=View]").getByRole("button", { name: "Simulator" }).click();
   await expect(page.getByRole("region", { name: "Model agent" })).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole("region", { name: "Robot" })).toHaveCount(0);
+});
+
+test("a plain scan shows its building, and a robot drives on it", async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await serve(page, true, false);
+  await page.goto("/scene.html#" + scene.id);
+  await page.locator("nav[aria-label=View]").getByRole("button", { name: "Simulator" }).click();
+  const card = page.getByRole("region", { name: "Robot" });
+  await expect(card).toBeVisible({ timeout: 20_000 });
+  const canvas = page.locator("canvas").first();
+  const box = await canvas.boundingBox();
+  if (!box) throw Error("no canvas");
+  await card.getByRole("button", { name: "Start" }).click();
+  await page.mouse.click(box.x + box.width * 0.45, box.y + box.height * 0.6);
+  await expect(card.getByRole("button", { name: "Goal" })).toHaveAttribute("aria-pressed", "true");
+  await page.mouse.click(box.x + box.width * 0.55, box.y + box.height * 0.55);
+  await card.getByRole("button", { name: "Run" }).click();
+  await expect(card.getByLabel("Result")).toContainText(/\d\/3/, { timeout: 60_000 });
+  if (process.env.ROBOT_SHOT)
+    await page.screenshot({ path: process.env.ROBOT_SHOT + ".plain.png" });
+  expect(errors).toEqual([]);
 });

@@ -96,7 +96,14 @@ export function footprints(
     out.push({ poly: hull2d(pts.map((p) => [p[0], p[1]] as Pt)), zlo, zhi });
   };
   for (const g of manifest.shell) {
-    if (g.type !== "box") continue;
+    if (g.type === "hfield") continue; // ground: `floorAt` reads its height
+    if (g.type === "mesh") {
+      const pts: [number, number, number][] = [];
+      for (let i = 0; i + 2 < g.vertices.length; i += 3)
+        pts.push([at(g.vertices, i), at(g.vertices, i + 1), at(g.vertices, i + 2)]);
+      add(pts);
+      continue;
+    }
     const q = g.quat as QuatWXYZ;
     const corners: [number, number, number][] = [];
     for (const sx of [-1, 1])
@@ -149,6 +156,13 @@ export function buildGrid(
         b.x1 = Math.max(b.x1, x);
         b.y1 = Math.max(b.y1, y);
       }
+    for (const g of manifest.shell) {
+      if (g.type !== "hfield") continue;
+      b.x0 = Math.min(b.x0, at(g.pos, 0) - at(g.size, 0));
+      b.y0 = Math.min(b.y0, at(g.pos, 1) - at(g.size, 1));
+      b.x1 = Math.max(b.x1, at(g.pos, 0) + at(g.size, 0));
+      b.y1 = Math.max(b.y1, at(g.pos, 1) + at(g.size, 1));
+    }
   }
   const nx = Math.max(1, Math.ceil((b.x1 - b.x0) / RES));
   const ny = Math.max(1, Math.ceil((b.y1 - b.y0) / RES));

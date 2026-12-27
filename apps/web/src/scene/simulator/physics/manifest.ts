@@ -100,7 +100,8 @@ export function toMjcf(
       assets.push(`<mesh name="${name}_${p}" vertex="${v(part)}"/>`);
       return `<geom type="mesh" mesh="${name}_${p}" mass="${each.toFixed(4)}" friction="${o.friction} .005 .0001"/>`;
     });
-    const joint = o.movable ? "<freejoint/>" : "";
+    // MuJoCo refuses a loose body with nothing solid in it.
+    const joint = o.movable && o.parts.length ? "<freejoint/>" : "";
     world.push(
       `<body name="obj:${name}" pos="${v(pose.pos)}" quat="${v(pose.quat)}">${joint}${geoms.join("")}</body>`,
     );
