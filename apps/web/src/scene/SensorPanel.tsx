@@ -48,6 +48,7 @@ export function SensorPanel({
       t.attach(v);
       session.view.video(s.id, v);
       return () => {
+        session.view.video(s.id, undefined);
         t.detach(v);
       };
     }

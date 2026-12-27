@@ -104,8 +104,9 @@
 }
 @media (max-width: 800px) {
   .sim-hidden {
-    right: 8px;
-    bottom: 8px;
+    right: 10px;
+    bottom: 72px;
+    max-height: 120px;
   }
 }
 .sim-save {

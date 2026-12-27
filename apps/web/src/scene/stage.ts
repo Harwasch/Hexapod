@@ -43,7 +43,7 @@ export function stage(
   state: ReturnType<typeof memory>,
   preview: Context["preview"],
   read: Context["read"],
-  options: Pick<Context, "lod" | "bytes" | "lodDeadline"> = {},
+  options: Pick<Context, "lod" | "bytes" | "lodDeadline" | "cameraSource"> = {},
 ) {
   const scene = new T.Scene();
   // Spark filters projected footprints itself. Multisampling the full transparent
@@ -63,6 +63,7 @@ export function stage(
   }
   // GPU memory, measured at rest; layers read it through context.gpu.
   const cap = gpuCap();
+  const gpuOver = () => used > cap;
   let used = 0;
   host.dataset.gpuCapMb = String(Math.round(cap / 2 ** 20));
   // A lost context (GPU reset, too much memory, a backgrounded iPhone tab) pauses drawing;
@@ -70,6 +71,7 @@ export function stage(
   renderer.domElement.addEventListener("webglcontextlost", (event) => {
     event.preventDefault();
     host.dataset.contextLost = "true";
+    projectLive(true);
   });
   renderer.domElement.addEventListener("webglcontextrestored", () => {
     delete host.dataset.contextLost;
@@ -134,6 +136,12 @@ export function stage(
   const watchers = new Set<() => void>();
   /** Overlays drawn after the built-in layers (placeScenes/overlay.ts). */
   const extras = new Set<Layer>();
+  function projectLive(refreshOnly: boolean) {
+    const { Live, Photo, Mesh } = layersByName;
+    const scan = Photo.group.visible ? Photo.group : Mesh.group;
+    const visible = at === null && Live.group.visible && scan.visible && !host.dataset.contextLost;
+    Live.project?.(visible ? scan : undefined, refreshOnly);
+  }
   function invalidate() {
     if (disposed || request) return;
     request = requestAnimationFrame((now) => {
@@ -176,6 +184,9 @@ export function stage(
       if (cut) bounds();
       cutaway.update(cut, camera.position, room);
       surfaces.group.visible = at === null && active.Photo.group.visible;
+      // Resolve the final scan transforms after place overlays. Current video
+      // belongs only to the live head, never to replay or the simulator.
+      projectLive(false);
       renderer.render(scene, camera);
       // Pending scans have no world position. Show their measured triangles
       // through the latest local camera in an isolated depth buffer region.
@@ -207,8 +218,11 @@ export function stage(
       clearTimeout(restTimer);
       restTimer = setTimeout(() => {
         if (disposed) return;
+        const wasOver = gpuOver();
         used = gpuBytes(scene);
         host.dataset.gpuMb = String(Math.round(used / 2 ** 20));
+        // Re-evaluate paused layers even if the pixel ratio stayed fixed.
+        if (wasOver !== gpuOver()) invalidate();
         if (budget.rest()) {
           applyRatio();
           invalidate();
@@ -267,7 +281,7 @@ export function stage(
     preview,
     read,
     cutaway,
-    gpu: { over: () => used > cap, used: () => used, cap },
+    gpu: { over: gpuOver, used: () => used, cap },
     ...options,
   };
   const createLayers = (source = context) =>
@@ -342,6 +356,7 @@ export function stage(
   const unsubscribe = state.store.subscribe(invalidate);
   return {
     samples,
+    refreshProjection: () => projectLive(true),
     surfaces,
     scale: () => scale,
     watchScale: (update: () => void) => {
@@ -374,6 +389,7 @@ export function stage(
     seek(ms: number | null, sensors: Snapshot["sensors"] = []) {
       clearReview();
       at = ms;
+      if (ms !== null) projectLive(true);
       host.dataset.at = ms === null ? "now" : String(ms);
       if (ms === null)
         scene.add(layersByName.Mesh.group, layersByName.Cameras.group, layersByName.Live.group);
@@ -408,6 +424,7 @@ export function stage(
       layersByName[name].group.visible = on;
       if (review) review[name].group.visible = on;
       if (name === "Mesh") baseline.group.visible = on;
+      if (name === "Live" || name === "Photo" || name === "Mesh") projectLive(true);
       host.setAttribute("data-" + name.replace(" ", "-").toLowerCase() + "-visible", String(on));
       invalidate();
     },
@@ -434,7 +451,7 @@ export function stage(
       }
     },
     video(id: string, v?: HTMLVideoElement) {
-      if (v) layers.forEach((l) => l.video?.(id, v));
+      layers.forEach((l) => l.video?.(id, v));
       wake.video(id, v);
     },
     leave(id: string) {

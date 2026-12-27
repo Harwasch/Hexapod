@@ -110,3 +110,49 @@ test("two views; Simulator edits stay local until Save", async ({ page }) => {
   await expect(inspector).toBeHidden();
   expect(errors).toEqual([]);
 });
+
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 393, height: 659 }, hasTouch: true });
+
+  test("a finger selects and drags the object under the Connecting spinner", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "Touch moves are sent through Chromium's protocol");
+    await serve(page);
+    await page.goto("/scene.html#" + scene.id);
+    const stage = page.locator(".stage");
+    await page.locator("nav[aria-label=View]").getByRole("button", { name: "Simulator" }).click();
+    await expect(stage).toHaveAttribute("data-agent-committed", "1");
+    await expect(page.getByRole("status", { name: "Connecting" })).toBeVisible();
+
+    const box = (await stage.locator("canvas").boundingBox())!;
+    const x = box.x + box.width / 2,
+      y = box.y + box.height / 2;
+    const cdp = await page.context().newCDPSession(page);
+    const touch = async (dx: number) => {
+      const at = (d: number) => [{ x: x + d, y }];
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at(0) });
+      for (const part of [0.25, 0.5, 0.75, 1])
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: at(dx * part),
+        });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+
+    // A real finger wobbles: that is still a tap, and it moves nothing.
+    await touch(8);
+    await expect(page.getByRole("region", { name: "Object inspector" })).toContainText("chair");
+    await touch(8);
+    await expect(stage).toHaveAttribute("data-sim-unsaved", "0");
+    await touch(60);
+    await expect(stage).toHaveAttribute("data-sim-unsaved", "1");
+
+    // Every control on the small stage can be reached: nothing covers the hidden list.
+    await page.getByRole("button", { name: "Hide", exact: true }).tap();
+    await page.locator(".sim-hidden summary").tap();
+    await page.getByRole("button", { name: "Show chair" }).tap();
+    await expect(stage).toHaveAttribute("data-sim-hidden", "0");
+  });
+});
