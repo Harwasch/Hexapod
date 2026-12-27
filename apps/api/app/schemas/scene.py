@@ -136,6 +136,19 @@ class OrientedBox(CamelModel):
     rotation: Annotated[list[FiniteFloat], Field(min_length=4, max_length=4)]
 
 
+class LivePose(CamelModel):
+    key: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    agent_version: int = Field(gt=0)
+    element_version: int = Field(gt=0)
+    box: OrientedBox
+    state: Literal["observed", "moved", "unsure"]
+    since: AwareDatetime
+    last_seen: AwareDatetime
+    confidence: FiniteFloat = Field(ge=0, le=1)
+    calibration_version: int = Field(gt=0)
+    solver_version: Literal["floor-v1"]
+
+
 class ElementCreate(CamelModel):
     parts: list[TilePart] | None = Field(default=None, max_length=100)
     id: Name
@@ -155,7 +168,8 @@ class ElementCreate(CamelModel):
     # capture (Quality Fast, app/worker/photo.py), replacing the live preview's photos.
     # Absent: written live.
     # "live-people": anonymous single-camera observations with limited retention.
-    source: Literal["live", "capture", "live-people"] | None = None
+    source: Literal["live", "capture", "live-people", "live-object"] | None = None
+    live_pose: LivePose | None = None
     # Textured mesh levels (`layer: real`, `class: mesh-lod`): 0 is the coarse whole
     # scan, higher is finer. `url` is the GLB (the element's preview), in the scan's
     # capture frame; `pose` places it. `triangles` as packed.

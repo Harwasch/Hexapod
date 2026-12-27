@@ -8466,6 +8466,7 @@ export interface components {
             id: string;
             /** Layer */
             layer: string;
+            livePose?: components["schemas"]["LivePose"] | null;
             /** Lod */
             lod?: number | null;
             /** Material */
@@ -8486,7 +8487,7 @@ export interface components {
             /** Receivedms */
             receivedMs?: number | null;
             /** Source */
-            source?: ("live" | "capture" | "live-people") | null;
+            source?: ("live" | "capture" | "live-people" | "live-object") | null;
             /** Triangles */
             triangles?: number | null;
             /** Url */
@@ -8521,6 +8522,7 @@ export interface components {
             id: string;
             /** Layer */
             layer: string;
+            livePose?: components["schemas"]["LivePose"] | null;
             /** Lod */
             lod?: number | null;
             /** Material */
@@ -8541,7 +8543,7 @@ export interface components {
             /** Receivedms */
             receivedMs?: number | null;
             /** Source */
-            source?: ("live" | "capture" | "live-people") | null;
+            source?: ("live" | "capture" | "live-people" | "live-object") | null;
             /** Supersededat */
             supersededAt: string | null;
             /** Triangles */
@@ -11624,6 +11626,40 @@ export interface components {
             status: string;
             /** Version */
             version: string;
+        };
+        /** LivePose */
+        LivePose: {
+            /** Agentversion */
+            agentVersion: number;
+            box: components["schemas"]["OrientedBox"];
+            /** Calibrationversion */
+            calibrationVersion: number;
+            /** Confidence */
+            confidence: number;
+            /** Elementversion */
+            elementVersion: number;
+            /** Key */
+            key: string;
+            /**
+             * Lastseen
+             * Format: date-time
+             */
+            lastSeen: string;
+            /**
+             * Since
+             * Format: date-time
+             */
+            since: string;
+            /**
+             * Solverversion
+             * @constant
+             */
+            solverVersion: "floor-v1";
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "observed" | "moved" | "unsure";
         };
         /**
          * LiveProgress
@@ -17756,6 +17792,7 @@ export type SchemaLiveGpuBudget = components['schemas']['LiveGpuBudget'];
 export type SchemaLiveGpuCharge = components['schemas']['LiveGpuCharge'];
 export type SchemaLiveKeyframe = components['schemas']['LiveKeyframe'];
 export type SchemaLivenessStatus = components['schemas']['LivenessStatus'];
+export type SchemaLivePose = components['schemas']['LivePose'];
 export type SchemaLiveProgress = components['schemas']['LiveProgress'];
 export type SchemaLiveQualitySeries = components['schemas']['LiveQualitySeries'];
 export type SchemaLiveReceived = components['schemas']['LiveReceived'];

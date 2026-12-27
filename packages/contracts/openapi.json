@@ -7789,6 +7789,16 @@
             "title": "Layer",
             "type": "string"
           },
+          "livePose": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LivePose"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "lod": {
             "anyOf": [
               {
@@ -7903,7 +7913,8 @@
                 "enum": [
                   "live",
                   "capture",
-                  "live-people"
+                  "live-people",
+                  "live-object"
                 ],
                 "type": "string"
               },
@@ -8054,6 +8065,16 @@
             "title": "Layer",
             "type": "string"
           },
+          "livePose": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LivePose"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "lod": {
             "anyOf": [
               {
@@ -8168,7 +8189,8 @@
                 "enum": [
                   "live",
                   "capture",
-                  "live-people"
+                  "live-people",
+                  "live-object"
                 ],
                 "type": "string"
               },
@@ -16941,6 +16963,78 @@
           "version"
         ],
         "title": "LiveKeyframe",
+        "type": "object"
+      },
+      "LivePose": {
+        "additionalProperties": false,
+        "properties": {
+          "agentVersion": {
+            "exclusiveMinimum": 0.0,
+            "title": "Agentversion",
+            "type": "integer"
+          },
+          "box": {
+            "$ref": "#/components/schemas/OrientedBox"
+          },
+          "calibrationVersion": {
+            "exclusiveMinimum": 0.0,
+            "title": "Calibrationversion",
+            "type": "integer"
+          },
+          "confidence": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Confidence",
+            "type": "number"
+          },
+          "elementVersion": {
+            "exclusiveMinimum": 0.0,
+            "title": "Elementversion",
+            "type": "integer"
+          },
+          "key": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Key",
+            "type": "string"
+          },
+          "lastSeen": {
+            "format": "date-time",
+            "title": "Lastseen",
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          },
+          "solverVersion": {
+            "const": "floor-v1",
+            "title": "Solverversion",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "observed",
+              "moved",
+              "unsure"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "agentVersion",
+          "elementVersion",
+          "box",
+          "state",
+          "since",
+          "lastSeen",
+          "confidence",
+          "calibrationVersion",
+          "solverVersion"
+        ],
+        "title": "LivePose",
         "type": "object"
       },
       "LiveProgress": {

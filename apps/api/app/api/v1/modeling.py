@@ -26,7 +26,7 @@ from app.models.scene import Scene, SceneScan
 from app.models.scene_library import LibraryEntry
 from app.schemas import modeling as m
 from app.schemas.scene import ElementCreate, RevisionCreate, RevisionRead
-from app.services import model_edits, model_geometry, model_proposals
+from app.services import live_objects, model_edits, model_geometry, model_proposals
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.model_ratchet import assess
 from app.services.scene_history import MODEL_PREFIX, visible_elements
@@ -199,6 +199,10 @@ def set_enabled(
         )
     )
     if not value.enabled:
+        now = utcnow()
+        for row in visible_elements(db, head.id, now, now, layer=live_objects.LAYER):
+            for op in live_objects.retire(row, now):
+                append(db, head, op, now, object_publication=True)
         # Fence even a rapid off/on cycle. Keep pending tasks, scores and reservations.
         state = status(db, head)
         if state.lease:
@@ -391,6 +395,11 @@ def publish(
         result.append(
             RevisionRead.model_validate(append(db, head, write, now, model_publication=True))
         )
+        if row := active.get(live_objects.PREFIX + key):
+            for op in live_objects.retire(row, now):
+                result.append(
+                    RevisionRead.model_validate(append(db, head, op, now, object_publication=True))
+                )
     info = m.ModelVersion(
         version=parent + 1,
         region=region,

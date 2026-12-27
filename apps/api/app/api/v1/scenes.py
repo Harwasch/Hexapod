@@ -53,6 +53,7 @@ from app.services import (
     held_split,
     keyframes,
     live_builders,
+    live_objects,
     live_wake,
     place_graph,
     place_lod,
@@ -597,7 +598,14 @@ def people_allowed(settings: Settings, place: Scene) -> bool:
 def sensors(
     scene_id: UUID, db: DbSession, settings: SettingsDep, response: Response
 ) -> list[s.SensorRead]:
-    allowed = people_allowed(settings, scene(db, scene_id))
+    head = scene(db, scene_id)
+    allowed = people_allowed(settings, head)
+    grant = live_objects.consent(db, head) if live_objects.enabled(settings, head) else None
+    moved = grant is not None and grant.enabled
+    response.headers["X-Live-Moved"] = "on" if moved else "off"
+    if grant and moved:
+        response.headers["X-Live-Moved-Model"] = str(live_objects.latest_model(db, scene_id) or 0)
+        response.headers["X-Live-Moved-Consent"] = str(grant.seq)
     response.headers["X-Live-People"] = "on" if allowed else "off"
     response.headers["Cache-Control"] = "no-store"
     stmt = (
@@ -672,12 +680,14 @@ def calibrations(scene_id: UUID, sensor_id: UUID, db: DbSession) -> list[s.Calib
 @router.get("/{scene_id}/elements", dependencies=viewer)
 def elements(
     scene_id: UUID,
+    settings: SettingsDep,
     db: DbSession,
     at: AwareDatetime | None = None,
     as_believed_at: AwareDatetime | None = None,
 ) -> list[s.ElementRead]:
-    scene(db, scene_id)
-    return visible_elements(db, scene_id, at or utcnow(), as_believed_at or utcnow())
+    head = scene(db, scene_id)
+    rows = visible_elements(db, scene_id, at or utcnow(), as_believed_at or utcnow())
+    return rows if live_objects.enabled(settings, head) else [e for e in rows if not e.live_pose]
 
 
 @router.get("/{scene_id}/events", dependencies=viewer)
@@ -709,7 +719,10 @@ def append(
     now: datetime,
     *,
     model_publication: bool = False,
+    object_publication: bool = False,
 ) -> Revision:
+    if not object_publication and live_objects.reserved(value):
+        raise InvalidInputError("Reserved live object")
     # All callers, including internal scan transfers, pass this boundary.
     # Only modeling.publish opts in, inside its version/rollback transaction.
     if value.op in ("upsert", "remove"):
@@ -800,7 +813,11 @@ def append(
                     version=head.version,
                     created_at=effective,
                     # Other elements' rows stay as they were before model edits existed.
-                    data=value.element.model_dump(exclude=None if edited else set(s.MODEL_ONLY)),
+                    data=value.element.model_dump(
+                        mode="json",
+                        exclude=(set() if edited else set(s.MODEL_ONLY))
+                        | (set() if value.element.live_pose else {"live_pose"}),
+                    ),
                 )
             )
     elif value.op == "event":
@@ -813,6 +830,8 @@ def append(
             prior = db.get(SceneEvent, event.revises)
             if prior is None or prior.scene_id != scene_id or prior.time != event.time:
                 raise InvalidInputError("Correction must reference the same scene and instant")
+            if prior.kind == "object-pose":
+                raise InvalidInputError("Object transitions cannot be revised")
             if prior.payload.get("source") == "live-people" and prior.kind in ("entered", "lost"):
                 raise InvalidInputError("Temporary observations cannot be revised")
             if db.scalar(select(SceneEvent.id).where(SceneEvent.revises == event.revises)):
@@ -875,7 +894,8 @@ def batch(
                 .limit(1)
             ):
                 raise ConflictError("Live photo layer already replaced")
-        revisions = [append(db, head, value, now) for value in values]
+        live_objects.validate(db, head, values, now, settings)
+        revisions = [append(db, head, value, now, object_publication=True) for value in values]
         # A removal has no JSON payload. Link it to its explicit loss marker
         # so even a later sweep can distinguish it from an unrelated removal.
         for i, value in enumerate(values):
@@ -911,6 +931,7 @@ def revise(
 def snapshot(
     scene_id: UUID,
     db: SnapshotReader,
+    settings: SettingsDep,
     at: AwareDatetime | None = None,
     as_believed_at: AwareDatetime | None = None,
 ) -> s.Snapshot:
@@ -1026,7 +1047,11 @@ def snapshot(
         scans=ordered,
         scene=result,
         sensors=[sensor for sensor in roster if sensor.id not in moved_later],
-        elements=visible_elements(db, scene_id, instant, known),
+        elements=[
+            e
+            for e in visible_elements(db, scene_id, instant, known)
+            if not e.live_pose or live_objects.enabled(settings, head)
+        ],
         events=visible_events(db, scene_id, at, known),
     )
 

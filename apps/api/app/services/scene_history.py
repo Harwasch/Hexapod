@@ -62,6 +62,7 @@ def visible_elements(
     include_unregistered: bool = False,
     layer: str | None = None,
     class_name: str | None = None,
+    ids: set[str] | None = None,
 ) -> list[s.ElementRead]:
     """Elements visible at `at` as believed at `known`; only those of `layer` and
     `class_name` when given, filtered in the database rather than after reading all."""
@@ -80,7 +81,7 @@ def visible_elements(
         .where(
             Revision.scene_id == scene_id,
             Revision.created_at <= known,
-            Revision.element_id.is_not(None),
+            Revision.element_id.is_not(None) if ids is None else Revision.element_id.in_(ids),
         )
         .subquery()
     )
