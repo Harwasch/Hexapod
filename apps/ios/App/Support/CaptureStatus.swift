@@ -11,7 +11,8 @@ enum CaptureStatus {
     if let fixture { return try await fixture.status(capture) }
     guard let base = configuration.apiRoot, capture.upload?.uploadComplete == true,
       let id = capture.upload?.captureID.flatMap(UUID.init(uuidString:)) else { return nil }
-    return try await CatalogCaptureState.fetch(captureID: id, baseURL: base)
+    return try await CatalogCaptureState.fetch(captureID: id, baseURL: base,
+      transport: PhoneReads.Transport(configuration: configuration))
   }
 
   /// Display estimate per scan, not a quote; keep confirmation copy sourced here.
