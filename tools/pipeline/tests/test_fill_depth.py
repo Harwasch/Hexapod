@@ -125,13 +125,35 @@ def test_lidar_is_scaled_to_the_photo_depth(scene: Path) -> None:
     np.testing.assert_allclose(got.depth[hole], 1.02 * truth()[hole], atol=2e-3)
 
 
-@pytest.mark.parametrize("scale", [0.9, 1.1])
-def test_a_frame_whose_depths_disagree_is_left_alone(scene: Path, scale: float) -> None:
+@pytest.mark.parametrize("scale", [0.85, 1.15])
+def test_a_scan_whose_depths_disagree_is_left_alone(scene: Path, scale: float) -> None:
     photo = truth() * scale
     photo[20:50, 30:60] = 0
     got, report = run(scene, photo)
     assert report["lidarFrames"] == 0
     np.testing.assert_array_equal(got.depth, photo.astype(np.float32))
+
+
+def test_a_scan_short_as_a_whole_is_filled_but_its_odd_frame_is_not(
+    scene: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = [f"frame_{i:08d}.jpg" for i in range(3)]
+    images = tuple(sfm.Image(i, n, (1, 0, 0, 0), (0, 0, 0), 1, 0, 0) for i, n in enumerate(names))
+    monkeypatch.setattr(sfm, "_read_images", lambda _: images)
+    planes = {}
+    for index, (name, scale) in enumerate(zip(names, (0.93, 0.93, 1.0), strict=True)):
+        photo = truth() * scale
+        photo[20:50, 30:60] = 0
+        one = dmap(photo)
+        one.image = f"images/{name}".encode()
+        fill_depth.write_dmap(scene / f"depth{index:04d}.dmap", one)
+        planes[f"{Path(name).stem}.depth"] = lidar_plane()
+        planes[f"{Path(name).stem}.confidence"] = np.full((192, 256), 2, np.uint8)
+    report = fill_depth.fill(scene, scene, planes)
+    assert report["lidarFrames"] == 2
+    filled = fill_depth.read_dmap(scene / "depth0000.dmap").depth[20:50, 30:60]
+    np.testing.assert_allclose(filled, 0.93 * truth()[20:50, 30:60], atol=2e-3)
+    assert not fill_depth.read_dmap(scene / "depth0002.dmap").depth[20:50, 30:60].any()
 
 
 def test_unsure_far_and_edge_pixels_are_not_used(scene: Path) -> None:

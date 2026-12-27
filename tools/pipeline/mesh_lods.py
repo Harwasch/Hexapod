@@ -31,8 +31,10 @@ import numpy as np
 from PIL import Image
 
 import arkit_ingest
+import fill_depth
 import live_payload
 import model_scan
+import true_scale
 from contracts import StageContext, StageOutcome
 
 SCHEMA = "mesh-lods/1"
@@ -251,6 +253,16 @@ def _pack(ctx: StageContext, source: Path, target: Path, faces: int, ceiling: in
     )
 
 
+def _true_size(ctx: StageContext) -> dict[str, Any] | None:
+    """The mesh's size against the phone's LiDAR, when the recipe asks and there is any."""
+    if not bool(ctx.param("true_scale", False)) or not ctx.has_input(fill_depth.LIDAR):
+        return None
+    with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
+        report = true_scale.measure(ctx.input("poses"), dict(lidar))
+    ctx.log(true_scale.summary(report))
+    return report
+
+
 def build(ctx: StageContext) -> StageOutcome:
     if ctx.param("backend", "openmvs") != "openmvs":
         raise ValueError("only OpenMVS is enabled")
@@ -259,6 +271,9 @@ def build(ctx: StageContext) -> StageOutcome:
     source = model_scan.openmvs(ctx)
     out = ctx.output("real")
     work = ctx.work_dir
+    size = _true_size(ctx)
+    if size is not None and size["factor"] != 1:
+        true_scale.scale_obj(source, size["factor"], size["centre"])
     levels: list[dict[str, Any]] = []
     coarse_triangles = int(ctx.param("coarse_triangles", COARSE_TRIANGLES))
     coarse_texture = int(ctx.param("coarse_texture", COARSE_TEXTURE))
@@ -301,6 +316,8 @@ def build(ctx: StageContext) -> StageOutcome:
                 str(int(ctx.param("threads", 4))),
             ]
         )
+        if size is not None and size["factor"] != 1:
+            true_scale.scale_obj(work / "coarse.obj", size["factor"], size["centre"])
         single_atlas(work / "coarse.obj", work / "lod0.obj", coarse_texture)
         model_scan._progress(ctx, "export", 1, total)
         _pack(
@@ -318,6 +335,7 @@ def build(ctx: StageContext) -> StageOutcome:
     return StageOutcome(
         metrics={
             "lods": len(levels),
+            **({} if size is None else {"trueScale": json.dumps(size, sort_keys=True)}),
             **{f"lod{level['lod']}Triangles": int(level["triangles"]) for level in levels},
             **{f"lod{level['lod']}Bytes": int(level["bytes"]) for level in levels},
         }

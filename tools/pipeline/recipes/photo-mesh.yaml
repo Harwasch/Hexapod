@@ -43,6 +43,8 @@ stages:
     params:
       backend: openmvs
       fill_lidar: true
+      # Size the finished mesh by the phone's LiDAR when two comparisons agree on it.
+      true_scale: true
       # The size the web gets, built directly and not refined: refining a bigger surface and
       # simplifying it afterwards left thousands of pinholes.
       surface_triangles: 1000000

@@ -72,6 +72,12 @@ VARIANTS = {
     # Today's recipe, but with the bench container's cores.
     "old": {},
     "new": {"fill_lidar": True, "surface_triangles": 1_000_000, "refine": False},
+    "sized": {
+        "fill_lidar": True,
+        "surface_triangles": 1_000_000,
+        "refine": False,
+        "true_scale": True,
+    },
     "nofill": {"surface_triangles": 1_000_000, "refine": False},
     "refined": {"fill_lidar": True, "surface_triangles": 1_000_000},
 }
@@ -188,147 +194,48 @@ def _agreement(model, lidar):
     return rows
 
 
-def _scale(model, document, lidar):
-    """Is the camera path, or the triangulation, short against the phone's LiDAR?
+def _scale(poses, document, lidar):
+    """`true_scale.measure`, and what its factor does to the fit with the live LiDAR mesh.
 
-    `path`: the factor the path between two cameras needs for their LiDAR surfaces to lie on
-    each other (point to plane, no photo depth involved), for the phone's own poses and the
-    solved ones: [factor, lower and upper quartile over camera pairs, pairs]. `angle` and
-    `range`: matched points' depth over LiDAR, by the widest angle between their rays and by
-    LiDAR depth: [from, to, median ratio, points]. `extent`: the size of the path (m).
+    `fit`: median gap (m) and median ratio between the matched points' depth and the LiDAR,
+    seen from the phone's own uncorrected poses, where the live mesh was drawn: as solved,
+    then grown by the factor of the matched points and by the factor of the path.
     """
+    import dataclasses
+
     import numpy as np
 
     import capture_bundle
-    import fill_depth
+    import sfm
+    import true_scale
 
-    phone = {
-        name["name"]: capture_bundle.world_to_camera(capture_bundle.matrix(row["transform"], 4))
-        for name, row in zip(document["frames"], document["arkit"], strict=True)
-    }
-    views = []
-    for image in sorted(model.images.values(), key=lambda i: i.name):
-        stem = Path(image.name).stem
-        if not image.has_pose or f"{stem}.depth" not in lidar:
-            continue
-        depth = lidar[f"{stem}.depth"].astype(np.float32)
-        good = fill_depth.trusted(depth, lidar[f"{stem}.confidence"])
-        height, width = depth.shape
-        camera = model.cameras[image.camera_id]
-        ys, xs = np.mgrid[:height, :width]
-        k = camera.calibration_matrix()
-        focal = np.array([k[0, 0] * width / camera.width, k[1, 1] * height / camera.height])
-        middle = np.array([k[0, 2] * width / camera.width, k[1, 2] * height / camera.height])
-        points = np.dstack(
-            [
-                (xs + 0.5 - middle[0]) / focal[0] * depth,
-                (ys + 0.5 - middle[1]) / focal[1] * depth,
-                depth,
-            ]
-        ).astype(np.float64)
-        normal = np.cross(
-            np.roll(points, -2, 1) - np.roll(points, 2, 1),
-            np.roll(points, -2, 0) - np.roll(points, 2, 0),
+    report = true_scale.measure(poses, lidar)
+    model = sfm.read_model(poses)
+    phone = {}
+    for name, row in zip(document["frames"], document["arkit"], strict=True):
+        phone[name["name"]] = capture_bundle.world_to_camera(
+            capture_bundle.matrix(row["transform"], 4)
         )
-        length = np.linalg.norm(normal, axis=2)
-        good[:2] = good[-2:] = False
-        good[:, :2] = good[:, -2:] = False
-        good &= length > 0
-        normal /= np.maximum(length, 1e-12)[..., None]
-        pose = image.cam_from_world()
-        solved = (pose.rotation.matrix(), np.asarray(pose.translation))
-        views.append((points, normal, good, focal, middle, phone[image.name], solved))
 
-    def pairs(which):
-        centres = np.array([-v[which][0].T @ v[which][1] for v in views])
-        found = []
-        for a in range(len(views)):
-            for b in range(len(views)):
-                gap = np.linalg.norm(centres[a] - centres[b])
-                facing = views[a][which][0][2] @ views[b][which][0][2]
-                if a != b and 0.15 < gap < 1.5 and facing > 0.7:
-                    found.append((a, b))
-        step = max(1, len(found) // 1500)
-        return found[::step]
+    class Phone:
+        def __init__(self, image):
+            self.id, self.name, self.camera_id = image.id, image.name, image.camera_id
+            self.rotation, self.tvec = phone[image.name]
 
-    def path(which, start):
-        chosen, factor = pairs(which), start
-        for reach in (0.3, 0.2, 0.12, 0.08, 0.06, 0.06, 0.06):
-            top, bottom, each = 0.0, 0.0, []
-            for a, b in chosen:
-                pa, _, ga, _, _, *_ = views[a]
-                pb, nb, gb, focal, middle, *_ = views[b]
-                (ra, ta), (rb, tb) = views[a][which], views[b][which]
-                turn = rb @ ra.T
-                move = tb - turn @ ta
-                p = pa[ga][::23] @ turn.T
-                q = p + factor * move
-                q = q[q[:, 2] > 0.1]
-                p = p[(p + factor * move)[:, 2] > 0.1]
-                u = np.floor(q[:, 0] / q[:, 2] * focal[0] + middle[0]).astype(int)
-                v = np.floor(q[:, 1] / q[:, 2] * focal[1] + middle[1]).astype(int)
-                on = (u >= 0) & (v >= 0) & (u < gb.shape[1]) & (v < gb.shape[0])
-                p, q, u, v = p[on], q[on], u[on], v[on]
-                on = gb[v, u]
-                p, q, n, target = p[on], q[on], nb[v[on], u[on]], pb[v[on], u[on]]
-                near = np.abs(((q - target) * n).sum(1)) < reach
-                if near.sum() < 60:
-                    continue
-                lever = (n @ move)[near]
-                miss = ((target - p) * n).sum(1)[near]
-                top += (lever * miss).sum()
-                bottom += (lever * lever).sum()
-                if (lever * lever).mean() > 0.05**2:
-                    each.append((lever * miss).sum() / (lever * lever).sum())
-            if not bottom:
-                return None
-            factor = top / bottom
-        low, high = np.percentile(each, [25, 75]) if each else (0, 0)
-        return [*(round(float(x), 4) for x in (factor, low, high)), len(each)]
-
-    ratio, angle, distance = [], [], []
-    names = {i.image_id: i for i in model.images.values()}
-    for point in model.points3D.values():
-        seen = [(names[e.image_id], e.point2D_idx) for e in point.track.elements]
-        rays = np.array([i.projection_center() - point.xyz for i, _ in seen])
-        rays /= np.linalg.norm(rays, axis=1)[:, None]
-        widest = np.degrees(np.arccos(np.clip((rays @ rays.T).min(), -1, 1)))
-        for image, index in seen:
-            stem = Path(image.name).stem
-            if f"{stem}.depth" not in lidar:
-                continue
-            depth = lidar[f"{stem}.depth"]
-            camera = model.cameras[image.camera_id]
-            x, y = image.points2D[index].xy
-            u = min(int(x * depth.shape[1] / camera.width), depth.shape[1] - 1)
-            v = min(int(y * depth.shape[0] / camera.height), depth.shape[0] - 1)
-            if lidar[f"{stem}.confidence"][v, u] < 2 or not 0.15 < depth[v, u] < 5:
-                continue
-            z = (image.cam_from_world() * point.xyz.reshape(1, 3))[0, 2]
-            ratio.append(z / float(depth[v, u]))
-            angle.append(widest)
-            distance.append(float(depth[v, u]))
-    ratio, angle, distance = map(np.array, (ratio, angle, distance))
-
-    def bins(values, edges):
-        rows = []
-        for low, high in zip(edges, edges[1:], strict=False):
-            here = (values >= low) & (values < high)
-            if here.sum() > 20:
-                middle = round(float(np.median(ratio[here])), 3)
-                rows.append([low, high, middle, int(here.sum())])
-        return rows
-
-    centres = np.array([-r.T @ t for r, t in phone.values()])
-    return {
-        "path": {
-            label: [path(which, start) for start in (0.92, 1.0, 1.08)]
-            for label, which in (("phone", 5), ("solved", 6))
-        },
-        "angle": bins(angle, (0, 1.5, 3, 6, 12, 25, 180)),
-        "range": bins(distance, (0.15, 0.75, 1.5, 2.25, 3, 4, 5)),
-        "extent": [round(float(v), 2) for v in np.ptp(centres, axis=0)],
-    }
+    images = [Phone(image) for image in model.images]
+    cameras = {c.id: c for c in model.cameras}
+    points = sfm.read_points3d(poses / "points3D.bin")
+    centre = np.array(report["centre"])
+    report["fit"] = {}
+    for label in ("solved", "points", "path"):
+        factor = report.get(label, 1.0) or 1.0
+        grown = dataclasses.replace(points, xyz=centre + factor * (points.xyz - centre))
+        rows, _, _ = true_scale.observed(grown, images, cameras, lidar)
+        gap, ratio = np.abs(rows[:, 0] - rows[:, 1]), rows[:, 0] / rows[:, 1]
+        report["fit"][label] = [round(float(np.median(v)), 4) for v in (gap, ratio)]
+    centres = model.centres()
+    report["extent"] = [round(float(v), 2) for v in np.ptp(centres, axis=0)]
+    return report
 
 
 def _alignment(model, document, capture, directory):
@@ -566,7 +473,7 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
         counts["alignment"] = repr(error)
     try:
         with np.load(work / "lidar.npz") as lidar:
-            counts["scale"] = _scale(model, document, dict(lidar))
+            counts["scale"] = _scale(work / "poses", document, dict(lidar))
     except Exception as error:  # a diagnostic must not cost the run
         counts["scale"] = repr(error)
     counts["error"] = round(model.compute_mean_reprojection_error(), 3)
@@ -600,6 +507,7 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
 )
 def build(volume_id, variants):
     sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
+    import io
     import shutil
     import subprocess
 
@@ -702,6 +610,8 @@ def build(volume_id, variants):
         subprocess.run(["gltfpack", "-i", str(fine), "-o", str(plain), "-noq"], check=True)
         with volume.batch_upload(force=True) as batch:
             batch.put_file(str(plain), f"/meshes/{name}.glb")
+            size = json.loads(outcome.metrics.get("trueScale", "{}"))
+            batch.put_file(io.BytesIO(json.dumps(size).encode()), f"/meshes/{name}.json")
         results[name] = {
             "seconds": round(total, 1),
             "steps": steps,
@@ -744,7 +654,7 @@ def score(volume_id, variants):
     model = pycolmap.Reconstruction(str(local / "poses"))
     by_name = {i.name: i for i in model.images.values()}
     lidar = np.load(pull("lidar.npz"))
-    meshes = {}
+    meshes, sizes = {}, {}
     for name in variants:
         scene = o3d.t.geometry.RaycastingScene()
         kept = []
@@ -752,9 +662,13 @@ def score(volume_id, variants):
             scene.add_triangles(o3d.core.Tensor(vertices), o3d.core.Tensor(faces))
             kept.append((faces, uv, texture))
         meshes[name] = (scene, kept)
+        sizes[name] = json.loads(pull(f"meshes/{name}.json").read_text())
 
     def render(name, origin, directions):
         scene, parts = meshes[name]
+        # A resized mesh is seen from cameras moved apart by the same factor.
+        middle = np.array(sizes[name].get("centre", [0, 0, 0]))
+        origin = middle + sizes[name].get("factor", 1.0) * (origin - middle)
         rays = np.concatenate([np.broadcast_to(origin, directions.shape), directions], -1)
         hit = scene.cast_rays(o3d.core.Tensor(rays.astype(np.float32)))
         depth = hit["t_hit"].numpy()
@@ -778,7 +692,10 @@ def score(volume_id, variants):
             colour[here] = drawn[here]
         return colour, depth
 
-    rows = {name: {"all": [], "both": [], "cover": [], "gap": [], "hit": []} for name in variants}
+    rows = {
+        name: {"all": [], "both": [], "cover": [], "gap": [], "hit": [], "ratio": []}
+        for name in variants
+    }
     pictures = []
     for number, name in enumerate(held):
         image = by_name[name]
@@ -824,6 +741,7 @@ def score(volume_id, variants):
                 # Shape error where there is surface; holes count against "hit" only.
                 if np.isfinite(gap).any():
                     row["gap"].append(np.median(gap[np.isfinite(gap)]))
+                    row["ratio"].append(np.median((depth[known] / truth[known])[np.isfinite(gap)]))
                 row["hit"].append((gap < 0.02).mean())
         if number in {len(held) // 4, len(held) // 2, 3 * len(held) // 4}:
             strip = np.concatenate([photo, *(c for c, _ in drawn.values())], 1)
@@ -839,6 +757,7 @@ def score(volume_id, variants):
             ],
             "covered": round(float(np.mean(r["cover"])), 4),
             "lidarMedianMm": round(1000 * float(np.mean(r["gap"])), 1) if r["gap"] else None,
+            "lidarRatio": round(float(np.median(r["ratio"])), 4) if r["ratio"] else None,
             "within2cm": round(float(np.mean(r["hit"])), 4) if r["hit"] else None,
         }
         for name, r in rows.items()

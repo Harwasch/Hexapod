@@ -9,7 +9,7 @@ between `DensifyPointCloud --fusion-mode 1` (depth maps only) and the fusing run
   only where the phone was sure of it (highest confidence), near enough for the sensor
   and away from depth edges, where a 256x192 raster smears foreground into background;
 - each frame's LiDAR is first scaled to its photo depth (the pose stage may have moved
-  the scale a little); a frame whose two depths disagree by more than `MAX_SCALE` is left
+  the scale a little); a frame whose scale is more than `MAX_SCALE` from the scan's is left
   alone, as is a frame with too little overlap when no scan-wide scale is known.
 
 Filled pixels carry a low confidence, so photo depth outweighs them wherever they fuse,
@@ -46,8 +46,10 @@ CONFIDENT = 2
 EDGE = 0.03
 #: Pixels with both depths before a frame's own scale is believed.
 MIN_OVERLAP = 500
-#: The most a frame's photo and LiDAR depths may differ in scale.
+#: The most a frame's scale may differ from the scan's, and the scan's from 1. A scan with
+#: little movement can be 6% short as a whole (`true_scale.py`) and still be consistent.
 MAX_SCALE = 0.05
+MAX_COMMON = 0.1
 #: OpenMVS confidence of a filled pixel. Its fusion weight is 1 / (1 - confidence), so
 #: photo depth at 0.9 counts nine times as much.
 CONFIDENCE = 0.1
@@ -260,7 +262,12 @@ def fill(directory: Path, poses: Path, lidar: Mapping[str, npt.NDArray[Any]]) ->
         dmap, depth, normal = seen
         hole = dmap.depth <= 0
         holes += int(hole.sum())
-        if scale is None or abs(scale - 1) > MAX_SCALE:
+        if (
+            scale is None
+            or common is None
+            or abs(common - 1) > MAX_COMMON
+            or abs(scale / common - 1) > MAX_SCALE
+        ):
             continue
         take = hole & (depth > 0)
         if not take.any():

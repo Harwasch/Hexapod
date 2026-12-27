@@ -13,6 +13,7 @@ from PIL import Image
 
 import live
 import mesh_lods
+import true_scale
 from artifacts import ArtifactDecl
 from contracts import StageContext
 from plan import plan_recipe
@@ -166,6 +167,25 @@ def test_automatic_build_packs_a_coarse_level_and_a_bounded_fine_level(
         assert atlas.format == "JPEG" and max(atlas.size) <= 2048
     # lod 1 keeps its pages, converted to JPEG.
     assert (tmp_path / "work" / "lod1.mtl").read_text().count("map_Kd lod1_") == 3
+
+
+def test_every_level_is_resized_by_the_lidar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_openmvs(monkeypatch, faces=2_000_000)
+    ctx = context(tmp_path, true_scale=True)
+    lidar = tmp_path / "lidar.npz"
+    with lidar.open("wb") as handle:
+        np.savez(handle, none=np.zeros(1))
+    monkeypatch.setattr(ctx, "_inputs", {**ctx._inputs, "lidar.npz": lidar})
+    size = {"factor": 1.1, "centre": [0.0, 0.0, 0.0]}
+    monkeypatch.setattr(true_scale, "measure", lambda poses, lidar: size)
+    (tmp_path / "work").mkdir()
+    outcome = mesh_lods.build(ctx)
+    document = json.loads((ctx.output("real") / "real.json").read_text())
+    for level in document["lods"]:
+        assert level["bounds"][4] == pytest.approx(1.1)
+    assert json.loads(str(outcome.metrics["trueScale"])) == size
 
 
 def test_a_pack_over_its_triangle_ceiling_is_reduced_again(
