@@ -367,6 +367,7 @@ export function join(
     const s = sensors.get(id);
     if (s) {
       s.level = undefined;
+      s.fixed = undefined;
       s.lastFrame = undefined;
       s.track = undefined;
       s.rate = 0;

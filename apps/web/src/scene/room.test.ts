@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
+import type { Context } from "./layers/layer";
 import type { Snapshot } from "./store";
 
 const previewMesh = vi.fn();
@@ -28,7 +29,8 @@ vi.mock("livekit-client", () => {
   };
 });
 vi.mock("./stage", () => ({
-  stage: () => ({
+  stage: (_host: unknown, _state: unknown, _preview: unknown, _api: unknown, options: Context) => ({
+    cameraSource: options.cameraSource,
     surfaces: { receive, reset, disconnected: vi.fn(), place: vi.fn() },
     previewMesh,
     invalidate: vi.fn(),
@@ -48,9 +50,13 @@ const { forgetPrefetched, prefetchLod } = await import("./prefetch");
 const scene = { id: "one", name: "Studio", createdAt: "2026-12-19T13:00:00Z", version: 7 };
 const snapshot = { scene, sensors: [], elements: [], events: [] } as unknown as Snapshot;
 
-function serve(head: object, sensors: object[] = []) {
+function serve(head: object, sensors: object[] = [], offer?: boolean) {
   const request = vi.fn((url: string) => {
     const path = new URL(url, "http://x").pathname.replace("/api/v1/scenes/one", "");
+    if (path.endsWith("/browser-camera"))
+      return Promise.resolve(
+        offer === undefined ? new Response(null, { status: 404 }) : Response.json({ test: offer }),
+      );
     if (path === "/token") return Promise.resolve(Response.json({ url: "wss://room", token: "t" }));
     if (path === "/snapshot") return Promise.resolve(Response.json(snapshot));
     if (path === "/lod") return Promise.resolve(new Response(null, { status: 404 }));
@@ -215,3 +221,46 @@ test("only the connected sensor may supply bundled preview geometry", async () =
     session.dispose();
   }
 });
+
+test.each([undefined, true, false])(
+  "browser projection follows the place offer (%s) and requires a stationary publisher",
+  async (offer) => {
+    const browser = {
+      id: "b",
+      name: "Simulated",
+      kind: "browser",
+      simulated: true,
+      calibration: {
+        version: 1,
+        method: "manual",
+        createdAt: scene.createdAt,
+        pose: [0, 0, 0, 0, 0, 0, 1],
+      },
+    };
+    const reads = serve(scene, [browser], offer);
+    const session = join(document.createElement("div"), snapshot, vi.fn(), vi.fn());
+    try {
+      await vi.waitFor(() =>
+        expect(reads).toHaveBeenCalledWith(
+          expect.stringMatching(/\/places\/one\/browser-camera$/),
+          expect.anything(),
+        ),
+      );
+      const source = (session.view as unknown as Context).cameraSource!;
+      const person = { identity: "sensor:b", sid: "first" };
+      const subscribe = () => listeners.get("TrackSubscribed")?.({ kind: "video" }, null, person);
+      subscribe();
+      expect(source("b")).toBeUndefined();
+      const data = new TextEncoder().encode(
+        JSON.stringify({ fixed: true, level: "Watch", simulated: true }),
+      );
+      listeners.get("DataReceived")?.(data, person, null, "budget");
+      expect(!!source("b")).toBe(offer !== undefined);
+      listeners.get("ParticipantDisconnected")?.(person);
+      subscribe();
+      expect(source("b")).toBeUndefined();
+    } finally {
+      session.dispose();
+    }
+  },
+);
