@@ -55,6 +55,8 @@ enum HexStyle {
   @State private var unavailable = false
   @State private var loaded = false
   @State private var revision = 0
+  @State private var reloading = false
+  @State private var reloadAgain = false
   @Environment(\.scenePhase) private var phase
   @Environment(\.dismiss) private var dismiss
   private var columns: [GridItem] { Array(repeating: GridItem(.flexible(), spacing: 14), count: 2) }
@@ -76,8 +78,23 @@ enum HexStyle {
     }
     .background(HexStyle.background.ignoresSafeArea()).foregroundStyle(.white)
     .toolbar(.hidden, for: .navigationBar).statusBarHidden()
-    .task(id: phase == .active ? CaptureUploadQueue.shared.uploadRevision : nil) {
+    // Upload progress bumps the revision often; restarting a structured task on each bump
+    // cancelled the first read before it showed anything, so Places opened empty.
+    .task(id: phase == .active) {
       if phase == .active { await reload() }
+    }
+    .onChange(of: CaptureUploadQueue.shared.uploadRevision) { _, _ in
+      guard phase == .active else { return }
+      // Coalesce: one read at a time, and one more after it if uploads moved meanwhile.
+      if reloading { reloadAgain = true; return }
+      Task {
+        reloading = true
+        repeat {
+          reloadAgain = false
+          await reload()
+        } while reloadAgain
+        reloading = false
+      }
     }
     .task(id: phase == .active ? revision : nil) {
       guard phase == .active, !LaunchMode.current.isUITest else { return }
@@ -138,6 +155,10 @@ enum HexStyle {
           if unavailable {
             Button { Task { await reload() } } label: { RoundIcon(symbol: "arrow.clockwise") }
               .accessibilityLabel("Reload captures")
+          }
+          if !loaded && places.isEmpty && !unavailable {
+            ProgressView().tint(.white).frame(maxWidth: .infinity, minHeight: 230)
+              .accessibilityIdentifier("places.loading")
           }
           if let hero = places.first {
             PlaceTile(registry: registry, place: hero, hero: true, live: live(hero)) {
@@ -594,7 +615,7 @@ private struct CaptureQualityBadge: View {
         if capture.isModel && refining { ProgressView() }
         if let sceneID = capture.visit?.sceneID, !capture.local.interrupted {
           Button { improving = sceneID } label: {
-            Text("Make it better").font(.headline).frame(maxWidth: .infinity, minHeight: 56)
+            Text("Higher quality").font(.headline).frame(maxWidth: .infinity, minHeight: 56)
               .foregroundStyle(Color(red: 26 / 255, green: 18 / 255, blue: 5 / 255))
               .background(HexStyle.amber, in: RoundedRectangle(cornerRadius: 18))
           }.accessibilityIdentifier("capture.improve")

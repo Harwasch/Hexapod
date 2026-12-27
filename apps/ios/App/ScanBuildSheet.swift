@@ -169,7 +169,7 @@
             }.accessibilityIdentifier("build.retry")
           } else {
             Button { improving = true } label: {
-              Text("Make it better").font(.inter(17)).lineLimit(1).minimumScaleFactor(0.75)
+              Text("Higher quality").font(.inter(17)).lineLimit(1).minimumScaleFactor(0.75)
                 .frame(maxWidth: .infinity, minHeight: 56)
                 .foregroundStyle(Color(red: 26 / 255, green: 18 / 255, blue: 5 / 255))
                 .background(HexStyle.amber, in: RoundedRectangle(cornerRadius: 18))
@@ -189,12 +189,16 @@
       VStack(alignment: .leading, spacing: 10) {
         HStack(spacing: 6) {
           ForEach(Self.steps, id: \.rawValue) { step in
-            GeometryReader { geometry in
-              ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.14))
-                Capsule().fill(color(step)).frame(width: geometry.size.width * fill(step))
-              }
-            }.frame(height: 6)
+            VStack(alignment: .leading, spacing: 6) {
+              GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                  Capsule().fill(.white.opacity(0.14))
+                  Capsule().fill(color(step)).frame(width: geometry.size.width * fill(step))
+                }
+              }.frame(height: 6)
+              Text(Self.name(step)).font(.inter(12)).lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(step == status.stage ? .white : HexStyle.muted)
+            }
           }
         }
         Text(status.label).font(.inter(16))
@@ -203,6 +207,17 @@
         .accessibilityLabel(status.label)
         .accessibilityValue(status.label)
         .accessibilityIdentifier("build.step")
+    }
+
+    /// Upload the scan, line up its photos, build the 3D shape, paint the photos on.
+    static func name(_ step: BuildStatus.Stage) -> String {
+      switch step {
+      case .upload: "Upload"
+      case .align: "Align"
+      case .mesh: "Shape"
+      case .texture: "Color"
+      case .ready: "Ready"
+      }
     }
 
     private func fill(_ step: BuildStatus.Stage) -> CGFloat {
