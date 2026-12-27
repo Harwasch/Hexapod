@@ -152,7 +152,7 @@ import Testing
   #expect(renderer.contains("setVertexBytes(&lookup, length: MemoryLayout<simd_float4x4>.stride, index: 6)"))
   #expect(shader.contains("in.position.xy / targetSize"))
   #expect(shader.contains("fwidth(in.fade)"))
-  #expect(shader.contains("normalize(in.direction)"))
+  #expect(shader.contains("float3 grey = float3(luma) * style.stripe.w"))
   #expect(!shader.contains("mix(background, grey"))
   #expect(!renderer.contains("target.pixelFormat == .rgba16Float ? hdr : standard"))
 }

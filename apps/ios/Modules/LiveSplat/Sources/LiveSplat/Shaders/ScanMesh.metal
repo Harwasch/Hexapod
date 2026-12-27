@@ -113,36 +113,19 @@ fragment float4 scanMeshFragment(MeshVertex in [[stage_in]],
     }
     if (in.fade <= 0) return background;
 
+    // Not yet covered = grey, covered = the camera's own colour (Harrison's pick over the
+    // red stripes, 2026-12-27). "Get closer" cells add white dots; a white contour marks
+    // the boundary between covered and not.
     float need = saturate(in.fade);
-    float period = style.stripe.y;
-    float2 p = in.position.xy;
-    float distance;
-    float notchMask = 1;
+    float luma = dot(background.rgb, float3(.2126, .7152, .0722));
+    float3 grey = float3(luma) * style.stripe.w;
+    float3 color = mix(background.rgb, grey, need);
     if (in.closer >= .5) {
-        float2 cell = (fract(p / period) - .5) * period;
-        distance = length(cell) - style.ink.w;
-    } else {
-        bool guided = dot(in.direction, in.direction) > 1e-4;
-        float2 dir = guided ? normalize(in.direction) : float2(.70710678, -.70710678);
-        // Pivot about the display centre to limit phase shifts as the phone turns.
-        if (guided) p -= .5 * targetSize;
-        float across = abs(fract(dot(p, float2(-dir.y, dir.x)) / period) - .5) * period;
-        distance = across - .5 * style.stripe.x;
-        if (guided) {
-            // Translation along a continuous stripe is invisible. Carry a
-            // pointed white notch along its length, tip first, every period.
-            float along = dot(p, dir) + across - style.screen.z;
-            float notch = abs(fract(along / period + .5) - .5) * period;
-            notchMask = smoothstep(-.5, .5, notch - style.edge.x);
-        }
+        float period = style.stripe.y;
+        float2 cell = (fract(in.position.xy / period) - .5) * period;
+        float spot = 1 - smoothstep(-.5, .5, length(cell) - style.ink.w);
+        color = mix(color, float3(1), spot * .8 * need);
     }
-
-    float core = (1 - smoothstep(-.5, .5, distance)) * notchMask;
-    float rim = 1 - smoothstep(-.5, .5, distance - style.edge.x);
-    float3 red = style.ink.xyz;
-    float3 dim = background.rgb * style.stripe.w;
-    float3 outlined = mix(dim, float3(1), rim * style.edge.y);
-    float3 painted = mix(outlined, red, core * style.stripe.z);
 
     // Centre the contour halfway between covered and the last quarter of
     // need. Uniform triangles have no contour. Fade even subpixel slivers.
@@ -152,8 +135,7 @@ fragment float4 scanMeshFragment(MeshVertex in [[stage_in]],
         float pixels = abs(need - threshold) / gradient;
         contour = saturate(.5 * style.edge.z + .5 - pixels) * smoothstep(0.0, .5 * threshold, need);
     }
-    float3 color = mix(background.rgb, painted, need);
-    return float4(mix(color, red, contour), background.a);
+    return float4(mix(color, float3(1), contour * style.edge.y), background.a);
 }
 
 #include "RoomSlab.h"
