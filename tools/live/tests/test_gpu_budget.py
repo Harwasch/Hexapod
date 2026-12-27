@@ -90,7 +90,7 @@ def packet(identity: str, data: Any, topic: str = "state") -> Any:
 
 async def test_phones_get_the_gpu_and_fixed_cameras_only_in_a_burst() -> None:
     now = [0.0]
-    kinds = {"phone1": "phone", "tapo1": "tapo"}
+    kinds = {"phone1": "phone", "web1": "browser", "tapo1": "tapo"}
     lookups: list[str] = []
 
     async def kind(sensor: str) -> str | None:
@@ -99,6 +99,7 @@ async def test_phones_get_the_gpu_and_fixed_cameras_only_in_a_burst() -> None:
 
     policy = Policy(kind, clock=lambda: now[0])
     assert await policy.wants("phone1")
+    assert await policy.wants("web1")
     assert not await policy.wants("tapo1")
     assert not await policy.wants("unknown")
     moved = {"op": "event", "event": {"kind": "moved"}}
@@ -118,7 +119,7 @@ async def test_phones_get_the_gpu_and_fixed_cameras_only_in_a_burst() -> None:
     assert await policy.wants("tapo1")
     now[0] = BURST_S
     assert not await policy.wants("tapo1")
-    assert lookups == ["phone1", "tapo1", "unknown"]  # cached
+    assert lookups == ["phone1", "web1", "tapo1", "unknown"]  # cached
 
 
 async def test_refiner_keeps_the_cpu_tile_when_not_admitted() -> None:

@@ -385,7 +385,7 @@ def test_a_cold_gpu_start_begins_the_track_after_the_wait(monkeypatch: pytest.Mo
 
 @pytest.mark.parametrize("color", ["bt709-full", "bt601-video"])
 def test_decoded_colour_follows_the_senders_encoding(color: str) -> None:
-    from vision.worker import COLORS, decoded_rgb
+    from buildup.geometry import COLORS, decoded_rgb
 
     kr, kb, video = COLORS[color]
     for rgb in ([200, 40, 60], [30, 180, 90], [128, 128, 128], [255, 255, 255]):
@@ -397,3 +397,24 @@ def test_decoded_colour_follows_the_senders_encoding(color: str) -> None:
         planes = (np.full((4, 4), y), np.full((2, 2), cb + 128), np.full((2, 2), cr + 128))
         yuv = tuple(np.clip(p.round(), 0, 255).astype(np.uint8) for p in planes)
         assert np.abs(decoded_rgb(yuv, color)[1, 1].astype(int) - rgb).max() <= 3  # type: ignore[arg-type]
+
+
+def test_a_window_repeats_older_views_the_camera_came_back_to() -> None:
+    from vision.worker import Browser
+
+    b = Browser(anchors=2)
+    keys = [Key(i * 330, b"", False, None) for i in range(12)]
+    for i, key in enumerate(keys):
+        camera = np.eye(4)
+        # Out four metres and back: 0-2 and 9-11 stand in the same spot.
+        camera[0, 3] = min(i, 11 - i)
+        b.track.cameras[key.ms] = camera
+    b.took(keys)
+    fresh = [Key(5000 + i, b"", False, None) for i in range(5)]
+    b.pending.extend(fresh)
+    window = b.next_window()
+    assert window == [keys[0], keys[1], *keys[-3:], *fresh]
+    # A view from behind sees none of it.
+    b.track.cameras[0][:3, :3] = np.diag([-1.0, 1.0, -1.0])
+    assert keys[0] not in b.anchored()
+    assert not Browser().anchored()

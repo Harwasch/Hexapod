@@ -27,9 +27,11 @@ from PIL import Image
 from scipy.spatial.transform import Rotation, Slerp  # type: ignore[import-untyped]
 
 from buildup.geometry import (
+    COLORS,
     Cloud,
     Frame,
     Selector,
+    decoded_rgb,
     fit,
     full_range_rgb,
     inverted,
@@ -101,6 +103,13 @@ def estimated_geometry(identity: str, data: bytes, roster: set[str]) -> tuple[st
 # Allow at most one 60 Hz AR frame of skew, never a whole preview interval.
 DEPTH_MS = 20
 POSE_MS = 60
+# A browser camera's estimated geometry lands seconds after its frame: up to a GPU
+# wait of backlog plus the wait itself (tools/live/vision). Its frames are kept this
+# long, as 640 px JPEGs. No other sensor keeps any.
+PAST_MS = 8000
+PAST_FRAMES = 300  # 8 s at 30 fps is 240; bounds memory whatever the stamps say
+# Browser frames arrive upright (rotation 0), so no pose is needed to turn them.
+LEVEL = np.array([0, 0, 0, 0, 0, 0, 1], dtype=float)
 
 
 @dataclass
@@ -122,6 +131,13 @@ class Camera:
     # Capability lasts until the participant disconnects, even if unprinted
     # notices eventually evict every printed one.
     printing: bool = False
+    # A browser names its encoder's matrix and range. None: a phone, full-range BT.601.
+    color: str | None = None
+    past: deque[tuple[int, np.ndarray, bytes]] = field(
+        default_factory=lambda: deque(maxlen=PAST_FRAMES)
+    )
+    # A browser camera left standing: tools/live/register places it, nothing is estimated.
+    fixed: bool = False
     geometry_received: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
 
     def geometry(self, p: Packet) -> None:
@@ -149,6 +165,8 @@ class Camera:
                 self.printing = True
                 if expected is None or stamp <= 0:
                     return  # malformed, never a legacy notice
+            if timing.get("color") in COLORS:
+                self.color = timing["color"]
             self.k = k
             self.last_frame = stamp
             self.notices.append((stamp, k, rotation, expected))
@@ -156,6 +174,9 @@ class Camera:
         elif topic == "budget":
             budget = json.loads(data)
             self.scanning = budget["level"] == "Scan"
+            self.fixed = budget.get("fixed") is True
+            if not self.awaits_estimates or not self.scanning:
+                self.past.clear()
             self.mesh_scanning = self.scanning if budget.get("pin") is None else None
 
     @property
@@ -292,6 +313,37 @@ class Camera:
         mm = valid_depth(depth)
         return (stamp, values, mm, estimated or depth.estimated) if mm is not None else None
 
+    @property
+    def awaits_estimates(self) -> bool:
+        """A browser with no pose of its own (WebXR sends measured ones)."""
+        return self.color is not None and not self.fixed and all(p.estimated for p in self.poses)
+
+    def keep(self, stamp: int, k: np.ndarray, jpeg: bytes) -> None:
+        if not self.scanning:
+            return  # stopped while this frame was being compressed
+        if self.past and stamp < self.past[-1][0]:
+            self.past.clear()  # the browser's clock stepped back
+        self.past.append((stamp, k, jpeg))
+        while self.past[0][0] < stamp - PAST_MS:
+            self.past.popleft()
+
+    def late(self, sid: str, stamp: int) -> Frame | None:
+        """The kept frame an estimate names, once both its pose and its depth are here."""
+        pose = next((p for p in reversed(self.poses) if p.ms == stamp and p.estimated), None)
+        depth = next((d for d in reversed(self.depths) if d.ms == stamp and d.estimated), None)
+        kept = next((f for f in reversed(self.past) if f[0] == stamp), None)
+        if pose is None or depth is None or kept is None:
+            return None
+        mm = valid_depth(depth)
+        values = np.array(pose.values)
+        values[3:] /= np.linalg.norm(values[3:])
+        if mm is None or not self.selector.candidate(stamp, values):
+            return None
+        image = cv2.imdecode(np.frombuffer(kept[2], np.uint8), cv2.IMREAD_COLOR)
+        if image is None:
+            return None
+        return Frame(sid, stamp, values, kept[1], mm, image[:, :, ::-1], ms(), True)
+
     def still(self, sid: str, data: bytes) -> Frame | None:
         # Scan-only startup JPEG arrives on the same reliable lane as its depth.
         # The first lossy pose or the video keyframe can still be in transit.
@@ -346,13 +398,30 @@ def yuv_planes(frame: rtc.VideoFrame) -> tuple[np.ndarray, np.ndarray, np.ndarra
     return y, u, v
 
 
+def kept_jpeg(
+    planes: tuple[np.ndarray, np.ndarray, np.ndarray], k: np.ndarray, turned: int, color: str | None
+) -> bytes:
+    # Shrink before converting: this runs on every frame, and the colour conversion is
+    # most of its cost.
+    y, u, v = planes
+    size = (u.shape[1], u.shape[0])
+    if size[0] >= 640:
+        half = (size[0] // 2, size[1] // 2)
+        y = cv2.resize(y, size, interpolation=cv2.INTER_AREA)
+        u, v = (cv2.resize(p, half, interpolation=cv2.INTER_AREA) for p in (u, v))
+    rgb = sensor_rgb((y, u, v), k, LEVEL, turned, color)
+    return cv2.imencode(".jpg", rgb[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes()
+
+
 def sensor_rgb(
     planes: tuple[np.ndarray, np.ndarray, np.ndarray],
     k: np.ndarray,
     pose: np.ndarray,
     turned: int | None = None,
+    color: str | None = None,
 ) -> np.ndarray:
-    rgb = to_sensor(full_range_rgb(*planes), k, pose, turned)
+    pixels = full_range_rgb(*planes) if color is None else decoded_rgb(planes, color)
+    rgb = to_sensor(pixels, k, pose, turned)
     h, w = rgb.shape[:2]
     return cv2.resize(rgb, (640, round(640 * h / w)), interpolation=cv2.INTER_AREA)
 
@@ -683,7 +752,12 @@ async def run(
                 sid, geometry = routed
                 if sid not in cameras:
                     cameras[sid] = Camera()
-                cameras[sid].geometry(geometry)
+                camera = cameras[sid]
+                camera.geometry(geometry)
+                if camera.awaits_estimates:
+                    frame = camera.late(sid, geometry.ms)
+                    if frame and camera.selector.accept(frame):
+                        schedule(add(frame))
             return
         if not identity.startswith("sensor:"):
             return
@@ -730,13 +804,26 @@ async def run(
             async for event in stream:
                 if not camera.scanning or camera.k is None:
                     continue
+                if camera.color is not None and camera.fixed:
+                    continue
                 stamp, planes = pairing.resolve(camera, event)
+                if camera.awaits_estimates:
+                    if stamp:
+                        k, turned = camera.calibration(stamp, pending=bool(event.rotation))
+                        planes = planes or yuv_planes(event.frame)
+                        # Every frame, so off the loop that also carries the phones.
+                        jpeg = await asyncio.to_thread(
+                            kept_jpeg, planes, k, turned or 0, camera.color
+                        )
+                        camera.keep(stamp, k, jpeg)
+                    continue
                 match = await camera.match_video(stamp)
                 if not match:
                     continue
                 stamp, pose, depth, estimated = match
                 k, turned = camera.calibration(stamp, pending=bool(event.rotation))
-                rgb = sensor_rgb(planes or yuv_planes(event.frame), k, pose, turned)
+                planes = planes or yuv_planes(event.frame)
+                rgb = sensor_rgb(planes, k, pose, turned, camera.color)
                 frame = Frame(sid, stamp, pose, k, depth, rgb, ms(), estimated)
                 if camera.selector.accept(frame):
                     await add(frame)
