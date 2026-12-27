@@ -80,14 +80,17 @@ function cleanBuild(): Record<string, string> {
   };
 }
 
-function run(root: string): { status: number | null; output: string } {
+function run(root: string, site = ""): { status: number | null; output: string } {
   // File-backed capture also works in restricted Linux sandboxes that refuse Node pipes.
   const directory = mkdtempSync(join(tmpdir(), "bundle-output-"));
   roots.push(directory);
   const output = join(directory, "output.log");
   const fd = openSync(output, "w");
   try {
-    const result = spawnSync(process.execPath, [SCRIPT, root], { stdio: ["ignore", fd, fd] });
+    const result = spawnSync(process.execPath, [SCRIPT, root], {
+      stdio: ["ignore", fd, fd],
+      env: { ...process.env, WEB_SITE: site },
+    });
     if (result.error) throw result.error;
     return { status: result.status, output: readFileSync(output, "utf8") };
   } finally {
@@ -100,7 +103,36 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+/** The app's own build: places at the root, and none of the globe site's pages. */
+function appBuild(): Record<string, string> {
+  const globe = ["admin", "upload", "view", "worlds", "landing"].map((name) => `${name}.html`);
+  const files = Object.fromEntries(
+    Object.entries(cleanBuild()).filter(([path]) => !globe.includes(path)),
+  );
+  files["index.html"] = files["scene.html"]!;
+  return files;
+}
+
 describe("check-bundle.mjs", () => {
+  it("passes the app's own site", () => {
+    const { status, output } = run(build(appBuild()), "app");
+    expect(output).toContain("index.html is the list of places");
+    expect(status).toBe(0);
+  });
+
+  it("fails the app's site when a globe page is in it", () => {
+    const { status, output } = run(build({ ...appBuild(), "view.html": page("view-1.js") }), "app");
+    expect(output).toContain("view.html belongs to the other site");
+    expect(status).toBe(1);
+  });
+
+  it("fails the app's site when a place links to the globe site", () => {
+    const files = { ...appBuild(), "assets/room-1.js": `export const l={href:\`/view.html\`};` };
+    const { status, output } = run(build(files), "app");
+    expect(output).toContain('links to the globe site: assets/room-1.js ("view.html")');
+    expect(status).toBe(1);
+  });
+
   it("passes a build whose only Cesium page is the globe, and measures every page", () => {
     const { status, output } = run(build(cleanBuild()));
     expect(output).toContain("load no CesiumJS");

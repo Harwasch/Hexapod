@@ -84,6 +84,10 @@ class Settings(BaseSettings):
     api_cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )
+    # The earlier globe app's own site (apps/web/sites.ts), allowed to call the API beside
+    # API_CORS_ORIGINS. Apart from it because that one is a deployment secret, and because
+    # the agent tools (app/api/v1/mcp.py) accept a browser from those origins only.
+    globe_site_origin: str = ""
     # When false, user-supplied URLs that resolve to loopback/private hosts are rejected.
     allow_private_urls: bool = True
 
