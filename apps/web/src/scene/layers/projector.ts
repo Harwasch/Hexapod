@@ -100,6 +100,24 @@ export function samples(geometry: T.BufferGeometry, matrix?: T.Matrix4, max = 48
   return { points, normals };
 }
 
+/**
+ * Whether the photo's view can reach a ball at all. Most cells of a place are nowhere near
+ * most photos, and this answers those without scoring a single sample.
+ */
+export function reaches(photo: Photo, centre: T.Vector3, radius: number) {
+  c.copy(centre).applyMatrix4(photo.view);
+  const z = -c.z;
+  if (z + radius < NEAR || z - radius > FAR) return false;
+  const [fx, fy, cx, cy] = photo.k;
+  // The image borders u = 0, u = 1, v = 0 and v = 1 as planes through the camera.
+  return (
+    fx * c.x + cx * z > -radius * Math.hypot(fx, cx) &&
+    (1 - cx) * z - fx * c.x > -radius * Math.hypot(fx, 1 - cx) &&
+    cy * z - fy * c.y > -radius * Math.hypot(fy, cy) &&
+    (1 - cy) * z + fy * c.y > -radius * Math.hypot(fy, 1 - cy)
+  );
+}
+
 /** Each photo's density at every sample, or undefined when it sees none of them. */
 export function column(photo: Photo, s: Samples) {
   const count = s.points.length / 3;

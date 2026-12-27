@@ -287,6 +287,11 @@ footer button {
 footer button[aria-pressed="true"] {
   color: white;
 }
+/* Looking at the past: the way back stands out. */
+footer .now[aria-pressed="false"] {
+  background: #e9edf2;
+  color: #15181e;
+}
 input[type="range"] {
   flex: 1;
   min-width: 10px;
@@ -465,9 +470,6 @@ input::-webkit-slider-thumb {
 .play svg {
   fill: currentColor;
 }
-.belief[aria-pressed="true"] {
-  background: #213552;
-}
 @media (max-width: 1000px) {
   #root {
     --rail: 255px;
@@ -488,9 +490,6 @@ input::-webkit-slider-thumb {
   footer button {
     padding: 8px;
     font-size: 12px;
-  }
-  .belief svg {
-    display: none;
   }
 }
 
@@ -911,6 +910,21 @@ article {
 .versions button {
   width: 100%;
   color: #e4eaf3;
+}
+.navigation-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 6px 0 6px 12px;
+  color: #e4eaf3;
+}
+.navigation-choice .segments {
+  margin: 0;
+}
+.navigation-choice .segments button {
+  width: auto;
+  padding: 6px 10px;
 }
 .place-options .delete-place {
   color: #ff8581;

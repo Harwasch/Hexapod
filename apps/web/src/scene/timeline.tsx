@@ -4,7 +4,6 @@ import {
   ScanLine,
   ArrowRightLeft,
   ChevronDown,
-  History,
   ListFilter,
   Pause,
   Play,
@@ -25,6 +24,8 @@ const clock = (ms: number) =>
   new Date(ms).toLocaleTimeString("en-GB", { hour12: false, hour: "2-digit", minute: "2-digit" });
 /** Slider steps across the whole track: positions, not times. */
 const STEPS = 1_000_000;
+/** Playback moves time this often. */
+const STEP_MS = 100;
 /** A revision this recent counts as data arriving. */
 const ARRIVING_MS = 15000;
 /** Activity re-read while data arrives, and while it does not. */
@@ -225,12 +226,10 @@ export function Timeline({
   onCursor: (t: number | null) => void;
 }) {
   const store = session.state.store;
-  const currentScans = useStore(store, (s) => s.scans);
+  const scans = useStore(store, (s) => s.scans);
   const start = useStore(store, (s) => s.start);
   const events = useStore(store, (s) => s.events);
   const review = useStore(store, (s) => s.review);
-  const [then, setThen] = useState(false);
-  const scans = then ? (review?.scans ?? currentScans) : currentScans;
   const [cursor, setCursor] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now);
   const [until, setUntil] = useState<number | null>(null);
@@ -275,7 +274,7 @@ export function Timeline({
     const began = performance.now();
     // One history read in flight. Preserve playback speed under a slow API
     // without continually aborting a request before it can display a frame.
-    void session.seek(cursor, then).then(() => {
+    void session.seek(cursor).then(() => {
       if (stopped) return;
       onCursor(cursor);
       if (cursor === null || until === null) return;
@@ -286,20 +285,18 @@ export function Timeline({
           if (t >= until) {
             setUntil(null);
             setCursor(null);
-            setThen(false);
           } else setCursor(t);
         },
-        Math.max(0, 150 - (performance.now() - began)),
+        Math.max(0, STEP_MS - (performance.now() - began)),
       );
     });
     return () => {
       stopped = true;
       clearTimeout(timer);
     };
-  }, [session, cursor, then, onCursor, until]);
+  }, [session, cursor, onCursor, until]);
   function jump(t: number | null) {
     setUntil(null);
-    if (t === null) setThen(false);
     setCursor(t);
   }
   const rows = review?.events ?? events;
@@ -355,6 +352,7 @@ export function Timeline({
         <div
           className="track"
           // The axis, for tests that seek to an instant: [t0, t1, x0, x1] per segment.
+          onPointerEnter={() => session.prepare(cursor ?? end)}
           data-axis={JSON.stringify(axis.segments.map((g) => [g.t0, g.t1, g.x0, g.x1]))}
         >
           <input
@@ -408,12 +406,6 @@ export function Timeline({
             />
           ))}
         </div>
-        {cursor !== null && (
-          <button className="belief" aria-pressed={then} onClick={() => setThen(!then)}>
-            <History />
-            {then ? "As believed" : "Latest"}
-          </button>
-        )}
         {!arriving && lastChange !== null && (
           <span className="quiet">No new data since {clock(lastChange)}</span>
         )}

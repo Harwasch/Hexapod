@@ -15,6 +15,8 @@ import { AfterStop } from "./AfterStop";
 import { ScanStatus } from "./ScanStatus";
 import { useScanProgress } from "./useScanProgress";
 import { ScaleBar } from "./ScaleBar";
+import { useSettings } from "@/state/settings";
+import { NavigationChoice } from "./NavigationChoice";
 import { PlaceMenu } from "./PlaceMenu";
 import { SensorPanel } from "./SensorPanel";
 import { defaults, show } from "./views";
@@ -103,6 +105,8 @@ export default function RoomView({
       afterPaint(() => session.dispose());
     };
   }, [initial, onFailure]);
+  const navigation = useSettings((s) => s.navigation);
+  useEffect(() => session?.view.navigation(navigation), [session, navigation]);
   const improvement = useImprovement(model.scene, session);
   const { progress, refresh } = useScanProgress(
     model.scene.id,
@@ -128,7 +132,10 @@ export default function RoomView({
         </span>
         <h1>{model.name}</h1>
         <LiveDot scene={model.scene} active={arriving} online={online} history={history} />
-        <PlaceMenu onDelete={() => setDeleting(true)}>{!history && improvement.control}</PlaceMenu>
+        <PlaceMenu onDelete={() => setDeleting(true)}>
+          {!history && improvement.control}
+          <NavigationChoice />
+        </PlaceMenu>
         <ViewSwitch session={session} on={on} setOn={setOn} />
       </header>
       <main>

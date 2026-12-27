@@ -152,7 +152,7 @@ print(json.dumps([evidence(walk(mesh,None,83)[0]),evidence(walk(mesh,-0.84,109)[
     const panel = page.getByRole("region", { name: "Scans" });
     await expect(panel.getByRole("button", { name: /Jump to scan/ })).toHaveCount(2);
     await panel.getByRole("button", { name: "Jump to scan 1" }).click();
-    await expect(page.getByRole("button", { name: "Latest" })).toBeVisible();
+    await expect(page.locator(".now")).toHaveAttribute("aria-pressed", "false");
     await page.getByRole("button", { name: "Now", exact: true }).click();
     await expect(page.getByRole("img", { name: "Live" })).toBeVisible();
     const connected = page.locator("article[data-level] .preview video");
@@ -176,9 +176,9 @@ print(json.dumps([evidence(walk(mesh,None,83)[0]),evidence(walk(mesh,-0.84,109)[
     expect(parked.exitCode).toBeNull();
     const beforeMove = Date.parse(source.scans?.[1]?.stoppedAt ?? "") + 1;
     await seekTo(page, beforeMove);
-    await expect(page.getByRole("button", { name: "Latest" })).toBeVisible();
-    await page.getByRole("button", { name: "Latest", exact: true }).click();
-    await expect(page.locator(".scan-interval")).toHaveCount(2);
+    // The past is shown as it is now known: the moved scan is not here at any time.
+    await expect(page.locator(".now")).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".scan-interval")).toHaveCount(1);
     await page.getByRole("button", { name: "Now", exact: true }).click();
     await expect(page.locator(".scan-interval")).toHaveCount(1);
     expect(

@@ -4,6 +4,7 @@ import type { memory } from "../store";
 import type { Chunk, LodManifest } from "../lod";
 import type { Source } from "./liveLens";
 import type { Cutaway } from "../cutaway";
+import type { Models } from "./models";
 export interface Context {
   camera: PerspectiveCamera;
   cameraSource?: (id: string) => Source | undefined;
@@ -12,6 +13,10 @@ export interface Context {
   invalidate: () => void;
   /** `max` requests a downscaled keyframe photo (see LodManifest.photoMax). */
   preview: (version: number, signal: AbortSignal, max?: number) => Promise<ArrayBuffer>;
+  /** One mesh chunk's bytes, read in bundles. Absent where there is no server for it. */
+  chunk?: (version: number, signal: AbortSignal) => Promise<ArrayBuffer>;
+  /** Built models already on the GPU, shared by the live view and the past. */
+  models?: Models;
   /** Coarse-first levels, or null when the server has none. */
   lod?: Promise<LodManifest | null>;
   /** Scene-relative binary read, for LOD levels. */
