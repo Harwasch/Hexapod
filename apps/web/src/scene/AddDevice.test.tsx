@@ -10,8 +10,7 @@ test.each([null, { test: true }, { test: false }])(
     const reply = Promise.resolve(offer);
     const request = vi.spyOn(api, "browserCamera").mockReturnValue(reply);
     try {
-      render(<AddDevice id="room" paired={false} />);
-      fireEvent.click(screen.getByText("Device"));
+      render(<AddDevice id="room" paired={false} open setOpen={vi.fn()} />);
       // jsdom lacks showModal. Mirror the browser opening the mounted dialog
       // so its buttons participate in accessible role queries.
       const dialog = screen.getByRole("dialog", { hidden: true });
