@@ -21,9 +21,11 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from moto import mock_aws
 from sqlalchemy import select, update
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.api import gate
+from app.api.deps import _db
 from app.config import get_settings
 from app.models import Capture, CaptureFile, Job, Site
 from app.models.account import FOUNDER_ACCOUNT_ID, AccessLog, Account, DeletionReceipt
@@ -67,7 +69,14 @@ OPERATOR = bearer(WRITE)
 
 
 @pytest.fixture
-def locked(rooms: TestClient, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def locked(rooms: TestClient, engine: Engine, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    # As in production, a session per dependency: the gate's and the handler's are not the
+    # same one, so whatever the gate forgets to commit is gone when the handler looks.
+    def session() -> Iterator[Session]:
+        with Session(engine, expire_on_commit=False) as made:
+            yield made
+
+    rooms.app.dependency_overrides[_db] = session  # type: ignore[attr-defined]
     settings = get_settings()
     monkeypatch.setattr(settings, "api_write_token", WRITE)
     monkeypatch.setattr(settings, "customer_auth_base_url", AUTH)
