@@ -1,3 +1,4 @@
+from app.models.agent_step import AgentStep
 from app.models.ask import AskRun, ScanEntity
 from app.models.asset import Asset
 from app.models.base import Base
@@ -52,6 +53,7 @@ from app.models.land_survey import LandSurvey
 from app.models.land_view import LandView
 from app.models.layer import Layer
 from app.models.live_gpu import LiveGpuDay
+from app.models.place_key import PlaceKey
 from app.models.plan import Plan, PlanRevision
 from app.models.research import (
     Evidence,
@@ -71,6 +73,7 @@ from app.models.site import Site
 from app.models.workspace import Membership, Workspace, WorkspaceInvitation, WorkspaceProfile
 
 __all__ = [
+    "AgentStep",
     "Artifact",
     "ArtifactKind",
     "AskRun",
@@ -131,6 +134,7 @@ __all__ = [
     "LiveGpuDay",
     "Membership",
     "ObservedAtSource",
+    "PlaceKey",
     "Plan",
     "PlanRevision",
     "Representation",
