@@ -126,6 +126,8 @@ export interface SettingsState {
    * Real accounts want a session cookie the page cannot read.
    */
   writeToken: string;
+  /** How dragging moves a place's 3D (scene/orbit.ts): as on a 3D map, or as in Blender. */
+  navigation: "map" | "blender";
   set: (patch: Partial<Omit<SettingsState, "set" | "reset">>) => void;
   reset: () => void;
 }
@@ -149,6 +151,7 @@ const defaults = {
   splatRenderer: DEFAULT_SPLAT_RENDERER,
   inferredStyle: "hide" as InferredStyle,
   writeToken: "",
+  navigation: "map" as SettingsState["navigation"],
 };
 
 export const useSettings = create<SettingsState>()(

@@ -1,12 +1,15 @@
 import * as T from "three";
-import type { Element } from "../store";
-import type { Factory } from "./layer";
+import { appeared, type Element } from "../store";
+import type { Context, Factory, Layer } from "./layer";
 import { afterDraw, meshWith, type Skin } from "./mesh";
+import { models as emptyModels } from "./models";
+import { pastMesh, type PastMesh } from "./pastMesh";
 import { inverted, keyframe, upright } from "./patch";
 import {
   choose,
   column,
   laplacian,
+  reaches,
   samples,
   sharpWeight,
   split,
@@ -41,6 +44,14 @@ const FULLS = 3;
 const FULL_PIXELS = 24e6;
 /** Selection work per frame, ms; the rest waits for the next frame. */
 const WORK_MS = 4;
+/** The same while showing the past: a frame of video there costs less than a late one. */
+const PAST_WORK_MS = 10;
+/** Sharpen only once time has stood still this long. */
+const REST_MS = 350;
+/** Photos of other instants kept decoded. */
+const PAST_PHOTOS = 400;
+/** Photos taken this soon after the instant shown are read ahead of playback. */
+const PAST_AHEAD_MS = 10_000;
 /** A full frame is evicted for a nearer one only past this distance ratio. */
 const HYSTERESIS = 1.25;
 const RETRY_MS = 3000;
@@ -55,6 +66,8 @@ interface Image {
 const photoKey = (e: Element) => e.id + "@" + String(e.version);
 interface Entry {
   retired?: boolean;
+  /** Not part of the instant shown: kept decoded, chosen by no cell. */
+  off?: boolean;
   element: Element;
   photo?: Photo;
   turn: number;
@@ -69,6 +82,8 @@ interface Entry {
   index: number;
 }
 interface Cell {
+  /** Kept for another instant: scored against photos, but holding none on the GPU. */
+  hidden: boolean;
   material: T.ShaderMaterial;
   back?: "depth" | "stale";
   bind: (slots: Slot[], sharpen: boolean) => void;
@@ -83,7 +98,8 @@ interface Cell {
   displayed: string[];
   dirty: boolean;
   centre: T.Vector3;
-  /** Squared radius around `centre` that holds the whole cell. */
+  /** Radius around `centre` that holds the whole cell, and its square. */
+  radius: number;
   reach: number;
 }
 
@@ -113,7 +129,18 @@ function variance(bitmap: ImageBitmap) {
   return laplacian(gray, w, h);
 }
 
-export const real: Factory = (context) => {
+export const real: Factory = (context) => realWith(context);
+
+/**
+ * Real at past instants: everything read stays, and time only decides what is drawn.
+ * `replay` takes the room's own packets as of the instant shown.
+ */
+export function realPast(context: Context) {
+  const layer = realWith(context, true);
+  return { ...layer, replay: (layer.shape as PastMesh).replay };
+}
+
+function realWith(context: Context, past = false) {
   const { state, preview, invalidate, camera, renderer, lod, cutaway, bytes } = context;
   const stats = renderer.domElement.dataset;
   const anisotropy = Math.min(4, renderer.capabilities?.getMaxAnisotropy?.() ?? 1);
@@ -277,7 +304,7 @@ export const real: Factory = (context) => {
         };
         // Until this revision decoded, the previous revision remained usable.
         const old = latest.get(e.id);
-        if (old && old !== entry) forget(old, true);
+        if (old && old !== entry && !past) forget(old, true);
         latest.set(e.id, entry);
         entry.index = arrivals.length;
         arrivals.push(entry);
@@ -316,8 +343,15 @@ export const real: Factory = (context) => {
 
   // Selection: each cell's photos, from the columns of the photos that see it.
   function choosePhotos(cell: Cell, immediate = false) {
+    if (cell.hidden) {
+      cell.dirty = true;
+      return;
+    }
     cell.dirty = false;
-    const picked = choose(cell.columns, SLOTS);
+    const columns = past
+      ? new Map([...cell.columns].filter(([id]) => !entries.get(id)?.off))
+      : cell.columns;
+    const picked = choose(columns, SLOTS);
     const before = cell.chosen;
     cell.chosen = picked;
     for (const id of picked) entries.get(id)?.users.add(cell);
@@ -328,15 +362,21 @@ export const real: Factory = (context) => {
   }
   const eye = () => camera.position;
   function work() {
-    const until = performance.now() + WORK_MS;
-    const pending = [...cells].filter((c) => c.cursor < arrivals.length || c.dirty || c.sharpen);
+    const until = performance.now() + (past ? PAST_WORK_MS : WORK_MS);
+    const pending = [...cells].filter(
+      (c) => c.cursor < arrivals.length || (!c.hidden && (c.dirty || c.sharpen)),
+    );
     if (!pending.length) return false;
     if (pending.length > 1)
-      pending.sort((a, b) => a.centre.distanceToSquared(eye()) - b.centre.distanceToSquared(eye()));
+      pending.sort(
+        (a, b) =>
+          Number(a.hidden) - Number(b.hidden) ||
+          a.centre.distanceToSquared(eye()) - b.centre.distanceToSquared(eye()),
+      );
     for (const cell of pending) {
       while (cell.cursor < arrivals.length) {
         const entry = arrivals[cell.cursor++];
-        if (!entry?.photo) continue;
+        if (!entry?.photo || !reaches(entry.photo, cell.centre, cell.radius)) continue;
         const values = column(entry.photo, cell.samples);
         if (values) {
           cell.columns.set(photoKey(entry.element), values);
@@ -374,10 +414,11 @@ export const real: Factory = (context) => {
         part.computeBoundingSphere();
         // An already textured replacement must not flash grey while selection
         // for this cell is waiting for the next frame's work budget.
-        surface.visible = !arrivals.length;
+        surface.visible = past || !arrivals.length;
         let staged: T.Mesh<T.BufferGeometry, T.ShaderMaterial> | undefined;
         let promote: (() => void) | undefined;
         const cell: Cell = {
+          hidden: false,
           material,
           sharpen: false,
           reveal() {
@@ -427,6 +468,7 @@ export const real: Factory = (context) => {
           centre: (part.boundingSphere?.center.clone() ?? new T.Vector3()).applyMatrix4(
             node.matrix,
           ),
+          radius: part.boundingSphere?.radius ?? 0,
           reach: (part.boundingSphere?.radius ?? 0) ** 2,
         };
         surface.onAfterRender = () => {
@@ -441,6 +483,20 @@ export const real: Factory = (context) => {
         back(reason) {
           for (const { cell } of owned) cell.back = reason;
         },
+        show(on) {
+          for (const { cell } of owned) {
+            if (cell.hidden === !on) continue;
+            cell.hidden = !on;
+            if (on) choosePhotos(cell, true);
+            else {
+              cell.cancel();
+              const before = new Set([...cell.chosen, ...cell.displayed]);
+              cell.chosen = cell.displayed = [];
+              releaseUnused(cell, [...before]);
+            }
+          }
+        },
+        ready: () => owned.every(({ cell }) => cell.cursor >= arrivals.length),
         dispose() {
           node.removeFromParent();
           for (const { cell, material, geometry: part } of owned) {
@@ -459,7 +515,7 @@ export const real: Factory = (context) => {
       };
     },
   };
-  const shape = meshWith(context, skin);
+  const shape = past ? pastMesh(context, skin) : meshWith(context, skin);
   group.add(shape.group);
   group.userData.mesh = shape.group;
 
@@ -467,10 +523,9 @@ export const real: Factory = (context) => {
   const built = new T.Group();
   built.name = "mesh-lod";
   group.add(built);
-  const tiles = new Map<string, { row: LodRow; node: T.Object3D }>();
-  const drawn = new Set<string>();
-  const reads = new Map<string, AbortController>();
-  const failedTiles = new Map<string, number>();
+  const { tiles, drawn, reads, failed: failedTiles } = context.models ?? emptyModels();
+  /** What the live head draws: kept through a visit to the past. */
+  const headKeys = () => new Set(lodRows(state.store.getState().elements).map((r) => r.key));
   let loader: Promise<{ parse: (data: ArrayBuffer) => Promise<T.Object3D> }> | undefined;
   const gltf = () =>
     (loader ??= import("three/examples/jsm/loaders/GLTFLoader.js").then(({ GLTFLoader }) => {
@@ -495,7 +550,8 @@ export const real: Factory = (context) => {
     void Promise.all([glb(row.url, abort.signal), gltf()])
       .then(async ([data, { parse }]) => {
         const node = await parse(data);
-        if (abort.signal.aborted || closed) {
+        // The live view may still want a model that a closed visit to the past was reading.
+        if (abort.signal.aborted || (closed && !past)) {
           release(node);
           return;
         }
@@ -525,20 +581,26 @@ export const real: Factory = (context) => {
       })
       .finally(() => {
         reads.delete(row.key);
-        if (!closed) invalidate();
+        invalidate();
       });
   }
   /** Only retire live revisions once the whole coarse level can stand in for them. */
   function builds(elements: readonly Element[]) {
     const rows = lodRows(elements);
     const keys = new Set(rows.map((r) => r.key));
-    for (const [key, tile] of tiles)
-      if (!keys.has(key)) {
-        release(tile.node);
+    const foreign = [...tiles.keys(), ...reads.keys()].some((key) => !keys.has(key));
+    const spare = past && foreign ? headKeys() : undefined;
+    for (const [key, { node }] of tiles) {
+      if (keys.has(key)) {
+        if (node.parent !== built) built.add(node);
+      } else if (spare?.has(key)) node.removeFromParent();
+      else {
+        release(node);
         tiles.delete(key);
         drawn.delete(key);
       }
-    for (const [key, abort] of reads) if (!keys.has(key)) abort.abort();
+    }
+    for (const [key, abort] of reads) if (!keys.has(key) && !spare?.has(key)) abort.abort();
     if (!rows.length) {
       delete stats.realLod;
       return undefined;
@@ -565,8 +627,56 @@ export const real: Factory = (context) => {
   let rows: readonly Element[] | undefined;
   let coveredCount = 0;
   let build: BuildCoverage | undefined;
+  let shownAt: number | undefined;
+  let movedAt = 0;
+  let rest: ReturnType<typeof setTimeout> | undefined;
+  /** Whether time has stood still long enough to spend on full-resolution photos. */
+  function resting(ms: number) {
+    if (!past) return true;
+    const now = performance.now();
+    if (ms !== shownAt) {
+      shownAt = ms;
+      movedAt = now;
+      clearTimeout(rest);
+      rest = setTimeout(invalidate, REST_MS + 10);
+    }
+    return now - movedAt >= REST_MS;
+  }
+  /** Turn photos on and off for the instant shown. Nothing decoded is thrown away. */
+  function switchPhotos(photos: ReadonlyMap<string, Element>, ms: number) {
+    const lit = new Set<string>();
+    for (const entry of entries.values()) {
+      const on = photos.get(entry.element.id)?.version === entry.element.version;
+      if (on === !entry.off) continue;
+      entry.off = !on;
+      if (on) lit.add(photoKey(entry.element));
+      // A later photo must not colour an earlier instant, not even for a frame.
+      else for (const cell of [...entry.users]) choosePhotos(cell, true);
+    }
+    if (lit.size)
+      for (const cell of cells) for (const id of lit) if (cell.columns.has(id)) cell.dirty = true;
+    const soon = new Set<string>();
+    for (const e of state.store.getState().review?.elements ?? []) {
+      if (e.layer !== "photo" || e.class !== "keyframe") continue;
+      const at = appeared(e);
+      if (at <= ms || at > ms + PAST_AHEAD_MS) continue;
+      const key = photoKey(e);
+      soon.add(key);
+      if (!entries.has(key)) entries.set(key, { ...fresh(e), off: true });
+    }
+    const spare = [...entries].filter(([key, entry]) => entry.off && !soon.has(key));
+    for (const [, entry] of spare.slice(0, Math.max(0, spare.length - PAST_PHOTOS))) forget(entry);
+  }
+  const fresh = (element: Element): Entry => ({
+    element,
+    turn: 0,
+    retry: 0,
+    users: new Set(),
+    index: -1,
+  });
   return {
     group,
+    shape,
     frame(ms) {
       if (!group.visible) return;
       const elements = state.at(ms).elements;
@@ -586,7 +696,7 @@ export const real: Factory = (context) => {
             .filter((e) => e.layer === "photo" && e.class === "keyframe")
             .map((e) => [e.id, e]),
         );
-        for (const entry of [...entries.values()]) {
+        for (const entry of past ? [] : [...entries.values()]) {
           const e = photos.get(entry.element.id);
           if (e?.version === entry.element.version && !entry.retired) continue;
           if (ms === Infinity && e && e.version > entry.element.version && entry.users.size)
@@ -594,14 +704,8 @@ export const real: Factory = (context) => {
           forget(entry);
         }
         for (const e of photos.values())
-          if (!entries.has(photoKey(e)))
-            entries.set(photoKey(e), {
-              element: e,
-              turn: 0,
-              retry: 0,
-              users: new Set(),
-              index: -1,
-            });
+          if (!entries.has(photoKey(e))) entries.set(photoKey(e), fresh(e));
+        if (past) switchPhotos(photos, ms);
       }
       if (ms === Infinity && scanning.size) {
         for (const scan of state.store.getState().scans)
@@ -632,7 +736,7 @@ export const real: Factory = (context) => {
           else if (entry.users.size && !entry.full && !entry.fullLoad && entry.retry <= now)
             wanted.push(entry);
         }
-        missing.sort((a, b) => distance(a) - distance(b));
+        missing.sort((a, b) => Number(!!a.off) - Number(!!b.off) || distance(a) - distance(b));
         for (const entry of missing) {
           if (busy >= THUMBS) break;
           busy++;
@@ -648,18 +752,20 @@ export const real: Factory = (context) => {
             held.push(entry);
           }
         held.sort((a, b) => distance(b) - distance(a));
+        const sharpen = resting(ms);
+        const limit = past ? FULL_PIXELS / 2 : FULL_PIXELS;
         for (const entry of wanted) {
-          if (fulls >= FULLS) break;
+          if (!sharpen || fulls >= FULLS) break;
           const area = (entry.thumb?.bitmap.width ?? 0) * (entry.thumb?.bitmap.height ?? 0);
           // A full frame is about (full / thumb)² larger; assume 4× when unknown.
           const estimate = Math.max(area * 4, 1);
-          for (let far = held[0]; far?.full && fullPixels + estimate > FULL_PIXELS; far = held[0]) {
+          for (let far = held[0]; far?.full && fullPixels + estimate > limit; far = held[0]) {
             if (distance(far) < distance(entry) * HYSTERESIS * HYSTERESIS) break;
             held.shift();
             fullPixels -= far.full.bitmap.width * far.full.bitmap.height;
             dropFull(far);
           }
-          if (fullPixels + estimate > FULL_PIXELS) break;
+          if (fullPixels + estimate > limit) break;
           fulls++;
           fullPixels += estimate;
           loadFull(entry);
@@ -676,7 +782,10 @@ export const real: Factory = (context) => {
       }
       if (work()) invalidate();
       let textured = 0;
+      let onScreen = 0;
       for (const cell of cells) {
+        if (cell.hidden) continue;
+        onScreen++;
         // Keep stale bundles behind builds and live depth behind live triangles.
         let offset = cell.back ? 4 : 1;
         if (build && cell.back !== "stale")
@@ -686,7 +795,7 @@ export const real: Factory = (context) => {
       }
       stats.realPhotos = String(arrivals.filter(Boolean).length);
       stats.realFull = String([...entries.values()].filter((e) => e.full).length);
-      stats.realCells = String(cells.size);
+      stats.realCells = String(onScreen);
       stats.realTextured = String(textured);
     },
     previewMesh(id, p) {
@@ -711,11 +820,15 @@ export const real: Factory = (context) => {
     dispose() {
       closed = true;
       clearTimeout(retry);
+      clearTimeout(rest);
       void shape.dispose?.();
-      for (const abort of reads.values()) abort.abort();
-      for (const { node } of tiles.values()) release(node);
-      tiles.clear();
+      if (past) for (const node of [...built.children]) node.removeFromParent();
+      else {
+        for (const abort of reads.values()) abort.abort();
+        for (const { node } of tiles.values()) release(node);
+        tiles.clear();
+      }
       for (const entry of [...entries.values()]) forget(entry);
     },
-  };
-};
+  } satisfies Layer & { shape: unknown };
+}

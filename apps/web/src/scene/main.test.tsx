@@ -29,6 +29,7 @@ function setup(hash = "") {
   history.replaceState(null, "", "/scene.html" + hash);
   vi.mocked(join).mockReturnValue({
     view: {
+      navigation: vi.fn(),
       watchScale: () => () => undefined,
       scale: () => null,
       coverage: () => ({ frames: 0, splats: 0 }),
@@ -844,4 +845,21 @@ test("a browser without WebGL2 gets one clear message, not a blank place", async
     gl.ok = true;
     location.hash = "";
   }
+});
+
+test("the place menu switches to Blender navigation, and this browser remembers it", async () => {
+  setup("#one");
+  render(<App />);
+  await screen.findByRole("heading", { name: "Studio" });
+  const { view } = vi.mocked(join).mock.results.at(-1)?.value as {
+    view: { navigation: ReturnType<typeof vi.fn> };
+  };
+  const { navigation } = view;
+  await waitFor(() => expect(navigation).toHaveBeenLastCalledWith("map"));
+  fireEvent.click(screen.getByRole("button", { name: "Place menu" }));
+  expect(screen.getByRole("button", { name: "Map" }).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Blender" }));
+  expect(navigation).toHaveBeenLastCalledWith("blender");
+  expect(useSettings.getState().navigation).toBe("blender");
+  useSettings.getState().set({ navigation: "map" });
 });

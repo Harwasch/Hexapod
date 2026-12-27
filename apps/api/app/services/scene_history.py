@@ -1,9 +1,9 @@
 """Resolve valid time only after excluding revisions unknown at the belief cutoff."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, Subquery, func, select
 from sqlalchemy.orm import Session
 
 from app.models.scene import Element, Revision, SceneEvent, SceneScan
@@ -53,21 +53,11 @@ def hidden_publishers(
     }
 
 
-def visible_elements(
-    db: Session,
-    scene_id: UUID,
-    at: datetime,
-    known: datetime,
-    *,
-    include_unregistered: bool = False,
-    layer: str | None = None,
-    class_name: str | None = None,
-) -> list[s.ElementRead]:
-    """Elements visible at `at` as believed at `known`; only those of `layer` and
-    `class_name` when given, filtered in the database rather than after reading all."""
+def _intervals(scene_id: UUID, known: datetime) -> Subquery:
+    """Each element revision known at `known` with the instant its successor replaced it."""
     # Include tombstones when building intervals. A late correction splits only
     # its own interval, without hiding subsequent observations of the same id.
-    timeline = (
+    return (
         select(
             Revision.version,
             Revision.effective_at,
@@ -84,23 +74,23 @@ def visible_elements(
         )
         .subquery()
     )
+
+
+def _elements(
+    db: Session,
+    scene_id: UUID,
+    timeline: Subquery,
+    *where: ColumnElement[bool],
+    include_unregistered: bool = False,
+) -> list[s.ElementRead]:
     # Columns, not entities: a place shows thousands of elements, and putting each one
     # through the session's identity map cost more than reading it.
-    stmt = (
+    rows = db.execute(
         select(Element.id, Element.version, Element.created_at, Element.data, timeline.c.end_at)
         .join(timeline, Element.version == timeline.c.version)
-        .where(
-            Element.scene_id == scene_id,
-            timeline.c.effective_at <= at,
-            timeline.c.end_at.is_(None) | (timeline.c.end_at > at),
-        )
-        .order_by(Element.id)
+        .where(Element.scene_id == scene_id, *where)
+        .order_by(Element.id, Element.created_at, Element.version)
     )
-    if layer is not None:
-        stmt = stmt.where(Element.data["layer"].as_string() == layer)
-    if class_name is not None:
-        stmt = stmt.where(Element.data["class_name"].as_string() == class_name)
-    rows = db.execute(stmt)
     hidden = hidden_publishers(db, scene_id, include_unregistered=include_unregistered)
     return [
         s.ElementRead(**data, version=version, created_at=created_at, superseded_at=end)
@@ -110,6 +100,70 @@ def visible_elements(
         # can share their keyframe evidence, so evidence cannot identify a model.
         and (not agent_layer(data["layer"]) or element_id.startswith(MODEL_PREFIX))
     ]
+
+
+def visible_elements(
+    db: Session,
+    scene_id: UUID,
+    at: datetime,
+    known: datetime,
+    *,
+    include_unregistered: bool = False,
+    layer: str | None = None,
+    class_name: str | None = None,
+) -> list[s.ElementRead]:
+    """Elements visible at `at` as believed at `known`; only those of `layer` and
+    `class_name` when given, filtered in the database rather than after reading all."""
+    timeline = _intervals(scene_id, known)
+    where = [
+        timeline.c.effective_at <= at,
+        timeline.c.end_at.is_(None) | (timeline.c.end_at > at),
+    ]
+    if layer is not None:
+        where.append(Element.data["layer"].as_string() == layer)
+    if class_name is not None:
+        where.append(Element.data["class_name"].as_string() == class_name)
+    return _elements(db, scene_id, timeline, *where, include_unregistered=include_unregistered)
+
+
+#: Element revisions read on each side of the asked instant, beside those already visible.
+HISTORY_REVISIONS = 3000
+
+
+def element_history(
+    db: Session, scene_id: UUID, at: datetime, known: datetime, *, limit: int = HISTORY_REVISIONS
+) -> tuple[datetime | None, datetime, list[s.ElementRead]]:
+    """Every element revision visible at any instant of a stretch of time around `at`.
+
+    A viewer moves through that stretch from this one answer. The stretch reaches `limit`
+    revisions to each side: `(start, end, rows)`, with no start when it reaches the place's
+    first revision, and `known` as its end when it reaches the newest.
+    """
+    at = min(at, known)
+    changes = select(Revision.effective_at).where(
+        Revision.scene_id == scene_id,
+        Revision.created_at <= known,
+        Revision.element_id.is_not(None),
+    )
+    start = db.scalar(
+        changes.where(Revision.effective_at <= at)
+        .order_by(Revision.effective_at.desc())
+        .offset(limit)
+        .limit(1)
+    )
+    beyond = db.scalar(
+        changes.where(Revision.effective_at > at)
+        .order_by(Revision.effective_at)
+        .offset(limit)
+        .limit(1)
+    )
+    # The first change left out is not part of the stretch.
+    end = known if beyond is None else max(at, min(known, beyond - timedelta(microseconds=1)))
+    timeline = _intervals(scene_id, known)
+    where = [timeline.c.effective_at <= end]
+    if start is not None:
+        where.append(timeline.c.end_at.is_(None) | (timeline.c.end_at > start))
+    return start, end, _elements(db, scene_id, timeline, *where)
 
 
 def visible_events(

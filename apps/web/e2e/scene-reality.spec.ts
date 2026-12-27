@@ -131,12 +131,6 @@ test("three cameras track a person and pet, rebuild only the chair and rewind", 
         path: resolve(live, "../../docs/images/live-reality/reality.jpg"),
         quality: 78,
       });
-    const then = page.locator(".belief");
-    await then.click();
-    await expect(then).toHaveAttribute("aria-pressed", "true");
-    await expect(stage).toHaveAttribute("data-moved", "0");
-    await then.click();
-    await expect(stage).toHaveAttribute("data-moved", "1");
     await page.getByRole("button", { name: "Jump to entered" }).first().click();
     await expect(stage).toHaveAttribute("data-moved", "0");
     await page.getByRole("button", { name: "Play", exact: true }).click();

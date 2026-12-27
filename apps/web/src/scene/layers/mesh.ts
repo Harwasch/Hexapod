@@ -19,8 +19,9 @@ function liveKey(id: string) {
   return kind === "mesh" && sensor && anchor ? "\0live:" + sensor + ":" + anchor : undefined;
 }
 
-// Enough parallel reads to fill a link without starving Photo.
+// Enough parallel reads to fill a link without starving Photo. Bundled chunks share requests.
 const CONCURRENT = 6;
+const BUNDLED = 32;
 // A live copy whose phone left or removed it stays drawn until the stored chunk
 // for the same anchor draws, or until another drawn chunk covers most of it.
 // A big scan's round-robin takes tens of seconds to resend a batch, so there is
@@ -50,7 +51,15 @@ export interface Skin {
     geometry: T.BufferGeometry,
     color: number,
     pose?: number[],
-  ): { node: T.Object3D; back(reason: "depth" | "stale"): void; dispose(): void };
+  ): {
+    node: T.Object3D;
+    back(reason: "depth" | "stale"): void;
+    /** On or off screen. A surface kept for another instant gives back what only drawing needs. */
+    show?(on: boolean): void;
+    /** Whether it would draw complete now, not grey where a photo is still to be chosen. */
+    ready?(): boolean;
+    dispose(): void;
+  };
   dispose?(): void;
 }
 
@@ -149,14 +158,14 @@ function stageReplacement(root: T.Object3D) {
 
 export const mesh: Factory = (context) => meshWith(context, grey(context));
 
-interface MeshLayer extends Layer {
+export interface MeshLayer extends Layer {
   /** Whether any live surfaces are drawn or waiting to load. */
   frame: (ms: number, build?: BuildCoverage) => boolean;
   leave: (id: string, stopped?: boolean) => void;
 }
 
 export function meshWith(
-  { state, preview, invalidate, camera, lod, bytes, lodDeadline }: Context,
+  { state, preview, chunk, invalidate, camera, lod, bytes, lodDeadline }: Context,
   skin: Skin,
 ): MeshLayer {
   // The coarse level shares the manifest's budget; finer levels get longer.
@@ -505,16 +514,16 @@ export function meshWith(
       );
       const distance = (pose: number[]) =>
         where.fromArray(pose).distanceToSquared(camera.position) || 0;
-      if (queue.length > CONCURRENT - pending)
-        queue.sort((a, b) => distance(a.pose) - distance(b.pose));
+      const limit = chunk ? BUNDLED : CONCURRENT;
+      if (queue.length > limit - pending) queue.sort((a, b) => distance(a.pose) - distance(b.pose));
       for (const e of queue) {
-        if (pending >= CONCURRENT) break;
+        if (pending >= limit) break;
         const id = e.id;
         const abort = new AbortController();
         const job: Read = { version: e.version, abort };
         saved.set(id, job);
         pending++;
-        void preview(e.version, abort.signal)
+        void (chunk && e.layer === "mesh" ? chunk : preview)(e.version, abort.signal)
           .then((data) => {
             if (abort.signal.aborted) return;
             if (e.layer === "photo") draw(id, depthPatch(data).geometry, 0xb4c6d8, e.pose);

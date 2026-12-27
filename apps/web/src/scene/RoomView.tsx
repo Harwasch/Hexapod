@@ -16,6 +16,8 @@ import { ScanStatus } from "./ScanStatus";
 import { useScanProgress } from "./useScanProgress";
 import { Slab } from "./Slab";
 import { ScaleBar } from "./ScaleBar";
+import { useSettings } from "@/state/settings";
+import { NavigationChoice } from "./NavigationChoice";
 import { PlaceMenu } from "./PlaceMenu";
 import { SensorPanel } from "./SensorPanel";
 import { defaults, show } from "./views";
@@ -107,6 +109,8 @@ export default function RoomView({
       afterPaint(() => session.dispose());
     };
   }, [initial, onFailure]);
+  const navigation = useSettings((s) => s.navigation);
+  useEffect(() => session?.view.navigation(navigation), [session, navigation]);
   const improvement = useImprovement(model.scene, session);
   const { progress, refresh } = useScanProgress(
     model.scene.id,
@@ -138,7 +142,10 @@ export default function RoomView({
           <small className="mark">Simulated</small>
         )}
         <span className="gap-fill" />
-        <PlaceMenu onDelete={() => setDeleting(true)}>{!history && improvement.control}</PlaceMenu>
+        <PlaceMenu onDelete={() => setDeleting(true)}>
+          {!history && improvement.control}
+          <NavigationChoice />
+        </PlaceMenu>
       </header>
       <main>
         <div className="stage" ref={host} />

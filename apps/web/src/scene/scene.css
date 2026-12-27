@@ -822,10 +822,6 @@ footer > .now[aria-pressed="false"] {
   background: var(--black);
   color: #fff;
 }
-footer > .belief {
-  display: none;
-  white-space: nowrap;
-}
 footer .quiet {
   display: none;
   color: var(--muted);
@@ -918,6 +914,19 @@ footer .quiet {
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--muted);
+}
+.navigation-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0 4px 14px;
+  font-weight: 600;
+}
+.navigation-choice .segments button {
+  width: auto;
+  min-height: 40px;
+  padding: 0 14px;
 }
 .delete-place {
   color: #b3170f;
@@ -1313,9 +1322,6 @@ button[role="switch"][aria-checked="true"] span {
   }
   .add-device:only-child {
     flex: 0 0 72px;
-  }
-  footer > .belief {
-    display: inline-flex;
   }
   .panel[data-view="simulator"] aside {
     position: fixed;
