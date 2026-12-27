@@ -1,4 +1,4 @@
-# Scene room v1.9
+# Scene room v1.10
 
 All scene and library HTTP reads use the same operator bearer credential as
 writes, including the index, previews and historical evidence. Room grants
@@ -15,7 +15,7 @@ Sensors publish one camera track named `video`. Workers subscribe and write deri
 state. Viewers subscribe and publish control data only. No microphone. Times are
 Unix milliseconds. Use the lowest round-trip clock sample to align remote frames.
 
-Sections v1.1 through v1.9 are cumulative. The binary version byte stays at 1.
+Sections v1.1 through v1.10 are cumulative. The binary version byte stays at 1.
 TypeScript, Python and Swift share the [room vectors](../packages/live/fixtures/v1.json)
 and [observe vectors](../packages/live/fixtures/observe.json). Apply optional
 fields by topic. Independent tracks can join a room at different times.
@@ -483,3 +483,60 @@ uniform delays of 200–500, 200–700 and 50–250 ms respectively. These are
 estimates. The fixture uses pre-encoded JPEGs. Use `--loopback` to omit
 the delays or `--cpu` for a single ray-traced pixel without a browser, GPU
 or display refresh. Neither mode measures phone capture or production latency.
+
+## v1.10 · Progressive mesh and browser geometry
+
+**Mesh coverage.** During recording a placed phone sends at most one reliable
+mesh message per 100 ms, including removes. On `mesh.preview.v1` concatenate
+one to four complete v1 mesh adds (same framing as a mesh level, no count).
+Each covers one unseen part with at most 90 triangles. Cluster nearby vertices
+or sample whole faces. Visit new anchors first, then their remaining unseen
+parts, before spending a turn on detail. Keep the whole message below 15 KiB.
+
+The full 300-face part (or shorter tail) follows on `mesh` as a v1 replace
+with the same sensor and anchor ID. Replace is an upsert even for a viewer
+that missed the preview. Only full packets satisfy pending merge replacements.
+The preview topic is ephemeral. Ignore it for buildup, replay, upload and
+archive. Older clients can ignore it and receive full parts as usual.
+New viewers coalesce by sensor and anchor, build at most four live chunks per
+layer per frame and keep the last drawn surface until its replacement draws.
+A preview cannot overwrite a full part. Real keeps depth behind overlapping
+mesh and promotes projected thumbnails to full images per cell.
+
+**Estimated geometry.** Topic `geometry.v1` carries one UTF-8 JSON object
+below 15 KiB. For example, a producer can construct the envelope with
+`JSON.stringify({sensorId, estimated: true, packet: btoa(binaryString)})`.
+The packet is standard base64 of one unmodified v1 pose (lossy) or depth
+(reliable, normally 80 × 60). Use the named sensor's frame clock, scene
+coordinates and aligned depth. The flag must be the JSON boolean true.
+
+- Check the authenticated participant. Only `worker:vision` may act for
+  another participant. A WebXR sensor may name itself as `sensor:<sensorId>`.
+  Reject all other identities, unknown or retired sensors, and any inner
+  packet kind except pose or depth. Buildup checks the scene's operator
+  `/sensors` roster, refreshed every three seconds. Reject estimates until a
+  successful read, on failure or when the cached roster is six seconds old.
+  This extension grants no permission to mint a worker identity.
+- The sensor still supplies its own video, `frame`, `budget` and optional
+  startup `still`. Pair in that sensor's normal queues with the same timing,
+  interpolation and quality checks. A still takes its own pose and the
+  exact matching depth. Older receivers ignore the new topic.
+- A keyframe with estimated depth or any estimated pose used in its fit
+  has `provenance: "inferred"` and appends `"estimated:true"` to
+  `evidenceRefs` after its sensor ID. Any tile containing such a frame
+  carries the same marker after the keyframe IDs, including refinements.
+  Measured frames keep their usual provenance. T2KF and binary v1 stay unchanged.
+
+**Simulated room benchmark.** With Swift on PATH, run
+`node tools/bench/instant.mjs --room` from a checkout containing the pre-change
+commit `a2248bbfe`. Compare the full-only Swift schedule and that commit's
+web layers to the progressive path. Each of 24 paired runs starts with 95
+available chunks on one continuous wall and an already connected viewer.
+The first send is at time zero. Simulate ordered 50–250 ms delivery, 10 Hz
+sends and 60 Hz frames, adding measured CPU processing time. Use `--loopback`
+to remove delivery delay. Rasterize visible Real triangles onto a 380 × 100
+grid. Count the union of covered pixels relative to the final wall. Full
+detail requires every pixel, all 95 full meshes and a 640 px projection
+bound on each. A local keyframe supplies 160 and 640 px JPEGs. The CPU
+reference invokes draw callbacks after sampling each surface. It excludes
+ARKit, pairing, API latency, GPU rendering and physical display refresh.
