@@ -145,6 +145,7 @@ class ClaudeResearchSearch:
         response = self.client.messages.create(
             model=self.model,
             max_tokens=max_tokens,
+            output_config={"effort": "low"},
             tools=[tool],
             system=(
                 "Search public sources for land research. Prefer government, original archives and open data. "

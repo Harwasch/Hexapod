@@ -94,9 +94,12 @@ The runner splits frames by the same rule. It reads the digest from each preview
 
 ## Not connected yet
 
-- **Judge**: `app/services/model_judge.get_judge` returns "unavailable". `propose_model` answers
-  `judge_unavailable` before it reserves anything. Connecting the Modal judge needs the runner's frame decoding on
-  the Modal side and a deployed function. None of that has been run or verified.
+- **Judge**: `judge_place` in the runner's Modal app (`tools/live/agent/modal_app.py`). Deploy it with
+  `cd tools/live && uv run modal deploy --name hex-agent agent/modal_app.py`, then set `AGENT_JUDGE_APP=hex-agent` on
+  the API (`AGENT_JUDGE_CENTS`, default 10, is reserved per proposal). The API also needs `MODAL_TOKEN_ID` and
+  `MODAL_TOKEN_SECRET`. While `AGENT_JUDGE_APP` is unset, `place_summary` says `judgeConnected: false` and
+  `propose_model` answers `judge_unavailable` before it reserves anything. A judgement takes one to a few minutes, so
+  `propose_model` answers as an event stream with a sign of life every 10 seconds.
 - **Adding it to Claude or ChatGPT as a custom connector**: _on hold until Anthropic and OpenAI answer in writing._
   The plan is to add the endpoint URL as a custom (remote MCP) connector. Whether the place key can be sent as a
   static bearer token, or the connector requires OAuth, is one of the open questions. We do not build a customer

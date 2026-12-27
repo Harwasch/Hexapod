@@ -221,7 +221,7 @@ A plan is a mission for the fleet, and the agent drafts it. The flow is goal →
    selected zone or machine seeds them.
 2. **Draft.** The console sends the goal plus the project's zones, machines and existing plans
    to `POST /api/v1/agent/plan-draft`. The API drafts with Claude (official SDK, structured
-   output, model from `ANTHROPIC_MODEL`, default `claude-opus-5`) when `ANTHROPIC_API_KEY`
+   output, model from `ANTHROPIC_MODEL`, default `claude-opus-5-6`) when `ANTHROPIC_API_KEY`
    is set; otherwise a rule-based planner drafts and every draft says so (`source`, `note`).
    The key never reaches the browser. While drafting, the status line says so and the
    activity log shows the running thread.

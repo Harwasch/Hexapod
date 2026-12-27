@@ -2,6 +2,8 @@
 
 import base64
 import json
+import time
+from threading import BoundedSemaphore
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -12,8 +14,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.place_keys_stub import issue
+from app.api.v1 import mcp
 from app.config import get_settings
 from app.models.agent_step import AgentStep
+from app.services import model_proposals
 from app.services.model_judge import get_judge
 from app.storage import S3Storage, get_storage
 from tests.modeling_fixtures import ROOT, FakeJudge, agent_on, box, frames
@@ -54,7 +58,11 @@ class Agent:
             {"jsonrpc": "2.0", "id": self.next, "method": method, "params": params or {}}
         )
         assert response.status_code == 200, response.text
-        body = response.json()
+        if response.headers["content-type"].startswith("text/event-stream"):
+            assert params and params["name"] == "propose_model"
+            body = json.loads(response.text.split("data: ")[-1])
+        else:
+            body = response.json()
         assert body["id"] == self.next
         return body  # type: ignore[no-any-return]
 
@@ -352,3 +360,67 @@ def test_a_deleted_place_answers_not_found(
             agent.refused(name, **({"note": "x"} if name == "log_step" else {}))["code"]
             == "not_found"
         )
+
+
+def test_a_long_judgement_keeps_the_connection_alive(
+    client: TestClient, db: Session, judge: FakeJudge, monkeypatch: MonkeyPatch
+) -> None:
+    _, _, _, key = place(client, db)
+    monkeypatch.setattr(mcp, "HEARTBEAT", 0.02)
+    evaluate = judge.evaluate
+
+    def slow(request: Any) -> Any:
+        time.sleep(0.2)
+        return evaluate(request)
+
+    monkeypatch.setattr(judge, "evaluate", slow)
+    agent = Agent(client, key)
+    call = {"name": "propose_model", "arguments": {"objects": [box("lamp")]}}
+    message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call}
+    with_token = {**message, "params": {**call, "_meta": {"progressToken": "p1"}}}
+    lines = agent.post(with_token).text.splitlines()
+    events = [json.loads(line[6:]) for line in lines if line.startswith("data: ")]
+    assert events[0]["method"] == "notifications/progress"
+    assert events[0]["params"]["progressToken"] == "p1"
+    assert events[-1]["id"] == 1 and events[-1]["result"]["structuredContent"]["committed"]
+    assert ": judging" in agent.post(message).text
+    plain = agent.post(message, Accept="application/json")
+    assert plain.headers["content-type"] == "application/json"
+
+
+def test_without_a_judge_the_tools_say_so_and_nothing_is_charged(
+    client: TestClient, db: Session, judge: FakeJudge
+) -> None:
+    _, sid, _, key = place(client, db)
+    client.app.dependency_overrides.pop(get_judge)  # type: ignore[attr-defined]
+    agent = Agent(client, key)
+    summary = agent.ok("place_summary")
+    assert summary["judgeConnected"] is False and summary["budget"]["proposalCents"] is None
+    error = agent.refused("propose_model", objects=[box("lamp")])
+    assert error["code"] == "judge_unavailable"
+    assert all(row.cost_cents == 0 for row in steps(db, sid))
+
+
+def test_a_busy_judge_charges_nothing(
+    client: TestClient, db: Session, judge: FakeJudge, monkeypatch: MonkeyPatch
+) -> None:
+    _, _, _, key = place(client, db)
+    monkeypatch.setattr(model_proposals, "JUDGING", BoundedSemaphore(1))
+    model_proposals.JUDGING.acquire()
+    error = Agent(client, key).refused("propose_model", objects=[box("lamp")])
+    assert error["code"] == "judge_busy" and not judge.requests
+    model_proposals.JUDGING.release()
+    assert Agent(client, key).ok("propose_model", objects=[box("lamp")])["committed"]
+
+
+def test_the_judge_gets_stored_keyframes_and_training_ones_only_once(
+    client: TestClient, db: Session, judge: FakeJudge
+) -> None:
+    _, _, ids, key = place(client, db)
+    agent = Agent(client, key)
+    agent.ok("propose_model", objects=[box("lamp")])
+    agent.ok("propose_model", objects=[box("lamp", 3)])
+    first, second = judge.requests
+    assert [f.id for f in first.held] == [f.id for f in second.held] == ids["held"]
+    assert {f.id for f in first.train} == set(ids["train"]) and second.train == []
+    assert all(f.pixels[:4] == b"T2KF" and len(f.pose) == 7 for f in first.train + first.held)
