@@ -1,24 +1,27 @@
 import { useEffect, useState } from "react";
-import { Bot, Crosshair, Flag, Play, Square } from "lucide-react";
-import { jobs, physics, robotRun, run, stop, type Physics, type Vec3 } from "./simulator/robots";
-
-function where(at?: Vec3) {
-  return at ? at.map((n) => n.toFixed(1)).join(", ") : "";
-}
+import { Bot, Check, Crosshair, Flag, Play, Square } from "lucide-react";
+import { jobs, manifest, physics, robotRun, run, stop } from "./simulator/robots";
 
 /** Pick a robot, give it a job, see why it failed. Everything here is simulated. */
 export function RobotCard({ id }: { id: string }) {
-  const [engine, setEngine] = useState<Physics>();
-  useEffect(() => {
-    let live = true;
-    void physics().then((loaded) => live && setEngine(loaded));
-    return () => {
-      live = false;
-      stop();
-    };
-  }, []);
+  const [engine, setEngine] = useState<Awaited<ReturnType<typeof physics>>>();
   const state = robotRun();
-  if (!engine) return null;
+  useEffect(() => {
+    const controller = new AbortController();
+    void manifest(id, controller.signal).then(async (scene) => {
+      if (!scene || controller.signal.aborted) return;
+      const loaded = await physics();
+      if (controller.signal.aborted) return;
+      robotRun.getState().set({ scene });
+      setEngine(loaded);
+    });
+    return () => {
+      controller.abort();
+      stop();
+      robotRun.getState().set({ scene: undefined });
+    };
+  }, [id]);
+  if (!engine || !state.scene) return null;
   const robots = engine.robots();
   const robot = robots.find((r) => r.name === state.robot) ?? robots[0];
   if (!robot) return null;
@@ -36,7 +39,7 @@ export function RobotCard({ id }: { id: string }) {
         aria-label="Robot"
         value={robot.name}
         disabled={running}
-        onChange={(event) => state.set({ robot: event.target.value })}
+        onChange={(event) => state.set({ robot: event.target.value as typeof robot.name })}
       >
         {robots.map((r) => (
           <option key={r.name} value={r.name}>
@@ -46,7 +49,7 @@ export function RobotCard({ id }: { id: string }) {
       </select>
       <div className="robot-jobs" role="radiogroup" aria-label="Job">
         {jobs.map((job) => {
-          const can = robot.jobs.includes(job.kind);
+          const can = (robot.jobs as readonly string[]).includes(job.kind);
           return (
             <button
               key={job.kind}
@@ -70,7 +73,8 @@ export function RobotCard({ id }: { id: string }) {
           }
         >
           <Crosshair />
-          {state.from ? where(state.from.at) : "Start"}
+          Start
+          {state.from && <Check />}
         </button>
         <button
           aria-pressed={state.phase === "to"}
@@ -78,7 +82,8 @@ export function RobotCard({ id }: { id: string }) {
           onClick={() => state.set({ phase: "to", to: undefined })}
         >
           <Flag />
-          {state.to ? where(state.to) : "Goal"}
+          Goal
+          {state.to && <Check />}
         </button>
       </div>
       {running ? (
@@ -92,7 +97,7 @@ export function RobotCard({ id }: { id: string }) {
           disabled={!ready}
           onClick={() => {
             state.set({ robot: robot.name });
-            void run(id);
+            void run();
           }}
         >
           <Play />

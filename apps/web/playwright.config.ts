@@ -49,7 +49,7 @@ const SCENE_SPECS =
  * `--project=firefox --project=webkit --project=iphone`; those browsers need
  * `playwright install firefox webkit` on the machine.
  */
-const CROSS_BROWSER = /(^|[\\/])(scene-simulator|scene-states|scene-index)\.spec\.ts$/;
+const CROSS_BROWSER = /(^|[\\/])(scene-simulator|scene-robot|scene-states|scene-index)\.spec\.ts$/;
 
 /**
  * End-to-end tests run against the Vite dev server with the catalog API

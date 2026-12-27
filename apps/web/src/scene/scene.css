@@ -1415,3 +1415,42 @@ footer .quiet {
   width: 14px;
   height: 14px;
 }
+.robot-card {
+  display: grid;
+  gap: 8px;
+}
+.robot-card .simulated {
+  margin-left: auto;
+  font-weight: 500;
+  color: #ffcf70;
+}
+.robot-card select {
+  width: 100%;
+}
+.robot-jobs,
+.robot-spots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.robot-jobs button {
+  display: grid;
+  text-align: left;
+}
+.robot-jobs button[aria-checked="true"],
+.robot-spots button[aria-pressed="true"] {
+  background: #334662;
+  color: white;
+}
+.robot-jobs small,
+.robot-previous {
+  color: #9aa7b8;
+}
+.robot-result {
+  display: grid;
+  gap: 4px;
+}
+.robot-miss {
+  text-align: left;
+  color: #ff8581;
+}

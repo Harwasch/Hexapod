@@ -10,6 +10,8 @@ import { isBrowserSession } from "../api";
 import { matrix, moved, turned, type Offset } from "../simulator/pose";
 import { editor } from "../simulator/edits";
 import { provide, triangles as flatten, type SimObject } from "../simulator/objects";
+import { pickSpot, type Vec3 } from "../simulator/robots";
+import { robotStage } from "../simulator/robotStage";
 
 /** Simulator edits (move, turn, hide) ride on the element until the server's own row has them. */
 type Sim = Entry & { offset?: Offset | null; hidden?: boolean };
@@ -306,8 +308,28 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
       start.distanceTo(new T.Vector2(e.clientX, e.clientY)) > 5
     )
       return;
-    select(hit(e)?.object.parent?.name);
+    const found = hit(e);
+    if (robots.picking()) {
+      if (found) {
+        const forward = camera.getWorldDirection(new T.Vector3());
+        pickSpot(found.point.toArray(), Math.atan2(-forward.z, forward.x));
+      }
+      return;
+    }
+    select(found?.object.parent?.name);
   }
+  /** A miss marker selects the object nearest it, so the person can move that object. */
+  function nearest(at: Vec3) {
+    const point = new T.Vector3(...at);
+    let best: [string, number] | undefined;
+    for (const [id, row] of items) {
+      if (!row.node.visible || row.element.layer === shell) continue;
+      const d = new T.Box3().setFromObject(row.node).distanceToPoint(point);
+      if (!best || d < best[1]) best = [id, d];
+    }
+    if (best) select(best[0]);
+  }
+  const robots = robotStage(group, invalidate, nearest);
   function key(e: KeyboardEvent) {
     if (!group.visible || e.defaultPrevented) return;
     const field = e.target instanceof HTMLElement && e.target.closest("input, textarea, select");
@@ -438,6 +460,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
     },
     dispose() {
       unprovide();
+      robots.dispose();
       host.removeEventListener("pointerdown", pointer, { capture: true });
       canvas.removeEventListener("click", pick);
       window.removeEventListener("keydown", key);

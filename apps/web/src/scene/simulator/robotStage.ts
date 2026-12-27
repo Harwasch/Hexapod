@@ -8,7 +8,12 @@ import { physics, robotRun, type Vec3 } from "./robots";
 export function robotStage(parent: T.Group, invalidate: () => void, focus: (at: Vec3) => void) {
   const root = new T.Group();
   root.name = "robot-run";
-  parent.add(root);
+  // Joins the layer only while there is a run to show, so the layer's children stay its objects.
+  function sync() {
+    if (root.children.length && !root.parent) parent.add(root);
+    else if (!root.children.length) root.removeFromParent();
+    invalidate();
+  }
   const missMaterial = new T.MeshBasicMaterial({ color: 0xff8581, depthTest: false });
   const missShape = new T.SphereGeometry(0.06, 12, 8);
   const pathMaterial = new T.LineBasicMaterial({ color: 0x74abff, depthTest: false });
@@ -26,11 +31,12 @@ export function robotStage(parent: T.Group, invalidate: () => void, focus: (at: 
     unsubscribe = undefined;
     robot?.removeFromParent();
     robot = undefined;
-    if (!run || !name) return invalidate();
+    if (!run || !name) return sync();
     const engine = await physics();
     if (!engine || robotRun.getState().run !== run) return;
     robot = engine.robotModel(name);
     root.add(robot);
+    sync();
     unsubscribe = run.subscribe((update) => {
       if (!("frame" in update) || !robot) return;
       const body = update.frame.bodies.find((b) => b.id === "robot");
@@ -66,7 +72,7 @@ export function robotStage(parent: T.Group, invalidate: () => void, focus: (at: 
       }
     }
     if (state.focus && state.focus !== before.focus) focus(state.focus);
-    invalidate();
+    sync();
   });
   return {
     /** Stage clicks go to spot picking while the card asks for a start or goal. */
