@@ -85,6 +85,7 @@ from app.worker import (
     alerts,
     claim,
     events,
+    focus_start,
     mesh_publish,
     outputs,
     params,
@@ -304,11 +305,17 @@ class JobSupervisor:
             # immediately rather than burning the attempt budget.
             return self._dead_letter(db, job, f"recipe {job.recipe!r} did not resolve: {error}")
         workdir_root = self._config.workdir_for(job_id)
+        inputs = recipe.inputs
+        if self._start_from_build(db, job, plan, stage_params, workdir_root):
+            # Only the skipped stages read the upload; the plan still wants it to exist.
+            for name in inputs:
+                Workdir(workdir_root).input_path(name).mkdir(parents=True, exist_ok=True)
+            inputs = ()
         try:
             self._seed(
                 db,
                 job,
-                recipe.inputs,
+                inputs,
                 workdir_root,
                 plan=plan,
                 stage_params=stage_params,
@@ -1363,6 +1370,43 @@ class JobSupervisor:
         if not directory.is_dir() or not any(directory.iterdir()):
             return None
         return outputs.checkpoint_key(job_id, stage_id, attempt)
+
+    def _start_from_build(
+        self,
+        db: Session,
+        job: Job,
+        plan: Plan,
+        stage_params: dict[str, dict[str, Any]],
+        workdir_root: Path,
+    ) -> bool:
+        """Take the stages before the mesh from the scan's finished build (`focus_start`)."""
+        build = focus_start.find(db, job, plan, stage_params)
+        if build is None:
+            return False
+        if set(build.stages) <= self._completed_stages(db, job.id, workdir_root):
+            return True
+        _end_transaction(db)
+        if not focus_start.fetch(self._storage, build, workdir_root):
+            return False
+        for stage in plan.stages[:-1]:
+            row = steps.start_step(
+                db,
+                job.id,
+                stage_id=stage.id,
+                ordinal=stage.index,
+                impl=stage.impl.name,
+                attempt=1,
+            )
+            # No artifact rows: the files are the build's, and so are the objects.
+            steps.finish_step(
+                db,
+                row,
+                metrics={"startedFrom": str(build.job_id)},
+                log_key=None,
+                checkpoint_key=None,
+                artifacts=[],
+            )
+        return True
 
     def _seed(
         self,

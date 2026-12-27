@@ -9,7 +9,8 @@ surface, refinement and texture, then publishes levels the web can draw at once:
 - lod 1: the full textured mesh, simplified by gltfpack to at most `fine_triangles`
   (counted after packing, packed again when gltfpack stops short, refused if it never fits);
 - a focus build (Make it better, Focus area) writes one finer level, `focus_lod`, cropped
-  to the focus sphere, instead of the two above.
+  to the focus sphere, instead of the two above. Only the area around it is built
+  (`focus_region.py`).
 
 Every level is held to its ceiling the same way: lod 0 to `coarse_triangles`, lod 1 and a
 focus level to `fine_triangles`.
@@ -34,6 +35,8 @@ from PIL import Image
 
 import arkit_ingest
 import fill_depth
+import focus_region
+import lidar_surface
 import live_payload
 import model_scan
 import paint_gaps
@@ -289,7 +292,11 @@ def build(ctx: StageContext) -> StageOutcome:
     focus = arkit_ingest.focus_of(ctx.param("focus"))
     size = _true_size(ctx)
     known = size is not None and size["reason"] is None
-    source = model_scan.openmvs(ctx, 1 / size["factor"] if size is not None and known else None)
+    source = model_scan.openmvs(
+        ctx,
+        1 / size["factor"] if size is not None and known else None,
+        None if focus is None else focus_region.unscaled(focus, size),
+    )
     out = ctx.output("real")
     work = ctx.work_dir
     if size is not None and size["factor"] != 1:
@@ -316,18 +323,31 @@ def build(ctx: StageContext) -> StageOutcome:
         # TextureMesh decimates before it textures, so the coarse atlas is spent on the
         # coarse faces only: far sharper than shrinking the fine atlas.
         ratio = min(1.0, coarse_triangles / max(faces, 1))
+        surface, reduce = "high.ply", ["--decimate", f"{ratio:.6f}"]
+        if ctx.param("surface", "photos") == "lidar" and ratio < 1:
+            # OpenMVS's own reduction leaves sheets touching at a point here, and it then
+            # aborts on them. The grid makes a coarse surface as cleanly as a fine one.
+            voxel = float(ctx.param("surface_voxel_m", lidar_surface.VOXEL_M)) / ratio**0.5
+            known_scale = 1 / size["factor"] if size is not None and known else 1.0
+            lidar_surface.build(
+                ctx.input("poses"),
+                ctx.input(fill_depth.LIDAR),
+                work / "coarse.ply",
+                voxel=voxel,
+                scale=known_scale,
+            )
+            surface, reduce = "coarse.ply", []
         ctx.run(
             [
                 "TextureMesh",
                 "dense.mvs",
                 "-m",
-                "high.ply",
+                surface,
                 "-o",
                 "coarse.obj",
                 "--export-type",
                 "obj",
-                "--decimate",
-                f"{ratio:.6f}",
+                *reduce,
                 "--resolution-level",
                 str(int(ctx.param("coarse_resolution_level", 1))),
                 "--max-texture-size",

@@ -105,6 +105,47 @@ def test_surface_is_where_the_room_is(scale: float) -> None:
     assert across[across > 0].sum() < 0.01 * -across[across < 0].sum()
 
 
+def fans(faces: np.ndarray) -> np.ndarray:
+    """How many separate fans of triangles meet at each vertex, walking edge to edge."""
+    owners: dict[tuple[int, int], list[int]] = {}
+    for f, face in enumerate(faces.tolist()):
+        for k in range(3):
+            owners.setdefault(tuple(sorted((face[k], face[k - 1]))), []).append(f)
+    assert max(map(len, owners.values())) <= 2
+    parent = {(f, v): (f, v) for f, face in enumerate(faces.tolist()) for v in face}
+
+    def root(x: tuple[int, int]) -> tuple[int, int]:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for edge, both in owners.items():
+        for v in edge:
+            parent[root((both[0], v))] = root((both[-1], v))
+    return np.bincount([v for f, v in parent if root((f, v)) == (f, v)])
+
+
+@pytest.mark.parametrize("noise", [0.0, 0.02])
+def test_every_vertex_can_be_walked_around(noise: float) -> None:
+    rough = lidar_surface.fuse(*scan(noise=noise), voxel=0.05)
+    vertices, faces = lidar_surface.separate(*rough)
+    # Nothing is lost but a few triangles, and nothing moves.
+    assert len(rough[1]) * 0.99 < len(faces) <= len(rough[1])
+    assert (fans(faces) == 1).all()
+    assert {tuple(v) for v in vertices.tolist()} <= {tuple(v) for v in rough[0].tolist()}
+
+
+def test_two_sheets_touching_at_a_point_or_an_edge_come_apart() -> None:
+    point = np.array([[0, 1, 2], [0, 3, 4]], np.int32)
+    edge = np.array([[0, 1, 2], [1, 0, 3], [0, 1, 4], [1, 0, 5]], np.int32)
+    vertices = np.arange(18, dtype=np.float32).reshape(6, 3)
+    assert len(lidar_surface.separate(vertices[:5], point)[0]) == 6
+    apart, faces = lidar_surface.separate(vertices, edge)
+    assert len(faces) == 4 and (fans(faces) == 1).all()
+    assert np.array_equal(apart[faces], vertices[edge])
+
+
 def test_one_frame_is_not_enough_and_unsure_pixels_do_not_count() -> None:
     model, planes = scan()
     with pytest.raises(lidar_surface.NoSurfaceError):
