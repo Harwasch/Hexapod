@@ -43,6 +43,7 @@ from app.models.scene import (
 from app.schemas import scene as s
 from app.services import (
     activity,
+    blob_store,
     browser_pairing,
     keyframes,
     live_wake,
@@ -720,7 +721,7 @@ def append(
             )
         )
     if content is not None:
-        db.add(ScenePreview(scene_id=scene_id, version=rev.version, content=content))
+        blob_store.add_preview(db, scene_id, rev.version, content)
     db.add(rev)
     return rev
 
@@ -961,7 +962,7 @@ def visible_preview(
 
 def preview_pixels(db: Session, row: ScenePreview) -> bytes:
     scene_id, version = row.scene_id, row.version
-    content = row.content
+    content = blob_store.read(row)
     if content[:4] == b"T2KF":
         # Old video keyframes are turned and clipped; every reader gets sensor pixels.
         element = db.scalar(
@@ -984,9 +985,17 @@ def preview(
     scene_id: UUID,
     version: int,
     db: DbSession,
+    settings: SettingsDep,
     max: Annotated[int | None, Query(ge=32, le=place_lod.PHOTO_MAX)] = None,
 ) -> Response:
-    row = visible_preview(db, scene_id, version, lazy=max is not None)
+    redirect = settings.preview_redirect
+    row = visible_preview(db, scene_id, version, lazy=max is not None or redirect)
+    if redirect and (url := blob_store.presigned_url(row)):
+        # A finished model in object storage: the browser fetches it from the bucket,
+        # not through this machine. The link lasts minutes; nothing caches it.
+        return Response(
+            status_code=307, headers={"Location": url, "Cache-Control": "private, no-store"}
+        )
     built = keyframes.peek((str(scene_id), version, max)) if max else None
     content = built if built is not None else preview_pixels(db, row)
     if built is None and max and content.startswith(b"T2KF"):

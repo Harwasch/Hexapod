@@ -1088,6 +1088,50 @@ Nothing in the upload path limits size or type, and a video needs nothing Lane 1
   `recipe`. A video must be sent as `photo-reconstruct`. Sent as `splat-ingest`, it fails
   at `normalize` naming the formats Lane 1 reads (`.ply`, `.spz`), not silently.
 
+## Builds on Modal
+
+`BUILD_RUNNER=modal` moves builds off the one Fly worker machine. Queueing a job spawns
+`twin-builds.run_build` (`infra/modal/builds.py`), a Modal CPU container (8 cores, 32 GB,
+100 GB scratch) that runs the same `Worker` loop with one slot: it claims a job with the
+usual `SKIP LOCKED` lease, runs the stages without `gpu:` itself, dispatches the ones with
+`gpu:` to `twin-pipeline` as before, claims again while the queue has work, and exits
+after 45 s idle. Up to `BUILD_MAX_CONCURRENT` (default 10) run at once. Research stays on
+Fly. The default, `fly`, keeps today's behaviour, so deploying the code changes nothing.
+
+Turning it on, in order (each step is the operator's, and none spends money until a scan
+is built):
+
+1. Create the Modal secret `twin-builds-env` with the Fly worker's own secrets:
+   `DATABASE_URL`, the `OBJECT_STORAGE_*` set, `OBJECT_STORAGE_PUBLIC_BUCKET` where set,
+   `QUEUE_CHECK_URL` and `WORKER_HEARTBEAT_URL` where set. Nothing else: the container
+   calls `twin-pipeline` with Modal's own in-container credentials.
+2. `modal deploy infra/modal/builds.py` from the repo root (the image is
+   `infra/api.Dockerfile`, so the first build takes a while).
+3. On the API: `fly secrets set BUILD_RUNNER=modal` (the API already holds
+   `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` for the worker image). Queue one scan and watch
+   it claim in the Modal dashboard.
+4. Once a few builds have finished there, scale the Fly `worker` group to zero. Rolling
+   back is `BUILD_RUNNER=fly` and scaling it back to one.
+
+**A test copy** deploys its own app and secret in its own Modal environment, so a test
+build never reads production's database or bucket:
+`BUILD_MODAL_APP=twin-builds-test BUILD_MODAL_SECRET=twin-builds-test-env modal deploy --env staging infra/modal/builds.py`,
+and the test API sets `BUILD_MODAL_APP=twin-builds-test` and `BUILD_MODAL_ENVIRONMENT=staging`. Its GPU stages look up
+`WORKER_MODAL_APP` (default `twin-pipeline`) in the same environment, so `infra/modal/app.py`
+is deployed there too, with that environment's own `twin-object-storage` secret.
+
+A container that dies loses its lease; Modal retries the call (3 times), and the next
+container reclaims the job from its recorded stages. A job queued and never claimed still
+trips `QUEUE_CHECK_URL`.
+
+**Finished models in R2.** A scene preview of 1 MB or more (a model's GLB level) is
+written to the private bucket at `places/<scene>/previews/<version>` and its row keeps
+only `object_key` (`app/services/blob_store.py`, migration 0059). The preview route
+streams it, or, with `PREVIEW_REDIRECT=true`, answers 307 to a 15-minute presigned link
+so the browser loads it from R2 directly (the private bucket's CORS rule already allows
+GET). Previews written before this stay inline until
+`python -m app.scripts.offload_previews --apply` moves them (dry run without `--apply`).
+
 ## Database — Neon
 
 Any PostgreSQL 16 with `CREATE EXTENSION postgis`. The first migration creates the extension

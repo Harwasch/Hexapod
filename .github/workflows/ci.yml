@@ -328,6 +328,11 @@ jobs:
           # The worker looks functions up under this name (app/config.py's default
           # WORKER_MODAL_APP); an app deployed under another is a lookup that fails.
           assert module.app.name == "twin-pipeline", module.app.name
+          # The build containers' app (BUILD_RUNNER=modal): the name the API spawns under.
+          spec = importlib.util.spec_from_file_location("builds", "../../infra/modal/builds.py")
+          builds = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(builds)
+          assert builds.app.name == "twin-builds", builds.app.name
           PY
       # And again as a container imports it: as `/root/app.py`, with no repository
       # around it and the pipeline only at the image's own paths. The first real deploy

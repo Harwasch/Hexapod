@@ -28,8 +28,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.base import utcnow
-from app.models.scene import ScenePreview, SceneScan, Sensor
+from app.models.scene import SceneScan, Sensor
 from app.schemas import scene as s
+from app.services import blob_store
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.place_transfer import MESH_CLASS, MESH_LAYER, preview_url
 from app.services.relocalize import matrix
@@ -140,7 +141,7 @@ def _publish(db: Session, capture_id: UUID, job_id: UUID, directory: Path) -> di
         if rev.version != version:
             raise MeshRefusedError("the place version moved under the publish")
         # Too big for RevisionCreate's base64 preview; the same row a preview would be.
-        db.add(ScenePreview(scene_id=head.id, version=rev.version, content=blob))
+        blob_store.add_preview(db, head.id, rev.version, blob)
         db.flush()
         written.append(key)
     removed = []
