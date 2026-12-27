@@ -1397,3 +1397,21 @@ footer .quiet {
   opacity: 0.35;
   transition: opacity 0.3s;
 }
+.legal-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 8px 10px 2px;
+  border-top: 1px solid #36404e;
+  font-size: 13px;
+}
+.legal-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #b9c6d9;
+}
+.legal-links svg {
+  width: 14px;
+  height: 14px;
+}
