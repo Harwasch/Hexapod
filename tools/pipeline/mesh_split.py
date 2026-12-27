@@ -10,14 +10,19 @@ the split, so nothing outside Modal sees two steps.
 The depth maps go container to bucket to container and are deleted when the stage ends:
 uncompressed they are gigabytes, which is why this is not two recipe stages (a stage's
 outputs also come back to the worker's own disk).
+
+Modal may take the CPU container back mid-build and start the call again from the top. The
+depth maps are kept then, with a receipt that says they are whole, and not paid for twice.
 """
 
 from __future__ import annotations
 
 import json
+import tempfile
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, Protocol
 
 import live
@@ -28,6 +33,8 @@ from modal_adapter import MESH_CPU_TIER, START_MARKER
 
 DMAPS = "dmaps"
 IMPL = "mesh_depth"
+#: Written beside the depth maps once all of them are in the bucket.
+RECEIPT = "receipt.json"
 #: The longest the CPU container waits for the depth maps, the queue for a GPU included.
 #: The function itself is limited to two hours (`infra/modal/app.py`).
 DEPTH_WAIT_S = 3 * 3600.0
@@ -63,12 +70,19 @@ def run(
     remote.say(f"{START_MARKER}photo depth on a GPU")
     step = {"phase": "mesh", "done": 2, "total": 5, "attempt": request.attempt}
     remote.say(live.MODEL_TAG + json.dumps(step))
+    receipt = f"{asked.outputs_key}/{RECEIPT}"
     try:
-        outcome, billed_s = _estimate(asked, depth)
+        paid = _paid(transfer, receipt)
+        if paid is None:
+            paid = _estimate(asked, depth)
+            _keep(transfer, receipt, paid)
         with_maps = {**request.inputs, DMAPS: f"{asked.outputs_key}/{DMAPS}"}
         result = finish(replace(request, inputs=with_maps).to_dict())
-    finally:
+    except Exception:
         _discard(transfer, asked.outputs_key)
+        raise
+    # Not on an interrupt (a BaseException): the call that replaces this one wants them.
+    _discard(transfer, asked.outputs_key)
     result["metrics"] = {
         **result["metrics"],
         # This container has been up since before the depth maps, not since `finish`.
@@ -76,13 +90,12 @@ def run(
         # What `ModalAdapter` prices the two containers from.
         "remoteTier": MESH_CPU_TIER,
         "depthTier": request.tier,
-        "depthBilledS": round(billed_s, 3),
-        "depthBytes": int(outcome.get("uploadedBytes") or 0),
+        **paid,
     }
     return result
 
 
-def _estimate(asked: StageRequest, depth: Spawnable) -> tuple[Mapping[str, Any], float]:
+def _estimate(asked: StageRequest, depth: Spawnable) -> dict[str, float]:
     submitted = time.time()
     call = depth.spawn(asked.to_dict())
     try:
@@ -99,7 +112,27 @@ def _estimate(asked: StageRequest, depth: Spawnable) -> tuple[Mapping[str, Any],
         raise
     waited = time.time() - submitted
     figured = container_billing(outcome.get("metrics") or {}, submitted, waited)
-    return outcome, waited if figured is None else figured[0]
+    return {
+        "depthBilledS": round(waited if figured is None else figured[0], 3),
+        "depthBytes": int(outcome.get("uploadedBytes") or 0),
+    }
+
+
+def _paid(transfer: Transfer, key: str) -> dict[str, float] | None:
+    """What the depth maps already in the bucket cost, if a whole set is there."""
+    with tempfile.TemporaryDirectory() as directory:
+        local = Path(directory) / RECEIPT
+        if not transfer.exists(key) or not transfer.get(key, local):
+            return None
+        remote.say("mesh_split: carrying on from the depth maps an interrupted call made")
+        return dict(json.loads(local.read_text()))
+
+
+def _keep(transfer: Transfer, key: str, paid: Mapping[str, float]) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        local = Path(directory) / RECEIPT
+        local.write_text(json.dumps(dict(paid)))
+        transfer.put(key, local)
 
 
 def _discard(transfer: Transfer, key: str) -> None:

@@ -46,6 +46,12 @@ class Transfer:
     def delete(self, key: str) -> None:
         self.deleted.append(key)
 
+    def exists(self, key: str) -> bool:
+        return False
+
+    def put(self, key: str, source: Path) -> int:
+        return 0
+
 
 class Call:
     def __init__(self, error: BaseException | None = None) -> None:
@@ -109,6 +115,25 @@ def test_a_failed_depth_call_is_cancelled_and_cleaned_up(
     with pytest.raises(raised):
         mesh_split.run(request().to_dict(), transfer, Depth(call), dict)  # type: ignore[arg-type]
     assert call.cancelled and transfer.deleted == ["k/out/1-depth"]
+
+
+def test_a_call_modal_restarted_reuses_the_depth_maps(tmp_path: Path) -> None:
+    bucket, depth = LocalTransfer(tmp_path / "bucket"), Depth(Call())
+    (tmp_path / "dmaps").mkdir()
+    (tmp_path / "dmaps/depth0000.dmap").write_bytes(b"depth")
+    bucket.put("k/out/1-depth/dmaps", tmp_path / "dmaps")
+
+    def interrupted(_: dict[str, Any]) -> dict[str, Any]:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        mesh_split.run(request().to_dict(), bucket, depth, interrupted)
+    assert bucket.exists("k/out/1-depth/dmaps")
+    result = mesh_split.run(request().to_dict(), bucket, depth, lambda _: {"metrics": {}})
+    assert len(depth.asked) == 1
+    # Still billed for the one that ran.
+    assert result["metrics"]["depthBytes"] == 7 and "depthBilledS" in result["metrics"]
+    assert not bucket.exists("k/out/1-depth")
 
 
 def context(root: Path, impl: str, params: dict[str, Any], **inputs: Path) -> StageContext:
