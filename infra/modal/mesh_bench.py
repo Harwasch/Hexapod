@@ -5,6 +5,8 @@
         --upload captures/<...>/ [--segments captures/bundles/<bundle>/live/] \
         [--variants old,new,nofill]
 
+Leave --poses out to run this checkout's pose stage on the frames first, as the recipe does.
+
 Every tenth frame is held out of the pose model the build sees, so it reaches neither
 depth nor texture. Photo depth is estimated once and shared. Each variant runs the real
 stage (`mesh_lods.build`), and what is scored is the published lod 1 GLB:
@@ -43,6 +45,7 @@ PINS = (
 )
 if modal.is_local():
     sys.path.insert(0, str(HERE))
+    from app import cpu_image as pose_image
     from mesh_image import base
 
     ROOT = HERE.parents[1]
@@ -61,7 +64,7 @@ if modal.is_local():
         .pip_install("pycolmap==4.2.0", "open3d==0.19.0", *PINS)
     )
 else:
-    build_image = score_image = None
+    build_image = score_image = pose_image = None
 
 SECRET = modal.Secret.from_name("twin-object-storage")
 DATA = Path("/data")
@@ -216,6 +219,55 @@ def _download(prefix, target):
 
 
 @app.function(
+    image=pose_image, secrets=[SECRET], cpu=4, memory=8192, timeout=7200, ephemeral_disk=524288
+)
+def repose(volume_id, frames, meta):
+    """The recipe's pose stage from this checkout, written to the volume as `poses`."""
+    sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
+    import subprocess
+
+    import arkit_ingest
+
+    root = Path("/tmp/pose")
+    _download(frames, root / "frames")
+    _download(meta, root / "meta")
+
+    class Context:
+        work_dir = root / "work"
+
+        def param(self, key, default=None):
+            return default
+
+        def input(self, key):
+            return root / ("meta/frames_meta.json" if key == "frames_meta.json" else key)
+
+        def output(self, key):
+            (root / "out" / key).mkdir(parents=True, exist_ok=True)
+            return root / "out" / key
+
+        def log(self, line):
+            print(line)
+
+        def run(self, argv):
+            done = subprocess.run(list(argv), cwd=self.work_dir, capture_output=True, text=True)
+            if done.returncode:
+                print((done.stdout + done.stderr)[-4000:])
+            done.check_returncode()
+
+    Context.work_dir.mkdir(parents=True)
+    began = time.monotonic()
+    outcome = arkit_ingest.pose(Context())
+    with modal.Volume.from_id(volume_id).batch_upload() as batch:
+        batch.put_directory(str(root / "out/poses"), "/poses")
+    report = json.loads((root / "out/poses/poses.json").read_text())["refinement"]
+    return {
+        "seconds": round(time.monotonic() - began, 1),
+        "dropped": report.get("dropped"),
+        **outcome.metrics,
+    }
+
+
+@app.function(
     image=score_image,
     secrets=[SECRET],
     cpu=4,
@@ -237,10 +289,17 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
     work = Path("/tmp/scan")
     counts = {
         "frames": _download(frames, work / "frames"),
-        "poses": _download(poses, work / "poses"),
         "meta": _download(meta, work / "meta"),
         "upload": _download(upload, work / "upload"),
     }
+    if poses:
+        counts["poses"] = _download(poses, work / "poses")
+    else:
+        (work / "poses").mkdir()
+        for entry in volume.listdir("/poses", recursive=True):
+            with (work / "poses" / Path(entry.path).name).open("wb") as handle:
+                for chunk in volume.read_file(entry.path):
+                    handle.write(chunk)
     # Members the phone sent while recording live beside the archive, as the worker
     # stages them (captures/bundles/<bundle>/live/*.hexseg).
     if segments:
@@ -267,7 +326,7 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
     shutil.rmtree(work / "bundle")
     shutil.rmtree(work / "upload")
     with volume.batch_upload() as batch:
-        for name in ("frames", "poses", "train"):
+        for name in ("frames", "train", *(["poses"] if poses else [])):
             batch.put_directory(str(work / name), f"/{name}")
         for name in ("lidar.npz", "held.json"):
             batch.put_file(str(work / name), f"/{name}")
@@ -533,12 +592,16 @@ def score(volume_id, variants):
 
 
 @app.local_entrypoint()
-def main(frames, poses, meta, upload, variants="new,nofill,old", out="mesh-bench", segments=""):
+def main(frames, meta, upload, poses="", variants="new,nofill,old", out="mesh-bench", segments=""):
     names = variants.split(",")
     target = Path(out)
     target.mkdir(parents=True, exist_ok=True)
     with modal.Volume.ephemeral() as volume:
         volume_id = volume.object_id
+        if not poses:
+            posed = repose.remote(volume_id, frames, meta)
+            (target / "pose.json").write_text(json.dumps(posed, indent=1))
+            print("posed", posed)
         ready = prepare.remote(volume_id, frames, poses, meta, upload, segments)
         (target / "prepare.json").write_text(json.dumps(ready))
         print("prepared", ready)
