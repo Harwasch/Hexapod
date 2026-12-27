@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { Snapshot } from "../src/scene/store";
 import { trackRoomRetries } from "./sceneOffline";
+import { pick as pickView } from "./sceneViews";
 
 const live = resolve(import.meta.dirname, "../../../tools/live");
 const shots = process.env.PRODUCT_SHOTS === "1";
@@ -34,7 +35,6 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     if (msg.type() === "error" && !pending.test(msg.location().url)) errors.push(msg.text());
   });
   const stage = page.locator(".stage");
-  const layer = (name: string) => page.locator("nav").getByRole("button", { name, exact: true });
   const shot = async (name: string) => {
     if (movie && ["quality", "reality-live", "reality", "history-scan"].includes(name))
       await page.waitForTimeout(1900);
@@ -127,12 +127,12 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
         timeout: 35000,
       })
       .toBeTruthy();
-    await layer("Model").click();
+    await pickView(page, "Model");
     await expect(stage).toHaveAttribute("data-agent-committed", "0");
     await expect(stage).toHaveAttribute("data-agent-empty", "true");
     await expect(page.locator(".agent-key")).toHaveCount(0);
     await shot("objects");
-    await layer("Real").click();
+    await pickView(page, "Real");
     const menu = page.getByRole("button", { name: "Place menu" });
     await menu.click();
     await page.getByRole("switch", { name: "Keep improving" }).click();
@@ -142,7 +142,7 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     await expect(page.getByRole("button", { name: /^(Fast|High|Max)/ })).toHaveCount(0);
     await shot("quality");
     const before = await snapshot();
-    await layer("Shape").click();
+    await pickView(page, "Shape");
     const build = await request.post(path + "/build", {
       data: { scanId: before.scene.scanId, quality: "high", keepImproving: true },
     });
@@ -186,7 +186,7 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     await expect(stage).toHaveAttribute("data-movers", "");
     await expect(stage).toHaveAttribute("data-tiles", "0");
     await expect(stage).toHaveAttribute("data-cameras", "1");
-    await layer("Real").click();
+    await pickView(page, "Real");
     await expect(stage.locator("canvas")).toHaveAttribute("data-real-textured", /^[1-9]/);
     await shot("history-scan");
     await page.getByRole("button", { name: "Now", exact: true }).click();

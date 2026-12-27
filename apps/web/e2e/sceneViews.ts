@@ -23,6 +23,8 @@ async function set(page: Page, layer: string, on: boolean) {
 }
 
 export async function pick(page: Page, name: string) {
+  // The hook appears when the place has joined, a moment after the switch does.
+  await page.waitForFunction(() => "sceneBench" in window);
   // The trail used to be on when a place opened, and those specs toggle it from there.
   await page.evaluate(() => {
     const w = window as unknown as { sceneBench: Bench; oldDefaults?: true };

@@ -96,7 +96,10 @@ test("an off agent with no model asks first; Build records a Simulator yes, then
   });
   vi.stubGlobal("fetch", request);
   render(<AgentCard id="desk" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Build" }));
+  const build = await screen.findByRole("button", { name: "Build" });
+  // One way to say yes, and it is the one that says what the AI does.
+  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+  fireEvent.click(build);
   await waitFor(() =>
     expect(request).toHaveBeenCalledWith(
       base + "/tasks",

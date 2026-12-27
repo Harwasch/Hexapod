@@ -51,8 +51,8 @@ test("only a reviewed simulation commit populates the model and survives reload"
     await pickView(page, "Model");
     const root = api + "/scenes/" + scene;
     const card = page.getByRole("region", { name: "Model agent" });
-    await card.getByLabel("Model menu").click();
-    await card.getByRole("switch").click();
+    // A place starts with the agent off, and a nudge queues without turning it on.
+    await expect(card.getByRole("button", { name: "Build" })).toBeVisible();
     await expect(card).toContainText("Off");
     expect(await (await request.get(root + "/agent/enabled")).json()).toMatchObject({
       enabled: false,
