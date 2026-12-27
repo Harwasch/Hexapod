@@ -184,6 +184,8 @@ export function stage(
       if (cut) bounds();
       cutaway.update(cut, camera.position, room);
       surfaces.group.visible = at === null && active.Photo.group.visible;
+      const saved = layersByName.Photo;
+      if (surfaces.group.visible && saved.shows) surfaces.settle(saved.shows);
       // Resolve the final scan transforms after place overlays. Current video
       // belongs only to the live head, never to replay or the simulator.
       projectLive(false);
@@ -270,7 +272,7 @@ export function stage(
     });
   }
   const cutaway = cutawayShader();
-  const surfaces = roomSurfaces(invalidate, cutaway);
+  const surfaces = roomSurfaces(invalidate, cutaway, () => state.store.getState().version);
   const localCamera = new T.PerspectiveCamera(55, 4 / 3, 0.025, 150);
   scene.add(surfaces.group);
   const context: Context = {

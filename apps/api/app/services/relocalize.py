@@ -2,6 +2,7 @@
 
 import io
 import struct
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -136,6 +137,8 @@ class Fit:
 
     @property
     def automatic(self) -> bool:
+        if "pairs" in self.stats:
+            return self._agreed
         # R13 raised the R12 operating point (210 inliers, fraction 0.46) after a
         # phone revisit auto-joined the wrong frame. Same-room sim revisits score
         # 830-1060 inliers at fraction >= 0.70 and a lookalike room 33-49 at <= 0.21
@@ -146,6 +149,33 @@ class Fit:
             and self.stats["rmsM"] <= 0.0175
             and self.stats["spreadM"] >= 0.5
             and self.stats["tiltDeg"] <= 2
+        )
+
+    @property
+    def _agreed(self) -> bool:
+        """`agree`: many photo pairs, each solved alone, name one position.
+
+        Its evidence is the agreement, so `fraction` plays no part: that is a share of the
+        matches of every pair compared, and in a real room most pairs do not overlap.
+
+        A phone's path bends by a few centimetres over a walk, so more photos agreeing on
+        one position are each a little further off, while their middle gets surer. The error
+        allowed is that of the middle: 1.75 cm, as for a single strong match, with every
+        photo counted once. Never past 4 cm: matches are cut at 6, where chance reads 4.6.
+        LR1 on 2026-12-27: 13 photos against 9 at 3.6 cm, within 1 degree and 2 cm of where
+        the LiDAR surfaces put it. Photos of three other places found no position at all.
+        """
+        photos = min(self.stats["mine"], self.stats["theirs"])
+        return (
+            self.stats["pairs"] >= 8
+            and self.stats["mine"] >= 3
+            and self.stats["theirs"] >= 3
+            and self.stats["rival"] <= 1 / 3
+            and self.stats["inliers"] >= 200
+            and self.stats["rmsM"] <= min(0.0175 * photos**0.5, 0.04)
+            and self.stats["spreadM"] >= 0.5
+            and self.stats["tiltDeg"] <= 2
+            and self.stats["surface"] >= 0.5
         )
 
     @property
@@ -171,26 +201,36 @@ def rigid(a: Array, b: Array) -> Array:
     return t
 
 
+def correspond(frame: View, ref: View, matcher: Any) -> tuple[Array, Array]:
+    """The two views' matching features, as points in their own frames."""
+    if len(frame.xyz) < 2 or len(ref.xyz) < 2:
+        return np.empty((0, 3)), np.empty((0, 3))
+    matches = [
+        (m.queryIdx, m.trainIdx)
+        for m, n in matcher.knnMatch(frame.descriptors, ref.descriptors, k=2)
+        if m.distance < 0.75 * n.distance
+    ]
+    if not matches:
+        return np.empty((0, 3)), np.empty((0, 3))
+    i, j = np.array(matches).T
+    return frame.xyz[i], ref.xyz[j]
+
+
 def solve(live: list[View], baseline: list[View], seed: list[float] | None = None) -> Fit | None:
+    matcher = cv2.BFMatcher()
+    pairs = [correspond(frame, ref, matcher) for frame in live for ref in baseline]
+    if not pairs:
+        return None
+    return fit_points(
+        np.concatenate([a for a, _ in pairs]), np.concatenate([b for _, b in pairs]), seed
+    )
+
+
+def fit_points(a: Array, b: Array, seed: list[float] | None = None) -> Fit | None:
     from scipy.spatial import cKDTree  # type: ignore[import-untyped]
 
-    pairs: list[tuple[Array, Array]] = []
-    matcher = cv2.BFMatcher()
-    for frame in live:
-        if len(frame.xyz) < 2:
-            continue
-        for ref in baseline:
-            if len(ref.xyz) < 2:
-                continue
-            matches = matcher.knnMatch(frame.descriptors, ref.descriptors, k=2)
-            pairs.extend(
-                (frame.xyz[m.queryIdx], ref.xyz[m.trainIdx])
-                for m, n in matches
-                if m.distance < 0.75 * n.distance
-            )
-    if len(pairs) < 12:
+    if len(a) < 12:
         return None
-    a, b = np.array(pairs).transpose(1, 0, 2)
     # Generate seeds from paired metre coordinates. Both cameras have depth.
     rng = np.random.default_rng(2718)
     best = np.zeros(len(a), bool)
@@ -235,3 +275,99 @@ def solve(live: list[View], baseline: list[View], seed: list[float] | None = Non
             ),
         ),
     )
+
+
+#: `agree`: a photo pair counts from this many matches kept after its own solve.
+PAIR_INLIERS = 15
+#: Two pairs agree when they put the scan's middle this close together, turned this alike.
+AGREE_M = 0.1
+AGREE_DEG = 3.0
+
+
+def agree(live: list[View], baseline: list[View], deadline: float | None = None) -> Fit | None:
+    """Where the scan sits, by photo pairs that were each solved alone and agree.
+
+    `solve` pools the matches of every pair it is given. When most pairs do not overlap, as
+    in a real room, their stray matches drown the few pairs that do. Here every pair names a
+    position by itself; stray ones scatter, true ones land together.
+    """
+    from scipy.spatial import cKDTree
+
+    if not live or not baseline:
+        return None
+    matcher = cv2.BFMatcher()
+    found: list[tuple[int, int, Fit, Array, Array]] = []
+    # In a fixed shuffled order, so a deadline leaves an even sample of the pairs.
+    for n in np.random.default_rng(1).permutation(len(live) * len(baseline)):
+        if deadline is not None and time.monotonic() > deadline:
+            break
+        j, i = divmod(int(n), len(baseline))
+        a, b = correspond(live[j], baseline[i], matcher)
+        if len(a) < PAIR_INLIERS:
+            continue
+        fit = fit_points(a, b)
+        if fit and fit.stats["inliers"] >= PAIR_INLIERS and fit.stats["tiltDeg"] < 5:
+            found.append((j, i, fit, a, b))
+    if len(found) < 2:
+        return None
+    middle = np.mean([v.pose[:3] for v in live], axis=0)[None]
+    spots = np.array([apply(f.transform, middle)[0] for _, _, f, _, _ in found])
+    turns = np.array([np.arctan2(f.transform[0, 2], f.transform[2, 2]) for _, _, f, _, _ in found])
+    weight = np.array([f.stats["inliers"] for _, _, f, _, _ in found])
+
+    def near(k: int, reach: float = 1.0) -> Array:
+        turn = np.degrees(np.abs((turns - turns[k] + np.pi) % (2 * np.pi) - np.pi))
+        return np.asarray(
+            (np.linalg.norm(spots - spots[k], axis=1) < reach * AGREE_M)
+            & (turn < reach * AGREE_DEG)
+        )
+
+    votes = np.array([weight[near(k)].sum() for k in range(len(found))])
+    k = int(np.argmax(votes))
+    group = near(k)
+    # The best position clearly elsewhere: a room with two alike corners has a strong one.
+    away = ~near(k, 2)
+    rival = max((weight[near(int(n)) & away].sum() for n in np.nonzero(away)[0]), default=0)
+    a = np.concatenate([found[n][3] for n in np.nonzero(group)[0]])
+    b = np.concatenate([found[n][4] for n in np.nonzero(group)[0]])
+    transform = found[k][2].transform
+    for radius in (0.1, 0.06, 0.06):
+        keep = np.linalg.norm(apply(transform, a) - b, axis=1) < radius
+        if keep.sum() < 12:
+            return None
+        transform = rigid(a[keep], b[keep])
+    error = np.linalg.norm(apply(transform, a) - b, axis=1)
+    keep = error < 0.06
+    if keep.sum() < 12:
+        return None
+    # The LiDAR says it independently: surfaces the agreeing photos saw must land on ones
+    # their counterparts saw.
+    mine = {found[n][0] for n in np.nonzero(group)[0]}
+    theirs = {found[n][1] for n in np.nonzero(group)[0]}
+    tree = cKDTree(np.concatenate([baseline[i].surface for i in theirs]))
+    distance, _ = tree.query(apply(transform, np.concatenate([live[j].surface[::5] for j in mine])))
+    return Fit(
+        transform,
+        dict(
+            inliers=int(keep.sum()),
+            fraction=float(weight[group].sum() / weight.sum()),
+            rmsM=float(np.sqrt(np.mean(error[keep] ** 2))),
+            spreadM=float(
+                np.linalg.svd(a[keep] - a[keep].mean(0), compute_uv=False)[1] / np.sqrt(keep.sum())
+            ),
+            pairs=int(group.sum()),
+            mine=len(mine),
+            theirs=len(theirs),
+            rival=float(rival / votes[k]),
+            surface=float((distance < 0.1).mean()),
+        ),
+    )
+
+
+def place_fit(live: list[View], baseline: list[View], deadline: float | None = None) -> Fit | None:
+    """For a place the person picked: the pooled fit, or many agreeing pairs without it."""
+    fit = solve(live, baseline)
+    if fit and fit.automatic:
+        return fit
+    agreed = agree(live, baseline, deadline)
+    return agreed if agreed and agreed.automatic else fit

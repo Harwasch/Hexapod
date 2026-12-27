@@ -4,6 +4,7 @@ import base64
 import io
 import math
 import struct
+import time
 from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -49,7 +50,7 @@ from app.services import (
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.phone_device import check_scan, device_hash
 from app.services.place_transfer import append_rebased, belongs, rebase, without_visit
-from app.services.relocalize import Array, Fit, View, apply, matrix, pose_of, solve
+from app.services.relocalize import Array, Fit, View, apply, matrix, place_fit, pose_of, solve
 from app.services.scene_history import visible_elements
 
 place_router = APIRouter(prefix="/places", tags=["places"])
@@ -427,6 +428,10 @@ def check_target(db: Session, head: Scene, simulated: bool) -> None:
         raise ConflictError("Incompatible or provisional place")
 
 
+#: The phone waits on its start answer: seconds the pair-by-pair match may add to it.
+AGREE_BUDGET_S = 3.0
+
+
 def direct(db: Session, head: Scene, scan: SceneScan, value: s.MatchScan) -> None:
     # The person picked the place: membership, not a transform. Never use a weak fit
     # or update the existing centre from a revisit.
@@ -446,7 +451,7 @@ def direct(db: Session, head: Scene, scan: SceneScan, value: s.MatchScan) -> Non
         scan.scene_group, scan.placement = scan.id, "locked"
         publish_views(db, head, scan, views, now)
         return
-    fit = solve(views, refs) if views else None
+    fit = place_fit(views, refs, time.monotonic() + AGREE_BUDGET_S) if views else None
     if fit and fit.automatic:
         scan.result = "confirmed"
         scan.pose = pose_of(fit.transform)

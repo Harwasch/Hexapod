@@ -5,9 +5,9 @@ import { roomSurfaces } from "./surfaces";
 
 const depth = (ms: number) =>
   encode({ kind: "depth", width: 80, height: 60, ms, indices: Array<number>(4800).fill(2000) });
-const photo = (ms: number) =>
+const photo = (ms: number, x = 1) =>
   new TextEncoder().encode(
-    JSON.stringify({ ms, pose: [1, 0, 0, 0, 0, 0, 1], k: [1, 1, 0.5, 0.5], jpeg: "/9j/2Q==" }),
+    JSON.stringify({ ms, pose: [x, 0, 0, 0, 0, 0, 1], k: [1, 1, 0.5, 0.5], jpeg: "/9j/2Q==" }),
   );
 const image = () => ({ width: 320, height: 240, close: vi.fn() });
 afterEach(() => vi.unstubAllGlobals());
@@ -57,7 +57,7 @@ test("a pending group stays outside the place, moves once, and expires on a corr
   expect(bitmap.close).toHaveBeenCalledOnce();
 });
 
-test("rejoining invalidates unmatched halves and in-flight decodes, and the history is bounded", async () => {
+test("rejoining invalidates unmatched halves and in-flight decodes, and one view is kept once", async () => {
   const layer = roomSurfaces(vi.fn());
   const bitmap = image();
   let finish!: () => void;
@@ -83,7 +83,7 @@ test("rejoining invalidates unmatched halves and in-flight decodes, and the hist
     await layer.receive("sensor:a", "new", "depth", depth(i));
     await layer.receive("sensor:a", "new", "surface.v1", photo(i));
   }
-  expect(layer.group.children[0]?.children).toHaveLength(12);
+  expect(layer.group.children[0]?.children).toHaveLength(1);
   layer.reset();
 });
 
@@ -100,4 +100,59 @@ test("a stopped or removed pending visit cannot leave a local inset behind", asy
     layer.place(after);
     expect(layer.holding()).toBeUndefined();
   }
+});
+
+const walk = async (
+  layer: ReturnType<typeof roomSurfaces>,
+  from: number,
+  to: number,
+  sid = "one",
+) => {
+  for (let i = from; i < to; i++) {
+    await layer.receive("sensor:a", sid, "depth", depth(i));
+    await layer.receive("sensor:a", sid, "surface.v1", photo(i, i));
+  }
+};
+const visit = { sensorId: "a", id: "scan", result: "confirmed", pose: [0, 0, 0, 0, 0, 0, 1] };
+
+test("a live scan keeps every place it showed, through Stop and a dropped connection", async () => {
+  vi.stubGlobal("createImageBitmap", () => Promise.resolve(image()));
+  const layer = roomSurfaces(vi.fn());
+  const count = () => layer.group.children.reduce((n, g) => n + g.children.length, 0);
+  layer.place([visit]);
+  await walk(layer, 1, 41);
+  layer.place([visit]);
+  expect(count()).toBe(40);
+  layer.leave("a");
+  await walk(layer, 41, 51, "two");
+  layer.place([visit]);
+  expect(count()).toBe(50);
+  layer.place([{ ...visit, stoppedAt: "2026-12-27T16:28:46Z" }]);
+  layer.leave("a");
+  expect(count()).toBe(50);
+  // Deleting the scan takes its picture away.
+  layer.place([]);
+  expect(count()).toBe(0);
+});
+
+test("the surfaces held are bounded", async () => {
+  vi.stubGlobal("createImageBitmap", () => Promise.resolve(image()));
+  const layer = roomSurfaces(vi.fn());
+  await walk(layer, 1, 171);
+  expect(layer.group.children[0]?.children).toHaveLength(150);
+});
+
+test("a surface leaves once saved data shows its view, and only that one", async () => {
+  vi.stubGlobal("createImageBitmap", () => Promise.resolve(image()));
+  const layer = roomSurfaces(vi.fn(), undefined, () => 7);
+  layer.place([visit]);
+  await walk(layer, 1, 2);
+  await layer.receive("sensor:a", "one", "depth", depth(20));
+  await layer.receive("sensor:a", "one", "surface.v1", photo(20, 20));
+  const shown = vi.fn((p: Vector3) => p.x < 10);
+  for (let i = 0; i < 4; i++) layer.settle(shown);
+  expect(shown).toHaveBeenCalledWith(expect.anything(), "a", 7);
+  const left = layer.group.children[0]?.children;
+  expect(left).toHaveLength(1);
+  expect(left?.[0]?.position.x).toBe(20);
 });
