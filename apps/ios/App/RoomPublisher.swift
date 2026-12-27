@@ -350,7 +350,21 @@
           var pose = Packet(.pose, ms: ms)
           pose.values = [pos.x, pos.y, pos.z, q.x, q.y, q.z, q.w]
           try await send(pose)
-          for packet in frame.mesh { try await send(packet) }
+          if let mesh = frame.mesh {
+            if mesh.coarse {
+              var bytes = Data()
+              for packet in mesh.packets {
+                let coarse = packet.coarseMesh()
+                if !coarse.indices.isEmpty { bytes.append(try coarse.encode()) }
+              }
+              if !bytes.isEmpty && bytes.count < 15 * 1024 {
+                try await local.publish(data: bytes,
+                  options: DataPublishOptions(topic: "mesh.preview.v1", reliable: true))
+              }
+            } else if let packet = mesh.packets.first {
+              try await send(packet)
+            }
+          }
         }
         if room.connectionState == .connected {
           if !streaming, capturer != nil {
