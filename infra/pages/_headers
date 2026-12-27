@@ -9,11 +9,9 @@
 # browser to test it against is a policy that breaks the globe on first load and looks
 # like a Cesium bug. Add one when someone can watch the console while it is applied.
 #
-# There is also no _redirects file. The bundle is three real HTML entry points, not a
-# single-page app with client-side routing: the phone handoff opens `/upload.html#token`
-# verbatim (app/services/captures.py) and the console is `/admin.html`. A catch-all
-# `/* /index.html 200` would turn every typo into a silently-served globe instead of a
-# 404, and would buy nothing.
+# `_redirects` is written by the build of each website (apps/web/src/sites.ts): only the pages
+# that moved to the other one. There is no catch-all: the pages are real HTML files, not a
+# single-page app with client-side routing.
 
 /*
   X-Content-Type-Options: nosniff

@@ -2,7 +2,8 @@
 
 The **Living World** digital twin (a time-aware CesiumJS globe down to centimetre scans) with **mission control**
 for a simulated land-management robot fleet (demo: Oak Bench Ranch), plus the hexapod's hardware design work.
-Deployed at https://twin-web-f57.pages.dev (Cloudflare Pages + R2; API and worker on Fly; Neon PostGIS).
+Deployed at https://twin-web-f57.pages.dev (places; the earlier globe app is its own site at
+https://globe.twin-web-f57.pages.dev, never linked from it: `apps/web/src/sites.ts`) (Cloudflare Pages + R2; API and worker on Fly; Neon PostGIS).
 Start with `README.md`, then `docs/HANDOFF.md` and `docs/DEPLOYMENT.md`.
 
 ## Build and test
