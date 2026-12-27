@@ -68,11 +68,16 @@ class Browser:
     camera: Camera = field(default_factory=Camera)
     gravity: tuple[list[float], int] | None = None
     own_pose: bool = False
+    # Left standing still: placed once by tools/live/register, not tracked here.
+    fixed: bool = False
     keys: deque[Key] = field(default_factory=lambda: deque(maxlen=STEP + OVERLAP))
     fresh: int = 0
     last_key: int = 0
     track: Track = field(default_factory=Track)
     busy: bool = False
+
+    def estimating(self) -> bool:
+        return self.camera.scanning and not self.own_pose and not self.fixed
 
     def up(self) -> np.ndarray | None:
         if self.gravity is None:
@@ -138,13 +143,15 @@ class Vision:
                 if len(g) == 3:
                     b.gravity = (g, int(body.get("screen") or 0))
             elif p.topic in ("frame", "budget"):
+                if p.topic == "budget":
+                    b.fixed = json.loads(p.data).get("fixed") is True
                 b.camera.update(p.topic, p.data)
                 self.subscribe(p.participant, b)
         except (KeyError, ValueError, TypeError, OverflowError):
             return
 
     def subscribe(self, person: rtc.RemoteParticipant, b: Browser) -> None:
-        wanted = b.camera.scanning and b.camera.k is not None and not b.own_pose
+        wanted = b.estimating() and b.camera.k is not None
         for pub in person.track_publications.values():
             if pub.subscribed != wanted:
                 pub.set_subscribed(wanted)
@@ -154,7 +161,7 @@ class Vision:
         pairing = VideoPairing(sid)
         try:
             async for event in stream:
-                if not b.camera.scanning or b.own_pose:
+                if not b.estimating():
                     continue
                 stamp, _ = pairing.resolve(b.camera, event)
                 if not stamp or stamp - b.last_key < KEY_MS:

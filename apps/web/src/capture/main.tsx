@@ -1,10 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { CameraOff, Crosshair, Image, Layers, Lock, Rotate3d, WifiOff, X } from "lucide-react";
+import {
+  CameraOff,
+  CloudOff,
+  Crosshair,
+  Image,
+  Layers,
+  Lock,
+  Rotate3d,
+  WifiOff,
+  X,
+} from "lucide-react";
 import { bars, missing, type Capabilities, type Need } from "./quality";
 import { FPS, joinPlace, Session } from "./session";
 import { startXr, xrAvailable, type XrScan } from "./xr";
 import { Recorder } from "./record";
+import { matrix, type SeedRow, uploadRecording } from "./upload";
 import "./capture.css";
 
 type Problem = "token" | "missing" | "offline" | "camera";
@@ -58,6 +69,33 @@ function Meter({ c }: { c: Capabilities }) {
   );
 }
 
+/** The finished recording going up: a ring that fills, or a warning if it failed. */
+function Sending({ fraction }: { fraction: number }) {
+  if (fraction < 0)
+    return (
+      <div className="cap-sending" role="status" aria-label="Upload failed">
+        <CloudOff />
+      </div>
+    );
+  const pct = Math.round(fraction * 100);
+  return (
+    <div className="cap-sending" role="progressbar" aria-valuenow={pct} aria-label="Uploading">
+      <svg viewBox="0 0 36 36">
+        <circle cx="18" cy="18" r="15" />
+        <circle
+          cx="18"
+          cy="18"
+          r="15"
+          className="on"
+          pathLength={100}
+          strokeDasharray={`${pct} 100`}
+        />
+      </svg>
+      <span>{pct}%</span>
+    </div>
+  );
+}
+
 function clock(seconds: number) {
   const m = Math.floor(seconds / 60),
     s = seconds % 60;
@@ -72,6 +110,10 @@ function Capture() {
   const stream = useRef<MediaStream | null>(null);
   const xrScan = useRef<XrScan | null>(null);
   const recorder = useRef<Recorder | null>(null);
+  const seeds = useRef<SeedRow[]>([]);
+  const size = useRef<[number, number]>([0, 0]);
+  // Share of the finished recording stored: null while none is going up.
+  const [sent, setSent] = useState<number | null>(null);
   const [problem, setProblem] = useState<Problem | null>(id ? null : "missing");
   const [live, setLive] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -194,7 +236,15 @@ function Capture() {
         stream.current?.getTracks().forEach((t) => t.stop());
         xrScan.current = await startXr(
           overlay.current,
-          (image, w, h, geometry) => s.push(image, w, h, geometry),
+          (image, w, h, geometry) => {
+            s.push(image, w, h, geometry);
+            const r = recorder.current;
+            if (r && geometry?.pose && geometry.k) {
+              size.current = [w, h];
+              const t = (Date.now() - r.startedAt) / 1000;
+              seeds.current.push({ t, c2w: matrix(geometry.pose), k: geometry.k });
+            }
+          },
           () => void stop(),
         );
         setCaps((c) => ({ ...c, depth: xrScan.current?.depth ?? false }));
@@ -205,6 +255,7 @@ function Capture() {
       }
     }
     const media = xrScan.current ? s.canvas.captureStream(FPS) : stream.current;
+    seeds.current = [];
     if (media) recorder.current = Recorder.start(media);
     s.setLevel("Scan");
     setSeconds(0);
@@ -220,8 +271,28 @@ function Capture() {
       await scan.end().catch(() => undefined);
       await openCamera();
     }
-    await recorder.current?.stop();
+    const r = recorder.current;
     recorder.current = null;
+    if (!r) return;
+    const blob = await r.stop();
+    const s = session.current;
+    if (!id || !s || !blob.size) return;
+    setSent(0);
+    try {
+      await uploadRecording({
+        placeId: id,
+        sensorId: s.joined.sensorId,
+        recording: blob,
+        startedAt: r.startedAt,
+        seeds: seeds.current,
+        width: size.current[0],
+        height: size.current[1],
+        onProgress: setSent,
+      });
+      setSent(null);
+    } catch {
+      setSent(-1);
+    }
   }
 
   const back = "scene.html" + (id ? "#" + encodeURIComponent(id) : "");
@@ -248,10 +319,11 @@ function Capture() {
       </a>
       <Meter c={caps} />
       {recording ? <div className="cap-clock">{clock(seconds)}</div> : null}
+      {sent !== null ? <Sending fraction={sent} /> : null}
       <button
         className={"cap-record" + (recording ? " on" : "")}
         aria-label={recording ? "Stop" : "Use this camera"}
-        disabled={!live}
+        disabled={!live || (sent !== null && sent >= 0)}
         onClick={() => void (recording ? stop() : start())}
       >
         <span />

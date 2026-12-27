@@ -9,6 +9,7 @@ import {
 import { encode } from "@twin/live";
 import { apiBase, sceneHeaders } from "@/scene/api";
 import { lumaPrint, printBase64 } from "./print";
+import { Stillness } from "./still";
 
 /** One browser's camera publishing into a place's live room as a sensor.
  *
@@ -110,6 +111,8 @@ export class Session {
   private level: Level = "Watch";
   private budgetTimer = 0;
   private lastMotion = 0;
+  private wasFixed = false;
+  readonly still = new Stillness(Date.now(), navigator.maxTouchPoints === 0);
   sent = 0;
 
   constructor(readonly joined: Joined) {}
@@ -191,6 +194,8 @@ export class Session {
       r = event.rotationRate;
     if (g?.x == null || g.y == null || g.z == null) return;
     this.lastMotion = now;
+    this.still.observe(now, [g.x, g.y, g.z], r ? [r.alpha ?? 0, r.beta ?? 0, r.gamma ?? 0] : null);
+    if (this.still.fixed(now) !== this.wasFixed) this.budget();
     const body = {
       ms: now,
       g: [g.x, g.y, g.z],
@@ -208,7 +213,9 @@ export class Session {
 
   private budget() {
     if (this.room.state !== ConnectionState.Connected) return;
-    const body = { level: this.level, pin: null, simulated: false };
+    // A camera left still is a fixed camera to the place (placed once, then watched).
+    this.wasFixed = this.still.fixed(Date.now());
+    const body = { level: this.level, pin: null, simulated: false, fixed: this.wasFixed };
     this.publish(encoder.encode(JSON.stringify(body)), "budget", true);
   }
 

@@ -60,7 +60,7 @@ def up_in_camera(c2w: np.ndarray) -> np.ndarray:
 
 
 def test_quaternion_round_trip() -> None:
-    from scipy.spatial.transform import Rotation
+    from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
     for seed in range(50):
         r = Rotation.random(random_state=seed)
@@ -213,3 +213,15 @@ def test_a_window_goes_back_to_the_room_for_its_sensor() -> None:
     assert still["k"] == pytest.approx([50 / 64, 50 / 48, 0.5, 0.5])
     assert pose7(np.eye(4)) == [0, 0, 0, 0, 0, 0, 1]
     assert not room.local_participant.sent[0][2]  # pose is lossy, like the phone's
+
+
+def test_only_moving_cameras_without_their_own_pose_are_estimated() -> None:
+    from vision.worker import Browser
+
+    b = Browser()
+    b.camera.update("budget", b'{"level":"Scan","pin":null,"simulated":false,"fixed":false}')
+    assert b.estimating()
+    b.fixed = True
+    assert not b.estimating()
+    b.fixed, b.own_pose = False, True
+    assert not b.estimating()

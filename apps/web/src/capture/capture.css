@@ -146,3 +146,29 @@ body,
     transition: none;
   }
 }
+.cap-sending {
+  position: absolute;
+  bottom: calc(env(safe-area-inset-bottom) + 118px);
+  left: 50%;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  transform: translateX(-50%);
+  border-radius: 28px;
+  background: rgb(0 0 0 / 45%);
+  font-size: 13px;
+}
+.cap-sending svg {
+  position: absolute;
+  inset: 4px;
+  transform: rotate(-90deg);
+}
+.cap-sending circle {
+  fill: none;
+  stroke: rgb(255 255 255 / 25%);
+  stroke-width: 3;
+}
+.cap-sending circle.on {
+  stroke: #fff;
+}
