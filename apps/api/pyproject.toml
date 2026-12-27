@@ -180,8 +180,8 @@ module = ["imageio_ffmpeg.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-# The `text` extra: neither ships type information, and CI's mypy runs without extras.
-module = ["onnxruntime.*", "sentencepiece.*"]
+# The `text` and `modal` extras: CI's mypy runs without extras.
+module = ["onnxruntime.*", "sentencepiece.*", "modal", "modal.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

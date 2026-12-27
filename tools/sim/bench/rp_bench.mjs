@@ -120,4 +120,4 @@ for (const kind of process.argv.slice(2))
     ["ramp 20deg", -2.5, -3, 0],
     ["curb 6cm", 0, 0.5, Math.PI / 2],
   ])
-    console.log(JSON.stringify({ ...run(kind, x, y, yaw, 7), route }));
+    console.info(JSON.stringify({ ...run(kind, x, y, yaw, 7), route }));

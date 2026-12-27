@@ -13,7 +13,7 @@ import { memory, type Snapshot } from "./store";
 
 vi.mock("./room", () => ({ join: vi.fn() }));
 const gl = vi.hoisted(() => ({ ok: true }));
-vi.mock("./has3d", async (original) => ({
+vi.mock("./webgl", async (original) => ({
   ...(await original<object>()),
   has3D: () => gl.ok,
 }));

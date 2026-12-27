@@ -15,7 +15,7 @@ for (const f of process.argv.slice(2)) {
     mj.mj_step(m, d);
   }
   const wall = (performance.now() - t1) / 1000;
-  console.log(
+  console.info(
     JSON.stringify({
       file: f,
       engine: "mujoco-wasm 4.2 single-thread",

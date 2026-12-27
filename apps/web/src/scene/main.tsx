@@ -8,7 +8,8 @@ import { loadRoomView, openSnapshot, prefetchLod, warmSplats } from "./prefetch"
 import { SignIn } from "./SignIn";
 import { SceneIndex } from "./SceneIndex";
 import { Busy } from "./Status";
-import { has3D, No3D, ViewBoundary } from "./has3d";
+import { No3D, ViewBoundary } from "./has3d";
+import { has3D } from "./webgl";
 import type { Snapshot } from "./store";
 import "./scene.css";
 import "./index.css";
