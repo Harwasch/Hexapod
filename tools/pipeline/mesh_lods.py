@@ -281,6 +281,8 @@ def _true_size(ctx: StageContext) -> dict[str, Any] | None:
         return None
     with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
         report = true_scale.measure(ctx.input("poses"), dict(lidar))
+    if ctx.param("surface", "photos") == "lidar":
+        report = true_scale.for_lidar_surface(report)
     ctx.log(true_scale.summary(report))
     return report
 

@@ -204,6 +204,19 @@ def measure(poses: Path, lidar: Lidar) -> dict[str, Any]:
     return {**report, "factor": round(by_points, 5)}
 
 
+def for_lidar_surface(report: dict[str, Any]) -> dict[str, Any]:
+    """`measure`'s answer for a surface made of the LiDAR itself.
+
+    Such a surface has the LiDAR's size whatever the photo points say. What it needs is the
+    `path` factor, which lays one frame's LiDAR on the next; ignoring a 7% short path
+    because the points disagreed doubled edges and tore holes in a real scan.
+    """
+    path = report.get("path")
+    if path is None or abs(path - 1) > MAX_CORRECTION:
+        return report
+    return {**report, "factor": path, "reason": None}
+
+
 def scale_obj(obj: Path, factor: float, centre: list[float]) -> None:
     """Grow the vertices of `obj` in place about `centre`."""
     middle = np.asarray(centre)
