@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.base import utcnow
-from app.models.scene import Scene, ScenePreview
+from app.models.scene import Scene
 from app.schemas import scene as s
 from app.services import blob_store
 from app.services.place_transfer import MESH_CLASS, MESH_LAYER, preview_url
@@ -74,10 +74,9 @@ def repaint(db: Session, scene_id: UUID, shown: s.ElementRead, *, apply: bool) -
     """
     from app.api.v1.scenes import append, scene
 
-    row = db.get(ScenePreview, (scene_id, shown.version))
-    if row is None:
+    before = blob_store.read_in_pieces(db, scene_id, shown.version)
+    if before is None:
         return None
-    before = blob_store.read(row)
     db.rollback()
     after, done = paint_gaps(before)
     if after == before:

@@ -39,6 +39,8 @@ SPOT = 16
 MARGIN = 1
 #: Rounds of averaging that smooth the spread colours.
 SMOOTH = 60
+#: Rows of a page filled at once.
+STRIP = 256
 MARK = "gapsPainted"
 
 _TYPES = {5120: "<i1", 5121: "<u1", 5122: "<i2", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
@@ -68,8 +70,9 @@ class _Glb:
         if magic != b"glTF" or kind != b"JSON":
             raise ValueError("not a GLB")
         self.document: dict[str, Any] = json.loads(data[20 : 20 + length])
-        blob = data[28 + length :]
-        self.views = [
+        # Windows on `data`, not copies: a large model is 70 MB, most of it textures.
+        blob = memoryview(data)[28 + length :]
+        self.views: list[bytes | memoryview] = [
             blob[v.get("byteOffset", 0) : v.get("byteOffset", 0) + v["byteLength"]]
             for v in self.document.get("bufferViews", [])
         ]
@@ -146,31 +149,37 @@ class _Glb:
         self._prune()
         used = {a["bufferView"] for a in self.document["accessors"] if "bufferView" in a}
         used |= {i["bufferView"] for i in self.document.get("images", []) if "bufferView" in i}
-        blob, views, moved = bytearray(), list[dict[str, Any]](), dict[int, int]()
+        chunks, size = list[bytes | memoryview](), 0
+        views, moved = list[dict[str, Any]](), dict[int, int]()
         for index, (view, data) in enumerate(
             zip(self.document["bufferViews"], self.views, strict=True)
         ):
             if index not in used:
                 continue
             moved[index] = len(views)
-            blob += b"\0" * (-len(blob) % 8)
-            views.append({**view, "byteOffset": len(blob), "byteLength": len(data)})
-            blob += data
-        blob += b"\0" * (-len(blob) % 4)
+            chunks.append(b"\0" * (-size % 8))
+            size += len(chunks[-1])
+            views.append({**view, "byteOffset": size, "byteLength": len(data)})
+            chunks.append(data)
+            size += len(data)
+        chunks.append(b"\0" * (-size % 4))
+        size += len(chunks[-1])
         for item in [*self.document["accessors"], *self.document.get("images", [])]:
             if "bufferView" in item:
                 item["bufferView"] = moved[item["bufferView"]]
         self.document["bufferViews"] = views
-        self.document["buffers"] = [{"byteLength": len(blob)}]
+        self.document["buffers"] = [{"byteLength": size}]
         text = json.dumps(self.document, separators=(",", ":")).encode()
         text += b" " * (-len(text) % 4)
-        head = struct.pack("<4sII", b"glTF", 2, 28 + len(text) + len(blob))
-        return (
-            head
-            + struct.pack("<I4s", len(text), b"JSON")
-            + text
-            + struct.pack("<I4s", len(blob), b"BIN\0")
-            + bytes(blob)
+        head = struct.pack("<4sII", b"glTF", 2, 28 + len(text) + size)
+        return b"".join(
+            [
+                head,
+                struct.pack("<I4s", len(text), b"JSON"),
+                text,
+                struct.pack("<I4s", size, b"BIN\0"),
+                *chunks,
+            ]
         )
 
 
@@ -241,6 +250,13 @@ def _parts(glb: _Glb) -> list[_Part]:
     return out
 
 
+def _page(glb: _Glb, index: int) -> npt.NDArray[np.uint8]:
+    """One atlas page, unpacked: 48 MB at 4096 px, so callers hold one at a time."""
+    view = glb.views[glb.document["images"][index]["bufferView"]]
+    with Image.open(io.BytesIO(view)) as picture:
+        return np.asarray(picture if picture.mode == "RGB" else picture.convert("RGB"))
+
+
 def _covered(shape: tuple[int, int], parts: list[_Part]) -> Bool:
     """Atlas pixels some photo textured triangle uses."""
     height, width = shape
@@ -279,8 +295,11 @@ def _spread_pixels(page: npt.NDArray[np.uint8], covered: Bool) -> npt.NDArray[np
     filled = levels.pop()[0]
     while levels:
         colour, known = levels.pop()
-        y, x = np.nonzero(~known)
-        colour[y, x] = filled[y // 2, x // 2]
+        # A strip of rows at a time: the list of holes is eight times the size of the mask.
+        for top in range(0, len(known), STRIP):
+            y, x = np.nonzero(~known[top : top + STRIP])
+            y += top
+            colour[y, x] = filled[y // 2, x // 2]
         filled = colour
     return filled
 
@@ -303,9 +322,21 @@ def _linear(srgb: F64) -> F64:
     return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
 
 
-def _spread_colours(
-    parts: list[_Part], pages: dict[int, npt.NDArray[np.uint8]]
-) -> list[tuple[F64, Bool]]:
+def _photo_colours(glb: _Glb, parts: list[_Part]) -> list[F64]:
+    """Per part: the linear colour at the middle of every triangle a photo saw."""
+    out: dict[int, F64] = {}
+    for image in {p.image for p in parts}:
+        page = _page(glb, image)
+        size = np.array([page.shape[1], page.shape[0]])
+        for index, part in enumerate(parts):
+            if part.image == image:
+                at = part.uv[part.faces[~part.empty]].mean(1) * size
+                x, y = np.clip(at.astype(np.int64), 0, size - 1).T
+                out[index] = _linear(page[y, x].astype(np.float64))
+    return [out[index] for index in range(len(parts))]
+
+
+def _spread_colours(parts: list[_Part], photo: list[F64]) -> list[tuple[F64, Bool]]:
     """Per part: every vertex's linear colour, and whether any colour reached it."""
     stacked = np.concatenate([p.points for p in parts])
     # The packer splits a vertex wherever the texture is cut: join them by position.
@@ -315,13 +346,9 @@ def _spread_colours(
     count = int(joined.max()) + 1
     starts = np.cumsum([0, *(len(p.points) for p in parts)])
     total, weight, edges = np.zeros((count, 3)), np.zeros(count), []
-    for part, start in zip(parts, starts, strict=False):
+    for part, colour, start in zip(parts, photo, starts, strict=False):
         faces = joined[part.faces + start]
         seen = ~part.empty
-        page = pages[part.image]
-        at = part.uv[part.faces[seen]].mean(1) * [page.shape[1], page.shape[0]]
-        x, y = np.clip(at.astype(np.int64), 0, [page.shape[1] - 1, page.shape[0] - 1]).T
-        colour = _linear(page[y, x].astype(np.float64))
         for corner in range(3):
             v = faces[seen, corner]
             weight += np.bincount(v, minlength=count)
@@ -372,22 +399,22 @@ def paint(data: bytes) -> tuple[bytes, dict[str, int]]:
     if not parts:
         return data, done
     images = glb.document.get("images", [])
-    pages: dict[int, npt.NDArray[np.uint8]] = {}
-    for index in {p.image for p in parts}:
-        with Image.open(io.BytesIO(glb.views[images[index]["bufferView"]])) as picture:
-            pages[index] = np.asarray(picture.convert("RGB"))
     unseen = any(p.empty.any() for p in parts)
-    colours = _spread_colours(parts, pages) if unseen else []
+    colours = _spread_colours(parts, _photo_colours(glb, parts)) if unseen else []
+    shapes: dict[int, tuple[int, ...]] = {}
     spots: dict[int, tuple[int, int] | None] = {}
-    for index, page in pages.items():
+    for index in {p.image for p in parts}:
+        page = _page(glb, index)
+        shapes[index] = page.shape
         covered = _covered(page.shape[:2], [p for p in parts if p.image == index])
         around = _around(covered)
-        page = np.where(around[..., None], page, _spread_pixels(page, covered))
+        filled = _spread_pixels(page, covered)
+        np.copyto(filled, page, where=around[..., None])
+        page = filled
         low: F64 = np.maximum.reduce([p.low for p in parts if p.image == index])
         spots[index] = _spot(around, low)
         if (spot := spots[index]) is not None:
             page[spot[1] : spot[1] + SPOT, spot[0] : spot[0] + SPOT] = 255
-        pages[index] = page
         out = io.BytesIO()
         Image.fromarray(page).save(out, "JPEG", quality=JPEG_QUALITY)
         glb.views[images[index]["bufferView"]] = out.getvalue()
@@ -414,7 +441,7 @@ def paint(data: bytes) -> tuple[bytes, dict[str, int]]:
         if spot is None or not (part.empty & keep).any():
             continue
         moved = np.unique(part.faces[part.empty & keep])
-        _aim(glb, part, moved, spot, pages[part.image].shape)
+        _aim(glb, part, moved, spot, shapes[part.image])
         tint = np.ones((len(part.points), 4))
         tint[moved, :3] = colour[moved]
         part.primitive["attributes"]["COLOR_0"] = glb.add(

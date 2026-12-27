@@ -86,6 +86,23 @@ def test_a_model_replaced_meanwhile_is_left_alone(db: Session, tmp_path: Path) -
     assert {e.id: e.version for e in mesh_repaint.models(db, place)} == now
 
 
+def test_a_model_is_read_in_pieces(
+    db: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    place = published(db, tmp_path)
+    version = mesh_repaint.models(db, place)[0].version
+    whole = content(db, place, version)
+    for piece in (7, len(whole) - 1, len(whole), len(whole) + 1):
+        monkeypatch.setattr(blob_store, "PIECE", piece)
+        assert blob_store.read_in_pieces(db, place, version) == whole
+    assert blob_store.read_in_pieces(db, place, 10**6) is None
+
+
+def test_the_repaint_is_what_dies_when_memory_runs_out(tmp_path: Path) -> None:
+    repaint_models.die_first(tmp_path / "score")
+    assert (tmp_path / "score").read_text() == "1000"
+
+
 def test_deleted_places_are_skipped(db: Session, tmp_path: Path) -> None:
     from app.models.scene import Scene
 
