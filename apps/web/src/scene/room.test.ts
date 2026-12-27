@@ -125,6 +125,43 @@ test("a manifest read beside the snapshot is not read again by the view", async 
   session.dispose();
 });
 
+test("a manual scene pose retains the sensor lens and checks the calibration version", async () => {
+  const request = serve(scene);
+  const session = join(
+    document.createElement("div"),
+    snapshot,
+    () => undefined,
+    () => undefined,
+  );
+  const prior = {
+    version: 4,
+    intrinsics: [450, 450, 320, 180],
+    resolution: [640, 360],
+    distortion: [-0.1, 0, 0, 0, 0],
+  };
+  const pose = [1, 2, 3, 0, 0, 0, 1];
+  await session.placeCamera(
+    { id: "desk", calibration: prior } as unknown as Parameters<typeof session.placeCamera>[0],
+    pose,
+  );
+  expect(request).toHaveBeenCalledWith(
+    "/api/v1/scenes/one/sensors/desk/calibration?expectedVersion=4",
+    expect.objectContaining({
+      method: "PUT",
+      body: JSON.stringify({
+        pose,
+        method: "manual",
+        registration: "registered",
+        quality: 0,
+        intrinsics: prior.intrinsics,
+        resolution: prior.resolution,
+        distortion: prior.distortion,
+      }),
+    }),
+  );
+  session.dispose();
+});
+
 test("room routing admits only current phone pairs, clears on reconnect and isolates preview mesh", () => {
   serve(scene);
   const session = join(document.createElement("div"), snapshot, vi.fn(), vi.fn());

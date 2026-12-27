@@ -192,11 +192,32 @@ export async function resetPassword(email: string, otp: string, password: string
   await signInPassword(email, password);
 }
 
+// Keep the bridge ticket out of the sign-in provider's callback URL. Restore
+// it only in the tab that started sign-in, before the scene route opens.
+const BRIDGE_RETURN = "bridge-return";
+const bridgeFragment = /^#bridge\/[A-Za-z0-9_-]{43}$/;
+
+export function resumeBridge() {
+  const url = new URL(location.href);
+  if (!url.searchParams.has(BRIDGE_RETURN)) return;
+  const fragment = sessionStorage.getItem(BRIDGE_RETURN);
+  sessionStorage.removeItem(BRIDGE_RETURN);
+  url.searchParams.delete(BRIDGE_RETURN);
+  if (fragment && bridgeFragment.test(fragment)) url.hash = fragment;
+  history.replaceState(history.state, "", url);
+}
+
 /** Leaves for Google and comes back here; restore() picks the session up on return. */
 export async function signInGoogle(): Promise<void> {
+  const callback = new URL(location.href);
+  if (bridgeFragment.test(callback.hash)) {
+    sessionStorage.setItem(BRIDGE_RETURN, callback.hash);
+    callback.hash = "";
+    callback.searchParams.set(BRIDGE_RETURN, "1");
+  }
   const data = (await post("/sign-in/social", {
     provider: "google",
-    callbackURL: location.href,
+    callbackURL: callback.href,
   })) as { url?: string } | null;
   if (!data?.url) throw Error("Google sign-in unavailable");
   location.assign(data.url);

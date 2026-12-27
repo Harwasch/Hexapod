@@ -344,13 +344,15 @@ function LinkPlaces({ answered }: { answered: () => void }) {
 
 type Method = "email" | "password" | "phone" | "token";
 
-export function SignIn({ retry }: { retry: () => void }) {
+export function SignIn({ retry, ownerOnly = false }: { retry: () => void; ownerOnly?: boolean }) {
   const [method, setMethod] = useState<Method>(() =>
     new URLSearchParams(location.search).has("token")
       ? "token"
       : customerSignIn
         ? "email"
-        : "phone",
+        : ownerOnly
+          ? "token"
+          : "phone",
   );
   const [age, setAge] = useState(ageNeeded);
   const [link, setLink] = useState(linkOffered);
@@ -363,7 +365,7 @@ export function SignIn({ retry }: { retry: () => void }) {
   };
   const customer = (m: Method) => m === "email" || m === "password";
   const others = (["email", "password", "phone", "token"] as const).filter(
-    (m) => m !== method && (customerSignIn || !customer(m)),
+    (m) => m !== method && (!ownerOnly || m !== "phone") && (customerSignIn || !customer(m)),
   );
   const labels: Record<Method, string> = {
     email: "Use email code",

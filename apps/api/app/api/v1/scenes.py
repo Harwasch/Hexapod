@@ -628,9 +628,18 @@ def retire(scene_id: UUID, sensor_id: UUID, db: DbSession) -> None:
 
 @router.put("/{scene_id}/sensors/{sensor_id}/calibration", dependencies=operator)
 def calibrate(
-    scene_id: UUID, sensor_id: UUID, value: s.CalibrationCreate, db: DbSession
+    request: Request,
+    scene_id: UUID,
+    sensor_id: UUID,
+    value: s.CalibrationCreate,
+    db: DbSession,
+    expected_version: Annotated[int | None, Query(alias="expectedVersion", ge=0)] = None,
 ) -> s.CalibrationRead:
     row = sensor(db, scene_id, sensor_id, lock=True)
+    if gate.caller_of(request).kind == "service" and value.method == "manual":
+        raise ForbiddenError("Only the place owner can save a manual pose.")
+    if expected_version is not None and row.calibration_version != expected_version:
+        raise ConflictError("Calibration changed")
     row.calibration_version += 1
     cal = Calibration(sensor_id=row.id, version=row.calibration_version, data=value.model_dump())
     db.add(cal)
@@ -1022,8 +1031,11 @@ def room_grant(
         raise ForbiddenError("Viewer only")
     if caller.place_key is not None and value.role != "sensor":
         raise ForbiddenError("This key can only join as a camera.")
-    if value.worker and (value.role != "worker" or not operator_token(request, settings)):
-        # The operator token the live services hold; never a phone, browser or agent.
+    live_service = caller.kind == "service" and caller.service == "live"
+    if value.worker and (
+        value.role != "worker" or not (live_service or operator_token(request, settings))
+    ):
+        # The live machine key or the legacy operator credential. Never a customer session.
         raise ForbiddenError("Only the live services join as a named worker.")
     participant: UUID | str = value.worker or uuid4()
     if value.role == "sensor":

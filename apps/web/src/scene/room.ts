@@ -6,7 +6,7 @@ import { memory, type Delta, type Snapshot } from "./store";
 import { stage } from "./stage";
 import { previewCache } from "./previews";
 import { upright, type Rotation } from "./orientation";
-import { expandRoster, receiving } from "./devices";
+import { expandRoster, isCamera, receiving } from "./devices";
 import { trash } from "./trash";
 import { meshBundle, isManifest, LOD_FALLBACK_MS, type LodManifest } from "./lod";
 import { takeLod } from "./prefetch";
@@ -14,7 +14,11 @@ import { takeLod } from "./prefetch";
 export interface Sensor {
   kind?: string;
   bridge?: boolean;
+  fixed?: boolean;
   lastFrame?: number;
+  lastDecoded?: number;
+  framesDecoded?: number;
+  captureMs?: number;
   lastSeen?: number;
   fresh?: boolean;
   replayable?: boolean;
@@ -40,6 +44,7 @@ export interface Sensor {
 interface Stats {
   timestamp: number;
   bytesReceived: number;
+  framesDecoded?: number;
   type: string;
   kind: string;
 }
@@ -228,7 +233,7 @@ export function join(
       if (
         changed &&
         info.calibration &&
-        (info.kind === "tapo" || !room.remoteParticipants.has("sensor:" + info.id))
+        (isCamera(info.kind) || !room.remoteParticipants.has("sensor:" + info.id))
       ) {
         view.packet(
           info.id,
@@ -298,6 +303,9 @@ export function join(
       admit(person);
       const s = sensor(person.identity.slice(7));
       s.track = track;
+      s.framesDecoded = s.lastDecoded = s.captureMs = s.lastFrame = undefined;
+      s.rtt = Infinity;
+      s.offset = 0;
       s.lastSeen = Date.now();
       previous.delete(s.id);
       notify();
@@ -402,8 +410,15 @@ export function join(
       if (retired.has(person.identity.slice(7))) return;
       const s = sensor(person.identity.slice(7));
       s.dataBytes += bytes.length;
-      if (!s.bridge || topic === "frame") s.lastSeen = received;
-      if (topic === "frame") s.lastFrame = received;
+      if (!isCamera(s.kind) && !s.bridge) s.lastSeen = received;
+      if (topic === "frame") {
+        const { ms } = JSON.parse(decoder.decode(bytes)) as { ms: number };
+        if (!Number.isFinite(ms) || ms <= (s.captureMs ?? 0)) return;
+        const stamp = ms - s.offset;
+        if (stamp < received - 3500 || stamp > received + 500) return;
+        s.captureMs = ms;
+        s.lastFrame = Math.min(received, stamp);
+      }
       if (
         !s.bridge &&
         !person.attributes?.bridge &&
@@ -438,7 +453,12 @@ export function join(
           (s.calibration?.registration === "drift" || s.calibration?.registration === "lost")
         )
           return;
-        if (s.bridge) return;
+        if (
+          s.bridge ||
+          (topic === "pose" &&
+            (s.calibration?.method === "manual" || s.calibration?.method.startsWith("T2/")))
+        )
+          return;
         const p = decode(bytes);
         if ("values" in p && !p.values.every(Number.isFinite)) return;
         if (p.kind === "depth") s.depth++;
@@ -455,8 +475,13 @@ export function join(
           level: Level;
           pin: Level | null;
           simulated: boolean;
+          fixed?: boolean;
         };
         if (Object.hasOwn(presets, b.level)) {
+          if (typeof b.fixed === "boolean") {
+            if (!b.fixed && s.kind === "browser") view.leave(s.id);
+            s.fixed = b.fixed;
+          }
           s.level = b.level;
           s.pin = b.pin;
           if (pending.get(s.id)?.level === b.pin) pending.delete(s.id);
@@ -482,13 +507,22 @@ export function join(
     if (!track) return;
     const stats = await track.getRTCStatsReport();
     if (!stats || track !== s.track) return;
-    let bytes = 0;
+    let bytes = 0,
+      decoded = 0;
     stats.forEach((r: Stats) => {
-      if (r.type === "inbound-rtp" && r.kind === "video") bytes += r.bytesReceived;
+      if (r.type === "inbound-rtp" && r.kind === "video") {
+        bytes += r.bytesReceived;
+        decoded += r.framesDecoded ?? 0;
+      }
     });
     const time = performance.now(),
       before = previous.get(s.id);
-    if (!s.bridge && bytes > s.videoBytes) s.lastSeen = Date.now();
+    if (decoded > (s.framesDecoded ?? 0)) {
+      s.lastDecoded = Date.now();
+      if (receiving(s, s.lastDecoded)) s.lastSeen = s.lastDecoded;
+    }
+    s.framesDecoded = decoded;
+    if (!isCamera(s.kind) && !s.bridge && bytes > s.videoBytes) s.lastSeen = Date.now();
     s.videoBytes = bytes;
     const total = bytes + s.dataBytes;
     if (before && time > before.time)
@@ -540,6 +574,7 @@ export function join(
         if (Date.now() > request.expires) pending.delete(id);
         else void signal("pin", { sensorId: id, level: request.level }, "sensor:" + id);
       }
+      notify();
       void stats()
         .then(notify)
         .catch(() => undefined);
@@ -624,6 +659,29 @@ export function join(
     state,
     stats,
     pin,
+    async placeCamera(sensor: Sensor, pose: number[]) {
+      const prior = sensor.calibration;
+      const body: components["schemas"]["CalibrationCreate"] = {
+        pose,
+        method: "manual",
+        registration: "registered",
+        quality: 0,
+        intrinsics: prior?.intrinsics ?? [320, 320, 319.5, 179.5],
+        resolution: prior?.resolution ?? [640, 360],
+        distortion: prior?.distortion ?? null,
+      };
+      await api(
+        "/sensors/" +
+          encodeURIComponent(sensor.id) +
+          "/calibration?expectedVersion=" +
+          String(prior?.version ?? 0),
+        body,
+        abort.signal,
+        "PUT",
+      );
+      generation++;
+      await catchUp();
+    },
     async move(scanId: string, sceneId: string) {
       await api("/scans/" + encodeURIComponent(scanId) + "/move", { sceneId });
       generation++;

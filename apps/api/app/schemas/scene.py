@@ -96,6 +96,7 @@ class CalibrationCreate(CamelModel):
     method: Name
     residual_px: FiniteFloat | None = Field(default=None, ge=0)
     registration: Literal["registered", "drift", "lost"] | None = None
+    reason: Name | None = None
     resolution: tuple[int, int] | None = None
     inliers: int | None = Field(default=None, ge=0)
     distortion: list[FiniteFloat] | None = None

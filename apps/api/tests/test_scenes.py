@@ -335,3 +335,25 @@ def test_rollout_columns_are_preserved_but_not_exposed_as_the_current_visit(
     assert current["scanId"] == str(new) and current["quality"] is None
     db.expire_all()
     assert row.legacy_scan_id == old
+
+
+def test_manual_fix_wins_over_inflight_solve(client: TestClient) -> None:
+    path = "/api/v1/scenes"
+    path += "/" + client.post(path, json={"name": "Simulated"}).json()["id"] + "/sensors"
+    sid = client.post(path, json={"kind": "browser", "name": "Desk"}).json()["id"]
+    path += "/" + sid + "/calibration"
+    lost = {
+        "intrinsics": [521, 521, 319.5, 179.5],
+        "pose": [0, 0, 0, 0, 0, 0, 1],
+        "quality": 0,
+        "method": "SIFT",
+        "registration": "lost",
+        "reason": "Too little texture",
+    }
+    assert client.put(path + "?expectedVersion=0", json=lost).json()["reason"] == lost["reason"]
+    manual = dict(
+        lost, method="manual", registration="registered", reason=None, pose=[1, 2, 3, 0, 0, 0, 1]
+    )
+    assert client.put(path + "?expectedVersion=1", json=manual).status_code == 200
+    assert client.put(path + "?expectedVersion=1", json=lost).status_code == 409
+    assert client.get(path).json()[-1]["method"] == "manual"

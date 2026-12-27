@@ -209,6 +209,7 @@ export function orbit(
   }
 
   function down(event: PointerEvent) {
+    if (element.dataset.placing) return;
     element.focus({ preventScroll: true });
     element.setPointerCapture?.(event.pointerId);
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });

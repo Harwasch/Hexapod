@@ -223,8 +223,8 @@ def test_signed_out_reaches_only_public_routes(locked: TestClient, world: World)
         if path.startswith("/v1/"):
             continue
         status = call(locked, method, fill(path, alices_ids(world)), {})
-        if (method, path) == ("POST", "/api/v1/reports"):
-            continue  # sending one is public; reading them is not
+        if method == "POST" and path in ("/api/v1/reports", "/api/v1/tapo/device"):
+            continue  # Public submissions. Reading reports or approving a bridge requires sign-in.
         if status != 401 and not path.startswith(
             (
                 "/healthz",
@@ -751,6 +751,138 @@ def test_an_unverified_founder_email_is_a_stranger(
     assert profile["places"] == 0
 
 
+@pytest.mark.parametrize("mode", ["compat", "full"])
+def test_owner_pairs_and_places_while_pc_stays_signed_out(
+    locked: TestClient, world: World, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    import hashlib
+    import secrets
+
+    lockdown(monkeypatch, mode)
+    settings = get_settings()
+    monkeypatch.setattr(settings, "browser_camera", "off")
+    monkeypatch.setattr(settings, "livekit_url", "ws://127.0.0.1:1")
+    live = secrets.token_urlsafe(32)
+    monkeypatch.setattr(
+        settings, "api_service_keys", "live=" + hashlib.sha256(live.encode()).hexdigest()
+    )
+    service = bearer(live)
+    owner = world.alice
+    path = f"{ROOT}/{world.place}"
+    manage = path + "/tapo"
+    device = "/api/v1/tapo/"
+    camera = f"/api/v1/places/{world.place}/browser-camera"
+    sensor = {"device": secrets.token_urlsafe(20)}
+    assert locked.post(camera, headers=owner, json=sensor).status_code == 404
+    assert locked.post(camera, headers=world.bob, json=sensor).status_code == 404
+    assert locked.post(camera, json=sensor).status_code == 401
+
+    worker = {"role": "worker", "worker": "vision"}
+    assert (
+        locked.post(path + "/token", headers=service, json=worker).json()["identity"]
+        == "worker:vision"
+    )
+    assert locked.post(path + "/token", headers=owner, json=worker).status_code == 403
+
+    # Even active support access to the place confers no bridge management rights.
+    grant = locked.post(
+        f"/api/v1/places/{world.place}/support",
+        headers=owner,
+        json={"reason": "Check scan", "hours": 1},
+    )
+    assert grant.status_code == 201
+    assert locked.get(path, headers=OPERATOR).status_code == 200
+    name = {"computer": "Simulated"}
+    for customer in (owner, world.bob):
+        assert locked.post(device + "device", headers=customer, json=name).status_code == 403
+    request = locked.post(device + "device", json=name).json()
+    ticket = {"requestId": request["requestId"]}
+    decision = dict(ticket, approve=True, wordMatches=True)
+    poll = bearer(request["poll"])
+    assert locked.post(device + "poll", headers=poll).json()["state"] == "pending"
+    assert locked.post(device + "preview", json=ticket).status_code == 401
+    assert locked.post(device + "preview", headers=poll, json=ticket).status_code == 401
+    assert (
+        locked.post(device + "preview", headers=owner, json=ticket).json()["word"]
+        == request["word"]
+    )
+
+    def forbidden(headers: dict[str, str], status: int) -> None:
+        for verb in ("GET", "POST", "DELETE"):
+            assert locked.request(verb, manage, headers=headers).status_code == status
+        assert locked.post(manage + "/device", headers=headers, json=decision).status_code == status
+
+    for headers, status in (
+        ({}, 401),
+        (world.bob, 404),
+        (OPERATOR, 404),
+        (service, 403),
+        (poll, 401),
+    ):
+        forbidden(headers, status)
+    assert locked.post(manage + "/device", headers=owner, json=decision).status_code == 204
+    result = locked.post(device + "poll", headers=poll).json()
+    assert result["state"] == "approved"
+    assert locked.get(manage, headers=owner).json() == {"paired": True}
+    bridge = bearer(result["token"])
+    forbidden(bridge, 401)
+    for method, action in (
+        ("POST", "poll"),
+        ("POST", "exchange"),
+        ("GET", "status"),
+        ("POST", "lease"),
+        ("POST", "publish"),
+    ):
+        assert locked.request(method, device + action).status_code == 401
+        for headers in (owner, world.bob, service):
+            assert locked.request(method, device + action, headers=headers).status_code == 403
+    assert locked.get(device + "status", headers=bridge).json() == {"paired": True}
+    assert locked.post(device + "lease", headers=bridge).status_code == 204
+    grants = locked.post(device + "publish", headers=bridge).json()
+    assert len(grants) == 3 and {g["sceneId"] for g in grants} == {world.place}
+    sid = grants[0]["identity"].split(":")[1]
+    edit = path + "/sensors/" + sid + "/calibration"
+    pose = {
+        "method": "manual",
+        "pose": [0, 0, 0, 0, 0, 0, 1],
+        "intrinsics": [300, 300, 160, 90],
+        "quality": 1,
+    }
+    for headers, status in (
+        ({}, 401),
+        (world.bob, 404),
+        (OPERATOR, 404),
+        (service, 403),
+        (bridge, 401),
+    ):
+        assert locked.put(edit, headers=headers, json=pose).status_code == status
+    assert locked.put(edit, headers=service, json=dict(pose, method="sift")).status_code == 200
+    assert locked.put(edit + "?expectedVersion=1", headers=owner, json=pose).status_code == 200
+    assert (
+        locked.put(
+            edit + "?expectedVersion=1", headers=service, json=dict(pose, method="sift")
+        ).status_code
+        == 409
+    )
+    assert locked.delete(manage, headers=owner).status_code == 204
+    forbidden(bridge, 401)
+    for method, action in (("GET", "status"), ("POST", "lease"), ("POST", "publish")):
+        revoked = locked.request(method, device + action, headers=bridge)
+        assert revoked.status_code == 401 and revoked.json()["code"] == "tapo_bridge_revoked"
+    assert locked.put(edit, headers=bridge, json=pose).status_code == 401
+    assert locked.post(device + "exchange", headers=bridge).status_code == 401
+    assert locked.post(device + "poll", headers=bridge).json()["state"] == "expired"
+
+    # The installed bridge only has a paste code. No account token reaches the PC.
+    code = bearer(locked.post(manage, headers=owner).json()["code"])
+    legacy = bearer(locked.post(device + "exchange", headers=code).json()["token"])
+    assert locked.post(device + "lease", headers=legacy).status_code == 204
+    assert locked.post(device + "publish", headers=legacy).json()[0]["sceneId"] == world.place
+    assert locked.delete(manage, headers=owner).status_code == 204
+    monkeypatch.setattr(settings, "browser_camera", "on")
+    assert locked.post(camera, headers=owner, json=sensor).status_code == 201
+
+
 def camera_path(place: str, tail: str = "") -> str:
     return f"/api/v1/places/{place}/browser-camera{tail}"
 
@@ -838,3 +970,31 @@ def test_a_camera_link_lets_one_phone_scan_one_place_and_nothing_else(
     # A sensor of another place cannot be named.
     wrong = camera_path(place, f"/{uuid.uuid4()}/recordings")
     assert locked.post(wrong, headers=phone, json=recording).status_code == 404
+
+
+def test_vision_joins_with_a_service_key_when_phone_attempts_are_exhausted(
+    locked: TestClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+    import secrets
+
+    settings = get_settings()
+    live = secrets.token_urlsafe(32)
+    monkeypatch.setattr(settings, "livekit_url", "ws://127.0.0.1:1")
+    monkeypatch.setattr(
+        settings, "api_service_keys", "live=" + hashlib.sha256(live.encode()).hexdigest()
+    )
+    monkeypatch.setattr(
+        settings,
+        "api_phone_app_key_hash",
+        phone_key.hash_key(PHONE_KEY, salt=secrets.token_bytes(16), iterations=1000),
+    )
+    wrong = bearer(secrets.token_urlsafe(32))
+    path = f"{ROOT}/{world.place}/token"
+    worker = {"role": "worker", "worker": "vision"}
+    for _ in range(ratelimit.PHONE_KEY.burst):
+        assert locked.post("/api/v1/phone/check", headers=wrong).status_code == 401
+    assert locked.post(path, headers=wrong, json=worker).status_code == 429
+    assert locked.post(path, headers=bearer(live), json=worker).status_code == 200
+    assert locked.delete(f"{ROOT}/{world.place}", headers=bearer(live)).status_code == 403
+    assert locked.post("/api/v1/phone/check", headers=wrong).status_code == 429
