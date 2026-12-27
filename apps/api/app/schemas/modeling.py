@@ -277,3 +277,24 @@ class AgentStatus(CamelModel):
 class Publication(CamelModel):
     version: ModelVersion
     revisions: list[RevisionRead]
+
+
+class ComparePair(CamelModel):
+    """One held-out camera: its photo and the judge's render of the version, as 15-minute
+    links, with that camera's measurements where the version kept them."""
+
+    ref: str
+    photo_url: str
+    render_url: str
+    before: Metrics | None = None
+    score: Metrics | None = None
+
+
+class VersionCompare(CamelModel):
+    version: int
+    provenance: Literal["inferred", "edited"]
+    before: Metrics
+    score: Metrics
+    comparison: Comparison | None
+    #: Empty when the judge's renders were not stored (runner versions, edits).
+    pairs: list[ComparePair]

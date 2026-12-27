@@ -8,7 +8,7 @@ from fastapi import APIRouter, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import DbSession
+from app.api.deps import DbSession, Storage
 from app.api.v1.scenes import append, operator, scene
 from app.models.agent_step import AgentStep
 from app.models.base import utcnow
@@ -16,7 +16,7 @@ from app.models.scene import Scene, SceneScan
 from app.models.scene_library import LibraryEntry
 from app.schemas import modeling as m
 from app.schemas.scene import ModelElement, RevisionCreate, RevisionRead
-from app.services import model_edits
+from app.services import model_edits, model_proposals
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.model_ratchet import assess
 from app.services.scene_history import MODEL_PREFIX, visible_elements
@@ -239,6 +239,39 @@ def model(scene_id: UUID, version: int, db: DbSession) -> m.StoredModel:
     if not record:
         raise NotFoundError("Agent model", version)
     return m.StoredModel.model_validate(record.data)
+
+
+@router.get("/versions/{version}/compare")
+def compare(scene_id: UUID, version: int, db: DbSession, storage: Storage) -> m.VersionCompare:
+    """Held-out photo and render pairs from the judge's stored renders, and the version's
+    measurements: the Simulator's compare view. No new GPU work. The owner's view only:
+    the modeling worker's token and place keys cannot reach it."""
+    head = scene(db, scene_id)
+    info = next((v for v in status(db, head).versions if v.version == version), None)
+    stored = model(scene_id, version, db)
+    if info is None:
+        raise NotFoundError("Agent model", version)
+    samples = {row.ref: row for row in stored.samples}
+    pairs = (
+        model_proposals.renders(db, storage, scene_id, stored.judge_run)
+        if storage.available
+        else []
+    )
+    return m.VersionCompare(
+        version=version,
+        provenance=info.provenance,
+        before=info.before,
+        score=info.score,
+        comparison=info.comparison,
+        pairs=[
+            m.ComparePair(
+                **pair,
+                before=samples[pair["ref"]].before if pair["ref"] in samples else None,
+                score=samples[pair["ref"]].score if pair["ref"] in samples else None,
+            )
+            for pair in pairs
+        ],
+    )
 
 
 def publish(

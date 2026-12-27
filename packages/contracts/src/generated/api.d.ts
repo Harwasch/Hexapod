@@ -3365,6 +3365,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Compare
+         * @description Held-out photo and render pairs from the judge's stored renders, and the version's
+         *     measurements: the Simulator's compare view. No new GPU work. The owner's view only:
+         *     the modeling worker's token and place keys cannot reach it.
+         */
+        get: operations["compare_api_v1_scenes__scene_id__agent_versions__version__compare_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/agent/versions/{version}/edits": {
         parameters: {
             query?: never;
@@ -7329,6 +7351,21 @@ export interface components {
              * @constant
              */
             source?: "vision-llm";
+        };
+        /**
+         * ComparePair
+         * @description One held-out camera: its photo and the judge's render of the version, as 15-minute
+         *     links, with that camera's measurements where the version kept them.
+         */
+        ComparePair: {
+            before?: components["schemas"]["Metrics"] | null;
+            /** Photourl */
+            photoUrl: string;
+            /** Ref */
+            ref: string;
+            /** Renderurl */
+            renderUrl: string;
+            score?: components["schemas"]["Metrics"] | null;
         };
         /** Comparison */
         Comparison: {
@@ -16138,6 +16175,21 @@ export interface components {
             /** Observations */
             observations: components["schemas"]["VegetationObservation"][];
         };
+        /** VersionCompare */
+        VersionCompare: {
+            before: components["schemas"]["Metrics"];
+            comparison: components["schemas"]["Comparison"] | null;
+            /** Pairs */
+            pairs: components["schemas"]["ComparePair"][];
+            /**
+             * Provenance
+             * @enum {string}
+             */
+            provenance: "inferred" | "edited";
+            score: components["schemas"]["Metrics"];
+            /** Version */
+            version: number;
+        };
         /** VersionReference */
         VersionReference: {
             /**
@@ -16687,6 +16739,7 @@ export type SchemaClarificationOption = components['schemas']['ClarificationOpti
 export type SchemaCoarseLocation = components['schemas']['CoarseLocation'];
 export type SchemaCommandRequest = components['schemas']['CommandRequest'];
 export type SchemaCommandResult = components['schemas']['CommandResult'];
+export type SchemaComparePair = components['schemas']['ComparePair'];
 export type SchemaComparison = components['schemas']['Comparison'];
 export type SchemaConsistencyRequest = components['schemas']['ConsistencyRequest'];
 export type SchemaConsistencyResult = components['schemas']['ConsistencyResult'];
@@ -17122,6 +17175,7 @@ export type SchemaVector3 = components['schemas']['Vector3'];
 export type SchemaVegetationObservation = components['schemas']['VegetationObservation'];
 export type SchemaVegetationPeriod = components['schemas']['VegetationPeriod'];
 export type SchemaVegetationTimeline = components['schemas']['VegetationTimeline'];
+export type SchemaVersionCompare = components['schemas']['VersionCompare'];
 export type SchemaVersionReference = components['schemas']['VersionReference'];
 export type SchemaWeakArea = components['schemas']['WeakArea'];
 export type SchemaWeakAreasRead = components['schemas']['WeakAreasRead'];
@@ -31157,6 +31211,65 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StoredModel"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    compare_api_v1_scenes__scene_id__agent_versions__version__compare_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionCompare"];
                 };
             };
             /** @description Missing or wrong write token */

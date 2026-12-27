@@ -5888,6 +5888,51 @@
         "title": "CommandResult",
         "type": "object"
       },
+      "ComparePair": {
+        "additionalProperties": false,
+        "description": "One held-out camera: its photo and the judge's render of the version, as 15-minute\nlinks, with that camera's measurements where the version kept them.",
+        "properties": {
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Metrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "photoUrl": {
+            "title": "Photourl",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "renderUrl": {
+            "title": "Renderurl",
+            "type": "string"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Metrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "ref",
+          "photoUrl",
+          "renderUrl"
+        ],
+        "title": "ComparePair",
+        "type": "object"
+      },
       "Comparison": {
         "additionalProperties": false,
         "properties": {
@@ -31510,6 +31555,56 @@
         "title": "VegetationTimeline",
         "type": "object"
       },
+      "VersionCompare": {
+        "additionalProperties": false,
+        "properties": {
+          "before": {
+            "$ref": "#/components/schemas/Metrics"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Comparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pairs": {
+            "items": {
+              "$ref": "#/components/schemas/ComparePair"
+            },
+            "title": "Pairs",
+            "type": "array"
+          },
+          "provenance": {
+            "enum": [
+              "inferred",
+              "edited"
+            ],
+            "title": "Provenance",
+            "type": "string"
+          },
+          "score": {
+            "$ref": "#/components/schemas/Metrics"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "provenance",
+          "before",
+          "score",
+          "comparison",
+          "pairs"
+        ],
+        "title": "VersionCompare",
+        "type": "object"
+      },
       "VersionReference": {
         "additionalProperties": false,
         "properties": {
@@ -55044,6 +55139,94 @@
           }
         ],
         "summary": "Model",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/compare": {
+      "get": {
+        "description": "Held-out photo and render pairs from the judge's stored renders, and the version's\nmeasurements: the Simulator's compare view. No new GPU work. The owner's view only:\nthe modeling worker's token and place keys cannot reach it.",
+        "operationId": "compare_api_v1_scenes__scene_id__agent_versions__version__compare_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionCompare"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Compare",
         "tags": [
           "scenes"
         ]
