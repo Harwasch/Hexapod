@@ -54,27 +54,57 @@ metadata disabling normalization. Only the following pinned files are accepted.
 ## What the viewer receives
 
 One model services the cameras of a scene in order of least recent service.
-A new stream and a local change each wake the detector for one sample plus two
-settling samples. The gate subtracts the global exposure shift on a 96 × 54
-luma grid and checks for a cluster of residuals. The detector keeps a single
-replaceable input per camera, the coarse change reference and numerical tracks.
+A new stream gets one initial check. A local change wakes the detector for
+one sample plus at most two settling samples. The gate fits global exposure
+gain and offset on a 96 × 54 luma grid and checks for a cluster of residuals.
+It samples at most twice a second even when inference has exhausted its shared
+credit. Wakes coalesce into one outstanding turn per camera. The detector keeps
+a single replaceable input per camera, coarse luma references and numerical tracks.
 It never records frames, extracts appearance descriptors or writes crops.
 The separate pre-existing placement worker still does its own temporal denoising.
+
+The Events list can show **Camera view changed**. After three quiet seconds
+the worker compares the settled view with the last settled background. Both
+must have a detector pass clear of people and pets. This can delay alerts in
+occupied rooms. Walking past can wake inference without leaving a lasting
+difference. Local shadows, a paused screen or an undetected person can still
+cause a false alert. The event supplies a sensor and time reference only.
+One camera cannot establish which object moved or update its 3D geometry.
 
 The bottom centre ray uses the stored pose, pixel-centre convention, scaled
 intrinsics and radial coefficients. It intersects finite, possibly rotated support
 planes. Upright people use the floor. A seated or clipped box can use the head
-ray with a 1.25 or 1.72 m prior. Posture is heuristic. Floor error, hidden feet,
+ray with a 1.25 or 1.72 m prior. Prefer visible floor contact when a seated
+box already accounts for the expected height. Posture is heuristic. Floor error, hidden feet,
 camera movement and a head at the horizon can all give wrong ranges.
+
+For an unclipped person, intersect the head and two chest rays with the
+nearest covering thin vertical scan face. Project the feet to the same plane.
+A foot well above floor level there would land behind the surface. Also reject
+a flush image on a labelled display or mirror, and upright detections that
+would be unusually small at floor contact even though the back plane leaves
+little room for the expected height. A reflection can be rejected even when
+the person is real. Only a direct observation supplies the person's position.
+Missing walls, life-size pictures and reflections can defeat this check.
+Short people or obscured feet may be rejected.
 
 Association is per camera, with class gating, velocity prediction and one-to-one
 minimum-cost matching. There is no cross-camera identity or fusion, so overlapping
 views can draw duplicates. The [v1.4 writer](live-protocol.md) persists anonymous
 positions, sensor/time references and entered/lost events as scene history.
-A quiet frame holds the previous figure without writes. Misses predict for up to
-1.4 s and loss of video expires a track after 3 s. A calibration change or leave
-retires tracks. The existing viewer shows a generic upright figure even when
-the person is seated or lying.
+A quiet frame or miss never refreshes the last seen time. Only matching uses
+prediction across a short gap (1.4 s). Single-camera IDs start with `seen-`.
+The Live layer holds the measured pose without a walking animation, starts
+fading after 4 s and hides it at 16 s, including on replay. A motionless
+person can fade too. A disconnect expires tracks after 3 s. A calibration
+change or leave retires them. A slow result from a connected camera keeps
+its capture time and is discarded if already invisible. Figures are generic
+and upright even for seated and lying people.
+
+Fading only affects display. The scene viewer routes return the same
+positions as other live elements. Scene history can reconstruct them after
+a track ends. No people-specific expiry applies. Check the place's access
+and retention settings before enabling the worker.
 
 ## CPU measurements
 
@@ -111,7 +141,7 @@ second per second. CPU time spent in the change process during inference is
 charged, including concurrent registration. Even two scenes leave a nominal
 0.09 core baseline for other work. That headroom needs verification on Fly.
 
-The per-camera limit is 2 Hz. In a separate 30 s scheduler run with three
+The per-camera limit is 2 Hz. In the original unthrottled 30 s scheduler run with three
 continuously changing 720p inputs at 10 Hz, warm Nano and a moving rectangle,
 inferences cycled every 0.5–0.6 s per camera for about 3.5 s. After that they
 spaced out to about 3.7 s total per turn, or **11 s per camera**. One busy
@@ -119,9 +149,48 @@ camera can use every turn. Idle cameras stop consuming inference credit.
 The slow sustained rate cannot maintain walking tracks in constant motion.
 Network delays and simultaneous scans can lower either rate further.
 
-## Held-out simulation
+### Three simultaneous entries
 
-Run `uv run python -m sim.people` for the in-memory evaluation. The ordinary
+In a separate local browser probe, three 10 Hz synthetic cameras each see
+a walking subject after warm-up. Entry is the transition from the empty
+room. Measure through the worker's serialized state publication and the
+first render sample in Chromium with software WebGL. The batch response
+and room delivery are local fixtures. These times exclude video transport,
+decode, real database and room latency, cold start and other service loads.
+
+The burst starts with credit available. The sustained run starts with
+0.29 CPU second of debt and limits the change process to approximately
+20 ms of CPU every 80 ms using process stop and resume. This is an
+emulation of the aggregate baseline. It includes scheduling and cache
+effects and cannot reproduce Fly's exact throttling.
+
+| Input | Mode      | First publication per camera in arrival order (s) | First draw (s)        |
+| ----- | --------- | ------------------------------------------------- | --------------------- |
+| 360p  | Burst     | 0.439, 0.612, 0.781                               | 0.473, 0.622, 0.788   |
+| 720p  | Burst     | 0.239, 0.648, 0.810                               | 0.267, 0.654, 0.820   |
+| 360p  | Sustained | 6.761, 16.654, 24.482                             | 6.807, 16.663, 24.493 |
+| 720p  | Sustained | 6.349, 15.127, 23.736                             | 6.406, 15.139, 23.754 |
+
+Under sustained load each camera waited about 23–26 s between passes.
+A figure can disappear between observations. Across three idle cameras
+the worker used about 0.05 core at 360p and 0.08 at 720p over five seconds
+including the placement input, with zero model calls. In a separate
+tight-loop replay the incremental cost of enabling this path over placement
+alone was about 3 and 9 ms CPU per second respectively.
+
+## Simulation
+
+Run `uv run python -m sim.people_cases` for the separate picture and change
+holdout. It counts individual placed person detections on six examples per
+surface and view, including a directly visible person beside a virtual mirror
+image. The change trials use a clear lead-in, then a parcel, chair removal,
+exposure steps or a passer-by. Times include the affected frame's processing
+at 500 ms sample intervals. Development used different camera poses, magenta
+shirts, resized images, analytic ray tests and luma patches.
+
+### Original baseline before surface rejection and last-seen display
+
+Run `uv run python -m sim.people` for the in-memory evaluation on the current code. The ordinary
 test suite also exercises it when Nano is cached. A separate centred development
 view was used to choose the 0.20 winning-class threshold. The two held-out
 camera poses, focal length, clothes and paths differ. The first run exposed an
@@ -131,8 +200,8 @@ thresholds and placement settings.
 
 Each trial starts warm with a fresh burst budget. Feed rendered RGB at 500 ms
 steps through reception, gating, detection, tracking and serialization of the
-v1.4 delta with local revision metadata. Score the visible state including
-held and predicted figures. Match one-to-one by class and 3D distance within
+v1.4 delta with local revision metadata. Score the active rows including held figures and, in the original baseline,
+predictions. Match one-to-one by class and 3D distance within
 75 cm. A wrong location counts as both a miss and a false positive. A changed
 track ID for the same matched subject counts as a switch, including after a gap.
 These are figure-level metrics, not COCO box precision.
