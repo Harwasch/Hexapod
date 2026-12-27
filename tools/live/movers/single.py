@@ -132,15 +132,15 @@ class Target:
     position: np.ndarray
     stamp: int
     evidence: str
-    key: str = field(default_factory=lambda: str(uuid4()))
+    key: str = field(default_factory=lambda: f"seen-{uuid4()}")
     velocity: np.ndarray = field(default_factory=lambda: np.zeros(3))
     missed: bool = False
 
     def predict(self, now: int) -> np.ndarray:
         return self.position + self.velocity * min(0.9, (now - self.stamp) / 1000)
 
-    def element(self, now: int) -> dict:
-        x, y, z = self.predict(now).tolist()
+    def element(self) -> dict:
+        x, y, z = self.position.tolist()
         r, h = (0.25, 1.8) if self.kind == "person" else (0.35, 0.6)
         return {
             "id": self.key,
@@ -149,7 +149,7 @@ class Target:
             "bounds": [x - r, y, z - r, x + r, y + h, z + r],
             "layer": "live",
             "evidenceRefs": [self.evidence],
-            "provenance": "predicted" if self.missed else "observed",
+            "provenance": "observed",
         }
 
 

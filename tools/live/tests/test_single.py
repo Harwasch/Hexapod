@@ -28,13 +28,13 @@ def test_crossing_and_missed_observation():
 
     def step(ms, *points):
         tracks.step(ms, f"cam:{ms}", [("person", np.array([x, 0.0, 0.0])) for x in points])
-        return [t.element(ms) for t in tracks.active]
+        return [t.element() for t in tracks.active]
 
     a, b = step(0, -0.8, 0.8)
     step(400, -0.4, 0.4)
-    predicted, other = step(800)
-    assert predicted["provenance"] == "predicted" and predicted["evidenceRefs"] == ["cam:400"]
-    assert -0.4 < predicted["pose"][0] < other["pose"][0]
+    held, other = step(800)
+    assert held["provenance"] == "observed" and held["evidenceRefs"] == ["cam:400"]
+    assert held["pose"][0] == -0.4 and other["pose"][0] == 0.4
     right, left = step(1200, -0.4, 0.4)
     assert right["pose"][0] > 0.3 and right["id"] == a["id"]
     assert left["pose"][0] < -0.3 and left["id"] == b["id"]

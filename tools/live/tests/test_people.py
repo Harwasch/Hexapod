@@ -164,3 +164,15 @@ async def test_rendered_holdout_with_cached_export():
     assert scores["light"].calls < scores["light"].frames
     for scene in ("standing", "seated", "lying", "cat", "dog", "crossing"):
         assert scores[scene].errors, scene
+
+
+def test_miss_does_not_refresh_last_seen():
+    people = People()
+    people.calibrate([sensor("a")])
+    watch = people.watches["a"]
+    first, _ = watch.observe("a", 1000, [PERSON], FLOOR)
+    assert watch.observe("a", 1500, [], FLOOR) == []
+    (again,) = watch.observe("a", 2000, [PERSON], FLOOR)
+    assert first["element"]["id"] == again["element"]["id"]
+    assert again["element"]["id"].startswith("seen-")
+    assert again["effectiveAt"] == instant(2000)

@@ -38,8 +38,11 @@ class Watch:
         self.tracks.step(stamp, f"{sid}:{stamp}", points)
         ops = []
         for track in self.tracks.active:
-            ops.append(upsert(track.element(stamp), stamp))
-            if before.pop(track.key, None) is None:
+            new = before.pop(track.key, None) is None
+            if track.missed:
+                continue  # Predict for association only. Leave the observation clock alone.
+            ops.append(upsert(track.element(), track.stamp))
+            if new:
                 ops.append(
                     event(
                         "entered",
