@@ -127,7 +127,7 @@
                 !config.writeToken.isEmpty {
                 let live = LiveSegments(bundle: directory, bundleID: scanID, api: api,
                   token: { APICredentials.token },
-                  photos: !model && UserDefaults.standard.bool(forKey: "scan.phonePhotos"))
+                  photos: !model && ScanPreferences.enabled(ScanPreferences.phonePhotos))
                 segments = live
                 await worker.upload(live)
               }

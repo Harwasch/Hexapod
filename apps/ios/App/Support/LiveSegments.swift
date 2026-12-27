@@ -13,7 +13,8 @@ import Synchronization
 ///
 /// The live preview has priority: one upload in flight at most, then an idle gap as long
 /// as the upload took, so a slow link leaves more for after Stop rather than starving the
-/// preview. Bytes are read from the files on disk per segment, never queued in memory.
+/// preview. Archive bytes are read from disk per segment. Only the latest optional
+/// compressed photo waits in memory, outside the archive.
 /// Any failure only means a member travels in the archive as before.
 ///
 /// `PUT /captures/bundles/{bundleId}/segments/{segmentId}` with `{members, bytes}`,

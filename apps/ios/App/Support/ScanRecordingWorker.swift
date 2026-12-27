@@ -162,7 +162,7 @@ enum ModelStillEncoding {
   /// so make a single JPEG directly from them, never from the HEVC stream.
   struct CameraPhoto: @unchecked Sendable {
     let image: CVPixelBuffer
-    let frame: CaptureFrame
+    let frame: Capture.CaptureFrame
 
     func score(_ context: CIContext) throws -> Double {
       try CaptureDatasetBuilder.liveBlurScore(CIImage(cvPixelBuffer: image), context: context)
@@ -265,7 +265,7 @@ enum ModelStillEncoding {
     }
     func appendStill(_ sample: ScanSample, blur: Double) throws {
       guard model, let origin, sample.timestamp >= origin else { throw CaptureError.invalidFrame }
-      let metadata = CaptureFrame(
+      let metadata = Capture.CaptureFrame(
         index: stillIndex, timestamp: sample.timestamp - origin,
         transform: sample.transform, intrinsics: sample.intrinsics,
         imageWidth: CVPixelBufferGetWidth(sample.image),
@@ -348,7 +348,7 @@ enum ModelStillEncoding {
         files = []
       }
       let timestamp = frame.timestamp - (origin ?? frame.timestamp)
-      var metadata = CaptureFrame(
+      var metadata = Capture.CaptureFrame(
         index: index, timestamp: timestamp,
         transform: frame.transform, intrinsics: frame.intrinsics,
         imageWidth: width, imageHeight: height, trackingState: frame.tracking, depth: raw,
