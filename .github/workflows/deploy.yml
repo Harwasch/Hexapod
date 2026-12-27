@@ -59,6 +59,10 @@ on:
         description: target=scene-room only; time scan start after the room and services stop on their own (no deploy)
         type: boolean
         default: false
+      skip_staging_gate:
+        description: Emergency only; deploy a commit the test copy has not run (REQUIRE_STAGING)
+        type: boolean
+        default: false
   # provision.yml calls this workflow rather than repeating its steps: there is one
   # deploy, described in one place, whoever starts it. `workflow_call` cannot take a
   # `choice`, so `target` is a string here and the two `if:` comparisons below accept
@@ -103,9 +107,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # With the REQUIRE_STAGING variable set to true, production takes only a commit that
+  # deploy-staging.yml deployed successfully first (docs/OPERATIONS.md § Test copy).
+  # Unset, this passes: the gate is off until the test copy exists.
+  staging-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: This commit ran on the test copy
+        env:
+          REQUIRED: ${{ vars.REQUIRE_STAGING }}
+          SKIP: ${{ inputs.skip_staging_gate || false }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ "$REQUIRED" != "true" ]; then echo "test copy gate off"; exit 0; fi
+          if [ "$SKIP" = "true" ]; then echo "::warning::test copy gate skipped by hand"; exit 0; fi
+          ok=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy-staging.yml/runs?head_sha=${SHA}&status=success&per_page=1" --jq '.total_count')
+          if [ "${ok:-0}" -lt 1 ]; then
+            echo "::error::${SHA} has not been deployed to the test copy. Run 'Deploy test copy' on this branch first."
+            exit 1
+          fi
+          echo "test copy ran ${SHA}"
+
   # LiveKit room + scene services (hex-scene-room, hex-scene-services). Not part of
   # `everything`: it is released first, on its own, before the API that mints its grants.
   scene-room:
+    needs: staging-gate
     if: inputs.target == 'scene-room'
     uses: ./.github/workflows/scene-room.yml
     with:
@@ -119,6 +147,7 @@ jobs:
 
   api:
     name: API and worker · Fly.io
+    needs: staging-gate
     if: inputs.target == 'everything' || inputs.target == 'api' || inputs.target == 'preflight'
     runs-on: ubuntu-latest
     steps:
@@ -311,8 +340,8 @@ jobs:
 
   web:
     name: Web · Cloudflare Pages
-    needs: api
-    if: always() && !cancelled() && (inputs.target == 'web' || (inputs.target == 'everything' && needs.api.result == 'success'))
+    needs: [staging-gate, api]
+    if: always() && !cancelled() && needs.staging-gate.result == 'success' && (inputs.target == 'web' || (inputs.target == 'everything' && needs.api.result == 'success'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
