@@ -18,4 +18,10 @@ ENV PATH="/app/tools/live/.venv/bin:$PATH" PYTHONUNBUFFERED=1 \
     OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=1
 USER scene
 RUN python -c "import agent.room, buildup.worker, change.worker, refine, supervisor, vision.worker"
+# Use the runtime user's cache and the same size and digest checks as a cold start.
+ARG BAKE_LIVE_PEOPLE=0
+ARG LIVE_PEOPLE_MODELS
+RUN if [ "$BAKE_LIVE_PEOPLE" = "1" ]; then \
+        python -c 'from movers.detector import weights; weights("nano")'; \
+    fi
 CMD ["python", "-m", "supervisor"]

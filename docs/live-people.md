@@ -10,17 +10,34 @@ replay and non-bridge hub path are independent.
 
 ## Deployment
 
-Rebuild the scene image with the committed lock. Its existing `--group vision`
-includes CPU ONNX Runtime 1.26.0 and FlatBuffers 25.12.19, about 51 MiB installed
-on Linux x86-64 before image compression. There is no extra service, GPU call,
-API change or VM resize. On first eligible video the change worker fetches Nano
-in the background. Allow HTTPS to Hugging Face and its file CDN, or prefill as
-the runtime user with `python -c 'from movers.detector import weights; weights("nano")'`
-from `tools/live` (103 MiB more if baked in). The cache lives under
-`~/.cache/tapo-bridge-tools/people`. The downloader reserves 2 GiB free, checks
-the byte count and SHA-256 before atomic rename and verifies again on reuse.
-After a digest error remove the bad cache file. An unavailable detector backs
-off for a minute. Unset the flag and restart to disable.
+For a deployment that starts without a model download, pass
+`--build-arg BAKE_LIVE_PEOPLE=1` when building the scene-services image.
+From the repository root the equivalent local build is
+
+```sh
+docker build -f infra/scene.Dockerfile --build-arg BAKE_LIVE_PEOPLE=1 .
+```
+
+The builder needs HTTPS access to Hugging Face and its file CDN. The image
+gains 108,074,865 bytes (about 103 MiB before compression) for Nano. The existing
+`--group vision` already includes CPU ONNX Runtime and FlatBuffers. No extra
+service, GPU or VM resize is needed.
+
+Set `LIVE_PEOPLE=1` at runtime to enable detection. The build argument defaults
+to `0` and never enables detection by itself. Without bundled weights, an enabled
+worker needs outbound HTTPS on the first eligible video after a cache miss.
+Unset `LIVE_PEOPLE` and restart to disable detection.
+
+Build and runtime both use `~/.cache/worldops/models/nano.onnx` under the
+image's non-root user. To change the directory, pass
+`--build-arg LIVE_PEOPLE_MODELS=<directory>` and set the same
+`LIVE_PEOPLE_MODELS` environment variable at runtime. Choose a directory the
+runtime user can write. A volume mounted over the directory hides bundled weights.
+
+The downloader reserves 2 GiB free and checks the byte count and SHA-256
+before atomic rename. A mismatch fails the build. The worker verifies the file
+again on reuse and backs off for a minute on failure. Replace a corrupt image
+or remove the bad cache file before retrying.
 
 All three FP32 exports are Apache-2.0 according to their respective ONNX
 Community model cards. [Roboflow's model](https://huggingface.co/Roboflow/rf-detr-nano)
