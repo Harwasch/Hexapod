@@ -262,9 +262,14 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
     from: T.Vector3;
     base: Offset | null;
     pointerId: number;
+    moved: boolean;
   } | null = null;
+  // How far a press may wander and still be a tap: a finger wobbles more than a mouse.
+  let slop = 5;
+  const wandered = (e: MouseEvent) => start.distanceTo(new T.Vector2(e.clientX, e.clientY)) > slop;
   function pointer(e: PointerEvent) {
     start.set(e.clientX, e.clientY);
+    slop = e.pointerType === "mouse" ? 5 : 12;
     if (!group.visible || !selected || !editable() || e.button !== 0) return;
     const target = hit(e);
     if (target?.object.parent?.name !== selected) return;
@@ -279,6 +284,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
       from: target.point.clone(),
       base: current(row).offset,
       pointerId: e.pointerId,
+      moved: false,
     };
     stageEl.dataset.dragging = "true";
     window.addEventListener("pointermove", move);
@@ -287,6 +293,8 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
   }
   function move(e: PointerEvent) {
     if (drag?.pointerId !== e.pointerId) return;
+    if (!drag.moved && !wandered(e)) return;
+    drag.moved = true;
     ray.setFromCamera(ndc(e), camera);
     const at = ray.ray.intersectPlane(drag.plane, new T.Vector3());
     if (!at || at.distanceTo(camera.position) > 60) return;
@@ -294,7 +302,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
   }
   function drop(e: PointerEvent) {
     if (drag?.pointerId !== e.pointerId) return;
-    const changed = start.distanceTo(new T.Vector2(e.clientX, e.clientY)) > 5;
+    const changed = drag.moved;
     drag = null;
     delete stageEl.dataset.dragging;
     window.removeEventListener("pointermove", move);
@@ -303,12 +311,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
     if (!changed) steps.pop();
   }
   function pick(e: MouseEvent) {
-    if (
-      !group.parent ||
-      !group.visible ||
-      start.distanceTo(new T.Vector2(e.clientX, e.clientY)) > 5
-    )
-      return;
+    if (!group.parent || !group.visible || wandered(e)) return;
     const found = hit(e);
     if (robots.picking()) {
       if (found) {

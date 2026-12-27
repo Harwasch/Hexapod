@@ -1,6 +1,12 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, test, vi } from "vitest";
+import { SensorPanel } from "./SensorPanel";
+import type { Sensor } from "./room";
+import type { Context } from "./layers/layer";
 import type { Snapshot } from "./store";
 
+const refreshProjection = vi.fn();
 const previewMesh = vi.fn();
 const receive = vi.fn();
 const reset = vi.fn();
@@ -28,9 +34,11 @@ vi.mock("livekit-client", () => {
   };
 });
 vi.mock("./stage", () => ({
-  stage: () => ({
+  stage: (_host: unknown, _state: unknown, _preview: unknown, _api: unknown, options: Context) => ({
+    cameraSource: options.cameraSource,
     surfaces: { receive, reset, disconnected: vi.fn(), place: vi.fn() },
     previewMesh,
+    refreshProjection,
     packet: () => undefined,
     leave: () => undefined,
     join: () => undefined,
@@ -47,9 +55,19 @@ const { forgetPrefetched, prefetchLod } = await import("./prefetch");
 const scene = { id: "one", name: "Studio", createdAt: "2026-12-19T13:00:00Z", version: 7 };
 const snapshot = { scene, sensors: [], elements: [], events: [] } as unknown as Snapshot;
 
-function serve(head: object, sensors: object[] = []) {
-  const request = vi.fn((url: string) => {
+function serve(
+  head: object,
+  sensors: object[] = [],
+  offer?: boolean | ((signal?: AbortSignal | null) => Promise<Response>),
+) {
+  const request = vi.fn((url: string, init?: RequestInit) => {
     const path = new URL(url, "http://x").pathname.replace("/api/v1/scenes/one", "");
+    if (path.endsWith("/browser-camera")) {
+      if (typeof offer === "function") return offer(init?.signal);
+      return Promise.resolve(
+        offer === undefined ? new Response(null, { status: 404 }) : Response.json({ test: offer }),
+      );
+    }
     if (path === "/token") return Promise.resolve(Response.json({ url: "wss://room", token: "t" }));
     if (path === "/snapshot") return Promise.resolve(Response.json(snapshot));
     if (path === "/lod") return Promise.resolve(new Response(null, { status: 404 }));
@@ -214,3 +232,150 @@ test("only the connected sensor may supply bundled preview geometry", async () =
     session.dispose();
   }
 });
+
+const browser = {
+  id: "b",
+  name: "Simulated",
+  kind: "browser",
+  simulated: true,
+  calibration: {
+    version: 1,
+    method: "manual",
+    createdAt: scene.createdAt,
+    pose: [0, 0, 0, 0, 0, 0, 1],
+  },
+};
+
+test("browser thumbnails replay independently of projection access and only bridges say Live only", async () => {
+  serve(scene, [
+    browser,
+    { id: "t", name: "Simulated bridge", simulated: true, kind: "tapo", bridge: true },
+  ]);
+  let roster: Sensor[] = [];
+  const session = join(
+    document.createElement("div"),
+    snapshot,
+    (_, sensors) => {
+      roster = sensors;
+    },
+    vi.fn(),
+  );
+  try {
+    await vi.waitFor(() => expect(roster).toHaveLength(2));
+    for (const sensor of roster) {
+      const bridge = sensor.id === "t";
+      expect.soft(sensor.replayable).toBe(!bridge);
+      // The label is known even before a replay buffer is ready.
+      const panel = renderToStaticMarkup(
+        createElement(SensorPanel, {
+          sensor: { ...sensor, replayable: undefined },
+          members: [sensor],
+          cursor: Date.now(),
+          session,
+          editing: false,
+          edit: vi.fn(),
+          hidden: false,
+        }),
+      );
+      expect.soft(panel).toContain(bridge ? "Live only" : "Replay");
+    }
+  } finally {
+    session.dispose();
+  }
+});
+
+test("browser access is checked once per minute across roster polls, including denials and errors", async () => {
+  vi.useFakeTimers();
+  const offer = vi
+    .fn<() => Promise<Response>>()
+    .mockResolvedValueOnce(Response.json({ test: false }))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockRejectedValueOnce(new Error("offline"));
+  const request = serve(scene, [browser], offer);
+  const session = join(document.createElement("div"), snapshot, vi.fn(), vi.fn());
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    const source = (session.view as unknown as Context).cameraSource!;
+    const person = { identity: "sensor:b", sid: "first" };
+    listeners.get("TrackSubscribed")?.({ kind: "video", getRTCStatsReport: vi.fn() }, null, person);
+    const data = new TextEncoder().encode(
+      JSON.stringify({ fixed: true, level: "Watch", simulated: true }),
+    );
+    listeners.get("DataReceived")?.(data, person, null, "budget");
+    expect(source("b")).toBeDefined();
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(reads(request, "/sensors")).toBe(30);
+    expect(offer).toHaveBeenCalledOnce();
+    expect(source("b")).toBeDefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(offer).toHaveBeenCalledTimes(2);
+    expect(source("b")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(offer).toHaveBeenCalledTimes(3);
+    expect(source("b")).toBeUndefined();
+  } finally {
+    session.dispose();
+    vi.useRealTimers();
+  }
+});
+
+test("browser membership changes supersede pending checks, and closing cancels the last one", async () => {
+  vi.useFakeTimers();
+  const sensors = [browser, { ...browser, id: "c" }];
+  const signals: (AbortSignal | null | undefined)[] = [];
+  serve(scene, sensors, (signal) => {
+    signals.push(signal);
+    return new Promise<Response>((_, reject) => {
+      signal?.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
+    });
+  });
+  const session = join(document.createElement("div"), snapshot, vi.fn(), vi.fn());
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    sensors.reverse();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(signals).toHaveLength(1);
+    sensors.pop();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(signals).toHaveLength(2);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
+  } finally {
+    session.dispose();
+    vi.useRealTimers();
+  }
+  expect(signals[1]?.aborted).toBe(true);
+});
+
+test.each([undefined, true, false])(
+  "browser projection follows the place offer (%s) and requires a stationary publisher",
+  async (offer) => {
+    const reads = serve(scene, [browser], offer);
+    const session = join(document.createElement("div"), snapshot, vi.fn(), vi.fn());
+    try {
+      await vi.waitFor(() =>
+        expect(reads).toHaveBeenCalledWith(
+          expect.stringMatching(/\/places\/one\/browser-camera$/),
+          expect.anything(),
+        ),
+      );
+      const source = (session.view as unknown as Context).cameraSource!;
+      const person = { identity: "sensor:b", sid: "first" };
+      const subscribe = () => listeners.get("TrackSubscribed")?.({ kind: "video" }, null, person);
+      refreshProjection.mockClear();
+      subscribe();
+      expect(refreshProjection).toHaveBeenCalledOnce();
+      expect(source("b")).toBeUndefined();
+      const data = new TextEncoder().encode(
+        JSON.stringify({ fixed: true, level: "Watch", simulated: true }),
+      );
+      listeners.get("DataReceived")?.(data, person, null, "budget");
+      expect(!!source("b")).toBe(offer !== undefined);
+      listeners.get("ParticipantDisconnected")?.(person);
+      subscribe();
+      expect(source("b")).toBeUndefined();
+    } finally {
+      session.dispose();
+    }
+  },
+);

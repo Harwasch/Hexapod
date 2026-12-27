@@ -8,9 +8,9 @@ on:
         type: string
         default: ""
       check:
-        description: "upload = phone key smoke (writes a test upload); before/access = read-only release check; sim = robot physics of each place"
+        description: "upload = phone key smoke (writes a test upload); before/access = read-only release check; web = public pages; sim = robot physics of each place"
         type: choice
-        options: [upload, before, access, sim]
+        options: [upload, before, access, web, sim]
         default: upload
 
 permissions:
