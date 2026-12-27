@@ -47,16 +47,11 @@ TOPIC = "geometry.v1"
 KEY_MS = 330
 #: New keyframes per window, and how many of the previous window's it repeats.
 STEP, OVERLAP = 5, 3
-#: Older keyframes a window may also repeat, so a track that comes back to a view is held
-#: to where it first saw it. 0: only the last window's.
-ANCHORS = 0
-#: An older view helps while it still overlaps the newest: this near, within 40 degrees.
-ANCHOR_M, ANCHOR_COS = 1.5, 0.766
 #: Longer side of the frames sent to the GPU (DA3's processing size is about 504).
 MODEL_SIDE = 518
 #: About 20 s of keyframes, far past any GPU wait.
 PENDING = 64
-#: A first reply slower than this waited for the GPU to start (warm ones take 2-4 s).
+#: A first reply slower than this waited for the GPU to start (warm ones take about 1 s).
 COLD_S = 6.0
 
 Remote = Callable[[list[bytes], bool], Awaitable[bytes]]
@@ -82,10 +77,6 @@ class Browser:
     # Keyframes no window has taken yet, and the last ones a window placed.
     pending: deque[Key] = field(default_factory=lambda: deque(maxlen=PENDING))
     tail: list[Key] = field(default_factory=list)
-    overlap: int = OVERLAP
-    anchors: int = ANCHORS
-    # Placed keyframes the track still knows, for `anchored`.
-    placed: dict[int, Key] = field(default_factory=dict)
     color: str = "bt601-video"
     warmed: bool = False
     last_key: int = 0
@@ -104,34 +95,7 @@ class Browser:
             pick = np.arange(STEP)
         fresh = [self.pending[i] for i in pick]
         self.pending.clear()
-        return self.anchored() + self.tail + fresh
-
-    def anchored(self) -> list[Key]:
-        """Up to `anchors` placed keys that saw what the newest one sees, oldest first."""
-        cameras = self.track.cameras
-        if not self.anchors or not self.tail or self.tail[-1].ms not in cameras:
-            return []
-        now = cameras[self.tail[-1].ms]
-        first = self.tail[0].ms
-        near = [
-            ms
-            for ms, c in cameras.items()
-            if ms < first
-            and ms in self.placed
-            and np.linalg.norm(c[:3, 3] - now[:3, 3]) < ANCHOR_M
-            and c[:3, 2] @ now[:3, 2] > ANCHOR_COS
-        ]
-        if not near:
-            return []
-        pick = np.linspace(0, len(near) - 1, min(self.anchors, len(near))).round().astype(int)
-        return [self.placed[ms] for ms in np.array(sorted(near))[pick].tolist()]
-
-    def took(self, keys: list[Key]) -> None:
-        """The window placed: hold its end for the next overlap, all of it for anchors."""
-        self.tail = keys[-self.overlap :]
-        if self.anchors:
-            self.placed |= {k.ms: k for k in keys}
-            self.placed = {ms: k for ms, k in self.placed.items() if ms in self.track.cameras}
+        return self.tail + fresh
 
     def estimating(self) -> bool:
         return self.camera.scanning and not self.own_pose and not self.fixed
@@ -228,7 +192,7 @@ class Vision:
                 return
             await self.place(sid, b, keys, result)
             # Only now: after a lost window the next one still overlaps the track.
-            b.took(keys)
+            b.tail = keys[-OVERLAP:]
         except Exception as error:  # noqa: BLE001 - one lost window never stops the track
             logger.warning("Vision window failed (%s)", type(error).__name__)
         finally:
@@ -338,7 +302,7 @@ def modal_remote(scene: str) -> Callable[[], Awaitable[Remote]]:
                 raise RuntimeError("Live GPU budget closed")
             began = time.monotonic()
             try:
-                result: bytes = await vision.window.remote.aio(jpegs, metric)
+                result: bytes = await vision.window.remote.aio(jpegs, metric, False)
             except Exception as error:
                 await budget.settle(meter.finish(began, time.monotonic()))
                 raise RuntimeError("Vision accelerator unavailable") from error

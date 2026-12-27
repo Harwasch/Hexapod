@@ -54,7 +54,7 @@ class Vision:
         self.metric = DepthAnything3.from_pretrained(METRIC).to("cuda").eval()
 
     @modal.method()
-    def window(self, jpegs: list[bytes], metric: bool, ray: bool = True) -> bytes:
+    def window(self, jpegs: list[bytes], metric: bool, ray: bool = False) -> bytes:
         """npz: depth [N,h,w], extrinsics [N,3,4] OpenCV w2c, intrinsics [N,3,3] at that
         resolution, and with `metric` every frame's metres [N,h',w'] and the metric
         model's unscaled output (`metric_raw`, metres x 300 / focal). Depth is every
@@ -69,9 +69,9 @@ class Vision:
         frames = [np.asarray(Image.open(io.BytesIO(b)).convert("RGB")) for b in jpegs]
         clock.append(time.monotonic())
         with self.torch.inference_mode():
-            # Cameras from the ray head, not the camera decoder: the README calls it more
-            # accurate, and the rays come from the same head as the depth, so translation
-            # and depth should share one unit (vision.bench --diagnose checks it).
+            # Cameras from the camera decoder. The README calls the ray head (`ray`) more
+            # accurate, but on a real 5.9 m office walk at live speed it was worse (12-14 cm
+            # of position error, against 10-12 cm, three runs each) and slower.
             p = self.multi.inference(frames, use_ray_pose=ray)
             depth, k = np.asarray(p.depth), np.asarray(p.intrinsics, np.float32)
             small = depth[:, ::KEEP, ::KEEP].astype(np.float16)
