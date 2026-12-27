@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { ArrowLeft, ScanLine, WifiOff } from "lucide-react";
 import { ProductHeader } from "@/shared/ProductHeader";
 import { useSettings } from "@/state/settings";
+import { customerToken, restore } from "./account";
 import { failure, type Failure } from "./api";
 import { loadRoomView, openSnapshot, prefetchLod, warmSplats } from "./prefetch";
 import { SignIn } from "./SignIn";
@@ -21,7 +22,9 @@ function subscribe(change: () => void) {
 
 function Route({ id, retry }: { id: string; retry: () => void }) {
   const [error, setError] = useState<Failure | null>(() =>
-    import.meta.env.PROD && !useSettings.getState().writeToken.trim() ? "token" : null,
+    import.meta.env.PROD && !useSettings.getState().writeToken.trim() && !customerToken()
+      ? "token"
+      : null,
   );
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   useEffect(() => {
@@ -93,4 +96,8 @@ export function App() {
 }
 
 const root = document.getElementById("root");
-if (root) createRoot(root).render(<App />);
+// A session from an earlier visit first, so a signed-in customer never sees Sign in.
+if (root)
+  void restore()
+    .catch(() => false)
+    .then(() => createRoot(root).render(<App />));

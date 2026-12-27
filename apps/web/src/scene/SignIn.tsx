@@ -1,7 +1,8 @@
 import type { components } from "@twin/contracts";
 import { useEffect, useState } from "react";
-import { QrCode, RotateCw, Smartphone } from "lucide-react";
+import { Mail, QrCode, RotateCw, Smartphone } from "lucide-react";
 import { useSettings } from "@/state/settings";
+import { ageNeeded, confirmAge, customerSignIn, sendCode, verifyCode } from "./account";
 import { browserPairing, clock, left, qrImage, type Challenge } from "./pairing";
 
 function remember(token: unknown, retry: () => void) {
@@ -81,12 +82,121 @@ function BrowserCode({ retry }: { retry: () => void }) {
   );
 }
 
+function field(form: FormData, name: string): string {
+  const value = form.get(name);
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function EmailCode({ retry }: { retry: () => void }) {
+  const [email, setEmail] = useState("");
+  const [sent, setSent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [age, setAge] = useState(ageNeeded);
+  async function answer(yes: boolean) {
+    setBusy(true);
+    try {
+      await confirmAge(yes);
+      if (yes) retry();
+      else {
+        setAge(0);
+        setSent(false);
+      }
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (age)
+    return (
+      <div className="sign-age">
+        <button disabled={busy} onClick={() => void answer(true)}>
+          I&apos;m {age} or older
+        </button>
+        <button className="sign-method" disabled={busy} onClick={() => void answer(false)}>
+          I&apos;m under {age}
+        </button>
+      </div>
+    );
+  async function submit(form: FormData) {
+    setBusy(true);
+    setFailed(false);
+    try {
+      if (!sent) {
+        const value = field(form, "email");
+        await sendCode(value);
+        setEmail(value);
+        setSent(true);
+      } else {
+        await verifyCode(email, field(form, "code"));
+        if (ageNeeded()) setAge(ageNeeded());
+        else retry();
+      }
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit(new FormData(event.currentTarget));
+      }}
+    >
+      {sent ? (
+        <input
+          key="code"
+          aria-label="Code"
+          name="code"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          aria-invalid={failed}
+          required
+        />
+      ) : (
+        <input
+          key="email"
+          aria-label="Email"
+          name="email"
+          type="email"
+          autoComplete="email"
+          aria-invalid={failed}
+          required
+        />
+      )}
+      <button disabled={busy}>{sent ? "Sign in" : <Mail aria-label="Send code" />}</button>
+    </form>
+  );
+}
+
+type Method = "email" | "phone" | "token";
+
 export function SignIn({ retry }: { retry: () => void }) {
-  const [manual, setManual] = useState(() => new URLSearchParams(location.search).has("token"));
+  const [method, setMethod] = useState<Method>(() =>
+    new URLSearchParams(location.search).has("token")
+      ? "token"
+      : customerSignIn
+        ? "email"
+        : "phone",
+  );
+  const manual = method === "token";
+  const others = (["email", "phone", "token"] as const).filter(
+    (m) => m !== method && (m !== "email" || customerSignIn),
+  );
+  const labels: Record<Method, string> = {
+    email: "Use email",
+    phone: "Use phone",
+    token: "Use token",
+  };
   return (
     <section className="scene-prompt sign-in">
       <h1>Sign in</h1>
-      {manual ? (
+      {method === "email" ? (
+        <EmailCode retry={retry} />
+      ) : manual ? (
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -105,9 +215,11 @@ export function SignIn({ retry }: { retry: () => void }) {
       ) : (
         <BrowserCode retry={retry} />
       )}
-      <button className="sign-method" onClick={() => setManual(!manual)}>
-        {manual ? "Use phone" : "Use token"}
-      </button>
+      {others.map((m) => (
+        <button key={m} className="sign-method" onClick={() => setMethod(m)}>
+          {labels[m]}
+        </button>
+      ))}
     </section>
   );
 }

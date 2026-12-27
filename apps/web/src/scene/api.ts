@@ -1,5 +1,6 @@
 import type { components } from "@twin/contracts";
 import { useSettings } from "@/state/settings";
+import { customerToken } from "./account";
 
 export type Failure = "token" | "missing" | "offline";
 export const apiBase = (import.meta.env.VITE_API_BASE_URL ?? "") + "/api/v1";
@@ -11,7 +12,7 @@ export function isBrowserSession() {
 }
 
 export function sceneHeaders(): Record<string, string> {
-  const token = useSettings.getState().writeToken.trim();
+  const token = customerToken() || useSettings.getState().writeToken.trim();
   return token ? { Authorization: "Bearer " + token } : {};
 }
 
