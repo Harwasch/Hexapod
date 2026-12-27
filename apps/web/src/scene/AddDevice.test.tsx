@@ -12,6 +12,10 @@ test.each([null, { test: true }, { test: false }])(
     try {
       render(<AddDevice id="room" paired={false} />);
       fireEvent.click(screen.getByText("Device"));
+      // jsdom lacks showModal. Mirror the browser opening the mounted dialog
+      // so its buttons participate in accessible role queries.
+      const dialog = screen.getByRole("dialog", { hidden: true });
+      if (!HTMLDialogElement.prototype.showModal) dialog.setAttribute("open", "");
       await act(() => reply);
       expect(request).toHaveBeenCalledWith("room", expect.any(AbortSignal));
       const browser = screen.queryByRole("button", { name: /^Browser/ });
