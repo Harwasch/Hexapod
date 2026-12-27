@@ -385,7 +385,7 @@ enum ModelStillEncoding {
         try bundle.append(metadata)
       }
       // Named only once the frame that references them is in the log.
-      segments?.closed(files.map(\.name))
+      segments?.closed(files.map(\.name), frame: metadata)
       // Never wait on scoring, encoding or the network. Keep at most the
       // current scorer and one possible peak alive alongside the recorder.
       if let live = segments, shouldOfferScanPhoto(metadata, model: model, recordVideo: recordVideo,

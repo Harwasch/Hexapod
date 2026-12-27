@@ -101,10 +101,26 @@ actor LiveSegments {
     self.sleep = sleep
   }
 
-  /// The recorder names files once they are complete on disk.
-  nonisolated func closed(_ names: [String]) {
+  /// The recorder names files once they are complete on disk, with the frame they belong to.
+  nonisolated func closed(_ names: [String], frame: CaptureFrame? = nil) {
     let names = names.filter(Self.eligible)
-    Task { await self.enqueue(names) }
+    Task {
+      if let frame { await self.track(frame) }
+      await self.enqueue(names)
+    }
+  }
+
+  /// The latest frames with depth, 0.1 s apart. The frame log only travels after Stop, so a
+  /// photo carries their poses: a build during the scan can then use their depth too.
+  private var recent: [CaptureFrame] = []
+  static let recentFrames = 12
+  static let maxSidecar = 16_000
+
+  func track(_ frame: CaptureFrame) {
+    guard frame.trackingState == "normal", frame.depth != nil else { return }
+    if let last = recent.last, frame.timestamp - last.timestamp < 0.1 { return }
+    recent.append(frame)
+    if recent.count > Self.recentFrames { recent.removeFirst() }
   }
 
   func enqueue(_ names: [String]) {
@@ -120,11 +136,19 @@ actor LiveSegments {
     struct Metadata: Encodable {
       let frame: CaptureFrame
       let sha256: String
+      var between: [CaptureFrame]?
     }
     guard acceptsPhotos, !stopped, frame.trackingState == "normal", frame.depth != nil,
-      !jpeg.isEmpty, jpeg.count < 8 << 20,
-      let metadata = try? JSONEncoder().encode(Metadata(frame: frame, sha256: UploadDiff.digest(jpeg)))
+      !jpeg.isEmpty, jpeg.count < 8 << 20
     else { return }
+    var sidecar = Metadata(frame: frame, sha256: UploadDiff.digest(jpeg),
+      between: recent.filter { $0.index != frame.index })
+    guard var metadata = try? JSONEncoder().encode(sidecar) else { return }
+    if metadata.count > Self.maxSidecar {
+      sidecar.between = nil
+      guard let bare = try? JSONEncoder().encode(sidecar) else { return }
+      metadata = bare
+    }
     let stem = String(format: "photo_%08d", frame.index)
     var items: [Item] = []
     var data = Data()

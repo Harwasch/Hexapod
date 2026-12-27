@@ -835,6 +835,28 @@ def phone_frames(ctx: StageContext) -> StageOutcome:
     return replace(outcome, metrics={**outcome.metrics, "lidarFrames": saved})
 
 
+@stage_impl(
+    "live_frames",
+    consumes=("upload",),
+    produces=(FRAMES, SOURCE_META, FRAMES_META, LIDAR),
+    summary="phone_frames for a scan still being recorded: the photos and LiDAR sent so far",
+)
+def live_frames(ctx: StageContext) -> StageOutcome:
+    import fill_depth
+
+    kept, log = arkit_ingest.live_frames(ctx)
+    names = [
+        frame["name"] for frame in json.loads(ctx.output(FRAMES_META.name).read_text())["frames"]
+    ]
+    saved = fill_depth.save_lidar(
+        ctx.work_dir / "capture-bundle", kept, names, ctx.output(LIDAR.name), log
+    )
+    return StageOutcome(
+        metrics={"frames": len(kept), "lidarFrames": saved, "logged": len(log)},
+        summary=f"{len(kept)} photos so far",
+    )
+
+
 #: `hdr`: `auto` tonemaps an HLG or PQ clip to 8-bit BT.709 before frames are taken;
 #: `off` takes them as they are.
 HDR_RULES: tuple[str, ...] = ("auto", "off")

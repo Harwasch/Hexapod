@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sqlite3
+import struct
 import subprocess
 import tempfile
 from collections import Counter
@@ -170,6 +171,55 @@ def normalize(ctx: StageContext) -> StageOutcome:
         metrics={"frames": len(images), "of": len(capture.frames), "select": "bounded"},
         summary=f"{len(images)} of {len(capture.frames)} bundle frames",
     )
+
+
+def live_frames(ctx: StageContext) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The photos a scan has sent so far, as `normalize` leaves an archive's: the kept
+    frames and every frame with LiDAR, whose planes are in `work_dir/capture-bundle`."""
+    live = ctx.input("upload") / bundle.LIVE_DIR
+    directory = ctx.work_dir / "capture-bundle"
+    if directory.exists():
+        shutil.rmtree(directory)
+    sent = bundle.live_photos(
+        sorted(live.glob("*.hexphoto")), sorted(live.glob("*.hexseg")), directory
+    )
+    chosen = select_frames(sent.photos, int(ctx.param("max_frames", bundle.MAX_PHONE_PHOTOS)))
+    if len(chosen) < MIN_TRACKED_FRAMES:
+        raise ValueError(f"only {len(chosen)} photos of this scan are usable yet")
+    log = renumber(sent.photos, chosen)
+    frames = ctx.output("frames")
+    records = []
+    for row, index in zip(log, chosen, strict=True):
+        name = bundle.frame_name(row["index"], ".jpg")
+        (frames / name).write_bytes(sent.jpegs[index])
+        size = row["imageWidth"], row["imageHeight"]
+        original = f"photo_{sent.photos[index]['index']:08d}.jpg"
+        records.append(
+            frame_meta.FrameRecord(
+                name=name, original=original, original_size=size, frame_size=size
+            ).to_dict()
+        )
+    platform = {
+        "value": "phone-photo",
+        "source": "live",
+        "evidence": "ARKit",
+        "platformEvidence": "claimed",
+    }
+    ctx.output("source_meta.json").write_text(
+        json.dumps({"format": "hex-capture-v1", "frames": len(log), "platform": platform}) + "\n"
+    )
+    document = {
+        "schema": "frames_meta/1",
+        "format": "hex-capture-v1",
+        "platform": platform,
+        "frames": records,
+        "arkit": log,
+        "locations": [],
+    }
+    ctx.output("frames_meta.json").write_text(json.dumps(document) + "\n")
+    # `save_lidar` pairs kept frames with the log by time, so both start at the same zero.
+    start = sent.photos[chosen[0]]["timestamp"]
+    return log, [{**row, "timestamp": row["timestamp"] - start} for row in sent.log]
 
 
 def _video(ctx: StageContext, capture: bundle.Bundle, frames: Path) -> tuple[list[int] | None, str]:
@@ -340,27 +390,22 @@ def seed_model(
     (output / "points3D.txt").write_text("")
 
 
-def tracked_model(
-    ctx: StageContext, frames: list[dict[str, Any]], output: Path, suffix: str
-) -> None:
+def tracked_model(frames: list[dict[str, Any]], output: Path, suffix: str) -> None:
     """The phone's own cameras as a COLMAP model without points: no features, no matching."""
-    seed = ctx.work_dir / "arkit-seed"
-    seed.mkdir(parents=True, exist_ok=True)
-    cameras, images = [], []
+    output.mkdir(parents=True, exist_ok=True)
+    cameras, images = [struct.pack("<Q", len(frames))], [struct.pack("<Q", len(frames))]
     for n, frame in enumerate(frames, 1):
         k = bundle.matrix(frame["intrinsics"], 3)
         rotation, translation = bundle.world_to_camera(bundle.matrix(frame["transform"], 4))
-        size = f"{frame['imageWidth']} {frame['imageHeight']}"
-        params = " ".join(str(float(v)) for v in (k[0, 0], k[1, 1], k[0, 2], k[1, 2]))
-        pose = " ".join(str(float(v)) for v in (*bundle.quaternion(rotation), *translation))
-        cameras.append(f"{n} PINHOLE {size} {params}\n")
-        images.append(f"{n} {pose} {n} {bundle.frame_name(frame['index'], suffix)}\n\n")
-    (seed / "cameras.txt").write_text("".join(cameras))
-    (seed / "images.txt").write_text("".join(images))
-    (seed / "points3D.txt").write_text("")
-    output.mkdir(parents=True, exist_ok=True)
-    convert = ["colmap", "model_converter", "--input_path", str(seed)]
-    ctx.run([*convert, "--output_path", str(output), "--output_type", "BIN"])
+        size = frame["imageWidth"], frame["imageHeight"]
+        lens = k[0, 0], k[1, 1], k[0, 2], k[1, 2]
+        cameras.append(struct.pack("<IiQQ4d", n, 1, *size, *lens))
+        pose = *bundle.quaternion(rotation), *translation
+        name = bundle.frame_name(frame["index"], suffix).encode()
+        images.append(struct.pack("<I7dI", n, *pose, n) + name + b"\0" + struct.pack("<Q", 0))
+    (output / "cameras.bin").write_bytes(b"".join(cameras))
+    (output / "images.bin").write_bytes(b"".join(images))
+    (output / "points3D.bin").write_bytes(struct.pack("<Q", 0))
 
 
 def _solve(
@@ -477,7 +522,7 @@ def pose(ctx: StageContext) -> StageOutcome:
     else:
         # A build while the scan still records: the phone's tracking is good to a few
         # centimetres at once, and solving takes longer than the texture.
-        tracked_model(ctx, tracked, out, suffix)
+        tracked_model(tracked, out, suffix)
         model, refinement = sfm.read_model(out), arkit_refine.empty_report("disabled")
         if model.registered != len(tracked):
             raise ValueError("the tracked cameras did not all reach the model")

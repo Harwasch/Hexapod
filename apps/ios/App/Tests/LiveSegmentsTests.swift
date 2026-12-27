@@ -300,6 +300,11 @@ func livePhotoRequiresServerSupport(server: Bool) async throws {
   var invalid = depthFrame(0)
   invalid.depth = nil
   await live.photo(invalid, jpeg: jpeg)
+  // Its own frame, one with depth, one too soon after it and one without depth.
+  var frames = [0, 5, 6, 7].map(depthFrame)
+  for (index, time) in [0, 0.5, 0.55, 0.9].enumerated() { frames[index].timestamp = time }
+  frames[3].depth = nil
+  for frame in frames { await live.track(frame) }
   await live.photo(depthFrame(0), jpeg: jpeg)
   try await drain(live, until: enabled ? 4 : 2)
   await live.stop()
@@ -315,10 +320,15 @@ func livePhotoRequiresServerSupport(server: Bool) async throws {
     #expect(try members(segment) == ["photo_00000000.jpg", "photo_00000000.json"])
     #expect(payload[512..<(512 + jpeg.count)] == jpeg)
     let json = payload.dropFirst(1536).prefix(while: { $0 != 0 })
-    struct Metadata: Decodable { let frame: Capture.CaptureFrame; let sha256: String }
+    struct Metadata: Decodable {
+      let frame: Capture.CaptureFrame
+      let sha256: String
+      let between: [Capture.CaptureFrame]
+    }
     let metadata = try JSONDecoder().decode(Metadata.self, from: Data(json))
     #expect(metadata.frame == depthFrame(0))
     #expect(metadata.sha256.count == 64)
+    #expect(metadata.between == [frames[1]])
   }
   #expect(try CaptureArchive.transportManifest(bundle: folder).manifest == manifest)
   #expect(await service.maxInFlight == 1)
