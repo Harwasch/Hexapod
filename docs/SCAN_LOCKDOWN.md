@@ -72,3 +72,15 @@ places to anyone.
 
 `tools/captures/fetch_capture.py`, `attach_sidecars.py` and `estimate_scale.py` read the API with
 `API_WRITE_TOKEN` from the environment. Without it they answer 401 in `compat` and `full`.
+
+## Phone sign-in
+
+The iPhone app signs in with an emailed code (Settings › Account) and then sends that sign-in
+instead of the shared phone key, so a customer's scans belong to their account. Without a sign-in
+it keeps using the shared key.
+
+- Install a build with sign-in, scan once signed in and once signed out, then set `full`.
+- Apple and Google stay hidden until Neon Auth holds both keys. Then set
+  `HEX_SIGN_IN_PROVIDERS: "google,apple"` in `apps/ios/project.yml` and build. Apple needs a
+  Services ID, a Team ID, a Key ID and its `.p8` key, entered in Neon Auth, not in this repo.
+- Neon returns those sign-ins to `/signed-in.html` on the website, which opens the app.

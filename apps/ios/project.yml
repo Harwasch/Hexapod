@@ -9,6 +9,10 @@ settings:
     HEX_API_PHONE_TOKEN: ""
     HEX_API_BASE_URL: https://twin-api.fly.dev
     HEX_WEB_BASE_URL: https://twin-web-f57.pages.dev
+    # Customer sign-in (public address). Must match CUSTOMER_AUTH_BASE_URL in fly.toml.
+    HEX_AUTH_BASE_URL: https://ep-dawn-sunset-b5g9uhqo.neonauth.c-7.us-east-2.aws.neon.tech/neondb/auth
+    # "google,apple" once Neon Auth holds both keys; never Google without Apple (App Store 4.8).
+    HEX_SIGN_IN_PROVIDERS: ""
     HEX_BUNDLE_ID: com.harwasch.hex
     PRODUCT_BUNDLE_IDENTIFIER: $(HEX_BUNDLE_ID)
     TARGETED_DEVICE_FAMILY: "1"
@@ -117,6 +121,8 @@ targets:
         HEX_API_PHONE_TOKEN: $(HEX_API_PHONE_TOKEN)
         HEX_API_BASE_URL: $(HEX_API_BASE_URL)
         HEX_WEB_BASE_URL: $(HEX_WEB_BASE_URL)
+        HEX_AUTH_BASE_URL: $(HEX_AUTH_BASE_URL)
+        HEX_SIGN_IN_PROVIDERS: $(HEX_SIGN_IN_PROVIDERS)
         NSMotionUsageDescription: Checks how steady the phone is so your scans come out sharp.
         NSCameraUsageDescription: Uses the camera and LiDAR to build a 3D model of the place you scan.
         NSMicrophoneUsageDescription: Listens only while you hold the talk button.

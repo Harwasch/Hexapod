@@ -271,6 +271,7 @@ def begin_bundle(
             payload,
             phone_settings=settings if request.state.api_credential == "phone" else None,
             device=device_hash(request),
+            owner=gate.creator(request),
         )
     )
 

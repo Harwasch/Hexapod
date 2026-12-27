@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models import Capture, CaptureFile, Job
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.enums import CaptureKind, CaptureStatus, UploadStatus
 from app.models.scene import Scene, SceneScan
 from app.schemas.capture import CaptureCreate, CaptureFileCreate, CaptureFileRead
@@ -32,6 +33,7 @@ def begin(
     *,
     phone_settings: Settings | None = None,
     device: str | None = None,
+    owner: uuid.UUID = FOUNDER_ACCOUNT_ID,
 ) -> Capture:
     # The client persists this UUID BEFORE its first request. A lost response must not
     # create a second capture. Transaction lock also covers simultaneous first requests.
@@ -74,7 +76,7 @@ def begin(
     value = payload.model_copy(
         update={"slug": slug, "metadata": {**payload.metadata, "bundleFormat": requested}}
     )
-    return captures.create_capture(db, value, scan_id=bundle_id, device=device)
+    return captures.create_capture(db, value, scan_id=bundle_id, device=device, owner=owner)
 
 
 def bind(db: Session, capture: Capture, device: str | None) -> None:

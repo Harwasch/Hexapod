@@ -195,6 +195,32 @@ CUSTOMER_ROUTES = [
     ("POST", _SCENE + "/agent/versions/{version}/restore"),
     ("POST", _SCENE + "/agent/rollback/{version}"),
     ("GET", _SCENE + "/sim/manifest"),
+    # Scanning with the phone app, signed in: the app sends the sign-in where it sent the
+    # shared phone key. New rows take the caller's account (creator below).
+    ("GET", V1 + "/sites"),
+    ("GET", V1 + "/sites/{site_id}"),
+    ("GET", V1 + "/captures/{capture_id}"),
+    ("GET", V1 + "/captures/{capture_id}/model.glb"),
+    ("GET", V1 + "/captures/{capture_id}/splat.ply"),
+    ("PUT", V1 + "/captures/{capture_id}/bundle-upload"),
+    ("POST", V1 + "/captures/{capture_id}/process-bundle"),
+    ("POST", V1 + "/captures/{capture_id}/files/{file_id}/abort"),
+    ("POST", V1 + "/captures/{capture_id}/files/{file_id}/complete"),
+    ("POST", V1 + "/captures/{capture_id}/files/{file_id}/parts"),
+    ("PUT", V1 + "/captures/bundles/{bundle_id}"),
+    ("POST", V1 + "/captures/bundles/{bundle_id}/diff"),
+    ("PUT", V1 + "/captures/bundles/{bundle_id}/segments/{segment_id}"),
+    ("POST", V1 + "/captures/bundles/{bundle_id}/segments/{segment_id}/complete"),
+    ("POST", V1 + "/places/phone"),
+    ("POST", V1 + "/places/phone/history"),
+    ("POST", V1 + "/places/phone/{scan_id}/match"),
+    ("POST", V1 + "/places/phone/{scan_id}/stop"),
+    ("GET", V1 + "/places/phone/{scan_id}/suggestion/thumbnail"),
+    ("POST", V1 + "/scenes/phone"),
+    ("POST", V1 + "/scenes/phone/{scan_id}/match"),
+    ("POST", V1 + "/scenes/phone/{scan_id}/stop"),
+    ("POST", _SCAN + "/events"),
+    ("POST", _SCAN + "/upload-progress"),
 ]
 #: Where a phone key, handoff token, Tapo code or browser session is worth presenting: the
 #: handlers of exactly these routes verify it. On any other route an unrecognised bearer is
@@ -284,9 +310,15 @@ _CUSTOMER = _compile(
 )
 #: What a customer starts that costs money, counted against their daily caps (services/usage.py).
 #: Counted once the route is allowed and its ids checked, whatever the handler answers.
+#: New scans are counted where they are made (places.start_phone), so a retry is free.
 _COSTLY: dict[usage.Kind, tuple[tuple[str, re.Pattern[str]], ...]] = {
-    "build": _compile([("POST", _SCENE + "/build"), ("POST", _SCAN + "/improve")]),
-    "scan": _compile([("POST", V1 + "/scenes/phone"), ("POST", V1 + "/places/phone")]),
+    "build": _compile(
+        [
+            ("POST", _SCENE + "/build"),
+            ("POST", _SCAN + "/improve"),
+            ("POST", V1 + "/captures/{capture_id}/process-bundle"),
+        ]
+    ),
 }
 #: All a customer reaches before the sign-up age check: who am I, say my age, or leave.
 _BEFORE_AGE = _compile(
@@ -317,7 +349,7 @@ SERVICE_SCOPES = {"live": _compile(_LIVE)}
 
 #: Path slots that name a row with an owner, and how to find it.
 _UUID_SLOTS = ("scene_id", "place_id", "scan_id", "capture_id", "site_id", "job_id", "asset_id")
-_SLOTS = (*_UUID_SLOTS, "slug")
+_SLOTS = (*_UUID_SLOTS, "slug", "bundle_id")
 
 
 def _uuid(value: object) -> uuid.UUID | None:
@@ -338,6 +370,15 @@ def owners_of(db: Session, params: dict[str, object]) -> list[tuple[str, uuid.UU
         ).first()
         if site is not None:
             found.append(("site_id", site.id, site.owner_id))
+    if bundle := _uuid(params.get("bundle_id")):
+        # A bundle's id is its scan's, and its capture is named after it.
+        scanned = db.scalar(
+            select(Scene.owner_id)
+            .join(SceneScan, SceneScan.scene_id == Scene.id)
+            .where(SceneScan.id == bundle)
+        )
+        stored = db.scalar(select(Capture.owner_id).where(Capture.slug == f"hex-{bundle}"))
+        found.extend(("bundle_id", bundle, who) for who in (scanned, stored) if who is not None)
     for slot in _UUID_SLOTS:
         value = _uuid(params.get(slot)) if slot in params else None
         if value is None:
@@ -592,6 +633,13 @@ def _check_owners(
 def caller_of(request: Request) -> Caller:
     caller = getattr(request.state, "caller", None)
     return caller if isinstance(caller, Caller) else Caller("anonymous", None)
+
+
+def creator(request: Request) -> uuid.UUID:
+    """The account a row made by this request belongs to: the signed-in customer's, else
+    the founder's (their keys, paired devices, and an open development checkout)."""
+    caller = caller_of(request)
+    return caller.owner_id if caller.kind == "customer" and caller.owner_id else FOUNDER_ACCOUNT_ID
 
 
 def _all_live_places(db: Session) -> list[uuid.UUID]:
