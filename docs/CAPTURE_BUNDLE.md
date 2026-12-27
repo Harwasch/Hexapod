@@ -677,6 +677,50 @@ Training at native 3840×2160 would lower the memory-bounded splat ceiling (L40S
 time per step. Until a bench says otherwise, train 4K bundles with
 `{"train": {"train_max_side": 2560}}` (2560×1440, L40S ceiling 9.7M).
 
+## Optional scan photos for Real
+
+On a v1 scan, **Upload scan photos** in advanced settings sets
+`hex.scan.phonePhotos` (Boolean, default false). Set `HEX_PHONE_PHOTOS=1` on
+both the API and worker to enable the server side. All other values disable it.
+The first successful ordinary live segment registration advertises support.
+Without both switches or without a live upload, the phone sends its usual
+bundle. The v2 shutter path stays separate.
+
+A background worker scores committed, normally tracked frames with raw
+depth and confidence. It uses PhoneTrain's 160-pixel Laplacian score, a
+rolling median blur gate, and strict peaks over two neighbours on each side.
+Each pick must be at least 4 cm or 4° from every previous pick. The budget
+refills at up to 200 views per four minutes, with at most two credits and a
+350-view ceiling. The measured cost of alternating photos with depth limits
+the refill rate. When fewer than 120 uploads are projected by four minutes,
+the phone abandons photos for that scan. An early manual Stop or a link
+slowdown can still leave a partial set. A busy encoder drops work.
+ARFrame supplies a pixel buffer, so Core Image encodes the selected
+unrotated camera buffer once as a full-size sRGB JPEG at quality 0.9.
+
+The [live photo segment](live-protocol.md#optional-scan-photos) references
+the original depth pair by frame index. No optional files enter the saved
+scan. HEVC, the frame log and the normal archive upload still follow at Stop.
+
+The `photo-mesh` normalizer accepts 120–350 complete photos. It checks
+the JPEG hash, decoding, sensor orientation and dimensions, exact frame
+metadata, tracking and depth references. Duplicate images or indices reject
+the set. After focus and frame limits, photos must cover each fifth of
+scan time and include at least 120 distinct views at PhoneTrain's relaxed
+3 cm or 3° gates. Normalize orders the original JPEGs by frame index and
+uses the archive's ARKit rows. It logs the selection or why video was used.
+A bad optional set leaves no images in the video path. Required archive
+integrity checks apply on both paths.
+
+For a four-minute 4K scan at 55 Mbit/s, budget 1,650 MB of HEVC plus
+actual losslessly compressed depth, confidence, logs and mesh. For example,
+100 kB per depth pair at 15 Hz adds 360 MB. With 200 JPEGs averaging 2 MB,
+the optional stream adds about 400 MB plus under 1 MB of typical sidecars
+and USTAR framing. That example goes from about 2.01 to 2.41 GB before
+other unchanged members, preview traffic and retries. These decimal units
+are planning assumptions. Measure JPEG sizes, depth compression, thermal
+load and completed photos per scan on device before rollout.
+
 ## Optional live preview export
 
 A bundle may contain `livesplat.ply`, referenced by the optional manifest field

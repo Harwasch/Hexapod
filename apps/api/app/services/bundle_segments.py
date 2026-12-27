@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
+import re
 import tarfile
 import uuid
 from collections.abc import Sequence
@@ -51,6 +53,31 @@ ARCHIVE_INCOMPLETE = "archive_incomplete"
 #: Capture metadata, set once and never cleared: this bundle takes full archives only.
 #: `rejectedBytes` is the size of the shortened archive that cannot be completed.
 FULL_ARCHIVE = "fullArchive"
+
+
+def photos_enabled() -> bool:
+    return os.getenv("HEX_PHONE_PHOTOS") == "1"
+
+
+def usable_photos(count: int) -> bool:
+    if not count or not photos_enabled():
+        return False
+    # API-only hosts need no pipeline installation for ordinary archive diffs.
+    from app.worker.pipeline_bridge import usable_photo_count
+
+    return usable_photo_count(count)
+
+
+def _photo_names(names: list[str]) -> bool:
+    return (
+        len(names) == 2
+        and re.fullmatch(r"photo_[0-9]{8}\.jpg", names[0]) is not None
+        and names[1] == names[0][:-4] + ".json"
+    )
+
+
+def is_photo(segment: BundleSegment) -> bool:
+    return _photo_names([m["path"] for m in segment.members])
 
 
 def ustar_size_of(sizes: Sequence[int]) -> int:
@@ -141,6 +168,10 @@ def register(
     if not upload_diff.owns_segments(db, bundle_id, device, phone=phone):
         raise NotFoundError("scan", bundle_id)
     names = [m.path for m in payload.members]
+    if any(name.startswith("photo_") for name in names) and (
+        not photos_enabled() or not _photo_names(names)
+    ):
+        raise InvalidInputError("phone photos disabled or invalid photo pair")
     if len(set(names)) != len(names) or RESERVED.intersection(names):
         raise InvalidInputError("segment members must be distinct archive members")
     if payload.bytes != ustar_size(payload.members) or payload.bytes > MAX_BYTES:
@@ -280,21 +311,28 @@ def bundle_of(capture: Capture) -> uuid.UUID | None:
         return None
 
 
-def members_for(db: Session, capture: Capture) -> list[tuple[uuid.UUID, str]]:
+def members_for(
+    db: Session, capture: Capture, *, photos: bool = False
+) -> list[tuple[uuid.UUID, str]]:
     """The live segments the worker places beside a bundle capture's archive.
 
     Only the installation that began the bundle: the same scope as the diff that told
     that phone it could leave these members out.
     """
     bundle_id = bundle_of(capture)
-    if bundle_id is None:
+    if bundle_id is None or (photos and not photos_enabled()):
         return []
     bound = db.get(CaptureDevice, capture.id)
-    return [
+    # Complete photos remain usable even if a diff timed out. A pinned
+    # photo never becomes a required archive member.
+    selected = [
         (segment.id, segment.storage_key)
         for segment in complete(db, bundle_id, bound.device_hash if bound else None)
-        if segment.promised
+        if (photos or segment.promised) and is_photo(segment) == photos
     ]
+    if photos and not usable_photos(len(selected)):
+        return []
+    return selected
 
 
 def archive_incomplete(error_type: str, error: str) -> bool:

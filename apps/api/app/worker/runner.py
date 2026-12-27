@@ -1419,6 +1419,11 @@ class JobSupervisor:
                 (key, f"{bundle_segments.LIVE_DIR}/{segment}.hexseg")
                 for segment, key in bundle_segments.members_for(db, capture)
             ]
+            if job.recipe == "photo-mesh":
+                wanted += [
+                    (key, f"{bundle_segments.LIVE_DIR}/{segment}.hexphoto")
+                    for segment, key in bundle_segments.members_for(db, capture, photos=True)
+                ]
         _end_transaction(db)
         began = time.monotonic()
         last_report = float("-inf")
@@ -1481,6 +1486,13 @@ class JobSupervisor:
                     try:
                         self._storage.download_file(key, path)
                     except Exception:
+                        if (
+                            path.parent == target / bundle_segments.LIVE_DIR
+                            and path.suffix == ".hexphoto"
+                        ):
+                            log.warning("worker: skipping unavailable phone photo %s", path.name)
+                            progress(downloaded, len(wanted))
+                            continue
                         # A lost diff reply can leave a full archive plus a
                         # redundant promise. Only normalize knows which members
                         # are missing. Keep ordinary and transient errors fatal.

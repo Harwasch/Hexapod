@@ -126,7 +126,8 @@
               if previewTask != nil, !LaunchMode.current.isUITest, let api = config.apiRoot,
                 !config.writeToken.isEmpty {
                 let live = LiveSegments(bundle: directory, bundleID: scanID, api: api,
-                  token: { APICredentials.token })
+                  token: { APICredentials.token },
+                  photos: !model && ScanPreferences.enabled(ScanPreferences.phonePhotos))
                 segments = live
                 await worker.upload(live)
               }

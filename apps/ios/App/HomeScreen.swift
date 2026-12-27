@@ -1114,6 +1114,7 @@ private struct ReconstructionStatus: View {
   @AppStorage(ScanPreferences.quality) private var qualityName = ScanQuality.fast.rawValue
   @AppStorage(ScanPreferences.improve) private var improving = false
   @AppStorage(ScanPreferences.stream) private var stream = true
+  @AppStorage(ScanPreferences.phonePhotos) private var phonePhotos = false
   @AppStorage(ScanPreferences.join) private var join = true
   @AppStorage(ScanPreferences.voice) private var voice = false
   @AppStorage(CameraExtras.mode) private var modeSwitch = false
@@ -1184,6 +1185,9 @@ private struct ReconstructionStatus: View {
       divider
       toggle("Live stream", "dot.radiowaves.left.and.right", HexStyle.teal, $stream)
         .accessibilityIdentifier("settings.stream")
+      divider
+      toggle("Upload scan photos", "photo.stack", HexStyle.teal, $phonePhotos)
+        .accessibilityIdentifier("settings.phonePhotos")
     }
   }
 

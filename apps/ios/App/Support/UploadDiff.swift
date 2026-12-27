@@ -34,6 +34,10 @@ enum UploadDiff {
     else { throw CaptureError.invalidFile }
     let data = try Data(contentsOf: url, options: .mappedIfSafe)
     guard data.count == Int(file.bytes) else { throw CaptureError.invalidFile }
+    return digest(data)
+  }
+
+  static func digest(_ data: Data) -> String {
     #if canImport(CryptoKit)
       return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     #else

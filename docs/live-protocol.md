@@ -379,6 +379,35 @@ Treat it as final and re-PUT `bundle-upload` with the same bundle id to
 restart on the same row. A different archive size also restarts it. Every
 bundle registration sweeps other stale uploads, so one cannot block the rest.
 
+### Optional scan photos
+
+With `HEX_PHONE_PHOTOS=1`, a successful segment registration response adds
+`X-Hex-Phone-Photos: 1`. An opted-in v1 recorder waits for this header on
+an ordinary registration before picking photos. No extra probe is required.
+
+One separate USTAR segment per view contains `photo_00000012.jpg` then
+`photo_00000012.json`, for example. The eight digits are the index in
+`frames.jsonl`. The JSON object has `frame` (the committed frame row with
+pose, intrinsics and references to the same indexed depth and confidence)
+and `sha256` (lowercase hex of the JPEG). Normal installation ownership,
+one-part upload and 8 MiB limits apply. The same uploader keeps one request
+in flight, idles after each transfer and retains only the latest waiting
+photo. At most one photo goes ahead of each queued depth batch. The
+first depth upload and first locally encoded photo establish whether the
+link can deliver at least 120 views over the planned four minutes. The
+picker follows the measured upload rate, allowing for depth and idle time.
+If the remaining budget becomes insufficient, the recorder stops sending
+photos for that scan. Stop discards unfinished photos.
+
+The archive diff pins only sets of 120–350 complete photos for rebuilds
+when enabled. Other sets expire with unused segments. Photos never appear
+in `have` or fill archive holes. After a failed diff, complete sets remain
+usable until the ordinary sweep. The worker applies the same count gate
+before downloading photos beside required segments as
+`live/<segment-id>.hexphoto` for `photo-mesh` only. Missing optional
+objects never trigger archive recovery. See the [selection and fallback
+rules](CAPTURE_BUNDLE.md#optional-scan-photos-for-real).
+
 ## Modeling worker extension
 
 Only the modeling harness may write `agent/*` elements, through an independently reviewed version commit or a rollback to a committed version. The reserved IDs are `agent:model:<key>` on `agent/shell`, `agent/big`, `agent/small` and `agent/movers`. Generic revision writes cannot use these IDs or layers. The retired `agent` slot and scripted objects stay hidden on replay.

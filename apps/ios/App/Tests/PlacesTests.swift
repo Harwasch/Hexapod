@@ -64,6 +64,9 @@ import Testing
   let defaults = try #require(UserDefaults(suiteName: id))
   defer { defaults.removePersistentDomain(forName: id) }
   #expect(ScanPreferences.build(in: defaults) == ScanBuild())
+  #expect(!ScanPreferences.enabled(ScanPreferences.phonePhotos, in: defaults))
+  defaults.set(true, forKey: ScanPreferences.phonePhotos)
+  #expect(ScanPreferences.enabled(ScanPreferences.phonePhotos, in: defaults))
   #expect(ScanPreferences.enabled(ScanPreferences.stream, in: defaults))
   defaults.set(false, forKey: ScanPreferences.stream)
   #expect(!ScanPreferences.enabled(ScanPreferences.stream, in: defaults))

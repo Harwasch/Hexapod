@@ -65,6 +65,7 @@ from alignment import (  # noqa: E402
     empty_site_context,
 )
 from artifacts import ArtifactRef, checksum_of  # noqa: E402
+from capture_bundle import usable_photo_count  # noqa: E402
 from cloud import (  # noqa: E402
     CALL_BOOK,
     AttemptLedger,
@@ -172,5 +173,6 @@ __all__ = [
     "run_cost",
     "sample_evenly",
     "tail_of",
+    "usable_photo_count",
     "with_rates",
 ]
