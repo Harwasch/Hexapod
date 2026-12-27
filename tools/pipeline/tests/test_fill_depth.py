@@ -125,8 +125,8 @@ def test_lidar_is_scaled_to_the_photo_depth(scene: Path) -> None:
     np.testing.assert_allclose(got.depth[hole], 1.02 * truth()[hole], atol=2e-3)
 
 
-@pytest.mark.parametrize("scale", [0.85, 1.15])
-def test_a_scan_whose_depths_disagree_is_left_alone(scene: Path, scale: float) -> None:
+@pytest.mark.parametrize("scale", [0.9, 1.1])
+def test_a_frame_whose_depths_disagree_is_left_alone(scene: Path, scale: float) -> None:
     photo = truth() * scale
     photo[20:50, 30:60] = 0
     got, report = run(scene, photo)
@@ -134,7 +134,7 @@ def test_a_scan_whose_depths_disagree_is_left_alone(scene: Path, scale: float) -
     np.testing.assert_array_equal(got.depth, photo.astype(np.float32))
 
 
-def test_a_scan_short_as_a_whole_is_filled_but_its_odd_frame_is_not(
+def test_a_frame_far_from_the_measured_scale_takes_the_lidar(
     scene: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     names = [f"frame_{i:08d}.jpg" for i in range(3)]
@@ -149,11 +149,14 @@ def test_a_scan_short_as_a_whole_is_filled_but_its_odd_frame_is_not(
         fill_depth.write_dmap(scene / f"depth{index:04d}.dmap", one)
         planes[f"{Path(name).stem}.depth"] = lidar_plane()
         planes[f"{Path(name).stem}.confidence"] = np.full((192, 256), 2, np.uint8)
-    report = fill_depth.fill(scene, scene, planes)
-    assert report["lidarFrames"] == 2
+    report = fill_depth.fill(scene, scene, planes, 0.93)
+    assert report["lidarFrames"] == 3 and report["lidarReplacedFrames"] == 1
     filled = fill_depth.read_dmap(scene / "depth0000.dmap").depth[20:50, 30:60]
     np.testing.assert_allclose(filled, 0.93 * truth()[20:50, 30:60], atol=2e-3)
-    assert not fill_depth.read_dmap(scene / "depth0002.dmap").depth[20:50, 30:60].any()
+    # Photo depth at the wrong scale: the LiDAR everywhere, at the scan's scale.
+    whole = fill_depth.read_dmap(scene / "depth0002.dmap")
+    np.testing.assert_allclose(whole.depth, 0.93 * truth(), atol=2e-2)
+    np.testing.assert_allclose(whole.depth[10:62, 10:86], 0.93 * truth()[10:62, 10:86], atol=2e-3)
 
 
 def test_unsure_far_and_edge_pixels_are_not_used(scene: Path) -> None:

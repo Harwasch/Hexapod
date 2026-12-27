@@ -190,7 +190,7 @@ def test_every_level_is_resized_by_the_lidar(
     with lidar.open("wb") as handle:
         np.savez(handle, none=np.zeros(1))
     ctx = dataclasses.replace(ctx, _inputs={**ctx._inputs, "lidar.npz": lidar})
-    size = {"factor": 1.1, "centre": [0.0, 0.0, 0.0]}
+    size = {"factor": 1.1, "reason": None, "centre": [0.0, 0.0, 0.0]}
     monkeypatch.setattr(true_scale, "measure", lambda poses, lidar: size)
     (tmp_path / "work").mkdir()
     outcome = mesh_lods.build(ctx)

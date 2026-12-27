@@ -268,10 +268,11 @@ def build(ctx: StageContext) -> StageOutcome:
         raise ValueError("only OpenMVS is enabled")
     ctx = live_payload.observe(ctx)
     focus = arkit_ingest.focus_of(ctx.param("focus"))
-    source = model_scan.openmvs(ctx)
+    size = _true_size(ctx)
+    known = size is not None and size["reason"] is None
+    source = model_scan.openmvs(ctx, 1 / size["factor"] if size is not None and known else None)
     out = ctx.output("real")
     work = ctx.work_dir
-    size = _true_size(ctx)
     if size is not None and size["factor"] != 1:
         true_scale.scale_obj(source, size["factor"], size["centre"])
     levels: list[dict[str, Any]] = []

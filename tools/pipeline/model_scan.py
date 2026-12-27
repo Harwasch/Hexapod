@@ -70,8 +70,10 @@ def _progress(ctx: StageContext, phase: str, done: int = 0, total: int = 1) -> N
     ctx.log(live.MODEL_TAG + json.dumps(payload))
 
 
-def openmvs(ctx: StageContext) -> Path:
+def openmvs(ctx: StageContext, measured: float | None = None) -> Path:
     """Dense depth, surface and texture; the final surface is `high.ply` in the work dir.
+
+    `measured`: the scan's size over the LiDAR's (`true_scale.py`), for the LiDAR fill.
 
     The defaults are model-reconstruct's. The scan build's faster path is these params:
 
@@ -154,7 +156,7 @@ def openmvs(ctx: StageContext) -> Path:
         ctx.run(command if index == 0 else [*command, "--max-threads", threads])
         if fill and index == 2:
             with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
-                report = fill_depth.fill(dense, ctx.input("poses"), lidar)
+                report = fill_depth.fill(dense, ctx.input("poses"), lidar, measured)
             ctx.log(f"lidar fill: {json.dumps(report)}")
     if not refine:
         (dense / "surface.ply").replace(dense / "high.ply")
