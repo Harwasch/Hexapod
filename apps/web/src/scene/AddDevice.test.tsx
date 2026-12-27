@@ -7,12 +7,12 @@ import { SignIn } from "./SignIn";
 test.each([null, { test: true }, { test: false }])(
   "Tapo stays available with browser camera offer %j",
   async (offer) => {
-    const request = vi.spyOn(api, "browserCamera").mockResolvedValue(offer);
+    const reply = Promise.resolve(offer);
+    const request = vi.spyOn(api, "browserCamera").mockReturnValue(reply);
     try {
       render(<AddDevice id="room" paired={false} />);
-      await act(async () => {
-        fireEvent.click(screen.getByText("Device"));
-      });
+      fireEvent.click(screen.getByText("Device"));
+      await act(() => reply);
       expect(request).toHaveBeenCalledWith("room", expect.any(AbortSignal));
       const browser = screen.queryByRole("button", { name: /^Browser/ });
       if (offer) expect(browser).toBeVisible();
