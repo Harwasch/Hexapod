@@ -335,6 +335,26 @@ class Settings(BaseSettings):
     # period (30 days), a grace longer than a cold start (10 min). A secret: logs redact it.
     queue_check_url: str | None = None
 
+    # --- Where builds run (app/services/build_dispatch.py, infra/modal/builds.py) -----
+    # `fly`: queueing a job starts the Fly worker machine, which runs builds one at a
+    # time. `modal`: queueing a job spawns one Modal CPU container per job (many at once);
+    # the Fly worker is not started. Research always stays on Fly.
+    build_runner: Literal["fly", "modal"] = "fly"
+    # The Modal app and function `modal` spawns (infra/modal/builds.py).
+    build_modal_app: str = "twin-builds"
+    build_modal_function: str = "run_build"
+    # The Modal environment it is deployed in; None is the workspace's default. A test
+    # copy uses its own (e.g. `staging`), never production's.
+    build_modal_environment: str | None = None
+    # Write finished models to object storage instead of their database row
+    # (app/services/blob_store.py). Code older than migration 0059 cannot read such a
+    # model, so turn it on only once a release that has it is staying.
+    preview_offload: bool = False
+    # A finished model kept in object storage (app/services/blob_store.py) is answered
+    # with a 307 to a short-lived bucket link instead of being streamed through the API.
+    # Off until the web viewer is checked against the bucket's CORS rule.
+    preview_redirect: bool = False
+
     api_host: str = "0.0.0.0"  # noqa: S104 - container default, documented in DEPLOYMENT.md
     api_port: int = 8000
 

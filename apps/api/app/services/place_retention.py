@@ -12,7 +12,8 @@ from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.models.base import utcnow
-from app.models.scene import Element, Revision, Scene, SceneEvent, ScenePreview, SceneScan, Sensor
+from app.models.scene import Element, Revision, Scene, SceneEvent, SceneScan, Sensor
+from app.services import blob_store
 from app.services.errors import ConflictError, GoneError
 
 RETENTION = timedelta(days=7)
@@ -108,11 +109,8 @@ def purge(db: Session, now: datetime | None = None, *, write: bool = False) -> d
             versions = select(Revision.version).where(
                 Revision.scene_id == scan.scene_id, Revision.element_id.in_(ids)
             )
-            db.execute(
-                delete(ScenePreview).where(
-                    ScenePreview.scene_id == scan.scene_id, ScenePreview.version.in_(versions)
-                )
-            )
+            # Rows now, a model's object once the caller commits.
+            blob_store.delete_previews(db, scan.scene_id, list(db.scalars(versions)))
             db.execute(
                 delete(Element).where(Element.scene_id == scan.scene_id, Element.id.in_(ids))
             )

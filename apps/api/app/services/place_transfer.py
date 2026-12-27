@@ -15,13 +15,14 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 import numpy as np
-from sqlalchemy import Uuid, insert, literal, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.scene import Element, Revision, Scene, ScenePreview
 from app.models.scene_library import LibraryEntry
 from app.schemas import scene as s
 from app.schemas.scene_library import ObjectInstance
+from app.services import blob_store
 from app.services.errors import ConflictError
 from app.services.relocalize import Array, apply, matrix, pose_of
 
@@ -180,7 +181,7 @@ def rebase(
         preview = db.get(ScenePreview, (source, row.version))
         if preview is None:
             raise ConflictError("Missing preview")
-        content = preview.content
+        content = blob_store.read(preview)
         if item.class_name == "spz":
             content = rebase_tile(content, transform)
         blob = base64.b64encode(content).decode()
@@ -224,20 +225,11 @@ def append_rebased(
         return append(db, dest, write, now)
     element.url = preview_url(dest.id, dest.version + 1)
     revision = append(db, dest, write, now)
-    copied = db.scalar(
-        insert(ScenePreview)
-        .from_select(
-            ["scene_id", "version", "content"],
-            select(
-                literal(dest.id, Uuid()),
-                literal(revision.version),
-                ScenePreview.content,
-            ).where(ScenePreview.scene_id == source, ScenePreview.version == row.version),
-        )
-        .returning(ScenePreview.version)
-    )
-    if copied is None:
+    original = db.get(ScenePreview, (source, row.version))
+    if original is None:
         raise ConflictError("Missing mesh level")
+    # An offloaded level is copied under the new place's prefix, never shared.
+    blob_store.copy_preview(db, original, dest.id, revision.version)
     return revision
 
 

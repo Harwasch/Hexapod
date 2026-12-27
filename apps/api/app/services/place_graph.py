@@ -48,7 +48,7 @@ from app.models.scene import (
     SceneScan,
 )
 from app.schemas import scene as s
-from app.services import keyframes
+from app.services import blob_store, keyframes
 from app.services.errors import ConflictError, NotFoundError
 from app.services.place_transfer import append_rebased, belongs, rebase
 from app.services.relocalize import Array, Fit, View, matrix, pose_of, solve
@@ -887,7 +887,7 @@ def scan_views(
                 continue
             try:
                 patch = keyframes.cached(
-                    (str(place), row.version), preview.content, row.id, row.pose
+                    (str(place), row.version), blob_store.read(preview), row.id, row.pose
                 )
                 views.append(View.read(row.pose, patch))
             except (OSError, ValueError):
