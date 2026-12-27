@@ -150,3 +150,17 @@ async def test_model_start_never_blocks_the_observer(monkeypatch):
     await asyncio.wait_for(people.loading, timeout=5)
     assert await people.tick(FLOOR)
     assert np.array_equal(detector.call_args.args[0], IMAGE[::-1])
+
+
+async def test_rendered_holdout_with_cached_export():
+    from movers.detector import CACHE, Detector
+    from sim.people import evaluate
+
+    if not (CACHE / "nano.onnx").is_file():
+        pytest.skip("Offline suite: run python -m sim.people to fetch the pinned export")
+    scores = await evaluate(Detector())
+    assert not scores["night"].fp and not scores["light"].fp
+    assert scores["night"].calls < scores["night"].frames
+    assert scores["light"].calls < scores["light"].frames
+    for scene in ("standing", "seated", "lying", "cat", "dog", "crossing"):
+        assert scores[scene].errors, scene
