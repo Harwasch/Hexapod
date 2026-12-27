@@ -1,24 +1,28 @@
-"""Read-only check that a release kept every existing place open, and shut to strangers.
+"""Check that a release kept every existing place open, and shut to strangers.
 
 Dispatch-only (.github/workflows/phone-smoke.yml, check = before or access); stdlib only.
-It only reads: no scan, upload, job or report is created. The log is public, so it prints
+before and access only read: no scan, upload, job or report is created. The log is public, so it prints
 counts and statuses, never a name, id, URL or response body.
 
 before   counts what the operator key can open, to compare with after the release.
 access   the same, plus: signed-out and made-up keys are refused (docs/SCAN_LOCKDOWN.md),
          and the phone key and the reads that phone builds up to 71 send without one work.
+sim      opens each place's robot physics as the Simulator does, which queues the conversion
+         of a place that has none, and says how each came out.
 """
 
 import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 import uuid
 from collections import Counter
 
 PLACE_READS = ("", "/snapshot", "/lod", "/sensors", "/activity", "/versions")
+SIM_WAIT_S, SIM_POLL_S = 420, 15
 SHUT = ("/captures", "/sites", "/jobs", "/scenes")
 
 
@@ -27,6 +31,14 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     would send the key there."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def problem(error):
+    """The JSON a refusal carries, if any: its `code` says why."""
+    try:
+        return json.load(error)
+    except ValueError:
         return None
 
 
@@ -60,7 +72,7 @@ class Release:
                     return response.status, None
             except urllib.error.HTTPError as error:
                 if error.code not in (502, 503, 504) or attempt == 2:
-                    return error.code, None
+                    return error.code, problem(error)
             except (urllib.error.URLError, TimeoutError):
                 if attempt == 2:
                     return 0, None
@@ -94,6 +106,27 @@ class Release:
         self.say(status == 200, f"operator lists sites: {status}, {len(sites)} sites")
         return captures
 
+    def sim(self):
+        _, places = self.rows("/scenes", "operator")
+        waiting, seen = [place["id"] for place in places], Counter()
+        # A conversion takes seconds to a few minutes once the worker is awake.
+        deadline = time.monotonic() + SIM_WAIT_S
+        while waiting:
+            pending = []
+            for place in waiting:
+                status, data = self.get(f"/scenes/{place}/sim/manifest", "operator")
+                code = (data or {}).get("code", "") if status != 200 else "ready"
+                if code == "sim_pending":
+                    pending.append(place)
+                else:
+                    seen[f"{status} {code}".strip()] += 1
+            waiting = pending
+            if not waiting or time.monotonic() > deadline:
+                break
+            time.sleep(SIM_POLL_S)
+        seen["still converting"] += len(waiting)
+        self.say(seen["200 ready"] > 0, f"robot physics of {len(places)} places: {dict(+seen)}")
+
     def access(self, captures):
         for who in ("none", "made-up"):
             for path in SHUT:
@@ -124,7 +157,7 @@ class Release:
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--api", required=True)
-    parser.add_argument("--check", choices=("before", "access"), required=True)
+    parser.add_argument("--check", choices=("before", "access", "sim"), required=True)
     args = parser.parse_args(argv)
     operator, phone = (
         os.environ.get("API_WRITE_TOKEN"),
@@ -134,6 +167,9 @@ def main(argv=None):
         print("FAIL API_WRITE_TOKEN and PHONE_API_TOKEN are required")
         return 1
     release = Release(args.api, operator, phone)
+    if args.check == "sim":
+        release.sim()
+        return int(release.failed)
     captures = release.places()
     if args.check == "access":
         release.access(captures)

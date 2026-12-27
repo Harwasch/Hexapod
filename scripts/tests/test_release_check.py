@@ -22,7 +22,8 @@ PLACE, CAPTURE = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-822
 def api(request, monkeypatch):
     monkeypatch.setenv("API_WRITE_TOKEN", "operator-key")
     monkeypatch.setenv("PHONE_API_TOKEN", "phone-key")
-    leaks = request.param
+    monkeypatch.setattr(check, "SIM_POLL_S", 0)
+    leaks, polls = request.param, []
 
     class Handler(BaseHTTPRequestHandler):
         def reply(self):
@@ -36,7 +37,16 @@ def api(request, monkeypatch):
                 self.send_header("Location", "http://127.0.0.1:9/never-followed")
                 self.end_headers()
                 return
-            rows = {"/scenes": [{"id": PLACE}], "/captures": [{"id": CAPTURE}], "/sites": []}
+            if path.endswith("/sim/manifest"):
+                polls.append(path)
+                if len(polls) == 1:
+                    status = 404
+            rows = {
+                f"/scenes/{PLACE}/sim/manifest": {"code": "sim_pending"},
+                "/scenes": [{"id": PLACE}],
+                "/captures": [{"id": CAPTURE}],
+                "/sites": [],
+            }
             body = json.dumps(rows.get(path, {})).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -68,3 +78,9 @@ def test_a_list_open_to_strangers_fails(api, capsys):
     assert check.main(["--api", api, "--check", "access"]) == 1
     assert "FAIL none key /captures: 200" in capsys.readouterr().out
     assert check.main(["--api", api, "--check", "before"]) == 0
+
+
+@pytest.mark.parametrize("api", [False], indirect=True)
+def test_a_place_is_asked_again_until_its_physics_is_ready(api, capsys):
+    assert check.main(["--api", api, "--check", "sim"]) == 0
+    assert "robot physics of 1 places: {'200 ready': 1}" in capsys.readouterr().out
