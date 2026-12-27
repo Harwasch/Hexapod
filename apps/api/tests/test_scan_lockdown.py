@@ -774,6 +774,13 @@ def test_owner_pairs_and_places_while_pc_stays_signed_out(
     assert locked.post(camera, headers=world.bob, json=sensor).status_code == 404
     assert locked.post(camera, json=sensor).status_code == 401
 
+    worker = {"role": "worker", "worker": "vision"}
+    assert (
+        locked.post(path + "/token", headers=service, json=worker).json()["identity"]
+        == "worker:vision"
+    )
+    assert locked.post(path + "/token", headers=owner, json=worker).status_code == 403
+
     # Even active support access to the place confers no bridge management rights.
     grant = locked.post(
         f"/api/v1/places/{world.place}/support",

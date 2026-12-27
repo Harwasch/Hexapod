@@ -1033,8 +1033,11 @@ def room_grant(
         raise ForbiddenError("Viewer only")
     if caller.place_key is not None and value.role != "sensor":
         raise ForbiddenError("This key can only join as a camera.")
-    if value.worker and (value.role != "worker" or not operator_token(request, settings)):
-        # The operator token the live services hold; never a phone, browser or agent.
+    live_service = caller.kind == "service" and caller.service == "live"
+    if value.worker and (
+        value.role != "worker" or not (live_service or operator_token(request, settings))
+    ):
+        # The live machine key or the legacy operator credential. Never a customer session.
         raise ForbiddenError("Only the live services join as a named worker.")
     participant: UUID | str = value.worker or uuid4()
     if value.role == "sensor":
