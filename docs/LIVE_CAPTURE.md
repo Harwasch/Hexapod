@@ -18,8 +18,9 @@ is `[n * 4 MiB, (n + 1) * 4 MiB)` and travels in a live segment as the member `r
   missing or damaged piece is `ArchiveIncompleteError`: the phone sends a full archive, as today.
 - The diff's reply has `videoPieces: true`. Without it (an older server) the phone sends `rgb.mov` whole.
 
-Whether the movie keeps its media bytes in place at finish is an assumption until a simulator test has measured
-the share of pieces that stay the same. If it is low, the recorder writes 2-second movies instead.
+Closing the movie leaves nearly all of it in place: on the simulator (2026-12-27) 16 pieces were read while
+writing and only the first 2 had changed after `finishWriting`. Those go again after Stop. The test
+`closingTheMovieKeepsThePiecesAlreadySent` keeps this true; it uses ready-made samples, not the phone's encoder.
 
 ## 2. One budget for everything that is sent
 
