@@ -265,3 +265,29 @@ def test_photo_mesh_recipe_runs_frames_pose_then_mesh_on_the_l4_image() -> None:
     assert pose.params["capture_bundle"] and pose.params["arkit_refine"]
     assert mesh.gpu is not None and mesh.gpu.tier == "l4"
     assert "textured_mesh_lods" in live.MESH_IMPLS
+
+
+def test_cached_texture_uses_only_texture_and_pack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = fake_openmvs(monkeypatch, faces=10)
+    ctx = context(tmp_path, _reuse={"frames": 2}, improve="texture", max_texture_size=8192)
+    work = ctx.work_dir
+    (work / "images").mkdir(parents=True)
+    (work / "quality.json").write_text(
+        json.dumps({"a.jpg": {"sharpness": 1}, "b.jpg": {"sharpness": 10}})
+    )
+    (work / "high.ply").write_bytes(b"cached")
+    mesh_lods.build(ctx)
+    texture, pack = [cmd for cmd, _ in calls]
+    assert texture[0] == "TextureMesh" and pack[0] == "gltfpack"
+    assert texture[texture.index("-m") + 1] == "high.ply"
+    assert (
+        "8192" in texture
+        and "--global-seam-leveling" in texture
+        and "--local-seam-leveling" in texture
+    )
+    weights = [float((work / "images" / f"{name}.jpg.weight").read_text()) for name in "ab"]
+    assert 0 < weights[0] < weights[1]
+    doc = json.loads((ctx.output("real") / "real.json").read_text())
+    assert [row["lod"] for row in doc["lods"]] == [1]

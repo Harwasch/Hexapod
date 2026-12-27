@@ -114,6 +114,7 @@ def normalize(ctx: StageContext) -> StageOutcome:
                 "platform": platform,
                 "frames": records,
                 "arkit": log,
+                "sourceIndices": chosen,
                 "locations": capture.locations,
             }
         )
@@ -364,6 +365,7 @@ def pose(ctx: StageContext) -> StageOutcome:
             {
                 "source": metadata["format"],
                 "registered": model.registered,
+                "sourceIndices": metadata.get("sourceIndices"),
                 "tracking": tracking,
                 "refinement": refinement,
                 "points3D": model.points3d,

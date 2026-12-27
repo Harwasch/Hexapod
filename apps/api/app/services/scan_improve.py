@@ -1,4 +1,4 @@
-"""Make it better (contracts §3): one more photo-mesh run with a cost or focus option.
+"""Higher quality (contracts §3) uses the existing mesh when its cache is available.
 
 The options, their stage overrides and their price model live in the pipeline
 (`tools/pipeline/mesh_estimate.py`: providers.py list prices x stated stage seconds), so
@@ -23,7 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import Job
+from app.models import Capture, Job
 from app.models.scene import Scene, SceneScan
 from app.schemas import scene as s
 from app.schemas.job import JobCreate
@@ -31,6 +31,7 @@ from app.services import capture_bundles, jobs, phone_access, worker_wake
 from app.services.errors import ConflictError, InvalidInputError
 from app.services.relocalize import apply, matrix
 from app.services.scan_build import MESH_RECIPE
+from app.storage import ObjectStorage
 
 if TYPE_CHECKING:  # pragma: no cover
     from types import ModuleType
@@ -50,12 +51,38 @@ def scan_seconds(scan: SceneScan) -> float:
     return max(0.0, (scan.stopped_at - scan.started_at).total_seconds())
 
 
-def options(scan: SceneScan) -> s.ImproveOptions:
+def _frames(
+    db: Session, storage: ObjectStorage, scan: SceneScan, settings: Settings, *options: str
+) -> dict[str, int]:
+    if not scan.mesh_cache or not scan.capture_id:
+        return {}
+    from app.services import mesh_reuse
+    from app.worker.pipeline_bridge import load_recipe
+
+    capture = db.get(Capture, scan.capture_id)
+    if not capture:
+        return {}
+    source = mesh_reuse.source(db, storage, capture, load_recipe(MESH_RECIPE))
+    verified: set[str] = set()
+    available = {}
+    for option in options:
+        entry = mesh_reuse.lookup(
+            storage, scan, source, settings.mesh_cache_ttl_days, option, verified=verified
+        )
+        if entry:
+            available[option] = int(entry["frames"])
+    return available
+
+
+def options(
+    scan: SceneScan, db: Session, storage: ObjectStorage, settings: Settings
+) -> s.ImproveOptions:
     estimator = _estimator()
     seconds = scan_seconds(scan)
+    frames = _frames(db, storage, scan, settings, *(option.id for option in estimator.OPTIONS))
     found = []
     for option in estimator.OPTIONS:
-        guess = estimator.estimate(option.id, seconds)
+        guess = estimator.estimate(option.id, seconds, cached_frames=frames.get(option.id))
         found.append(
             s.ImproveOption(
                 id=option.id,
@@ -86,6 +113,7 @@ def improve(
     value: s.ImproveRequest,
     settings: Settings,
     background: BackgroundTasks,
+    storage: ObjectStorage,
 ) -> s.ImproveAccepted:
     """The caller holds the scan lock."""
     estimator = _estimator()
@@ -99,7 +127,11 @@ def improve(
     cid = scan.capture_id
     if not cid or not scan.sensor_id:
         raise ConflictError("Archive unavailable")
-    guess = estimator.estimate(option.id, scan_seconds(scan))
+    guess = estimator.estimate(
+        option.id,
+        scan_seconds(scan),
+        cached_frames=_frames(db, storage, scan, settings, option.id).get(option.id),
+    )
     cap = settings.worker_job_cost_cap_usd
     if cap and guess.usd[1] > cap:
         raise ConflictError(f"Over the ${cap:g} per-job cost cap")

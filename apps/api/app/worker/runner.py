@@ -73,12 +73,14 @@ from decimal import Decimal
 from pathlib import Path
 from typing import IO, Any, Literal
 
+from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models import Capture, Job, JobStep
 from app.models.enums import CaptureStatus, RunStatus, UploadStatus
-from app.services import bundle_segments, epochs, fill_gate
+from app.models.scene import SceneScan
+from app.services import bundle_segments, epochs, fill_gate, mesh_reuse
 from app.storage import ObjectStorage
 from app.storage.null import StorageUnavailableError
 from app.worker import (
@@ -125,6 +127,8 @@ from app.worker.pipeline_bridge import (
     latest_progress,
     live_checkpoint_keys,
     live_records,
+    mesh_cache,
+    mesh_estimate,
     plan_recipe,
     read_live_payload,
     run_cost,
@@ -291,13 +295,22 @@ class JobSupervisor:
             load_impl_modules(self._config.impl_modules)
             recipe = resolve_recipe(job.recipe, self._recipe_dir())
             plan = plan_recipe(recipe)
+            stage_params = None
+            if job.recipe == "photo-mesh":
+                stage_params = self._stage_params(db, job, plan)
+                self._mesh_plan(db, job, plan, stage_params)
+                recipe = mesh_cache.plan(recipe, stage_params)
+                plan = plan_recipe(recipe)
+                if not recipe.inputs:
+                    stage_params = {"mesh": stage_params["mesh"]}
             preparation = None
             if plan.stages:
                 first = plan.stages[0]
                 preparation = steps.prepare_step(
                     db, job.id, stage_id=first.id, ordinal=first.index, impl=first.impl.name
                 )
-            stage_params = self._stage_params(db, job, plan)
+            if stage_params is None:
+                stage_params = self._stage_params(db, job, plan)
         except (PipelineError, ValueError) as error:
             # A recipe that will not resolve will not resolve on the next attempt either,
             # and neither will a `params` of the wrong shape, so this dead-letters
@@ -1254,6 +1267,64 @@ class JobSupervisor:
         # does not have dead-letters with the recipe error instead of a failed run.
         plan.recipe.with_params(resolved)
         return resolved
+
+    def _mesh_plan(
+        self, db: Session, job: Job, plan: Plan, params: dict[str, dict[str, Any]]
+    ) -> None:
+        if (
+            self._config.runner != "cloud"
+            or "modal" not in self._config.cloud_providers
+            or not self._config.mesh_cache_ttl_days
+        ):
+            return
+        scan = db.scalar(select(SceneScan).where(SceneScan.capture_id == job.capture_id))
+        capture = db.get(Capture, job.capture_id)
+        if not scan or not capture or scan.deleted_at:
+            return
+        identity = mesh_reuse.source(db, self._storage, capture, plan.recipe)
+        mesh = params.setdefault("mesh", {})
+        if identity and job.id == scan.build_job_id and not job.params:
+            mesh["_mesh_source"] = identity
+            if self._config.mesh_register_revisits and scan.device_hash:
+                prior = db.scalar(
+                    select(SceneScan)
+                    .where(
+                        SceneScan.scene_id == scan.scene_id,
+                        SceneScan.device_hash == scan.device_hash,
+                        SceneScan.started_at < scan.started_at,
+                        SceneScan.deleted_at.is_(None),
+                        SceneScan.mesh_cache.is_not(None),
+                        SceneScan.capture_id.is_not(None),
+                    )
+                    .order_by(SceneScan.started_at.desc())
+                    .limit(1)
+                )
+                if prior and prior.capture_id and (old := db.get(Capture, prior.capture_id)):
+                    source = mesh_reuse.source(db, self._storage, old, plan.recipe)
+                    ref = mesh_reuse.lookup(
+                        self._storage, prior, source, self._config.mesh_cache_ttl_days, "register"
+                    )
+                    if ref:
+                        mesh["_reference"] = ref
+        elif job.id == scan.improve_job_id and scan.improve_option:
+            entry = mesh_reuse.lookup(
+                self._storage, scan, identity, self._config.mesh_cache_ttl_days, scan.improve_option
+            )
+            if entry:
+                mesh.update(_mesh_source=identity, _reuse=entry, improve=scan.improve_option)
+            elif db.scalar(
+                select(JobStep.id).where(
+                    JobStep.job_id == job.id, JobStep.impl == "refine_mesh_lods"
+                )
+            ):
+                raise ValueError("cache expired while resuming refinement")
+            elif self._config.cost_cap_usd:
+                # The hit quoted by the API may have expired on the queue.
+                from app.services.scan_improve import scan_seconds
+
+                full = mesh_estimate.estimate(scan.improve_option, scan_seconds(scan))
+                if full.usd[1] > self._config.cost_cap_usd:
+                    raise ValueError("uncached improvement exceeds the per-job cost cap")
 
     def _recipe_dir(self) -> str | None:
         return str(self._config.recipe_dir) if self._config.recipe_dir else None

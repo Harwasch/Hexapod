@@ -119,6 +119,19 @@ def openmvs(ctx: StageContext) -> Path:
         # Saved depth maps are loaded, not estimated again, and must not be filtered a
         # second time: the filter would compare filled pixels with their own neighbours.
         mesh.append([*densify, "--geometric-iters", "0", "--postprocess-dmaps", "0"])
+    if ctx.param("_mesh_source"):
+        # For a later Higher quality run. Exporting neighbours exits immediately, so
+        # they are read from the fused scene by a run of its own.
+        mesh.append(
+            [
+                "DensifyPointCloud",
+                "dense.mvs",
+                "--output-view-neighbors-file",
+                "neighbors.txt",
+                "--tower-mode",
+                "0",
+            ]
+        )
     mesh.append(
         [
             "ReconstructMesh",
