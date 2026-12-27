@@ -96,7 +96,9 @@
           self.worker = worker
           self.writer = writer
           self.directory = directory
-          ingress.start(writer, video: video, journal: worker.journal)
+          let uplink = ScanUplink()
+          uplink.monitorPath()
+          ingress.start(writer, video: video, journal: worker.journal, uplink: uplink)
           finishing = false
           isRecording = true
           location.delegate = self
@@ -108,7 +110,7 @@
           onPhase?(.recording(Date()))
           #if canImport(LiveKit)
             if let scanID = UUID(uuidString: directory.lastPathComponent) {
-              previewTask = RoomPublisher.start(scanID: scanID, ingress: ingress, directory: directory,
+              previewTask = RoomPublisher.start(scanID: scanID, uplink: uplink, ingress: ingress, directory: directory,
                 target: target, session: { [weak self] in self?.scanSession?() }) { [weak self] in
                 guard let manager = self?.location,
                   [.authorizedAlways, .authorizedWhenInUse].contains(manager.authorizationStatus),
@@ -127,7 +129,7 @@
                 !config.writeToken.isEmpty {
                 let live = LiveSegments(bundle: directory, bundleID: scanID, api: api,
                   token: { APICredentials.token },
-                  photos: !model && ScanPreferences.enabled(ScanPreferences.phonePhotos))
+                  uplink: uplink)
                 segments = live
                 await worker.upload(live)
               }
@@ -143,24 +145,25 @@
     }
     func pollFailure() { if writer?.hasFailed == true { stop() } }
     /// Before the archive is built: what has not finished uploading travels in it.
-    private func endSegments() {
-      guard let live = segments else { return }
+    @discardableResult private func endSegments() -> Task<Void, Never>? {
+      guard let live = segments else { return nil }
       segments = nil
-      Task { await live.stop() }
+      return Task { await live.stop() }
     }
-    private func endPreview() {
-      endSegments()
+    @discardableResult private func endPreview() -> Task<Void, Never>? {
+      let stopping = endSegments()
       RoomActivity.shared.begin(nil)
       previewTask?.cancel()
       previewTask = nil
       ingress.stop()
+      return stopping
     }
     func stop() {
       #if canImport(LiveKit)
         PlacePrompt.shared.end()
       #endif
       let finishRoom = model && previewTask != nil
-      endPreview()
+      let pendingSegments = endPreview()
       if starting != nil {
         generation = UUID()
         starting?.cancel()
@@ -170,7 +173,6 @@
       }
       guard isRecording else { return }
       isRecording = false
-      endSegments()
       location.stopUpdatingLocation()
       location.stopUpdatingHeading()
       let settings = ingress.camera.settings
@@ -198,6 +200,7 @@
         let diagnostics = await scan?.save(for: directory) ?? ModelDiagnostics()
         var stage = "write"
         do {
+          await pendingSegments?.value
           try await writer.close()
           stage = "finish"
           let saved = try await worker.finish(details: details, settings: settings,

@@ -7,29 +7,13 @@ import Synchronization
   import FoundationNetworking
 #endif
 
-/// No double streaming. While the scan records, finished archive members (raw and
-/// legacy smoothed depth with confidence, model stills) go up as small USTAR segments through
-/// a one-part multipart upload, so after Stop the upload diff reports them held and the
-/// archive leaves them out. Video, the frame log and anything still growing wait for Stop.
-///
-/// The live preview has priority: one upload in flight at most, then an idle gap as long
-/// as the upload took, so a slow link leaves more for after Stop rather than starving the
-/// preview. Archive bytes are read from disk per segment. Only the latest optional
-/// compressed photo waits in memory, outside the archive.
-/// Any failure only means a member travels in the archive as before.
-///
-/// `PUT /captures/bundles/{bundleId}/segments/{segmentId}` with `{members, bytes}`,
-/// then the part PUT, then `POST .../complete` with `{parts: [{partNumber, etag}]}`.
+/// Upload bounded USTARs as recording progresses. Pending work holds only
+/// names, movie offsets and at most the latest optional encoded photo.
 actor LiveSegments {
   struct Policy: Sendable {
-    /// One part, well under the server's 8 MiB segment cap.
-    var maxBytes: UInt64 = 4 << 20
-    /// Wait this long after the first pending member, so a segment carries several.
-    var batchDelay: Duration = .seconds(1)
-    /// Share of time spent uploading. 0.5 idles as long as each upload took.
-    var duty = 0.5
-    /// Consecutive failures before giving up for this scan.
-    var maxFailures = 5
+    var maxBytes: UInt64 = 8 << 20
+    var batchDelay: Duration = .milliseconds(500)
+    var maxPhotoFailures = 5
   }
 
   /// Written once and never changed after the frame or still that names them lands.
@@ -50,8 +34,8 @@ actor LiveSegments {
   private let policy: Policy
   private let now: @Sendable () -> ContinuousClock.Instant
   private let sleep: @Sendable (Duration) async throws -> Void
-  private var pending: [String] = []
-  nonisolated let phoneOptedIn: Bool
+  private var pending: ArraySlice<String> = []
+  nonisolated let uplink: ScanUplink
   private let startedAt: ContinuousClock.Instant
   private var advertised = false
   private var abandoned = false
@@ -60,21 +44,27 @@ actor LiveSegments {
   private var samples = 0
   private var delivered = 0
   private nonisolated let permission = Mutex<Double?>(nil)
-  nonisolated var photoRate: Double? { permission.withLock { $0 } }
+  nonisolated var photoRate: Double? { uplink.plan.sharp ? permission.withLock { $0 } : nil }
   nonisolated var acceptsPhotos: Bool { photoRate != nil }
   private var nextPhoto: (items: [Item], body: Data)?
   private var photoFailures = 0
-  private var worker: Task<Void, Never>?
+  private var windowStart: ContinuousClock.Instant?
+  private var windowBytes = 0
+  private var nextPiece: UInt64 = 0
+  private var nextStart: ContinuousClock.Instant?
+  private var active: [UUID: (task: Task<Void, Never>, movie: Bool)] = [:]
+  private var wake: Task<Void, Never>?
+  private var watcher: Task<Void, Never>?
+  var idle: Bool { active.isEmpty && wake == nil && pending.isEmpty && nextPhoto == nil }
   private var stopped = false
-  private var failures = 0
   private(set) var sent: [String] = []
 
   init(bundle: URL, bundleID: UUID, api: URL, token: @escaping @Sendable () -> String,
     transport: any APITransport = URLSessionAPITransport(), phone: PhoneInstance = .shared,
-    policy: Policy = Policy(), photos: Bool = false,
+    policy: Policy = Policy(), uplink: ScanUplink? = nil,
     now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
     sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
-    phoneOptedIn = photos
+    self.uplink = uplink ?? ScanUplink(now: now)
     self.bundle = bundle
     base = api.appendingPathComponent("captures/bundles/" + bundleID.uuidString.lowercased() + "/segments")
     self.token = token
@@ -89,14 +79,14 @@ actor LiveSegments {
   /// The recorder names files once they are complete on disk.
   nonisolated func closed(_ names: [String]) {
     let names = names.filter(Self.eligible)
-    guard !names.isEmpty else { return }
     Task { await self.enqueue(names) }
   }
 
   func enqueue(_ names: [String]) {
     guard !stopped else { return }
-    pending += names
-    if worker == nil { worker = Task { await self.run() } }
+    if pending.isEmpty { pending = [] }
+    pending.append(contentsOf: names)
+    pump()
   }
 
   /// One replaceable compressed photo. Its frame index references both lossless
@@ -127,17 +117,27 @@ actor LiveSegments {
     photoBytes += (Double(data.count) - photoBytes) / Double(samples)
     updateRate()
     guard acceptsPhotos else { return }
+    // Move the referenced planes ahead of unrelated depth without changing
+    // the two-member photo segment or duplicating already claimed files.
+    if let depth = frame.depth {
+      for name in [depth.confidence, depth.file] {
+        if let index = pending.firstIndex(of: name) {
+          pending.remove(at: index)
+          pending.insert(name, at: pending.startIndex)
+        }
+      }
+    }
     nextPhoto = (items, data)
-    if worker == nil { worker = Task { await self.run() } }
+    pump()
   }
 
-  // Reserve up to 1 MiB for depth on a constrained link (about ten 100 kB
+  // Reserve up to a quarter of a batch for depth on a constrained link (about ten 100 kB
   // frames). Spend spare capacity on larger batches once the full picker
   // rate fits. A larger individual member can still travel alone.
   private var depthLimit: UInt64 {
-    guard acceptsPhotos, samples > 0 else { return policy.maxBytes }
+    guard advertised, !abandoned, samples > 0 else { return policy.maxBytes }
     let reserve = min(Double(policy.maxBytes) / 4, photoBytes / 2)
-    let spare = policy.duty / (secondsPerByte * LivePhotoPlan.targetRate) - photoBytes
+    let spare = 1 / (secondsPerByte * LivePhotoPlan.targetRate) - photoBytes
     return UInt64(min(Double(policy.maxBytes), max(reserve, spare)))
   }
 
@@ -147,7 +147,9 @@ actor LiveSegments {
     // uploads so that changes in link speed also reach the picker.
     let seconds: Double = took / .seconds(1)
     let cost = seconds / Double(bytes)
-    secondsPerByte = secondsPerByte == 0 ? cost : (3 * secondsPerByte + cost) / 4
+    // A slowdown affects the next pick immediately. Ease back up after
+    // recovery so one unusually fast request cannot spend the whole budget.
+    secondsPerByte = max(cost, (3 * secondsPerByte + cost) / 4)
     updateRate()
   }
 
@@ -157,89 +159,163 @@ actor LiveSegments {
     var rate = LivePhotoPlan.targetRate
     if samples > 0 {
       let cost = secondsPerByte * (photoBytes + Double(depthLimit))
-      rate = min(rate, policy.duty / cost)
+      rate = min(rate, 1 / cost)
     }
     // Stop is manual. Plan against the same four minutes as the picker.
     let remaining = LivePhotoPlan.seconds - startedAt.duration(to: now()) / .seconds(1)
     if delivered < LivePhotoPlan.minimum,
       Double(LivePhotoPlan.minimum - delivered) > rate * remaining {
-      abandoned = true
+      // A later, faster batch can make the remaining set viable again.
       clearPhotos()
       return
     }
+    uplink.budget.withLock { $0.sharpBytesPerSecond = rate * photoBytes }
     permission.withLock { $0 = rate }
   }
 
   private func clearPhotos() {
+    uplink.budget.withLock { $0.sharpBytesPerSecond = 0 }
     permission.withLock { $0 = nil }
     nextPhoto = nil
   }
 
-  /// Stop. An unfinished segment is simply not held, so its members travel in the archive.
+  /// Stop closes admission before cancelling. Await every task that can still
+  /// read the movie. Only a completed server promise can shorten the archive.
   func stop() async {
     stopped = true
     clearPhotos()
     pending.removeAll()
-    let running = worker
-    running?.cancel()
-    await running?.value
+    wake?.cancel()
+    watcher?.cancel()
+    let tasks = active.values.map(\.task)
+    for task in tasks { task.cancel() }
+    for task in tasks { await task.value }
   }
 
-  private func run() async {
-    defer {
-      worker = nil
-      if stopped { clearPhotos() }
+  private func wakeAfter(_ delay: Duration) {
+    guard wake == nil else { return }
+    wake = Task {
+      do { try await sleep(delay) } catch { wake = nil; return }
+      wake = nil
+      pump(flush: true)
     }
-    while !stopped, !pending.isEmpty || nextPhoto != nil {
-      if nextPhoto == nil {
-        do { try await sleep(policy.batchDelay) } catch { return }
-      }
-      // Separate from archive promises. Never retry a stale view or charge
-      // its failure to depth. Only depth can catch up in the archive.
-      if let photo = nextPhoto {
-        nextPhoto = nil
-        let began = now()
-        do {
-          let bytes = try await send(photo.items, body: photo.body)
-          sent += photo.items.map(\.name)
-          delivered += 1
-          measured(bytes: bytes, took: began.duration(to: now()))
-          photoFailures = 0
-        } catch {
-          photoFailures += 1
-          if photoFailures >= policy.maxFailures {
-            abandoned = true
-            clearPhotos()
-          }
-        }
-        let took = began.duration(to: now())
-        do { try await sleep(took * ((1 - policy.duty) / policy.duty)) } catch { return }
-        // A new photo arriving during the send or idle gap waits for depth.
-      }
-      let batch = take()
-      guard !batch.isEmpty, !stopped else { continue }
-      let began = now()
-      do {
-        let bytes = try await send(batch)
-        failures = 0
-        sent += batch.map(\.name)
-        let took = began.duration(to: now())
-        measured(bytes: bytes, took: took)
-        try await sleep(took * ((1 - policy.duty) / policy.duty))
-      } catch is CancellationError {
+  }
+
+  private func readyMovie() -> MoviePiece? {
+    guard policy.maxBytes >= MoviePiece.size + 1536,
+      let info = try? FileManager.default.attributesOfItem(atPath: bundle.appendingPathComponent("rgb.mov").path),
+      info[.type] as? FileAttributeType == .typeRegular,
+      let length = (info[.size] as? NSNumber)?.uint64Value,
+      nextPiece < MoviePiece.readyCount(length: length) else { return nil }
+    return MoviePiece(index: nextPiece, length: length)
+  }
+
+  private func pump(flush: Bool = false) {
+    guard !stopped else { return }
+    let plan = uplink.plan
+    for job in active.values where !plan.depth || (job.movie && !plan.movie) {
+      job.task.cancel()
+    }
+    if !plan.sharp { nextPhoto = nil }
+    guard plan.depth else {
+      if !pending.isEmpty { wakeAfter(.seconds(1)) }
+      return
+    }
+    while active.count < plan.uploads {
+      if plan.pacing != nil, let nextStart, nextStart > now() {
+        wakeAfter(min(.seconds(1), now().duration(to: nextStart)))
         return
-      } catch is Refused {
-        // The server will never take this exact segment. Those members travel at Stop.
-      } catch {
-        if Task.isCancelled || stopped { return }
-        failures += 1
-        guard failures < policy.maxFailures else {
-          stopped = true
-          pending.removeAll()
+      }
+      var batch: [Item]
+      var photo: Data?
+      if let waiting = nextPhoto, plan.sharp {
+        nextPhoto = nil
+        photo = waiting.body
+        batch = waiting.items
+      } else {
+        let movie = plan.movie ? readyMovie() : nil
+        guard !pending.isEmpty || movie != nil else { return }
+        // Coalesce sparse frame callbacks. A backlog or a ready movie never
+        // waits for another batch, even while other puts are still running.
+        if !flush && movie == nil && pending.count < 16 {
+          wakeAfter(policy.batchDelay)
           return
         }
-        pending.insert(contentsOf: batch.map(\.name), at: 0)
-        do { try await sleep(.seconds(1 << min(failures, 5))) } catch { return }
+        batch = take(limit: min(UInt64(plan.maxBytes), depthLimit))
+        if let movie, pending.isEmpty, Self.wireSize(batch) + movie.bytes + 512 <= policy.maxBytes,
+          batch.count < 512 {
+          batch.append(Item(name: movie.name, bytes: movie.bytes, piece: movie))
+          nextPiece += 1
+        }
+        guard !batch.isEmpty else { return }
+      }
+      let id = UUID()
+      if let rate = plan.pacing {
+        nextStart = now() + .seconds(Double(Self.wireSize(batch)) / rate)
+      } else { nextStart = nil }
+      if windowStart == nil { windowStart = now() }
+      let task = Task { [batch, photo] in await transfer(id: id, batch: batch, photo: photo) }
+      active[id] = (task, batch.last?.piece != nil)
+      watch()
+    }
+  }
+
+  /// Room and thermal feedback must preempt even a stalled PUT.
+  private func watch() {
+    guard watcher == nil else { return }
+    watcher = Task {
+      defer { watcher = nil }
+      while !stopped && !active.isEmpty {
+        do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+        pump()
+      }
+    }
+  }
+
+  private static func wireSize(_ batch: [Item]) -> UInt64 {
+    batch.reduce(1024) { $0 + 512 + $1.bytes + UInt64(CaptureArchive.padding($1.bytes)) }
+  }
+
+  private func transfer(id: UUID, batch: [Item], photo: Data?) async {
+    defer {
+      active[id] = nil
+      if active.isEmpty {
+        windowStart = nil
+        windowBytes = 0
+      }
+      pump()
+    }
+    let began = now()
+    do {
+      try Task.checkCancellation()
+      let bytes = try await send(batch, body: photo)
+      try Task.checkCancellation()
+      guard !stopped else { return }
+      sent += batch.map(\.name)
+      if photo != nil { delivered += 1; photoFailures = 0 }
+      // Sum completions over a common busy window, not per-lane rates
+      // multiplied by the number of tasks left at the instant one finishes.
+      windowBytes += bytes
+      let took = (windowStart ?? began).duration(to: now())
+      let elapsed: Double = took / .seconds(1)
+      if elapsed >= 1 || (active.count == 1 && elapsed > 0) {
+        measured(bytes: windowBytes, took: took)
+        let rate = Double(windowBytes) / elapsed
+        uplink.budget.withLock { $0.goodput(bytesPerSecond: rate) }
+        windowBytes = 0
+        windowStart = now()
+      }
+    } catch {
+      guard !Task.isCancelled, !stopped else { return }
+      // Leave failed ranges for the final diff. Retry fresh work once the
+      // controller recovers, without duplicating an ambiguous registration.
+      uplink.budget.withLock { $0.failed() }
+      if photo != nil {
+        photoFailures += 1
+        if photoFailures >= policy.maxPhotoFailures {
+          abandoned = true
+          clearPhotos()
+        }
       }
     }
   }
@@ -247,24 +323,31 @@ actor LiveSegments {
   private struct Item {
     let name: String
     let bytes: UInt64
+    var piece: MoviePiece?
   }
 
-  /// The longest prefix of pending members that fits one segment. A file that is gone
-  /// or too large for any segment is dropped here and travels in the archive.
-  private func take() -> [Item] {
+  /// The live photo reader looks up both depth planes in a single segment.
+  /// Keep adjacent members of one exposure together even at a batch boundary.
+  private func take(limit: UInt64) -> [Item] {
     var batch: [Item] = []
-    let limit = depthLimit
     var total: UInt64 = 1024
     while let name = pending.first {
-      guard let size = (try? FileManager.default.attributesOfItem(
-        atPath: bundle.appendingPathComponent(name).path)[.size] as? NSNumber)?.uint64Value, size > 0
-      else { pending.removeFirst(); continue }
-      let member = 512 + (size + 511) / 512 * 512
-      if !batch.isEmpty, total + member > limit { break }
-      if total + member > policy.maxBytes { pending.removeFirst(); continue }
-      total += member
-      batch.append(Item(name: name, bytes: size))
-      pending.removeFirst()
+      let stem = name.prefix { $0 != "." }
+      let names = pending.prefix(2).prefix { $0.prefix { $0 != "." } == stem }
+      let group = names.compactMap { path -> Item? in
+        guard Self.eligible(path),
+          let info = try? FileManager.default.attributesOfItem(atPath: bundle.appendingPathComponent(path).path),
+          info[.type] as? FileAttributeType == .typeRegular,
+          let size = (info[.size] as? NSNumber)?.uint64Value, size > 0, size <= policy.maxBytes
+        else { return nil }
+        return Item(name: path, bytes: size)
+      }
+      let bytes = Self.wireSize(group) - 1024
+      if !batch.isEmpty && (total + bytes > limit || batch.count + group.count > 512) { break }
+      pending.removeFirst(names.count)
+      guard total + bytes <= policy.maxBytes else { continue }
+      total += bytes
+      batch.append(contentsOf: group)
     }
     return batch
   }
@@ -280,9 +363,23 @@ actor LiveSegments {
   private struct Finished: Encodable { let partNumber: Int; let etag: String }
 
   static func body(_ names: [(String, UInt64)], in bundle: URL) throws -> Data {
+    try body(names.map { Item(name: $0.0, bytes: $0.1) }, in: bundle)
+  }
+
+  private static func body(_ batch: [Item], in bundle: URL) throws -> Data {
     var data = Data()
-    for (name, bytes) in names {
-      let file = try Data(contentsOf: bundle.appendingPathComponent(name), options: .mappedIfSafe)
+    data.reserveCapacity(Int(wireSize(batch)))
+    for item in batch {
+      let name = item.name, bytes = item.bytes
+      let file: Data
+      if let piece = item.piece {
+        let movie = try FileHandle(forReadingFrom: bundle.appendingPathComponent("rgb.mov"))
+        defer { try? movie.close() }
+        file = try piece.read(from: movie)
+      } else {
+        guard eligible(name) else { throw CaptureError.invalidFile }
+        file = try Data(contentsOf: bundle.appendingPathComponent(name), options: .mappedIfSafe)
+      }
       guard UInt64(file.count) == bytes else { throw CaptureError.invalidFile }
       data += CaptureArchive.header(name: name, size: bytes)
       data += file
@@ -293,7 +390,7 @@ actor LiveSegments {
   }
 
   private func send(_ batch: [Item], body: Data? = nil) async throws -> Int {
-    let payload = try body ?? Self.body(batch.map { ($0.name, $0.bytes) }, in: bundle)
+    let payload = try body ?? Self.body(batch, in: bundle)
     let url = base.appendingPathComponent(UUID().uuidString.lowercased())
     var begin = SceneHTTP.request(url, token: token(), method: "PUT")
     begin.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -303,7 +400,7 @@ actor LiveSegments {
     let (started, beginReply) = try await transport.data(for: begin)
     try Self.check(beginReply.statusCode)
     let reply = try JSONDecoder().decode(Started.self, from: started)
-    if phoneOptedIn, !stopped, !abandoned {
+    if !stopped, !abandoned {
       advertised = beginReply.value(forHTTPHeaderField: "X-Hex-Phone-Photos") == "1"
       if !advertised {
         clearPhotos()
@@ -318,6 +415,10 @@ actor LiveSegments {
     var put = URLRequest(url: target)
     put.httpMethod = "PUT"
     put.timeoutInterval = 60
+    if batch.last?.piece != nil {
+      guard uplink.plan.movie else { throw CancellationError() }
+      put.allowsCellularAccess = uplink.budget.withLock { $0.allowCellular }
+    }
     put.httpBody = payload
     let (_, putReply) = try await transport.data(for: put)
     guard (200..<300).contains(putReply.statusCode),

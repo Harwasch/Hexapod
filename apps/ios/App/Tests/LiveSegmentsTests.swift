@@ -1,8 +1,7 @@
 import Capture
 import Foundation
 import Networking
-import struct PhoneTrain.LivePhotoPicker
-import Synchronization
+import PhoneTrain
 import Testing
 @testable import AppSupport
 #if canImport(FoundationNetworking)
@@ -85,8 +84,8 @@ private actor SegmentServer: APITransport {
 
 private let api = URL(string: "https://api.example.invalid/api/v1")!
 
-private func depthFrame(_ index: Int) -> CaptureFrame {
-  CaptureFrame(index: index, timestamp: Double(index) / 5, transform: [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1],
+private func depthFrame(_ index: Int) -> Capture.CaptureFrame {
+  Capture.CaptureFrame(index: index, timestamp: Double(index) / 5, transform: [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1],
     intrinsics: [100,0,50, 0,100,40, 0,0,1], imageWidth: 100, imageHeight: 80, trackingState: "normal",
     depth: DepthReference(file: String(format: "depth_%08d.f16", index),
       confidence: String(format: "depth_%08d.u8", index), width: 16, height: 12))
@@ -231,13 +230,13 @@ private func drain(_ live: LiveSegments, until count: Int) async throws {
   }
 }
 
-@Test(arguments: [false, true], [false, true])
-func recordingOffersOnlyEligibleFramesWithBothSwitches(phone: Bool, server: Bool) {
-  func offers(_ frame: CaptureFrame, model: Bool = false, video: Bool = true) -> Bool {
-    shouldOfferScanPhoto(frame, model: model, recordVideo: video, phone: phone, server: server)
+@Test(arguments: [false, true])
+func recordingOffersOnlyEligibleFramesWhenAdvertised(server: Bool) {
+  func offers(_ frame: Capture.CaptureFrame, model: Bool = false, video: Bool = true) -> Bool {
+    shouldOfferScanPhoto(frame, model: model, recordVideo: video, server: server)
   }
   var frame = depthFrame(0)
-  #expect(offers(frame) == (phone && server))
+  #expect(offers(frame) == server)
   #expect(!offers(frame, model: true))
   #expect(!offers(frame, video: false))
   frame.trackingState = "limited"
@@ -247,19 +246,19 @@ func recordingOffersOnlyEligibleFramesWithBothSwitches(phone: Bool, server: Bool
   #expect(!offers(frame))
 }
 
-@Test(arguments: [false, true], [false, true])
-func livePhotoRequiresBothSwitches(phone: Bool, server: Bool) async throws {
+@Test(arguments: [false, true])
+func livePhotoRequiresServerSupport(server: Bool) async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
   let (folder, manifest, names) = try recording(root, frames: 1)
   let service = SegmentServer(advertise: server)
   let live = LiveSegments(bundle: folder, bundleID: UUID(uuidString: folder.lastPathComponent)!,
     api: api, token: { "k" }, transport: service, phone: PhoneInstance(store: MemoryInstances()),
-    photos: phone, sleep: { _ in await Task.yield() })
+    sleep: { _ in await Task.yield() })
   #expect(!live.acceptsPhotos)
   await live.enqueue(names)
   try await drain(live, until: 2)
-  let enabled = phone && server
+  let enabled = server
   #expect(live.acceptsPhotos == enabled)
   let jpeg = Data([255,216,12,255,217])
   var invalid = depthFrame(0)
@@ -280,7 +279,7 @@ func livePhotoRequiresBothSwitches(phone: Bool, server: Bool) async throws {
     #expect(try members(segment) == ["photo_00000000.jpg", "photo_00000000.json"])
     #expect(payload[512..<(512 + jpeg.count)] == jpeg)
     let json = payload.dropFirst(1536).prefix(while: { $0 != 0 })
-    struct Metadata: Decodable { let frame: CaptureFrame; let sha256: String }
+    struct Metadata: Decodable { let frame: Capture.CaptureFrame; let sha256: String }
     let metadata = try JSONDecoder().decode(Metadata.self, from: Data(json))
     #expect(metadata.frame == depthFrame(0))
     #expect(metadata.sha256.count == 64)
@@ -297,7 +296,7 @@ func livePhotoRequiresBothSwitches(phone: Bool, server: Bool) async throws {
   await service.rejectPhotos()
   let live = LiveSegments(bundle: folder, bundleID: UUID(uuidString: folder.lastPathComponent)!,
     api: api, token: { "k" }, transport: service, phone: PhoneInstance(store: MemoryInstances()),
-    policy: .init(maxFailures: 1), photos: true, sleep: { _ in await Task.yield() })
+    policy: .init(maxPhotoFailures: 1), sleep: { _ in await Task.yield() })
   await live.enqueue(Array(names.prefix(2)))
   try await drain(live, until: 2)
   await live.photo(depthFrame(0), jpeg: Data([1]))
@@ -308,14 +307,14 @@ func livePhotoRequiresBothSwitches(phone: Bool, server: Bool) async throws {
   await live.stop()
 }
 
-@Test func waitingPhotosCannotOvertakeQueuedDepthTwice() async throws {
+@Test func latestWaitingPhotoPrecedesOrdinaryDepth() async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
   let (folder, _, names) = try recording(root, frames: 3)
   let service = SegmentServer(advertise: true)
   let live = LiveSegments(bundle: folder, bundleID: UUID(uuidString: folder.lastPathComponent)!,
     api: api, token: { "k" }, transport: service, phone: PhoneInstance(store: MemoryInstances()),
-    photos: true, sleep: { _ in await Task.yield() })
+    sleep: { _ in await Task.yield() })
   await live.enqueue(Array(names.prefix(2)))
   try await drain(live, until: 2)
   await service.blockNextPhoto()
@@ -334,19 +333,27 @@ func livePhotoRequiresBothSwitches(phone: Bool, server: Bool) async throws {
   let sent = await live.sent
   try #require(sent.count == 10)
   #expect(Array(sent[2..<4]) == ["photo_00000000.jpg", "photo_00000000.json"])
-  #expect(sent[4] == names[2])
+  #expect(sent[4] == "photo_00000002.jpg")
   #expect(sent.filter { $0.hasPrefix("photo_") } == [
     "photo_00000000.jpg", "photo_00000000.json", "photo_00000002.jpg", "photo_00000002.json",
   ])
-  #expect(sent.filter(LiveSegments.eligible) == names)
+  #expect(Set(sent.filter(LiveSegments.eligible)) == Set(names))
+  #expect(Array(sent[6..<8]) == Array(names.suffix(2)))
   #expect(await service.maxInFlight == 1)
 }
 
-/// Run the real picker, uploader and duty sleeps on a virtual clock. Scale the
+/// Run the real picker, uploader and batch timer on a virtual clock. Scale the
 /// wire bytes and bandwidth together by 32 to avoid hashing GBs in debug builds.
 /// One 3072-byte depth member models ~98 kB per frame, at 15 fps.
+private final class ScanClock: @unchecked Sendable {
+  private let lock = NSLock()
+  private var time = ContinuousClock.now
+  var now: ContinuousClock.Instant { lock.withLock { time } }
+  func advance(_ duration: Duration) { lock.withLock { time += duration } }
+}
+
 private actor ScanLink: APITransport {
-  nonisolated let clock = Mutex(ContinuousClock.now)
+  nonisolated let clock = ScanClock()
   private let start: ContinuousClock.Instant
   private let mbps: Int
   private let slowAfterMinute: Bool
@@ -363,7 +370,7 @@ private actor ScanLink: APITransport {
   init(_ mbps: Int, slowAfterMinute: Bool) {
     self.mbps = mbps
     self.slowAfterMinute = slowAfterMinute
-    start = clock.withLock { $0 }
+    start = clock.now
   }
 
   func record(_ live: LiveSegments) async {
@@ -373,18 +380,19 @@ private actor ScanLink: APITransport {
   }
 
   private var elapsed: Double {
-    start.duration(to: clock.withLock { $0 }) / .seconds(1)
+    start.duration(to: clock.now) / .seconds(1)
   }
 
   func advance(_ duration: Duration) async throws {
-    clock.withLock { $0 += duration }
+    guard !finished else { throw CancellationError() }
+    clock.advance(duration)
     guard let live, elapsed < 240 else {
       finished = true
       throw CancellationError()
     }
-    // Frames arrive during each send and idle gap. The queue stays populated
+    // Frames arrive during each send and batch interval. The queue stays populated
     // even when no suitable peak is ready.
-    while Double(frame) / 15 <= elapsed {
+    while !finished && Double(frame) / 15 <= elapsed {
       let i = frame
       frame += 1
       let metadata = depthFrame(i)
@@ -412,6 +420,7 @@ private actor ScanLink: APITransport {
       let speed = slowAfterMinute && elapsed >= 60 ? 8 : mbps
       let seconds = Double(payload.count * 32 * 8) / Double(speed * 1_000_000)
       try await advance(.seconds(seconds))
+      guard !finished else { throw CancellationError() }
       let minute = Int(elapsed / 60)
       if photo {
         photos[minute] += 1
@@ -435,13 +444,18 @@ private actor ScanLink: APITransport {
   }
   for (speed, slowdown) in [(8, false), (16, false), (33, false), (100, false), (100, true)] {
     let link = ScanLink(speed, slowAfterMinute: slowdown)
+    // This fixture models a serial wire by advancing time inside each PUT.
+    // Keep the controller on its first lane. Parallel probes have their own test.
+    let start = link.clock.now
     let live = LiveSegments(bundle: folder, bundleID: UUID(), api: api, token: { "k" },
       transport: link, phone: PhoneInstance(store: MemoryInstances()),
-      policy: .init(maxBytes: (4 << 20) / 32), photos: true,
-      now: { link.clock.withLock { $0 } }, sleep: { try await link.advance($0) })
+      policy: .init(maxBytes: (4 << 20) / 32), uplink: ScanUplink(now: { start }),
+      now: { link.clock.now }, sleep: { try await link.advance($0) })
     await link.record(live)
     for _ in 0..<2000 {
       if await link.finished { break }
+      // With no duty sleep a fast link can drain everything between frames.
+      if await live.idle { try? await link.advance(.milliseconds(500)) }
       try await Task.sleep(for: .milliseconds(10))
     }
     let enabled = live.acceptsPhotos
@@ -459,7 +473,7 @@ private actor ScanLink: APITransport {
       #expect(!enabled)
       #expect(photos[0] > 0)
       #expect(photos.dropFirst().reduce(0, +) <= 1)
-    } else if speed < 33 {
+    } else if speed == 8 {
       #expect(!enabled)
       #expect(await link.attempts == 0)
       #expect(picked <= 1)
@@ -467,11 +481,120 @@ private actor ScanLink: APITransport {
       #expect(photos.allSatisfy { $0 > 0 })
       #expect((120...200).contains(total))
       #expect(picked - total <= 2)
-      if speed == 33 { #expect(picked < 180) }
+      // Without the former 50% idle tax, even 16 Mbit/s can deliver
+      // the required set. At 33 Mbit/s the picker can run at full rate.
+      if speed == 33 { #expect(total >= 190) }
       if speed == 100 {
         #expect(total >= 190)
         #expect(frames >= 3500)
       }
     }
+  }
+}
+
+@Test func growingMovieSendsOnlySafeRangesEvenWithoutDepth() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let (folder, _, _) = try recording(root, frames: 1)
+  let server = SegmentServer()
+  let live = uploader(folder, server, maxBytes: 8 << 20)
+  let url = folder.appendingPathComponent("rgb.mov")
+  let file = try FileHandle(forWritingTo: url)
+  defer { try? file.close() }
+  try file.truncate(atOffset: (12 << 20) - 1)
+  await live.enqueue([])
+  #expect(await server.uploads.isEmpty)
+  try file.truncate(atOffset: 12 << 20)
+  await live.enqueue([])
+  try await drain(live, until: 1)
+  #expect(await live.sent == ["rgb.mov.part_00000000"])
+  try file.seek(toOffset: 4 << 20)
+  try file.write(contentsOf: Data([98, 99]))
+  try file.truncate(atOffset: 16 << 20)
+  for _ in 0..<10 { await live.enqueue([]) }
+  try await drain(live, until: 2)
+  await live.stop()
+  #expect(await live.sent == ["rgb.mov.part_00000000", "rgb.mov.part_00000001"])
+  let last = try #require(await server.uploads.last)
+  #expect(last.count == (4 << 20) + 1536)
+  #expect(last[512...513] == Data([98, 99]))
+}
+
+@Test func liveUploadsSharePressureWithTheRoomAndPreemptCellularMovies() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let (folder, _, names) = try recording(root, frames: 1)
+  let server = SegmentServer()
+  let uplink = ScanUplink()
+  uplink.budget.withLock { $0.cellular = true }
+  let live = LiveSegments(bundle: folder, bundleID: UUID(), api: api, token: { "k" },
+    transport: server, phone: PhoneInstance(store: MemoryInstances()), uplink: uplink,
+    sleep: { _ in await Task.yield() })
+  let file = try FileHandle(forWritingTo: folder.appendingPathComponent("rgb.mov"))
+  try file.truncate(atOffset: 12 << 20)
+  try file.close()
+  await live.enqueue(names)
+  try await drain(live, until: 2)
+  #expect(await live.sent == names)
+  uplink.pressure(Data(#"{"lagMs":3500}"#.utf8))
+  #expect(!uplink.plan.depth)
+  uplink.budget.withLock { $0.allowCellular = true }
+  #expect(!uplink.plan.movie)
+  await live.stop()
+  #expect(await server.uploads.count == 1)
+}
+
+private actor StalledSegments: APITransport {
+  var waiting = 0
+  var peak = 0
+  func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    waiting += 1
+    peak = max(waiting, peak)
+    defer { waiting -= 1 }
+    try await Task.sleep(for: .seconds(30))
+    throw URLError(.timedOut)
+  }
+}
+
+@Test func stopCancelsAndJoinsEveryParallelRegistration() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let (folder, _, names) = try recording(root, frames: 12)
+  let server = StalledSegments()
+  let clock = ScanClock()
+  let uplink = ScanUplink(now: { clock.now })
+  for lane in 1...3 {
+    uplink.budget.withLock { $0.goodput(bytesPerSecond: Double(lane) * 10_000_000) }
+    clock.advance(.seconds(1))
+    _ = uplink.plan
+  }
+  let live = LiveSegments(bundle: folder, bundleID: UUID(), api: api, token: { "k" },
+    transport: server, phone: PhoneInstance(store: MemoryInstances()),
+    policy: .init(maxBytes: 3072), uplink: uplink)
+  await live.enqueue(names)
+  for _ in 0..<200 where await server.waiting < 4 { try await Task.sleep(for: .milliseconds(5)) }
+  #expect(await server.peak == 4)
+  await live.stop()
+  await live.enqueue(names)
+  #expect(await server.waiting == 0)
+  #expect(await live.sent.isEmpty)
+}
+
+@Test func segmentBoundaryKeepsDepthAndConfidenceTogether() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let (folder, _, names) = try recording(root, frames: 3)
+  let server = SegmentServer()
+  // Space for three individual planes but only one complete exposure.
+  let live = uploader(folder, server, maxBytes: 4096)
+  await live.enqueue(names)
+  try await drain(live, until: names.count)
+  await live.stop()
+  let segments = await server.uploads
+  #expect(segments.count == 3)
+  for (index, payload) in segments.enumerated() {
+    let url = root.appendingPathComponent("pair")
+    try payload.write(to: url)
+    #expect(try members(url) == Array(names.dropFirst(index * 2).prefix(2)))
   }
 }
