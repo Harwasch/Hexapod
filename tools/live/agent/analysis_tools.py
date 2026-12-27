@@ -14,6 +14,25 @@ from agent.rendering import asset, photo
 from buildup.geometry import Cloud, fit
 from buildup.geometry import Frame as Patch
 
+#: Optional object hints for the live-camera and robot threads (the API's ObjectModel).
+MATERIALS = {"wood", "metal", "fabric", "soil", "stone", "glass", "plastic", "other"}
+HINGES = {"left", "right", "top"}
+
+
+def hints(obj: Row) -> Row:
+    """The object's `class`, `movable`, `material` and `hinge`, checked; absent is unknown."""
+    kind, movable = obj.get("class"), obj.get("movable")
+    material, hinge = obj.get("material"), obj.get("hinge")
+    if (
+        (kind is not None and (not isinstance(kind, str) or not 0 < len(kind.strip()) <= 160))
+        or (movable is not None and type(movable) is not bool)
+        or (material is not None and material not in MATERIALS)
+        or (hinge is not None and hinge not in HINGES)
+    ):
+        raise ValueError("invalid object hints")
+    out = {"class": kind, "movable": movable, "material": material, "hinge": hinge}
+    return {k: v for k, v in out.items() if v is not None}
+
 
 def validate(objects: list[Row], read: Callable[[str], bytes] | None = None) -> list[Row]:
     if not 1 <= len(objects) <= 64 or len({o["key"] for o in objects}) != len(objects):
@@ -80,6 +99,7 @@ def validate(objects: list[Row], read: Callable[[str], bytes] | None = None) -> 
                 "name": obj["name"],
                 "parts": [p.data() for p in parts],
                 "bounds": [*vertices.min(0).tolist(), *vertices.max(0).tolist()],
+                **hints(obj),
             }
         )
     return result
