@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime
 
@@ -18,6 +19,8 @@ from app.schemas.job import JobCreate
 from app.services import bundle_segments, captures, jobs, phone_access, phone_history
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.storage import ObjectStorage
+
+logger = logging.getLogger(__name__)
 
 FORMAT = "hex-capture-v1"
 MODEL_FORMAT = "hex-capture-v2"
@@ -137,6 +140,9 @@ def register(
             and file.bytes == payload.bytes
             and not captures.expire_if_stale(storage, file)
         ):
+            if nothing_arrived(storage, file):
+                small = payload.model_copy(update={"part_size": captures.SMALL_PART_SIZE_BYTES})
+                return restart(db, storage, capture, file, small)
             file.updated_at = datetime.now(tz=UTC)
             db.commit()
             return captures.file_to_read(file)  # resume
@@ -144,6 +150,23 @@ def register(
         # archive of another size, restarts the same bundle on the same row.
         return restart(db, storage, capture, file, payload)
     return captures.register_file(db, storage, capture_id, payload).file
+
+
+def nothing_arrived(storage: ObjectStorage, file: CaptureFile) -> bool:
+    """A 16 MiB upload registered again before storage finished a single part.
+
+    The phone registers again only once none of its PUTs are running, so every one of
+    them failed. It stages and sends several parts side by side: on a slow link, or with
+    little free space, small ones can finish where large ones never do. Builds that ask
+    for 16 MiB follow a new upload id to its own part size; older rows are 8 MiB.
+    """
+    if file.upload_id is None or (file.part_size or 0) <= captures.LEGACY_PART_SIZE_BYTES:
+        return False
+    try:
+        return not storage.has_parts(file.storage_key, file.upload_id)
+    except Exception as exc:  # unknown is not empty: keep the upload as it is
+        logger.warning("Listing parts of %s failed (%s)", file.id, type(exc).__name__)
+        return False
 
 
 def restart(

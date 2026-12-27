@@ -102,6 +102,9 @@ class NullStorage:
     ) -> StoredObject:
         raise StorageUnavailableError(_UNAVAILABLE)
 
+    def has_parts(self, key: str, upload_id: str) -> bool:
+        raise StorageUnavailableError(_UNAVAILABLE)
+
     def abort_multipart(self, key: str, upload_id: str) -> None:
         raise StorageUnavailableError(_UNAVAILABLE)
 
