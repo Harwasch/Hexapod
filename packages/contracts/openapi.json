@@ -7907,7 +7907,8 @@
               {
                 "enum": [
                   "live",
-                  "capture"
+                  "capture",
+                  "live-people"
                 ],
                 "type": "string"
               },
@@ -8171,7 +8172,8 @@
               {
                 "enum": [
                   "live",
-                  "capture"
+                  "capture",
+                  "live-people"
                 ],
                 "type": "string"
               },

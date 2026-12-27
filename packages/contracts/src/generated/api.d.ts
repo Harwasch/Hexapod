@@ -8536,7 +8536,7 @@ export interface components {
             /** Receivedms */
             receivedMs?: number | null;
             /** Source */
-            source?: ("live" | "capture") | null;
+            source?: ("live" | "capture" | "live-people") | null;
             /** Triangles */
             triangles?: number | null;
             /** Url */
@@ -8591,7 +8591,7 @@ export interface components {
             /** Receivedms */
             receivedMs?: number | null;
             /** Source */
-            source?: ("live" | "capture") | null;
+            source?: ("live" | "capture" | "live-people") | null;
             /** Supersededat */
             supersededAt: string | null;
             /** Triangles */

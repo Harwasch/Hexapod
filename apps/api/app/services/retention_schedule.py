@@ -21,7 +21,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.config import Settings
+from app.config import Settings, get_settings
 from app.models.account import FOUNDER_ACCOUNT_ID
 from app.services import captures, full_delete, place_retention
 from app.storage import ObjectStorage, get_public_storage
@@ -43,13 +43,20 @@ def stores() -> list[ObjectStorage]:
 
 
 def sweep(
-    db: Session, buckets: Sequence[ObjectStorage], *, write: bool, keep_owner: UUID | None = None
+    db: Session,
+    buckets: Sequence[ObjectStorage],
+    *,
+    write: bool,
+    keep_owner: UUID | None = None,
+    people_hours: float | None = None,
 ) -> dict[str, int] | None:
     """One pass. None when another machine holds the lock. Commits when write."""
     if not db.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": LOCK_KEY}):
         db.rollback()
         return None
     counts = place_retention.purge(db, write=write, stores=buckets, keep_owner=keep_owner)
+    hours = get_settings().live_people_retention_hours if people_hours is None else people_hours
+    counts["peopleRows"] = place_retention.expire_people(db, hours, write=write)
     if not write:
         db.rollback()
         return counts
@@ -74,7 +81,13 @@ def start(settings: Settings, sessions: Callable[[], Session]) -> threading.Even
         while not stop.wait(every):
             try:
                 with sessions() as db:
-                    counts = sweep(db, stores(), write=True, keep_owner=keep)
+                    counts = sweep(
+                        db,
+                        stores(),
+                        write=True,
+                        keep_owner=keep,
+                        people_hours=settings.live_people_retention_hours,
+                    )
                 if counts is not None:
                     log.info("retention purge: %s", counts)
             except Exception:

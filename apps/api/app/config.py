@@ -119,6 +119,14 @@ class Settings(BaseSettings):
     # off, owner (the founder's places only, marked as a test version) or on for everyone.
     # Not on until its estimated positions are shown accurate on more than one real scan.
     browser_camera: Literal["off", "owner", "on"] = "off"
+    live_people: Literal["off", "owner", "on"] = "off"
+    live_people_retention_hours: float = Field(default=24, gt=0, allow_inf_nan=False)
+
+    @field_validator("live_people", mode="before")
+    @classmethod
+    def people_scope(cls, value: object) -> object:
+        return value if value in ("owner", "on") else "off"
+
     # Separate credential scoped to the modeling service (app.api.deps).
     agent_write_token: str | None = Field(default=None, repr=False)
     # The deployed Modal app whose `judge_place` scores proposals from a customer's own

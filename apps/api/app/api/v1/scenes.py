@@ -34,6 +34,7 @@ from app.api.deps import DbSession, RequireWriteOrPhoneKey, SettingsDep, require
 from app.api.scene_access import RequireBuild, Scope, Viewer, viewer
 from app.config import Settings
 from app.models import Capture
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import utcnow
 from app.models.scene import (
     Calibration,
@@ -586,9 +587,21 @@ def create_sensor(scene_id: UUID, value: s.SensorCreate, db: DbSession) -> s.Sen
     return read(db, row)
 
 
+def people_allowed(settings: Settings, place: Scene) -> bool:
+    # Support access is not ownership. Never send owner identifiers to cameras.
+    return place.owner_id is not None and (
+        settings.live_people == "on"
+        or (settings.live_people == "owner" and place.owner_id == FOUNDER_ACCOUNT_ID)
+    )
+
+
 @router.get("/{scene_id}/sensors", dependencies=viewer)
-def sensors(scene_id: UUID, db: DbSession) -> list[s.SensorRead]:
-    scene(db, scene_id)
+def sensors(
+    scene_id: UUID, db: DbSession, settings: SettingsDep, response: Response
+) -> list[s.SensorRead]:
+    allowed = people_allowed(settings, scene(db, scene_id))
+    response.headers["X-Live-People"] = "on" if allowed else "off"
+    response.headers["Cache-Control"] = "no-store"
     stmt = (
         select(Sensor)
         .where(
@@ -863,6 +876,8 @@ def append(
             prior = db.get(SceneEvent, event.revises)
             if prior is None or prior.scene_id != scene_id or prior.time != event.time:
                 raise InvalidInputError("Correction must reference the same scene and instant")
+            if prior.payload.get("source") == "live-people" and prior.kind in ("entered", "lost"):
+                raise InvalidInputError("Temporary observations cannot be revised")
             if db.scalar(select(SceneEvent.id).where(SceneEvent.revises == event.revises)):
                 raise ConflictError("Event already revised")
         rev.event_id = uuid4()
@@ -883,11 +898,26 @@ def batch(
     scene_id: UUID,
     values: Annotated[list[s.RevisionCreate], Body(min_length=1, max_length=128)],
     db: DbSession,
+    settings: SettingsDep,
 ) -> list[s.RevisionRead]:
     """Publish a rebuild, its event and any corrections at one belief instant."""
     with db.begin_nested():
         head = scene(db, scene_id, lock=True)
         now = utcnow()
+        # Recheck under the head lock in case the roster grant is out of date.
+        for value in values:
+            item = value.element
+            tagged = item is not None and item.source == "live-people"
+            if (
+                tagged
+                and item
+                and (item.layer != "live" or item.class_name not in ("person", "pet"))
+            ):
+                raise InvalidInputError("Invalid people observation")
+            if (
+                tagged or (value.event and value.event.payload.get("source") == "live-people")
+            ) and not people_allowed(settings, head):
+                raise ForbiddenError("People detection disabled")
         if any(value.event and value.event.kind in {"departed", "arrived"} for value in values):
             raise InvalidInputError("Reserved scan event")
         # A live worker can still have a keyframe or its first tile in flight at
@@ -909,16 +939,37 @@ def batch(
             ):
                 raise ConflictError("Live photo layer already replaced")
         known = prefetch(db, scene_id, values, now)
-        rows = [append(db, head, value, now, known=known) for value in values]
+        revisions = [append(db, head, value, now, known=known) for value in values]
+        # A removal has no JSON payload. Link it to its explicit loss marker
+        # so even a later sweep can distinguish it from an unrelated removal.
+        for i, value in enumerate(values):
+            loss = value.event
+            if not (
+                i
+                and value.op == "event"
+                and loss
+                and loss.kind == "lost"
+                and loss.payload.get("source") == "live-people"
+            ):
+                continue
+            previous = revisions[i - 1]
+            if (
+                previous.op == "remove"
+                and previous.effective_at == loss.time
+                and loss.element_refs == [previous.element_id]
+            ):
+                previous.event_id = revisions[i].event_id
         db.flush()
-        result = [s.RevisionRead.model_validate(row) for row in rows]
+        result = [s.RevisionRead.model_validate(row) for row in revisions]
     db.commit()
     return result
 
 
 @router.post("/{scene_id}/versions", dependencies=operator)
-def revise(scene_id: UUID, value: s.RevisionCreate, db: DbSession) -> s.RevisionRead:
-    return batch(scene_id, [value], db)[0]
+def revise(
+    scene_id: UUID, value: s.RevisionCreate, db: DbSession, settings: SettingsDep
+) -> s.RevisionRead:
+    return batch(scene_id, [value], db, settings)[0]
 
 
 @router.get("/{scene_id}/snapshot", dependencies=viewer)
