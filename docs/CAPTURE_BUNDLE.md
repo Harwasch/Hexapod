@@ -679,12 +679,10 @@ time per step. Until a bench says otherwise, train 4K bundles with
 
 ## Optional scan photos for Real
 
-On a v1 scan, **Upload scan photos** in advanced settings sets
-`hex.scan.phonePhotos` (Boolean, default false). Set `HEX_PHONE_PHOTOS=1` on
-both the API and worker to enable the server side. All other values disable it.
-The first successful ordinary live segment registration advertises support.
-Without both switches or without a live upload, the phone sends its usual
-bundle. The v2 shutter path stays separate.
+Set `HEX_PHONE_PHOTOS=1` on both the API and worker to enable the server side.
+On a v1 scan, the first successful ordinary live segment registration
+advertises support. The phone's [uplink budget](LIVE_CAPTURE.md) then
+decides when to offer photos. The v2 shutter path stays separate.
 
 A background worker scores committed, normally tracked frames with raw
 depth and confidence. It uses PhoneTrain's 160-pixel Laplacian score, a
@@ -693,14 +691,14 @@ Each pick must be at least 4 cm or 4° from every previous pick. The budget
 refills at up to 200 views per four minutes, with at most two credits and a
 350-view ceiling. The measured cost of alternating photos with depth limits
 the refill rate. When fewer than 120 uploads are projected by four minutes,
-the phone abandons photos for that scan. An early manual Stop or a link
+the phone pauses photos until the link recovers. An early manual Stop or a link
 slowdown can still leave a partial set. A busy encoder drops work.
 ARFrame supplies a pixel buffer, so Core Image encodes the selected
 unrotated camera buffer once as a full-size sRGB JPEG at quality 0.9.
 
 The [live photo segment](live-protocol.md#optional-scan-photos) references
 the original depth pair by frame index. No optional files enter the saved
-scan. HEVC, the frame log and the normal archive upload still follow at Stop.
+scan. The frame log and any [missing HEVC ranges](LIVE_CAPTURE.md) follow at Stop.
 
 The `photo-mesh` normalizer accepts 120–350 complete photos. It checks
 the JPEG hash, decoding, sensor orientation and dimensions, exact frame

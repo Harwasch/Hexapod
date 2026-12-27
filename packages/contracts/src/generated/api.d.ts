@@ -6582,6 +6582,11 @@ export interface components {
             /** Have */
             have: components["schemas"]["BundleMember"][];
             live: components["schemas"]["LiveReceived"];
+            /**
+             * Videopieces
+             * @default true
+             */
+            videoPieces?: boolean;
         };
         /**
          * BundleDiffQuery
@@ -15172,6 +15177,11 @@ export interface components {
             members: components["schemas"]["SegmentMember"][];
             /** Status */
             status: string;
+            /**
+             * Videopieces
+             * @default true
+             */
+            videoPieces?: boolean;
         };
         /** SegmentUpload */
         SegmentUpload: {

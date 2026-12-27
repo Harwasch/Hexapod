@@ -27,6 +27,11 @@
   /// alignment cross back from the single consumer, together under the lock.
   final class RoomPreview: ScanPreviewSink, @unchecked Sendable {
     private let lock = NSLock()
+    private let uplink: ScanUplink
+    private var poolWidth = 0
+
+    init(uplink: ScanUplink) { self.uplink = uplink }
+
     private var admission = PreviewAdmission()
     private var meshHz: @Sendable () -> Int = { 10 }
     private var alignment = matrix_identity_float4x4
@@ -78,11 +83,13 @@
         guard case .normal = frame.camera.trackingState else { return false }
         return frame.sceneDepth != nil
       }
+      let limits = uplink.plan
+      guard !limits.stopped else { return }
       let (plan, alignment, holding) = lock.withLock {
         let plan = admission.take(at: frame.timestamp, recording: recording,
           meshHz: meshHz(), canMatch: canMatch())
         let send = tap != nil && recording && frame.timestamp >= nextTap && canMatch()
-        if send { nextTap = frame.timestamp + 0.5 }
+        if send { nextTap = frame.timestamp + 1 / Double(limits.pairsHz) }
         return (plan, self.alignment, send ? tap : nil)
       }
       guard plan != nil || holding != nil else { return }
@@ -95,7 +102,7 @@
       let copy = RoomFrame(
         timestamp: frame.timestamp, recording: recording,
         transform: alignment * frame.camera.transform, timing: timing,
-        image: holding != nil || plan?.video == true ? copyImage(frame.capturedImage) : nil,
+        image: holding != nil || plan?.video == true ? copyImage(frame.capturedImage, width: limits.width) : nil,
         depth: holding != nil || plan?.depth == true ? frame.sceneDepth.flatMap { depth($0.depthMap, ms: ms) } : nil,
         mesh: plan?.mesh == true ? anchors.next(frame, alignment: alignment, scanning: recording) : nil)
       if plan != nil { pipe.continuation.yield(copy) }
@@ -104,12 +111,14 @@
 
     // Scale both NV12 planes synchronously. No lazy CIImage or GPU command
     // can retain the camera source. WebRTC can retain at most three copies.
-    private func copyImage(_ source: CVPixelBuffer) -> PreviewImage? {
+    private func copyImage(_ source: CVPixelBuffer, width: Int) -> PreviewImage? {
       let format = CVPixelBufferGetPixelFormatType(source)
       guard format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         || format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange else { return nil }
-      if pool == nil {
-        let width = 640
+      guard width > 0 else { return nil }
+      if pool == nil || poolWidth != width {
+        pool = nil
+        poolWidth = width
         let height = width * CVPixelBufferGetHeight(source) / CVPixelBufferGetWidth(source)
         let attributes: [CFString: Any] = [
           kCVPixelBufferPixelFormatTypeKey: format,

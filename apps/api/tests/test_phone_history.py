@@ -140,7 +140,11 @@ def test_upload_diff_lists_live_items_and_never_another_phones(
     assert data["live"]["depthFrames"] == [1300]
     assert data["live"]["meshChunks"][0]["anchor"] == 7
     foreign = rooms.post(url, json=body, headers=theirs).json()
-    assert foreign == {"have": [], "live": {"keyframes": [], "meshChunks": [], "depthFrames": []}}
+    assert foreign == {
+        "videoPieces": True,
+        "have": [],
+        "live": {"keyframes": [], "meshChunks": [], "depthFrames": []},
+    }
 
 
 def test_offered_ids_cannot_override_installation_or_phone_origin() -> None:

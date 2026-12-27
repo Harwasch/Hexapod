@@ -1,8 +1,8 @@
 import Capture
 
 func shouldOfferScanPhoto(_ frame: Capture.CaptureFrame, model: Bool, recordVideo: Bool,
-  phone: Bool, server: Bool) -> Bool {
-  phone && server && !model && recordVideo && frame.depth != nil && frame.trackingState == "normal"
+  server: Bool) -> Bool {
+  server && !model && recordVideo && frame.depth != nil && frame.trackingState == "normal"
 }
 
 enum ModelStillEncoding {
@@ -148,7 +148,10 @@ enum ModelStillEncoding {
       let (sink, recording): ((any ScanPreviewSink)?, Bool) = lock.withLock {
         if let writer, cadence.admit(frame.timestamp) {
           guard frame.sceneDepth?.confidenceMap != nil
-          else { missingDepth += 1; return (preview, true) }
+          else {
+            missingDepth += 1
+            return (preview, true)
+          }
           let exposure = camera.exposure(frame)
           if !writer.submit(makeJob: { .frame(ScanFrame(frame, exposure: exposure)) }) {
             backpressure += 1
@@ -335,6 +338,7 @@ enum ModelStillEncoding {
         }
         // Drop the WHOLE packet before converting or appending either stream.
         guard input.isReadyForMoreMediaData else {
+          segments?.uplink.budget.withLock { $0.droppedFrame() }
           journal.record(.skipped(time: frame.timestamp, reason: "codec"))
           return
         }
@@ -366,6 +370,7 @@ enum ModelStillEncoding {
             withPresentationTime: CMTime(
               value: Int64((timestamp * 1e9).rounded()), timescale: 1_000_000_000)) == true
       else {
+        segments?.uplink.budget.withLock { $0.droppedFrame() }
         throw video?.error ?? ModelDiagnostics.VideoFailure.appendPixel
       }
       do {
@@ -384,7 +389,7 @@ enum ModelStillEncoding {
       // Never wait on scoring, encoding or the network. Keep at most the
       // current scorer and one possible peak alive alongside the recorder.
       if let live = segments, shouldOfferScanPhoto(metadata, model: model, recordVideo: recordVideo,
-        phone: live.phoneOptedIn, server: live.acceptsPhotos) {
+        server: live.acceptsPhotos) {
         if photos == nil {
           let encoder = CameraPhotoEncoder()
           photos = BackgroundWriter(capacity: 1) { photo in await encoder.offer(photo, to: live) }

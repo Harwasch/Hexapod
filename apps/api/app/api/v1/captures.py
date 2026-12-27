@@ -345,6 +345,7 @@ def complete_segment(
         payload,
         device_hash(request),
         phone=request.state.api_credential == "phone",
+        background=background,
     )
     if bundle_segments.photos_enabled():
         factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)

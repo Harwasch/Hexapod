@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import secrets
 import tarfile
 import uuid
-from collections.abc import Iterator
+from collections.abc import Coroutine, Iterator
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 import requests
+from fastapi import BackgroundTasks
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -82,6 +84,7 @@ def upload(
     members = [{"path": n, "bytes": len(DATA[n])} for n in names]
     reply = api.put(url, json={"members": members, "bytes": len(body)}, headers=headers)
     assert reply.status_code == 200, reply.text
+    assert reply.json()["segment"]["videoPieces"] is True
     part = reply.json()["upload"]["parts"][0]
     put = requests.put(part["url"], data=body, timeout=30)
     assert put.status_code == 200
@@ -218,7 +221,15 @@ def test_completion_rechecks_the_scan_even_for_a_matching_segment() -> None:
     storage = Mock()
     payload = CaptureFileComplete.model_validate({"parts": [{"partNumber": 1, "etag": "etag"}]})
     with pytest.raises(NotFoundError):
-        bundle_segments.finish(db, storage, segment.bundle_id, segment.id, payload, "mine")
+        bundle_segments.finish(
+            db,
+            storage,
+            segment.bundle_id,
+            segment.id,
+            payload,
+            "mine",
+            background=BackgroundTasks(),
+        )
     storage.complete_multipart.assert_not_called()
 
 
@@ -257,17 +268,20 @@ def test_have_requires_matching_object_bytes_and_archived_names() -> None:
     segment = BundleSegment(
         bytes=len(body), members=[{"path": name, "bytes": len(DATA[name])}], storage_key="key"
     )
-    storage.get_object_range.return_value = body
+    storage.open_object.return_value = io.BytesIO(body)
     assert bundle_segments.verified(storage, segment) == {
         (name, len(DATA[name]), hashlib.sha256(DATA[name]).hexdigest())
     }
-    storage.get_object_range.return_value = body[:512] + b"x" + body[513:]
+    storage.open_object.return_value = io.BytesIO(body[:512] + b"x" + body[513:])
     assert (name, len(DATA[name]), hashlib.sha256(DATA[name]).hexdigest()) not in (
         bundle_segments.verified(storage, segment)
     )
-    storage.get_object_range.return_value = bytes(len(body))
-    assert not bundle_segments.verified(storage, segment)
-    storage.get_object_range.side_effect = FileNotFoundError()
+    for broken in [bytes(len(body)), body[:-1], body + b"x", body[:-1] + b"x"]:
+        stream = io.BytesIO(broken)
+        storage.open_object.return_value = stream
+        assert not bundle_segments.verified(storage, segment)
+        assert stream.closed
+    storage.open_object.side_effect = FileNotFoundError()
     assert not bundle_segments.verified(storage, segment)
 
 
@@ -509,3 +523,188 @@ def test_only_the_normalizers_own_error_asks_for_a_full_archive(
     error_type: str, error: str, expected: bool
 ) -> None:
     assert bundle_segments.archive_incomplete(error_type, error) is expected
+
+
+def test_registration_advertises_movie_pieces(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.schemas.scene import SegmentCreate, SegmentMember
+    from app.services import upload_diff
+
+    monkeypatch.setattr(bundle_segments, "expire_unused", Mock())
+    monkeypatch.setattr(upload_diff, "owns_segments", Mock(return_value=True))
+    db, storage = Mock(spec=Session), Mock()
+    db.get.return_value = None
+    db.scalar.return_value = 0
+    storage.create_multipart.return_value = "open"
+    storage.presign_part.return_value = "https://example.invalid/part"
+    body = SegmentCreate(members=[SegmentMember(path=DEPTH[0], bytes=42)], bytes=2048)
+    reply = bundle_segments.register(
+        db, storage, uuid.uuid4(), uuid.uuid4(), body, "mine", phone=True
+    )
+    assert reply.model_dump(by_alias=True)["segment"]["videoPieces"] is True
+
+
+def run_background(job: Coroutine[Any, Any, None]) -> None:
+    async def wait() -> None:
+        # A sandbox may disable the socketpair asyncio uses for worker wakeups.
+        # Keep the loop ticking and bound the wait for an actual deadlock.
+        async with asyncio.timeout(10):
+            task = asyncio.create_task(job)
+            while not task.done():
+                await asyncio.sleep(0.01)
+            await task
+
+    asyncio.run(wait())
+
+
+def test_diff_advertises_pieces_and_matches_only_finished_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.models import BundleSegment, UploadStatus
+    from app.schemas import scene
+    from app.schemas.capture import CaptureFileComplete
+    from app.services import upload_diff
+
+    scan_id = uuid.uuid4()
+    name = "rgb.mov.part_00000001"
+    movie = bytes(4 << 20)
+    monkeypatch.setitem(DATA, name, movie)
+    body = ustar([name])
+    segment = BundleSegment(
+        id=uuid.uuid4(),
+        bundle_id=scan_id,
+        device_hash="mine",
+        bytes=len(body),
+        status=UploadStatus.IN_PROGRESS,
+        upload_id="open",
+        storage_key="key",
+        members=[{"path": name, "bytes": len(movie)}],
+    )
+    db, storage = Mock(spec=Session), Mock()
+    db.get.return_value = segment
+    storage.complete_multipart.return_value.size = len(body)
+    reads: list[int] = []
+
+    class CountingBody(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            assert size is not None and 0 < size <= 256 * 1024
+            reads.append(size)
+            return super().read(min(4093, size))
+
+    storage.open_object.side_effect = lambda key: CountingBody(body)
+    monkeypatch.setattr(upload_diff, "owns_segments", Mock(return_value=True))
+    monkeypatch.setattr(upload_diff, "received", Mock(return_value=scene.LiveReceived()))
+    monkeypatch.setattr(bundle_segments, "complete", Mock(return_value=[segment]))
+    payload = CaptureFileComplete.model_validate({"parts": [{"partNumber": 1, "etag": "e"}]})
+    background = BackgroundTasks()
+    factory = MagicMock()
+    worker_db = factory.return_value.__enter__.return_value
+    worker_db.get.return_value = segment
+    monkeypatch.setattr(bundle_segments, "sessionmaker", Mock(return_value=factory))
+    done = bundle_segments.finish(
+        db, storage, scan_id, segment.id, payload, "mine", background=background
+    )
+    assert done.status == "complete"
+    storage.get_object_range.assert_not_called()
+    storage.open_object.assert_not_called()
+    assert "sha256" not in segment.members[0]
+
+    # Stop races the background task. The diff can verify and pin this object itself.
+    exact = scene.BundleMember(
+        path=name, bytes=len(movie), sha256=hashlib.sha256(movie).hexdigest()
+    )
+    assert upload_diff.held(db, storage, scan_id, [exact], "mine", phone=True) == [exact]
+    assert len(reads) > 16
+    reads.clear()
+    run_background(background())
+    assert len(reads) > 16
+    worker_db.commit.assert_called_once()
+    assert segment.members[0]["sha256"] == exact.sha256
+    assert segment.promised
+    reads.clear()
+    segment.promised = False
+    for member, matches in [
+        (scene.BundleMember(path="rgb.mov", bytes=len(movie)), False),
+        (scene.BundleMember(path=name, bytes=len(movie), sha256="a" * 64), False),
+        (
+            scene.BundleMember(
+                path=name, bytes=len(movie), sha256=hashlib.sha256(movie).hexdigest()
+            ),
+            True,
+        ),
+    ]:
+        query = scene.BundleDiffQuery(scan_id=scan_id, files=[member])
+        reply = upload_diff.diff(db, storage, scan_id, query, "mine", phone=True)
+        assert reply.model_dump(by_alias=True)["videoPieces"] is True
+        assert reply.have == ([member] if matches else [])
+        assert bool(segment.promised) == matches
+    assert not reads
+    storage.get_object_range.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("name", "size"),
+    [("rgb.mov.part_00000000", 1024), ("rgb.mov.part_1", 4 << 20)],
+)
+def test_only_full_fixed_width_movie_pieces_can_register_live(
+    monkeypatch: pytest.MonkeyPatch, name: str, size: int
+) -> None:
+    from app.schemas.scene import SegmentCreate, SegmentMember
+    from app.services import upload_diff
+    from app.services.errors import InvalidInputError
+
+    monkeypatch.setattr(bundle_segments, "expire_unused", Mock())
+    monkeypatch.setattr(upload_diff, "owns_segments", Mock(return_value=True))
+    body = SegmentCreate(
+        members=[SegmentMember(path=name, bytes=size)],
+        bytes=bundle_segments.ustar_size_of([size]),
+    )
+    with pytest.raises(InvalidInputError, match="movie pieces"):
+        bundle_segments.register(
+            Mock(), Mock(), uuid.uuid4(), uuid.uuid4(), body, "mine", phone=True
+        )
+
+
+def test_stream_verifies_several_members_from_one_storage_object(storage: S3Storage) -> None:
+    from app.models import BundleSegment
+
+    body = ustar(DEPTH)
+    storage.put_object("key", body, bundle_segments.CONTENT_TYPE)
+    segment = BundleSegment(
+        bytes=len(body),
+        storage_key="key",
+        members=[{"path": name, "bytes": len(DATA[name])} for name in DEPTH],
+    )
+    assert bundle_segments.verified(storage, segment) == {
+        (name, len(data), hashlib.sha256(data).hexdigest()) for name, data in DATA.items()
+    }
+
+
+def test_background_hashes_share_two_workers(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    lock = threading.Lock()
+    together = threading.Event()
+    busy = peak = completed = 0
+
+    def work(*args: object) -> None:
+        nonlocal busy, peak, completed
+        with lock:
+            busy += 1
+            peak = max(peak, busy)
+            if busy == 2:
+                together.set()
+        assert together.wait(5)
+        with lock:
+            busy -= 1
+            completed += 1
+
+    monkeypatch.setattr(bundle_segments, "_cache_hashes", work)
+
+    async def burst() -> None:
+        await asyncio.gather(
+            *(bundle_segments.cache_hashes(Mock(), Mock(), uuid.uuid4()) for _ in range(6))
+        )
+
+    run_background(burst())
+    assert peak == 2
+    assert completed == 6
