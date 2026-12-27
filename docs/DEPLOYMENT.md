@@ -1914,6 +1914,13 @@ marker the machine prints only then. **Rollback:** the apply run's summary print
 correction replaced in full: an epoch's old date and source, a site's old boundary and
 centroid as WKT. Nothing is deleted.
 
+`repaint-models` (`ids`: places) takes the orange patches out of finished models built
+before 2026-12-27, when the build started colouring surfaces no photo saw. It repairs the
+published file, so it needs no rebuild and no GPU, and writes it as a new version; the old
+one is kept. It takes about a minute per model and stops if the machine is short of memory.
+On the machine itself, without `--place`, `python -m app.scripts.repaint_models` lists every
+place's models that need it.
+
 ### Re-queue uploaded iPhone bundles after the pose fix
 
 After deploying both the API/worker image and the pipeline's remote pose code,

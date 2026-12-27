@@ -14,7 +14,8 @@ name: Production corrections
 # Over SSH so it runs the deployed code with the app's own DATABASE_URL: the runner never
 # holds a database credential. Both commands read and write only database rows (the epochs
 # and their current assets, or the sites, they are given), never object storage, and are
-# idempotent. Guarded three ways:
+# idempotent. `repaint-models` (`python -m app.scripts.repaint_models --place <id>...`) also
+# writes each repaired model's file, beside the old one, which stays. Guarded three ways:
 # * `ids` must name the epochs or sites. Never "all": a boundary drawn by hand before
 #   migration 0038 can look like registration's (docs/DATA_MODEL.md, sites).
 # * It is a dry run, listing before and after, unless `apply` is ticked, and `apply` needs
@@ -35,8 +36,9 @@ on:
           - redate-epochs
           - fit-site-boundaries
           - requeue-jobs
+          - repaint-models
       ids:
-        description: Epoch ids (redate-epochs), site ids (fit-site-boundaries) or capture ids (requeue-jobs), space-separated
+        description: Epoch ids (redate-epochs), site ids (fit-site-boundaries), capture ids (requeue-jobs) or place ids (repaint-models), space-separated
         type: string
         required: true
       apply:
@@ -81,6 +83,9 @@ jobs:
             # Re-queue iPhone capture bundles that failed before the ARKit pose fix. Apply
             # queues paid GPU training; the script is idempotent per capture.
             requeue-jobs) module=app.scripts.requeue_jobs; flag=--capture ;;
+            # Finished models built before the build coloured what no photo saw: repairs the
+            # published file as a new version, no rebuild. Idempotent, a minute per model.
+            repaint-models) module=app.scripts.repaint_models; flag=--place ;;
             *) echo "::error::unknown correction '$CORRECTION'."; exit 1 ;;
           esac
           if [ "$APPLY" = "true" ] && [ "$CONFIRM" != "correct-production" ]; then

@@ -100,7 +100,8 @@ RECIPE = {
 
 
 def _parts(path):
-    """(vertices, faces, uv, texture) of each primitive in an unquantized gltfpack GLB.
+    """(vertices, faces, uv, texture, tint) of each primitive in an unquantized gltfpack GLB.
+    `tint`: linear vertex colours (paint_gaps), or None.
 
     gltfpack squeezes texture coordinates into KHR_texture_transform and keeps that even
     with -noq. trimesh ignores the extension, so its pictures are scrambled.
@@ -120,8 +121,8 @@ def _parts(path):
     def rows(index):
         accessor = document["accessors"][index]
         view = views[accessor["bufferView"]]
-        kind = {5123: "<u2", 5125: "<u4", 5126: "<f4"}[accessor["componentType"]]
-        width = {"SCALAR": 1, "VEC2": 2, "VEC3": 3}[accessor["type"]]
+        kind = {5121: "u1", 5123: "<u2", 5125: "<u4", 5126: "<f4"}[accessor["componentType"]]
+        width = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[accessor["type"]]
         packed = np.dtype(kind).itemsize * width
         start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
         return np.ndarray(
@@ -154,12 +155,19 @@ def _parts(path):
         for primitive in document["meshes"][node["mesh"]]["primitives"]:
             picture, scale, offset = texture(document["materials"][primitive["material"]])
             uv = rows(primitive["attributes"]["TEXCOORD_0"]) * scale + offset
+            tint = primitive["attributes"].get("COLOR_0")
+            if tint is not None:
+                stored = rows(tint)
+                tint = stored[:, :3].astype(np.float32)
+                if stored.dtype.kind == "u":
+                    tint /= np.iinfo(stored.dtype).max
             out.append(
                 (
                     rows(primitive["attributes"]["POSITION"]).astype(np.float32),
                     rows(primitive["indices"]).reshape(-1, 3).astype(np.uint32),
                     uv,
                     picture,
+                    tint,
                 )
             )
     return out
@@ -668,9 +676,9 @@ def score(volume_id, variants):
     for name in variants:
         scene = o3d.t.geometry.RaycastingScene()
         kept = []
-        for vertices, faces, uv, texture in _parts(pull(f"meshes/{name}.glb")):
+        for vertices, faces, uv, texture, tint in _parts(pull(f"meshes/{name}.glb")):
             scene.add_triangles(o3d.core.Tensor(vertices), o3d.core.Tensor(faces))
-            kept.append((faces, uv, texture))
+            kept.append((faces, uv, texture, tint))
         meshes[name] = (scene, kept)
         sizes[name] = json.loads(pull(f"meshes/{name}.json").read_text())
 
@@ -685,7 +693,7 @@ def score(volume_id, variants):
         geometry = hit["geometry_ids"].numpy()
         face, bary = hit["primitive_ids"].numpy(), hit["primitive_uvs"].numpy()
         colour = np.zeros((*depth.shape, 3), np.float32)
-        for index, (faces, uv, texture) in enumerate(parts):
+        for index, (faces, uv, texture, tint) in enumerate(parts):
             here = np.isfinite(depth) & (geometry == index)
             corners = uv[faces[face[here]]]
             b = bary[here]
@@ -699,7 +707,12 @@ def score(volume_id, variants):
             drawn = cv2.remap(
                 texture, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
             )
-            colour[here] = drawn[here]
+            shown = drawn[here].astype(np.float32)
+            if tint is not None:
+                # Painted faces sample a white spot, so near enough: tint in linear light.
+                linear = (tint[faces[face[here]]] * weights[..., None]).sum(1)
+                shown *= np.clip(linear, 0, 1) ** (1 / 2.2)
+            colour[here] = shown
         return colour, depth
 
     rows = {
