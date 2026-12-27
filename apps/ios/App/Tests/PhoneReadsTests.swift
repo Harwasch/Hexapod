@@ -7,8 +7,11 @@ import Testing
   import FoundationNetworking
 #endif
 
+// PhoneInstance ignores a stored value that is not a UUID.
+private let phoneID = "6F0D3A52-6C0B-4B7E-9E55-0C1B2A3D4E5F"
+
 private struct Instances: PhoneInstanceStore {
-  func read(_ account: String) -> String? { "phone-1" }
+  func read(_ account: String) -> String? { phoneID }
   func write(_ value: String, for account: String) -> Bool { true }
 }
 
@@ -35,7 +38,7 @@ private actor LockedServer: APITransport {
     #expect(state.status == "complete")
     let request = try #require(await server.sent.first)
     #expect(request.httpMethod == "GET")
-    #expect(request.value(forHTTPHeaderField: PhoneHistory.header) == "phone-1")
+    #expect(request.value(forHTTPHeaderField: PhoneHistory.header) == phoneID)
   }
 
   @Test func aRefusedReadKeepsItsStatus() async {
