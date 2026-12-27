@@ -4,6 +4,7 @@ import { decode, offset, presets, type Level } from "@twin/live";
 import { placed } from "./layers/liveLens";
 import { browserCamera, SceneError, sceneBase, sceneHeaders, wakeLive, type Failure } from "./api";
 import { memory, type Delta, type Snapshot } from "./store";
+import { inOrder } from "./deltas";
 import { stage } from "./stage";
 import { previewCache } from "./previews";
 import { upright, type Rotation } from "./orientation";
@@ -214,6 +215,11 @@ export function join(
     view.surfaces.place(data.scans ?? []);
     updateSensors(data.sensors);
   }
+  const deltas = inOrder<Delta>(
+    (d) => state.apply(d),
+    () => state.store.getState().version,
+    () => void snapshot().catch(() => undefined),
+  );
   // Share the place offer across roster polls, including denials. A new
   // publisher set must wait for its own decision, even if a request is in flight.
   function refreshBrowserOffer(list: Snapshot["sensors"]) {
@@ -432,11 +438,18 @@ export function join(
   });
   room.on(RoomEvent.DataReceived, (bytes, person, _, topic) => {
     const received = Date.now();
-    if (closed || !person || !topic) return;
+    if (closed || !topic) return;
     try {
-      if (topic === "state" && person.identity.startsWith("worker:")) {
+      if (topic === "state" && person?.identity.startsWith("worker:")) {
+        deltas.receive(JSON.parse(decoder.decode(bytes)) as Delta);
+        return;
+      }
+      if (!person) {
+        // The server sends with no participant, but so does anyone who has just left. Take
+        // only its photo notices: the picture itself is read from the API by version.
+        if (topic !== "state") return;
         const d = JSON.parse(decoder.decode(bytes)) as Delta;
-        if (!state.apply(d)) void snapshot().catch(() => undefined);
+        if (d.op === "upsert" && /^kf:[^:]+:p\d{8}$/.test(d.element.id)) deltas.receive(d);
         return;
       }
       if (person.identity.startsWith("preview:")) {
@@ -757,6 +770,7 @@ export function join(
       closed = true;
       browserCheck?.abort();
       pendingSeek?.abort();
+      deltas.dispose();
       abort.abort();
       clearInterval(timer);
       void room.disconnect();
