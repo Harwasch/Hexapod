@@ -84,8 +84,9 @@ export function join(
           signal: abort.signal,
           headers: sceneHeaders(),
         });
-        // A server from before bundles: read the chunks one by one.
-        if (response.status === 404 || response.status === 405) return null;
+        // A server from before bundles: read the chunks one by one. Its gate refuses a route it
+        // does not know (401, 403) before anything can answer 404.
+        if ([401, 403, 404, 405].includes(response.status)) return null;
         if (!response.ok) throw new SceneError(response.status);
         return response.arrayBuffer();
       },
