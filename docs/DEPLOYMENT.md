@@ -2599,3 +2599,10 @@ backends. Do not enable it expecting GPU inference: dependency/weight provisioni
 GPU allocation, plant-backend choice and live verification remain open. If a chosen
 backend requires a new weights secret, document its exact name here before adding it.
 See [Ask](ASK.md) for coordinates, persistence, replay and verification limits.
+
+### Test copy and backup checks (optional)
+
+None of these is needed for production. [Operations](OPERATIONS.md) says how to make each one.
+
+- Secrets: `BACKUP_ENDPOINT_URL`, `BACKUP_READ_ACCESS_KEY`, `BACKUP_READ_SECRET_KEY`, `FLY_STAGING_API_TOKEN`, `STAGING_API_PHONE_KEY_HASH`, `STAGING_API_WRITE_TOKEN`, `STAGING_DATABASE_URL`, `STAGING_MODAL_TOKEN_ID`, `STAGING_MODAL_TOKEN_SECRET`, `STAGING_OBJECT_STORAGE_ACCESS_KEY`, `STAGING_OBJECT_STORAGE_ENDPOINT_URL`, `STAGING_OBJECT_STORAGE_SECRET_KEY`, `STAGING_SENTRY_DSN`.
+- Variables: `BACKUP_BUCKET`, `FLY_STAGING_ORG`, `REQUIRE_STAGING`, `STAGING_API_CORS_ORIGINS`, `STAGING_OBJECT_STORAGE_BUCKET`, `STAGING_OBJECT_STORAGE_PUBLIC_BUCKET`, `STAGING_OBJECT_STORAGE_PUBLIC_URL`, `STAGING_VITE_SENTRY_DSN`.
