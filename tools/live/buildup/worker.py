@@ -107,6 +107,7 @@ POSE_MS = 60
 # wait of backlog plus the wait itself (tools/live/vision). Its frames are kept this
 # long, as 640 px JPEGs. No other sensor keeps any.
 PAST_MS = 8000
+PAST_FRAMES = 300  # 8 s at 30 fps is 240; bounds memory whatever the stamps say
 # Browser frames arrive upright (rotation 0), so no pose is needed to turn them.
 LEVEL = np.array([0, 0, 0, 0, 0, 0, 1], dtype=float)
 
@@ -132,7 +133,11 @@ class Camera:
     printing: bool = False
     # A browser names its encoder's matrix and range. None: a phone, full-range BT.601.
     color: str | None = None
-    past: deque[tuple[int, np.ndarray, bytes]] = field(default_factory=deque)
+    past: deque[tuple[int, np.ndarray, bytes]] = field(
+        default_factory=lambda: deque(maxlen=PAST_FRAMES)
+    )
+    # A browser camera left standing: tools/live/register places it, nothing is estimated.
+    fixed: bool = False
     geometry_received: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
 
     def geometry(self, p: Packet) -> None:
@@ -169,6 +174,9 @@ class Camera:
         elif topic == "budget":
             budget = json.loads(data)
             self.scanning = budget["level"] == "Scan"
+            self.fixed = budget.get("fixed") is True
+            if not self.awaits_estimates or not self.scanning:
+                self.past.clear()
             self.mesh_scanning = self.scanning if budget.get("pin") is None else None
 
     @property
@@ -308,9 +316,13 @@ class Camera:
     @property
     def awaits_estimates(self) -> bool:
         """A browser with no pose of its own (WebXR sends measured ones)."""
-        return self.color is not None and all(p.estimated for p in self.poses)
+        return self.color is not None and not self.fixed and all(p.estimated for p in self.poses)
 
     def keep(self, stamp: int, k: np.ndarray, jpeg: bytes) -> None:
+        if not self.scanning:
+            return  # stopped while this frame was being compressed
+        if self.past and stamp < self.past[-1][0]:
+            self.past.clear()  # the browser's clock stepped back
         self.past.append((stamp, k, jpeg))
         while self.past[0][0] < stamp - PAST_MS:
             self.past.popleft()
@@ -791,6 +803,8 @@ async def run(
         try:
             async for event in stream:
                 if not camera.scanning or camera.k is None:
+                    continue
+                if camera.color is not None and camera.fixed:
                     continue
                 stamp, planes = pairing.resolve(camera, event)
                 if camera.awaits_estimates:

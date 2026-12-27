@@ -406,6 +406,30 @@ def test_a_browser_frame_waits_for_its_late_estimate() -> None:
     assert cam.late(f.sensor, f.ms) is None  # memory stays bounded
 
 
+def test_a_fixed_browser_camera_keeps_no_frames() -> None:
+    f = example()
+    cam = browser_camera(f)
+    cam.keep(f.ms, f.k, b"")
+    cam.update("budget", b'{"level":"Scan","fixed":true}')
+    assert not cam.awaits_estimates and not cam.past
+    cam.update("budget", b'{"level":"Scan","fixed":false}')
+    assert cam.awaits_estimates
+
+
+def test_kept_frames_stay_bounded_when_the_clock_steps_back_or_scanning_stops() -> None:
+    f = example()
+    cam = browser_camera(f)
+    for i in range(1000):
+        cam.keep(100_000 + i, f.k, b"")
+    assert len(cam.past) == 300
+    cam.keep(5000, f.k, b"")
+    assert [kept[0] for kept in cam.past] == [5000]
+    cam.update("budget", b'{"level":"Idle"}')
+    assert not cam.past
+    cam.keep(5033, f.k, b"")  # still being compressed at the stop
+    assert not cam.past
+
+
 def test_only_a_browser_without_its_own_pose_keeps_frames() -> None:
     f = example()
     phone = Camera(scanning=True)
