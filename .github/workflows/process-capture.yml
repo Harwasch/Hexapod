@@ -51,10 +51,11 @@ jobs:
               raise SystemExit("::error::capture_id must be a UUID")
           # app.services.recipes reads these names from tools/pipeline/recipes.
           if os.environ["RECIPE"] not in {
-              "photo-reconstruct", "model-reconstruct", "splat-ingest", "photo-fullres"
+              "photo-reconstruct", "model-reconstruct", "splat-ingest", "photo-fullres",
+              "photo-mesh",
           }:
               raise SystemExit(
-                  "::error::recipe must be photo-reconstruct, model-reconstruct, splat-ingest or photo-fullres"
+                  "::error::recipe must be photo-reconstruct, model-reconstruct, splat-ingest, photo-fullres or photo-mesh"
               )
           if os.environ["DRY_RUN"] not in {"true", "false"}:
               raise SystemExit("::error::dry_run must be true or false")
