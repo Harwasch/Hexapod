@@ -182,10 +182,10 @@ enum ModelStillEncoding {
     private var picker = LivePhotoPicker<CameraPhoto>()
 
     func offer(_ photo: CameraPhoto, to live: LiveSegments) async {
-      guard live.acceptsPhotos,
+      guard let rate = live.photoRate,
         let score = try? photo.score(context),
         let best = picker.offer(photo, time: photo.frame.timestamp,
-          transform: photo.frame.transform, score: score),
+          transform: photo.frame.transform, score: score, maxRate: rate),
         let jpeg = best.jpeg(context) else { return }
       await live.photo(best.frame, jpeg: jpeg)
     }

@@ -1,6 +1,8 @@
 import Capture
 import Foundation
 import Networking
+import struct PhoneTrain.LivePhotoPicker
+import Synchronization
 import Testing
 @testable import AppSupport
 #if canImport(FoundationNetworking)
@@ -290,7 +292,7 @@ func livePhotoRequiresBothSwitches(phone: Bool, server: Bool) async throws {
   await live.stop()
 }
 
-@Test func slowUploadKeepsOnlyNewestWaitingPhotoAheadOfRecoverableDepth() async throws {
+@Test func waitingPhotosCannotOvertakeQueuedDepthTwice() async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
   let (folder, _, names) = try recording(root, frames: 3)
@@ -314,9 +316,146 @@ func livePhotoRequiresBothSwitches(phone: Bool, server: Bool) async throws {
   try await drain(live, until: 10)
   await live.stop()
   let sent = await live.sent
-  #expect(Array(sent.dropFirst(2).prefix(4)) == [
+  try #require(sent.count == 10)
+  #expect(Array(sent[2..<4]) == ["photo_00000000.jpg", "photo_00000000.json"])
+  #expect(sent[4] == names[2])
+  #expect(sent.filter { $0.hasPrefix("photo_") } == [
     "photo_00000000.jpg", "photo_00000000.json", "photo_00000002.jpg", "photo_00000002.json",
   ])
   #expect(sent.filter(LiveSegments.eligible) == names)
   #expect(await service.maxInFlight == 1)
+}
+
+/// Run the real picker, uploader and duty sleeps on a virtual clock. Scale the
+/// wire bytes and bandwidth together by 32 to avoid hashing GBs in debug builds.
+/// One 3072-byte depth member models ~98 kB per frame, at 15 fps.
+private actor ScanLink: APITransport {
+  nonisolated let clock = Mutex(ContinuousClock.now)
+  private let start: ContinuousClock.Instant
+  private let mbps: Int
+  private let slowAfterMinute: Bool
+  private var frame = 0
+  private var picker = LivePhotoPicker<Int>()
+  private weak var live: LiveSegments?
+  private(set) var depth = [Int](repeating: 0, count: 4)
+  private(set) var photos = [Int](repeating: 0, count: 4)
+  private(set) var depthFrames = 0
+  private(set) var picked = 0
+  private(set) var attempts = 0
+  private(set) var finished = false
+
+  init(_ mbps: Int, slowAfterMinute: Bool) {
+    self.mbps = mbps
+    self.slowAfterMinute = slowAfterMinute
+    start = clock.withLock { $0 }
+  }
+
+  func record(_ live: LiveSegments) async {
+    self.live = live
+    frame = 1
+    await live.enqueue([depthFrame(0).depth!.file])
+  }
+
+  private var elapsed: Double {
+    start.duration(to: clock.withLock { $0 }) / .seconds(1)
+  }
+
+  func advance(_ duration: Duration) async throws {
+    clock.withLock { $0 += duration }
+    guard let live, elapsed < 240 else {
+      finished = true
+      throw CancellationError()
+    }
+    // Frames arrive during each send and idle gap. The queue stays populated
+    // even when no suitable peak is ready.
+    while Double(frame) / 15 <= elapsed {
+      let i = frame
+      frame += 1
+      let metadata = depthFrame(i)
+      await live.enqueue([metadata.depth!.file])
+      guard let rate = live.photoRate else { continue }
+      var pose = metadata.transform
+      pose[3] = Double(i) * 0.02
+      if let index = picker.offer(i, time: Double(i) / 15, transform: pose,
+        score: i % 5 == 2 ? 3 : 1, maxRate: rate) {
+        picked += 1
+        let size = picked.isMultiple(of: 2) ? 2_000_000 : 2_500_000
+        await live.photo(depthFrame(index), jpeg: Data(count: size / 32))
+      }
+    }
+  }
+
+  func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    let url = request.url!
+    let reply = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+      headerFields: ["X-Hex-Phone-Photos": "1", "ETag": "e"])!
+    if url.host == "bucket.invalid" {
+      let payload = request.httpBody!
+      let photo = payload.starts(with: "photo_".utf8)
+      if photo { attempts += 1 }
+      let speed = slowAfterMinute && elapsed >= 60 ? 8 : mbps
+      let seconds = Double(payload.count * 32 * 8) / Double(speed * 1_000_000)
+      try await advance(.seconds(seconds))
+      let minute = Int(elapsed / 60)
+      if photo {
+        photos[minute] += 1
+      } else {
+        depth[minute] += 1
+        depthFrames += (payload.count - 1024) / 3072
+      }
+      return (Data(), reply)
+    }
+    let body = #"{"segment":{"status":"in-progress"},"upload":{"parts":[{"partNumber":1,"url":"https://bucket.invalid/part"}]}}"#
+    return (Data(body.utf8), reply)
+  }
+}
+
+@Test func fourMinutePhotoLinksKeepDepthMovingAndAvoidUnusableSets() async throws {
+  let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: folder) }
+  for i in 0..<(240 * 15) {
+    try Data(count: 2560).write(to: folder.appendingPathComponent(depthFrame(i).depth!.file))
+  }
+  for (speed, slowdown) in [(8, false), (16, false), (33, false), (100, false), (100, true)] {
+    let link = ScanLink(speed, slowAfterMinute: slowdown)
+    let live = LiveSegments(bundle: folder, bundleID: UUID(), api: api, token: { "k" },
+      transport: link, phone: PhoneInstance(store: MemoryInstances()),
+      policy: .init(maxBytes: (4 << 20) / 32), photos: true,
+      now: { link.clock.withLock { $0 } }, sleep: { try await link.advance($0) })
+    await link.record(live)
+    for _ in 0..<2000 {
+      if await link.finished { break }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    let enabled = live.acceptsPhotos
+    await live.stop()
+    try #require(await link.finished)
+    let depth = await link.depth, photos = await link.photos
+    let total = photos.reduce(0, +)
+    let picked = await link.picked
+    let frames = await link.depthFrames
+    let label = slowdown ? "100 → 8" : String(speed)
+    print("\(label) Mbit/s: \(frames) depth frames, batches \(depth), photos \(photos) = \(total), picks \(picked)")
+    #expect(depth.allSatisfy { $0 > 0 })
+    if slowdown {
+      // Only bytes already sent when capacity collapsed can be stranded.
+      #expect(!enabled)
+      #expect(photos[0] > 0)
+      #expect(photos.dropFirst().reduce(0, +) <= 1)
+    } else if speed < 33 {
+      #expect(!enabled)
+      #expect(await link.attempts == 0)
+      #expect(picked <= 1)
+    } else {
+      #expect(photos.allSatisfy { $0 > 0 })
+      #expect((120...200).contains(total))
+      #expect(picked - total <= 2)
+      if speed == 33 { #expect(picked < 180) }
+      if speed == 100 {
+        #expect(total >= 190)
+        #expect(frames >= 3500)
+      }
+    }
+  }
 }

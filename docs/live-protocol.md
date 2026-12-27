@@ -392,8 +392,12 @@ pose, intrinsics and references to the same indexed depth and confidence)
 and `sha256` (lowercase hex of the JPEG). Normal installation ownership,
 one-part upload and 8 MiB limits apply. The same uploader keeps one request
 in flight, idles after each transfer and retains only the latest waiting
-photo. A waiting photo goes before queued depth, which can still upload
-after Stop. Stop discards unfinished photos.
+photo. At most one photo goes ahead of each queued depth batch. The
+first depth upload and first locally encoded photo establish whether the
+link can deliver at least 120 views over the planned four minutes. The
+picker follows the measured upload rate, allowing for depth and idle time.
+If the remaining budget becomes insufficient, the recorder stops sending
+photos for that scan. Stop discards unfinished photos.
 
 The archive diff pins completed photo segments for rebuilds without
 returning them in `have`. They never fill archive holes. After a failed

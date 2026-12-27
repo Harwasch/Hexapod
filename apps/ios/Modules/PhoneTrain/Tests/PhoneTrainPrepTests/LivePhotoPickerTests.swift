@@ -36,3 +36,17 @@ private func view(_ x: Double, turn: Double = 0) -> [Double] {
     if !stationary { #expect((98...102).contains(picks.filter { $0 < 120 * 15 }.count)) }
   }
 }
+
+@Test func pickerRefillsAtTheLinkRateWithoutExceedingTheViewBudget() {
+  var picker = LivePhotoPicker<Int>()
+  var picks = [0, 0]
+  for i in 0..<(120 * 15) {
+    let minute = i / 900
+    if picker.offer(i, time: Double(i) / 15, transform: view(Double(i) * 0.02),
+      score: i % 5 == 2 ? 3 : 1, maxRate: minute == 0 ? 0.5 : 5) != nil {
+      picks[minute] += 1
+    }
+  }
+  #expect((29...31).contains(picks[0]))
+  #expect((49...51).contains(picks[1]))
+}
