@@ -305,9 +305,15 @@ enum ModelStillEncoding {
       }
       var files: [RecordedFile] = []
       let saveDepth = !model || !recordVideo || depthCadence.admit(frame.timestamp)
-      let raw = try depth(saveDepth ? frame.raw : nil, prefix: "depth", files: &files)
+      // Depth is a sidecar: a frame whose depth cannot be saved keeps its video and pose.
+      var raw: DepthReference?
+      do { raw = try depth(saveDepth ? frame.raw : nil, prefix: "depth", files: &files) }
+      catch {
+        depthFailed(error)
+        files = []
+      }
       let timestamp = frame.timestamp - (origin ?? frame.timestamp)
-      let metadata = CaptureFrame(
+      var metadata = CaptureFrame(
         index: index, timestamp: timestamp,
         transform: frame.transform, intrinsics: frame.intrinsics,
         imageWidth: width, imageHeight: height, trackingState: frame.tracking, depth: raw,
@@ -321,13 +327,32 @@ enum ModelStillEncoding {
       else {
         throw video?.error ?? ModelDiagnostics.VideoFailure.appendPixel
       }
-      for file in files { try file.data.write(to: directory.appendingPathComponent(file.name)) }
-      try bundle.append(metadata)
+      do {
+        for file in files { try file.data.write(to: directory.appendingPathComponent(file.name)) }
+        try bundle.append(metadata)
+      } catch where metadata.depth != nil {
+        // The video frame is already in the movie, so its row must still reach the log.
+        depthFailed(error)
+        for file in files { try? FileManager.default.removeItem(at: directory.appendingPathComponent(file.name)) }
+        files = []
+        metadata.depth = nil
+        try bundle.append(metadata)
+      }
       // Named only once the frame that references them is in the log.
       segments?.closed(files.map(\.name))
       journal.record(.frame(index: index, time: frame.timestamp))
       origin = origin ?? frame.timestamp
       index += 1
+    }
+    /// Frames recorded without the depth they should have had; the scan goes on.
+    private(set) var depthFailures = 0
+    private func depthFailed(_ error: any Error) {
+      depthFailures += 1
+      // The first few name the cause in the journal; the rest are only counted.
+      guard depthFailures <= 3 else { return }
+      let code = ModelDiagnostics.reason(error)
+      NSLog("Scan depth skipped %@", code)
+      journal.record(.error(stage: "depth", code: code))
     }
     private func depth(_ depth: ScanDepth?, prefix: String, files: inout [RecordedFile]) throws
       -> DepthReference?

@@ -138,4 +138,45 @@ import Testing
     let mask = try Data(contentsOf: root.appendingPathComponent(raw.confidence))
     #expect(try DepthCodec.mask(mask, width: 32, height: 32) == Array(repeating: 2, count: 32 * 32))
   }
+
+  /// Field bug (build 65): one depth frame the codec refused ended the whole scan a few
+  /// seconds in. Depth is a sidecar; the video, poses and the saved scan must carry on.
+  @Test(.tags(.appleOnly)) func unsavableDepthSkipsDepthAndKeepsRecording() async throws {
+    func buffer(_ format: OSType, size: Int = 32) throws -> CVPixelBuffer {
+      var value: CVPixelBuffer?
+      #expect(CVPixelBufferCreate(nil, size, size, format, nil, &value) == kCVReturnSuccess)
+      return try #require(value)
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let worker = try await ScanRecordingWorker.create(directory: root, device: "bad-depth-test")
+    let image = try buffer(kCVPixelFormatType_32BGRA)
+    let good = try ScanDepth(
+      map: buffer(kCVPixelFormatType_DepthFloat32), confidence: buffer(kCVPixelFormatType_OneComponent8))
+    // A confidence map the codec refuses (wrong format), and one of another size.
+    let bad = [
+      try ScanDepth(map: buffer(kCVPixelFormatType_DepthFloat32), confidence: buffer(kCVPixelFormatType_32BGRA)),
+      try ScanDepth(
+        map: buffer(kCVPixelFormatType_DepthFloat32), confidence: buffer(kCVPixelFormatType_OneComponent8, size: 16)),
+    ]
+    var cadence = CaptureCadence()
+    var offered = 0
+    for i in 0..<120 where cadence.admit(Double(i) / 60) {
+      let depth = offered >= 3 && offered % 2 == 1 ? bad[offered / 2 % 2] : good
+      try await worker.append(ScanSample(image: image, depth: depth, timestamp: Double(i) / 60))
+      offered += 1
+    }
+    #expect(await worker.depthFailures > 0)
+    try await worker.finish(details: nil)
+    let manifest = try JSONDecoder().decode(
+      CaptureManifest.self, from: Data(contentsOf: root.appendingPathComponent("manifest.json")))
+    #expect(manifest.frameCount > 0 && manifest.depthFrameCount > 0)
+    #expect(manifest.depthFrameCount < manifest.frameCount)
+    let frames = try Data(contentsOf: root.appendingPathComponent("frames.jsonl")).split(separator: 10)
+      .map { try JSONDecoder().decode(CaptureFrame.self, from: Data($0)) }
+    #expect(frames.count == manifest.frameCount)
+    for frame in frames { if let depth = frame.depth {
+      #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(depth.confidence).path))
+    } }
+  }
 #endif
