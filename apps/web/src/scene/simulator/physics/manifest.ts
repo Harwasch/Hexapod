@@ -72,6 +72,10 @@ export function toMjcf(
     extraBodies?: string;
     extraActuators?: string;
     extraSensors?: string;
+    extraAssets?: string;
+    /** Whole MJCF sections (tendons, equalities), and option attributes and flags. */
+    extraRest?: string;
+    option?: { attributes: string; flags: string };
     poses?: Map<string, PhysicsPose>;
     hidden?: Set<string>;
   } = {},
@@ -110,11 +114,14 @@ export function toMjcf(
   }
   return (
     '<mujoco model="worldops place"><compiler angle="radian"/>' +
-    '<option timestep="0.002" integrator="implicitfast"/>' +
+    (opts.option
+      ? `<option timestep="0.002" integrator="implicitfast" ${opts.option.attributes}>${opts.option.flags}</option>`
+      : '<option timestep="0.002" integrator="implicitfast"/>') +
     '<default><default class="shell"><geom friction="0.8 .005 .0001" rgba=".7 .7 .7 1"/>' +
     "</default></default>" +
-    `<asset>${assets.join("")}</asset><worldbody>${world.join("")}${opts.extraBodies ?? ""}</worldbody>` +
+    `<asset>${assets.join("")}${opts.extraAssets ?? ""}</asset><worldbody>${world.join("")}${opts.extraBodies ?? ""}</worldbody>` +
     `<actuator>${opts.extraActuators ?? ""}</actuator>` +
+    (opts.extraRest ?? "") +
     (opts.extraSensors ? `<sensor>${opts.extraSensors}</sensor>` : "") +
     "</mujoco>"
   );
@@ -212,7 +219,8 @@ export function withSandbox(manifest: Manifest, sandbox: SimObject[]) {
     if (!parts.length) continue;
     const fresh: ManifestObject = {
       id: s.id,
-      movable: built?.movable ?? true,
+      // Only the server says what is loose: a floor newer than the scene must not slide about.
+      movable: built?.movable ?? false,
       mass: built?.mass ?? 5,
       friction: built?.friction ?? 0.6,
       parts,

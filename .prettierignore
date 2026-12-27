@@ -17,6 +17,8 @@ packages/world/fixtures/*.json
 packages/world/fixtures/**/*.json
 # Physics scene fixtures (compact JSON, written by tools/sim/scripts/web_fixture.py)
 apps/web/src/scene/simulator/physics/fixtures
+# Stretch 3's physics model (compact JSON, written by tools/sim/scripts/stretch3.py)
+apps/web/src/scene/simulator/physics/stretch3
 # Local scratch scripts that are never committed
 *.tmp.*
 

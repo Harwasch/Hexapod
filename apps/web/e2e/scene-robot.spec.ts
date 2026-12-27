@@ -6,12 +6,12 @@ import { readFileSync } from "node:fs";
  * The Simulator's robot card: pick a robot, tap a start and a goal on the model, Run, and read
  * the result. Mocked API with the robot thread's synthetic room as the place's physics scene.
  */
-const room: unknown = JSON.parse(
+const room = JSON.parse(
   readFileSync(
     new URL("../src/scene/simulator/physics/fixtures/room.json", import.meta.url),
     "utf8",
   ),
-);
+) as { objects: { id: string }[] };
 const scene = {
   id: randomUUID(),
   name: "Living room",
@@ -32,13 +32,39 @@ const floor = {
   supersededAt: null,
 };
 
-async function serve(page: Page, physics: boolean, modelled = true) {
+/** A loose box, 6 x 8 x 12 cm, on the floor of the first room. */
+const loose = {
+  ...floor,
+  id: "agent:model:box",
+  layer: "agent/small",
+  class: "box",
+  pose: [-0.6, 0.06, 0.9, 0, 0, 0, 1],
+  bounds: [-0.63, 0, 0.86, -0.57, 0.12, 0.94],
+  parts: [{ pose: [-0.6, 0.06, 0.9, 0, 0, 0, 1], size: [0.06, 0.12, 0.08], color: 0xe0703a }],
+};
+const corners = [-0.63, -0.57].flatMap((x) =>
+  [-0.94, -0.86].flatMap((y) => [0, 0.12].flatMap((z) => [x, y, z])),
+);
+const withBox = {
+  ...room,
+  objects: [
+    ...room.objects.map((o) => ({ ...o, movable: false })),
+    { id: loose.id, movable: true, mass: 0.4, friction: 0.6, version: 2, parts: [corners] },
+  ],
+};
+
+async function serve(page: Page, physics: boolean, modelled = true, box = false) {
   let asked = 0;
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/snapshot"))
       return route.fulfill({
-        json: { scene, sensors: [], elements: modelled ? [floor] : [], events: [] },
+        json: {
+          scene,
+          sensors: [],
+          elements: modelled ? [floor, ...(box ? [loose] : [])] : [],
+          events: [],
+        },
       });
     if (path.endsWith("/agent"))
       return route.fulfill({
@@ -50,7 +76,7 @@ async function serve(page: Page, physics: boolean, modelled = true) {
         ? route.fulfill({ status: 404, json: { code: "not_scanned" } })
         : asked++ === 0
           ? route.fulfill({ status: 404, json: { code: "sim_pending" } })
-          : route.fulfill({ json: room });
+          : route.fulfill({ json: box ? withBox : room });
     if (path.endsWith("/token")) return route.fulfill({ status: 503, json: {} });
     if (path.endsWith(scene.id)) return route.fulfill({ json: scene });
     return route.fulfill({ json: [] });
@@ -58,7 +84,7 @@ async function serve(page: Page, physics: boolean, modelled = true) {
 }
 
 test("a robot drives to a tapped goal and reports how it went", async ({ page }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(200_000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await serve(page, true);
@@ -80,8 +106,10 @@ test("a robot drives to a tapped goal and reports how it went", async ({ page })
   await page.mouse.click(box.x + box.width * 0.55, box.y + box.height * 0.55);
   await expect(run).toBeEnabled();
   await run.click();
+  // Three tries at real speed are 38 s at best, and 72 s measured with five browsers drawing in
+  // software on four cores.
   const result = card.getByLabel("Result");
-  await expect(result).toContainText(/Done|Failed/, { timeout: 60_000 });
+  await expect(result).toContainText(/Done|Failed/, { timeout: 150_000 });
   await expect(result).toContainText(/\d\/3/);
   // The run stays to look at again: scrub back, and play on from there.
   const time = card.getByLabel("Run time");
@@ -104,7 +132,7 @@ test("no robot card for a place without a physics scene", async ({ page }) => {
 });
 
 test("a plain scan shows its building, and a robot drives on it", async ({ page }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(200_000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await serve(page, true, false);
@@ -120,8 +148,48 @@ test("a plain scan shows its building, and a robot drives on it", async ({ page 
   await expect(card.getByRole("button", { name: "Goal" })).toHaveAttribute("aria-pressed", "true");
   await page.mouse.click(box.x + box.width * 0.55, box.y + box.height * 0.55);
   await card.getByRole("button", { name: "Run" }).click();
-  await expect(card.getByLabel("Result")).toContainText(/\d\/3/, { timeout: 60_000 });
+  await expect(card.getByLabel("Result")).toContainText(/\d\/3/, { timeout: 150_000 });
   if (process.env.ROBOT_SHOT)
     await page.screenshot({ path: process.env.ROBOT_SHOT + ".plain.png" });
+  expect(errors).toEqual([]);
+});
+
+test("Stretch 3 picks something up and puts it down where it was told to", async ({ page }) => {
+  test.setTimeout(150_000);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await serve(page, true, true, true);
+  await page.goto("/scene.html#" + scene.id);
+  await page.locator("nav[aria-label=View]").getByRole("button", { name: "Simulator" }).click();
+  const card = page.getByRole("region", { name: "Robot" });
+  await expect(card).toBeVisible({ timeout: 20_000 });
+  await card.getByRole("combobox", { name: "Robot" }).selectOption("stretch-3");
+  await card.getByRole("radio", { name: /Pick up/ }).click();
+  await card.getByRole("button", { name: "Start" }).click();
+  // The three taps, by place rather than by pixel; the other tests tap the canvas itself.
+  const tapped = await page.evaluate(
+    async ([object, source]) => {
+      const { pickSpot } = (await import(source)) as {
+        pickSpot: (at: number[], yaw?: number, object?: string) => boolean;
+      };
+      pickSpot([-1.5, 0, 1.6]);
+      pickSpot([0, 0, 0], 0, "agent:model:floor-that-is-not-loose");
+      pickSpot([-0.6, 0.12, 0.9], 0, object);
+      return pickSpot([-2.2, 0, 0.8]);
+    },
+    [loose.id, "/src/scene/simulator/robots.ts"] as const,
+  );
+  expect(tapped).toBe(true);
+  await card.getByRole("button", { name: "Run" }).click();
+  await expect(card.getByLabel("Result")).toContainText("Done 3/3", { timeout: 120_000 });
+  if (process.env.ROBOT_SHOT) {
+    const time = card.getByLabel("Run time");
+    const last = Number(await time.getAttribute("max"));
+    for (const [k, share] of [0.07, 0.12, 0.16, 0.22, 0.29].entries()) {
+      await time.fill(String(Math.round(last * share)));
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `${process.env.ROBOT_SHOT}.stretch${String(k)}.png` });
+    }
+  }
   expect(errors).toEqual([]);
 });

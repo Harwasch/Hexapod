@@ -1,7 +1,7 @@
 import * as T from "three";
 import type { Cutaway } from "../cutaway";
 import { roomModel } from "./roomModel";
-import { physics, robotRun, type Vec3 } from "./robots";
+import { physics, robotRun, type Frame, type Vec3 } from "./robots";
 
 /**
  * Draws a robot run inside the Simulator layer: the robot itself, its planned path and a
@@ -12,6 +12,8 @@ export function robotStage(
   invalidate: () => void,
   focus: (at: Vec3) => void,
   cutaway?: Cutaway,
+  /** Where a run has moved the place's own objects to, or nothing to put them back. */
+  carry?: (bodies: Frame["bodies"]) => void,
 ) {
   const root = new T.Group();
   root.name = "robot-run";
@@ -48,12 +50,15 @@ export function robotStage(
   }
   async function attach() {
     const { run, robot: name } = robotRun.getState();
-    robot?.removeFromParent();
+    if (robot) release(robot);
     robot = undefined;
+    carry?.([]);
     if (!run || !name) return sync();
     const engine = await physics();
-    if (!engine || robotRun.getState().run !== run) return;
-    robot = engine.robotModel(name);
+    const model = await engine?.robotModel(name).catch(() => undefined);
+    if (!model) return;
+    if (robotRun.getState().run !== run) return release(model);
+    robot = model;
     root.add(robot);
     pose();
     sync();
@@ -61,10 +66,16 @@ export function robotStage(
   /** Put the robot where the frame on show has it. */
   function pose() {
     const { frames, at } = robotRun.getState();
-    const body = frames[Math.round(at)]?.bodies.find((b) => b.id === "robot");
-    if (!body || !robot) return;
-    robot.position.fromArray(body.pos);
-    robot.quaternion.fromArray(body.quat);
+    const bodies = frames[Math.round(at)]?.bodies ?? [];
+    const loose: Frame["bodies"] = [];
+    for (const body of bodies) {
+      const part = robot?.children.find((c) => c.name === body.id);
+      if (part) {
+        part.position.fromArray(body.pos);
+        part.quaternion.fromArray(body.quat);
+      } else if (!body.id.startsWith("robot")) loose.push(body);
+    }
+    if (loose.length) carry?.(loose);
   }
   const off = robotRun.subscribe((state, before) => {
     if (state.scene !== before.scene) drawRoom();
@@ -110,10 +121,11 @@ export function robotStage(
     /** Stage clicks go to spot picking while the card asks for a start or goal. */
     picking: () => {
       const phase = robotRun.getState().phase;
-      return phase === "from" || phase === "to";
+      return phase === "from" || phase === "object" || phase === "to";
     },
     dispose() {
       off();
+      if (robot) release(robot);
       clearMarkers();
       path?.geometry.dispose();
       room?.geometry.dispose();
@@ -124,4 +136,14 @@ export function robotStage(
       pathMaterial.dispose();
     },
   };
+}
+
+function release(model: T.Group) {
+  model.removeFromParent();
+  model.traverse((node) => {
+    if (!(node instanceof T.Mesh)) return;
+    const mesh = node as T.Mesh<T.BufferGeometry, T.Material>;
+    mesh.geometry.dispose();
+    mesh.material.dispose();
+  });
 }

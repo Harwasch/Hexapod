@@ -313,7 +313,11 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
     if (robots.picking()) {
       if (found) {
         const forward = camera.getWorldDirection(new T.Vector3());
-        pickSpot(found.point.toArray(), Math.atan2(-forward.z, forward.x));
+        pickSpot(
+          found.point.toArray(),
+          Math.atan2(-forward.z, forward.x),
+          found.object.parent?.name,
+        );
       }
       return;
     }
@@ -330,7 +334,20 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
     }
     if (best) select(best[0]);
   }
-  const robots = robotStage(group, invalidate, nearest, cutaway);
+  const robots = robotStage(group, invalidate, nearest, cutaway, (bodies) => {
+    // A run shows the objects where it has them; the sandbox itself is untouched.
+    if (!bodies.length) {
+      for (const row of items.values()) place(row);
+      return;
+    }
+    for (const { id, pos, quat } of bodies) {
+      const node = items.get(id)?.node;
+      if (!node) continue;
+      node.matrixAutoUpdate = false;
+      matrix([...pos, ...quat], node.matrix);
+      node.matrixWorldNeedsUpdate = true;
+    }
+  });
   function key(e: KeyboardEvent) {
     if (!group.visible || e.defaultPrevented) return;
     const field = e.target instanceof HTMLElement && e.target.closest("input, textarea, select");
