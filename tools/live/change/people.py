@@ -71,6 +71,7 @@ class Watch:
                 "time": instant(self.checked),
                 "payload": {
                     "label": "Camera view",
+                    "source": "live-people",
                     "provenance": "inferred",
                     "evidenceRefs": [f"{sid}:{self.checked}"],
                 },
@@ -96,6 +97,7 @@ class Watch:
                         track.key,
                         stamp,
                         label=track.kind,
+                        source="live-people",
                         provenance="observed",
                         evidenceRefs=[track.evidence],
                     )
@@ -108,7 +110,7 @@ class Watch:
 def lost(key: str, kind: str, stamp: int) -> list[Message]:
     return [
         {"op": "remove", "id": key, "effectiveAt": instant(stamp)},
-        event("lost", key, stamp, label=kind, provenance="unknown"),
+        event("lost", key, stamp, label=kind, provenance="unknown", source="live-people"),
     ]
 
 

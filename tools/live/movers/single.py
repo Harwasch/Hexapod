@@ -206,6 +206,7 @@ class Target:
             "pose": [x, y, z, 0, 0, 0, 1],
             "bounds": [x - r, y, z - r, x + r, y + h, z + r],
             "layer": "live",
+            "source": "live-people",
             "evidenceRefs": [self.evidence],
             "provenance": "observed",
         }

@@ -50,7 +50,7 @@ async def test_observer_backs_off_and_resumes_after_http_failure(monkeypatch):
     writer.load = AsyncMock(return_value=MagicMock())
     writer.connect = AsyncMock()
     writer.close = AsyncMock()
-    writer.request = AsyncMock(return_value=[])
+    writer.roster = AsyncMock(return_value=([], False))
     writer.room.local_participant.publish_data = AsyncMock()
     writer.publish = AsyncMock(side_effect=[response_error(503), asyncio.CancelledError()])
     monkeypatch.setattr(worker, "Writer", lambda _: writer)

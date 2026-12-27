@@ -170,6 +170,11 @@ class Writer:
             response.raise_for_status()
             return await response.json()
 
+    async def roster(self) -> tuple[list[Message], bool]:
+        async with self.http.request("GET", self.scene + "/sensors") as response:
+            response.raise_for_status()
+            return await response.json(), response.headers.get("X-Live-People") == "on"
+
     async def connect(self, subscribe: bool = False) -> None:
         grant = await self.request("/token", {"role": "worker"})
         await join(self.room, grant, "change", rtc.RoomOptions(auto_subscribe=subscribe))

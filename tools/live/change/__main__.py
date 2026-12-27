@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import os
 import struct
 import sys
 from typing import Any
@@ -42,13 +41,38 @@ class Receiver:
         self.pending: dict[str, Frame] = {}
         self.accepted: dict[str, int] = {}
 
+    def disable_people(self) -> None:
+        if self.people:
+            if self.people.loading:
+                self.people.loading.cancel()
+            self.people.reset()
+            self.people = None
+
+    async def refresh(self, writer: Writer) -> list[dict[str, Any]]:
+        allowed = False
+        try:
+            roster, allowed = await writer.roster()
+        finally:
+            if not allowed:
+                self.disable_people()
+        if allowed and self.people is None:
+            self.people = People()
+        self.calibrate(roster)
+        return roster
+
     def calibrate(self, roster: list[dict[str, Any]]) -> None:
         # Single-camera tracks never supply furniture votes or duplicate the
         # legacy foreground tracker. Simulated replay keeps its own path.
         if self.people:
             self.people.calibrate(roster)
             roster = [s for s in roster if s["id"] not in self.people.sources]
-        roster = [s for s in roster if not s.get("bridge")]
+        # Neither eligible camera kind may fall back to the legacy tracker
+        # when the place has no grant. Placement still sees their frames.
+        roster = [
+            s
+            for s in roster
+            if not s.get("bridge") and (s.get("kind") != "browser" or s.get("simulated"))
+        ]
         self.cameras.clear()
         self.fixed.clear()
         self.phones = {
@@ -189,8 +213,7 @@ class Receiver:
 
 async def run(scene: str) -> None:
     writer = Writer(scene)
-    people = People() if os.getenv("LIVE_PEOPLE") == "1" else None
-    receiver = Receiver(people)
+    receiver = Receiver()
     tasks: set[asyncio.Task[None]] = set()
 
     follow_video(writer.room, tasks, receiver.read)
@@ -211,17 +234,17 @@ async def run(scene: str) -> None:
                     tasks.add(asyncio.create_task(receiver.placement.follow(writer)))
                 if reality is None:
                     reality = await writer.load()
-                    if people:
-                        people.reset()
+                    if receiver.people:
+                        receiver.people.reset()
                 if ms() >= refresh:
-                    roster = await writer.request("/sensors", method="GET")
+                    roster = await receiver.refresh(writer)
                     phones = {s["id"] for s in roster if s.get("kind") == "phone"}
                     if last_roster is not None and phones != last_roster:
                         reality = await writer.load()
                         receiver.pending.clear()
-                        if people:
-                            people.reset()
-                    receiver.calibrate(roster)
+                        if receiver.people:
+                            receiver.people.reset()
+                            receiver.calibrate(roster)
                     last_roster = phones
                     await writer.room.local_participant.publish_data(
                         json.dumps({"sent": ms()}), topic="ping", reliable=False
@@ -229,6 +252,7 @@ async def run(scene: str) -> None:
                     if writer.queue and writer.queue.pending():
                         await writer.refine()
                     refresh = ms() + 3000
+                people = receiver.people
                 await asyncio.sleep(0.02 if people and people.watches else 0.09)
                 # Hold a partial cohort briefly for the slower decoder.
                 if (
@@ -261,8 +285,8 @@ async def run(scene: str) -> None:
                 receiver.pending.clear()
                 delay = min(delay * 2, 8.0)
     finally:
-        if people and people.loading:
-            tasks.add(people.loading)
+        if receiver.people and receiver.people.loading:
+            tasks.add(receiver.people.loading)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

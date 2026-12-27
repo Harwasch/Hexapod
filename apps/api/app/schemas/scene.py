@@ -154,7 +154,8 @@ class ElementCreate(CamelModel):
     # Which pass wrote it. "capture": rebuilt by the server from the scan's full uploaded
     # capture (Quality Fast, app/worker/photo.py), replacing the live preview's photos.
     # Absent: written live.
-    source: Literal["live", "capture"] | None = None
+    # "live-people": anonymous single-camera observations with limited retention.
+    source: Literal["live", "capture", "live-people"] | None = None
     # Textured mesh levels (`layer: real`, `class: mesh-lod`): 0 is the coarse whole
     # scan, higher is finer. `url` is the GLB (the element's preview), in the scan's
     # capture frame; `pose` places it. `triangles` as packed.

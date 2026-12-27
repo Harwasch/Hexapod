@@ -240,3 +240,44 @@ async def test_slow_inference_retains_a_live_source_and_uses_capture_time(monkey
     op, _ = await people.tick(FLOOR)
     assert op["effectiveAt"] == instant(1000)
     assert people.watches["a"].received == now
+
+
+@pytest.mark.parametrize("decision", ["on", "off", None, "1", "owner"])
+async def test_only_an_explicit_roster_grant_starts_detection(monkeypatch, decision):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from change.worker import Writer
+
+    monkeypatch.setenv("LIVE_PEOPLE", "1")
+    monkeypatch.setattr("change.people.ms", lambda: 1000)
+    detector = Mock(return_value=[PERSON])
+    writer = Writer("fixture")
+    http = MagicMock()
+    response = http.request.return_value.__aenter__.return_value
+    response.raise_for_status = Mock()
+    response.json = AsyncMock(return_value=[sensor("a"), sensor("b", "browser")])
+    response.headers = {"X-Live-People": decision} if decision else {}
+    r = Receiver()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(writer, "http", http)
+            await r.refresh(writer)
+            if r.people:
+                r.people.detector = detector
+            r.receive("a", IMAGE, 1000)
+            ops = await r.people.tick(FLOOR) if r.people else []
+            assert detector.call_count == int(decision == "on")
+            assert bool(ops) == (decision == "on")
+            assert not r.pending and "b" not in r.cameras
+            if r.people:
+                assert "b" in r.people.watches
+                response.json.side_effect = TimeoutError()
+                with pytest.raises(TimeoutError):
+                    await r.refresh(writer)
+                assert r.people is None
+                response.json.side_effect = None
+            response.headers = {}
+            await r.refresh(writer)
+            assert r.people is None
+    finally:
+        await writer.close()
