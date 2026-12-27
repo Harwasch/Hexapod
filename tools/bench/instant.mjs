@@ -1,28 +1,64 @@
-// node tools/bench/instant.mjs [--cpu] [--loopback]
+// node tools/bench/instant.mjs [--cpu] [--loopback] [--room]
 // Build the same receiver for Chromium and the single-pixel CPU reference.
 // Neither mode needs a server, a phone, a credential or a production room.
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, openSync, readFileSync, closeSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { runInThisContext } from "node:vm";
 
 const web = createRequire(new URL("../../apps/web/package.json", import.meta.url));
 const { build } = await import(web.resolve("vite"));
-const [bundle] = await build({
-  configFile: false,
-  logLevel: "error",
-  resolve: { alias: { three: resolve(dirname(web.resolve("three")), "three.module.js") } },
-  build: {
-    lib: {
-      entry: resolve(import.meta.dirname, "instant-render.mjs"),
-      name: "Instant",
-      formats: ["iife"],
+const room = process.argv.includes("--room");
+function output(dir, name, cmd, args) {
+  const path = resolve(dir, name);
+  const fd = openSync(path, "w");
+  try {
+    execFileSync(cmd, args, { stdio: ["ignore", fd, "inherit"] });
+  } finally {
+    closeSync(fd);
+  }
+  return readFileSync(path, "utf8");
+}
+async function compile(before) {
+  const [bundle] = await build({
+    plugins: before
+      ? [
+          {
+            name: "instant-baseline",
+            load(id) {
+              const path = id.split("/apps/web/src/scene/layers/")[1];
+              if (path === "mesh.ts" || path === "real.ts")
+                return output(before, path, "git", [
+                  "show",
+                  "a2248bbfe:apps/web/src/scene/layers/" + path,
+                ]);
+            },
+          },
+        ]
+      : [],
+    configFile: false,
+    logLevel: "error",
+    resolve: {
+      alias: [
+        { find: /^three$/, replacement: resolve(dirname(web.resolve("three")), "three.module.js") },
+      ],
     },
-    write: false,
-    minify: false,
-  },
-});
-const script = bundle.output[0].code;
-const cpu = process.argv.includes("--cpu");
+    build: {
+      lib: {
+        entry: resolve(import.meta.dirname, room ? "instant-area.mjs" : "instant-render.mjs"),
+        name: "Instant",
+        formats: ["iife"],
+      },
+      write: false,
+      minify: false,
+    },
+  });
+  return bundle.output[0].code;
+}
+const script = await compile();
+const cpu = room || process.argv.includes("--cpu");
 const loopback = process.argv.includes("--loopback");
 // Reuse the JPEG codec in the pinned Playwright installation.
 const playwright = createRequire(web.resolve("@playwright/test"));
@@ -46,7 +82,43 @@ if (cpu) {
     },
   });
   const bench = runInThisContext(script + "\nInstant");
-  result = await bench.simulate(options);
+  if (room) {
+    const dir = mkdtempSync(resolve(tmpdir(), "instant-"));
+    try {
+      const src = resolve(import.meta.dirname, "../../apps/ios/Modules/LiveLink/Sources/LiveLink");
+      const binary = resolve(dir, "room");
+      execFileSync(
+        "swiftc",
+        [
+          "-j",
+          "2",
+          ...["LiveLink", "MeshSchedule", "CoarseMesh", "PreviewAdmission"].map((name) =>
+            resolve(src, name + ".swift"),
+          ),
+          resolve(import.meta.dirname, "instant-room.swift"),
+          "-o",
+          binary,
+        ],
+        { stdio: "inherit" },
+      );
+      const traces = JSON.parse(output(dir, "trace.json", binary, []));
+      const projections = [160, 640].map((width) => {
+        const height = (width * 3) / 4;
+        return jpegjs
+          .encode({ width, height, data: Buffer.alloc(width * height * 4, 190) }, 88)
+          .data.toString("base64");
+      });
+      const baseline = runInThisContext((await compile(dir)) + "\nInstant");
+      result = {
+        simulated: true,
+        chunks: 95,
+        before: await baseline.measure(traces.before, projections, loopback),
+        after: await bench.measure(traces.after, projections, loopback),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  } else result = await bench.simulate(options);
 } else {
   const browser = await web("@playwright/test").chromium.launch({
     args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],

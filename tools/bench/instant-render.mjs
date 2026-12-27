@@ -4,7 +4,7 @@ import { roomSurfaces } from "../../apps/web/src/scene/layers/surfaces.ts";
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 const now = () => performance.now();
-function summary(values) {
+export function summary(values) {
   values.sort((a, b) => a - b);
   const n = values.length;
   return {
