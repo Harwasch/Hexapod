@@ -76,6 +76,9 @@ class Settings(BaseSettings):
     # (app.main.warm_routes), then freeze the start-up heap out of the garbage collector's
     # reach (app.main.lifespan). Off only in the test suite, which starts an app per test.
     api_warm_start: bool = True
+    # How often the API purges places past their restore window from every store
+    # (services/retention_schedule.py). Production only; 0 turns it off.
+    retention_purge_every_s: float = Field(default=6 * 3600, ge=0)
     api_cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )
@@ -133,6 +136,8 @@ class Settings(BaseSettings):
     #: Override the JWT issuer / audience. Neon Auth sets both to the base URL's origin.
     customer_auth_issuer: str | None = None
     customer_auth_audience: str | None = None
+    #: The age a customer confirms at sign-up before reaching anything but /me.
+    customer_min_age: int = Field(default=18, ge=13, le=21)
     #: sha256(issuer NUL subject) of the founder's own sign-in: it becomes the founder
     #: account, which owns everything made before sign-in (models/account.py).
     founder_principal_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")

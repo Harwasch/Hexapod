@@ -99,7 +99,8 @@ def make_world(client: TestClient, db: Session) -> World:
     scan, place = begin(client, 3, {"latitude": 10, "longitude": 10})
     alice, bob = bearer(token("alice", email="a@example.com")), bearer(token("bob"))
     alice_id = uuid.UUID(client.get("/api/v1/me", headers=alice).json()["accountId"])
-    assert client.get("/api/v1/me", headers=bob).status_code == 200
+    for who in (alice, bob):
+        assert client.post("/api/v1/me/age", headers=who, json={"confirmed": True}).is_success
     site = Site(
         name="Alice's yard",
         slug=f"alice-{uuid.uuid4().hex[:6]}",
@@ -414,3 +415,24 @@ def test_the_live_service_key_reaches_place_routes_only(
     assert locked.get(f"/api/v1/captures/{world.capture}", headers=key).status_code == 403
     assert locked.delete(f"{ROOT}/{world.place}", headers=key).status_code == 403
     assert locked.get("/api/v1/me", headers=key).status_code == 403
+
+
+def test_a_new_customer_confirms_their_age_before_anything_else(
+    locked: TestClient, db: Session
+) -> None:
+    carol = bearer(token("carol"))
+    first = locked.get("/api/v1/me", headers=carol).json()
+    assert first["ageConfirmed"] is False and first["minAge"] == 18
+    assert locked.get(ROOT, headers=carol).status_code == 403
+    no = locked.post("/api/v1/me/age", headers=carol, json={"confirmed": False})
+    assert no.status_code == 403
+    assert locked.get(ROOT, headers=carol).status_code == 403
+    yes = locked.post("/api/v1/me/age", headers=carol, json={"confirmed": True})
+    assert yes.json()["ageConfirmed"] is True
+    assert locked.get(ROOT, headers=carol).json() == []
+    row = db.scalar(
+        select(Account).where(
+            Account.age_confirmed_at.is_not(None), Account.id == uuid.UUID(first["accountId"])
+        )
+    )
+    assert row is not None and row.age_minimum == 18

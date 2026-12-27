@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 from sqlalchemy import CursorResult, select, update
 
-from app.api.deps import DbSession
+from app.api.deps import DbSession, SettingsDep
 from app.api.gate import Caller, caller_of
 from app.models.account import Account, PlaceKey, SupportGrant
 from app.models.base import utcnow
@@ -36,6 +36,14 @@ class Me(_Model):
     account_id: UUID
     email: str | None
     places: int
+    #: False until POST /me/age; the app asks before anything else.
+    age_confirmed: bool
+    min_age: int
+
+
+class AgeConfirmation(_Model):
+    #: "I am at least min_age years old."
+    confirmed: bool
 
 
 class KeyRequest(_Model):
@@ -103,14 +111,36 @@ def own_place(db: DbSession, caller: Caller, scene_id: UUID) -> Scene:
 
 
 @router.get("/me")
-def me(db: DbSession, caller: SignedIn) -> Me:
+def me(db: DbSession, settings: SettingsDep, caller: SignedIn) -> Me:
     account = db.get(Account, caller.owner_id)
     places = db.scalars(
         select(Scene.id).where(Scene.owner_id == caller.owner_id, Scene.deleted_at.is_(None))
     ).all()
+    confirmed = caller.founder or bool(account and account.age_confirmed_at)
     return Me(
-        account_id=caller.owner_id, email=account.email if account else None, places=len(places)
+        account_id=caller.owner_id,
+        email=account.email if account else None,
+        places=len(places),
+        age_confirmed=confirmed,
+        min_age=settings.customer_min_age,
     )
+
+
+@router.post("/me/age")
+def confirm_age(
+    value: AgeConfirmation, db: DbSession, settings: SettingsDep, caller: SignedIn
+) -> Me:
+    """The sign-up age check. A customer who says no reaches nothing; the app signs them
+    out. Only a yes is stored, with the minimum it was asked against."""
+    if not value.confirmed:
+        raise ForbiddenError(f"You must be {settings.customer_min_age} or older to use this.")
+    account = db.get(Account, caller.owner_id)
+    if caller.kind == "customer" and account is not None and account.age_confirmed_at is None:
+        account.age_confirmed_at = utcnow()
+        account.age_minimum = settings.customer_min_age
+        db.commit()
+    caller.age_confirmed = True
+    return me(db, settings, caller)
 
 
 @router.delete("/me", status_code=202)

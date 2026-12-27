@@ -61,6 +61,8 @@ class Caller:
     service: str | None = None
     #: Places opened under a customer's SupportGrant, for the access log.
     granted: dict[uuid.UUID, uuid.UUID] = field(default_factory=dict)
+    #: A customer who has not yet confirmed their age reaches only _BEFORE_AGE.
+    age_confirmed: bool = True
 
     @property
     def founder(self) -> bool:
@@ -99,6 +101,7 @@ _SCAN = _SCENE + "/scans/{scan_id}"
 CUSTOMER_ROUTES = [
     ("GET", V1 + "/me"),
     ("DELETE", V1 + "/me"),
+    ("POST", V1 + "/me/age"),
     ("GET", V1 + "/scenes"),
     ("POST", V1 + "/live/wake"),
     ("GET", _SCENE),
@@ -145,6 +148,8 @@ _CUSTOMER = _compile(
     # The same routes spelled with {place_id}, as some handlers name the slot.
     + [(m, p.replace("{scene_id}", "{place_id}")) for m, p in CUSTOMER_ROUTES]
 )
+#: All a customer reaches before the sign-up age check: who am I, say my age, or leave.
+_BEFORE_AGE = _compile([("GET", V1 + "/me"), ("DELETE", V1 + "/me"), ("POST", V1 + "/me/age")])
 
 #: What each machine key may do (settings.api_service_keys). The live room and scene
 #: services build every customer's live scan, so they cross owners, but only on place
@@ -283,7 +288,7 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
     if customer_auth.enabled(settings) and customer_auth.looks_like_jwt(supplied):
         claims = customer_auth.claims_of(supplied, settings)
         customer = customer_auth.account_for(session(), settings, claims)
-        return Caller("customer", customer.account_id)
+        return Caller("customer", customer.account_id, age_confirmed=customer.age_confirmed)
     if supplied.startswith("hex_browser_"):
         return Caller("browser", FOUNDER_ACCOUNT_ID)
     # Phone key, capture handoff token, Tapo bridge code: the routes verify these.
@@ -326,6 +331,8 @@ def gate(
         if not _matches(_CUSTOMER, method, path):
             raise ForbiddenError("Not available to your account.")
         caller.customer_route = True
+        if not caller.age_confirmed and not _matches(_BEFORE_AGE, method, path):
+            raise ForbiddenError("Confirm your age to continue.")
     if caller.kind == "place-key":
         assert caller.place_key is not None
         place_keys.allow(caller.place_key, method, path, request.path_params)

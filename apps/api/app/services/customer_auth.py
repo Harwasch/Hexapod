@@ -31,6 +31,8 @@ class Customer:
     principal: str
     email: str | None
     expires_at: float
+    #: Whether the account has passed the sign-up age check (always true for the founder).
+    age_confirmed: bool = True
 
 
 def enabled(settings: Settings) -> bool:
@@ -90,7 +92,7 @@ def account_for(db: Session, settings: Settings, claims: dict[str, object]) -> C
     raw_email = claims.get("email")
     email = raw_email[:320] if isinstance(raw_email, str) and claims.get("emailVerified") else None
     if settings.founder_principal_id and principal == settings.founder_principal_id:
-        account_id = FOUNDER_ACCOUNT_ID
+        account_id, age_confirmed = FOUNDER_ACCOUNT_ID, True
     else:
         db.execute(
             insert(Account)
@@ -98,9 +100,17 @@ def account_for(db: Session, settings: Settings, claims: dict[str, object]) -> C
             .on_conflict_do_nothing(index_elements=[Account.principal_id])
         )
         row = db.execute(
-            select(Account.id, Account.deleted_at).where(Account.principal_id == principal)
+            select(Account.id, Account.deleted_at, Account.age_confirmed_at).where(
+                Account.principal_id == principal
+            )
         ).one()
         if row.deleted_at is not None:
             raise UnauthorizedError("This account was deleted.")
-        account_id = row.id
-    return Customer(account_id, principal, email, float(claims["exp"]))  # type: ignore[arg-type]
+        account_id, age_confirmed = row.id, row.age_confirmed_at is not None
+    return Customer(
+        account_id,
+        principal,
+        email,
+        float(claims["exp"]),  # type: ignore[arg-type]
+        age_confirmed,
+    )

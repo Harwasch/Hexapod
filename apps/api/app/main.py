@@ -39,6 +39,7 @@ from app.config import REPO_ROOT, Settings, get_settings
 from app.db import get_session_factory
 from app.observability import configure_logging, init_sentry
 from app.schemas.common import Problem
+from app.services import retention_schedule
 from app.services.errors import (
     ConflictError,
     ForbiddenError,
@@ -192,7 +193,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             # Frozen, a full collection only walks what requests allocate (1-5 ms).
             gc.collect()
             gc.freeze()
-        yield
+        purging = retention_schedule.start(app.state.settings, lambda: get_session_factory()())
+        try:
+            yield
+        finally:
+            if purging is not None:
+                purging.set()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

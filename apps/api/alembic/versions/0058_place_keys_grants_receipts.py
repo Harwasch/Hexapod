@@ -20,6 +20,9 @@ def _at(name: str, **kw: object) -> sa.Column:
 
 
 def upgrade() -> None:
+    # The sign-up age check (api/gate.py): null until the customer confirms.
+    op.add_column("accounts", _at("age_confirmed_at"))
+    op.add_column("accounts", sa.Column("age_minimum", sa.SmallInteger))
     owner = lambda: _uuid(  # noqa: E731
         "owner_id", sa.ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False
     )
@@ -83,3 +86,5 @@ def upgrade() -> None:
 def downgrade() -> None:
     for table in ("deletion_receipts", "access_log", "support_grants", "place_keys"):
         op.drop_table(table)
+    op.drop_column("accounts", "age_minimum")
+    op.drop_column("accounts", "age_confirmed_at")

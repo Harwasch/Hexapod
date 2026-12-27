@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, String, Text
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, SmallInteger, String, Text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -30,6 +30,10 @@ class Account(UUIDPrimaryKeyMixin, Base):
     email: Mapped[str | None] = mapped_column(String(320))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When the customer said they are at least `age_minimum` (CUSTOMER_MIN_AGE then).
+    #: Until then the account reaches only /me (api/gate.py).
+    age_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    age_minimum: Mapped[int | None] = mapped_column(SmallInteger)
 
 
 class PlaceKey(UUIDPrimaryKeyMixin, Base):
