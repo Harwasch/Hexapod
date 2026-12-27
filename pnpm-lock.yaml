@@ -53,8 +53,8 @@ importers:
   apps/web:
     dependencies:
       '@sparkjsdev/spark':
-        specifier: 2.2.0
-        version: 2.2.0(three@0.186.1)
+        specifier: 2.4.0
+        version: 2.4.0(three@0.186.1)
       '@spz-loader/core':
         specifier: 0.3.1
         version: 0.3.1
@@ -1031,8 +1031,8 @@ packages:
   '@rolldown/pluginutils@1.0.1':
     resolution: {integrity: sha512-2j9bGt5Jh8hj+vPtgzPtl72j0yRxHAyumoo6TNfAjsLB04UtpSvPbPcDcBMxz7n+9CYB0c1GxQFxYRg2jimqGw==}
 
-  '@sparkjsdev/spark@2.2.0':
-    resolution: {integrity: sha512-wf5F2YAmPXnjm20/MgXYer9FQTXz2JOCo05HwxFkaD7Guk9rHVPIwdJ6fq0oF9ME0heMvYj+TxS6DTrucvy6KA==}
+  '@sparkjsdev/spark@2.4.0':
+    resolution: {integrity: sha512-aUjgBfhwDRcF3nUwiAD6Nh7IwvxEmW9liz2qrAXIm2BlPYBmn81QbXIpGFLBSr/o0TKGvEXbNIsKujgPGV/7QQ==}
     peerDependencies:
       three: '>=0.180.0'
 
@@ -3523,9 +3523,8 @@ snapshots:
 
   '@rolldown/pluginutils@1.0.1': {}
 
-  '@sparkjsdev/spark@2.2.0(three@0.186.1)':
+  '@sparkjsdev/spark@2.4.0(three@0.186.1)':
     dependencies:
-      fflate: 0.8.3
       three: 0.186.1
 
   '@spz-loader/core@0.3.1': {}
