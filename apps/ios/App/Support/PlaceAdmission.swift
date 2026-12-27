@@ -24,6 +24,11 @@ struct RoomGrant: Decodable, Sendable {
   let result: String?
   let suggestion: PlaceSuggestion?
 
+  // Only an origin grant guarantees the admission view is already in place space.
+  var canReuseOpening: Bool {
+    result == "new" && (pose == nil || pose == [0, 0, 0, 0, 0, 0, 1])
+  }
+
   // A named place can accept a video feed without a scan-to-place transform.
   var publishesGeometry: Bool { result != "unregistered" && result != "pending" }
 }

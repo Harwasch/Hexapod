@@ -165,7 +165,7 @@ extension PlaceTests {
     var holding = SurfaceSchedule()
     XCTAssertEqual(holding.topic(at: 0, pending: true), "surface.v1")
     let timing = PreviewTiming(ms: 42, fx: 1, fy: 1, cx: 0.5, cy: 0.5, width: 1, height: 1)
-    let pose: [Float] = [0,0,0,0,0,0,1]
+    let pose: [Float] = [0, 0, 0, 0, 0, 0, 1]
     var depth = Packet(.depth, ms: 42)
     depth.width = 80
     depth.height = 60
@@ -174,6 +174,11 @@ extension PlaceTests {
       Data(repeating: 1, count: width == 320 ? 12000 : 7000)
     })
     XCTAssertLessThan(pair.still.count, 15 * 1024)
+    XCTAssertEqual(pair.replay.map(\.topic), ["depth", "surface.v1"])
+    XCTAssertEqual(pair.replay.map(\.data), [pair.depth, pair.still])
+    XCTAssertNil(SurfacePair(depth: depth, timing: timing, pose: pose) { _ in
+      Data(repeating: 1, count: 16000)
+    })
     XCTAssertEqual(try Packet.decode(pair.depth).ms, 42)
     XCTAssertEqual((try JSONSerialization.jsonObject(with: pair.still) as? [String: Any])?["ms"] as? Int, 42)
     XCTAssertNil(SurfacePair(depth: Packet(.depth, ms: 43), timing: timing, pose: pose) { _ in Data([1]) })

@@ -332,3 +332,11 @@ private actor Recorder: APITransport {
     try PlaceAdmission.publishable(pending, target: scene, acceptsRoom: { _ in true })
   }
 }
+
+@Test func onlyAFinalOriginCanReuseTheLocalFirstExposure() throws {
+  let place = UUID()
+  #expect(try grant(scene: place, result: "new").canReuseOpening)
+  for result in ["pending", "unregistered", "confirmed", "approximate", "relocalized"] {
+    #expect(try !grant(scene: place, result: result).canReuseOpening)
+  }
+}

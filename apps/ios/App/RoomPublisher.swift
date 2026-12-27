@@ -26,7 +26,7 @@
       guard let viewer = participant.identity, viewer.stringValue.hasPrefix("viewer:"),
         let pair = lock.withLock({ latest }) else { return }
       Task {
-        for (topic, bytes) in [("depth", pair.depth), (SurfacePair.topic, pair.still)] {
+        for (topic, bytes) in pair.replay {
           let options = DataPublishOptions(destinationIdentities: [viewer], topic: topic, reliable: true)
           try? await room.localParticipant.publish(data: bytes, options: options)
         }
@@ -92,14 +92,17 @@
         let context = CIContext(options: [.cacheIntermediates: false])
         var burst = PlaceRequest(location: await location())
         if target == nil { burst.choice = "new" }
+        var opening: SurfacePair?
         let began: Double
         do {
           guard let first = await preview.next(.place(after: 0)) else { return }
           began = first.timestamp
+          if stream { opening = surface(first, context: context) }
           if let view = sample(first, context: context) { burst.keyframes.append(view.frame) }
         }
         var collected = false
         await RoomStartRetry.run(retry: SceneHTTP.roomRetry, sleep: { delay in
+          opening = nil
           if stream { await RoomActivity.shared.update(scanID, streaming: false) }
           try await Task.sleep(for: delay)
         }, resolve: {
@@ -115,6 +118,7 @@
           // A stale server must never publish a targeted scan to a different room.
           let nextStep = try PlaceAdmission.afterAdmission(final, target: target, acceptsRoom: config.acceptsRoom)
           if nextStep != .publish {
+            opening = nil
             var holding: Task<Void, Never>?
             if stream && nextStep == .preview {
               let grant = final
@@ -150,7 +154,8 @@
           SessionJournal.note(.error(stage: "room", code: code), in: directory)
         }) { final, healthy in
           guard stream else { return }
-          try await join(final, scanID: scanID, preview: preview, context: context, healthy: healthy)
+          try await join(final, scanID: scanID, preview: preview, opening: opening,
+            context: context, healthy: healthy)
         }
         if stream {
           await RoomActivity.shared.update(scanID, streaming: false)
@@ -201,7 +206,8 @@
       try Task.checkCancellation()
     }
 
-    private static func join(_ grant: RoomGrant, scanID: UUID, preview: RoomPreview, context: CIContext,
+    private static func join(_ grant: RoomGrant, scanID: UUID, preview: RoomPreview,
+      opening: SurfacePair?, context: CIContext,
       healthy: (Duration) -> Void) async throws {
       try prepareRoom()
       let controls = Controls(sensor: String(grant.identity.dropFirst(7)))
@@ -211,7 +217,7 @@
           url: grant.url, token: grant.token,
           connectOptions: ConnectOptions(autoSubscribe: false, enableMicrophone: false))
         try await publish(preview, scanID: scanID, sceneID: grant.sceneId, room: room, controls: controls, alignment: grant.alignment,
-          geometry: grant.publishesGeometry, context: context, healthy: healthy)
+          geometry: grant.publishesGeometry, opening: grant.canReuseOpening ? opening : nil, context: context, healthy: healthy)
       } catch {
         await room.disconnect()
         throw error
@@ -221,7 +227,7 @@
 
     private static func publish(
       _ preview: RoomPreview, scanID: UUID, sceneID: UUID, room: Room, controls: Controls, alignment: simd_float4x4,
-      geometry: Bool, context: CIContext, healthy: (Duration) -> Void
+      geometry: Bool, opening: SurfacePair?, context: CIContext, healthy: (Duration) -> Void
     ) async throws {
       var dial = ObserveDial()
       var lastPosition: SIMD3<Float>?
@@ -239,6 +245,10 @@
       func send(_ packet: Packet) async throws {
         let options = DataPublishOptions(topic: packet.topic, reliable: packet.kind != .pose)
         try await local.publish(data: packet.encode(), options: options)
+      }
+      // A founding scan need not even wait for the next AR frame or mesh copy.
+      if let opening, let topic = surfaces.topic(at: ProcessInfo.processInfo.systemUptime, pending: false) {
+        try await sendPair(opening, topic: topic, room: room, controls: controls)
       }
       var previousDemand: Level?
       while true {
@@ -258,7 +268,6 @@
             await RoomActivity.shared.update(scanID, streaming: false)
           }
         }
-        let t = frame.timestamp
         let ms = frame.timing.ms
         let difference = frame.image.map { check.difference(luma($0.pixels)) } ?? 0
         let transform = frame.transform
@@ -288,7 +297,7 @@
         // One exposure, one depth send. Do this before awaiting track publication.
         if geometry, let packet = frame.depth {
           if level == .scan, frame.image != nil,
-            let topic = surfaces.topic(at: t, pending: false),
+            let topic = surfaces.topic(at: ProcessInfo.processInfo.systemUptime, pending: false),
             let pair = surface(frame, context: context) {
             try await sendPair(pair, topic: topic, room: room, controls: controls)
           } else {

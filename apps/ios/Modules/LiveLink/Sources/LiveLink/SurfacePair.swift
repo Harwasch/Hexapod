@@ -5,6 +5,9 @@ import Foundation
 public struct SurfacePair: Sendable {
   public static let topic = "surface.v1"
   public let depth, still: Data
+  public var replay: [(topic: String, data: Data)] {
+    [("depth", depth), (Self.topic, still)]
+  }
 
   public init?(depth packet: Packet, timing: PreviewTiming, pose: [Float],
     jpeg: (Int) -> Data?) {
