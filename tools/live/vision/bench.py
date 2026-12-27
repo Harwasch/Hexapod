@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import time
@@ -43,11 +44,25 @@ class Sink:
     def __init__(self) -> None:
         self.local_participant = self
         self.poses: dict[int, np.ndarray] = {}
+        self.full: dict[int, tuple[float, ...]] = {}
 
     async def publish_data(self, data: bytes, *, topic: str, reliable: bool = True) -> None:
         p = Packet.decode(base64.b64decode(json.loads(data)["packet"]))
         if p.kind == "pose":
             self.poses[p.ms] = np.array(p.values[:3])
+            self.full[p.ms] = p.values
+
+
+def turn(q: tuple[float, ...]) -> np.ndarray:
+    """An x, y, z, w quaternion as a matrix."""
+    x, y, z, w = np.array(q) / np.linalg.norm(q)
+    return np.array(
+        [
+            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+        ]
+    )
 
 
 def gravity_up(c2w: np.ndarray) -> np.ndarray:
@@ -106,7 +121,13 @@ def diagnosis(
 
 
 async def bench(
-    folder: Path, remote: Remote, limit: int, diagnose: bool = False, paced: bool = True
+    folder: Path,
+    remote: Remote,
+    limit: int,
+    diagnose: bool = False,
+    paced: bool = True,
+    track: Path | None = None,
+    late: float = 0.0,
 ) -> dict[str, object]:
     frames = sorted(folder.glob("*.jpg"), key=lambda p: int(p.stem))
     truth_file = folder / "truth.json"
@@ -128,6 +149,8 @@ async def bench(
     replies: list[tuple[list[Key], bytes]] = []
 
     async def timed(jpegs: list[bytes], metric: bool) -> bytes:
+        if not jpegs:
+            return await remote(jpegs, metric)
         began = time.monotonic()
         try:
             result = await remote(jpegs, metric or truth_k is not None)
@@ -140,6 +163,7 @@ async def bench(
 
     vision = Vision(sink, timed)  # type: ignore[arg-type]
     last, busy_until = -KEY_MS, 0.0
+    start_s, held = 0.0, False
     sent: list[Key] = []
     for path in frames:
         ms = int(path.stem)
@@ -154,7 +178,19 @@ async def bench(
         b.pending.append(Key(ms, jpeg(rgb, MODEL_SIDE), rgb.shape[0] > rgb.shape[1], up))
         # The walk goes on while the GPU works, as it does live: frames up to the reply
         # only queue. `paced` False stops the walk for each window instead.
-        if ms < busy_until or not (keys := b.next_window()):
+        if ms < busy_until:
+            continue
+        if not vision.awake():
+            # The worker's own order: the first keyframe wakes the GPU, the walk goes on.
+            began = time.monotonic()
+            await vision.start(b)
+            start_s = time.monotonic() - began + late
+            busy_until, held = ms + start_s * 1000, True
+            continue
+        if held:
+            b.hold()
+            held = False
+        if not (keys := b.next_window()):
             continue
         sent = keys
         await vision.window("bench", b, keys)
@@ -165,6 +201,7 @@ async def bench(
     out: dict[str, object] = {
         "keyframes": len(sink.poses),
         "windows": len(waits),
+        "start_s": round(start_s, 1),
         "gpu_s": round(sum(waits), 1),
         "dollars": round(sum(waits) * L4_DOLLARS_PER_S, 3),
         "wait_p50_s": round(float(np.percentile(waits, 50)), 2) if waits else None,
@@ -181,6 +218,15 @@ async def bench(
         out["metric_ratio"] = round(float(np.nanmedian([f[1] for f in found])), 3)
         out["depth_pose_ratio"] = round(float(np.nanmedian([f[2] for f in found])), 3)
     out |= score(sink.poses, truth)
+    if track is not None:
+        # As the API hands a finished recording's build its live track.
+        rows = []
+        for ms, p in sorted(sink.full.items()):
+            c2w = np.eye(4)
+            c2w[:3, :3] = turn(p[3:7])
+            c2w[:3, 3] = p[:3]
+            rows.append({"ms": ms, "c2w": c2w.ravel().tolist()})
+        track.write_text(json.dumps(rows))
     # The same GPU replies placed with other pulls toward each window's metric depth
     # (0: chained through the overlap from the first window, 1: each window's own).
     # Each with the turn from the cameras' orientations (the default) and from centres.
@@ -233,20 +279,41 @@ def main() -> None:
     parser.add_argument(
         "--rays", action="store_true", help="cameras from the ray head, not the decoder"
     )
+    parser.add_argument("--late", type=float, default=0, help="a GPU start this much longer, s")
+    parser.add_argument("--save", type=Path, help="keep the GPU's replies here")
+    parser.add_argument("--replay", type=Path, help="use replies kept by --save, no GPU")
+    parser.add_argument("--track", type=Path, help="write the live track here, as JSON")
     args = parser.parse_args()
 
     async def run() -> None:
-        import modal
+        if args.replay is None:
+            import modal
 
-        cls = modal.Cls.from_name("worldops-live-vision", "Vision")()
+            cls = modal.Cls.from_name("worldops-live-vision", "Vision")()
+        if args.save is not None:
+            args.save.mkdir(parents=True, exist_ok=True)
 
         async def remote(jpegs: list[bytes], metric: bool) -> bytes:
+            # The same frames are the same window, whatever order they are asked in.
+            name = hashlib.sha256(b"".join(jpegs)).hexdigest()[:24] + ".npz"
+            if args.replay is not None:
+                return (args.replay / name).read_bytes() if jpegs else b""
             result: bytes = await cls.window.remote.aio(jpegs, metric, args.rays)
+            if args.save is not None and jpegs:
+                (args.save / name).write_bytes(result)
             return result
 
         print(
             json.dumps(
-                await bench(args.frames, remote, args.windows, args.diagnose, not args.pause)
+                await bench(
+                    args.frames,
+                    remote,
+                    args.windows,
+                    args.diagnose,
+                    not args.pause,
+                    args.track,
+                    args.late,
+                )
             )
         )
 

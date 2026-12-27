@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   CameraOff,
   CloudOff,
@@ -6,19 +6,25 @@ import {
   Image,
   Layers,
   Lock,
+  QrCode,
   Rotate3d,
+  RotateCw,
   WifiOff,
   X,
 } from "lucide-react";
 import { bars, missing, type Capabilities, type Need } from "./quality";
+import { takeAccess } from "./access";
 import { FPS, joinPlace, Session } from "./session";
 import { startXr, xrAvailable, type XrScan } from "./xr";
 import { Recorder } from "./record";
 import { matrix, type SeedRow, type Upload, uploadRecording } from "./upload";
 
-type Problem = "token" | "missing" | "offline" | "camera";
+type Problem = "token" | "missing" | "offline" | "camera" | "idle";
 
-const placeId = () => decodeURIComponent(location.hash.slice(1).split("/")[0] ?? "");
+/** Longest one scan: the recording is held in memory until it is stored. */
+const MAX_SCAN_S = 600;
+/** A page left open lets go of the place, so nothing keeps running for it. */
+const IDLE_MS = 600_000;
 
 const icons: Record<Need, typeof Crosshair> = {
   position: Crosshair,
@@ -101,7 +107,9 @@ function clock(seconds: number) {
 }
 
 export function Capture() {
-  const id = placeId();
+  // Read once: the key leaves the address.
+  const [access] = useState(takeAccess);
+  const id = access.placeId;
   const video = useRef<HTMLVideoElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
   const session = useRef<Session | null>(null);
@@ -115,7 +123,10 @@ export function Capture() {
   const [sent, setSent] = useState<number | null>(null);
   const [problem, setProblem] = useState<Problem | null>(id ? null : "missing");
   const [live, setLive] = useState(false);
+  const [test, setTest] = useState(false);
   const [recording, setRecording] = useState(false);
+  // Set while a press waits for the server; pressing again calls it off.
+  const [waiting, setWaiting] = useState<AbortController | null>(null);
   const [seconds, setSeconds] = useState(0);
   const [caps, setCaps] = useState<Capabilities>({
     position: false,
@@ -159,13 +170,15 @@ export function Capture() {
     // After the first paint: the preview fills in when the camera answers.
     void Promise.resolve().then(openCamera);
     void xrAvailable().then((ok) => setCaps((c) => ({ ...c, position: ok, depth: ok })));
-    void joinPlace(id, controller.signal)
+    void joinPlace(access, controller.signal)
       .then(async (joined) => {
         const s = new Session(joined);
         await s.connect();
         if (controller.signal.aborted) return void s.close();
         session.current = s;
+        setTest(joined.test);
         setLive(true);
+        if (!(await xrAvailable())) s.wantEstimates();
       })
       .catch((reason: unknown) => {
         if (controller.signal.aborted) return;
@@ -180,7 +193,7 @@ export function Capture() {
       stream.current?.getTracks().forEach((t) => t.stop());
       void session.current?.close();
     };
-  }, [id, openCamera]);
+  }, [id, access, openCamera]);
 
   // Publish the plain camera at FPS whenever WebXR is not driving the frames.
   useEffect(() => {
@@ -253,6 +266,15 @@ export function Capture() {
         await openCamera();
       }
     }
+    if (!xrScan.current) {
+      const wait = new AbortController();
+      setWaiting(wait);
+      // Walking before the server can follow loses the start of the live view.
+      s.wantEstimates();
+      await s.whenReady(wait.signal);
+      setWaiting(null);
+      if (wait.signal.aborted) return;
+    }
     const media = xrScan.current ? s.canvas.captureStream(FPS) : stream.current;
     seeds.current = [];
     if (media) recorder.current = Recorder.start(media);
@@ -273,14 +295,16 @@ export function Capture() {
     const r = recorder.current;
     recorder.current = null;
     if (!r) return;
+    const duration = (Date.now() - r.startedAt) / 1000;
     const blob = await r.stop();
     const s = session.current;
     if (!id || !s || !blob.size) return;
     unsent.current = {
-      placeId: id,
+      access,
       sensorId: s.joined.sensorId,
       recording: blob,
       startedAt: r.startedAt,
+      duration,
       seeds: seeds.current,
       width: size.current[0],
       height: size.current[1],
@@ -302,7 +326,40 @@ export function Capture() {
     }
   }
 
+  const autoStop = useEffectEvent(() => void stop());
+  useEffect(() => {
+    if (recording && seconds >= MAX_SCAN_S) autoStop();
+  }, [recording, seconds]);
+
+  // Not while there is anything still to finish.
+  const busy = recording || waiting !== null || sent !== null;
+  useEffect(() => {
+    if (!live || busy) return;
+    const timer = window.setTimeout(() => {
+      void session.current?.close();
+      stream.current?.getTracks().forEach((t) => t.stop());
+      setLive(false);
+      setProblem("idle");
+    }, IDLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [live, busy]);
+
   const back = "scene.html" + (id ? "#" + encodeURIComponent(id) : "");
+  if (problem === "idle")
+    return (
+      <div className="cap-problem">
+        <button aria-label="Continue" onClick={() => location.reload()}>
+          <RotateCw />
+        </button>
+      </div>
+    );
+  if (problem === "token" && access.key)
+    return (
+      <div className="cap-problem">
+        <QrCode />
+        <span>Scan a new code</span>
+      </div>
+    );
   if (problem && problem !== "camera" && !live)
     return (
       <div className="cap-problem">
@@ -324,14 +381,19 @@ export function Capture() {
       <a className="cap-close" href={back} aria-label="Close">
         <X />
       </a>
+      {test ? <div className="cap-test">Test</div> : null}
       <Meter c={caps} />
       {recording ? <div className="cap-clock">{clock(seconds)}</div> : null}
       {sent !== null ? <Sending fraction={sent} retry={() => void send()} /> : null}
       <button
-        className={"cap-record" + (recording ? " on" : "")}
-        aria-label={recording ? "Stop" : "Use this camera"}
+        className={"cap-record" + (recording ? " on" : waiting ? " waiting" : "")}
+        aria-label={recording ? "Stop" : waiting ? "Getting ready. Cancel" : "Use this camera"}
+        aria-busy={waiting !== null}
         disabled={!live || sent !== null}
-        onClick={() => void (recording ? stop() : start())}
+        onClick={() => {
+          if (waiting) waiting.abort();
+          else void (recording ? stop() : start());
+        }}
       >
         <span />
       </button>

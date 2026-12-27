@@ -1,9 +1,10 @@
 /** After Stop: the full recording, and the device's own poses when it had them, go up as
  * one capture of the place, for the finished build. */
-import type { Capture } from "@twin/contracts";
+import type { components } from "@twin/contracts";
 
-import { api, unwrap } from "@/api/client";
-import { uploadCaptureFile } from "@/api/uploads";
+import { putPart } from "@/api/putPart";
+import { apiBase } from "@/scene/api";
+import { type Access, accessHeaders } from "./access";
 
 /** One camera the device measured (WebXR): seconds into the recording, camera to place
  * (row-major 4x4, metres, OpenGL axes: y up, looking down -z), normalized intrinsics. */
@@ -48,10 +49,12 @@ export function recordingName(type: string) {
 }
 
 export interface Upload {
-  placeId: string;
+  access: Access;
   sensorId: string;
   recording: Blob;
   startedAt: number;
+  /** Seconds recorded: the file itself may not say (MediaRecorder's webm). */
+  duration: number;
   seeds: readonly SeedRow[];
   width: number;
   height: number;
@@ -59,33 +62,85 @@ export interface Upload {
   signal?: AbortSignal;
 }
 
-export async function uploadRecording(u: Upload): Promise<Capture> {
-  const capture = await unwrap<Capture>(
-    api.POST("/api/v1/captures", {
-      body: {
-        name: "Browser camera",
-        kind: "video",
-        sensor: "browser",
-        capturedAt: new Date(u.startedAt).toISOString(),
-        metadata: { origin: "browser-camera", sceneId: u.placeId, sensorId: u.sensorId },
-      },
-    }),
+type Registered = components["schemas"]["CaptureFileUpload"];
+type PartWindow = components["schemas"]["UploadWindow"];
+type Recording = components["schemas"]["BrowserRecordingUpload"];
+
+/** The credential for one recording's files. Each answer carries the next one, because one
+ * lasts ten minutes and an upload may take longer. */
+class Uploader {
+  constructor(
+    private token: string,
+    private readonly captureId: string,
+    private readonly signal: AbortSignal | undefined,
+  ) {}
+
+  async file(file: File, onProgress: (uploaded: number) => void) {
+    const { file: row, upload } = await this.post<Registered>("/files", {
+      filename: file.name,
+      contentType: file.type || null,
+      bytes: file.size,
+    });
+    const parts: { partNumber: number; etag: string }[] = [];
+    let window: PartWindow = upload;
+    for (;;) {
+      for (const part of window.parts) {
+        const start = (part.partNumber - 1) * window.partSize;
+        const blob = file.slice(start, start + window.partSize);
+        const etag = await putPart(part.url, blob, {
+          signal: this.signal,
+          onProgress: (loaded) => onProgress(start + loaded),
+        });
+        parts.push({ partNumber: part.partNumber, etag });
+      }
+      if (window.nextPartNumber === null || !window.parts.length) break;
+      window = await this.post<PartWindow>(`/files/${row.id}/parts`, {
+        firstPartNumber: window.nextPartNumber,
+      });
+    }
+    await this.post(`/files/${row.id}/complete`, { parts });
+  }
+
+  private async post<T>(path: string, body: unknown): Promise<T> {
+    const response = await fetch(`${apiBase}/captures/${this.captureId}${path}`, {
+      method: "POST",
+      signal: this.signal ?? null,
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + this.token },
+      body: JSON.stringify(body),
+    });
+    this.token = response.headers.get("x-handoff-token") ?? this.token;
+    if (!response.ok) throw Error(`Upload refused (${String(response.status)})`);
+    return (await response.json()) as T;
+  }
+}
+
+export async function uploadRecording(u: Upload): Promise<void> {
+  const place = encodeURIComponent(u.access.placeId);
+  const response = await fetch(
+    `${apiBase}/places/${place}/browser-camera/${u.sensorId}/recordings`,
+    {
+      method: "POST",
+      signal: u.signal ?? null,
+      headers: { "Content-Type": "application/json", ...accessHeaders(u.access) },
+      body: JSON.stringify({
+        startedAt: new Date(u.startedAt).toISOString(),
+        durationS: u.duration,
+      }),
+    },
   );
+  if (!response.ok) throw Error(`Recording refused (${String(response.status)})`);
+  const { captureId, token } = (await response.json()) as Recording;
+  // The recording goes last: the build starts when it lands, and needs the poses there.
   const files = [
+    ...(u.seeds.length ? [seedFile(u.seeds, u.width, u.height)] : []),
     new File([u.recording], recordingName(u.recording.type), { type: u.recording.type }),
   ];
-  if (u.seeds.length) files.push(seedFile(u.seeds, u.width, u.height));
   const total = files.reduce((sum, f) => sum + f.size, 0) || 1;
+  const uploader = new Uploader(token, captureId, u.signal);
   let done = 0;
   for (const file of files) {
-    await uploadCaptureFile({
-      captureId: capture.id,
-      file,
-      signal: u.signal,
-      onProgress: (p) => u.onProgress(Math.min(1, (done + p.uploaded) / total)),
-    });
+    await uploader.file(file, (n) => u.onProgress(Math.min(1, (done + n) / total)));
     done += file.size;
   }
   u.onProgress(1);
-  return capture;
 }

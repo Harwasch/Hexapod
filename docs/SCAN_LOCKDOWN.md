@@ -21,18 +21,19 @@ all three.
 
 ## Settings
 
-| Setting                                            | Where                                  | Needed | What it does                                                          |
-| -------------------------------------------------- | -------------------------------------- | ------ | --------------------------------------------------------------------- |
-| `SCAN_LOCKDOWN`                                    | `fly.toml`                             | yes    | The switch above                                                      |
-| `CUSTOMER_AUTH_BASE_URL`                           | `fly.toml`                             | yes    | Neon Auth. `deploy.yml` builds the web app with it too                |
-| `API_WRITE_TOKEN`                                  | Fly secret, already set                | yes    | The founder's web key. Production won't start without it              |
-| `API_PHONE_KEY_HASH`, `API_PHONE_APP_KEY_HASH`     | `fly.toml` and Fly secret, already set | yes    | The iPhone app's key                                                  |
-| `FOUNDER_EMAILS`                                   | Fly secret                             | no     | A verified sign-in with one of these addresses is the founder         |
-| `FOUNDER_PRINCIPAL_ID`                             | Fly secret                             | no     | The same, by account id                                               |
-| `API_SERVICE_KEYS`                                 | Fly secret                             | no     | Narrow keys for the live room, instead of `API_WRITE_TOKEN`           |
-| `RETENTION_PURGE_EVERY_S`                          | `fly.toml`                             | no     | How often deleted customer places are erased. Default 6 h, 0 stops it |
-| `RETENTION_PURGE_FOUNDER`                          | `fly.toml`                             | no     | `true` also erases the founder's deleted places. Default off          |
-| `CUSTOMER_MIN_AGE` and the other `CUSTOMER_*` caps | `fly.toml`                             | no     | Age 18, 200 new accounts, 10 builds and 20 scans a day, 25 places     |
+| Setting                                            | Where                                  | Needed | What it does                                                                             |
+| -------------------------------------------------- | -------------------------------------- | ------ | ---------------------------------------------------------------------------------------- |
+| `SCAN_LOCKDOWN`                                    | `fly.toml`                             | yes    | The switch above                                                                         |
+| `BROWSER_CAMERA`                                   | `fly.toml`                             | no     | Scanning from a web browser: `off`, `owner` (founder's places only, marked Test) or `on` |
+| `CUSTOMER_AUTH_BASE_URL`                           | `fly.toml`                             | yes    | Neon Auth. `deploy.yml` builds the web app with it too                                   |
+| `API_WRITE_TOKEN`                                  | Fly secret, already set                | yes    | The founder's web key. Production won't start without it                                 |
+| `API_PHONE_KEY_HASH`, `API_PHONE_APP_KEY_HASH`     | `fly.toml` and Fly secret, already set | yes    | The iPhone app's key                                                                     |
+| `FOUNDER_EMAILS`                                   | Fly secret                             | no     | A verified sign-in with one of these addresses is the founder                            |
+| `FOUNDER_PRINCIPAL_ID`                             | Fly secret                             | no     | The same, by account id                                                                  |
+| `API_SERVICE_KEYS`                                 | Fly secret                             | no     | Narrow keys for the live room, instead of `API_WRITE_TOKEN`                              |
+| `RETENTION_PURGE_EVERY_S`                          | `fly.toml`                             | no     | How often deleted customer places are erased. Default 6 h, 0 stops it                    |
+| `RETENTION_PURGE_FOUNDER`                          | `fly.toml`                             | no     | `true` also erases the founder's deleted places. Default off                             |
+| `CUSTOMER_MIN_AGE` and the other `CUSTOMER_*` caps | `fly.toml`                             | no     | Age 18, 200 new accounts, 10 builds and 20 scans a day, 25 places                        |
 
 `FOUNDER_EMAILS` is optional because the founder can link a sign-in without it: in the browser that
 already has the web key, open Places, **Sign in**, then **Use for my existing places**. From then on that
