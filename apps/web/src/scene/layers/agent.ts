@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import * as T from "three";
+import { liveLabel, objectDelta } from "./objectPose";
 import { agentPhoto } from "./agentPhoto";
 import { hidden, type Cutaway } from "../cutaway";
 import { modelPrefix } from "../store";
@@ -13,7 +14,7 @@ import { provide, triangles as flatten, type SimObject } from "../simulator/obje
 import { pickSpot, type Vec3 } from "../simulator/robots";
 import { robotStage } from "../simulator/robotStage";
 
-type Drawn = Item & { node: T.Group; abort?: AbortController };
+type Drawn = Item & { node: T.Group; live?: Entry; delta?: T.Matrix4; abort?: AbortController };
 interface Override {
   offset?: Offset;
   hidden?: boolean;
@@ -114,6 +115,8 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
   if (highlight.material instanceof T.Material) cutaway?.apply(highlight.material, true);
   const ray = new T.Raycaster();
   const start = new T.Vector2();
+  let ageTimer: ReturnType<typeof setTimeout> | undefined;
+  let label: string | undefined;
   let selected: string | undefined;
   let dirty = true;
   let failed = false;
@@ -145,6 +148,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
     const { offset, hidden: gone } = current(row);
     row.node.matrixAutoUpdate = false;
     matrix(offset, row.node.matrix);
+    if (row.delta && !overrides.has(row.element.id)) row.node.matrix.premultiply(row.delta);
     row.node.matrixWorldNeedsUpdate = true;
     row.node.visible = !gone;
   }
@@ -198,7 +202,11 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
     invalidate();
   }
   function centre(row: Drawn) {
-    return new T.Box3().setFromObject(row.node).getCenter(new T.Vector3());
+    // Owner edits pivot around the saved model, never a camera estimate.
+    const center = new T.Box3().setFromObject(row.node).getCenter(new T.Vector3());
+    if (row.delta && !overrides.has(row.element.id))
+      return center.applyMatrix4(row.delta.clone().invert());
+    return center;
   }
   function turn(id: string, radians: number) {
     const row = items.get(id);
@@ -414,12 +422,9 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
   return {
     group,
     frame(ms) {
-      const active = new Map(
-        state
-          .at(ms)
-          .elements.filter(committed)
-          .map((e) => [e.id, e]),
-      );
+      clearTimeout(ageTimer);
+      const elements = state.at(ms).elements;
+      const active = new Map(elements.filter(committed).map((e) => [e.id, e]));
       // The dimmed chip reflects the current belief even while this layer is off.
       host.dataset.agentEmpty = String(!active.size);
       panel.hidden = !group.visible;
@@ -436,17 +441,38 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
           dirty = true;
         }
       }
+      const poses = new Map<string, Entry>(
+        elements.flatMap((e) => (e.livePose ? [[modelPrefix + e.livePose.key, e] as const] : [])),
+      );
       for (const [id, e] of active) {
         if (!items.has(id)) {
           add(e);
           dirty = true;
         }
+        const row = items.get(id);
+        if (!row) continue;
+        const live = poses.get(id);
+        if (row.live !== live) {
+          row.live = live;
+          row.delta = objectDelta(e, live);
+          place(row);
+          dirty = true;
+        }
+      }
+      const chosen = selected ? items.get(selected) : undefined;
+      const nextLabel =
+        chosen?.live && chosen.delta && !overrides.has(chosen.element.id)
+          ? liveLabel(chosen.live, ms)
+          : undefined;
+      if (nextLabel && !Number.isFinite(ms)) ageTimer = setTimeout(invalidate, 1000);
+      if (nextLabel !== label) {
+        label = nextLabel;
+        dirty = true;
       }
       if (!dirty) return;
       dirty = false;
       const list = Array.from(items.values());
       robots.building(list.some((row) => row.element.layer === shell));
-      const chosen = selected ? items.get(selected) : undefined;
       highlight.removeFromParent();
       if (chosen?.node.visible) {
         chosen.node.updateMatrixWorld(true);
@@ -466,6 +492,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
       ui.render(
         createElement(AgentPanel, {
           active: chosen,
+          live: label,
           close: () => select(),
           editable: editable(),
           failed,
@@ -481,6 +508,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
       );
     },
     dispose() {
+      clearTimeout(ageTimer);
       unprovide();
       robots.dispose();
       host.removeEventListener("pointerdown", pointer, { capture: true });

@@ -132,3 +132,9 @@
   padding: 0 12px;
   border-radius: 999px;
 }
+
+.agent-live {
+  margin: 10px 0 0;
+  color: #a9d8ff;
+  font-size: 13px;
+}

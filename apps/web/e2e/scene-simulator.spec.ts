@@ -26,12 +26,12 @@ const chair = {
   supersededAt: null,
 };
 
-async function serve(page: Page) {
+async function serve(page: Page, elements: unknown[] = [chair]) {
   const edits: unknown[] = [];
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/snapshot"))
-      return route.fulfill({ json: { scene, sensors: [], elements: [chair], events: [] } });
+      return route.fulfill({ json: { scene, sensors: [], elements, events: [] } });
     if (path.endsWith("/agent"))
       return route.fulfill({
         json: { versions: [{ version: 1 }, { version: 2 }], tasks: [], steps: [] },
@@ -155,4 +155,49 @@ test.describe("on a phone", () => {
     await page.getByRole("button", { name: "Show chair" }).tap();
     await expect(stage).toHaveAttribute("data-sim-hidden", "0");
   });
+});
+
+test("an old live pose yields to an unsaved edit and returns on discard", async ({ page }) => {
+  const box = { center: [0, 0.9, 0], rotation: [0, 0, 0, 1], size: [1.6, 1.2, 1.6] };
+  const lastSeen = new Date(Date.now() - 125000).toISOString();
+  const edits = await serve(page, [
+    { ...chair, box },
+    {
+      id: "live-object:chair",
+      class: "chair",
+      layer: "live-objects",
+      source: "live-object",
+      version: 3,
+      createdAt: lastSeen,
+      provenance: "unknown",
+      bounds: chair.bounds,
+      pose: [0.2, 0.9, 0, 0, 0, 0, 1],
+      evidenceRefs: [],
+      livePose: {
+        box,
+        key: "chair",
+        agentVersion: 1,
+        elementVersion: 2,
+        state: "unsure",
+        lastSeen,
+        since: lastSeen,
+        calibrationVersion: 1,
+        solverVersion: "floor-v1",
+        confidence: 0,
+      },
+    },
+  ]);
+  await page.goto("/scene.html#" + scene.id);
+  await page.locator("nav[aria-label=View]").getByRole("button", { name: "Simulator" }).click();
+  const stage = page.locator(".stage");
+  await expect(stage).toHaveAttribute("data-agent-committed", "1");
+  const canvas = (await stage.locator("canvas").boundingBox())!;
+  await page.mouse.click(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2);
+  const inspector = page.getByRole("region", { name: "Object inspector" });
+  await expect(inspector).toContainText("Live · 2m ago · old");
+  await inspector.getByRole("button", { name: "Turn right" }).click();
+  await expect(inspector).not.toContainText("Live");
+  await page.getByRole("button", { name: "Discard changes" }).click();
+  await expect(inspector).toContainText("Live · 2m ago · old");
+  expect(edits).toHaveLength(0);
 });

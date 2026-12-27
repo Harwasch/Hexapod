@@ -46,7 +46,7 @@ function setup(extra: Partial<Element> & Record<string, unknown> = {}) {
   });
   layer.group.visible = true;
   act(() => layer.frame?.(3));
-  return { layer, host, read, chair };
+  return { layer, host, read, chair, state };
 }
 
 test("a saved edit from the server moves and hides the object as built", async () => {
@@ -74,6 +74,49 @@ test("edit keys do nothing and send nothing without a selection", async () => {
   expect(node?.visible).toBe(true);
   expect(node?.matrix.elements[12]).toBe(0);
   expect(host.querySelector(".sim-save")).toBeNull();
+  expect(read).not.toHaveBeenCalled();
+  await act(async () => {
+    await layer.dispose?.();
+  });
+});
+
+test("a held pose moves only its matching mesh, including on a seek", async () => {
+  const box = { center: [3, 0.5, 0], size: [0.5, 1, 0.5], rotation: [0, 0, 0, 1] };
+  const { layer, state, chair, read } = setup({ box, offset: [1, 0, 0, 0, 0, 0, 1] });
+  const row: Element = {
+    ...chair,
+    layer: "live-objects",
+    id: "live-object:chair",
+    source: "live-object",
+    version: 3,
+    pose: [7, 0.5, -2, 0, Math.SQRT1_2, 0, Math.SQRT1_2],
+    createdAt: new Date(10).toISOString(),
+    livePose: {
+      key: "chair",
+      agentVersion: 1,
+      elementVersion: chair.version,
+      box,
+      state: "unsure",
+      confidence: 0,
+      calibrationVersion: 1,
+      solverVersion: "floor-v1",
+      since: new Date(4).toISOString(),
+      lastSeen: new Date(7).toISOString(),
+    },
+  };
+  state.store.setState({ elements: [chair, row] });
+  const node = layer.group.getObjectByName(chair.id)!;
+  const centre = (ms: number) => {
+    act(() => layer.frame?.(ms));
+    return node.children[0]!.position.clone().applyMatrix4(node.matrix);
+  };
+  expect(centre(9).x).toBe(3);
+  expect(centre(10).x).toBeCloseTo(7);
+  expect(centre(90000000).z).toBeCloseTo(-2);
+  expect(layer.group.children).toHaveLength(1);
+  state.store.setState({ elements: [{ ...chair, version: 4 }, row] });
+  act(() => layer.frame?.(12));
+  expect(layer.group.getObjectByName(chair.id)?.matrix.elements[12]).toBe(1);
   expect(read).not.toHaveBeenCalled();
   await act(async () => {
     await layer.dispose?.();

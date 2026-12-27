@@ -11,6 +11,7 @@ const TURN = Math.PI / 12;
 
 export function AgentPanel({
   active,
+  live,
   close,
   editable = false,
   failed = false,
@@ -24,6 +25,7 @@ export function AgentPanel({
   discard,
 }: {
   active?: Item;
+  live?: string;
   close: () => void;
   editable?: boolean;
   failed?: boolean;
@@ -60,6 +62,7 @@ export function AgentPanel({
               {entry.provenance}
             </span>
           </div>
+          {live && <p className="agent-live">{live}</p>}
           {editable && (
             <div className="sim-tools" role="toolbar" aria-label="Object">
               <button

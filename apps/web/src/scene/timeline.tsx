@@ -319,7 +319,9 @@ export function Timeline({
                   <i style={{ background: provenance[source(e)] }} />
                   <span>
                     {typeof e.payload.label === "string" ? e.payload.label + " " : ""}
-                    {e.kind}
+                    {e.kind === "object-pose" && typeof e.payload.state === "string"
+                      ? `${e.elementRefs[0]?.slice("live-object:".length)} ${e.payload.state}`
+                      : e.kind}
                   </span>
                   {e.revises && <RotateCcw aria-label="Revised" />}
                   <time>{format(Date.parse(e.time))}</time>
