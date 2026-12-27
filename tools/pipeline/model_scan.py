@@ -13,6 +13,7 @@ import numpy as np
 import arkit_ingest
 import capture_bundle as bundle
 import fill_depth
+import focus_region
 import live
 import live_payload
 from contracts import StageContext, StageOutcome
@@ -70,10 +71,49 @@ def _progress(ctx: StageContext, phase: str, done: int = 0, total: int = 1) -> N
     ctx.log(live.MODEL_TAG + json.dumps(payload))
 
 
-def openmvs(ctx: StageContext, measured: float | None = None) -> Path:
+def _around(
+    ctx: StageContext, focus: arkit_ingest.Focus, measured: float | None
+) -> tuple[Path, bool]:
+    """The solved cameras that see `focus`, and whether there are enough to build it alone."""
+    poses = ctx.input("poses")
+    lidar: dict[str, Any] = {}
+    if ctx.has_input(fill_depth.LIDAR):
+        with np.load(ctx.input(fill_depth.LIDAR)) as planes:
+            lidar = dict(planes)
+    near, rest = focus_region.photos(poses, focus, lidar, measured)
+    ctx.log(f"focus: {len(near)} of {len(near) + len(rest)} photos see it")
+    if len(near) < arkit_ingest.MIN_TRACKED_FRAMES:
+        return poses, False
+    (ctx.work_dir / "roi.txt").write_text(focus_region.box(focus))
+    if not rest:
+        return poses, True
+    kept = ctx.work_dir / "near"
+    kept.mkdir(exist_ok=True)
+    (ctx.work_dir / "far.txt").write_text("".join(f"{name}\n" for name in rest))
+    ctx.run(
+        [
+            "colmap",
+            "image_deleter",
+            "--input_path",
+            str(poses),
+            "--output_path",
+            str(kept),
+            "--image_names_path",
+            str(ctx.work_dir / "far.txt"),
+        ]
+    )
+    return kept, True
+
+
+def openmvs(
+    ctx: StageContext,
+    measured: float | None = None,
+    focus: arkit_ingest.Focus | None = None,
+) -> Path:
     """Dense depth, surface and texture; the final surface is `high.ply` in the work dir.
 
     `measured`: the scan's size over the LiDAR's (`true_scale.py`), for the LiDAR fill.
+    `focus`: build only around this sphere (`focus_region.py`), when enough photos see it.
 
     The defaults are model-reconstruct's. The scan build's faster path is these params:
 
@@ -95,9 +135,12 @@ def openmvs(ctx: StageContext, measured: float | None = None) -> Path:
     refine = bool(ctx.param("refine", True))
     spacing = ctx.param("point_spacing")
     fill = bool(ctx.param("fill_lidar", False)) and ctx.has_input(fill_depth.LIDAR)
+    poses, near = ctx.input("poses"), False
+    if focus is not None:
+        poses, near = _around(ctx, focus, measured)
     densify = [
         "DensifyPointCloud",
-        "scene.mvs",
+        "region.mvs" if near else "scene.mvs",
         "-o",
         "dense.mvs",
         "--resolution-level",
@@ -112,15 +155,21 @@ def openmvs(ctx: StageContext, measured: float | None = None) -> Path:
             "--image_path",
             str(ctx.input("frames")),
             "--input_path",
-            str(ctx.input("poses")),
+            str(poses),
             "--output_path",
             str(dense),
             "--output_type",
             "COLMAP",
         ],
         ["InterfaceCOLMAP", "-i", str(dense), "-o", "scene.mvs"],
-        [*densify, "--fusion-mode", "1"] if fill else densify,
     ]
+    if near:
+        # Importing a region only saves the scene again, so it is a run of its own.
+        mesh.append(
+            ["DensifyPointCloud", "scene.mvs", "--import-roi-file", "roi.txt", "-o", "region.mvs"]
+        )
+    mesh.append([*densify, "--fusion-mode", "1"] if fill else densify)
+    estimated = len(mesh) - 1
     if fill:
         # Saved depth maps are loaded, not estimated again, and must not be filtered a
         # second time: the filter would compare filled pixels with their own neighbours.
@@ -154,7 +203,7 @@ def openmvs(ctx: StageContext, measured: float | None = None) -> Path:
     for index, command in enumerate(mesh):
         _progress(ctx, "mesh", index, len(mesh))
         ctx.run(command if index == 0 else [*command, "--max-threads", threads])
-        if fill and index == 2:
+        if fill and index == estimated:
             with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
                 report = fill_depth.fill(dense, ctx.input("poses"), lidar, measured)
             ctx.log(f"lidar fill: {json.dumps(report)}")

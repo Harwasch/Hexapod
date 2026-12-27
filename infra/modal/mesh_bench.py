@@ -68,6 +68,25 @@ else:
 
 SECRET = modal.Secret.from_name("twin-object-storage")
 DATA = Path("/data")
+#: The production recipe's surface (recipes/photo-mesh.yaml), then Focus area's settings.
+CURRENT = {
+    "fill_lidar": True,
+    "surface_triangles": 1_000_000,
+    "refine": False,
+    "true_scale": True,
+    "point_spacing": 4,
+}
+AREA = {
+    **CURRENT,
+    "densify_resolution_level": 0,
+    "surface_triangles": 0,
+    "point_spacing": None,
+    "refine": True,
+    "refine_resolution_level": 0,
+    "max_texture_size": 8192,
+    "fine_texture": None,
+    "focus_lod": 2,
+}
 VARIANTS = {
     # Today's recipe, but with the bench container's cores.
     "old": {},
@@ -85,6 +104,10 @@ VARIANTS = {
         "true_scale": True,
         "point_spacing": 4,
     },
+    # Focus area on the same photos and cameras: the whole room then cropped, or only the
+    # area (focus_region.py). Both get one sphere in the middle of the scan.
+    "focus-whole": {**AREA, "whole": True},
+    "focus": AREA,
     "nofill": {"surface_triangles": 1_000_000, "refine": False},
     "refined": {"fill_lidar": True, "surface_triangles": 1_000_000},
 }
@@ -519,7 +542,10 @@ def build(volume_id, variants):
     import subprocess
 
     import fill_depth
+    import focus_region
     import mesh_lods
+    import numpy as np
+    import sfm
 
     volume = modal.Volume.from_id(volume_id)
     local = Path("/tmp/bench")
@@ -537,14 +563,21 @@ def build(volume_id, variants):
     entries = [e.path for e in volume.listdir("/", recursive=True) if e.type.name == "FILE"]
     with ThreadPoolExecutor(16) as pool:
         list(pool.map(pull, entries))
-    saved = local / "dmaps"
-    saved.mkdir()
+    photos = focus_region.photos
     results = {}
     for name in variants:
         work, out = local / name / "work", local / name / "out"
         work.mkdir(parents=True)
         params = {**RECIPE, **VARIANTS[name]}
         steps = []
+        # Depth maps are shared by variants with the same photos and resolution.
+        near = name.startswith("focus") and not params.get("whole")
+        saved = local / f"dmaps{params['densify_resolution_level']}{'near' if near else ''}"
+        saved.mkdir(exist_ok=True)
+        if name.startswith("focus"):
+            points = sfm.read_points3d(local / "train/points3D.bin").xyz
+            params["focus"] = {"center": np.median(points, axis=0).tolist(), "radiusM": 0.8}
+            focus_region.photos = photos if near else lambda *_: ([], [])
 
         class Context:
             work_dir = work
@@ -573,11 +606,13 @@ def build(volume_id, variants):
                 print(line)
                 self.seen.append(line)
 
-            def run(self, argv, steps=steps, work=work):
+            def run(self, argv, steps=steps, work=work, saved=saved):
                 argv = list(argv)
                 label = argv[0]
                 estimated = any(saved.glob("depth*.dmap"))
-                if label == "DensifyPointCloud" and "--geometric-iters" not in argv:
+                if "--import-roi-file" in argv:
+                    label = "region"
+                elif label == "DensifyPointCloud" and "--geometric-iters" not in argv:
                     label = "estimate"
                     only = "--fusion-mode" in argv
                     if estimated:
@@ -615,7 +650,8 @@ def build(volume_id, variants):
             continue
         total = time.monotonic() - began
         fine = out / "real" / "lod1.glb"
-        fine = fine if fine.exists() else out / "real" / "lod0.glb"
+        levels = (out / "real" / "lod2.glb", fine, out / "real" / "lod0.glb")
+        fine = next(path for path in levels if path.exists())
         plain = local / f"{name}.glb"
         subprocess.run(["gltfpack", "-i", str(fine), "-o", str(plain), "-noq"], check=True)
         with volume.batch_upload(force=True) as batch:
@@ -627,7 +663,7 @@ def build(volume_id, variants):
             "steps": steps,
             "surface": mesh_lods.ply_faces(work / "high.ply"),
             "metrics": dict(outcome.metrics),
-            "log": [line for line in ctx.seen if line.startswith("lidar fill")][-1:],
+            "log": [line for line in ctx.seen if line.startswith(("lidar fill", "focus:"))],
         }
         shutil.rmtree(work)
         print(name, json.dumps(results[name]), flush=True)

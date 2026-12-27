@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
+import focus_region
 import live
 import mesh_lods
 import true_scale
@@ -244,6 +245,7 @@ def test_focus_build_crops_to_the_sphere_as_one_finer_level(
     calls = fake_openmvs(monkeypatch, faces=10, pages=1)
     (tmp_path / "work").mkdir()
     ctx = context(tmp_path, focus={"center": [1.0, 0.5, 0.0], "radiusM": 0.3}, focus_lod=2)
+    monkeypatch.setattr(focus_region, "photos", lambda *_: (["a.jpg"], ["b.jpg"]))
     mesh_lods.build(ctx)
     assert not any("--decimate" in argv for argv, _ in calls)
     document = json.loads((ctx.output("real") / "real.json").read_text())
