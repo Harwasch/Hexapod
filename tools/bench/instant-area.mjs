@@ -69,7 +69,7 @@ export async function measure(messages, photos, loopback) {
     });
     let dirty = true;
     const layer = real({
-      state: { at: () => ({ elements }) },
+      state: { at: () => ({ elements }), store: { getState: () => ({ version: 1, scans: [] }) } },
       camera: new T.PerspectiveCamera(),
       renderer: { domElement: { dataset: {} } },
       invalidate() {
