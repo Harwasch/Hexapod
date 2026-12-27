@@ -27,8 +27,9 @@ from urllib.request import Request, urlopen
 from uuid import UUID
 
 # change owns mover tracking, registration gating and the refinement consumer.
+# vision estimates camera positions for browser cameras (idle without one).
 # Modeling runs separately under scene-modeling.service on HWGeekom.
-WORKERS = ("buildup", "change", "refine")
+WORKERS = ("buildup", "change", "refine", "vision")
 
 
 def log(event: str, **fields: object) -> None:
