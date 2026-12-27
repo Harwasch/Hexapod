@@ -155,6 +155,7 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
   await drawn("photo");
   await toggle("Shape");
   await drawn("mesh");
+  await expect(page.locator("video")).toBeVisible();
   await send(
     "mesh",
     encode({
@@ -199,12 +200,13 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
   for (const x of [0, 1])
     await send("pose", encode({ kind: "pose", values: [x, 1, 1, 0, 0, 0, 1], ms: time + x }));
   await expect(stage).toHaveAttribute("data-trail", "2");
-  await expect(page.locator("video")).toBeVisible();
+  // The Simulator's own controls take the devices' place; the picture keeps playing behind them.
+  await expect(page.locator("video")).toBeHidden();
   await expect
     .poll(() => page.locator("video").evaluate((v) => (v as HTMLVideoElement).videoWidth))
     .toBeGreaterThan(0);
   await drawn("live");
-  // The phone's picture stays: Live has no button any more, so only its 3D layer goes off here.
+  // Live has no button any more, so only its 3D layer goes off here.
   await toggle("Live");
   await expect(
     page.locator("nav").getByRole("button", { name: "Simulator", exact: true }),
