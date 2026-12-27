@@ -1,7 +1,7 @@
 import type { Group, PerspectiveCamera, WebGLRenderer } from "three";
 import type { Packet } from "@twin/live";
 import type { memory } from "../store";
-import type { LodManifest } from "../lod";
+import type { Chunk, LodManifest } from "../lod";
 import type { Cutaway } from "../cutaway";
 export interface Context {
   camera: PerspectiveCamera;
@@ -31,6 +31,7 @@ export interface Context {
 }
 export interface Layer {
   group: Group;
+  previewMesh?: (id: string, p: Chunk) => void;
   packet?: (id: string, p: Packet, color: number) => void;
   video?: (id: string, video: HTMLVideoElement) => void;
   frame?: (ms: number) => void;

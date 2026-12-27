@@ -89,6 +89,7 @@ class Frame:
     rgb: np.ndarray
     # Server-clock ms when the worker received the frame, 0 if unknown.
     received: int = 0
+    estimated: bool = False
 
     @property
     def id(self) -> str:

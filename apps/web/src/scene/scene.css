@@ -1463,3 +1463,15 @@ footer .quiet {
   margin: 0;
   color: #c3ccd8;
 }
+
+.stage[data-aligning]::after {
+  content: "Aligning scan";
+  position: absolute;
+  bottom: 76px;
+  left: 16px;
+  padding: 4px 8px;
+  background: #101923d9;
+  color: white;
+  font-size: 12px;
+  pointer-events: none;
+}

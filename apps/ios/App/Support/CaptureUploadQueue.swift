@@ -613,8 +613,10 @@ enum PreparedArchive {
     let partial = archive.appendingPathExtension("partial")
     if fm.fileExists(atPath: partial.path) { try fm.removeItem(at: partial) }
     if fm.fileExists(atPath: archive.path) {
-      let values = try archive.resourceValues(forKeys: [.fileSizeKey])
-      if values.fileSize == Int(expected), (try? CaptureArchive.readManifest(from: archive)) == manifest {
+      // Ask the file system, not URL resource values: Apple caches those per URL, so a
+      // truncated archive could still report its old size and never be rebuilt.
+      let size = (try fm.attributesOfItem(atPath: archive.path)[.size] as? NSNumber)?.intValue
+      if size == Int(expected), (try? CaptureArchive.readManifest(from: archive)) == manifest {
         return
       }
       try fm.removeItem(at: archive)

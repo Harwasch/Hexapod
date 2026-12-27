@@ -20,7 +20,7 @@
     let timing: PreviewTiming
     let image: PreviewImage?
     let depth: Packet?
-    let mesh: [Packet]
+    let mesh: (coarse: Bool, packets: [Packet])?
   }
 
   /// The serial AR delegate owns the pool and mesh schedule. Only demand and
@@ -33,7 +33,31 @@
     private var pool: CVPixelBufferPool?
     private var anchors = AnchorPreview()
 
-    func finish() { pipe.continuation.finish() }
+    // Registration owns the main pipe. A parallel, lossy tap can show the
+    // current scan while the HTTP match is in flight, without taking its frames.
+    private var tap: AsyncStream<RoomFrame>.Continuation?
+    private var nextTap = 0.0
+
+    func startHolding() -> AsyncStream<RoomFrame> {
+      let channel = AsyncStream<RoomFrame>.makeStream(bufferingPolicy: .bufferingNewest(1))
+      lock.withLock {
+        tap = channel.continuation
+        nextTap = 0
+      }
+      return channel.stream
+    }
+
+    func stopHolding() {
+      lock.withLock {
+        tap?.finish()
+        tap = nil
+      }
+    }
+
+    func finish() {
+      stopHolding()
+      pipe.continuation.finish()
+    }
 
     func next(_ demand: PreviewAdmission.Demand, alignment: simd_float4x4 = matrix_identity_float4x4)
       async -> RoomFrame?
@@ -51,22 +75,27 @@
         guard case .normal = frame.camera.trackingState else { return false }
         return frame.sceneDepth != nil
       }
-      let (plan, alignment) = lock.withLock {
-        (admission.take(at: frame.timestamp, recording: recording, canMatch: canMatch()), self.alignment)
+      let (plan, alignment, holding) = lock.withLock {
+        let plan = admission.take(at: frame.timestamp, recording: recording, canMatch: canMatch())
+        let send = tap != nil && recording && frame.timestamp >= nextTap && canMatch()
+        if send { nextTap = frame.timestamp + 0.5 }
+        return (plan, self.alignment, send ? tap : nil)
       }
-      guard let plan else { return }
+      guard plan != nil || holding != nil else { return }
       let k = frame.camera.intrinsics
       let size = frame.camera.imageResolution
       let ms = nowMS()
       let timing = PreviewTiming(
         ms: ms, fx: k.columns.0.x, fy: k.columns.1.y, cx: k.columns.2.x, cy: k.columns.2.y,
         width: Float(size.width), height: Float(size.height))
-      pipe.continuation.yield(RoomFrame(
+      let copy = RoomFrame(
         timestamp: frame.timestamp, recording: recording,
         transform: alignment * frame.camera.transform, timing: timing,
-        image: plan.video ? copyImage(frame.capturedImage) : nil,
-        depth: plan.depth ? frame.sceneDepth.flatMap { depth($0.depthMap, ms: ms) } : nil,
-        mesh: plan.mesh ? anchors.next(frame, alignment: alignment, scanning: recording) : []))
+        image: holding != nil || plan?.video == true ? copyImage(frame.capturedImage) : nil,
+        depth: holding != nil || plan?.depth == true ? frame.sceneDepth.flatMap { depth($0.depthMap, ms: ms) } : nil,
+        mesh: plan?.mesh == true ? anchors.next(frame, alignment: alignment, scanning: recording) : nil)
+      if plan != nil { pipe.continuation.yield(copy) }
+      holding?.yield(copy)
     }
 
     // Scale both NV12 planes synchronously. No lazy CIImage or GPU command
@@ -136,7 +165,7 @@
   // Refresh one bounded section each tick, including unchanged geometry for late subscribers.
   private struct AnchorPreview {
     private var schedule = MeshSchedule()
-    mutating func next(_ frame: ARFrame, alignment: simd_float4x4, scanning: Bool) -> [Packet] {
+    mutating func next(_ frame: ARFrame, alignment: simd_float4x4, scanning: Bool) -> (coarse: Bool, packets: [Packet])? {
       let anchors = frame.anchors.compactMap { $0 as? ARMeshAnchor }
       // ARKit hands out a new geometry object when an anchor's mesh changes (MeshScan relies
       // on the same identity). A moved anchor moves its world vertices too.
@@ -153,23 +182,28 @@
             MeshSchedule.Anchor(count: anchor.geometry.faces.count, version: hasher.finalize()))
         },
         uniquingKeysWith: { _, last in last })
-      let (removed, batch) = schedule.next(anchors: state, scanning: scanning)
-      // The schedule releases a remove only with or after its replacement batch.
-      // Send that batch first in the same frame, then the removes.
-      let removes = removed.map { key in
+      guard let send = schedule.send(anchors: state, scanning: scanning) else { return nil }
+      if let key = send.remove {
         var packet = Packet(.remove, ms: nowMS())
         packet.anchor = key
-        return packet
+        return (false, [packet])
       }
-      guard let batch, let anchor = anchors.first(where: { $0.identifier == batch.anchor }) else {
-        return removes
+      let packets = send.batches.compactMap { batch -> Packet? in
+        guard let anchor = anchors.first(where: { $0.identifier == batch.anchor }) else { return nil }
+        return copy(batch, anchor, alignment)
       }
+      return packets.isEmpty ? nil : (send.coarse, packets)
+    }
+
+    private func copy(_ batch: MeshSchedule.Batch, _ anchor: ARMeshAnchor,
+      _ alignment: simd_float4x4) -> Packet?
+    {
       let range = batch.faces
       let vertices = anchor.geometry.vertices
       let faces = anchor.geometry.faces
       guard vertices.format == .float3, faces.indexCountPerPrimitive == 3,
         [2, 4].contains(faces.bytesPerIndex)
-      else { return removes }
+      else { return nil }
       var packet = Packet(batch.kind, ms: nowMS())
       packet.anchor = batch.id
       packet.color = 0  // Uncoloured spatial geometry.
@@ -180,7 +214,7 @@
           faces.bytesPerIndex == 4
           ? Int(indices.load(fromByteOffset: i * 4, as: UInt32.self))
           : Int(indices.load(fromByteOffset: i * 2, as: UInt16.self))
-        guard index < vertices.count else { return removes }
+        guard index < vertices.count else { return nil }
         if let existing = local[index] {
           packet.indices.append(existing)
           continue
@@ -194,7 +228,7 @@
         packet.indices.append(next)
         packet.values += [v.x, v.y, v.z]
       }
-      return [packet] + removes
+      return packet
     }
   }
 #endif

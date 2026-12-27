@@ -167,7 +167,8 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
       indices: [0, 1, 2],
     }),
   );
-  await expect(stage).toHaveAttribute("data-mesh", "1");
+  // Both depth grids still fill gaps outside the new anchor.
+  await expect(stage).toHaveAttribute("data-mesh", "3");
   await expect(stage).toHaveAttribute("data-walls", "1");
   // Replacing an anchor in place leaves the child count unchanged.
   await send(

@@ -483,3 +483,25 @@ def test_moving_a_visit_rebases_its_mesh_packet_without_changing_the_bytes() -> 
     assert write.element and write.element.id == f"mesh:{replacement}:7"
     assert write.element.pose == [1, *IDENTITY[1:]]
     assert write.preview_base64 and base64.b64decode(write.preview_base64) == packet
+
+
+def test_start_signal_excludes_private_candidates_and_stopped_scans(rooms: TestClient) -> None:
+    start(rooms, provisional=True)
+    first, place = start(rooms, [observation()], choice="new", provisional=True)
+    revisit, _ = start(rooms, [observation()], placeId=place, provisional=True)
+    path = ROOT + "/starts"
+    assert rooms.get(path).json() == [[place, revisit], [place, first]]
+    rooms.post(f"{ROOT}/phone/{revisit}/stop")
+    assert rooms.get(path).json() == [[place, first]]
+
+
+def test_pending_grant_keeps_its_phone_identity_on_retry_and_match(rooms: TestClient) -> None:
+    scan = str(uuid4())
+    body = {"name": "Revisit", "scanId": scan, "provisional": True}
+    grant = rooms.post(ROOT + "/phone", json=body).json()
+    assert grant["result"] == "pending"
+    phone = UUID(grant["identity"].removeprefix("preview:"))
+    assert grant["identity"] == f"preview:{phone}"
+    assert rooms.post(ROOT + "/phone", json=body).json()["identity"] == grant["identity"]
+    matched = rooms.post(f"{ROOT}/phone/{scan}/match", json={"choice": "new"}).json()
+    assert matched["identity"] == f"sensor:{phone}"

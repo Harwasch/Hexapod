@@ -12,6 +12,7 @@ import {
 import type { Line2 } from "three/examples/jsm/lines/Line2.js";
 import { encode, type Packet } from "@twin/live";
 import { memory, type Element } from "../store";
+import { reportMesh } from "../stage";
 import { cameras, trail } from "./cameras";
 import { mesh } from "./mesh";
 import { live } from "./live";
@@ -115,7 +116,7 @@ test("Live follows the publishing camera even with Cameras off", () => {
   void layer.dispose?.();
 });
 
-test("Mesh recovers triangles from a full-size saved LiDAR grid in camera coordinates", async () => {
+test("stage data-mesh counts both saved depth grids and the first live anchor", async () => {
   const { context, push } = fixture();
   const data = new ArrayBuffer(24 + 2 * 160 * 120 + 1);
   const view = new DataView(data);
@@ -126,9 +127,23 @@ test("Mesh recovers triangles from a full-size saved LiDAR grid in camera coordi
   [0, 1, 160].forEach((i) => view.setUint16(24 + 2 * i, 2000, true));
   context.preview.mockResolvedValue(data);
   const layer = mesh(context);
+  const host = document.createElement("div");
   push(1, "kf:a:1");
-  layer.frame?.(1);
-  await vi.waitFor(() => expect(layer.group.children[0]?.position.x).toBe(1));
+  push(2, "kf:a:2");
+  layer.frame?.(Infinity);
+  await vi.waitFor(() => expect(layer.group.children).toHaveLength(2));
+  reportMesh(host, layer.group);
+  expect(host.dataset.mesh).toBe("2");
+  expect(layer.group.children[0]?.position.x).toBe(1);
+  // One distant anchor cannot replace this grid. The depth test should
+  // yield to the mesh only on pixels covered by a closer chunk.
+  layer.packet?.("a", liveChunk(1), 0);
+  layer.frame?.(Infinity);
+  reportMesh(host, layer.group);
+  expect(host.dataset.mesh).toBe("3");
+  expect(
+    (layer.group.children[0] as Mesh<BufferGeometry, Material>).material.polygonOffsetUnits,
+  ).toBeGreaterThan(1);
   void layer.dispose?.();
 });
 
@@ -355,6 +370,7 @@ test("disposal cancels holds and frees the live surface and wire once", () => {
     const layer = mesh(context);
     layer.packet?.("phone", liveChunk(1), 0);
     layer.leave?.("phone");
+    layer.frame?.(Infinity);
     const surface = layer.group.children[0] as Mesh<BufferGeometry, Material>;
     const wire = surface.children[0] as LineSegments<BufferGeometry, Material>;
     const disposals = [surface.geometry, surface.material, wire.geometry, wire.material].map(
@@ -397,6 +413,13 @@ test("a coarse level releases its live chunk only after the bundle draws", async
   layer.frame?.(Infinity);
   expect(layer.group.children).toHaveLength(1);
   await vi.waitFor(() => expect(layer.group.userData.lod).toBe(1));
+  layer.frame?.(Infinity);
+  expect(layer.group.children).toHaveLength(2);
+  layer.group
+    .getObjectByName("lod")
+    ?.traverse((node) =>
+      node.onAfterRender(...([] as unknown as Parameters<typeof node.onAfterRender>)),
+    );
   layer.frame?.(Infinity);
   expect(layer.group.children.map((child) => child.name)).toEqual(["lod"]);
   expect(context.preview).not.toHaveBeenCalled();
@@ -459,6 +482,11 @@ test("a covered chunk's revision keeps the coarse level until its replacement ch
   reads[1]?.();
   await vi.waitFor(() => expect(layer.group.children).toHaveLength(3));
   layer.frame?.(Infinity);
+  expect(layer.group.getObjectByName("lod-stale")).toBeDefined();
+  layer.group.traverse((node) =>
+    node.onAfterRender(...([] as unknown as Parameters<typeof node.onAfterRender>)),
+  );
+  layer.frame?.(Infinity);
   // Every chunk is on screen: only now does the stale whole-place level go.
   expect(layer.group.getObjectByName("lod-stale")).toBeUndefined();
   expect(layer.group.children).toHaveLength(2);
@@ -507,3 +535,118 @@ test("a removed live anchor with no stored chunk stays until an overlapping batc
     vi.useRealTimers();
   }
 });
+
+test("a new anchor on revisit does not fetch unrelated old depth grids", () => {
+  const { context, push } = fixture();
+  const layer = mesh(context);
+  push(1, "kf:older:1");
+  push(2, "mesh:older:1", "mesh");
+  layer.packet?.("new", liveChunk(1), 0);
+  layer.frame?.(Infinity);
+  expect(context.preview).toHaveBeenCalledTimes(1);
+  void layer.dispose?.();
+});
+
+test("live detail coalesces before building and retains the last drawn surface through a swap", () => {
+  const { context } = fixture();
+  const layer = mesh(context);
+  const face = {
+    ...liveChunk(1),
+    kind: "add" as const,
+    anchor: 1,
+    values: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+    indices: [0, 1, 2],
+    color: 0,
+  };
+  layer.previewMesh?.("a", face);
+  layer.frame?.(Infinity);
+  const old = layer.group.children[0]!;
+  const draw = (node: typeof old) =>
+    node.onAfterRender(...([] as unknown as Parameters<typeof node.onAfterRender>));
+  draw(old);
+  for (let i = 1; i <= 12; i++)
+    layer.packet?.("a", { ...face, values: [0, 0, i, 1, 0, i, 0, 1, i] }, 0);
+  expect(layer.group.children).toEqual([old]);
+  layer.frame?.(Infinity);
+  expect(layer.group.children).toHaveLength(2);
+  const next = layer.group.children[1] as Mesh;
+  expect(next.geometry.getAttribute("position").getZ(0)).toBe(12);
+  const incomingMaterial = next.material as Material;
+  expect(incomingMaterial.colorWrite).toBe(false);
+  expect(incomingMaterial.depthWrite).toBe(false);
+  layer.frame?.(Infinity);
+  expect(old.parent).toBe(layer.group);
+  draw(next);
+  layer.frame?.(Infinity);
+  expect(old.parent).toBeNull();
+  expect(incomingMaterial.colorWrite).toBe(true);
+  expect(incomingMaterial.depthWrite).toBe(true);
+  layer.previewMesh?.("a", face);
+  layer.frame?.(Infinity);
+  expect(layer.group.children).toEqual([next]);
+  void layer.dispose?.();
+});
+
+test("live geometry has a per-frame budget and drains on later frames", () => {
+  const { context } = fixture();
+  const layer = mesh(context);
+  for (let id = 1; id <= 12; id++) layer.packet?.("phone", liveChunk(id), 0);
+  expect(layer.group.children).toHaveLength(0);
+  layer.frame?.(Infinity);
+  expect(layer.group.children).toHaveLength(4);
+  layer.frame?.(Infinity);
+  layer.frame?.(Infinity);
+  expect(layer.group.children).toHaveLength(12);
+  void layer.dispose?.();
+});
+
+test("a saved part stays visible while its live replacement waits behind the frame budget", async () => {
+  const { context, push } = fixture();
+  push(1, "mesh:phone:5", "mesh");
+  const layer = mesh(context);
+  layer.frame?.(Infinity);
+  await vi.waitFor(() => expect(layer.group.children).toHaveLength(1));
+  const saved = layer.group.children[0]!;
+  saved.onAfterRender(...([] as unknown as Parameters<typeof saved.onAfterRender>));
+  for (let id = 1; id <= 5; id++) layer.packet?.("phone", liveChunk(id), 0);
+  layer.frame?.(Infinity);
+  expect(saved.parent).toBe(layer.group);
+  layer.frame?.(Infinity);
+  expect(saved.parent).toBe(layer.group);
+  void layer.dispose?.();
+});
+
+test.each(["failed", "empty", "remove"])(
+  "chunk read (%s) releases the stale level after the other chunks draw",
+  async (failure) => {
+    const { context, push } = fixture();
+    push(1, "mesh:a:1", "mesh");
+    push(2, "mesh:a:2", "mesh");
+    const layer = mesh({
+      ...context,
+      bytes: () => Promise.resolve(triangle(1, 0).slice().buffer),
+      lod: Promise.resolve({ version: 2, mesh: [{ level: 0, triangles: 1, path: "/lod/mesh/0" }] }),
+    });
+    await vi.waitFor(() => expect(layer.group.userData.lod).toBe(1));
+    if (failure === "failed") context.preview.mockRejectedValueOnce(Error("missing"));
+    else {
+      const packet =
+        failure === "remove"
+          ? encode({ kind: "remove", anchor: 2, ms: 3 })
+          : encode({ kind: "add", anchor: 2, ms: 3, color: 0, values: [], indices: [] });
+      context.preview.mockResolvedValueOnce(packet.slice().buffer);
+    }
+    push(3, "mesh:a:1", "mesh");
+    layer.frame?.(Infinity);
+    await vi.waitFor(() => expect(layer.group.children).toHaveLength(2));
+    layer.frame?.(Infinity);
+    expect(layer.group.getObjectByName("lod-stale")).toBeDefined();
+    layer.group.traverse((node) =>
+      node.onAfterRender(...([] as unknown as Parameters<typeof node.onAfterRender>)),
+    );
+    layer.frame?.(Infinity);
+    expect(layer.group.getObjectByName("lod-stale")).toBeUndefined();
+    expect(layer.group.children).toHaveLength(1);
+    void layer.dispose?.();
+  },
+);

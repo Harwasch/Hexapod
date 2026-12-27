@@ -143,8 +143,10 @@ final class Vectors: XCTestCase {
           XCTAssertEqual(try encoder.encode(sample), bytes)
         }
       }
+      // Compare values, not bytes: Apple's JSONSerialization writes doubles with more digits.
+      let again = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
       XCTAssertEqual(
-        try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), bytes)
+        try JSONSerialization.jsonObject(with: again) as? NSDictionary, object as? NSDictionary)
     }
     var check = ChangeCheck()
     XCTAssertEqual(check.difference([4, 5]), 0)
