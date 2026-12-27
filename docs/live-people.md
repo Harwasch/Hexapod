@@ -84,7 +84,8 @@ must have a detector pass clear of people and pets. This can delay alerts in
 occupied rooms. Walking past can wake inference without leaving a lasting
 difference. Local shadows, a paused screen or an undetected person can still
 cause a false alert. The event supplies a sensor and time reference only.
-One camera cannot establish which object moved or update its 3D geometry.
+The separate [moved objects](live-moved.md) opt-in can estimate a modeled
+object's pose from clear views. This general change alert carries no object claim.
 
 The bottom centre ray uses the stored pose, pixel-centre convention, scaled
 intrinsics and radial coefficients. It intersects finite, possibly rotated support
