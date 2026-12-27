@@ -18,6 +18,7 @@ import {
   type Failure,
 } from "./api";
 import type { Snapshot } from "./store";
+import { ExistingPlaces } from "./SignIn";
 
 type Scene = Snapshot["scene"] & { deletedAt?: string | null; restoreUntil?: string | null };
 const date = new Intl.DateTimeFormat(undefined, {
@@ -391,6 +392,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
           <ScanLine aria-hidden />
           No places
         </h1>
+        <ExistingPlaces linked={reload} />
         <div className="scene-new">{!isBrowserSession() && <NewPlace />}</div>
         {extras}
       </>

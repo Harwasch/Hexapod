@@ -474,8 +474,9 @@ class LazyDb:
         return self._session
 
     def close(self) -> None:
-        if self._source is not None:
-            self._source.close()
+        source, self._source, self._session = self._source, None, None
+        if source is not None:
+            source.close()
 
 
 def lazy_db(request: Request) -> Iterator[LazyDb]:
@@ -541,6 +542,15 @@ def service_of(settings: Settings, supplied: str) -> str | None:
 def gate(
     request: Request, settings: SettingsDep, lazy: Annotated[LazyDb, Depends(lazy_db)]
 ) -> None:
+    try:
+        _judge(request, settings, lazy)
+    finally:
+        # Before the handler takes its own connection. A request that held both could wait
+        # for one that another such request held: 15 at once stopped the whole API.
+        lazy.close()
+
+
+def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
     caller = identify(request, settings, lazy)
     request.state.caller = caller
     method, path = request.method, request.scope.get("path", "")

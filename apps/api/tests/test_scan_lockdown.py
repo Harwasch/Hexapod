@@ -20,10 +20,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from moto import mock_aws
-from sqlalchemy import select, update
+from sqlalchemy import create_engine, select, update
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.api import gate
+from app.api.deps import _db
 from app.config import get_settings
 from app.models import Capture, CaptureFile, Job, Site
 from app.models.account import FOUNDER_ACCOUNT_ID, AccessLog, Account, DeletionReceipt
@@ -67,7 +69,14 @@ OPERATOR = bearer(WRITE)
 
 
 @pytest.fixture
-def locked(rooms: TestClient, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def locked(rooms: TestClient, engine: Engine, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    # As in production, a session per dependency: the gate's and the handler's are not the
+    # same one, so whatever the gate forgets to commit is gone when the handler looks.
+    def session() -> Iterator[Session]:
+        with Session(engine, expire_on_commit=False) as made:
+            yield made
+
+    rooms.app.dependency_overrides[_db] = session  # type: ignore[attr-defined]
     settings = get_settings()
     monkeypatch.setattr(settings, "api_write_token", WRITE)
     monkeypatch.setattr(settings, "customer_auth_base_url", AUTH)
@@ -998,3 +1007,27 @@ def test_vision_joins_with_a_service_key_when_phone_attempts_are_exhausted(
     assert locked.post(path, headers=bearer(live), json=worker).status_code == 200
     assert locked.delete(f"{ROOT}/{world.place}", headers=bearer(live)).status_code == 403
     assert locked.post("/api/v1/phone/check", headers=wrong).status_code == 429
+
+
+def test_a_request_holds_one_database_connection(
+    locked: TestClient, world: World, engine: Engine
+) -> None:
+    """The gate gives its connection back before the handler takes one. Holding both, as many
+    requests as the pool has connections each waited for another's second one: a phone's scan
+    and its upload stopped each other, and every request after them, until they timed out."""
+    single = create_engine(engine.url, pool_size=1, max_overflow=0, pool_timeout=2)
+
+    def session() -> Iterator[Session]:
+        with Session(single, expire_on_commit=False) as made:
+            yield made
+
+    locked.app.dependency_overrides[_db] = session  # type: ignore[attr-defined]
+    try:
+        for path, headers in (
+            (f"{ROOT}/{world.place}/snapshot", world.alice),
+            (f"{ROOT}/{world.founder_place}/snapshot", OPERATOR),
+            (f"/api/v1/captures/{world.capture}", world.alice),
+        ):
+            assert locked.get(path, headers=headers).status_code == 200, path
+    finally:
+        single.dispose()

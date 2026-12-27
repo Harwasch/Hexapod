@@ -3,19 +3,34 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const session = { token: "" };
 const calls: string[] = [];
 const callbacks: string[] = [];
-const failures = new Map<string, { message: string; code: string }>();
+const failures = new Map<string, { message: string; code: string; status?: number }>();
+/** What @neon/auth 0.10 does with an HTTP failure: throws, under a code of its own, with the
+ * service's answer as `error`. */
+const fail = (error: object) =>
+  Promise.reject(Object.assign(Error("failed"), { code: "bad_request", error }));
+let reads = 0;
 
 vi.mock("@neon/auth", () => ({
   createAuthClient: () => ({
-    getSession: () => Promise.resolve({ data: { session: { token: session.token } } }),
+    getSession: () => {
+      reads++;
+      const error = failures.get("/get-session");
+      if (error) return fail(error);
+      const user = { email: "a@example.com" };
+      return Promise.resolve({ data: session.token ? { session: { ...session }, user } : null });
+    },
     $fetch: (path: string, init: { body: { callbackURL?: string } }) => {
       if (init.body.callbackURL) callbacks.push(init.body.callbackURL);
       calls.push(path);
-      const error = failures.get(path) ?? null;
+      const error = failures.get(path);
+      if (error) return fail(error);
       const data = path === "/sign-in/social" ? { url: "https://accounts.google.com/o" } : {};
-      return Promise.resolve({ data: error ? null : data, error });
+      return Promise.resolve({ data, error: null });
     },
-    signOut: () => Promise.resolve(),
+    signOut: () => {
+      const error = failures.get("/sign-out");
+      return error ? fail(error) : Promise.resolve({ data: { success: true }, error: null });
+    },
   }),
 }));
 vi.mock("@neon/auth/vanilla/adapters", () => ({ BetterAuthVanillaAdapter: () => ({}) }));
@@ -32,6 +47,7 @@ describe("customer sign-in", () => {
   const linked: string[] = [];
   beforeEach(() => {
     session.token = "eyJ.jwt.sig";
+    reads = 0;
     confirmed = false;
     founder = false;
     linked.length = 0;
@@ -122,6 +138,18 @@ describe("customer sign-in", () => {
     expect(account.linkOffered()).toBe(false);
   });
 
+  it("can still take over the places after a no", async () => {
+    confirmed = true;
+    const account = await withSavedKey("operator");
+    await account.verifyCode("a@example.com", "123456");
+    await account.answerLink(false);
+    expect(account.linkPossible()).toBe(true);
+    await account.linkExisting();
+    expect(linked).toEqual([JSON.stringify({ operatorToken: "operator" })]);
+    expect(account.linkPossible()).toBe(false);
+    expect(account.ownsFounder()).toBe(true);
+  });
+
   it("never offers to link a paired browser's narrow session", async () => {
     const account = await withSavedKey("hex_browser_x");
     await account.verifyCode("a@example.com", "123456");
@@ -144,6 +172,99 @@ describe("customer sign-in", () => {
       "/email-otp/send-verification-otp",
       "/email-otp/verify-email",
     ]);
+  });
+
+  it("names why a step failed, by the service's own code", async () => {
+    failures.set("/sign-in/email-otp", {
+      message: "Invalid OTP",
+      code: "INVALID_OTP",
+      status: 400,
+    });
+    const account = await load();
+    await expect(account.verifyCode("a@example.com", "000000")).rejects.toMatchObject({
+      code: "INVALID_OTP",
+      status: 400,
+    });
+  });
+
+  it("does not spend a code twice when the account couldn't be read", async () => {
+    confirmed = true;
+    const account = await load();
+    vi.mocked(fetch).mockRejectedValueOnce(new TypeError());
+    await expect(account.verifyCode("a@example.com", "123456")).rejects.toThrow();
+    await account.verifyCode("a@example.com", "123456");
+    expect(calls).toEqual(["/sign-in/email-otp"]);
+    expect(account.customerToken()).toBe("eyJ.jwt.sig");
+  });
+
+  describe("renewal", () => {
+    const jwt = (minutes: number, sig: string) => {
+      const iat = Math.floor(Date.now() / 1000);
+      return ["e30", btoa(JSON.stringify({ iat, exp: iat + minutes * 60 })), sig].join(".");
+    };
+    beforeEach(() => {
+      vi.useFakeTimers();
+      confirmed = true;
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it("swaps the bearer before it expires", async () => {
+      const account = await load();
+      session.token = jwt(15, "first");
+      await account.restore();
+      await vi.advanceTimersByTimeAsync(12 * 60_000);
+      expect(reads).toBe(1);
+      session.token = jwt(15, "second");
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect(account.customerToken()).toBe(session.token);
+      expect(reads).toBe(2);
+    });
+
+    it("renews an expired bearer before the next request, once", async () => {
+      const account = await load();
+      session.token = jwt(15, "first");
+      await account.restore();
+      // A phone's background tab: the clock moves and no timer runs.
+      vi.setSystemTime(Date.now() + 60 * 60_000);
+      session.token = jwt(15, "second");
+      await Promise.all([account.accountReady(), account.accountReady()]);
+      expect(account.customerToken()).toBe(session.token);
+      expect(reads).toBe(2);
+    });
+
+    it("stays signed in through a failed renewal and tries again", async () => {
+      const account = await load();
+      const first = (session.token = jwt(15, "first"));
+      await account.restore();
+      failures.set("/get-session", { message: "down", code: "", status: 502 });
+      await vi.advanceTimersByTimeAsync(13.1 * 60_000);
+      expect(account.customerToken()).toBe(first);
+      failures.clear();
+      session.token = jwt(15, "second");
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(account.customerToken()).toBe(session.token);
+    });
+  });
+
+  it("rejects, still signed in, when signing out didn't reach the service", async () => {
+    confirmed = true;
+    const account = await load();
+    await account.restore();
+    failures.set("/sign-out", { message: "down", code: "", status: 502 });
+    await expect(account.signOut()).rejects.toMatchObject({ status: 502 });
+    expect(account.customerToken()).toBe("eyJ.jwt.sig");
+    failures.clear();
+    await account.signOut();
+    expect(account.customerToken()).toBe("");
+    expect(account.accountEmail()).toBe("");
+  });
+
+  it("says the question can't be answered once the session has ended", async () => {
+    const account = await load();
+    await account.verifyCode("a@example.com", "123456");
+    session.token = "";
+    await account.restore();
+    await expect(account.confirmAge(true)).rejects.toMatchObject({ status: 401 });
   });
 
   it("resets a password by code and signs in with the new one", async () => {

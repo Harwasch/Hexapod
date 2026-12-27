@@ -24,6 +24,13 @@ startErrorReporting();
 
 const RoomView = lazy(loadRoomView);
 
+/** The saved session couldn't be checked, so whether this person is signed in is unknown. */
+let unreachable = false;
+async function restoreSession() {
+  unreachable = false;
+  await restore().catch(() => (unreachable = true));
+}
+
 function subscribe(change: () => void) {
   window.addEventListener("hashchange", change);
   return () => window.removeEventListener("hashchange", change);
@@ -32,11 +39,13 @@ function subscribe(change: () => void) {
 function Route({ id, retry, requestId }: { id: string; retry: () => void; requestId: string }) {
   const [error, setError] = useState<Failure | null>(() =>
     // Back from Google with a question still open, or no credential at all.
-    ageNeeded() ||
-    linkOffered() ||
-    (import.meta.env.PROD && !useSettings.getState().writeToken.trim() && !customerToken())
+    ageNeeded() || linkOffered()
       ? "token"
-      : null,
+      : import.meta.env.PROD && !useSettings.getState().writeToken.trim() && !customerToken()
+        ? unreachable
+          ? "offline"
+          : "token"
+        : null,
   );
   const requireOperator = useCallback(() => setError("token"), []);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -103,7 +112,14 @@ function Route({ id, retry, requestId }: { id: string; retry: () => void; reques
             <WifiOff />
             Offline
           </h1>
-          <button onClick={retry}>Reconnect</button>
+          <button
+            onClick={() => {
+              if (unreachable) void restoreSession().then(retry);
+              else retry();
+            }}
+          >
+            Reconnect
+          </button>
         </div>
       ) : requestId ? (
         <BridgeApproval requestId={requestId} signIn={requireOperator} />
@@ -132,7 +148,4 @@ export function App() {
 
 const root = document.getElementById("root");
 // A session from an earlier visit first, so a signed-in customer never sees Sign in.
-if (root)
-  void restore()
-    .catch(() => false)
-    .then(() => createRoot(root).render(<App />));
+if (root) void restoreSession().then(() => createRoot(root).render(<App />));

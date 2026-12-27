@@ -259,28 +259,123 @@
   background: var(--blue);
   border-color: var(--blue);
 }
+/* Signing in: one column of full-width controls a thumb can hit, on any screen. */
 .scene-browser .sign-in {
-  margin-top: clamp(36px, 16vh, 180px);
+  align-items: stretch;
+  gap: 12px;
+  width: min(100%, 360px);
+  margin-top: clamp(24px, 12vh, 140px);
+  font-size: 16px;
+  text-align: center;
 }
-.sign-in .pair-qr {
-  width: min(250px, 75vw);
+.scene-browser .sign-in h1 {
+  display: block;
+  margin: 0 0 8px;
+  font-size: 24px;
+  white-space: normal;
 }
-.sign-in .pair-meta {
+.sign-in button {
   justify-content: center;
-  font-size: 14px;
+  min-height: 48px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  font-size: 16px;
+  touch-action: manipulation;
 }
-.sign-in .sign-method {
-  background: transparent;
-  color: #aaceff;
-  font-size: 13px;
+.sign-in button:disabled {
+  cursor: default;
+}
+.sign-in button:disabled:not([aria-busy="true"]) {
+  opacity: 0.5;
 }
 .sign-in form {
   display: flex;
-  gap: 8px;
-  max-width: 100%;
+  flex-direction: column;
+  gap: 12px;
 }
+/* 16px: iPhones zoom the page into any smaller field. */
 .sign-in input {
-  min-width: 0;
+  width: 100%;
+  height: 48px;
+  padding: 0 14px;
+  border-radius: 12px;
+  font-size: 16px;
+}
+.sign-in .sign-code {
+  font-size: 22px;
+  letter-spacing: 0.2em;
+  text-align: center;
+}
+.sign-in .sign-code::placeholder {
+  letter-spacing: normal;
+  font-size: 16px;
+}
+.sign-in form.failed input {
+  border-color: #ff6b6b;
+}
+.sign-in p {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.sign-in p[role="alert"] {
+  color: #ffb4b0;
+}
+.sign-in .sign-email {
+  color: var(--muted);
+}
+.sign-in .pair-qr {
+  width: min(250px, 75vw);
+  align-self: center;
+}
+.sign-in .pair-meta {
+  justify-content: center;
+  align-self: center;
+  font-size: 14px;
+}
+.sign-in .sign-google,
+.sign-in .sign-google:hover {
+  background: white;
+  color: #1f1f1f;
+}
+.sign-in .sign-second {
+  background: #232b36;
+}
+.sign-in .sign-method {
+  min-height: 44px;
+  background: transparent;
+  color: #aaceff;
+  font-size: 15px;
+}
+.sign-in .sign-links {
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 8px;
+  width: 100%;
+}
+.sign-in .sign-or {
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 400;
+}
+.sign-or::before,
+.sign-or::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid #303641;
+}
+.scene-browser .existing-places {
+  margin-top: 20px;
+}
+/* The phone's own screen can't be scanned by that phone. */
+@media (max-width: 600px) and (pointer: coarse) {
+  .sign-in .sign-by-phone {
+    display: none;
+  }
 }
 .sign-in .retry-code {
   background: #232b36;
@@ -342,27 +437,28 @@
   height: 23px;
   color: var(--muted);
 }
-.sign-in form {
-  flex-wrap: wrap;
-  justify-content: center;
-}
-.sign-in form.failed input {
-  outline: 1px solid #ff6b6b;
-}
-.sign-in .sign-google {
-  background: white;
-  color: #1f1f1f;
-}
-.sign-in .sign-age {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  align-items: center;
-}
-
 .account-menu .place-options {
   right: 0;
   left: auto;
+  max-width: calc(100vw - 40px);
+}
+.account-menu > button,
+.account-sign-in,
+.account-menu .place-options button {
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
+}
+.account-menu .place-options button {
+  justify-content: flex-start;
+  font-size: 15px;
+}
+.account-menu p {
+  margin: 0;
+  padding: 8px 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
 }
 
 .account-menu,

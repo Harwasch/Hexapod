@@ -109,6 +109,7 @@ jobs:
           VITE_CESIUM_ION_ACCESS_TOKEN: ${{ secrets.VITE_CESIUM_ION_ACCESS_TOKEN }}
           VITE_SENTRY_DSN: ${{ vars.STAGING_VITE_SENTRY_DSN }}
           VITE_SENTRY_ENVIRONMENT: staging
+          WEB_SITE: app
         run: |
           VITE_API_BASE_URL="$STAGING_API" pnpm --filter @twin/web build
           grep -rqF "$STAGING_API" apps/web/dist/assets || { echo "::error::$STAGING_API is not in the bundle"; exit 1; }

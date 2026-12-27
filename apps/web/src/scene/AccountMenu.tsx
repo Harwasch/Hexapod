@@ -1,6 +1,13 @@
 import { useState } from "react";
 import { CircleUser, LogOut, Trash2 } from "lucide-react";
-import { customerSignIn, customerToken, deleteAccount, ownsFounder, signOut } from "./account";
+import {
+  accountEmail,
+  customerSignIn,
+  customerToken,
+  deleteAccount,
+  ownsFounder,
+  signOut,
+} from "./account";
 import { Confirm } from "./Confirm";
 import { usePopover } from "./usePopover";
 
@@ -8,6 +15,15 @@ import { usePopover } from "./usePopover";
 export function AccountMenu({ signIn, changed }: { signIn: () => void; changed: () => void }) {
   const { ref, open, setOpen } = usePopover<HTMLDivElement>();
   const [deleting, setDeleting] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  function leave() {
+    setLeaving(true);
+    setFailed(false);
+    void signOut()
+      .then(changed, () => setFailed(true))
+      .finally(() => setLeaving(false));
+  }
   if (!customerSignIn) return null;
   if (!customerToken())
     return (
@@ -22,10 +38,12 @@ export function AccountMenu({ signIn, changed }: { signIn: () => void; changed: 
       </button>
       {open && (
         <div className="place-options">
-          <button onClick={() => void signOut().finally(changed)}>
+          <p>{accountEmail()}</p>
+          <button disabled={leaving} onClick={leave}>
             <LogOut />
             Sign out
           </button>
+          {failed && <p role="alert">Couldn&apos;t connect. Try again.</p>}
           {!ownsFounder() && (
             <button
               className="delete-place"

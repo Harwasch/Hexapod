@@ -1,20 +1,25 @@
 import type { components } from "@twin/contracts";
-import { useEffect, useState } from "react";
-import { Mail, QrCode, RotateCw, Smartphone } from "lucide-react";
+import { Fragment, useEffect, useState, type ButtonHTMLAttributes } from "react";
+import { LoaderCircle, QrCode, RotateCw, Smartphone } from "lucide-react";
 import { useSettings } from "@/state/settings";
 import {
   AuthError,
+  accountEmail,
   ageNeeded,
   answerLink,
   confirmAge,
   customerSignIn,
+  customerToken,
+  linkExisting,
   linkOffered,
+  linkPossible,
   requestReset,
   resetPassword,
   sendCode,
   sendVerification,
   signInGoogle,
   signInPassword,
+  signOut,
   signUpPassword,
   verifyCode,
   verifyEmail,
@@ -105,6 +110,60 @@ function field(form: FormData, name: string): string {
 
 type Submit = (form: FormData) => Promise<void>;
 
+const REASONS: Record<string, string> = {
+  INVALID_OTP: "Wrong code",
+  OTP_EXPIRED: "That code expired. Send a new one.",
+  TOO_MANY_ATTEMPTS: "Too many tries. Send a new code.",
+  INVALID_EMAIL: "Check the email address",
+  INVALID_EMAIL_OR_PASSWORD: "Wrong email or password",
+  PASSWORD_TOO_SHORT: "Use a longer password",
+  PASSWORD_TOO_LONG: "Use a shorter password",
+  USER_ALREADY_EXISTS: "That email has an account. Sign in instead.",
+  USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL: "That email has an account. Sign in instead.",
+};
+
+/** What to tell the person, whatever failed. Never nothing: a dead button is worse. */
+function explain(reason: unknown): string {
+  if (!(reason instanceof AuthError) || (!reason.status && !reason.code))
+    return "Couldn't connect. Try again.";
+  const known = REASONS[reason.code];
+  if (known) return known;
+  if (reason.status === 429) return "Too many tries. Wait a minute.";
+  // Only linking answers this: the key saved here is not (or no longer) the owner's.
+  if (reason.status === 403) return "This browser's key doesn't open them. Start empty.";
+  if (reason.status === 409) return "This account already has its own places.";
+  if (reason.status === 401) return "You were signed out. Sign in again.";
+  return "That didn't work. Try again.";
+}
+
+/** One action at a time, what it is waiting for, and why the last one failed. */
+function useAction() {
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  function run(name: string, action: () => Promise<unknown>) {
+    setBusy(name);
+    setError("");
+    void action()
+      .catch((reason: unknown) => setError(explain(reason)))
+      .finally(() => setBusy(""));
+  }
+  return { busy, run, alert: error && <p role="alert">{error}</p> };
+}
+
+/** The button of the action under way says so; the others only wait. */
+function Action({
+  busy,
+  name,
+  ...button
+}: { busy: string; name: string } & ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button type="button" {...button} disabled={!!busy} aria-busy={busy === name}>
+      {busy === name && <LoaderCircle className="spin" aria-hidden />}
+      {button.children}
+    </button>
+  );
+}
+
 /** One form, its busy and failed states, for every step of every method below. */
 function Step({
   submit,
@@ -113,53 +172,92 @@ function Step({
 }: {
   submit: Submit;
   children: React.ReactNode;
-  button: React.ReactNode;
+  button: string;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const { busy, run, alert } = useAction();
   return (
     <form
-      className={failed ? "failed" : undefined}
+      className={alert ? "failed" : undefined}
       onSubmit={(event) => {
         event.preventDefault();
         const form = new FormData(event.currentTarget);
-        setBusy(true);
-        setFailed(false);
-        void submit(form)
-          .catch(() => setFailed(true))
-          .finally(() => setBusy(false));
+        run("submit", () => submit(form));
       }}
     >
       {children}
-      <button disabled={busy}>{button}</button>
+      {alert}
+      <Action type="submit" busy={busy} name="submit">
+        {button}
+      </Action>
     </form>
   );
 }
 
 const emailInput = (
-  <input key="email" aria-label="Email" name="email" type="email" autoComplete="email" required />
-);
-const codeInput = (
   <input
-    key="code"
-    aria-label="Code"
-    name="code"
-    inputMode="numeric"
-    autoComplete="one-time-code"
+    key="email"
+    aria-label="Email"
+    placeholder="Email"
+    name="email"
+    type="email"
+    autoComplete="email"
+    autoCapitalize="none"
     required
   />
 );
+function codeInput(email: string) {
+  return (
+    <Fragment key="code">
+      <p className="sign-email">Code sent to {email}</p>
+      <input
+        aria-label="Code"
+        placeholder="Code"
+        name="code"
+        className="sign-code"
+        inputMode="numeric"
+        autoComplete="one-time-code"
+        required
+      />
+    </Fragment>
+  );
+}
 function passwordInput(fresh: boolean) {
+  const label = fresh ? "New password" : "Password";
   return (
     <input
-      key={fresh ? "new-password" : "password"}
-      aria-label={fresh ? "New password" : "Password"}
+      key={label}
+      aria-label={label}
+      placeholder={label}
       name="password"
       type="password"
       autoComplete={fresh ? "new-password" : "current-password"}
-      minLength={8}
+      minLength={fresh ? 8 : undefined}
       required
     />
+  );
+}
+
+/** Under a code: another one, or another address. */
+function CodeLinks({ again, back }: { again: () => Promise<void>; back: () => void }) {
+  const { busy, run, alert } = useAction();
+  const [sent, setSent] = useState(false);
+  return (
+    <>
+      <div className="sign-links">
+        <Action
+          className="sign-method"
+          busy={busy}
+          name="again"
+          onClick={() => run("again", () => again().then(() => setSent(true)))}
+        >
+          {sent ? "Sent again" : "Send again"}
+        </Action>
+        <button type="button" className="sign-method" onClick={back}>
+          Change email
+        </button>
+      </div>
+      {alert}
+    </>
   );
 }
 
@@ -168,7 +266,8 @@ function EmailCode({ done }: { done: () => void }) {
   if (!email)
     return (
       <Step
-        button={<Mail aria-label="Send code" />}
+        key="email"
+        button="Email me a code"
         submit={async (form) => {
           const value = field(form, "email");
           await sendCode(value);
@@ -179,15 +278,19 @@ function EmailCode({ done }: { done: () => void }) {
       </Step>
     );
   return (
-    <Step
-      button="Sign in"
-      submit={async (form) => {
-        await verifyCode(email, field(form, "code"));
-        done();
-      }}
-    >
-      {codeInput}
-    </Step>
+    <>
+      <Step
+        key="code"
+        button="Sign in"
+        submit={async (form) => {
+          await verifyCode(email, field(form, "code"));
+          done();
+        }}
+      >
+        {codeInput(email)}
+      </Step>
+      <CodeLinks again={() => sendCode(email)} back={() => setEmail("")} />
+    </>
   );
 }
 
@@ -206,6 +309,7 @@ function Password({ done }: { done: () => void }) {
   const forms: Record<PasswordStep, React.ReactNode> = {
     in: (
       <Step
+        key="in"
         button="Sign in"
         submit={async (form) => {
           const address = field(form, "email");
@@ -226,6 +330,7 @@ function Password({ done }: { done: () => void }) {
     ),
     up: (
       <Step
+        key="up"
         button="Create account"
         submit={async (form) => {
           const address = field(form, "email");
@@ -240,18 +345,20 @@ function Password({ done }: { done: () => void }) {
     ),
     verify: (
       <Step
-        button="Verify"
+        key="verify"
+        button="Sign in"
         submit={async (form) => {
           await verifyEmail(email, field(form, "code"), password);
           done();
         }}
       >
-        {codeInput}
+        {codeInput(email)}
       </Step>
     ),
     reset: (
       <Step
-        button={<Mail aria-label="Send code" />}
+        key="reset"
+        button="Email me a code"
         submit={async (form) => {
           const address = field(form, "email");
           await requestReset(address);
@@ -264,13 +371,14 @@ function Password({ done }: { done: () => void }) {
     ),
     new: (
       <Step
+        key="new"
         button="Set password"
         submit={async (form) => {
           await resetPassword(email, field(form, "code"), field(form, "password"));
           done();
         }}
       >
-        {codeInput}
+        {codeInput(email)}
         {passwordInput(true)}
       </Step>
     ),
@@ -282,63 +390,103 @@ function Password({ done }: { done: () => void }) {
           ["reset", "Forgot password"],
         ]
       : [["in", "Back"]];
+  if (step === "verify" || step === "new")
+    return (
+      <>
+        {forms[step]}
+        <CodeLinks
+          again={() => (step === "new" ? requestReset(email) : sendVerification(email))}
+          back={() => setStep(step === "new" ? "reset" : "in")}
+        />
+      </>
+    );
   return (
     <>
       {forms[step]}
-      {links.map(([to, label]) => (
-        <button key={to} className="sign-method" onClick={() => setStep(to)}>
-          {label}
-        </button>
-      ))}
+      <div className="sign-links">
+        {links.map(([to, label]) => (
+          <button key={to} type="button" className="sign-method" onClick={() => setStep(to)}>
+            {label}
+          </button>
+        ))}
+      </div>
     </>
   );
 }
 
-function AgeCheck({ age, answered }: { age: number; answered: (yes: boolean) => void }) {
-  const [busy, setBusy] = useState(false);
-  function answer(yes: boolean) {
-    setBusy(true);
-    void confirmAge(yes)
-      .then(() => answered(yes))
-      .finally(() => setBusy(false));
-  }
+/** A question a new sign-in must answer: who is asking, the answers, and a way out. */
+function Question({
+  title,
+  answers,
+  leave,
+}: {
+  title: string;
+  answers: [label: string, answer: () => Promise<void>][];
+  leave: () => void;
+}) {
+  const { busy, run, alert } = useAction();
   return (
-    <div className="sign-age">
-      <button disabled={busy} onClick={() => answer(true)}>
-        I&apos;m {age} or older
-      </button>
-      <button className="sign-method" disabled={busy} onClick={() => answer(false)}>
-        I&apos;m under {age}
-      </button>
-    </div>
+    <section className="scene-prompt sign-in">
+      <h1>{title}</h1>
+      <p className="sign-email">{accountEmail()}</p>
+      {alert}
+      {answers.map(([label, answer], index) => (
+        <Action
+          key={label}
+          className={index ? "sign-second" : undefined}
+          busy={busy}
+          name={label}
+          onClick={() => run(label, answer)}
+        >
+          {label}
+        </Action>
+      ))}
+      <Action
+        className="sign-method"
+        busy={busy}
+        name="leave"
+        onClick={() => run("leave", () => signOut().then(leave))}
+      >
+        Sign out
+      </Action>
+    </section>
   );
 }
 
-/** This browser already opens the founder's places with a saved key: one tap ties them to
- * the sign-in, so they open everywhere without it. */
-function LinkPlaces({ answered }: { answered: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-  function answer(yes: boolean) {
-    setBusy(true);
-    setFailed(false);
-    void answerLink(yes)
-      .then(answered, () => setFailed(true))
-      .finally(() => setBusy(false));
-  }
+/** On an empty list: the way to the places this browser's saved key opens. */
+export function ExistingPlaces({ linked }: { linked: () => void }) {
+  const { busy, run, alert } = useAction();
+  const [offered] = useState(linkPossible);
+  if (!offered) return null;
   return (
-    <div className="sign-age">
-      <button
-        className={failed ? "failed" : undefined}
-        disabled={busy}
-        onClick={() => answer(true)}
+    <section className="scene-prompt sign-in existing-places">
+      <Action
+        busy={busy}
+        name="link"
+        onClick={() => run("link", () => linkExisting().then(linked))}
       >
-        Use for my existing places
-      </button>
-      <button className="sign-method" disabled={busy} onClick={() => answer(false)}>
-        Keep separate
-      </button>
-    </div>
+        Use my existing places
+      </Action>
+      {alert}
+    </section>
+  );
+}
+
+function Google() {
+  const { busy, run, alert } = useAction();
+  return (
+    <>
+      <Action
+        className="sign-google"
+        busy={busy}
+        name="google"
+        onClick={() => run("google", signInGoogle)}
+      >
+        Continue with Google
+      </Action>
+      {alert}
+      <div className="sign-or">or</div>
+    </>
   );
 }
 
@@ -356,12 +504,14 @@ export function SignIn({ retry, ownerOnly = false }: { retry: () => void; ownerO
   );
   const [age, setAge] = useState(ageNeeded);
   const [link, setLink] = useState(linkOffered);
+  const [tooYoung, setTooYoung] = useState(0);
+  /** To the next question, into the app, or back to signing in when the session is gone. */
   const done = () => {
     const owed = ageNeeded();
     const offered = linkOffered();
     setLink(offered);
     setAge(owed);
-    if (!owed && !offered) retry();
+    if (!owed && !offered && customerToken()) retry();
   };
   const customer = (m: Method) => m === "email" || m === "password";
   const others = (["email", "password", "phone", "token"] as const).filter(
@@ -373,21 +523,52 @@ export function SignIn({ retry, ownerOnly = false }: { retry: () => void; ownerO
     phone: "Use phone",
     token: "Use token",
   };
+  // This browser already opens the founder's places with a saved key: one tap ties them to
+  // the sign-in, so they open everywhere without it.
   if (link)
     return (
+      <Question
+        key="link"
+        title="Your existing places"
+        answers={[
+          ["Use my existing places", () => answerLink(true).then(done)],
+          ["Start empty", () => answerLink(false).then(done)],
+        ]}
+        leave={done}
+      />
+    );
+  if (tooYoung)
+    return (
       <section className="scene-prompt sign-in">
-        <LinkPlaces answered={done} />
+        <h1>You need to be {tooYoung} or older</h1>
+        <button
+          type="button"
+          className="sign-second"
+          onClick={() => {
+            setTooYoung(0);
+            done();
+          }}
+        >
+          Back
+        </button>
       </section>
     );
   if (age)
     return (
-      <section className="scene-prompt sign-in">
-        <AgeCheck age={age} answered={(yes) => (yes ? retry() : setAge(0))} />
-      </section>
+      <Question
+        key="age"
+        title="How old are you?"
+        answers={[
+          [`I'm ${age} or older`, () => confirmAge(true).then(done)],
+          [`I'm under ${age}`, () => confirmAge(false).then(() => setTooYoung(age))],
+        ]}
+        leave={done}
+      />
     );
   return (
     <section className="scene-prompt sign-in">
       <h1>Sign in</h1>
+      {customerSignIn && customer(method) && <Google />}
       {method === "email" ? (
         <EmailCode done={done} />
       ) : method === "password" ? (
@@ -402,6 +583,7 @@ export function SignIn({ retry, ownerOnly = false }: { retry: () => void; ownerO
         >
           <input
             aria-label="Write token"
+            placeholder="Token"
             type="password"
             name="token"
             autoComplete="off"
@@ -411,16 +593,18 @@ export function SignIn({ retry, ownerOnly = false }: { retry: () => void; ownerO
       ) : (
         <BrowserCode retry={retry} />
       )}
-      {customerSignIn && (
-        <button className="sign-google" onClick={() => void signInGoogle()}>
-          Continue with Google
-        </button>
-      )}
-      {others.map((m) => (
-        <button key={m} className="sign-method" onClick={() => setMethod(m)}>
-          {labels[m]}
-        </button>
-      ))}
+      <div className="sign-links sign-others">
+        {others.map((m) => (
+          <button
+            key={m}
+            type="button"
+            className={"sign-method sign-by-" + m}
+            onClick={() => setMethod(m)}
+          >
+            {labels[m]}
+          </button>
+        ))}
+      </div>
     </section>
   );
 }
