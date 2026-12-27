@@ -52,14 +52,14 @@ def test_stationary_retention_and_class_gate():
 
 
 def test_radial_contact_on_shifted_finite_floor_and_height_prior():
-    cal = dict(
-        pose=[0, 1.0, 0, 0, 0, 0, 1],
-        resolution=[640, 360],
-        intrinsics=[300, 300, 299.5, 179.5],
-        distortion=[-0.14, 0.03, 0, 0, 0],
-        quality=0.8,
-        registration="registered",
-    )
+    cal = {
+        "pose": [0, 1.0, 0, 0, 0, 0, 1],
+        "resolution": [640, 360],
+        "intrinsics": [300, 300, 299.5, 179.5],
+        "distortion": [-0.14, 0.03, 0, 0, 0],
+        "quality": 0.8,
+        "registration": "registered",
+    }
     mount = Mount.read(cal)
     assert mount is not None
     floor = Box("floor", (0, -1.05, -4), (4, 0.1, 2), 0, 0.3)

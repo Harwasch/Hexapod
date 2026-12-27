@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import os
 import struct
 import sys
 from typing import Any
@@ -13,6 +14,7 @@ import numpy as np
 from livekit import rtc
 
 from buildup.worker import intrinsics, valid_pose
+from change.people import People
 from change.view import Camera, Frame
 from change.worker import BaselinePending, Writer
 from link import ms
@@ -25,7 +27,8 @@ from register.worker import Placement
 class Receiver:
     """Join video and recent auxiliary samples by authenticated sensor identity."""
 
-    def __init__(self) -> None:
+    def __init__(self, people: People | None = None) -> None:
+        self.people = people
         self.placement = Placement()
         self.colors = FrameColors()
         self.cameras: dict[str, Camera] = {}
@@ -40,7 +43,11 @@ class Receiver:
         self.accepted: dict[str, int] = {}
 
     def calibrate(self, roster: list[dict[str, Any]]) -> None:
-        # Placement consumes bridge frames separately. Keep them out of change and mover evidence.
+        # Single-camera tracks never supply furniture votes or duplicate the
+        # legacy foreground tracker. Simulated replay keeps its own path.
+        if self.people:
+            self.people.calibrate(roster)
+            roster = [s for s in roster if s["id"] not in self.people.sources]
         roster = [s for s in roster if not s.get("bridge")]
         self.cameras.clear()
         self.fixed.clear()
@@ -70,6 +77,22 @@ class Receiver:
         for sid in self.pending.keys() - self.cameras.keys():
             self.pending.pop(sid)
 
+    def leave(self, person: rtc.RemoteParticipant) -> None:
+        if person.identity.startswith("sensor:"):
+            sid = person.identity[7:]
+            self.placement.leave(sid)
+            if self.people:
+                self.people.retire(sid)
+            for cache in (
+                self.times,
+                self.clocks,
+                self.poses,
+                self.depths,
+                self.accepted,
+                self.pending,
+            ):
+                cache.pop(sid, None)
+
     def data(self, packet: rtc.DataPacket) -> None:
         if not packet.participant or not packet.participant.identity.startswith("sensor:"):
             return
@@ -85,6 +108,8 @@ class Receiver:
                 notice = json.loads(packet.data)
                 if isinstance(notice, dict) and isinstance(notice.get("fixed"), bool):
                     self.placement.budget(sid, notice["fixed"])
+                    if self.people and notice["fixed"] is False:
+                        self.people.retire(sid)
             elif packet.topic == "frame":
                 self.colors.data(packet)
                 timing = json.loads(packet.data)
@@ -118,9 +143,9 @@ class Receiver:
             ):
                 return
             self.cameras[sid] = Camera(current.values, self.lenses[sid])
-        if sid not in self.cameras:
+        single = self.people and sid in self.people.sources
+        if not single and sid not in self.cameras:
             return
-        camera = self.cameras[sid]
         remote = self.times.get(sid)
         stamp = round(remote - self.clocks.get(sid, (0, 0))[1]) if remote else now
         # WebRTC can deliver synthetic black preroll before the first capture,
@@ -133,6 +158,12 @@ class Receiver:
             return
         self.accepted[sid] = stamp
         pose = self.poses.get(sid)
+        if single and self.people:
+            self.people.offer(
+                sid, stamp, rgb, self.placement.fixed.get(sid), pose.values if pose else None
+            )
+            return
+        camera = self.cameras[sid]
         if sid in self.fixed:
             if pose and drifted(np.array(camera.pose), np.array(pose.values)):
                 self.pending.pop(sid, None)
@@ -158,20 +189,14 @@ class Receiver:
 
 async def run(scene: str) -> None:
     writer = Writer(scene)
-    receiver = Receiver()
+    people = People() if os.getenv("LIVE_PEOPLE") == "1" else None
+    receiver = Receiver(people)
     tasks: set[asyncio.Task[None]] = set()
 
     follow_video(writer.room, tasks, receiver.read)
     writer.room.on("data_received", receiver.data)
     writer.room.on("participant_disconnected", receiver.colors.leave)
-    writer.room.on(
-        "participant_disconnected",
-        lambda person: (
-            receiver.placement.leave(person.identity[7:])
-            if person.identity.startswith("sensor:")
-            else None
-        ),
-    )
+    writer.room.on("participant_disconnected", receiver.leave)
     try:
         connected = False
         reality = None
@@ -186,12 +211,16 @@ async def run(scene: str) -> None:
                     tasks.add(asyncio.create_task(receiver.placement.follow(writer)))
                 if reality is None:
                     reality = await writer.load()
+                    if people:
+                        people.reset()
                 if ms() >= refresh:
                     roster = await writer.request("/sensors", method="GET")
                     phones = {s["id"] for s in roster if s.get("kind") == "phone"}
                     if last_roster is not None and phones != last_roster:
                         reality = await writer.load()
                         receiver.pending.clear()
+                        if people:
+                            people.reset()
                     receiver.calibrate(roster)
                     last_roster = phones
                     await writer.room.local_participant.publish_data(
@@ -200,7 +229,7 @@ async def run(scene: str) -> None:
                     if writer.queue and writer.queue.pending():
                         await writer.refine()
                     refresh = ms() + 3000
-                await asyncio.sleep(0.09)
+                await asyncio.sleep(0.02 if people and people.watches else 0.09)
                 # Hold a partial cohort briefly for the slower decoder.
                 if (
                     0 < len(receiver.pending) < len(receiver.cameras)
@@ -211,7 +240,14 @@ async def run(scene: str) -> None:
                 receiver.pending.clear()
                 # Leave a decoder jitter window before declaring a missed observation.
                 stamp = max((f.ms for f in frames), default=ms() - 200)
-                await writer.publish(reality.step(stamp, frames))
+                ops = reality.step(stamp, frames)
+                if people:
+                    ops.extend(await people.tick(reality.tiles.boxes))
+                if len(ops) > 128:
+                    for i in range(0, len(ops), 128):
+                        await writer.publish(ops[i : i + 128])
+                else:
+                    await writer.publish(ops)
                 delay = 0.5
             except BaselinePending:
                 await asyncio.sleep(3)

@@ -1,0 +1,112 @@
+import json
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+
+from change.__main__ import Receiver
+from change.geometry import Box
+from change.people import People
+from change.worker import delta, instant
+from movers.detector import Detection
+
+FLOOR = [Box("floor", (0, -0.05, -3), (8, 0.1, 6), 0)]
+IMAGE = np.arange(128, dtype=np.uint8).reshape(8, 16, 1).repeat(3, axis=2)
+PERSON = Detection("person", 0.4, 0.15, 0.6, 0.9)
+
+
+def sensor(sid, kind="tapo", status="registered"):
+    return {
+        "id": sid,
+        "kind": kind,
+        "bridge": kind == "tapo",
+        "calibration": {
+            "pose": [0, 1.5, 0, 0, 0, 0, 1],
+            "intrinsics": [320, 320, 319.5, 179.5],
+            "resolution": [640, 360],
+            "quality": 1.0,
+            "registration": status,
+        },
+    }
+
+
+@pytest.mark.parametrize("kind", ["browser", "tapo"])
+async def test_only_registered_fixed_latest_reaches_v14(monkeypatch, kind):
+    now = 2000
+    monkeypatch.setattr("change.people.ms", lambda: now)
+    detector = Mock(return_value=[PERSON])
+    people = People(detector)
+    r = Receiver(people)
+    r.calibrate([sensor("a", kind, "drift")])
+    r.receive("a", IMAGE, now - 5)
+    assert not await people.tick(FLOOR)
+    r.calibrate([sensor("a", kind)])
+    if kind == "browser":
+        r.receive("a", IMAGE, now - 3)
+        assert not await people.tick(FLOOR)
+        packet = Mock(topic="budget", data=b'{"fixed":true}')
+        packet.participant.identity = "sensor:a"
+        r.data(packet)
+    r.receive("a", IMAGE, now - 1)
+    r.receive("a", IMAGE[::-1], now)
+    assert not r.pending
+    op, entered = await people.tick(FLOOR)
+    assert people.watches["a"].latest is None
+    assert detector.call_count == 1 and np.array_equal(detector.call_args.args[0], IMAGE[::-1])
+    assert entered["event"]["kind"] == "entered"
+    wire = delta(op, {"version": 2, "createdAt": instant(now), "effectiveAt": op["effectiveAt"]})
+    element = json.loads(json.dumps(wire))["element"]
+    assert element["class"] == "person" and element["layer"] == "live"
+    assert element["evidenceRefs"] == ["a:2000"]
+    assert entered["event"]["elementRefs"] == [element["id"]]
+    assert len(element["pose"]) == 7 and len(element["bounds"]) == 6
+    assert element["createdAt"] == instant(now)
+    for _ in range(10):
+        now += 500
+        r.receive("a", IMAGE[::-1], now)
+        await people.tick(FLOOR)
+    assert detector.call_count == 3
+    r.calibrate([sensor("a", kind, "lost")])
+    remove, lost = await people.tick(FLOOR)
+    assert remove["id"] == element["id"] and lost["event"]["kind"] == "lost"
+    assert not await people.tick(FLOOR)
+
+
+async def test_budget_fairness_stale_cleanup_and_failure(monkeypatch):
+    now = 1000
+    monkeypatch.setattr("change.people.ms", lambda: now)
+    detector = Mock(return_value=[PERSON])
+    people = People(detector)
+    r = Receiver(people)
+    r.calibrate([sensor(i) for i in "abc"])
+    for i in "abc":
+        r.receive(i, IMAGE, now)
+    people.credit = -1
+    assert not await people.tick(FLOOR)
+    people.credit = 5
+    for i in "abc":
+        op, _ = await people.tick(FLOOR)
+        assert op["element"]["evidenceRefs"] == [f"{i}:1000"]
+    now += 4000
+    assert len(await people.tick(FLOOR)) == 6
+    assert not people.watches
+    r.calibrate([sensor("a")])
+    r.receive("a", IMAGE, now)
+    detector.side_effect = ValueError()
+    assert not await people.tick(FLOOR)
+    assert people.retry_at > now and not people.watches
+
+
+async def test_late_result_cannot_revive_retired_camera(monkeypatch):
+    monkeypatch.setattr("change.people.ms", lambda: 10)
+    people = People()
+    r = Receiver(people)
+    r.calibrate([sensor("a")])
+    r.receive("a", IMAGE, 10)
+
+    async def retire(*args):
+        r.leave(Mock(identity="sensor:a"))
+        return [PERSON]
+
+    monkeypatch.setattr("change.people.asyncio.to_thread", retire)
+    assert not await people.tick(FLOOR)

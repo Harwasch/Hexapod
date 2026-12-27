@@ -1,0 +1,177 @@
+"""Latest-only, fair CPU scheduling for the change worker's placed cameras."""
+
+import asyncio
+import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from change.geometry import Box
+from change.worker import Message, event, instant, upsert
+from link import ms
+from movers.detector import Detection, Detector
+from movers.single import GAP_MS, Mount, Tracks, Trigger
+from register.check import drifted
+from register.worker import FIXED_KINDS
+
+PERIOD = 500
+STALE = 3000
+Detect = Callable[[np.ndarray], list[Detection]]
+
+
+@dataclass
+class Watch:
+    mount: Mount
+    browser: bool
+    gate: Trigger = field(default_factory=Trigger)
+    tracks: Tracks = field(default_factory=Tracks)
+    latest: tuple[int, np.ndarray] | None = None
+    received: int = -1
+    checked: int = -1
+
+    def observe(
+        self, sid: str, stamp: int, boxes: list[Detection], surfaces: list[Box]
+    ) -> list[Message]:
+        before = {t.key: t.kind for t in self.tracks.active}
+        points = [(d.kind, p) for d in boxes if (p := self.mount.place(d, surfaces)) is not None]
+        self.tracks.step(stamp, f"{sid}:{stamp}", points)
+        ops = []
+        for track in self.tracks.active:
+            ops.append(upsert(track.element(stamp), stamp))
+            if before.pop(track.key, None) is None:
+                ops.append(
+                    event(
+                        "entered",
+                        track.key,
+                        stamp,
+                        label=track.kind,
+                        provenance="observed",
+                        evidenceRefs=[track.evidence],
+                    )
+                )
+        for key, kind in before.items():
+            ops.extend(lost(key, kind, stamp))
+        return ops
+
+
+def lost(key: str, kind: str, stamp: int) -> list[Message]:
+    return [
+        {"op": "remove", "id": key, "effectiveAt": instant(stamp)},
+        event("lost", key, stamp, label=kind, provenance="unknown"),
+    ]
+
+
+class People:
+    def __init__(self, detector: Detect | None = None) -> None:
+        self.detector = detector
+        self.watches: dict[str, Watch] = {}
+        self.sources: set[str] = set()
+        self.removed: list[Message] = []
+        self.retry_at = 0
+        # Four shared vCPUs give 0.25 sustained cores across all workers.
+        # Reserve most of that for registration, decoding and the second scene.
+        self.credit = 5.0
+        self.refill = time.monotonic()
+
+    def reset(self) -> None:
+        # Writer.load recovers any previously committed tracks from the snapshot.
+        self.watches.clear()
+        self.removed.clear()
+
+    def retire(self, sid: str) -> None:
+        old = self.watches.pop(sid, None)
+        if old:
+            for track in old.tracks.active:
+                self.removed.extend(lost(track.key, track.kind, max(ms(), old.received)))
+
+    def calibrate(self, roster: list[dict]) -> None:
+        sources = {
+            s["id"]: s
+            for s in roster
+            if s.get("kind") in FIXED_KINDS | {"browser"} and not s.get("simulated")
+        }
+        self.sources = set(sources)
+        for sid in self.watches.keys() - self.sources:
+            self.retire(sid)
+        for sid, s in sources.items():
+            mount = Mount.read(s.get("calibration") or {})
+            old = self.watches.get(sid)
+            browser = s["kind"] == "browser"
+            if old and old.mount == mount and old.browser == browser:
+                continue
+            self.retire(sid)
+            if mount:
+                self.watches[sid] = Watch(mount, browser)
+
+    def offer(
+        self,
+        sid: str,
+        stamp: int,
+        rgb: np.ndarray,
+        fixed: bool | None,
+        pose: tuple[float, ...] | None,
+    ) -> None:
+        watch = self.watches.get(sid)
+        if not watch or stamp <= watch.received:
+            return
+        if watch.browser and fixed is not True:
+            return
+        if pose and drifted(np.array(watch.mount.camera.pose), np.array(pose)):
+            self.retire(sid)
+            return
+        watch.received = stamp
+        if watch.checked < 0 or stamp - watch.checked >= PERIOD:
+            watch.latest = (stamp, rgb)
+
+    def infer(self, rgb: np.ndarray) -> list[Detection]:
+        if self.detector is None:
+            self.detector = Detector()
+        return self.detector(rgb)
+
+    async def tick(self, surfaces: list[Box]) -> list[Message]:
+        now = ms()
+        for sid, watch in list(self.watches.items()):
+            if watch.received >= 0 and now - watch.received > STALE:
+                self.retire(sid)
+                continue
+            for track in watch.tracks.active.copy():
+                if track.missed and now - track.stamp > GAP_MS:
+                    self.removed.extend(lost(track.key, track.kind, now))
+                    watch.tracks.active.remove(track)
+        ops, self.removed = self.removed, []
+        clock = time.monotonic()
+        self.credit = min(5.0, self.credit + 0.08 * (clock - self.refill))
+        self.refill = clock
+        if now < self.retry_at or self.credit <= 0:
+            return ops
+        # Oldest service time first. No FIFO behind an inference or an HTTP write.
+        for sid, watch in sorted(self.watches.items(), key=lambda item: item[1].checked):
+            if watch.latest is None:
+                continue
+            stamp, rgb = watch.latest
+            watch.latest = None
+            if now - stamp > 500:
+                continue
+            watch.checked = stamp
+            if not watch.gate.wake(rgb):
+                continue
+            start = time.process_time()
+            try:
+                boxes = await asyncio.to_thread(self.infer, rgb)
+            except Exception as exc:  # noqa: BLE001 - isolate native/runtime and download failures
+                logging.getLogger(__name__).warning("Detection paused (%s)", type(exc).__name__)
+                self.retry_at = ms() + 60000
+                for key in list(self.watches):
+                    self.retire(key)
+                break
+            finally:
+                self.credit -= time.process_time() - start
+            if self.watches.get(sid) is watch:
+                if ms() - stamp > STALE:
+                    self.retire(sid)
+                else:
+                    ops.extend(watch.observe(sid, stamp, boxes, surfaces))
+            break
+        return ops
