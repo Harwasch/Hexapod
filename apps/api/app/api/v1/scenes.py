@@ -689,6 +689,76 @@ def versions(
     return [s.RevisionRead.model_validate(row) for row in db.scalars(stmt)]
 
 
+@dataclass
+class Prefetched:
+    """What `append` would otherwise ask the database for each item of a batch.
+
+    A live scan saves its surface 32 pieces at a time, and the database is a network round
+    trip away: asked piece by piece, a batch took 3.5 s and every photo waited behind it.
+    """
+
+    #: Each named element's newest revision as of `now`: (version, op).
+    current: dict[str, tuple[int, str]]
+    #: Sensors that may no longer publish, with the reason.
+    refused: dict[UUID, str]
+
+
+def publishers_of(key: str, element: s.ElementCreate) -> set[UUID]:
+    found = set()
+    for ref in [key, *element.evidence_refs]:
+        sid, _, _ = ref.removeprefix("kf:").partition(":")
+        try:
+            found.add(UUID(sid))
+        except ValueError:
+            continue
+    return found
+
+
+def refused_publishers(db: Session, scene_id: UUID, publishers: set[UUID]) -> dict[UUID, str]:
+    if not publishers:
+        return {}
+    deleted = select(SceneScan.sensor_id).where(
+        SceneScan.sensor_id.in_(publishers), SceneScan.deleted_at.is_not(None)
+    )
+    retired = select(Sensor.id).where(
+        Sensor.scene_id == scene_id, Sensor.retired, Sensor.id.in_(publishers)
+    )
+    out = {key: "Scan deleted" for key in db.scalars(deleted) if key}
+    return out | dict.fromkeys(db.scalars(retired), "Sensor retired")
+
+
+def prefetch(
+    db: Session, scene_id: UUID, values: list[s.RevisionCreate], now: datetime
+) -> Prefetched | None:
+    """For a batch of plain writes at `now`. None when an item needs `append`'s own reads."""
+    if len(values) < 2 or any(
+        value.op not in ("upsert", "remove") or value.effective_at is not None for value in values
+    ):
+        return None
+    publishers: set[UUID] = set()
+    keys = set()
+    for value in values:
+        key = value.element.id if value.op == "upsert" and value.element else value.id
+        if key:
+            keys.add(key)
+        if value.element:
+            publishers |= publishers_of(value.element.id, value.element)
+    rows = db.execute(
+        select(Revision.element_id, Revision.version, Revision.op)
+        .where(
+            Revision.scene_id == scene_id,
+            Revision.element_id.in_(keys),
+            Revision.effective_at <= now,
+        )
+        .distinct(Revision.element_id)
+        .order_by(Revision.element_id, Revision.effective_at.desc(), Revision.version.desc())
+    )
+    return Prefetched(
+        {key: (version, op) for key, version, op in rows.tuples() if key},
+        refused_publishers(db, scene_id, publishers),
+    )
+
+
 def append(
     db: DbSession,
     head: Scene,
@@ -696,6 +766,7 @@ def append(
     now: datetime,
     *,
     model_publication: bool = False,
+    known: Prefetched | None = None,
 ) -> Revision:
     # All callers, including internal scan transfers, pass this boundary.
     # Only modeling.publish opts in, inside its version/rollback transaction.
@@ -728,25 +799,11 @@ def append(
         # A scan may move while a worker still has frames in flight. Take
         # the same head lock as the move before accepting new evidence.
         if value.op == "upsert" and value.element:
-            publishers = set()
-            for ref in [key, *value.element.evidence_refs]:
-                sid, _, _ = ref.removeprefix("kf:").partition(":")
-                try:
-                    publishers.add(UUID(sid))
-                except ValueError:
-                    continue
-            if publishers and db.scalar(
-                select(Sensor.id).where(
-                    Sensor.scene_id == scene_id, Sensor.retired, Sensor.id.in_(publishers)
-                )
-            ):
-                raise ConflictError("Sensor retired")
-            if publishers and db.scalar(
-                select(SceneScan.id).where(
-                    SceneScan.sensor_id.in_(publishers), SceneScan.deleted_at.is_not(None)
-                )
-            ):
-                raise ConflictError("Scan deleted")
+            publishers = publishers_of(key, value.element)
+            refused = known.refused if known else refused_publishers(db, scene_id, publishers)
+            reasons = {refused[p] for p in publishers if p in refused}
+            if reasons:
+                raise ConflictError(max(reasons))
         if key == "tile:place" and value.element and value.op == "upsert":
             refs = [ref for ref in value.element.evidence_refs if ref.startswith("kf:")]
             if not refs or db.scalar(
@@ -758,21 +815,25 @@ def append(
             ):
                 raise ConflictError("Place membership changed during fusion")
         if value.expected_version is not None:
-            db.flush()
-            previous = db.scalar(
-                select(Revision)
-                .where(
-                    Revision.scene_id == scene_id,
-                    Revision.element_id == key,
-                    Revision.effective_at <= effective,
+            if known:
+                version, op = known.current.get(key, (0, "remove"))
+            else:
+                db.flush()
+                previous = db.scalar(
+                    select(Revision)
+                    .where(
+                        Revision.scene_id == scene_id,
+                        Revision.element_id == key,
+                        Revision.effective_at <= effective,
+                    )
+                    .order_by(Revision.effective_at.desc(), Revision.version.desc())
+                    .limit(1)
                 )
-                .order_by(Revision.effective_at.desc(), Revision.version.desc())
-                .limit(1)
-            )
-            if value.expected_version != (
-                previous.version if previous and previous.op == "upsert" else 0
-            ):
+                version, op = (previous.version, previous.op) if previous else (0, "remove")
+            if value.expected_version != (version if op == "upsert" else 0):
                 raise ConflictError("Element changed since preview was built")
+        if known:
+            known.current[key] = (head.version, value.op)
         if value.op == "upsert" and value.element:
             edited = any(getattr(value.element, name) not in (None, False) for name in s.MODEL_ONLY)
             if edited and not target.startswith(MODEL_PREFIX):
@@ -845,7 +906,10 @@ def batch(
                 .limit(1)
             ):
                 raise ConflictError("Live photo layer already replaced")
-        result = [s.RevisionRead.model_validate(append(db, head, value, now)) for value in values]
+        known = prefetch(db, scene_id, values, now)
+        rows = [append(db, head, value, now, known=known) for value in values]
+        db.flush()
+        result = [s.RevisionRead.model_validate(row) for row in rows]
     db.commit()
     return result
 
