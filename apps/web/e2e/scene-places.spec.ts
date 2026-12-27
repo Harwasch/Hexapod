@@ -166,6 +166,8 @@ print(json.dumps([evidence(walk(mesh,None,83)[0]),evidence(walk(mesh,-0.84,109)[
       .toBe(true);
     await expect(page.locator(".stage canvas")).toHaveAttribute("data-real-textured", /^[1-9]/);
     await shot("place-timeline");
+    // Pressing Now closed the sheet.
+    await page.getByRole("button", { name: "History" }).click();
     await panel.getByRole("button", { name: "Move scan 2" }).click();
     await panel.getByLabel("Destination").selectOption(other.sceneId);
     await panel.getByRole("button", { name: "Move", exact: true }).click();
