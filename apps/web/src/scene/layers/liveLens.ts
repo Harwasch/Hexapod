@@ -43,14 +43,15 @@ export function calibrated(cal?: Calibration | null): cal is Calibration {
     Math.hypot(...cal.pose.slice(3)) > 0 &&
     cal.intrinsics.length === 4 &&
     cal.intrinsics.every(Number.isFinite) &&
-    cal.intrinsics[0]! > 0 &&
-    cal.intrinsics[1]! > 0 &&
+    (cal.intrinsics[0] ?? 0) > 0 &&
+    (cal.intrinsics[1] ?? 0) > 0 &&
     (!cal.distortion || cal.distortion.every(Number.isFinite))
   );
 }
 
 export function lens(cal: Calibration) {
-  const [width, height] = cal.resolution!;
+  if (!cal.resolution) throw Error("Missing calibration resolution");
+  const [width, height] = cal.resolution;
   const [fx, fy, cx, cy] = cal.intrinsics as [number, number, number, number];
   // OpenCV pixel centres start at (0,0). The track may stream at another scale.
   const k = [fx / width, fy / height, (cx + 0.5) / width, (cy + 0.5) / height] as const;

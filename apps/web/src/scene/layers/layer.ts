@@ -2,9 +2,11 @@ import type { Group, PerspectiveCamera, WebGLRenderer } from "three";
 import type { Packet } from "@twin/live";
 import type { memory } from "../store";
 import type { Chunk, LodManifest } from "../lod";
+import type { Source } from "./liveLens";
 import type { Cutaway } from "../cutaway";
 export interface Context {
   camera: PerspectiveCamera;
+  cameraSource?: (id: string) => Source | undefined;
   renderer: WebGLRenderer;
   state: ReturnType<typeof memory>;
   invalidate: () => void;
@@ -33,7 +35,8 @@ export interface Layer {
   group: Group;
   previewMesh?: (id: string, p: Chunk) => void;
   packet?: (id: string, p: Packet, color: number) => void;
-  video?: (id: string, video: HTMLVideoElement) => void;
+  video?: (id: string, video?: HTMLVideoElement) => void;
+  project?: (surface?: Group) => void;
   frame?: (ms: number) => void;
   leave?: (id: string) => void;
   dispose?: () => void | Promise<void>;
