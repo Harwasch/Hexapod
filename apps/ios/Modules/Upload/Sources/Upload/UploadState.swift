@@ -16,11 +16,31 @@ public enum UploadError: Error {
 
   var permanent: Bool {
     switch self {
+    case .http(401, _): return false  // Signing in again fixes it.
     case .http(let status, _): return (400...499).contains(status) && !RetryPolicy.retryable(status: status)
     case .missingCredentials, .missingETag: return false
     case .invalidPlan, .invalidState, .changedArchive, .missingLocation, .invalidURL, .archiveIncomplete:
       return true
     }
+  }
+}
+
+/// Why an upload stopped for now. Persisted with the state, so it survives a relaunch.
+public enum UploadPause: String, Codable, Sendable {
+  case network, server, interrupted, phoneFull, signIn, unknown
+
+  init(_ error: any Error) {
+    if case UploadError.missingCredentials = error { self = .signIn; return }
+    if case UploadError.http(401, _) = error { self = .signIn; return }
+    // Status 0 is a part PUT that never got an answer, or whose signed address lapsed.
+    if case UploadError.http(let status, _) = error { self = status == 0 ? .interrupted : .server; return }
+    if error is UploadError { self = .interrupted; return }
+    let cause = error as NSError
+    let full = [(NSCocoaErrorDomain, CocoaError.fileWriteOutOfSpace.rawValue), (NSPOSIXErrorDomain, Int(ENOSPC))]
+    let causes = [cause, cause.userInfo[NSUnderlyingErrorKey] as? NSError].compactMap { $0 }
+    if causes.contains(where: { found in full.contains { $0.0 == found.domain && $0.1 == found.code } }) {
+      self = .phoneFull
+    } else { self = error is URLError ? .network : .unknown }
   }
 }
 
@@ -120,6 +140,7 @@ public struct UploadState: Codable, Equatable, Sendable {
   // A background window can receive the 409 without a waiting resume() caller.
   public private(set) var archiveIncomplete: Bool?
   public private(set) var paused: Bool?
+  public private(set) var pauseReason: UploadPause?
   /// When each started part's signed URL lapses, so a relaunch can re-sign a part that
   /// would only 403. Cleared per part on acknowledgement.
   public private(set) var signedUntil: [Int: Date]?
@@ -153,11 +174,13 @@ public struct UploadState: Codable, Equatable, Sendable {
     let permanent = UploadError.isPermanent(error)
     lastError = permanent ? "Upload failed" : nil
     paused = permanent ? nil : true
+    pauseReason = permanent ? nil : UploadPause(error)
   }
 
   mutating func clearInterruption() {
     lastError = nil
     paused = nil
+    pauseReason = nil
   }
 
   // A restart keeps the file UUID but replaces the provider upload. ETags
@@ -239,6 +262,8 @@ public struct UploadState: Codable, Equatable, Sendable {
     lastError = try values.decodeIfPresent(String.self, forKey: .lastError)
     archiveIncomplete = try values.decodeIfPresent(Bool.self, forKey: .archiveIncomplete)
     paused = try values.decodeIfPresent(Bool.self, forKey: .paused)
+    // A newer build's reason must not make an older one refuse the upload.
+    pauseReason = try values.decodeIfPresent(String.self, forKey: .pauseReason).flatMap(UploadPause.init)
     attempts = try values.decodeIfPresent([Int: UUID].self, forKey: .attempts)
     signedUntil = try values.decodeIfPresent([Int: Date].self, forKey: .signedUntil)
   }

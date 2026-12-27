@@ -183,7 +183,7 @@ func batchedBeginAnnouncesBundleVersionOnlyForModel(model: Bool) async throws {
   var state = try UploadState(name: "Scan", totalBytes: UInt64(size + 1))
   state.apiBase = base.absoluteString
   state.captureID = "capture"
-  state.record(UploadError.http(401))
+  state.record(UploadError.http(403))
   try state.save(to: stateURL)
   let transport = StoredTransport(multipart: true)
   let parts = RecordedParts()
