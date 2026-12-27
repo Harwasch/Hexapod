@@ -318,7 +318,16 @@ def publish_views(
 def grant_for(settings: SettingsDep, scan: SceneScan, device: Sensor) -> s.Grant:
     if device.retired or device.kind != "phone" or device.scene_id != scan.scene_id:
         raise ConflictError("Phone sensor unavailable")
-    grant = mint(settings, scan.scene_id, "sensor", device.id)
+    # Topics are not an authorization boundary. Even on a lost-reply retry,
+    # workers must never see a pending visit as a place-space sensor.
+    pending = scan.result == "pending"
+    grant = mint(
+        settings,
+        scan.scene_id,
+        "preview" if pending else "sensor",
+        device.id,
+        can_subscribe=not pending,
+    )
     grant.pose, grant.result = scan.pose, scan.result
     # Safety net for a scan that starts long after the app's pre-wake: off the request
     # path, so a scan never waits on it (the phone's join retries while the room starts).
@@ -627,7 +636,19 @@ def start_phone(
         place_graph.remember_location(scan, value.location)
         place_graph.remember_session(db, scan, value)
         if value.place_id is not None:
-            if value.provisional:
+            # The place row is locked. A simultaneous second start sees the
+            # first visit even if it has yet to publish a mesh or keyframe.
+            empty = (
+                value.keyframes
+                and source.version == 0
+                and db.scalar(
+                    select(SceneScan.id)
+                    .where(SceneScan.scene_id == source.id, SceneScan.id != scan.id)
+                    .limit(1)
+                )
+                is None
+            )
+            if value.provisional and not empty:
                 scan.method = "direct"
             else:
                 direct(db, source, scan, value)
@@ -640,7 +661,8 @@ def start_phone(
                 scan,
                 device,
                 value,
-                defer=value.provisional or bool(value.location and not value.keyframes),
+                defer=value.choice != "new"
+                and (value.provisional or bool(value.location and not value.keyframes)),
             )
 
     save(db)

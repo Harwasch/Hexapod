@@ -1,7 +1,7 @@
 import * as T from "three";
 import type { Element } from "../store";
 import type { Factory } from "./layer";
-import { meshWith, type Skin } from "./mesh";
+import { afterDraw, meshWith, type Skin } from "./mesh";
 import { inverted, keyframe, upright } from "./patch";
 import {
   choose,
@@ -15,14 +15,22 @@ import {
   type Samples,
 } from "./projector";
 import { projected, SLOTS, type Slot } from "./projected";
-import { lodRows, plan, release, unlit, type LodRow } from "./meshLod";
+import {
+  buildCoverage,
+  lodRows,
+  plan,
+  release,
+  unlit,
+  type BuildCoverage,
+  type LodRow,
+} from "./meshLod";
 
 /**
  * Real: the best photogrammetry the place has. While scanning, the LiDAR mesh
  * textured by projecting the phone's keyframe photos onto it (projected.ts),
  * each surface cell showing the photos that put the most detail on it
  * (projector.ts). After the build, the published textured mesh (`mesh-lod`)
- * replaces it in place, coarse level first. Splat tiles are not drawn here.
+ * replaces that scan's surfaces, coarse level first. Later scans draw over it.
  */
 
 // Thumbnails are small, so many at once. Full frames run beside them, never
@@ -44,7 +52,9 @@ interface Image {
   pixels: number;
   texture?: T.Texture;
 }
+const photoKey = (e: Element) => e.id + "@" + String(e.version);
 interface Entry {
+  retired?: boolean;
   element: Element;
   photo?: Photo;
   turn: number;
@@ -59,12 +69,18 @@ interface Entry {
   index: number;
 }
 interface Cell {
-  bind: (slots: Slot[]) => void;
+  material: T.ShaderMaterial;
+  back?: "depth" | "stale";
+  bind: (slots: Slot[], sharpen: boolean) => void;
+  sharpen: boolean;
+  reveal(): void;
+  cancel(): void;
   samples: Samples;
   columns: Map<string, Float32Array>;
   /** Entries evaluated, by arrival index. */
   cursor: number;
   chosen: string[];
+  displayed: string[];
   dirty: boolean;
   centre: T.Vector3;
 }
@@ -101,6 +117,7 @@ export const real: Factory = (context) => {
   const anisotropy = Math.min(4, renderer.capabilities?.getMaxAnisotropy?.() ?? 1);
   const group = new T.Group();
   const entries = new Map<string, Entry>();
+  const latest = new Map<string, Entry>();
   const arrivals: (Entry | undefined)[] = [];
   const cells = new Set<Cell>();
   const variances: number[] = [];
@@ -123,7 +140,7 @@ export const real: Factory = (context) => {
     image.texture ??= texture(image.bitmap, anisotropy);
     return image;
   }
-  function bind(cell: Cell) {
+  function bind(cell: Cell, sharpen = false) {
     const slots: Slot[] = [];
     for (const id of cell.chosen) {
       const entry = entries.get(id);
@@ -139,7 +156,25 @@ export const real: Factory = (context) => {
         turn: entry.turn,
       });
     }
-    cell.bind(slots);
+    cell.bind(slots, sharpen);
+    cell.sharpen = false;
+  }
+  // A projection holds both its current images and its pending selection
+  // until the latter has drawn. Repeated changes release unused candidates.
+  function releaseUnused(cell: Cell, ids: string[]) {
+    for (const id of ids) {
+      if (cell.chosen.includes(id) || cell.displayed.includes(id)) continue;
+      const entry = entries.get(id);
+      if (entry) {
+        entry.users.delete(cell);
+        idle(entry);
+      }
+    }
+  }
+  function displayed(cell: Cell) {
+    const previous = cell.displayed;
+    cell.displayed = cell.chosen;
+    releaseUnused(cell, previous);
   }
   /** Free GPU copies of a photo no cell shows; its thumbnail bitmap stays for reuse. */
   function idle(entry: Entry) {
@@ -149,6 +184,11 @@ export const real: Factory = (context) => {
     entry.fullLoad?.abort();
     entry.fullLoad = undefined;
     dropFull(entry);
+    if (entry.retired) {
+      entry.thumb?.bitmap.close();
+      entry.depth?.dispose();
+      entries.delete(photoKey(entry.element));
+    }
   }
   function dropFull(entry: Entry) {
     if (!entry.full) return;
@@ -157,22 +197,21 @@ export const real: Factory = (context) => {
     entry.full = undefined;
     for (const cell of entry.users) bind(cell);
   }
-  function forget(entry: Entry) {
+  function forget(entry: Entry, replacing = false) {
+    if (latest.get(entry.element.id) === entry) latest.delete(entry.element.id);
+    entry.retired = true;
     entry.thumbLoad?.abort();
     entry.fullLoad?.abort();
+    const key = photoKey(entry.element);
     for (const cell of cells) {
-      if (cell.columns.delete(entry.element.id)) cell.dirty = true;
+      if (cell.columns.delete(key)) cell.dirty = true;
     }
-    const users = [...entry.users];
-    entry.users.clear();
-    idle(entry);
-    entry.thumb?.texture?.dispose();
-    entry.thumb?.bitmap.close();
-    entry.depth?.dispose();
     if (entry.index >= 0) arrivals[entry.index] = undefined;
-    entries.delete(entry.element.id);
-    // Never leave a cell bound to a freed texture.
-    for (const cell of users) choosePhotos(cell);
+    // A correction or rewind cannot keep evidence that is no longer valid.
+    if (!replacing) {
+      for (const cell of [...entry.users]) choosePhotos(cell, true);
+    }
+    if (entries.has(key)) idle(entry);
   }
 
   async function decode(e: Element, max: number, signal: AbortSignal) {
@@ -234,6 +273,10 @@ export const real: Factory = (context) => {
           depth: { w: kf.w, h: kf.h, data: kf.depth },
           sharp: Number.isFinite(v) && median && sorted.length >= 4 ? sharpWeight(v, median) : 1,
         };
+        // Until this revision decoded, the previous revision remained usable.
+        const old = latest.get(e.id);
+        if (old && old !== entry) forget(old, true);
+        latest.set(e.id, entry);
         entry.index = arrivals.length;
         arrivals.push(entry);
         group.userData.thumbnails = Number(group.userData.thumbnails ?? 0) + (max ? 1 : 0);
@@ -258,8 +301,7 @@ export const real: Factory = (context) => {
           return;
         }
         entry.full = { bitmap, pixels };
-        for (const cell of entry.users) bind(cell);
-        stats.photoLevel = "full";
+        for (const cell of entry.users) cell.sharpen = true;
       })
       .catch(() => {
         if (!abort.signal.aborted) entry.retry = Date.now() + RETRY_MS;
@@ -271,29 +313,21 @@ export const real: Factory = (context) => {
   }
 
   // Selection: each cell's photos, from the columns of the photos that see it.
-  function choosePhotos(cell: Cell) {
+  function choosePhotos(cell: Cell, immediate = false) {
     cell.dirty = false;
     const picked = choose(cell.columns, SLOTS);
-    const before = new Set(cell.chosen);
+    const before = cell.chosen;
     cell.chosen = picked;
-    for (const id of picked) {
-      before.delete(id);
-      entries.get(id)?.users.add(cell);
-    }
-    for (const id of before) {
-      const entry = entries.get(id);
-      if (!entry) continue;
-      entry.users.delete(cell);
-      idle(entry);
-    }
-    bind(cell);
+    for (const id of picked) entries.get(id)?.users.add(cell);
+    releaseUnused(cell, before);
+    bind(cell, !immediate && cell.displayed.length > 0 && picked.length > 0);
     // A newly shown photo wants its full frame: decide that on the next frame.
     if (picked.some((id) => !entries.get(id)?.full) && !closed) invalidate();
   }
   const eye = () => camera.position;
   function work() {
     const until = performance.now() + WORK_MS;
-    const pending = [...cells].filter((c) => c.cursor < arrivals.length || c.dirty);
+    const pending = [...cells].filter((c) => c.cursor < arrivals.length || c.dirty || c.sharpen);
     if (!pending.length) return false;
     if (pending.length > 1)
       pending.sort((a, b) => a.centre.distanceToSquared(eye()) - b.centre.distanceToSquared(eye()));
@@ -303,16 +337,21 @@ export const real: Factory = (context) => {
         if (!entry?.photo) continue;
         const values = column(entry.photo, cell.samples);
         if (values) {
-          cell.columns.set(entry.element.id, values);
+          cell.columns.set(photoKey(entry.element), values);
           cell.dirty = true;
         }
+        if (cell.cursor < arrivals.length && performance.now() > until) return true;
       }
       if (cell.dirty) choosePhotos(cell);
+      else if (cell.sharpen) bind(cell, true);
+      cell.reveal();
       if (performance.now() > until) return true;
     }
     return false;
   }
 
+  // Promote only on the frame after the renderer has submitted the new projection.
+  const promotions = new Set<() => void>();
   const skin: Skin = {
     surface(geometry, color, pose) {
       const node = new T.Group();
@@ -331,12 +370,57 @@ export const real: Factory = (context) => {
         node.add(surface);
         const s = samples(part, node.matrix);
         part.computeBoundingSphere();
+        // An already textured replacement must not flash grey while selection
+        // for this cell is waiting for the next frame's work budget.
+        surface.visible = !arrivals.length;
+        let staged: T.Mesh<T.BufferGeometry, T.ShaderMaterial> | undefined;
+        let promote: (() => void) | undefined;
         const cell: Cell = {
-          bind: (slots) => skinned.bind(slots),
+          material,
+          sharpen: false,
+          reveal() {
+            surface.visible = true;
+          },
+          cancel() {
+            if (promote) promotions.delete(promote);
+            promote = undefined;
+            staged?.removeFromParent();
+            staged?.material.dispose();
+            staged = undefined;
+          },
+          bind(slots, sharpen) {
+            cell.cancel();
+            if (!sharpen) {
+              skinned.bind(slots);
+              displayed(cell);
+              return;
+            }
+            // Warm the exact projected pass without touching colour or depth.
+            // The thumbnail is still bound if the cell is culled or superseded.
+            const candidate = projected(cutaway, color || 0xd5dbe2);
+            candidate.bind(slots);
+            candidate.material.depthWrite = false;
+            candidate.material.colorWrite = false;
+            staged = new T.Mesh(part, candidate.material);
+            promote = () => {
+              skinned.bind(slots);
+              displayed(cell);
+              if (cell.chosen.some((id) => entries.get(id)?.full)) stats.photoLevel = "full";
+              cell.cancel();
+            };
+            staged.onAfterRender = () => {
+              if (promote) {
+                promotions.add(promote);
+                invalidate();
+              }
+            };
+            node.add(staged);
+          },
           samples: s,
           columns: new Map(),
           cursor: 0,
           chosen: [],
+          displayed: [],
           dirty: false,
           centre: (part.boundingSphere?.center.clone() ?? new T.Vector3()).applyMatrix4(
             node.matrix,
@@ -351,15 +435,15 @@ export const real: Factory = (context) => {
       if (!closed) invalidate();
       return {
         node,
-        back() {
-          for (const { material } of owned)
-            material.polygonOffsetFactor = material.polygonOffsetUnits = 4;
+        back(reason) {
+          for (const { cell } of owned) cell.back = reason;
         },
         dispose() {
           node.removeFromParent();
           for (const { cell, material, geometry: part } of owned) {
+            cell.cancel();
             cells.delete(cell);
-            for (const id of cell.chosen) {
+            for (const id of new Set([...cell.chosen, ...cell.displayed])) {
               const entry = entries.get(id);
               entry?.users.delete(cell);
               if (entry) idle(entry);
@@ -381,6 +465,7 @@ export const real: Factory = (context) => {
   built.name = "mesh-lod";
   group.add(built);
   const tiles = new Map<string, { row: LodRow; node: T.Object3D }>();
+  const drawn = new Set<string>();
   const reads = new Map<string, AbortController>();
   const failedTiles = new Map<string, number>();
   let loader: Promise<{ parse: (data: ArrayBuffer) => Promise<T.Object3D> }> | undefined;
@@ -398,7 +483,8 @@ export const real: Factory = (context) => {
       return response.arrayBuffer();
     }
     if (!bytes) throw Error("Mesh unavailable");
-    return bytes(url, signal);
+    // Published previews include the scene base that room.bytes already supplies.
+    return bytes(url.replace(/^\/api\/v1\/scenes\/[^/]+(?=\/previews\/)/, ""), signal);
   }
   function readTile(row: LodRow) {
     const abort = new AbortController();
@@ -414,6 +500,10 @@ export const real: Factory = (context) => {
         node.name = "lod:" + String(row.lod);
         built.add(node);
         tiles.set(row.key, { row, node });
+        afterDraw(node, () => {
+          drawn.add(row.key);
+          invalidate();
+        });
       })
       .catch(() => {
         if (abort.signal.aborted) return;
@@ -428,7 +518,7 @@ export const real: Factory = (context) => {
         if (!closed) invalidate();
       });
   }
-  /** Draw the build's levels; true once the live textured mesh can go. */
+  /** Only retire live revisions once the whole coarse level can stand in for them. */
   function builds(elements: readonly Element[]) {
     const rows = lodRows(elements);
     const keys = new Set(rows.map((r) => r.key));
@@ -436,50 +526,86 @@ export const real: Factory = (context) => {
       if (!keys.has(key)) {
         release(tile.node);
         tiles.delete(key);
+        drawn.delete(key);
       }
     for (const [key, abort] of reads) if (!keys.has(key)) abort.abort();
     if (!rows.length) {
       delete stats.realLod;
-      return false;
+      return undefined;
     }
-    const { visible, next, liveHidden } = plan(rows, new Set(tiles.keys()), camera.position);
-    for (const { row, node } of tiles.values()) node.visible = visible.has(row.lod);
+    const { visible, visibleKeys, next, liveHidden, covered } = plan(
+      rows,
+      new Set(tiles.keys()),
+      camera.position,
+      drawn,
+    );
+    for (const { row, node } of tiles.values()) node.visible = visibleKeys.has(row.key);
     for (const row of next) {
       if (reads.size >= LOD_READS) break;
       if (reads.has(row.key) || (failedTiles.get(row.key) ?? 0) > Date.now()) continue;
       readTile(row);
     }
     stats.realLod = [...visible].join(" ");
-    return liveHidden;
+    return liveHidden ? rows : covered.length ? covered : undefined;
   }
 
+  // A live packet can precede its stored chunk. Record the head it arrived over.
+  const scanning = new Map<string, number>();
   let retry: ReturnType<typeof setTimeout> | undefined;
   let rows: readonly Element[] | undefined;
+  let coveredCount = 0;
+  let build: BuildCoverage | undefined;
   return {
     group,
     frame(ms) {
       if (!group.visible) return;
       const elements = state.at(ms).elements;
-      const hidden = builds(elements);
-      shape.group.visible = !hidden;
-      stats.realLive = String(!hidden);
-      if (hidden) return;
-      shape.frame?.(ms);
-      if (elements !== rows) {
+      let swaps = 0;
+      for (const promote of promotions) {
+        promote();
+        if (++swaps === 32) break;
+      }
+      if (promotions.size) invalidate();
+      const levels = builds(elements);
+      if (elements !== rows || (levels?.length ?? 0) !== coveredCount) {
         rows = elements;
+        coveredCount = levels?.length ?? 0;
+        build = levels && buildCoverage(levels, elements);
         const photos = new Map(
-          elements
+          (build?.live ?? elements)
             .filter((e) => e.layer === "photo" && e.class === "keyframe")
             .map((e) => [e.id, e]),
         );
         for (const entry of [...entries.values()]) {
           const e = photos.get(entry.element.id);
-          if (e?.version !== entry.element.version) forget(entry);
+          if (e?.version === entry.element.version && !entry.retired) continue;
+          if (ms === Infinity && e && e.version > entry.element.version && entry.users.size)
+            continue;
+          forget(entry);
         }
-        for (const [id, e] of photos)
-          if (!entries.has(id))
-            entries.set(id, { element: e, turn: 0, retry: 0, users: new Set(), index: -1 });
+        for (const e of photos.values())
+          if (!entries.has(photoKey(e)))
+            entries.set(photoKey(e), {
+              element: e,
+              turn: 0,
+              retry: 0,
+              users: new Set(),
+              index: -1,
+            });
       }
+      if (ms === Infinity && scanning.size) {
+        for (const scan of state.store.getState().scans)
+          if (scan.stoppedAt && scan.sensorId && scanning.delete(scan.sensorId))
+            shape.leave(scan.sensorId, true);
+        if (build) {
+          for (const [id, head] of scanning)
+            if (head < build.builtThrough("mesh:" + id)) scanning.delete(id);
+        }
+      }
+      shape.group.visible = true;
+      const live = shape.frame(ms, build);
+      shape.group.visible = !build || live || (ms === Infinity && scanning.size > 0);
+      stats.realLive = String(shape.group.visible);
       if (ready) {
         const now = Date.now();
         const distance = (entry: Entry) =>
@@ -489,6 +615,7 @@ export const real: Factory = (context) => {
         const wanted: Entry[] = [];
         let fulls = 0;
         for (const entry of entries.values()) {
+          if (entry.retired) continue;
           if (entry.thumbLoad) busy++;
           if (entry.fullLoad) fulls++;
           if (!entry.photo && !entry.thumbLoad && entry.retry <= now) missing.push(entry);
@@ -539,14 +666,31 @@ export const real: Factory = (context) => {
       }
       if (work()) invalidate();
       let textured = 0;
-      for (const cell of cells) if (cell.chosen.length) textured++;
+      for (const cell of cells) {
+        // Keep stale bundles behind builds and live depth behind live triangles.
+        let offset = cell.back ? 4 : 1;
+        if (build && cell.back !== "stale")
+          offset = cell.back === "depth" ? build.offset : build.offset - 1;
+        cell.material.polygonOffsetFactor = cell.material.polygonOffsetUnits = offset;
+        if (cell.chosen.length) textured++;
+      }
       stats.realPhotos = String(arrivals.filter(Boolean).length);
       stats.realFull = String([...entries.values()].filter((e) => e.full).length);
       stats.realCells = String(cells.size);
       stats.realTextured = String(textured);
     },
-    packet: shape.packet,
-    leave: shape.leave,
+    previewMesh(id, p) {
+      scanning.set(id, state.store.getState().version);
+      shape.previewMesh?.(id, p);
+    },
+    packet(id, p, color) {
+      if (p.kind === "add" || p.kind === "update") scanning.set(id, state.store.getState().version);
+      shape.packet?.(id, p, color);
+    },
+    leave(id) {
+      scanning.delete(id);
+      shape.leave(id);
+    },
     dispose() {
       closed = true;
       clearTimeout(retry);

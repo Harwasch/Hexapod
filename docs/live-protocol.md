@@ -1,4 +1,4 @@
-# Scene room v1.7
+# Scene room v1.10
 
 All scene and library HTTP reads use the same operator bearer credential as
 writes, including the index, previews and historical evidence. Room grants
@@ -15,7 +15,7 @@ Sensors publish one camera track named `video`. Workers subscribe and write deri
 state. Viewers subscribe and publish control data only. No microphone. Times are
 Unix milliseconds. Use the lowest round-trip clock sample to align remote frames.
 
-Sections v1.1 through v1.7 are cumulative. The binary version byte stays at 1.
+Sections v1.1 through v1.10 are cumulative. The binary version byte stays at 1.
 TypeScript, Python and Swift share the [room vectors](../packages/live/fixtures/v1.json)
 and [observe vectors](../packages/live/fixtures/observe.json). Apply optional
 fields by topic. Independent tracks can join a room at different times.
@@ -122,7 +122,7 @@ The archive retains its own upload path and budget. The iOS preview retries
 transport errors, 408, 429 and server errors after 0.5, 1, 2 and 4 seconds.
 
 `still` is optional reliable sensor JSON, sent immediately after the matching
-depth (same ms) on up to two Scan frames about 400 ms apart. Fields are `ms`,
+depth (same ms) on up to two Scan frames at least 500 ms apart on current phones. Fields are `ms`,
 `k` as above, `pose` as in the pose packet and `jpeg` (base64, sRGB). Skip
 if the message would reach 15 KiB. The worker applies the same sharpness
 and viewpoint filters as for video. This lets the first observation land
@@ -427,3 +427,121 @@ HTTP only. Binary packets and the golden vectors stay v1.
 "new"`, method `origin`), on admission with keyframes or at Stop. Later direct
   visits register against it as before. Without pairing, the same-place match
   (v1.6) stays the fallback.
+
+## v1.9 · Immediate scan surfaces
+
+**Admission.** Explicit New sends `choice: "new"`, `provisional: false` and
+the first available T2KF on the start POST. A targeted phone sends
+`placeId`, `provisional: true` and its first view. Under the place lock, version
+zero with no other visit and a valid view can establish the origin immediately.
+Both founding paths return a final `new` grant. A retry uses the original
+scan UUID.
+
+**Revisits.** A pending grant has identity `preview:<sensorId>` in the
+authorized room. It can publish data only. A phone uses this identity only
+for its named target, in parallel with the v1.6 burst and match. An older
+server's pending sensor grant must wait for match. Only accept `depth` and
+`surface.v1` from a preview participant. Its camera poses are local to this
+visit. Workers ignore the entire identity. Viewers draw a separate group
+in an inset, outside place coordinates, history and replay. No local data
+is written to the place.
+
+After match, the phone leaves preview and joins as `sensor:<sensorId>` with
+the final grant. The viewer refreshes the authorized snapshot on participant
+changes and applies the resolved scan pose once to the local group. Normal
+sensor packets are already in the place frame. Discard unresolved groups on
+disconnect and clear stale pairs, textures and outstanding decodes on
+reconnect, a placement correction, retirement or Stop.
+
+**Reliable pairs.** Send the v1 80 × 60 millimetre `depth` packet and the
+matching small JPEG before awaiting video publication. The first two placed
+samples use `still` for buildup. Subsequent samples and all local previews
+use `surface.v1`, reliable JSON with the same `{ms, k, pose, jpeg}` fields.
+The JPEG is unrotated sensor-space sRGB, at most 320 pixels wide. Reduce
+its size until the entire message is below 15 KiB or skip the pair. Sample
+at most twice per second during Scan. On viewer arrival, direct the latest
+complete pair to that viewer with `surface.v1`, even for a startup sample.
+Only `still` is eligible for worker storage. Buildup acknowledges decoded
+pairs directly to the sensor with reliable `still.ack.v1` (decimal exposure
+`ms` in UTF-8). This confirms receipt, not storage. On reconnect the phone
+uses fresh exposures for unacknowledged startup slots. A new room SID,
+a different sensor or an older worker without receipts needs both slots.
+
+Match by authenticated participant, connection and exact integer `ms`, in
+either order. Keep up to 48 unmatched times per connection and 12 textured
+grids overall. Depth tests let overlapping mesh fragments replace depth
+surfaces while the rest of each grid remains visible.
+
+**Discovery.** A visible Places list reads `GET /api/v1/scenes/starts`
+with its existing operator or scoped browser credential. The response is
+up to 16 recent `[sceneId, scanId]` pairs, newest first, from an overlapping
+eight-second window. Stopped, deleted and unnamed provisional visits are
+excluded. Check 350 ms after each reply, slowing to two seconds after a
+minute without a new start. Keep the five-second room presence check for
+recovery.
+
+**Local simulation.** Run `node tools/bench/instant.mjs` for 24 simulated
+starts in Chromium. A red triangle must colour the centre pixel and the next
+accepted view must turn it green. The measurement includes WebGL readback.
+The viewer is already in the room. Grant, join and delivery use seeded
+uniform delays of 200–500, 200–700 and 50–250 ms respectively. These are
+estimates. The fixture uses pre-encoded JPEGs. Use `--loopback` to omit
+the delays or `--cpu` for a single ray-traced pixel without a browser, GPU
+or display refresh. Neither mode measures phone capture or production latency.
+
+## v1.10 · Progressive mesh and browser geometry
+
+**Mesh coverage.** During recording a placed phone sends at most one reliable
+mesh message per 100 ms, including removes. On `mesh.preview.v1` concatenate
+one to four complete v1 mesh adds (same framing as a mesh level, no count).
+Each covers one unseen part with at most 90 triangles. Cluster nearby vertices
+or sample whole faces. Visit new anchors first, then their remaining unseen
+parts, before spending a turn on detail. Keep the whole message below 15 KiB.
+
+The full 300-face part (or shorter tail) follows on `mesh` as a v1 replace
+with the same sensor and anchor ID. Replace is an upsert even for a viewer
+that missed the preview. Only full packets satisfy pending merge replacements.
+The preview topic is ephemeral. Ignore it for buildup, replay, upload and
+archive. Older clients can ignore it and receive full parts as usual.
+New viewers coalesce by sensor and anchor, build at most four live chunks per
+layer per frame and keep the last drawn surface until its replacement draws.
+A preview cannot overwrite a full part. Real keeps depth behind overlapping
+mesh and promotes projected thumbnails to full images per cell.
+
+**Estimated geometry.** Topic `geometry.v1` carries one UTF-8 JSON object
+below 15 KiB. For example, a producer can construct the envelope with
+`JSON.stringify({sensorId, estimated: true, packet: btoa(binaryString)})`.
+The packet is standard base64 of one unmodified v1 pose (lossy) or depth
+(reliable, normally 80 × 60). Use the named sensor's frame clock, scene
+coordinates and aligned depth. The flag must be the JSON boolean true.
+
+- Check the authenticated participant. Only `worker:vision` may act for
+  another participant. A WebXR sensor may name itself as `sensor:<sensorId>`.
+  Reject all other identities, unknown or retired sensors, and any inner
+  packet kind except pose or depth. Buildup checks the scene's operator
+  `/sensors` roster, refreshed every three seconds. Reject estimates until a
+  successful read, on failure or when the cached roster is six seconds old.
+  This extension grants no permission to mint a worker identity.
+- The sensor still supplies its own video, `frame`, `budget` and optional
+  startup `still`. Pair in that sensor's normal queues with the same timing,
+  interpolation and quality checks. A still takes its own pose and the
+  exact matching depth. Older receivers ignore the new topic.
+- A keyframe with estimated depth or any estimated pose used in its fit
+  has `provenance: "inferred"` and appends `"estimated:true"` to
+  `evidenceRefs` after its sensor ID. Any tile containing such a frame
+  carries the same marker after the keyframe IDs, including refinements.
+  Measured frames keep their usual provenance. T2KF and binary v1 stay unchanged.
+
+**Simulated room benchmark.** With Swift on PATH, run
+`node tools/bench/instant.mjs --room` from a checkout containing the pre-change
+commit `a2248bbfe`. Compare the full-only Swift schedule and that commit's
+web layers to the progressive path. Each of 24 paired runs starts with 95
+available chunks on one continuous wall and an already connected viewer.
+The first send is at time zero. Simulate ordered 50–250 ms delivery, 10 Hz
+sends and 60 Hz frames, adding measured CPU processing time. Use `--loopback`
+to remove delivery delay. Rasterize visible Real triangles onto a 380 × 100
+grid. Count the union of covered pixels relative to the final wall. Full
+detail requires every pixel, all 95 full meshes and a 640 px projection
+bound on each. A local keyframe supplies 160 and 640 px JPEGs. The CPU
+reference invokes draw callbacks after sampling each surface. It excludes
+ARKit, pairing, API latency, GPU rendering and physical display refresh.
