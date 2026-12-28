@@ -7,6 +7,7 @@
 
 Leave --poses out to run this checkout's pose stage on the frames first, as the recipe does;
 with --tracked it keeps the phone's own cameras instead of solving them.
+With --numbers no model and no picture of the scan leaves Modal, only times and scores.
 
 Every tenth frame is held out of the pose model the build sees, so it reaches neither
 depth nor texture. Photo depth is estimated once and shared. Each variant runs the real
@@ -851,6 +852,7 @@ def main(
     scale_limit: float = 0.0,
     tracked: bool = False,
     cpu: bool = False,
+    numbers: bool = False,
 ):
     names = variants.split(",")
     target = Path(out)
@@ -880,12 +882,12 @@ def main(
         (target / "build.json").write_text(json.dumps(results, indent=1))
         built = [name for name in names if "error" not in results.get(name, {"error": 1})]
         print(json.dumps(results, indent=1))
-        for name in built:
+        for name in [] if numbers else built:
             with (target / f"{name}.glb").open("wb") as handle:
                 for chunk in volume.read_file(f"meshes/{name}.glb"):
                     handle.write(chunk)
         table, pictures = score.remote(volume_id, built)
         (target / "score.json").write_text(json.dumps(table, indent=1))
-        for index, picture in enumerate(pictures):
+        for index, picture in enumerate([] if numbers else pictures):
             (target / f"held-{index}.jpg").write_bytes(picture)
         print(json.dumps(table, indent=1))
