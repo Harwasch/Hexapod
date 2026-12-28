@@ -6179,6 +6179,8 @@ export interface components {
             alerts: components["schemas"]["AlertRead"][];
             /** Available */
             available: boolean;
+            /** Pauseduntil */
+            pausedUntil?: string | null;
         };
         /** AlertUpdate */
         AlertUpdate: {

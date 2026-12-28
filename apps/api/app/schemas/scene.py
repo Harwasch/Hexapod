@@ -669,6 +669,8 @@ class Alerts(CamelModel):
     """`available`: this place's cameras are checked at all (LIVE_ALERTS)."""
 
     available: bool
+    #: Set while a daily limit is used up: no camera is checked before this time.
+    paused_until: AwareDatetime | None = None
     alerts: list[AlertRead]
 
 

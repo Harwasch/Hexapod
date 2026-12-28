@@ -326,6 +326,25 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   background: #334662;
   color: white;
 }
+#root .line-show > button {
+  position: relative;
+}
+#root .line-show > button i {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffcb80;
+  color: #101318;
+}
+#root .line-show > button i svg {
+  width: 13px;
+  height: 13px;
+}
 #root .line-menu {
   position: absolute;
   bottom: calc(100% + 10px);
@@ -426,7 +445,7 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   background: none;
   color: #ff8581;
 }
-#root .line-menu [role="alert"] {
+#root .line-menu > p {
   margin: 8px 12px 0;
   color: #ffcb80;
   font-size: 13px;

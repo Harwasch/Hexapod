@@ -701,6 +701,18 @@
           "available": {
             "title": "Available",
             "type": "boolean"
+          },
+          "pausedUntil": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pauseduntil"
           }
         },
         "required": [
