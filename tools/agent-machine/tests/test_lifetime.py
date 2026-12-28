@@ -21,20 +21,20 @@ def test_terminal_limit_across_chunks_and_colours() -> None:
 
 def test_idle_resets_on_input_but_age_does_not() -> None:
     life = Lifetime(300, 3600, started=10)
-    life.last_input = 200
+    life.last_activity = 200
     life.check(499)
     assert life.reason is None
     life.check(500)
     assert life.reason == "idle"
     busy = Lifetime(300, 3600, started=10)
-    busy.last_input = 3540
+    busy.last_activity = busy.plan_limit_at = 3540
     busy.check(3550)
     assert busy.reason == "max_age"
     assert busy.ended.is_set()
 
 
 def test_every_five_minutes_then_final_save_before_pause() -> None:
-    life = Lifetime(1800, 3600, started=0)
+    life = Lifetime(300, 3600, started=0)
     events: list[str] = []
     now = 0
 
@@ -54,8 +54,10 @@ def test_every_five_minutes_then_final_save_before_pause() -> None:
         nonlocal now
         await asyncio.sleep(0)
         now += 1
-        if now == 650:
-            life.stop("plan_limit")
+        if now in (200, 350):
+            life.last_activity = now
+        if now == 350:
+            life.plan_limit_at = now
 
     with (
         patch.object(lifetime, "time") as clock,
@@ -81,6 +83,7 @@ def test_failed_final_save_does_not_claim_a_resumable_pause(reason: str) -> None
 
 def test_revocation_stops_and_closes_the_terminal() -> None:
     life = Lifetime(300, 3600)
+    life.plan_limit_at = life.last_activity
     report = AsyncMock(return_value=True)
     close = AsyncMock()
     with patch.object(lifetime, "save") as save:
@@ -106,5 +109,72 @@ def test_beat_sends_only_state_and_reason(reason: str | None) -> None:
     assert params["json"] == (
         {"state": "paused", "reason": reason} if reason else {"state": "running"}
     )
-    response.status = 401
-    assert asyncio.run(beat(client, KIT, reason))
+    for status in (401, 403, 404):
+        response.status = status
+        assert asyncio.run(beat(client, KIT, reason))
+
+
+def test_outage_backs_off_recovers_and_keeps_saving() -> None:
+    now = 0
+    times: list[int] = []
+    life = Lifetime(1800, 3600, started=0)
+
+    async def report(reason: str | None) -> bool:
+        if reason:
+            return False
+        times.append(now)
+        if now < 610 or 660 <= now < 1200:
+            raise TimeoutError
+        return now >= 1200
+
+    async def tick() -> None:
+        nonlocal now
+        now += 1
+        await asyncio.sleep(0)
+
+    with (
+        patch.object(lifetime, "time") as clock,
+        patch.object(life.ended, "wait", tick),
+        patch.object(asyncio, "to_thread", new_callable=AsyncMock, return_value=True) as saves,
+    ):
+        clock.monotonic.side_effect = lambda: now
+        asyncio.run(supervise(life, KIT, report, AsyncMock()))
+    assert times[:4] == [0, 1, 3, 7]
+    assert now >= 1200 and life.reason == "cancelled"
+    assert saves.await_count >= 4
+
+
+def test_fifteen_minutes_without_a_reply_and_bounded_final_report() -> None:
+    now = 0.0
+    life = Lifetime(1800, 3600, started=0)
+    final: list[float] = []
+
+    async def tick(seconds: float = 1) -> None:
+        nonlocal now
+        now += seconds
+
+    async def offline(reason: str | None) -> bool:
+        if reason:
+            final.append(now)
+        raise TimeoutError
+
+    with (
+        patch.object(lifetime, "time") as clock,
+        patch.object(life.ended, "wait", tick),
+        patch.object(asyncio, "sleep", tick),
+        patch.object(lifetime, "save", return_value=True),
+    ):
+        clock.monotonic.side_effect = lambda: now
+        asyncio.run(supervise(life, KIT, offline, AsyncMock()))
+    assert life.reason == "machine_lost"
+    assert final[:3] == [900, 901, 903]
+    assert now <= 920
+
+
+def test_final_report_retries_transient_errors() -> None:
+    life = Lifetime(300, 3600)
+    life.stop("idle")
+    report = AsyncMock(side_effect=[TimeoutError(), ValueError(), False])
+    with patch.object(lifetime, "save", return_value=True), patch.object(asyncio, "sleep"):
+        asyncio.run(supervise(life, KIT, report, AsyncMock()))
+    assert [call.args for call in report.await_args_list] == [("idle",)] * 3

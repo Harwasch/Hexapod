@@ -50,6 +50,7 @@ def test_launch_only_one_sandbox_with_kit_and_no_provider_settings(
     storage = MagicMock()
     run.sandbox_id = start(run, storage)
     assert run.sandbox_id == "sb-first"
+    assert (service.MACHINE_CPU, service.MACHINE_MEMORY_MIB) == (2, 8192)
     with pytest.raises(service.MachineUnavailableError):
         start(run, storage)
     sdk.Sandbox.create.assert_called_once_with(
@@ -64,6 +65,8 @@ def test_launch_only_one_sandbox_with_kit_and_no_provider_settings(
         image=sdk.Image.from_name.return_value,
         name=f"run-{run.id}",
         timeout=10800,
+        cpu=2,
+        memory=8192,
         workdir="/work",
         env={
             "WORLDOPS_URL": "https://example.invalid",

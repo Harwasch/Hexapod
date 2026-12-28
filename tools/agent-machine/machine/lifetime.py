@@ -12,6 +12,11 @@ from machine.work import save
 
 SAVE_INTERVAL = 300
 BEAT_INTERVAL = 30
+BEAT_GRACE = 15 * 60
+FINAL_REPORT_BUDGET = 20
+REPORT_ERRORS = (aiohttp.ClientError, OSError, ValueError, KeyError, TypeError)
+Report = Callable[[str | None], Awaitable[bool]]
+
 # Modal can kill the entrypoint at the configured deadline, even during an upload.
 FINAL_SAVE_BUDGET = 60
 
@@ -60,12 +65,13 @@ class Lifetime:
     idle: int
     age: int
     started: float = field(default_factory=time.monotonic)
-    last_input: float = field(init=False)
+    last_activity: float = field(init=False)
+    plan_limit_at: float | None = None
     ended: asyncio.Event = field(default_factory=asyncio.Event)
     reason: str | None = None
 
     def __post_init__(self) -> None:
-        self.last_input = self.started
+        self.last_activity = self.started
 
     def stop(self, reason: str) -> None:
         if not self.ended.is_set():
@@ -75,8 +81,8 @@ class Lifetime:
     def check(self, now: float) -> None:
         if now >= self.started + self.age - FINAL_SAVE_BUDGET:
             self.stop("max_age")
-        elif now >= self.last_input + self.idle:
-            self.stop("idle")
+        elif now >= self.last_activity + self.idle:
+            self.stop("plan_limit" if self.plan_limit_at is not None else "idle")
 
 
 async def beat(client: aiohttp.ClientSession, kit: Mapping[str, str], reason: str | None) -> bool:
@@ -97,14 +103,29 @@ async def beat(client: aiohttp.ClientSession, kit: Mapping[str, str], reason: st
         return bool((await response.json())["stop"])
 
 
+async def final_report(report: Report, reason: str) -> None:
+    deadline = time.monotonic() + FINAL_REPORT_BUDGET
+    delay = 1
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            async with asyncio.timeout(remaining):
+                await report(reason)
+            return
+        except REPORT_ERRORS:
+            await asyncio.sleep(min(delay, max(0, deadline - time.monotonic())))
+            delay = min(delay * 2, BEAT_INTERVAL)
+
+
 async def supervise(
     life: Lifetime,
     kit: Mapping[str, str],
-    report: Callable[[str | None], Awaitable[bool]],
+    report: Report,
     close_terminal: Callable[[], Awaitable[None]],
 ) -> None:
     next_save = life.started + SAVE_INTERVAL
-    next_beat = life.started
+    next_beat = last_answer = life.started
+    retry = 1
+    remote_stop = False
     upload: asyncio.Task[bool] | None = None
     try:
         while not life.ended.is_set():
@@ -112,22 +133,33 @@ async def supervise(
             life.check(now)
             if life.ended.is_set():
                 break
+            if now >= last_answer + BEAT_GRACE:
+                life.stop("machine_lost")
+                break
             if now >= next_beat:
-                if await report(None):
-                    life.stop("cancelled")
-                    break
-                next_beat = now + BEAT_INTERVAL
+                # Schedule retries on the supervisor clock so saves and idle checks keep running.
+                try:
+                    async with asyncio.timeout(last_answer + BEAT_GRACE - now):
+                        remote_stop = await report(None)
+                except REPORT_ERRORS:
+                    next_beat = time.monotonic() + retry
+                    retry = min(retry * 2, BEAT_INTERVAL)
+                else:
+                    if remote_stop:
+                        life.stop("cancelled")
+                        break
+                    last_answer = time.monotonic()
+                    next_beat = last_answer + BEAT_INTERVAL
+                    retry = 1
             if now >= next_save and (upload is None or upload.done()):
                 upload = asyncio.create_task(asyncio.to_thread(save, kit))
                 next_save = now + SAVE_INTERVAL
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(life.ended.wait(), timeout=1)
-    except (aiohttp.ClientError, TimeoutError, ValueError, KeyError):
-        life.stop("machine_lost")
     finally:
         await close_terminal()
         if upload is not None:
             await upload
         saved = await asyncio.to_thread(save, kit)
-        if life.reason and life.reason != "cancelled":
-            await report(life.reason if saved else "machine_lost")
+        if life.reason and not remote_stop:
+            await final_report(report, life.reason if saved else "machine_lost")

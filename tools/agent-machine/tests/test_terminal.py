@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from aiohttp import web
+from aiohttp import WSMsgType, web
 from aiohttp.test_utils import make_mocked_request
 
 import image
@@ -64,24 +64,22 @@ def test_fails_closed_on_disk_home(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert not work.HOME.exists()
 
 
-def test_launcher_only_starts_interactive_bash(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_launcher_only_starts_interactive_bash(monkeypatch: pytest.MonkeyPatch) -> None:
     life = Lifetime(300, 3600)
     monkeypatch.setattr(pwd, "getpwnam", lambda _: SimpleNamespace(pw_uid=123, pw_gid=456))
     launch = AsyncMock()
     launch.return_value.returncode = 0
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
-    monkeypatch.setattr(terminal, "ready", AsyncMock())
-    with patch.object(
-        os,
-        "read",
-        side_effect=[b"fake-login", b"you've hit your \x1b[31msession limit", b""],
-    ):
-        socket = AsyncMock()
-        asyncio.run(terminal.shell(socket, life, KIT))
+
+    async def exercise() -> None:
+        app = terminal.application("run", life, KIT)
+        app.freeze()
+        await app.startup()
+        await asyncio.wait_for(life.ended.wait(), 1)
+        await app.shutdown()
+        await app.cleanup()
+
+    asyncio.run(exercise())
     assert launch.await_count == 1
     assert launch.await_args is not None
     args, kwargs = launch.await_args
@@ -90,9 +88,7 @@ def test_launcher_only_starts_interactive_bash(
     assert kwargs["user"] == 123 and kwargs["group"] == 456
     assert kwargs["env"] == work.shell_environment(KIT)
     assert kwargs["stdin"] == kwargs["stdout"] == kwargs["stderr"]
-    assert life.reason == "plan_limit"
-    socket.send_bytes.assert_any_await(b"fake-login")
-    assert "fake-login" not in caplog.text + str(capsys.readouterr())
+    assert life.reason == "cancelled"
 
 
 def test_verified_page_and_websocket_only() -> None:
@@ -123,10 +119,10 @@ def test_verified_page_and_websocket_only() -> None:
             await get("/shell", {**headers, "Origin": "https://other.invalid"})
         with (
             patch.object(web, "WebSocketResponse", return_value=AsyncMock()),
-            patch.object(terminal, "shell", new_callable=AsyncMock) as shell,
+            patch.object(terminal.Terminal, "attach", new_callable=AsyncMock) as attach,
         ):
             await get("/shell", {**headers, "Origin": "https://sandbox.invalid"})
-            shell.assert_awaited_once()
+            attach.assert_awaited_once()
         life.stop("idle")
         with pytest.raises(web.HTTPForbidden):
             await get("/", headers)
@@ -172,7 +168,6 @@ def test_fresh_entrypoint_restores_before_listening(
         patch.object(web, "AppRunner", return_value=AsyncMock()) as runner,
         patch.object(web, "TCPSite", side_effect=listen) as site,
         patch.object(entry, "supervise", new_callable=AsyncMock) as supervise,
-        patch.object(asyncio, "create_subprocess_exec") as launch,
     ):
         session.return_value.__aenter__.return_value = client
         asyncio.run(entry.main("run", 300, 3600))
@@ -181,4 +176,198 @@ def test_fresh_entrypoint_restores_before_listening(
         client.get.assert_called_once_with("https://storage.invalid/work", allow_redirects=False)
         assert supervise.await_args is not None
         assert supervise.await_args.args[1] == KIT
-        launch.assert_not_called()
+
+
+def test_browser_scrollback_is_local_to_the_tab() -> None:
+    script = terminal.ASSETS["/terminal.js"].read_text()
+    assert "scrollback: 5000" in script
+    assert "localStorage" not in script and "sessionStorage" not in script
+
+
+def test_shell_exit_ends_machine_even_without_a_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def exercise() -> None:
+        life = Lifetime(300, 3600)
+        app = terminal.application("run", life, KIT)
+        exited = asyncio.Event()
+        launch = AsyncMock()
+        launch.return_value.wait.side_effect = exited.wait
+        launch.return_value.returncode = 0
+        monkeypatch.setattr(terminal, "ready", lambda fd: asyncio.Event().wait())
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+        monkeypatch.setattr(pwd, "getpwnam", lambda _: SimpleNamespace(pw_uid=123, pw_gid=456))
+        app.freeze()
+        await app.startup()
+        launch.assert_awaited_once()
+        assert not life.ended.is_set()
+        exited.set()
+        await asyncio.wait_for(life.ended.wait(), 1)
+        assert life.reason == "cancelled"
+        await app.shutdown()
+        await app.cleanup()
+        launch.assert_awaited_once()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("data", "typed", "reason"),
+    [
+        (b"progress", False, "idle"),
+        (b"you've hit your limit", False, "plan_limit"),
+        (b"you've hit your limit", True, "idle"),
+    ],
+)
+def test_output_extends_idle_and_limit_only_applies_at_idle(
+    data: bytes,
+    typed: bool,
+    reason: str,
+) -> None:
+    life = Lifetime(300, 3600, started=0)
+    session = terminal.Terminal(life, KIT)
+    with (
+        patch.object(terminal, "ready", new_callable=AsyncMock),
+        patch.object(os, "read", side_effect=[data, asyncio.CancelledError()]),
+        patch.object(time, "monotonic", return_value=220),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        asyncio.run(session.output())
+    life.check(300)
+    assert not life.ended.is_set()
+    assert life.plan_limit_at == (None if data == b"progress" else 220)
+    if typed:
+        socket = AsyncMock()
+        socket.__aiter__.return_value = [SimpleNamespace(type=WSMsgType.BINARY, data=b"y")]
+        with (
+            patch.object(terminal, "ready", new_callable=AsyncMock),
+            patch.object(os, "write", return_value=1),
+            patch.object(time, "monotonic", return_value=250),
+        ):
+            asyncio.run(session.keyboard(socket))
+        assert life.plan_limit_at is None
+        life.check(520)
+        assert not life.ended.is_set()
+    life.check(550)
+    assert life.reason == reason
+
+
+def test_reconnect_drops_detached_output_and_replaces_lingering_socket(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from collections.abc import AsyncIterator
+
+    async def exercise() -> None:
+        life = Lifetime(300, 3600)
+        app = terminal.application("run", life, KIT)
+        launch = AsyncMock()
+        process = launch.return_value
+        process.returncode = None
+        exited = asyncio.Event()
+        process.wait.side_effect = exited.wait
+        process.kill = MagicMock(side_effect=exited.set)
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+        monkeypatch.setattr(pwd, "getpwnam", lambda _: SimpleNamespace(pw_uid=123, pw_gid=456))
+        chunks: asyncio.Queue[bytes] = asyncio.Queue()
+        drained = asyncio.Event()
+        current = b""
+
+        async def readable(fd: int) -> None:
+            nonlocal current
+            drained.set()
+            current = await chunks.get()
+
+        async def emit(data: bytes) -> None:
+            drained.clear()
+            await chunks.put(data)
+            await asyncio.wait_for(drained.wait(), 1)
+
+        async def connect(ws: AsyncMock, attached: asyncio.Event, leave: asyncio.Event) -> None:
+            async def messages() -> AsyncIterator[SimpleNamespace]:
+                yield SimpleNamespace(type=WSMsgType.TEXT, data="[24,80]")
+                attached.set()
+                await leave.wait()
+
+            ws.__aiter__.side_effect = messages
+            headers = {
+                "X-Verified-User-Data": json.dumps({"run": "run", "expires": time.time() + 60}),
+                "Origin": "https://sandbox.invalid",
+                "Host": "sandbox.invalid",
+            }
+            request = make_mocked_request("GET", "/shell", headers=headers, app=app)
+            await (await app.router.resolve(request)).handler(request)
+
+        first, old, new = AsyncMock(), AsyncMock(), AsyncMock()
+        attached, leave = asyncio.Event(), asyncio.Event()
+        with (
+            patch.object(terminal, "ready", readable),
+            patch.object(os, "read", lambda fd, n: current),
+            patch.object(web, "WebSocketResponse", side_effect=[first, old, new]),
+            patch("termios.tcgetwinsize", return_value=(24, 80)),
+            patch("termios.tcsetwinsize") as resize,
+        ):
+            app.freeze()
+            await app.startup()
+            try:
+                leave.set()
+                await connect(first, attached, leave)
+                process.kill.assert_not_called()
+                await emit(b"fake-login")
+                attached.clear()
+                leave.clear()
+                lingering = asyncio.create_task(connect(old, attached, leave))
+                await asyncio.wait_for(attached.wait(), 1)
+                await emit(b"old")
+                attached.clear()
+                replacement = asyncio.create_task(connect(new, attached, leave))
+                await asyncio.wait_for(attached.wait(), 1)
+                await emit(b"new")
+                await asyncio.wait_for(lingering, 1)
+                old.close.assert_awaited()
+                leave.set()
+                await replacement
+                first.send_bytes.assert_not_awaited()
+                old.send_bytes.assert_awaited_once_with(b"old")
+                new.send_bytes.assert_awaited_once_with(b"new")
+                process.kill.assert_not_called()
+                assert not life.ended.is_set()
+                launch.assert_awaited_once()
+                sizes = [c.args[1] for c in resize.call_args_list]
+                assert sizes == [(24, 80)] + [(25, 80), (24, 80)] * 3
+            finally:
+                exited.set()
+                await app.shutdown()
+                await app.cleanup()
+
+    asyncio.run(exercise())
+    assert "fake-login" not in caplog.text + str(capsys.readouterr())
+
+
+def test_shutdown_cancels_blocked_send_and_drain() -> None:
+    async def exercise() -> None:
+        life = Lifetime(300, 3600)
+        session = terminal.Terminal(life, KIT)
+        socket = AsyncMock()
+        sending = asyncio.Event()
+        blocked = asyncio.Event()
+
+        async def send(data: bytes) -> None:
+            sending.set()
+            await blocked.wait()
+
+        socket.send_bytes.side_effect = send
+        session.socket = socket
+        with (
+            patch.object(
+                terminal, "ready", side_effect=[None, RuntimeError("drain still reading")]
+            ),
+            patch.object(os, "read", return_value=b"output"),
+        ):
+            drain = asyncio.create_task(session.output())
+            await asyncio.wait_for(sending.wait(), 1)
+            session.detach()
+            drain.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(drain, 1)
+
+    asyncio.run(exercise())

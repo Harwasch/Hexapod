@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 APP = "worldops-machines"
 IMAGE = "worldops-machine:v1"
 PORT = 8080
+MACHINE_CPU = 2
+MACHINE_MEMORY_MIB = 8192
 # The supervisor verifies tmpfs and creates this with mode 0700 before dropping privileges.
 SANDBOX_HOME = "/dev/shm/home"  # noqa: S108
 
@@ -66,6 +68,8 @@ def start_machine(
             secrets=[modal.Secret.from_dict(credentials)],
             workdir="/work",
             timeout=age,
+            cpu=MACHINE_CPU,
+            memory=MACHINE_MEMORY_MIB,
         )
         return str(sandbox.object_id)
     except Exception:

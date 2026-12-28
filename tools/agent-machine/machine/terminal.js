@@ -1,5 +1,5 @@
 history.replaceState(null, "", "/");
-const term = new window.Terminal({ scrollback: 0 });
+const term = new window.Terminal({ scrollback: 5000 });
 const fit = new window.FitAddon.FitAddon();
 term.loadAddon(fit);
 term.open(document.getElementById("terminal"));
