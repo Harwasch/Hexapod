@@ -34,8 +34,20 @@ def mine() -> dict[str, str]:
     return phone()
 
 
+def opened(api: TestClient, db: Session, mine: dict[str, str], capture: str) -> JobStep:
+    """The first step of the capture's build, which checks and unpacks the archive."""
+    url = f"/api/v1/captures/{capture}/process-bundle"
+    assert api.post(url, headers=mine).status_code == 202
+    job = db.query(Job).filter_by(capture_id=uuid.UUID(capture)).one()
+    step = db.query(JobStep).filter_by(job_id=job.id, ordinal=0).one_or_none()
+    if step is None:
+        step = JobStep(job_id=job.id, stage_id="normalize", ordinal=0, impl="t")
+        db.add(step)
+    return step
+
+
 @pytest.fixture
-def stored(api: TestClient, mine: dict[str, str]) -> str:
+def stored(api: TestClient, db: Session, mine: dict[str, str]) -> str:
     """A scan whose archive left out the four members that arrived live."""
     scan_id = scan(api, mine)
     upload(api, mine, scan_id, DEPTH[:4])
@@ -43,6 +55,10 @@ def stored(api: TestClient, mine: dict[str, str]) -> str:
     capture = begin(api, mine, scan_id)
     assert ask(api, mine, capture) == {}
     assert store_archive(api, mine, capture, BODY).status_code == 200
+    # Uploaded in full, but nothing has checked yet that its pieces fit together.
+    assert ask(api, mine, capture) == {}
+    opened(api, db, mine, capture).status = RunStatus.COMPLETE
+    db.commit()
     return capture
 
 
@@ -86,12 +102,7 @@ def test_a_changed_object_is_not_confirmed(
 def test_an_archive_no_build_could_open_stays_on_the_phone(
     api: TestClient, db: Session, mine: dict[str, str], stored: str
 ) -> None:
-    assert api.post(f"/api/v1/captures/{stored}/process-bundle", headers=mine).status_code == 202
-    job = db.query(Job).filter_by(capture_id=uuid.UUID(stored)).one()
-    step = db.query(JobStep).filter_by(job_id=job.id, ordinal=0).one_or_none()
-    if step is None:
-        step = JobStep(job_id=job.id, stage_id="normalize", ordinal=0, impl="t")
-        db.add(step)
+    step = opened(api, db, mine, stored)
     step.status = RunStatus.ERROR
     db.commit()
     assert ask(api, mine, stored) == {}

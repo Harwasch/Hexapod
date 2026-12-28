@@ -2,7 +2,9 @@
 
 The phone deletes its only copy of the raw recording on this answer, so a scan is
 confirmed only while every byte it was made of is in storage right now: its archive,
-and each live segment the archive left out because the server vouched for it. The
+and each live segment the archive left out because the server vouched for it. A build must
+also have opened it: only that joins the movie sent in pieces and checks every hash, and
+when it fails the server asks the phone for the whole recording again. The
 upload's own "complete" is not enough (`bundle_segments.require_full_archive`).
 """
 
@@ -50,13 +52,13 @@ def _whole(db: Session, storage: ObjectStorage, capture: Capture) -> CaptureFile
     if len(capture.files) != 1 or capture.files[0].status is not UploadStatus.COMPLETE:
         return None
     archive = capture.files[0]
-    # A build that could not open the archive leaves the phone's copy the only good one.
+    # Until a build has opened the archive, the phone's copy is the only proven one.
     opened = db.scalars(
         select(JobStep.status)
         .join(Job, Job.id == JobStep.job_id)
         .where(Job.capture_id == capture.id, JobStep.ordinal == 0)
     ).all()
-    if RunStatus.ERROR in opened and RunStatus.COMPLETE not in opened:
+    if RunStatus.COMPLETE not in opened:
         return None
     promised = db.execute(
         select(BundleSegment.storage_key, BundleSegment.bytes).where(
