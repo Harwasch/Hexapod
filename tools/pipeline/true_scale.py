@@ -9,8 +9,11 @@ comparisons say by how much:
 - `path`: the factor the movement between two cameras needs for their LiDAR surfaces to lie
   on each other, point to plane. No photo depth is involved.
 
-The scale is corrected only when both can be measured and agree within `AGREE`. Otherwise
-the mesh keeps the phone's scale and the metrics say why.
+The scale is measured only when both can be and agree within `AGREE`. When they disagree
+but both say too small, or both too large, the mesh is corrected by the smaller of the two:
+closer than no correction wherever between them the truth lies. That is not a measured
+scale, so `reason` stays and the depth step does not judge frames by it. Otherwise the mesh
+keeps the phone's scale and the metrics say why.
 """
 
 from __future__ import annotations
@@ -202,7 +205,15 @@ def measure(poses: Path, lidar: Lidar) -> dict[str, Any]:
     if path is None or path[1] < MIN_PAIRS:
         return {**report, "reason": "the phone moved too little to check its path"}
     if abs(by_points - path[0]) > AGREE:
-        return {**report, "reason": "the two LiDAR comparisons disagree"}
+        both = (by_points, path[0])
+        least = min(both, key=lambda f: abs(f - 1))
+        same_way = (by_points - 1) * (path[0] - 1) > 0
+        near = max(abs(f - 1) for f in both) <= MAX_CORRECTION
+        return {
+            **report,
+            "factor": round(least, 5) if same_way and near else 1.0,
+            "reason": "the two LiDAR comparisons disagree",
+        }
     if abs(by_points - 1) > MAX_CORRECTION:
         return {**report, "reason": "more than 10% off"}
     return {**report, "factor": round(by_points, 5)}

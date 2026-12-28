@@ -116,9 +116,25 @@ def test_a_true_path_stays_as_it_is(tmp_path: Path) -> None:
     assert report["factor"] == pytest.approx(1, abs=0.005)
 
 
-def test_no_correction_when_the_two_comparisons_disagree(tmp_path: Path) -> None:
-    report = true_scale.measure(tmp_path / "poses", scan(tmp_path / "poses", 1.0, 0.96))
-    assert report["factor"] == 1 and report["reason"] == "the two LiDAR comparisons disagree"
+DISAGREE = "the two LiDAR comparisons disagree"
+
+
+def test_no_correction_when_the_two_comparisons_pull_opposite_ways(tmp_path: Path) -> None:
+    report = true_scale.measure(tmp_path / "poses", scan(tmp_path / "poses", 1.03, 0.96))
+    assert report["path"] < 1 < report["points"]
+    assert report["factor"] == 1 and report["reason"] == DISAGREE
+
+
+def test_two_comparisons_that_only_differ_in_how_much_give_the_smaller(tmp_path: Path) -> None:
+    # A living room, 2026-12-28: 1.022 by the path, 1.046 by the points, corrected by nothing.
+    report = true_scale.measure(tmp_path / "poses", scan(tmp_path / "poses", 0.978, 0.95))
+    assert report["factor"] == pytest.approx(report["path"], abs=1e-4)
+    assert 1.01 < report["factor"] < report["points"] and report["reason"] == DISAGREE
+
+
+def test_no_correction_when_one_comparison_is_a_failed_solve(tmp_path: Path) -> None:
+    report = true_scale.measure(tmp_path / "poses", scan(tmp_path / "poses", 0.97, 0.85))
+    assert report["factor"] == 1 and report["reason"] == DISAGREE
 
 
 def test_no_correction_without_lidar(tmp_path: Path) -> None:

@@ -718,6 +718,76 @@ def test_compare_reads_only_the_most_recent_scans_within_its_budget(
     assert not solved and {t["skipped"] for t in plan.tried} == {"budget"}
 
 
+def test_one_scan_cannot_use_up_the_time_of_the_others(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import place_graph
+
+    head, scans = realign_place(db, 4)
+    clock = [0.0]
+    shares: list[float] = []
+
+    def agree(_mine: Any, _theirs: Any, deadline: float) -> None:
+        shares.append(deadline - clock[0])
+        clock[0] = deadline + 0.01  # a comparison stops just after its time is up
+
+    monkeypatch.setattr(
+        place_graph, "scan_views", lambda _db, _p, chosen, _n: {x.id: [object()] for x in chosen}
+    )
+    monkeypatch.setattr(place_graph, "vocabulary", lambda _v: (None, None))
+    monkeypatch.setattr(place_graph, "describe", lambda *_: np.ones(1))
+    monkeypatch.setattr(place_graph, "solve", lambda *_: None)
+    monkeypatch.setattr(place_graph, "agree", agree)
+    monkeypatch.setattr("app.services.place_graph.time.monotonic", lambda: clock[0])
+    plan = place_graph.compare(db, head.id, scans[-1].id, budget_s=20)
+    assert shares == pytest.approx([5, 5, 5, 5], abs=0.1)
+    assert len(plan.tried) == 4 and not any("skipped" in t for t in plan.tried)
+
+
+def test_a_finished_build_compares_for_longer_and_outside_a_transaction(
+    db: Session, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from app.scripts import realign_scan
+    from app.services import place_graph
+
+    _head, scans = realign_place(db, 1)
+    capture = Capture(
+        id=uuid.uuid4(), slug=f"hex-{uuid.uuid4()}", name="Scan", kind=CaptureKind.VIDEO
+    )
+    db.add(capture)
+    db.flush()
+    scans[-1].capture_id = capture.id
+    db.commit()
+    budgets: list[float] = []
+    applied: list[bool] = []
+
+    def compare(_db: Session, place: uuid.UUID, scan: uuid.UUID, *, budget_s: float) -> Any:
+        budgets.append(budget_s)
+        return place_graph.Comparison(place, scan, [], {})
+
+    def apply_plan(session: Session, _plan: Any) -> Any:
+        applied.append(session.in_transaction())
+        return {"moves": [], "merged": [], "batch": "b"}
+
+    monkeypatch.setattr(place_graph, "compare", compare)
+    monkeypatch.setattr(place_graph, "apply_plan", apply_plan)
+    place_graph.realign_capture(db, capture.id)
+    # The read's transaction is over before the write takes its lock.
+    assert applied == [False]
+    assert budgets == [place_graph.BUILT_BUDGET_S] and budgets[0] > place_graph.REALIGN_BUDGET_S
+
+    # By hand: the same comparison, and nothing written unless asked.
+    monkeypatch.setattr(realign_scan, "get_session_factory", lambda: lambda: db)
+    monkeypatch.setattr(realign_scan, "die_first", lambda: None)
+    monkeypatch.setattr("os.nice", lambda _n: 0)
+    key = str(capture.id)
+    realign_scan.main(["--capture", key])
+    assert applied == [False]
+    realign_scan.main(["--capture", key, "--apply"])
+    assert applied == [False, False]
+    assert capsys.readouterr().out.endswith(realign_scan.DONE + "\n")
+
+
 def test_apply_plan_rechecks_under_the_lock(db: Session) -> None:
     from app.models.scene import PlaceLink
     from app.services import place_graph

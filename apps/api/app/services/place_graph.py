@@ -943,6 +943,10 @@ def describe(view: View, centres: Array, idf: Array) -> Array:
 MAX_REALIGN_SCANS = 12
 #: And stops starting new verifications once it has spent this long comparing.
 REALIGN_BUDGET_S = 20.0
+#: After a build nobody waits for the answer, and the worker's shared CPU is throttled right
+#: after its busiest steps: a real room (31 photos against 30) was cut off at 20 s there and
+#: stayed 20 cm off.
+BUILT_BUDGET_S = 300.0
 
 
 @dataclass
@@ -1063,7 +1067,7 @@ def compare(
         ours = np.argsort(-sims[:, theirs].max(1))[:SHORTLIST]
         shortlist[other] = (sorted(ours.tolist()), sorted(theirs.tolist()))
     refused, existing = _refused_and_existing(db, place_id, scan.id, scans)
-    for other, (js, is_) in sorted(shortlist.items(), key=lambda kv: str(kv[0])):
+    for turn, (other, (js, is_)) in enumerate(sorted(shortlist.items(), key=lambda kv: str(kv[0]))):
         pair = frozenset((scan.id, other))
         if pair in refused or pair in existing:
             continue
@@ -1080,7 +1084,10 @@ def compare(
             continue
         fit = solve([mine[j] for j in js], [others[other][i] for i in is_])
         if not fit or not fit.automatic:
-            agreed = agree(mine, others[other], deadline)
+            # An equal share of what is left, so one scan can't use up the others' time.
+            now_s = time.monotonic()
+            share = now_s + (deadline - now_s) / (len(shortlist) - turn)
+            agreed = agree(mine, others[other], share)
             fit = agreed if agreed and agreed.automatic else fit
         plan.tried.append(
             {
@@ -1245,11 +1252,17 @@ def on_relocalized(
 
 
 def realign_capture(db: Session, capture_id: UUID) -> dict[str, Any] | None:
-    """The post-upload hook: re-align the scan a finished photo pass belongs to."""
+    """The post-upload hook: re-align the scan a finished photo pass belongs to. The caller
+    commits. The read ends before the write starts, so no connection sits idle inside a
+    transaction for as long as the comparison takes."""
     scan = db.scalar(select(SceneScan).where(SceneScan.capture_id == capture_id))
     if scan is None or scan.deleted_at is not None or scan.stopped_at is None:
         return None
-    return realign(db, scan.scene_id, scan.id)
+    place, key = scan.scene_id, scan.id
+    db.rollback()
+    plan = compare(db, place, key, budget_s=BUILT_BUDGET_S)
+    db.rollback()
+    return apply_plan(db, plan)
 
 
 # --- by hand and undo ------------------------------------------------------------------

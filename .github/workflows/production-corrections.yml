@@ -37,8 +37,9 @@ on:
           - fit-site-boundaries
           - requeue-jobs
           - repaint-models
+          - realign-scan
       ids:
-        description: Epoch ids (redate-epochs), site ids (fit-site-boundaries), capture ids (requeue-jobs) or place ids (repaint-models), space-separated
+        description: Epoch ids (redate-epochs), site ids (fit-site-boundaries), capture ids (requeue-jobs, realign-scan) or place ids (repaint-models), space-separated
         type: string
         required: true
       apply:
@@ -86,6 +87,8 @@ jobs:
             # Finished models built before the build coloured what no photo saw: repairs the
             # published file as a new version, no rebuild. Idempotent, a minute per model.
             repaint-models) module=app.scripts.repaint_models; flag=--place ;;
+            # A scan its build could not line up in time: compares again, then moves it.
+            realign-scan) module=app.scripts.realign_scan; flag=--capture ;;
             *) echo "::error::unknown correction '$CORRECTION'."; exit 1 ;;
           esac
           if [ "$APPLY" = "true" ] && [ "$CONFIRM" != "correct-production" ]; then
