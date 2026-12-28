@@ -150,8 +150,16 @@ test.describe("on a phone", () => {
     await expect(stage).toHaveAttribute("data-sim-unsaved", "1");
 
     // Every control on the small stage can be reached: nothing covers the hidden list.
-    await page.getByRole("button", { name: "Hide", exact: true }).tap();
-    await page.locator(".sim-hidden summary").tap();
+    const undo = (await page.getByRole("button", { name: "Undo", exact: true }).boundingBox())!;
+    const cutaway = (await page.getByRole("button", { name: "Cutaway" }).boundingBox())!;
+    expect(undo.y + undo.height).toBeLessThanOrEqual(cutaway.y);
+    // Chromium drops a tap that lands within moments of a drag, faster than any finger.
+    const list = page.locator(".sim-hidden summary");
+    await expect(async () => {
+      await page.getByRole("button", { name: "Hide", exact: true }).tap({ timeout: 1000 });
+      await expect(list).toBeVisible({ timeout: 1000 });
+    }).toPass();
+    await list.tap();
     await page.getByRole("button", { name: "Show chair" }).tap();
     await expect(stage).toHaveAttribute("data-sim-hidden", "0");
   });
