@@ -322,6 +322,7 @@
                   "agent_disabled",
                   "no_gain",
                   "provider_error",
+                  "refusal",
                   "machine_lost",
                   "cancelled"
                 ],
@@ -2039,6 +2040,7 @@
                   "agent_disabled",
                   "no_gain",
                   "provider_error",
+                  "refusal",
                   "machine_lost",
                   "cancelled"
                 ],
@@ -13197,6 +13199,7 @@
                   "agent_disabled",
                   "no_gain",
                   "provider_error",
+                  "refusal",
                   "machine_lost",
                   "cancelled"
                 ],
@@ -26259,6 +26262,7 @@
                   "agent_disabled",
                   "no_gain",
                   "provider_error",
+                  "refusal",
                   "machine_lost",
                   "cancelled"
                 ],
@@ -26273,7 +26277,8 @@
           "state": {
             "enum": [
               "running",
-              "paused"
+              "paused",
+              "done"
             ],
             "title": "State",
             "type": "string"
@@ -26581,6 +26586,7 @@
                   "agent_disabled",
                   "no_gain",
                   "provider_error",
+                  "refusal",
                   "machine_lost",
                   "cancelled"
                 ],

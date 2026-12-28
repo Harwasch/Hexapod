@@ -14,7 +14,7 @@ from sqlalchemy import Engine, delete, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
-from app.models.account import Account
+from app.models.account import Account, PlaceKey
 from app.models.agent_run import AgentCharge, AgentCredit, AgentRun
 from app.models.base import utcnow
 from app.models.scene import Scene
@@ -23,7 +23,7 @@ from app.services import agent_money as money
 from app.services import agent_runs as runs
 from app.services import place_keys
 from app.services.errors import ConflictError
-from app.storage import S3Storage, get_storage
+from app.storage import ObjectStorage, S3Storage, get_storage
 from tests.modeling_fixtures import box
 from tests.test_agent_access import switch
 from tests.test_mcp import Agent, place
@@ -49,30 +49,45 @@ class Machines:
         self.dispatched: list[UUID] = []
         self.killed: list[str] = []
         self.fail = False
+        self.links: list[tuple[UUID, UUID]] = []
+        self.restores: list[str | None] = []
 
-    def spawn(self, scene_id: UUID, run_id: UUID) -> None:
-        self.dispatched.append(run_id)
-
-    def start_claude(
-        self, scene_id: UUID, run_id: UUID, place_key: str, save_key: str | None
+    def start_machine(
+        self,
+        run: AgentRun,
+        *,
+        settings: Settings,
+        place_key: str,
+        worldops_url: str,
+        storage: ObjectStorage,
     ) -> str:
+        assert run.route == "claude" and run.status == "starting"
+        assert settings is get_settings()
+        assert worldops_url == "https://api.invalid/api/v1/mcp"
+        self.restores.append(run.save_key)
         self.keys.append(place_key)
-        return str(run_id)
+        return str(run.id)
 
-    def kill(self, sandbox_id: str) -> None:
+    def terminal_link(self, run: AgentRun, *, owner_id: UUID) -> str:
+        self.links.append((run.id, owner_id))
+        return "https://machine.invalid/" + str(run.id)
+
+    def stop_machine(self, sandbox_id: str) -> None:
         if self.fail:
             raise RuntimeError
         self.killed.append(sandbox_id)
 
-    def terminal(self, sandbox_id: str) -> str:
-        return "https://machine.invalid/" + sandbox_id
+    def spawn(self, scene_id: UUID, run_id: UUID) -> None:
+        self.dispatched.append(run_id)
 
 
 @pytest.fixture
 def machines(monkeypatch: pytest.MonkeyPatch) -> Machines:
     fake = Machines()
     monkeypatch.setattr(runs, "machines", fake)
+    monkeypatch.setattr(runs, "spawn_ours", fake.spawn)
     monkeypatch.setattr(get_settings(), "agent_customers", "on")
+    monkeypatch.setattr(get_settings(), "public_api_base", "https://api.invalid/")
     monkeypatch.setattr(
         get_settings(),
         "api_service_keys",
@@ -182,9 +197,10 @@ def test_own_plans(
     assert locked.delete(path, headers=w.alice).json()["status"] == "cancelled"
     path, key = start(locked, w, "claude")
     assert key is None
-    assert (
-        locked.post(path + "/terminal", headers=w.alice).json()["url"].endswith(path.split("/")[-1])
-    )
+    terminal = locked.post(path + "/terminal", headers=w.alice)
+    assert terminal.headers["cache-control"] == "no-store"
+    assert terminal.json()["url"].endswith(path.split("/")[-1])
+    assert machines.links == [(UUID(path.split("/")[-1]), w.alice_id)]
     assert (
         locked.post(
             path + "/charges", headers=RUNNER, json={**MODEL, "id": uuid4().hex}
@@ -225,6 +241,8 @@ def test_rollout(locked: TestClient, world: World, monkeypatch: pytest.MonkeyPat
     ("reason", "kept", "final"),
     [
         ("machine_lost", False, "available"),
+        ("refusal", False, "available"),
+        ("refusal", True, "spent"),
         ("provider_error", False, "available"),
         ("provider_error", True, "spent"),
         ("cap_reached", False, "spent"),
@@ -496,3 +514,205 @@ def test_astra_long_context_and_rounding() -> None:
 
     assert cost(2000) == 2_160_880
     assert cost(2001) == 4_321_721
+
+
+def test_done_is_ignored_for_ours(locked: TestClient, world: World, db: Session) -> None:
+    grant(db, world)
+    path, _ = start(locked, world, "ours")
+    key = locked.post(path + "/claim", headers=RUNNER).json()["placeKey"]
+    answer = locked.post(KIT + "/beat", headers=bearer(key), json={"state": "done"})
+    assert answer.json() == {"stop": False, "reason": None}
+    assert locked.get(KIT, headers=bearer(key)).json()["status"] == "starting"
+
+
+def test_hosted_key_and_done(
+    locked: TestClient,
+    world: World,
+    machines: Machines,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    storage: S3Storage,
+) -> None:
+    locked.app.dependency_overrides[get_storage] = lambda: storage  # type: ignore[attr-defined]
+    monkeypatch.setattr(get_settings(), "agent_machine_max_hours", 2)
+    path, _ = start(locked, world, "claude")
+    row = db.scalars(select(AgentRun)).one()
+    row.first_version = row.last_version = 3
+    db.commit()
+    headers = bearer(machines.keys[0])
+    # The final PUT never arrives.
+    locked.post(KIT + "/save", headers=headers, json={"sizeBytes": 4}).raise_for_status()
+    answer = locked.post(KIT + "/beat", headers=headers, json={"state": "done"})
+    assert answer.json() == {"stop": True, "reason": None}
+    assert locked.get(KIT, headers=headers).status_code == 401
+    detail = locked.get(path, headers=world.alice).json()
+    assert (detail["status"], detail["saved"], detail["lastVersion"]) == ("done", False, 3)
+    assert machines.killed == [str(row.id)]
+    key = db.scalars(select(PlaceKey).where(PlaceKey.id == row.key_id)).one()
+    assert key.expires_at - key.created_at == timedelta(hours=2, seconds=60)
+
+
+def test_machine_beat_accounting(
+    locked: TestClient,
+    world: World,
+    machines: Machines,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = utcnow()
+    monkeypatch.setattr(runs, "utcnow", lambda: now)
+    path, _ = start(locked, world, "claude")
+    headers = bearer(machines.keys[0])
+    assert locked.get(path, headers=world.alice).json()["spentMicrousd"] == 3966
+    now += timedelta(seconds=12)
+    for _ in range(2):
+        assert (
+            locked.post(KIT + "/beat", headers=headers, json={"state": "running"}).json()["stop"]
+            is False
+        )
+    assert locked.get(path, headers=world.alice).json()["spentMicrousd"] == 1587 + 3966
+    bills = list(db.scalars(select(AgentCharge)))
+    assert len(bills) == 2
+    (actual,) = [b for b in bills if b.state == "settled"]
+    assert actual.units["actual"] == {"coreSeconds": 24, "gibSeconds": 96}
+    now += timedelta(seconds=5)
+    assert locked.post(KIT + "/beat", headers=headers, json={"state": "done"}).json()["stop"]
+    assert locked.get(path, headers=world.alice).json()["spentMicrousd"] == 1587 + 661
+
+
+@pytest.mark.parametrize("reason", ["daily_cap", "cap_reached"])
+def test_machine_stop_at_cap(
+    locked: TestClient,
+    world: World,
+    machines: Machines,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    reason: str,
+) -> None:
+    now = utcnow()
+    monkeypatch.setattr(runs, "utcnow", lambda: now)
+    monkeypatch.setattr(
+        get_settings(),
+        "agent_daily_cap_cents" if reason == "daily_cap" else "agent_run_cap_cents",
+        1,
+    )
+    path, _ = start(locked, world, "claude")
+    headers = bearer(machines.keys[0])
+    now += timedelta(seconds=30)
+    assert not locked.post(KIT + "/beat", headers=headers, json={"state": "running"}).json()["stop"]
+    now += timedelta(seconds=30)
+    assert locked.post(KIT + "/beat", headers=headers, json={"state": "running"}).json() == {
+        "stop": True,
+        "reason": reason,
+    }
+    assert locked.get(KIT, headers=headers).status_code == 401
+    assert machines.killed == [path.split("/")[-1]]
+    assert locked.get(path, headers=world.alice).json()["spentMicrousd"] == 7932
+
+
+def test_lost_machine_billed_through_sweep(
+    locked: TestClient,
+    world: World,
+    machines: Machines,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = utcnow()
+    monkeypatch.setattr(runs, "utcnow", lambda: now)
+    path, _ = start(locked, world, "claude")
+    now += timedelta(seconds=30)
+    headers = bearer(machines.keys[0])
+    assert locked.post(KIT + "/beat", headers=headers, json={"state": "running"}).is_success
+    now += timedelta(minutes=16)
+    runs.sweep(db, get_settings())
+    runs.sweep(db, get_settings())
+    data = locked.get(path, headers=world.alice).json()
+    assert (data["status"], data["reason"]) == ("failed", "machine_lost")
+    assert data["spentMicrousd"] == 3966 + 126912
+    assert locked.get(KIT, headers=headers).status_code == 401
+    assert machines.killed == [path.split("/")[-1]]
+
+
+def test_key_covers_final_save(locked: TestClient, world: World, db: Session) -> None:
+    start(locked, world, "claude")
+    key = db.scalars(select(PlaceKey).join(AgentRun, AgentRun.key_id == PlaceKey.id)).one()
+    assert key.expires_at - key.created_at == timedelta(
+        hours=get_settings().agent_machine_max_hours, seconds=60
+    )
+
+
+def test_no_start_without_first_stretch(
+    locked: TestClient,
+    world: World,
+    db: Session,
+    machines: Machines,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(get_settings(), "agent_daily_cap_cents", 1)
+    db.add(AgentCharge(kind="judge", provider="modal", reserved_microusd=6035))
+    db.commit()
+    options = locked.get(root(world) + "/options", headers=world.alice).json()["options"]
+    assert next(o for o in options if o["route"] == "claude")["reason"] == "daily_cap"
+    response = locked.post(root(world) + "/runs", headers=world.alice, json={"route": "claude"})
+    assert response.status_code == 409 and response.json()["code"] == "daily_cap"
+    assert not machines.keys and not db.scalar(select(AgentRun.id))
+
+
+def test_hosted_restore(
+    locked: TestClient, world: World, db: Session, machines: Machines, storage: S3Storage
+) -> None:
+    locked.app.dependency_overrides[get_storage] = lambda: storage  # type: ignore[attr-defined]
+    path, _ = start(locked, world, "claude")
+    headers = bearer(machines.keys[-1])
+    locked.post(KIT + "/save", headers=headers, json={"sizeBytes": 4}).raise_for_status()
+    saved = f"places/{world.place}/agent/work/{path.split('/')[-1]}"
+    storage.put_object(saved, b"work", "application/octet-stream")
+    locked.post(
+        KIT + "/beat", headers=headers, json={"state": "paused", "reason": "plan_limit"}
+    ).raise_for_status()
+    start(locked, world, "claude")
+    assert machines.restores == [None, saved]
+
+
+def test_hosted_ledger_is_server_owned(
+    locked: TestClient, world: World, db: Session, machines: Machines
+) -> None:
+    path, _ = start(locked, world, "claude")
+    charge = db.scalars(select(AgentCharge)).one()
+    url = path + "/charges"
+    request = {
+        "id": str(uuid4()),
+        "kind": "machine",
+        "provider": "modal",
+        "units": {"coreSeconds": 1, "gibSeconds": 1},
+    }
+    assert locked.post(url, headers=RUNNER, json=request).status_code == 403
+    assert (
+        locked.patch(url + "/" + str(charge.id), headers=RUNNER, json={"unknown": True}).status_code
+        == 403
+    )
+    db.refresh(charge)
+    assert charge.state == "reserved"
+
+
+def test_lost_machine_bills_until_retry_succeeds(
+    locked: TestClient,
+    world: World,
+    db: Session,
+    machines: Machines,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = utcnow()
+    monkeypatch.setattr(runs, "utcnow", lambda: now)
+    path, _ = start(locked, world, "claude")
+    machines.fail = True
+    now += timedelta(minutes=16)
+    runs.sweep(db, get_settings())
+    assert locked.get(KIT, headers=bearer(machines.keys[0])).status_code == 401
+    machines.fail = False
+    now += timedelta(minutes=1)
+    runs.sweep(db, get_settings())
+    now += timedelta(minutes=1)
+    runs.sweep(db, get_settings())
+    assert locked.get(path, headers=world.alice).json()["spentMicrousd"] == 134844
+    assert machines.killed == [path.split("/")[-1]]

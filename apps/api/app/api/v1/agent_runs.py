@@ -144,7 +144,7 @@ def terminal(
     if run.route != "claude" or run.status != "running" or not run.sandbox_id or not adapter:
         raise ConflictError("Terminal unavailable", code="not_ready")
     try:
-        return s.TerminalLink(url=adapter.terminal(run.sandbox_id))
+        return s.TerminalLink(url=adapter.terminal_link(run, owner_id=owner))
     except Exception:
         raise ConflictError("Terminal unavailable", code="machine_lost") from None
 
@@ -158,7 +158,10 @@ def claim_run(scene_id: UUID, run_id: UUID, db: DbSession, settings: SettingsDep
 def reserve_charge(
     scene_id: UUID, run_id: UUID, value: s.ChargeReserve, db: DbSession, settings: SettingsDep
 ) -> s.ChargeReserved:
-    return agent_runs.reserve(db, settings, agent_runs.locked(db, scene_id, run_id), value)
+    run = agent_runs.locked(db, scene_id, run_id)
+    if run.route == "claude" and value.kind == "machine":
+        raise ForbiddenError("The API accounts for hosted machine time")
+    return agent_runs.reserve(db, settings, run, value)
 
 
 @router.patch(one + "/charges/{charge_id}", dependencies=service, status_code=204)
@@ -230,9 +233,7 @@ def beat(run: KeyRun, value: s.RunBeat, db: DbSession, settings: SettingsDep) ->
         agent_runs.check_enabled(db, settings, run)
     except ConflictError:
         return s.BeatReply(stop=True, reason="agent_disabled")
-    run.heartbeat_at = utcnow()
-    if run.route != "ours" and value.state == "paused":
-        agent_runs.finish(db, run, "paused", value.reason)
+    agent_runs.heartbeat(db, settings, run, value)
     db.commit()
     return s.BeatReply(
         stop=run.status not in LIVE_STATUSES, reason=cast(s.RunReason | None, run.reason)

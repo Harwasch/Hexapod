@@ -1,8 +1,11 @@
 """Customer run lifecycle. Lock places before runs, then the budget and credit."""
 
 import logging
+from collections.abc import Callable
 from datetime import timedelta
-from typing import Protocol, get_args
+from importlib import import_module
+from importlib.util import find_spec
+from typing import Protocol, cast, get_args
 from uuid import UUID, uuid4
 
 from sqlalchemy import Select, event, func, or_, select, update
@@ -26,17 +29,31 @@ log = logging.getLogger(__name__)
 
 
 class Machines(Protocol):
-    """The runner and hosted machine adapters. Killing an absent sandbox succeeds."""
+    """Hosted Claude boundary implemented by piece 4's agent_machines module."""
 
-    def spawn(self, scene_id: UUID, run_id: UUID) -> None: ...
-    def start_claude(
-        self, scene_id: UUID, run_id: UUID, place_key: str, save_key: str | None
+    def start_machine(
+        self,
+        run: AgentRun,
+        *,
+        settings: Settings,
+        place_key: str,
+        worldops_url: str,
+        storage: ObjectStorage,
     ) -> str: ...
-    def terminal(self, sandbox_id: str) -> str: ...
-    def kill(self, sandbox_id: str) -> None: ...
+    def terminal_link(self, run: AgentRun, *, owner_id: UUID) -> str: ...
+    def stop_machine(self, sandbox_id: str) -> None: ...
 
 
-machines: Machines | None = None
+# The hosted adapter ships separately. An API without it offers no hosted terminal.
+machines: Machines | None = (
+    cast(Machines, import_module("app.services.agent_machines"))
+    if find_spec("app.services.agent_machines")
+    else None
+)
+spawn_ours: Callable[[UUID, UUID], None] | None = None
+# Match machine.lifetime's allowance for a temporary API outage and its final save.
+BEAT_GRACE = timedelta(minutes=15)
+FINAL_SAVE = timedelta(seconds=60)
 
 
 def offered(settings: Settings, owner_id: UUID) -> bool:
@@ -71,6 +88,7 @@ def options(db: Session, settings: Settings, place: Scene) -> s.RunOptions:
     )
     allowance = max(0, settings.agent_own_ai_runs_per_month - (used or 0))
     common: s.Unavailable | None = None
+    daily = money.daily_left(db, settings)
     if not offered(settings, owner):
         common = "not_offered"
     elif not place.agent_enabled:
@@ -79,15 +97,19 @@ def options(db: Session, settings: Settings, place: Scene) -> s.RunOptions:
         select(AgentRun.id).where(AgentRun.scene_id == place.id, AgentRun.status.in_(LIVE_STATUSES))
     ):
         common = "run_live"
-    elif money.daily_left(db, settings) <= 0:
+    elif daily <= 0:
         common = "daily_cap"
     routes = []
     for route in get_args(s.RunRoute):
         left = builds if route == "ours" else allowance
         reason = common
+        if not reason and route == "claude" and daily < money.machine_interval_cost():
+            reason = "daily_cap"
         if not reason and left == 0:
             reason = "plan_required" if route == "ours" else "allowance_used"
-        if not reason and route != "computer" and machines is None:
+        if not reason and (
+            (route == "claude" and machines is None) or (route == "ours" and spawn_ours is None)
+        ):
             reason = "not_ready"
         routes.append(s.RouteOption(route=route, available=not reason, reason=reason, left=left))
     return s.RunOptions(options=routes)
@@ -132,7 +154,7 @@ def locked(db: Session, scene_id: UUID, run_id: UUID) -> AgentRun:
     return row
 
 
-def _issue(db: Session, run: AgentRun) -> str:
+def _issue(db: Session, run: AgentRun, settings: Settings) -> str:
     if run.key_id:
         place_keys.revoke(db, scene_id=run.scene_id, key_id=run.key_id)
     row, key = place_keys.issue(
@@ -140,6 +162,7 @@ def _issue(db: Session, run: AgentRun) -> str:
         owner_id=run.owner_id,
         scene_id=run.scene_id,
         label="Modeling run",
+        ttl=timedelta(hours=settings.agent_machine_max_hours) + FINAL_SAVE,
         scopes=["place:read", "model:propose"],
     )
     run.key_id = row.id
@@ -147,9 +170,9 @@ def _issue(db: Session, run: AgentRun) -> str:
 
 
 def _spawn(scene_id: UUID, run_id: UUID) -> None:
-    if machines is not None:
+    if spawn_ours is not None:
         try:
-            machines.spawn(scene_id, run_id)
+            spawn_ours(scene_id, run_id)
         except Exception:
             log.warning("Runner dispatch failed for %s, still queued", run_id)
 
@@ -205,12 +228,18 @@ def create(
             credit.state = "held"
             run.credit_id = credit.id
     else:
-        key = _issue(db, run)
+        key = _issue(db, run, settings)
         run.started_at = utcnow()
         run.status = "running" if route == "computer" else "starting"
     db.add(run)
     try:
+        if route == "claude":
+            db.flush()
+            money.reserve_machine(db, settings, run)
         db.commit()
+    except ConflictError:
+        db.rollback()
+        raise
     except IntegrityError as exc:
         db.rollback()
         if (
@@ -231,10 +260,19 @@ def create(
             .order_by(AgentRun.ended_at.desc())
             .limit(1)
         )
+        # The restore input belongs to the previous run. Never flush it over a
+        # save already made by the new machine while it is starting.
+        db.expunge(run)
         db.commit()
         try:
-            sandbox = machines.start_claude(
-                scene_id, run.id, key, previous if _saved(storage, previous) else None
+            if _saved(storage, previous):
+                run.save_key = previous
+            sandbox = machines.start_machine(
+                run,
+                settings=settings,
+                place_key=key,
+                worldops_url=settings.public_api_base.rstrip("/") + "/api/v1/mcp",
+                storage=storage,
             )
         except Exception:
             run = locked(db, scene_id, run.id)
@@ -256,25 +294,27 @@ def claim(db: Session, settings: Settings, run: AgentRun) -> s.RunClaimed:
     if run.route != "ours" or run.status != "queued":
         raise ConflictError("Run is not queued", code=run.reason or "not_ready")
     check_enabled(db, settings, run)
-    key = _issue(db, run)
+    key = _issue(db, run, settings)
     run.status = "starting"
     run.heartbeat_at = utcnow()
     db.commit()
     return s.RunClaimed(place_key=key)
 
 
-def _kill(db: Session, run_id: UUID, sandbox: str) -> None:
+def _kill(db: Session, scene_id: UUID, run_id: UUID, sandbox: str) -> None:
     if machines is None:
         return
     try:
-        machines.kill(sandbox)
+        machines.stop_machine(sandbox)
+        stopped = utcnow()
         with Session(db.get_bind()) as cleanup:
-            cleanup.execute(
-                update(AgentRun)
-                .where(AgentRun.id == run_id, AgentRun.sandbox_id == sandbox)
-                .values(sandbox_id=None)
-            )
-            cleanup.commit()
+            run = locked(cleanup, scene_id, run_id)
+            if run.sandbox_id == sandbox:
+                money.bill_stop_delay(cleanup, run, stopped)
+                run.sandbox_id = None
+                cleanup.commit()
+    except NotFoundError:
+        return
     except Exception:
         log.warning("Sandbox cleanup pending for %s", run_id)
 
@@ -287,8 +327,8 @@ def _committed(db: Session) -> None:
 def _released(db: Session, transaction: SessionTransaction) -> None:
     # Release our connection before cleanup needs one, even with a pool of one.
     if transaction.parent is None:
-        for run_id, sandbox in db.info.pop("committed_kills", []):
-            _kill(db, run_id, sandbox)
+        for scene_id, run_id, sandbox in db.info.pop("committed_kills", []):
+            _kill(db, scene_id, run_id, sandbox)
 
 
 def _rolled_back(db: Session) -> None:
@@ -304,13 +344,15 @@ def _after_commit(db: Session, run: AgentRun) -> None:
         event.listen(db, "after_commit", _committed)
         event.listen(db, "after_transaction_end", _released)
         event.listen(db, "after_rollback", _rolled_back)
-    db.info["agent_kills"].append((run.id, run.sandbox_id))
+    db.info["agent_kills"].append((run.scene_id, run.id, run.sandbox_id))
 
 
 def finish(db: Session, run: AgentRun, status: str, reason: str | None) -> None:
     if run.status not in LIVE_STATUSES:
         return
     run.status, run.reason, run.ended_at = status, reason, utcnow()
+    if run.route == "claude":
+        money.bill_machine(db, run, run.ended_at, final=True)
     if run.key_id:
         place_keys.revoke(db, scene_id=run.scene_id, key_id=run.key_id)
     if run.credit_id:
@@ -319,7 +361,7 @@ def finish(db: Session, run: AgentRun, status: str, reason: str | None) -> None:
             if reason == "cap_reached":
                 credit.state = "spent"
             elif credit.state == "held" or (
-                reason in ("machine_lost", "provider_error") and run.last_version is None
+                reason in ("machine_lost", "provider_error", "refusal") and run.last_version is None
             ):
                 credit.state = "available"
     _after_commit(db, run)
@@ -392,6 +434,22 @@ def reserve(
     return answer
 
 
+def heartbeat(db: Session, settings: Settings, run: AgentRun, value: s.RunBeat) -> None:
+    now = utcnow()
+    if run.route != "ours" and value.state in ("paused", "done"):
+        finish(db, run, value.state, value.reason)
+        return
+    if run.route == "claude" and money.bill_machine(db, run, now, final=False):
+        try:
+            money.reserve_machine(db, settings, run)
+        except ConflictError as exc:
+            if exc.code not in ("cap_reached", "daily_cap"):
+                raise
+            finish(db, run, "done", exc.code)
+            return
+    run.heartbeat_at = now
+
+
 def sweep(db: Session, settings: Settings) -> None:
     """One pass. Claim each retry under the run lock before dispatching it."""
     db.execute(
@@ -426,6 +484,8 @@ def sweep(db: Session, settings: Settings) -> None:
                 or not offered(settings, run.owner_id)
             ):
                 finish(db, run, "cancelled", "agent_disabled")
+            elif run.route == "claude" and silent >= BEAT_GRACE:
+                finish(db, run, "failed", "machine_lost")
             elif now - run.created_at >= timedelta(hours=settings.agent_machine_max_hours):
                 finish(db, run, "done", "max_age")
             elif run.route == "ours" and run.started_at is None and silent >= timedelta(minutes=1):
@@ -433,8 +493,10 @@ def sweep(db: Session, settings: Settings) -> None:
                     place_keys.revoke(db, scene_id=scene_id, key_id=run.key_id)
                 run.status, run.heartbeat_at = "queued", now
                 dispatch = True
-            elif run.status != "queued" and silent >= timedelta(
-                minutes=settings.agent_machine_idle_min
+            elif (
+                run.route != "claude"
+                and run.status != "queued"
+                and silent >= timedelta(minutes=settings.agent_machine_idle_min)
             ):
                 if run.route == "ours" or run.status == "starting":
                     finish(db, run, "failed", "machine_lost")
