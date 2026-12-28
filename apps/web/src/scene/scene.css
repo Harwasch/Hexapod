@@ -1367,15 +1367,23 @@ article h3 > svg {
 .scan-status li[data-state="current"] svg {
   color: #91bcff;
 }
-/* Room for Events beside it: a finished step is its tick. */
+/* Room for Events beside it: a finished step is its tick, a later one waits. */
 @media (max-width: 1500px) {
   .scan-status li[data-state="done"] {
     gap: 0;
     font-size: 0;
   }
+  .scan-status li[data-state="next"] {
+    display: none;
+  }
+}
+@media (max-width: 1200px) {
+  .scan-status {
+    left: 16px;
+    transform: none;
+  }
 }
 @media (max-width: 1000px) {
-  .scan-status li[data-state="next"],
   .scan-status li[data-state="done"] {
     display: none;
   }
