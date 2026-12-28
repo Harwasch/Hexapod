@@ -81,9 +81,18 @@ Table `agent_credits`: `id, owner_id, source (plan|purchase|grant), reference (u
 | `GET /runs`, `GET /runs/{run}`              | owner                 | state, spend, versions; polled every 2 s                |
 | `DELETE /runs/{run}`                        | owner                 | cancels                                                 |
 | `POST /runs/{run}/terminal`                 | owner, route `claude` | a short-lived direct link to the machine, never logged  |
-| `POST /runs/{run}/save`                     | that run's place key  | presigned PUT for the work folder, 200 MB at most       |
-| `POST /runs/{run}/beat`                     | that run's place key  | heartbeat and state; answers whether to stop            |
 | `POST /runs/{run}/charges`, `PATCH .../{c}` | runner service key    | reserve before a paid call, settle after it             |
+
+A run's own place key uses three routes that name neither the place nor the run. The API finds the run from the key,
+so a key can't name another run. A key made by hand has no run and gets 404 `no_run`.
+
+| Route                  | Does                                                |
+| ---------------------- | --------------------------------------------------- |
+| `GET /agent/run`       | the run's id, route, status, reason, cap and spend  |
+| `POST /agent/run/save` | a presigned PUT for the work folder, 200 MB at most |
+| `POST /agent/run/beat` | heartbeat and state; answers whether to stop        |
+
+A revoked key gets 401 on all three, which the kit treats as "stop".
 
 - New owner routes go in `CUSTOMER_ROUTES` with a signed-in test each. The runner gets its own service scope
   (`agent-runner` in `SERVICE_SCOPES`) that reaches only the charges and state of a run, never scans or accounts.
@@ -114,7 +123,8 @@ Plain Python 3.12, installable alone, with no secrets and no code from the API. 
 - `worldops pull`: training photos, depth, poses, photo mesh and current model into `./training` and `./scene.json`.
 - `worldops check`: renders the scene at training cameras with the judge's renderer and metrics, side by side PNGs.
 - `worldops propose`: validates and sends `scene.json` with its meshes. Meshes never pass through a model's context.
-- `worldops feedback`, `worldops log "..."`, `worldops save`, `worldops status`.
+- `worldops feedback`, `worldops log "..."`, `worldops save`, `worldops status`. With a key that has no run, `save` and
+  `status` say so and the other commands still work.
 - Reads `WORLDOPS_PLACE_KEY` and `WORLDOPS_URL`. Never prints the key.
 - Ships `AGENTS.md` and `CLAUDE.md` with the goal, the file format, what the judge measures and the tools. They set
   the goal and the facts and leave the method to the agent.
