@@ -1,7 +1,7 @@
 import type { devices } from "../devices";
 import type { Sensor } from "../room";
 import type { Snapshot } from "../store";
-import type { Span } from "./axis";
+import type { Axis, Span } from "./axis";
 
 const PHONES = ["#ffb400", "#ff8f5c", "#f2d06b"];
 const CAMERAS = ["#5898ff", "#2fc4b2", "#b18cff", "#e07fb0", "#8fcf6a"];
@@ -68,4 +68,18 @@ export function lanes(
   else if (rest.length)
     out.unshift({ id: "scan", name: "Scan", phone: true, tint: "#ffb400", spans: rest });
   return out.filter((l) => l.spans.length > 0);
+}
+
+/** The least a device's stretch takes on screen, px: a minute's scan in a whole camera day. */
+export const SHORT = 7;
+
+/** The end of the short stretch drawn at `x`, where all of it has been seen, if one is. */
+export function shortAt(lanes: Lane[], axis: Axis, wide: number, x: number) {
+  for (const { spans } of lanes)
+    for (const { start, end } of spans) {
+      const a = axis.toX(start) * wide;
+      const b = axis.toX(end) * wide;
+      if (b - a < SHORT && Math.abs((a + b) / 2 - x) <= SHORT / 2 + 1) return end;
+    }
+  return undefined;
 }

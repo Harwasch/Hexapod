@@ -98,6 +98,21 @@ test("pointing at a scan shows the room as it was photographed", async ({ page }
   await shot(page, "line-picture", true);
 });
 
+test("a short scan inside a camera's day is snapped to, and shows its options", async ({
+  page,
+}) => {
+  const { scans } = await open(page, 1440, 850, { short: true });
+  const scan = scans.at(-1)!;
+  const axis = JSON.parse((await track(page).getAttribute("data-axis"))!) as number[][];
+  const at = Date.parse(scan.startedAt);
+  const [t0, t1, x0, x1] = axis.find((s) => at >= s[0]! && at <= s[1]!)!;
+  const box = (await track(page).boundingBox())!;
+  const x = box.x + box.width * (x0! + ((at - t0!) / (t1! - t0!)) * (x1! - x0!));
+  await page.mouse.click(x + 3, box.y + 44);
+  await expect(stage(page)).toHaveAttribute("data-at", String(Date.parse(scan.stoppedAt)));
+  await expect(page.getByRole("button", { name: "Scan options" })).toBeVisible();
+});
+
 test("what the line shows is this browser's choice", async ({ page }) => {
   await open(page, 1440, 850);
   await page.getByRole("button", { name: "What the line shows" }).click();

@@ -29,7 +29,7 @@ async function keyframe(page: Page, k: number) {
 }
 
 /** Four days of one phone and two cameras, with camera and people events. */
-export async function days(page: Page, options: { track?: boolean } = {}) {
+export async function days(page: Page, options: { track?: boolean; short?: boolean } = {}) {
   const base = await place(page, { stopped: !options.track, track: options.track });
   const { sensor, iso, state } = base;
   const noon = new Date().setHours(12, 0, 0, 0) - DAY;
@@ -49,6 +49,7 @@ export async function days(page: Page, options: { track?: boolean } = {}) {
     stoppedAt: iso(at + minutes * MIN),
   });
   const scans = [scan(noon - 13 * DAY, 1.5), scan(noon - 7 * DAY, 2), scan(noon, 90)];
+  if (options.short) scans.push(scan(noon + 150 * MIN, 0.5));
   if (options.track) scans.push({ ...base.scans[1]!, stoppedAt: null as unknown as string });
   const span = (at: number, hours: number) => ({
     start: iso(at),

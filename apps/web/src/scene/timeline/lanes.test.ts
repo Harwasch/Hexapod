@@ -2,7 +2,8 @@ import { expect, test } from "vitest";
 import { devices } from "../devices";
 import type { Sensor } from "../room";
 import type { Snapshot } from "../store";
-import { lanes, tints } from "./lanes";
+import { axis } from "./axis";
+import { lanes, shortAt, tints } from "./lanes";
 import { photoAt, turns } from "./usePicture";
 
 const sensor = (id: string, name: string, color = 0x4389ff): Sensor =>
@@ -55,4 +56,21 @@ test("a photo is turned the way the phone was held", () => {
   expect(turns(roll(90))).toBe(3);
   expect(turns(roll(-90))).toBe(1);
   expect(turns(roll(180))).toBe(2);
+});
+
+test("a minute's scan inside a camera's day can still be hit", () => {
+  const hour = 3_600_000;
+  const spans = [{ start, end: start + 10 * hour }];
+  const line = axis(spans, spans[0]!);
+  const short = { start: start + 5 * hour, end: start + 5 * hour + 60_000 };
+  const rows = [spans, [short]].map((s, i) => ({
+    id: String(i),
+    name: "",
+    phone: i === 1,
+    tint: "",
+    spans: s,
+  }));
+  const x = line.toX(short.start) * 1000;
+  expect(shortAt(rows, line, 1000, x + 3)).toBe(short.end);
+  expect(shortAt(rows, line, 1000, x + 12)).toBeUndefined();
 });

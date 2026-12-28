@@ -12,7 +12,7 @@ import { Above } from "./Above";
 import type { Axis } from "./axis";
 import type { Geometry } from "./geometry";
 import { DeviceIcon, MarkIcon } from "./icons";
-import type { Lane } from "./lanes";
+import { SHORT, shortAt, type Lane } from "./lanes";
 import { place, ROWS, type Fan, type Mark, type Placed, type Row } from "./marks";
 import { clock, day } from "./times";
 
@@ -108,10 +108,12 @@ function draw(
         const to = Math.min(span.end, s.t1);
         if (to < from) continue;
         const scale = (x1 - x0) / (s.t1 - s.t0);
+        const whole = from === span.start && to === span.end;
+        const more = whole ? Math.max(0, SHORT - (to - from) * scale) / 2 : 0;
         both((past) =>
           round(
-            x0 + (from - s.t0) * scale,
-            x0 + (to - s.t0) * scale,
+            x0 + (from - s.t0) * scale - more,
+            x0 + (to - s.t0) * scale + more,
             g.laneY(i) - g.lane / 2,
             g.lane,
             1 + (g.lane / 2 - 1) * e,
@@ -250,11 +252,14 @@ export function Strip({
     }
     return best;
   };
+  const timeAt = (x: number) => {
+    const along = clamp(x, 0, width) + left;
+    return shortAt(lanes, axis, wide, along) ?? axis.toT(along / wide);
+  };
   const scrub = (x: number) => {
     const mark = near(x);
     if (mark) return onSeek(mark.t, mark);
-    const share = (clamp(x, 0, width) + left) / wide;
-    onSeek(share >= 0.999 ? null : axis.toT(share));
+    onSeek((clamp(x, 0, width) + left) / wide >= 0.999 ? null : timeAt(x));
   };
 
   const hands = useRef(new Map<number, number>());
@@ -312,8 +317,7 @@ export function Strip({
       if (event.pointerType !== "mouse" || play || over.closest(".mark, .fan, .above")) return;
       if (over.closest(".knob")) setPoint(null);
       else {
-        const t = axis.toT((clamp(x, 0, width) + left) / wide);
-        setPoint({ x: clamp(x, 0, width), y: 0, t });
+        setPoint({ x: clamp(x, 0, width), y: 0, t: timeAt(x) });
       }
       return;
     }

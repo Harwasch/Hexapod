@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { isCamera } from "../devices";
 import type { Activity } from "../progress";
 import type { Sensor } from "../room";
-import type { Span } from "./axis";
+import { merge, PAUSE_MS, type Span } from "./axis";
 
 const TICK_MS = 1000;
 /** A camera quiet for longer than this was off in between. */
@@ -39,10 +39,17 @@ export function useSeen(sensors: Sensor[], activity: Activity | null) {
   return useMemo(() => {
     const all = new Map(here);
     for (const { id, spans } of activity?.sensors ?? [])
-      all.set(id, [
-        ...spans.map((s) => ({ start: Date.parse(s.start), end: Date.parse(s.end) })),
-        ...(all.get(id) ?? []),
-      ]);
+      all.set(
+        id,
+        // The two overlap, or miss each other by the server's last note.
+        merge(
+          [
+            ...spans.map((s) => ({ start: Date.parse(s.start), end: Date.parse(s.end) })),
+            ...(all.get(id) ?? []),
+          ],
+          PAUSE_MS,
+        ),
+      );
     return all;
   }, [here, activity]);
 }
