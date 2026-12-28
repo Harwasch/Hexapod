@@ -60,7 +60,7 @@ if modal.is_local():
             .add_local_dir(ROOT / "tools/captures", "/opt/captures", ignore=IGNORE)
         )
 
-    tools = base.pip_install("numpy==2.5.3", *PINS)
+    tools = base.pip_install("numpy==2.5.3", "open3d-cpu==0.19.0", *PINS)
     build_image, build_cpu_image = _code(tools), _code(without_gpu(tools))
     score_image = _code(
         modal.Image.debian_slim("3.12")
@@ -108,6 +108,11 @@ VARIANTS = {
         "true_scale": True,
         "point_spacing": 4,
     },
+    # The same depth maps, but the surface built in four areas side by side, or averaged in a
+    # grid (photo_surface.py), where two or three photos must agree.
+    "areas": {**CURRENT, "areas": 4},
+    "fused": {**CURRENT, "surface": "fused"},
+    "fused3": {**CURRENT, "surface": "fused", "fused_photos": 3},
     # No photo depth: the phone's LiDAR surface, painted with the photos. CPU only.
     "quick": {"fill_lidar": True, "refine": False, "true_scale": True, "surface": "lidar"},
     # Focus area on the same photos and cameras: the whole room then cropped, or only the
@@ -679,14 +684,16 @@ def _build(volume_id, variants):
             "steps": steps,
             "surface": mesh_lods.ply_faces(work / "high.ply"),
             "metrics": dict(outcome.metrics),
-            "log": [line for line in ctx.seen if line.startswith(("lidar fill", "focus:"))],
+            "log": [line for line in ctx.seen if line.startswith(LOGGED)],
         }
         shutil.rmtree(work)
         print(name, json.dumps(results[name]), flush=True)
     return results
 
 
-BUILD = {"timeout": 3 * 3600, "retries": 0, "single_use_containers": True}
+LOGGED = ("lidar fill", "focus:", "fused surface", "areas")
+#: Twice the longest forecast, so that one run cannot cost more than about $2.
+BUILD = {"timeout": 90 * 60, "retries": 0, "single_use_containers": True}
 build = app.function(
     image=build_image, gpu="L4", cpu=8, memory=32768, ephemeral_disk=524288, name="build", **BUILD
 )(_build)
@@ -770,7 +777,9 @@ def score(volume_id, variants, draw=True):
         return colour, depth
 
     rows = {
-        name: {"all": [], "both": [], "cover": [], "gap": [], "hit": [], "ratio": []}
+        name: {
+            k: [] for k in ("all", "both", "edge", "cover", "gap", "hit", "ratio", "lost", "extra")
+        }
         for name in variants
     }
     pictures = []
@@ -798,11 +807,16 @@ def score(volume_id, variants, draw=True):
         drawn = {v: render(v, origin, directions) for v in variants}
         shared = np.logical_and.reduce([np.isfinite(d) for _, d in drawn.values()])
         stem = Path(name).stem
-        truth = None
+        truth = edge = None
         if f"{stem}.depth" in lidar:
             raw = lidar[f"{stem}.depth"].astype(np.float32)
             sure = (lidar[f"{stem}.confidence"] >= 2) & (raw > 0.15) & (raw < 4)
             truth = cv2.resize(np.where(sure, raw, 0), size, interpolation=cv2.INTER_NEAREST)
+            # Outlines of things, from the phone alone so that no variant defines them.
+            box = np.ones((3, 3), np.uint8)
+            jump = (cv2.dilate(raw, box) > 1.1 * cv2.erode(raw, box)) & (raw > 0.15) & (raw < 4)
+            wide = cv2.dilate(jump.astype(np.uint8), box)
+            edge = cv2.resize(wide, size, interpolation=cv2.INTER_NEAREST) > 0
         for variant, (colour, depth) in drawn.items():
             row = rows[variant]
             error = ((colour - photo) ** 2).mean(-1)
@@ -810,8 +824,13 @@ def score(volume_id, variants, draw=True):
             if shared.any():
                 row["both"].append(-10 * np.log10(error[shared].mean() / 65025))
             row["cover"].append(np.isfinite(depth).mean())
+            if edge is not None and edge.any():
+                row["edge"].append(-10 * np.log10(error[edge].mean() / 65025))
             if truth is not None:
                 known = truth > 0
+                if known.any():
+                    row["lost"].append((depth[known] > truth[known] + 0.1).mean())
+                    row["extra"].append((depth[known] < truth[known] - 0.1).mean())
                 gap = np.abs(depth - truth)[known]
                 if not gap.size:
                     continue
@@ -832,6 +851,10 @@ def score(volume_id, variants, draw=True):
             "frames": [
                 [round(float(p), 1), round(float(c), 2)] for p, c in zip(r["all"], r["cover"])
             ],
+            # Around outlines; and how much of what the LiDAR saw is missing or in front.
+            "psnrEdges": round(float(np.mean(r["edge"])), 2) if r["edge"] else None,
+            "lost": round(float(np.mean(r["lost"])), 4) if r["lost"] else None,
+            "extra": round(float(np.mean(r["extra"])), 4) if r["extra"] else None,
             "covered": round(float(np.mean(r["cover"])), 4),
             "lidarMedianMm": round(1000 * float(np.mean(r["gap"])), 1) if r["gap"] else None,
             "lidarRatio": round(float(np.median(r["ratio"])), 4) if r["ratio"] else None,

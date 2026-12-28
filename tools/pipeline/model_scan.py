@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,8 @@ import focus_region
 import lidar_surface
 import live
 import live_payload
+import photo_surface
+import sfm
 from contracts import StageContext, StageOutcome
 
 #: An optional input of the mesh stage: OpenMVS depth maps, already estimated.
@@ -214,6 +217,9 @@ def openmvs(
     if focus is not None:
         poses, near = _around(ctx, focus, measured)
     quick = ctx.param("surface", "photos") == "lidar"
+    # The bench's two other surface steps (photo_surface.py).
+    fused = ctx.param("surface", "photos") == "fused"
+    areas = 1 if fused or quick else int(ctx.param("areas", 1))
     if quick and (given or not ctx.has_input(fill_depth.LIDAR)):
         raise ValueError("a LiDAR surface needs the phone's LiDAR, and no depth maps")
     fill = fill and not quick
@@ -226,23 +232,23 @@ def openmvs(
         )
     estimated = len(mesh)
     if not quick:
-        mesh.append([*densify, "--fusion-mode", "1"] if fill or given else densify)
-    if fill or given:
+        mesh.append([*densify, "--fusion-mode", "1"] if fill or given or fused else densify)
+    if (fill or given) and not fused:
         # Saved depth maps are loaded, not estimated again, and must not be filtered a
         # second time: the filter would compare filled pixels with their own neighbours.
         mesh.append([*densify, "--geometric-iters", "0", "--postprocess-dmaps", "0"])
-    if not quick:
-        mesh.append(
-            [
-                "ReconstructMesh",
-                "dense.mvs",
-                "-o",
-                "surface.mvs",
-                *(["--target-face-num", str(ceiling)] if ceiling else []),
-                *(["--min-point-distance", str(float(spacing))] if spacing else []),
-                *no_gpu(ctx),
-            ]
-        )
+    reconstruct = [
+        "ReconstructMesh",
+        "scene.mvs" if fused else "dense.mvs",
+        "-o",
+        "surface.mvs",
+        *(["--mesh-file", "fused.ply"] if fused else []),
+        *(["--target-face-num", str(ceiling)] if ceiling else []),
+        *(["--min-point-distance", str(float(spacing))] if spacing else []),
+        *no_gpu(ctx),
+    ]
+    if not quick and areas == 1:
+        mesh.append(reconstruct)
     if refine and not quick:
         mesh.append(
             [
@@ -269,6 +275,14 @@ def openmvs(
         else:
             # The depth maps came first, so the repeated undistortion is not a step back.
             _progress(ctx, "mesh", max(index, estimated) if given else index, len(mesh))
+            if command is reconstruct and fused:
+                made = photo_surface.build(
+                    dense,
+                    dense / "fused.ply",
+                    voxel=float(ctx.param("fused_voxel_m", photo_surface.VOXEL_M)),
+                    photos=float(ctx.param("fused_photos", photo_surface.MIN_PHOTOS)),
+                )
+                ctx.log(f"fused surface: {json.dumps(made)}")
             ctx.run(command if index == 0 else [*command, "--max-threads", threads])
             if index == 0:
                 _say_no_points(dense / "sparse")
@@ -276,6 +290,11 @@ def openmvs(
             with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
                 report = fill_depth.fill(dense, ctx.input("poses"), lidar, measured)
             ctx.log(f"lidar fill: {json.dumps(report)}")
+    if areas > 1:
+        _in_areas(ctx, reconstruct, areas)
+    if fused:
+        photo_surface.tidy(dense / "surface.ply")
+        (dense / "scene.mvs").replace(dense / "dense.mvs")
     if quick:
         built = lidar_surface.build(
             ctx.input("poses"),
@@ -311,6 +330,29 @@ def openmvs(
         ]
     )
     return ctx.work_dir / "atlas.obj"
+
+
+def _in_areas(ctx: StageContext, command: list[str], count: int) -> None:
+    """`command` (ReconstructMesh) once per area, side by side, then one `surface.ply`."""
+    dense = ctx.work_dir
+    points = sfm.read_points3d(ctx.input("poses") / "points3D.bin").xyz
+    boxes = photo_surface.areas(points, count)
+    ceiling = int(ctx.param("surface_triangles", 0))
+    threads = max(1, int(ctx.param("threads", 4)) // count)
+
+    def one(number: int) -> None:
+        (dense / f"area{number}.txt").write_text(photo_surface.region(boxes[number], points))
+        own = [f"area{number}.mvs" if part == "surface.mvs" else part for part in command]
+        if ceiling:
+            own[own.index(str(ceiling))] = str(ceiling // count)
+        roi = ["--import-roi-file", f"area{number}.txt", "--integrate-only-roi", "1"]
+        ctx.run([*own, *roi, "--max-threads", str(threads)])
+
+    with ThreadPoolExecutor(count) as pool:
+        list(pool.map(one, range(count)))
+    pieces = [(dense / f"area{n}.ply", box) for n, box in enumerate(boxes)]
+    ctx.log(f"areas: {photo_surface.join(pieces, dense / 'surface.ply')} triangles")
+    photo_surface.tidy(dense / "surface.ply")
 
 
 def _say_no_points(sparse: Path) -> None:
