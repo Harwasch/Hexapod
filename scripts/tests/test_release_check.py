@@ -192,8 +192,8 @@ GLB = b"glTF" + (2).to_bytes(4, "little") + (20).to_bytes(4, "little") + b"12345
 def test_every_shown_model_must_download_whole(api, monkeypatch, capsys, stored, result):
     snapshot = {
         "elements": [
-            {"className": "mesh-lod", "version": 7},
-            {"className": "keyframe", "version": 8},
+            {"class": "mesh-lod", "version": 7},
+            {"class": "keyframe", "version": 8},
         ]
     }
     get, asked = check.Release.get, []

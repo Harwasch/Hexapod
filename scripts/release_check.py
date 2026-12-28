@@ -237,7 +237,7 @@ class Release:
             if status != 200:
                 seen[f"place {status}"] += 1
                 continue
-            shown = [e["version"] for e in data["elements"] if e.get("className") == "mesh-lod"]
+            shown = [e["version"] for e in data["elements"] if e.get("class") == "mesh-lod"]
             for version in sorted(shown):
                 status, content = self.model(f"/scenes/{place['id']}/previews/{version}")
                 # A GLB's header states its own length.
