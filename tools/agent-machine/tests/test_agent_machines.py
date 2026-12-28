@@ -148,3 +148,23 @@ def test_no_link_for_wrong_owner_route_or_state(
     with pytest.raises(service.MachineUnavailableError):
         service.terminal_link(run, owner_id=owner)
     sdk.Sandbox.from_id.assert_not_called()
+
+
+def test_a_machine_that_is_gone_counts_as_stopped(sdk: MagicMock) -> None:
+    class GoneError(Exception):
+        pass
+
+    sdk.exception.NotFoundError = GoneError
+    sandbox = sdk.Sandbox.from_id.return_value
+    sandbox.terminate.side_effect = GoneError
+    service.stop_machine("sb-example")
+    sandbox.terminate.side_effect = RuntimeError
+    with pytest.raises(service.MachineUnavailableError):
+        service.stop_machine("sb-example")
+
+
+def test_our_runner_gets_ids_and_never_a_key(sdk: MagicMock) -> None:
+    scene, run_id = uuid4(), uuid4()
+    service.spawn_ours(scene, run_id)
+    sdk.Function.from_name.assert_called_once_with("agent-cloud", "run_ours")
+    sdk.Function.from_name.return_value.spawn.assert_called_once_with(str(scene), str(run_id))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from time import time
 from typing import TYPE_CHECKING
 from urllib.parse import urlencode, urlsplit
@@ -12,6 +13,9 @@ if TYPE_CHECKING:
     from app.models.agent_run import AgentRun
     from app.storage.base import ObjectStorage
 
+log = logging.getLogger(__name__)
+
+RUNNER = ("agent-cloud", "run_ours")
 APP = "worldops-machines"
 IMAGE = "worldops-machine:v1"
 PORT = 8080
@@ -45,7 +49,7 @@ def start_machine(
     try:
         import modal
 
-        credentials = {"WORLDOPS_PLACE_KEY": place_key}
+        credentials: dict[str, str | None] = {"WORLDOPS_PLACE_KEY": place_key}
         if run.save_key:
             credentials["RESTORE_URL"] = storage.presign_get(run.save_key, expires_in=300)
         age = settings.agent_machine_max_hours * 3600
@@ -72,7 +76,9 @@ def start_machine(
             memory=MACHINE_MEMORY_MIB,
         )
         return str(sandbox.object_id)
-    except Exception:
+    except Exception as exc:
+        # The message could quote the key or the restore link, so only its type is logged.
+        log.warning("Machine for run %s did not start: %s", run.id, type(exc).__name__)
         raise MachineUnavailableError from None
 
 
@@ -104,10 +110,22 @@ def terminal_link(run: AgentRun, *, owner_id: UUID) -> str:
 
 
 def stop_machine(sandbox_id: str) -> None:
-    """For cancellation and the sweeper. Never collect sandbox output."""
-    try:
-        import modal
+    """For cancellation and the sweeper. Never collect sandbox output.
 
+    A machine that is already gone counts as stopped, or the sweeper would retry it forever.
+    """
+    import modal
+
+    try:
         modal.Sandbox.from_id(sandbox_id).terminate()
+    except modal.exception.NotFoundError:
+        pass
     except Exception:
         raise MachineUnavailableError from None
+
+
+def spawn_ours(scene_id: UUID, run_id: UUID) -> None:
+    """Start our own runner (tools/agent-cloud). It claims the run, so it gets no key here."""
+    import modal
+
+    modal.Function.from_name(*RUNNER).spawn(str(scene_id), str(run_id))

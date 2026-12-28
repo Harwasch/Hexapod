@@ -3,9 +3,8 @@
 import logging
 from collections.abc import Callable
 from datetime import timedelta
-from importlib import import_module
 from importlib.util import find_spec
-from typing import Protocol, cast, get_args
+from typing import Protocol, get_args
 from uuid import UUID, uuid4
 
 from sqlalchemy import Select, event, func, or_, select, update
@@ -19,8 +18,8 @@ from app.models.agent_run import LIVE_STATUSES, AgentCredit, AgentRun
 from app.models.base import utcnow
 from app.models.scene import Scene
 from app.schemas import agent_run as s
+from app.services import agent_machines, place_keys
 from app.services import agent_money as money
-from app.services import place_keys
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError, UnauthorizedError
 from app.services.place_keys import PlaceGrant
 from app.storage import ObjectStorage
@@ -29,7 +28,7 @@ log = logging.getLogger(__name__)
 
 
 class Machines(Protocol):
-    """Hosted Claude boundary implemented by piece 4's agent_machines module."""
+    """Hosted Claude boundary, implemented by the agent_machines module."""
 
     def start_machine(
         self,
@@ -44,13 +43,9 @@ class Machines(Protocol):
     def stop_machine(self, sandbox_id: str) -> None: ...
 
 
-# The hosted adapter ships separately. An API without it offers no hosted terminal.
-machines: Machines | None = (
-    cast(Machines, import_module("app.services.agent_machines"))
-    if find_spec("app.services.agent_machines")
-    else None
-)
-spawn_ours: Callable[[UUID, UUID], None] | None = None
+# None without the Modal client: only `computer` works.
+machines: Machines | None = agent_machines if find_spec("modal") else None
+spawn_ours: Callable[[UUID, UUID], None] | None = agent_machines.spawn_ours if machines else None
 # Match machine.lifetime's allowance for a temporary API outage and its final save.
 BEAT_GRACE = timedelta(minutes=15)
 FINAL_SAVE = timedelta(seconds=60)

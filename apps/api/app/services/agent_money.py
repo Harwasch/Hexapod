@@ -11,6 +11,7 @@ from app.config import Settings
 from app.models.agent_run import LIVE_STATUSES, AgentCharge, AgentCredit, AgentRun
 from app.models.base import utcnow
 from app.schemas import agent_run as s
+from app.services.agent_machines import MACHINE_CPU, MACHINE_MEMORY_MIB
 from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
 
 CENT = 10_000
@@ -33,9 +34,7 @@ class SandboxPrice(NamedTuple):
     gib_second: int
 
 
-# Mirror piece 4's agent_machines allocation and machine.lifetime beat until joined.
-MACHINE_CPU = 2
-MACHINE_MEMORY_MIB = 8192
+# The hosted machine beats this often (machine.lifetime in tools/agent-machine).
 BEAT_SECONDS = 30
 
 
