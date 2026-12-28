@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from app.models.base import utcnow
 from app.models.scene import ScenePreview
 from app.schemas import scene as s
-from app.services import held_split
+from app.services import blob_store, held_split
 from app.services.errors import ConflictError, NotFoundError
 from app.services.scene_history import visible_elements
 from app.storage import ObjectStorage
@@ -158,9 +158,8 @@ def photo_mesh(
         raise NotFoundError("photo mesh level", lod)
     key = f"{prefix(scene_id)}mesh/{chosen.version}.glb"
     if storage.head_object(key) is None:
-        storage.put_object(
-            key, visible_preview(db, scene_id, chosen.version).content, "model/gltf-binary"
-        )
+        row = visible_preview(db, scene_id, chosen.version)
+        storage.put_object(key, blob_store.read(row), "model/gltf-binary")
     return {
         "levels": [
             {

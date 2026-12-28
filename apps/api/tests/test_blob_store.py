@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models.scene import Scene, ScenePreview
-from app.services import blob_store
+from app.services import blob_store, place_frames
 from app.storage.null import NullStorage
 from app.storage.s3 import S3Storage
 from app.worker import mesh_publish
@@ -134,6 +134,21 @@ def test_a_published_model_is_served_from_storage_and_can_redirect(
     assert moved.status_code == 307
     assert row.object_key in moved.headers["location"]
     assert moved.headers["cache-control"] == "private, no-store"
+
+
+def test_the_tool_link_to_a_moved_model_holds_its_bytes(
+    db: Session, storage: S3Storage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(blob_store, "get_storage", lambda: storage)
+    monkeypatch.setattr(blob_store, "OFFLOAD_MIN_BYTES", 1)
+    head, _scan, capture = mesh_place(db)
+    mesh_publish.publish(db, capture.id, uuid4(), levels(tmp_path / "a", [0]))
+    db.commit()
+    row = db.scalars(select(ScenePreview).where(ScenePreview.scene_id == head.id)).one()
+    assert row.object_key and row.content == b""
+    place_frames.photo_mesh(db, storage, head.id, None)
+    linked = f"{place_frames.prefix(head.id)}mesh/{row.version}.glb"
+    assert storage.get_object(linked) == tiny_glb(10)
 
 
 def test_offload_script_moves_old_inline_rows(db: Session, storage: S3Storage) -> None:
