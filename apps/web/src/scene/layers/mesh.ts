@@ -3,7 +3,7 @@ import { decode } from "@twin/live";
 import type { Context, Factory, Layer } from "./layer";
 import type { BuildCoverage } from "./meshLod";
 import { depthPatch } from "./patch";
-import { occupancy, seesPast, trim, type Keys, type Look, type Occupancy } from "./occupancy";
+import { occupancy, seesPast, trim, type Keys, type Occupancy } from "./occupancy";
 import { reaches, viewOf } from "./projector";
 import { LOD_FALLBACK_MS, meshBundle, type Chunk } from "../lod";
 
@@ -236,7 +236,7 @@ export function meshWith(
     }
     part.back("stale");
     remains.add({ part, box, sensor, place, head: state.store.getState().version });
-    if (remains.size > REMAINS) for (const oldest of remains) return void letGo(oldest);
+    if (remains.size > REMAINS) for (const oldest of remains) return letGo(oldest);
   }
   function drop(key: string, keep = false) {
     incoming.delete(key);

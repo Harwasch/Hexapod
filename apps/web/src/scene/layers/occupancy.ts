@@ -62,7 +62,7 @@ export function occupancy(size = SIZE) {
     /** Whether surface is within about a cube of this point. */
     near: (p: T.Vector3) => near(at(p.x), at(p.y), at(p.z)),
     /** Whether surface stands in for all of this triangle: right there, looser along its normal. */
-    covers(a: T.Vector3, b: T.Vector3, c: T.Vector3) {
+    covers: (a: T.Vector3, b: T.Vector3, c: T.Vector3): boolean => {
       normal
         .subVectors(b, a)
         .cross(edge.subVectors(c, a))
@@ -96,7 +96,7 @@ function drawn(root: T.Object3D) {
   root.updateWorldMatrix(true, true);
   root.traverse((node) => {
     if (node instanceof T.Mesh && !found.has(node.geometry as T.BufferGeometry))
-      found.set(node.geometry as T.BufferGeometry, node);
+      found.set(node.geometry as T.BufferGeometry, node as T.Mesh);
   });
   return found;
 }

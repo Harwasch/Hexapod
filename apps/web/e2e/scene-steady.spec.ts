@@ -1,6 +1,13 @@
 import { expect, test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
-import type { Steadiness } from "../src/dev/steadyHarness";
+
+/** `Steadiness` of src/dev/steadyHarness.ts. */
+interface Steadiness {
+  lost: number;
+  worse: number;
+  covered: number;
+  log: unknown[];
+}
 
 // The live 3D may only get better while a scan runs: no surface goes away, nothing flashes.
 test.use({ viewport: { width: 640, height: 400 }, deviceScaleFactor: 1, trace: "off" });

@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-non-null-assertion -- pixel and grid loops stay in range */
 import * as T from "three";
 import { encode, type Packet } from "@twin/live";
 import { memory, type Element, type Snapshot } from "../scene/store";
@@ -145,6 +146,7 @@ export interface Steadiness {
 
 export async function startSteadyHarness(host: HTMLDivElement, seconds = 24): Promise<Steadiness> {
   // The stage clears after presenting. Keep the picture so it can be read back.
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- called with its canvas below
   const get = HTMLCanvasElement.prototype.getContext as (
     this: HTMLCanvasElement,
     ...a: unknown[]
@@ -326,12 +328,7 @@ export async function startSteadyHarness(host: HTMLDivElement, seconds = 24): Pr
     while (p.ids.length > batches) {
       const id = p.ids.pop()!;
       pending.push(() => {
-        view.packet(
-          SENSOR,
-          { kind: "remove", anchor: id, ms: Date.now() } as Packet,
-          0,
-          Date.now(),
-        );
+        view.packet(SENSOR, { kind: "remove", anchor: id, ms: Date.now() }, 0, Date.now());
         persisted.push({
           at: Date.now() + 900,
           run: () =>
@@ -457,7 +454,7 @@ export async function startSteadyHarness(host: HTMLDivElement, seconds = 24): Pr
       height: 60,
       ms,
       indices: depthOf(80, 60, at.eye, at.turn),
-    } as Packet);
+    });
     const id = "sensor:" + SENSOR;
     await view.surfaces.receive(id, "sid", "depth", depth);
     await view.surfaces.receive(id, "sid", "surface.v1", new TextEncoder().encode(text));

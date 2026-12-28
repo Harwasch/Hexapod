@@ -1,7 +1,7 @@
 import * as T from "three";
 import { appeared, type Element } from "../store";
 import type { Context, Factory, Layer } from "./layer";
-import { afterDraw, meshWith, type Skin, type Surface } from "./mesh";
+import { afterDraw, meshWith, type Skin } from "./mesh";
 import { models as emptyModels } from "./models";
 import { pastMesh, type PastMesh } from "./pastMesh";
 import { inverted, keyframe, upright } from "./patch";
