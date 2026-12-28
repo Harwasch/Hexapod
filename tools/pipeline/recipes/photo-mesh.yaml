@@ -42,6 +42,9 @@ stages:
       arkit_refine: true
       arkit_shared_lens: true
       colmap: "4.2"
+      # `cpu4` is four cores with two threads each. `pairs: tracked` would halve the solve
+      # again, but one finished model made with it fitted the LiDAR less well: not yet.
+      threads: 8
     gpu:
       tier: cpu4
       preemptible: false
