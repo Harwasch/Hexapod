@@ -61,7 +61,7 @@ created_at, started_at, ended_at, first_version, last_version, save_key, credit_
 
 - `route`: `ours | claude | computer`. `status`: `queued | starting | running | paused | done | failed | cancelled`.
 - `reason` is a short code: `cap_reached, daily_cap, plan_required, allowance_used, plan_limit, idle, max_age, agent_disabled,
-no_gain, provider_error, machine_lost, cancelled`. The website maps codes to words.
+no_gain, provider_error, refusal, machine_lost, cancelled`. The website maps codes to words.
 - One live run (`queued, starting, running`) per place, enforced by a partial unique index.
 - Switching the agent off, deleting the place or closing the account cancels the run, kills its sandbox and revokes
   its key in the same request. A sweeper repeats that every minute for anything missed.
@@ -129,7 +129,7 @@ founder's own places need no credit.
 - Prices live in one table with their source and date. An unknown model has no price and is refused.
 - Machine time is charged by the second, judge calls by `AGENT_JUDGE_CENTS`.
 - At a cap the run ends with `cap_reached` and keeps its best version. It still spends its credit, because work
-  was delivered; a run that ends `provider_error` or `machine_lost` without a kept version does not.
+  was delivered; a run that ends `provider_error`, `refusal` or `machine_lost` without a kept version does not.
 - Route `claude`: only machine time and the judge count. Route `computer`: only the judge.
 
 ## The kit (`tools/agent-kit`, command `worldops`)
