@@ -18,10 +18,10 @@ from app.db import get_session_factory
 from app.models.agent_run import LIVE_STATUSES, AgentCharge, AgentRun
 from app.models.base import utcnow
 from app.schemas import agent_run as s
-from app.services import agent_money, agent_runs
+from app.services import agent_machines, agent_money, agent_runs
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError, UnauthorizedError
 from app.services.place_keys import PlaceGrant
-from app.storage import S3Storage, StorageUnavailableError
+from app.storage import S3Storage, StorageUnavailableError, get_storage
 
 log = logging.getLogger(__name__)
 
@@ -42,11 +42,11 @@ async def _periodic(settings: Settings) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    task = (
-        asyncio.create_task(_periodic(app.state.settings))
-        if app.state.settings.is_production
-        else None
-    )
+    settings: Settings = app.state.settings
+    task = None
+    if settings.is_production:
+        agent_runs.machines = agent_machines.connect(settings, get_storage())
+        task = asyncio.create_task(_periodic(settings))
     try:
         yield
     finally:
@@ -144,7 +144,7 @@ def terminal(
     if run.route != "claude" or run.status != "running" or not run.sandbox_id or not adapter:
         raise ConflictError("Terminal unavailable", code="not_ready")
     try:
-        return s.TerminalLink(url=adapter.terminal(run.sandbox_id))
+        return s.TerminalLink(url=adapter.terminal(run.id, run.sandbox_id))
     except Exception:
         raise ConflictError("Terminal unavailable", code="machine_lost") from None
 

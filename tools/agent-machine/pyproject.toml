@@ -31,5 +31,5 @@ module = ["modal", "app.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
-pythonpath = [".", "../../apps/api"]
+pythonpath = ["."]
 testpaths = ["tests"]
