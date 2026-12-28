@@ -1573,11 +1573,9 @@ footer .quiet {
     touch-action: pan-y;
   }
 }
-/* A tap is not keyboard focus: no ring around the whole model. */
-@media (pointer: coarse) {
-  canvas:focus-visible {
-    outline: none;
-  }
+/* A press is not keyboard focus: no ring around the whole model. */
+canvas[data-pressed]:focus-visible {
+  outline: none;
 }
 
 /* Phones and upright tablets: one header row, the model, a strip of devices, the timeline.

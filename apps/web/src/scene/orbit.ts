@@ -304,6 +304,8 @@ export function orbit(
 
   function down(event: PointerEvent) {
     if (element.dataset.placing) return;
+    // Focus for the keys, without the ring that tabbing here shows.
+    element.dataset.pressed = "";
     element.focus({ preventScroll: true });
     element.setPointerCapture?.(event.pointerId);
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
@@ -328,6 +330,9 @@ export function orbit(
       begin(c.x, c.y, "pan");
       pinch = spread();
     }
+  }
+  function blur() {
+    delete element.dataset.pressed;
   }
   function move(event: PointerEvent) {
     Object.assign(cursor, { x: event.clientX, y: event.clientY, known: true });
@@ -477,6 +482,7 @@ export function orbit(
   element.addEventListener("wheel", wheel, { passive: false });
   element.addEventListener("contextmenu", menu);
   element.addEventListener("mousedown", middle);
+  element.addEventListener("blur", blur);
 
   return {
     target,
@@ -530,6 +536,7 @@ export function orbit(
       element.removeEventListener("wheel", wheel);
       element.removeEventListener("contextmenu", menu);
       element.removeEventListener("mousedown", middle);
+      element.removeEventListener("blur", blur);
     },
   };
 }
