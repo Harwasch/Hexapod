@@ -5,9 +5,11 @@ confirmed only while every byte it was made of is in storage right now: its arch
 and each live segment the archive left out because the server vouched for it. The
 upload's own "complete" is not enough (`bundle_segments.require_full_archive`).
 
-The archive must also be known to open. A build that finished its first step proves it.
-Most scans never get a build, so without one the archive's own index is read and its
-members are checked to lie where that index puts them.
+The archive must also be known to open. A build that finished its first step proves it:
+that step joins the live members back in and checks every hash, and its failure is what
+asks the phone for the whole recording again. So a scan with a build, or one that relied
+on live segments, waits for that step. An older scan with neither is one self-contained
+file: its own index is read and its members must lie where that index puts them.
 """
 
 import json
@@ -17,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from app.models import BundleSegment, Capture, Job, JobStep
@@ -27,9 +29,6 @@ from app.services import bundle_segments, phone_history
 from app.storage import ObjectStorage
 
 MANIFEST = "manifest.json"
-MOVIE = "rgb.mov"
-#: `MoviePiece.size` on the phone: a movie sent live travels as ranges this long.
-PIECE = 4 << 20
 MAX_MANIFEST_BYTES = 64 << 20
 #: Members whose headers are read back, spread over the archive and always the last one.
 SAMPLES = 8
@@ -45,8 +44,6 @@ class _Claim:
     bytes: int
     opened: bool
     segments: tuple[tuple[str, int], ...]
-    #: Members those segments hold.
-    held: frozenset[str]
 
 
 def confirmed(
@@ -84,27 +81,29 @@ def _claim(db: Session, capture: Capture) -> _Claim | None:
     if len(capture.files) != 1 or capture.files[0].status is not UploadStatus.COMPLETE:
         return None
     archive = capture.files[0]
+    # A build not yet started has no steps, so it reads as one None here.
     first = db.scalars(
         select(JobStep.status)
-        .join(Job, Job.id == JobStep.job_id)
-        .where(Job.capture_id == capture.id, JobStep.ordinal == 0)
+        .select_from(Job)
+        .outerjoin(JobStep, and_(JobStep.job_id == Job.id, JobStep.ordinal == 0))
+        .where(Job.capture_id == capture.id)
     ).all()
     opened = RunStatus.COMPLETE in first
-    # A build that could not open the archive leaves the phone's copy the only good one.
-    if not archive.bytes or (RunStatus.ERROR in first and not opened):
+    if not archive.bytes or (first and not opened):
         return None
     promised = db.scalars(
         select(BundleSegment).where(
             BundleSegment.bundle_id == bundle_segments.bundle_of(capture), BundleSegment.promised
         )
     ).all()
+    if promised and not opened:
+        return None
     return _Claim(
         capture_id=capture.id,
         key=archive.storage_key,
         bytes=archive.bytes,
         opened=opened,
         segments=tuple((row.storage_key, row.bytes) for row in promised),
-        held=frozenset(member["path"] for row in promised for member in row.members),
     )
 
 
@@ -119,9 +118,9 @@ def _whole(storage: ObjectStorage, claim: _Claim) -> bool:
 def _opens(storage: ObjectStorage, claim: _Claim) -> bool:
     """Whether the archive is exactly the one its own index describes.
 
-    The phone writes members in index order, so the index, less what the live segments
-    hold, fixes every offset and the total size. A layout this cannot explain is not
-    confirmed: a finished build can still do that later.
+    The phone writes members in index order, so the index fixes every offset and the
+    total size. A layout this cannot explain is not confirmed: a finished build can
+    still do that later.
     """
     try:
         index = _header(storage, claim.key, 0)
@@ -153,25 +152,16 @@ def _header(storage: ObjectStorage, key: str, offset: int) -> tarfile.TarInfo:
 def _layout(
     files: list[tuple[str, int]], claim: _Claim, index_size: int
 ) -> list[tuple[int, str, int]] | None:
-    """(offset, name, size) of each member, if that adds up to the archive's size."""
-    for split in (False, True):
-        placed: list[tuple[int, str, int]] = []
-        offset = 512 + _padded(index_size)
-        for path, size in files:
-            pieces = [(path, size)]
-            if split and path == MOVIE:
-                pieces = [
-                    (f"{MOVIE}.part_{start // PIECE:08d}", min(PIECE, size - start))
-                    for start in range(0, size, PIECE)
-                ]
-            for name, length in pieces:
-                if name in claim.held:
-                    continue
-                placed.append((offset, name, length))
-                offset += 512 + _padded(length)
-        if offset + 1024 == claim.bytes:
-            return placed
-    return None
+    """(offset, name, size) of each member, if that adds up to the archive's size.
+
+    A movie sent as pieces does not add up: only a build proves that those join.
+    """
+    placed: list[tuple[int, str, int]] = []
+    offset = 512 + _padded(index_size)
+    for name, size in files:
+        placed.append((offset, name, size))
+        offset += 512 + _padded(size)
+    return placed if offset + 1024 == claim.bytes else None
 
 
 def _padded(size: int) -> int:
