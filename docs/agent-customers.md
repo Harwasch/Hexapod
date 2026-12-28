@@ -81,7 +81,9 @@ Table `agent_credits`: `id, owner_id, source (plan|purchase|grant), reference (u
 | `GET /runs`, `GET /runs/{run}`              | owner                 | state, spend, versions; polled every 2 s                |
 | `DELETE /runs/{run}`                        | owner                 | cancels                                                 |
 | `POST /runs/{run}/terminal`                 | owner, route `claude` | a short-lived direct link to the machine, never logged  |
+| `POST /runs/{run}/claim`                    | runner service key    | takes a queued run and returns its place key, once      |
 | `POST /runs/{run}/charges`, `PATCH .../{c}` | runner service key    | reserve before a paid call, settle after it             |
+| `POST /runs/{run}/state`                    | runner service key    | `running`, or an end status with its reason             |
 
 A run's own place key uses three routes that name neither the place nor the run. The API finds the run from the key,
 so a key can't name another run. A key made by hand has no run and gets 404 `no_run`.
@@ -93,6 +95,20 @@ so a key can't name another run. A key made by hand has no run and gets 404 `no_
 | `POST /agent/run/beat` | heartbeat and state; answers whether to stop        |
 
 A revoked key gets 401 on all three, which the kit treats as "stop".
+
+Contracts (camelCase on the wire, `schemas/agent_run.py`):
+
+- `POST /runs` answers `{run, placeKey}`. `placeKey` is set only for `computer`, shown once and never on a GET. The
+  API puts the key of a `claude` run straight into its machine. `claim` makes the key for `ours`, so no key sits in
+  a queue; claiming again after a lost machine revokes the earlier key.
+- Reserve: `{id, kind, provider, model, units}`, answered by `{id, reservedMicrousd, leftMicrousd}` or 409
+  `cap_reached` / `daily_cap`. The caller picks `id` (a UUID), so a retried request reserves once. Settle:
+  `{units}` or `{unknown: true}`. **The server prices units**; a caller never sends money. `units` for a model:
+  `inputTokens, cacheWriteTokens, cacheReadTokens, outputTokens`; for a machine: `coreSeconds, gibSeconds`. An actual
+  cost above its reservation is recorded as it is, and the next reservation sees it.
+- Beat: `{state: "running" | "paused", reason?}`, answered by `{stop, reason}`. For `ours` the state is ignored, since
+  the agent's own shell holds that key: only the runner's `state` route moves that run.
+- `propose_model` with a run's key reserves and settles its judge call on the run as well as on the scan's cap.
 
 - New owner routes go in `CUSTOMER_ROUTES` with a signed-in test each. The runner gets its own service scope
   (`agent-runner` in `SERVICE_SCOPES`) that reaches only the charges and state of a run, never scans or accounts.
@@ -133,14 +149,14 @@ Plain Python 3.12, installable alone, with no secrets and no code from the API. 
 
 ## Piece by piece: who owns which files
 
-| Piece | Branch                      | Owns                                                                                      |
-| ----- | --------------------------- | ----------------------------------------------------------------------------------------- |
-| 0     | `codex/agent-customers`     | this file, migration 0064, `models/agent_run.py`, `schemas/agent_run.py`, settings        |
-| 1     | `codex/agent-runs-api`      | `api/v1/agent_runs.py`, `services/agent_runs.py`, `services/agent_money.py`, gate entries |
-| 2     | `codex/agent-kit`           | `tools/agent-kit/**`                                                                      |
-| 3     | `codex/agent-cloud-runner`  | `tools/agent-cloud/**`: the loop, `run_ours`, its sandbox image                           |
-| 4     | `codex/agent-hosted-claude` | `tools/agent-machine/**`: image, terminal, lifetime; `services/agent_machines.py`         |
-| 5     | `codex/agent-customers-web` | `apps/web/src/scene/agent/**`, `AgentCard.tsx`, their tests                               |
+| Piece | Branch                      | Owns                                                                                                                                                                                                    |
+| ----- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0     | `codex/agent-customers`     | this file, migration 0064, `models/agent_run.py`, `schemas/agent_run.py`, settings                                                                                                                      |
+| 1     | `codex/agent-runs-api`      | `api/v1/agent_runs.py`, `services/agent_runs.py`, `services/agent_money.py`, gate entries, `schemas/agent_run.py`; small joins in `place_keys.py`, `modeling.py`, `place_retention.py`, `api/v1/mcp.py` |
+| 2     | `codex/agent-kit`           | `tools/agent-kit/**`                                                                                                                                                                                    |
+| 3     | `codex/agent-cloud-runner`  | `tools/agent-cloud/**`: the loop, `run_ours`, its sandbox image                                                                                                                                         |
+| 4     | `codex/agent-hosted-claude` | `tools/agent-machine/**`: image, terminal, lifetime; `services/agent_machines.py`                                                                                                                       |
+| 5     | `codex/agent-customers-web` | `apps/web/src/scene/agent/**`, `AgentCard.tsx`, their tests                                                                                                                                             |
 
 Piece 0 lands first. Pieces 1 to 5 start from it and only add files outside their list after asking here.
 
