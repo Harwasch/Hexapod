@@ -244,7 +244,7 @@ def _video(ctx: StageContext, capture: bundle.Bundle, frames: Path) -> tuple[lis
             "-nostdin",
             "-y",
             "-threads",
-            "2",
+            str(int(ctx.param("threads", 2))),
             "-noautorotate",
             "-i",
             str(capture.directory / "rgb.mov"),
@@ -257,7 +257,7 @@ def _video(ctx: StageContext, capture: bundle.Bundle, frames: Path) -> tuple[lis
             "-start_number",
             "0",
             "-threads",
-            "2",
+            str(int(ctx.param("threads", 2))),
             str(frames / f"frame_%08d{suffix}"),
         ]
     )
@@ -421,6 +421,7 @@ def _solve(
     ctx: StageContext, tracked: list[dict[str, Any]], out: Path, suffix: str
 ) -> tuple[sfm.Model, dict[str, Any]]:
     """Points matched between the photos, then the cameras refined with them."""
+    threads = int(ctx.param("threads", 4))
     image_list = ctx.work_dir / "arkit-images.txt"
     image_list.write_text("".join(bundle.frame_name(r["index"], suffix) + "\n" for r in tracked))
     frames = ctx.input("frames")
@@ -435,7 +436,7 @@ def _solve(
         max_features=int(ctx.param("max_features", 4096)),
         max_image_size=int(ctx.param("max_image_size", 1600)),
         first_octave=0,
-        num_threads=4,
+        num_threads=threads,
     )
     argv += ["--image_list_path", str(image_list)]
     ctx.run(argv)
@@ -447,11 +448,11 @@ def _solve(
             database,
             matcher="sequential",
             overlap=10,
-            num_threads=4,
+            num_threads=threads,
             vocab_tree=sfm.vocab_tree_path(),
         )
     )
-    argv = sfm.point_triangulator_argv(database, frames, seed, out, 4)
+    argv = sfm.point_triangulator_argv(database, frames, seed, out, threads)
     argv += ["--Mapper.fix_existing_images", "1"]
     ctx.run(argv)
     model = sfm.read_model(out)

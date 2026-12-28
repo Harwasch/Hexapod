@@ -694,7 +694,7 @@ build_cpu = app.function(
 
 
 @app.function(image=score_image, cpu=8, memory=32768, timeout=2400)
-def score(volume_id, variants):
+def score(volume_id, variants, draw=True):
     """Per-variant picture and shape numbers, and three side-by-side pictures (JPEG)."""
     sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
     import io
@@ -817,7 +817,7 @@ def score(volume_id, variants):
                     row["gap"].append(np.median(gap[np.isfinite(gap)]))
                     row["ratio"].append(np.median((depth[known] / truth[known])[np.isfinite(gap)]))
                 row["hit"].append((gap < 0.02).mean())
-        if number in {len(held) // 4, len(held) // 2, 3 * len(held) // 4}:
+        if draw and number in {len(held) // 4, len(held) // 2, 3 * len(held) // 4}:
             strip = np.concatenate([photo, *(c for c, _ in drawn.values())], 1)
             data = io.BytesIO()
             Image.fromarray(strip.clip(0, 255).astype(np.uint8)).save(data, "JPEG", quality=85)
@@ -886,8 +886,8 @@ def main(
             with (target / f"{name}.glb").open("wb") as handle:
                 for chunk in volume.read_file(f"meshes/{name}.glb"):
                     handle.write(chunk)
-        table, pictures = score.remote(volume_id, built)
+        table, pictures = score.remote(volume_id, built, not numbers)
         (target / "score.json").write_text(json.dumps(table, indent=1))
-        for index, picture in enumerate([] if numbers else pictures):
+        for index, picture in enumerate(pictures):
             (target / f"held-{index}.jpg").write_bytes(picture)
         print(json.dumps(table, indent=1))
