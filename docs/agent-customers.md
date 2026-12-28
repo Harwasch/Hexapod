@@ -106,8 +106,8 @@ Contracts (camelCase on the wire, `schemas/agent_run.py`):
   `{units}` or `{unknown: true}`. **The server prices units**; a caller never sends money. `units` for a model:
   `inputTokens, cacheWriteTokens, cacheReadTokens, outputTokens`; for a machine: `coreSeconds, gibSeconds`. An actual
   cost above its reservation is recorded as it is, and the next reservation sees it.
-- Beat: `{state: "running" | "paused", reason?}`, answered by `{stop, reason}`. For `ours` the state is ignored, since
-  the agent's own shell holds that key: only the runner's `state` route moves that run.
+- Beat: `{state: "running" | "paused" | "done", reason?}`, answered by `{stop, reason}`. For `ours` the state is ignored, since
+  the agent's own shell holds that key: only the runner's `state` route moves that run. Leaving the shell of a hosted machine is `done`.
 - `propose_model` with a run's key reserves and settles its judge call on the run as well as on the scan's cap.
 
 - New owner routes go in `CUSTOMER_ROUTES` with a signed-in test each. The runner gets its own service scope
