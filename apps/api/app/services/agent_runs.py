@@ -1,0 +1,447 @@
+"""Customer run lifecycle. Lock places before runs, then the budget and credit."""
+
+import logging
+from datetime import timedelta
+from typing import Protocol, get_args
+from uuid import UUID, uuid4
+
+from sqlalchemy import Select, event, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, SessionTransaction
+
+from app.config import Settings
+from app.models.account import FOUNDER_ACCOUNT_ID, Account, PlaceKey
+from app.models.agent_consent import AgentConsent
+from app.models.agent_run import LIVE_STATUSES, AgentCredit, AgentRun
+from app.models.base import utcnow
+from app.models.scene import Scene
+from app.schemas import agent_run as s
+from app.services import agent_money as money
+from app.services import place_keys
+from app.services.errors import ConflictError, InvalidInputError, NotFoundError, UnauthorizedError
+from app.services.place_keys import PlaceGrant
+from app.storage import ObjectStorage
+
+log = logging.getLogger(__name__)
+
+
+class Machines(Protocol):
+    """The runner and hosted machine adapters. Killing an absent sandbox succeeds."""
+
+    def spawn(self, scene_id: UUID, run_id: UUID) -> None: ...
+    def start_claude(
+        self, scene_id: UUID, run_id: UUID, place_key: str, save_key: str | None
+    ) -> str: ...
+    def terminal(self, sandbox_id: str) -> str: ...
+    def kill(self, sandbox_id: str) -> None: ...
+
+
+machines: Machines | None = None
+
+
+def offered(settings: Settings, owner_id: UUID) -> bool:
+    return settings.agent_customers == "on" or (
+        settings.agent_customers == "owner" and owner_id == FOUNDER_ACCOUNT_ID
+    )
+
+
+def _credits(owner: UUID) -> Select[tuple[AgentCredit]]:
+    return select(AgentCredit).where(
+        AgentCredit.owner_id == owner,
+        AgentCredit.state == "available",
+        or_(AgentCredit.expires_at.is_(None), AgentCredit.expires_at > utcnow()),
+    )
+
+
+def options(db: Session, settings: Settings, place: Scene) -> s.RunOptions:
+    owner = place.owner_id
+    builds = (
+        None
+        if owner == FOUNDER_ACCOUNT_ID
+        else db.scalar(select(func.count()).select_from(_credits(owner).subquery()))
+    )
+    used = db.scalar(
+        select(func.count())
+        .select_from(AgentRun)
+        .where(
+            AgentRun.owner_id == owner,
+            AgentRun.route.in_(("claude", "computer")),
+            AgentRun.created_at >= utcnow() - timedelta(days=30),
+        )
+    )
+    allowance = max(0, settings.agent_own_ai_runs_per_month - (used or 0))
+    common: s.Unavailable | None = None
+    if not offered(settings, owner):
+        common = "not_offered"
+    elif not place.agent_enabled:
+        common = "agent_disabled"
+    elif db.scalar(
+        select(AgentRun.id).where(AgentRun.scene_id == place.id, AgentRun.status.in_(LIVE_STATUSES))
+    ):
+        common = "run_live"
+    elif money.daily_left(db, settings) <= 0:
+        common = "daily_cap"
+    routes = []
+    for route in get_args(s.RunRoute):
+        left = builds if route == "ours" else allowance
+        reason = common
+        if not reason and left == 0:
+            reason = "plan_required" if route == "ours" else "allowance_used"
+        if not reason and route != "computer" and machines is None:
+            reason = "not_ready"
+        routes.append(s.RouteOption(route=route, available=not reason, reason=reason, left=left))
+    return s.RunOptions(options=routes)
+
+
+def _saved(storage: ObjectStorage, key: str | None) -> bool:
+    # A signed PUT is only permission. The kit may have died before uploading.
+    return bool(key and storage.available and storage.head_object(key))
+
+
+def read(
+    db: Session, run: AgentRun, storage: ObjectStorage, *, spent: int | None = None
+) -> s.AgentRunRead:
+    return s.AgentRunRead.model_validate(
+        dict(
+            id=run.id,
+            route=run.route,
+            status=run.status,
+            reason=run.reason,
+            cap_microusd=run.cap_microusd,
+            spent_microusd=money.spent(db, run.id) if spent is None else spent,
+            first_version=run.first_version,
+            last_version=run.last_version,
+            created_at=run.created_at,
+            started_at=run.started_at,
+            ended_at=run.ended_at,
+            saved=_saved(storage, run.save_key),
+        )
+    )
+
+
+def locked(db: Session, scene_id: UUID, run_id: UUID) -> AgentRun:
+    place = db.get(Scene, scene_id, with_for_update=True, populate_existing=True)
+    row = db.scalar(
+        select(AgentRun)
+        .where(AgentRun.id == run_id, AgentRun.scene_id == scene_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if not place or not row or place.owner_id != row.owner_id:
+        raise NotFoundError("run", run_id)
+    return row
+
+
+def _issue(db: Session, run: AgentRun) -> str:
+    if run.key_id:
+        place_keys.revoke(db, scene_id=run.scene_id, key_id=run.key_id)
+    row, key = place_keys.issue(
+        db,
+        owner_id=run.owner_id,
+        scene_id=run.scene_id,
+        label="Modeling run",
+        scopes=["place:read", "model:propose"],
+    )
+    run.key_id = row.id
+    return key
+
+
+def _spawn(scene_id: UUID, run_id: UUID) -> None:
+    if machines is not None:
+        try:
+            machines.spawn(scene_id, run_id)
+        except Exception:
+            log.warning("Runner dispatch failed for %s, still queued", run_id)
+
+
+def create(
+    db: Session,
+    settings: Settings,
+    scene_id: UUID,
+    owner: UUID,
+    value: s.RunCreate,
+    storage: ObjectStorage,
+) -> s.RunCreated:
+    # Serialize the allowance across this customer's places, in account deletion order.
+    account = db.get(Account, owner, with_for_update=True, populate_existing=True)
+    place = db.get(Scene, scene_id, with_for_update=True, populate_existing=True)
+    if (
+        not account
+        or account.deleted_at
+        or not place
+        or place.deleted_at
+        or place.owner_id != owner
+    ):
+        raise NotFoundError("scene", scene_id)
+    route = value.route
+    if value.client and route != "computer":
+        raise InvalidInputError("Only computer accepts a client")
+    for choice in options(db, settings, place).options:
+        if choice.route == route and choice.reason:
+            raise ConflictError("Run unavailable", code=choice.reason)
+    run = AgentRun(
+        id=uuid4(),
+        scene_id=scene_id,
+        owner_id=owner,
+        route=route,
+        cap_microusd=settings.agent_run_cap_cents * money.CENT,
+        consent_seq=db.scalar(
+            select(func.max(AgentConsent.seq)).where(
+                AgentConsent.scene_id == scene_id, AgentConsent.enabled
+            )
+        ),
+    )
+    key = None
+    if route == "ours":
+        if owner != FOUNDER_ACCOUNT_ID:
+            credit = db.scalar(
+                _credits(owner)
+                .order_by(AgentCredit.expires_at.nulls_last(), AgentCredit.created_at)
+                .limit(1)
+                .with_for_update()
+            )
+            if not credit:
+                raise ConflictError("Build credit required", code="plan_required")
+            credit.state = "held"
+            run.credit_id = credit.id
+    else:
+        key = _issue(db, run)
+        run.started_at = utcnow()
+        run.status = "running" if route == "computer" else "starting"
+    db.add(run)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        if (
+            getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+            == "uq_agent_runs_live"
+        ):
+            raise ConflictError("A run is already live", code="run_live") from exc
+        raise
+    if route == "ours":
+        _spawn(scene_id, run.id)
+    elif route == "claude":
+        assert key and machines
+        previous = db.scalar(
+            select(AgentRun.save_key)
+            .where(
+                AgentRun.scene_id == scene_id, AgentRun.route == route, AgentRun.status == "paused"
+            )
+            .order_by(AgentRun.ended_at.desc())
+            .limit(1)
+        )
+        db.commit()
+        try:
+            sandbox = machines.start_claude(
+                scene_id, run.id, key, previous if _saved(storage, previous) else None
+            )
+        except Exception:
+            run = locked(db, scene_id, run.id)
+            if run.status in LIVE_STATUSES:
+                finish(db, run, "failed", "machine_lost")
+            db.commit()
+            raise ConflictError("Machine unavailable", code="machine_lost") from None
+        run = locked(db, scene_id, run.id)
+        run.sandbox_id = sandbox
+        if run.status in LIVE_STATUSES:
+            run.status = "running"
+        else:
+            _after_commit(db, run)
+        db.commit()
+    return s.RunCreated(run=read(db, run, storage), place_key=key if route == "computer" else None)
+
+
+def claim(db: Session, settings: Settings, run: AgentRun) -> s.RunClaimed:
+    if run.route != "ours" or run.status != "queued":
+        raise ConflictError("Run is not queued", code=run.reason or "not_ready")
+    check_enabled(db, settings, run)
+    key = _issue(db, run)
+    run.status = "starting"
+    run.heartbeat_at = utcnow()
+    db.commit()
+    return s.RunClaimed(place_key=key)
+
+
+def _kill(db: Session, run_id: UUID, sandbox: str) -> None:
+    if machines is None:
+        return
+    try:
+        machines.kill(sandbox)
+        with Session(db.get_bind()) as cleanup:
+            cleanup.execute(
+                update(AgentRun)
+                .where(AgentRun.id == run_id, AgentRun.sandbox_id == sandbox)
+                .values(sandbox_id=None)
+            )
+            cleanup.commit()
+    except Exception:
+        log.warning("Sandbox cleanup pending for %s", run_id)
+
+
+def _committed(db: Session) -> None:
+    if not db.in_nested_transaction():
+        db.info["committed_kills"], db.info["agent_kills"] = db.info["agent_kills"], []
+
+
+def _released(db: Session, transaction: SessionTransaction) -> None:
+    # Release our connection before cleanup needs one, even with a pool of one.
+    if transaction.parent is None:
+        for run_id, sandbox in db.info.pop("committed_kills", []):
+            _kill(db, run_id, sandbox)
+
+
+def _rolled_back(db: Session) -> None:
+    db.info["agent_kills"] = []
+
+
+def _after_commit(db: Session, run: AgentRun) -> None:
+    if not run.sandbox_id:
+        return
+    # Deletion and consent withdrawal own the outer transaction. Never kill on rollback.
+    if "agent_kills" not in db.info:
+        db.info["agent_kills"] = []
+        event.listen(db, "after_commit", _committed)
+        event.listen(db, "after_transaction_end", _released)
+        event.listen(db, "after_rollback", _rolled_back)
+    db.info["agent_kills"].append((run.id, run.sandbox_id))
+
+
+def finish(db: Session, run: AgentRun, status: str, reason: str | None) -> None:
+    if run.status not in LIVE_STATUSES:
+        return
+    run.status, run.reason, run.ended_at = status, reason, utcnow()
+    if run.key_id:
+        place_keys.revoke(db, scene_id=run.scene_id, key_id=run.key_id)
+    if run.credit_id:
+        credit = db.get(AgentCredit, run.credit_id, with_for_update=True, populate_existing=True)
+        if credit and credit.state != "revoked":
+            if reason == "cap_reached":
+                credit.state = "spent"
+            elif credit.state == "held" or (
+                reason in ("machine_lost", "provider_error") and run.last_version is None
+            ):
+                credit.state = "available"
+    _after_commit(db, run)
+
+
+def cancel_place(db: Session, scene_id: UUID) -> None:
+    for row in db.scalars(
+        select(AgentRun)
+        .where(AgentRun.scene_id == scene_id, AgentRun.status.in_(LIVE_STATUSES))
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ):
+        finish(db, row, "cancelled", "agent_disabled")
+
+
+def check_enabled(db: Session, settings: Settings, run: AgentRun) -> None:
+    place = db.get(Scene, run.scene_id)
+    if (
+        not place
+        or place.deleted_at
+        or not place.agent_enabled
+        or not offered(settings, run.owner_id)
+    ):
+        finish(db, run, "cancelled", "agent_disabled")
+        db.commit()
+        raise ConflictError("Agent disabled", code="agent_disabled")
+
+
+def for_key(db: Session, grant: PlaceGrant, *, optional: bool = False) -> AgentRun | None:
+    run_id = db.scalar(select(AgentRun.id).where(AgentRun.key_id == grant.key_id))
+    if run_id is None and not optional:
+        raise NotFoundError("run", "for key", code="no_run")
+    run = locked(db, grant.scene_id, run_id) if run_id else None
+    key = db.get(PlaceKey, grant.key_id, populate_existing=True)
+    if (
+        not key
+        or key.revoked_at
+        or key.expires_at <= utcnow()
+        or (run and (run.key_id != grant.key_id or run.status not in LIVE_STATUSES))
+    ):
+        raise UnauthorizedError("Run key expired")
+    return run
+
+
+def keep_version(db: Session, grant: PlaceGrant, version: int) -> None:
+    # The judge ran outside the place lock. Fence cancellation and key rotation, and
+    # commit the kept version with the model so a simultaneous failure can't refund it.
+    try:
+        run = for_key(db, grant)
+    except (NotFoundError, UnauthorizedError) as exc:
+        raise ConflictError("The run ended during judging", code="cancelled") from exc
+    assert run
+    run.first_version = run.first_version or version
+    run.last_version = version
+
+
+def reserve(
+    db: Session, settings: Settings, run: AgentRun, request: s.ChargeReserve, *, commit: bool = True
+) -> s.ChargeReserved:
+    check_enabled(db, settings, run)
+    try:
+        answer = money.reserve(db, settings, run, request)
+    except ConflictError as exc:
+        if exc.code in ("cap_reached", "daily_cap"):
+            finish(db, run, "done", exc.code)
+            db.commit()
+        raise
+    if commit:
+        db.commit()
+    return answer
+
+
+def sweep(db: Session, settings: Settings) -> None:
+    """One pass. Claim each retry under the run lock before dispatching it."""
+    db.execute(
+        update(AgentCredit)
+        .where(
+            AgentCredit.state == "held",
+            ~select(AgentRun.id)
+            .where(AgentRun.credit_id == AgentCredit.id, AgentRun.status.in_(LIVE_STATUSES))
+            .exists(),
+        )
+        .values(state="available")
+    )
+    work = db.execute(
+        select(AgentRun.scene_id, AgentRun.id).where(
+            or_(AgentRun.status.in_(LIVE_STATUSES), AgentRun.sandbox_id.is_not(None))
+        )
+    ).all()
+    db.commit()
+    for scene_id, run_id in work:
+        dispatch = False
+        try:
+            run = locked(db, scene_id, run_id)
+            place = db.get(Scene, scene_id)
+            now = utcnow()
+            silent = now - (run.heartbeat_at or run.started_at or run.created_at)
+            if run.status not in LIVE_STATUSES:
+                _after_commit(db, run)
+            elif (
+                not place
+                or place.deleted_at
+                or not place.agent_enabled
+                or not offered(settings, run.owner_id)
+            ):
+                finish(db, run, "cancelled", "agent_disabled")
+            elif now - run.created_at >= timedelta(hours=settings.agent_machine_max_hours):
+                finish(db, run, "done", "max_age")
+            elif run.route == "ours" and run.started_at is None and silent >= timedelta(minutes=1):
+                if run.key_id:
+                    place_keys.revoke(db, scene_id=scene_id, key_id=run.key_id)
+                run.status, run.heartbeat_at = "queued", now
+                dispatch = True
+            elif run.status != "queued" and silent >= timedelta(
+                minutes=settings.agent_machine_idle_min
+            ):
+                if run.route == "ours" or run.status == "starting":
+                    finish(db, run, "failed", "machine_lost")
+                else:
+                    finish(db, run, "paused", "idle")
+            db.commit()
+            if dispatch:
+                _spawn(scene_id, run_id)
+        except NotFoundError:
+            db.rollback()

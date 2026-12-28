@@ -32,6 +32,8 @@ MAX_LIVE_PER_PLACE = 20
 MCP = "/api/v1/mcp"
 #: GET and DELETE answer 405, which is how a client learns there is no stream or session.
 _MCP = (("POST", MCP), ("GET", MCP), ("DELETE", MCP))
+_RUN = "/api/v1/agent/run"
+_RUN_PATHS = (("GET", _RUN), ("POST", _RUN + "/save"), ("POST", _RUN + "/beat"))
 _SCENE = "/api/v1/scenes/{scene_id}"
 _PLACE = "/api/v1/places/{scene_id}"
 #: No keyframe pixels (previews, thumbnails, library files): some are held out to judge
@@ -140,6 +142,9 @@ def authenticate(db: Session, key: str) -> PlaceGrant:
 
 def allow(grant: PlaceGrant, method: str, path: str, params: dict[str, object]) -> None:
     """Refuse a route outside the key's scopes, or a path naming another place."""
+    if (method, path) in _RUN_PATHS:
+        # The handler looks up this exact key id. A hand-issued key has no run.
+        return
     if not any(
         m == method and pattern.fullmatch(path)
         for scope in grant.scopes

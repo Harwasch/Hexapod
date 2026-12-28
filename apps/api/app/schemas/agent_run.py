@@ -1,9 +1,9 @@
 """Customer runs of the modeling agent (docs/agent-customers.md)."""
 
-from typing import Literal
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import AwareDatetime, Field
+from pydantic import AwareDatetime, Field, StrictBool, model_validator
 
 from app.schemas.base import CamelModel
 
@@ -54,7 +54,12 @@ class RunCreate(CamelModel):
     client: Literal["claude", "codex"] | None = None
 
 
-class AgentRunRead(CamelModel):
+# Keep the existing research RunCreate name in OpenAPI.
+class AgentRunCreate(RunCreate):
+    pass
+
+
+class KitRun(CamelModel):
     id: UUID
     route: RunRoute
     status: RunStatus
@@ -62,6 +67,9 @@ class AgentRunRead(CamelModel):
     cap_microusd: int = Field(ge=0)
     #: Settled charges plus what is still reserved.
     spent_microusd: int = Field(ge=0)
+
+
+class AgentRunRead(KitRun):
     first_version: int | None
     last_version: int | None
     created_at: AwareDatetime
@@ -69,3 +77,87 @@ class AgentRunRead(CamelModel):
     ended_at: AwareDatetime | None
     #: The work folder is saved, so a paused run can continue.
     saved: bool
+
+
+class RunCreated(CamelModel):
+    run: AgentRunRead
+    place_key: str | None = Field(default=None, repr=False)
+
+
+class RunClaimed(CamelModel):
+    place_key: str = Field(repr=False)
+
+
+class RunState(CamelModel):
+    status: Literal["running", "done", "failed", "cancelled"]
+    reason: RunReason | None = None
+    sandbox_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class RunBeat(CamelModel):
+    state: Literal["running", "paused"]
+    reason: RunReason | None = None
+
+
+class BeatReply(CamelModel):
+    stop: bool
+    reason: RunReason | None = None
+
+
+class RunSave(CamelModel):
+    size_bytes: int = Field(strict=True, ge=1, le=200_000_000)
+
+
+class SaveLink(CamelModel):
+    url: str = Field(repr=False)
+
+
+class TerminalLink(CamelModel):
+    url: str = Field(repr=False)
+
+
+Count = Annotated[int, Field(strict=True, ge=0, le=10**12)]
+
+
+class ModelUnits(CamelModel):
+    input_tokens: Count
+    cache_write_tokens: Count = 0
+    cache_read_tokens: Count = 0
+    output_tokens: Count
+
+
+class MachineUnits(CamelModel):
+    core_seconds: Count
+    gib_seconds: Count
+
+
+class JudgeUnits(CamelModel):
+    """One proposal always buys one evaluation."""
+
+
+Units = ModelUnits | MachineUnits | JudgeUnits
+
+
+class ChargeReserve(CamelModel):
+    id: UUID
+    kind: Literal["model", "machine", "judge"]
+    provider: str = Field(min_length=1, max_length=32)
+    model: str | None = Field(default=None, min_length=1, max_length=64)
+    units: Units
+
+
+class ChargeReserved(CamelModel):
+    id: UUID
+    reserved_microusd: int
+    left_microusd: int
+
+
+class ChargeSettle(CamelModel):
+    units: Units | None = None
+    unknown: StrictBool = False
+
+    @model_validator(mode="after")
+    def outcome(self) -> Self:
+        if self.unknown == (self.units is not None):
+            raise ValueError("Supply either units or unknown=true")
+        return self

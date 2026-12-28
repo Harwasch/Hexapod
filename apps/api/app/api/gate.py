@@ -142,10 +142,21 @@ _BRIDGE_MANAGEMENT = [
     ("POST", _SCENE + "/tapo/device"),
 ]
 _CALIBRATE = ("PUT", _SCENE + "/sensors/{sensor_id}/calibration")
-_OWNER_ONLY = _compile(_BRIDGE_MANAGEMENT)
+_RUNS = _SCENE + "/agent/runs"
+_RUN = _RUNS + "/{run_id}"
+_RUN_OWNER = [
+    ("GET", _SCENE + "/agent/options"),
+    ("GET", _RUNS),
+    ("POST", _RUNS),
+    ("GET", _RUN),
+    ("DELETE", _RUN),
+    ("POST", _RUN + "/terminal"),
+]
+_OWNER_ONLY = _compile([*_BRIDGE_MANAGEMENT, *_RUN_OWNER])
 _PLACEMENT = _compile([_CALIBRATE])
 
 CUSTOMER_ROUTES = [
+    *_RUN_OWNER,
     *_BRIDGE_MANAGEMENT,
     _CALIBRATE,
     ("GET", V1 + "/me"),
@@ -374,7 +385,13 @@ _LIVE = [
     ),
     ("DELETE", _SCENE + "/{rest:path}"),
 ]
-SERVICE_SCOPES = {"live": _compile(_LIVE)}
+_RUNNER = [
+    ("POST", _RUN + "/claim"),
+    ("POST", _RUN + "/charges"),
+    ("PATCH", _RUN + "/charges/{charge_id}"),
+    ("POST", _RUN + "/state"),
+]
+SERVICE_SCOPES = {"live": _compile(_LIVE), "agent-runner": _compile(_RUNNER)}
 
 #: Path slots that name a row with an owner, and how to find it.
 _UUID_SLOTS = ("scene_id", "place_id", "scan_id", "capture_id", "site_id", "job_id", "asset_id")

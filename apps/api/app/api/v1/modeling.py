@@ -26,7 +26,7 @@ from app.models.scene import Scene, SceneScan
 from app.models.scene_library import LibraryEntry
 from app.schemas import modeling as m
 from app.schemas.scene import ElementCreate, RevisionCreate, RevisionRead
-from app.services import model_edits, model_geometry, model_proposals
+from app.services import agent_runs, model_edits, model_geometry, model_proposals
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.model_ratchet import assess
 from app.services.scene_history import MODEL_PREFIX, visible_elements
@@ -199,6 +199,7 @@ def set_enabled(
         )
     )
     if not value.enabled:
+        agent_runs.cancel_place(db, scene_id)
         # Fence even a rapid off/on cycle. Keep pending tasks, scores and reservations.
         state = status(db, head)
         if state.lease:
@@ -353,6 +354,8 @@ def publish(
     removed = sorted(previous.keys() - proposed.keys())
     if not changed and not removed:
         raise ConflictError("Empty diff")
+    if grant := db.info.get("proposal_grant"):
+        agent_runs.keep_version(db, grant, parent + 1)
     result = []
     for key in changed + removed:
         eid = MODEL_PREFIX + key
