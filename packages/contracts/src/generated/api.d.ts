@@ -2572,6 +2572,7 @@ export interface paths {
          *
          *     The first phone visit sets the place's frame. Phone-owned, so the phone key
          *     can join it; the daily new-place budget is not charged (the operator made it).
+         *     A signed-in customer's place is theirs, and counts toward how many they may keep.
          */
         post: operations["new_paired_place_api_v1_places_pairing_post"];
         delete?: never;

@@ -182,3 +182,33 @@ def test_an_old_link_that_goes_elsewhere_fails(sites, capsys):
     state["location"] = "/scene"
     assert check.main(args) == 1
     assert "FAIL old link /view.html: 302 to /scene" in capsys.readouterr().out
+
+
+GLB = b"glTF" + (2).to_bytes(4, "little") + (20).to_bytes(4, "little") + b"12345678"
+
+
+@pytest.mark.parametrize("api", [None], indirect=True)
+@pytest.mark.parametrize(("stored", "result"), [(GLB, 0), (GLB[:-1], 1), (b"", 1)])
+def test_every_shown_model_must_download_whole(api, monkeypatch, capsys, stored, result):
+    snapshot = {
+        "elements": [
+            {"class": "mesh-lod", "version": 7},
+            {"class": "keyframe", "version": 8},
+        ]
+    }
+    get, asked = check.Release.get, []
+    monkeypatch.setattr(
+        check.Release,
+        "get",
+        lambda self, path, who: (
+            (200, snapshot) if path.endswith("/snapshot") else get(self, path, who)
+        ),
+    )
+    monkeypatch.setattr(
+        check.Release, "model", lambda self, path: (asked.append(path), (200, stored))[1]
+    )
+    assert check.main(["--api", api, "--check", "models"]) == result
+    assert asked == [f"/scenes/{PLACE}/previews/7"]
+    out = capsys.readouterr().out
+    assert ("PASS models shown: {'whole': 1}" in out) == (result == 0)
+    assert PLACE not in out

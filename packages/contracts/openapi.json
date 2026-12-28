@@ -49616,7 +49616,7 @@
     },
     "/api/v1/places/pairing": {
       "post": {
-        "description": "A new, empty phone place and a code to pair a phone with it.\n\nThe first phone visit sets the place's frame. Phone-owned, so the phone key\ncan join it; the daily new-place budget is not charged (the operator made it).",
+        "description": "A new, empty phone place and a code to pair a phone with it.\n\nThe first phone visit sets the place's frame. Phone-owned, so the phone key\ncan join it; the daily new-place budget is not charged (the operator made it).\nA signed-in customer's place is theirs, and counts toward how many they may keep.",
         "operationId": "new_paired_place_api_v1_places_pairing_post",
         "requestBody": {
           "content": {
