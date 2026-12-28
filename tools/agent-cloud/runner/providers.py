@@ -1,6 +1,7 @@
 """Two conversations share the workspace and tool vocabulary, never a transcript."""
 
 import json
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import Literal
 
@@ -21,6 +22,10 @@ Keep notes.md current with evidence, progress and next steps. Only that file car
 to a new conversation. Use finish when further work is unlikely to help."""
 BUILD = "Build the best model you can for this place."
 TOUCH = "Make final touches to the existing work only where the evidence supports a gain."
+CONTINUE = """The previous response reached its output limit. No tool ran.
+Continue with smaller steps. Split large writes across separate shell calls."""
+CHECKPOINT = """The next turn starts a fresh conversation. Use this one turn to update
+notes.md via shell with the evidence, files, judge results and next steps needed to resume."""
 TOOLS = (
     ("shell", "Run a bash command in /work.", "command"),
     ("view_image", "Inspect a PNG or JPEG from the workspace.", "path"),
@@ -42,6 +47,19 @@ class Call:
     id: str
     name: str
     args: Json
+    complete: bool = True
+
+    def valid(self) -> bool:
+        if not self.complete or not isinstance(self.args, dict):
+            return False
+        for name, _, arg in TOOLS:
+            if self.name == name:
+                return (
+                    not self.args
+                    if arg is None
+                    else (set(self.args) == {arg} and isinstance(self.args[arg], str))
+                )
+        return False
 
 
 @dataclass(frozen=True)
@@ -55,11 +73,12 @@ type Result = tuple[Call, str | Image]
 
 class Opus:
     model = OPUS
-    max_tokens = 8192
 
     def __init__(self, client: AsyncAnthropic, notes: str = ""):
         self.messages = client.messages
-        self.history: tuple[MessageParam, ...] = ({"role": "user", "content": BUILD + notes},)
+        self.history: tuple[MessageParam, ...] = (
+            {"role": "user", "content": BUILD + "\n\n" + notes},
+        )
 
     def request(self) -> Json:
         return {
@@ -67,7 +86,13 @@ class Opus:
             "messages": self.history,
             "system": [{"type": "text", "text": GOAL, "cache_control": {"type": "ephemeral"}}],
             "tools": [
-                {"name": n, "description": d, "input_schema": schema(a)} for n, d, a in TOOLS
+                {
+                    "name": n,
+                    "description": d,
+                    "input_schema": schema(a),
+                    "eager_input_streaming": True,
+                }
+                for n, d, a in TOOLS
             ],
             "thinking": {"type": "adaptive"},
             "output_config": {"effort": "high"},
@@ -78,11 +103,21 @@ class Opus:
     async def count(self) -> int:
         return (await self.messages.count_tokens(**self.request())).input_tokens
 
-    async def send(self) -> Usage:
+    async def send(self, limit: int) -> Usage:
         async with self.messages.stream(
-            **self.request(), max_tokens=self.max_tokens, service_tier="standard_only"
+            **self.request(), max_tokens=limit, service_tier="standard_only"
         ) as stream:
-            self.reply: Message = await stream.get_final_message()
+            # The SDK's incremental parser accepts prefixes. Keep the wire fragments
+            # so a missing closing brace can never turn into a runnable shell command.
+            self.fragments: dict[int, list[str]] = defaultdict(list)
+            async for event in stream:
+                if event.type == "content_block_delta" and event.delta.type == "input_json_delta":
+                    self.fragments[event.index].append(event.delta.partial_json)
+                elif event.type == "message_stop":
+                    self.reply: Message = event.message
+                    break
+            else:
+                raise EOFError("Missing message_stop")
         u = self.reply.usage
         return Usage(
             u.input_tokens,
@@ -91,13 +126,37 @@ class Opus:
             u.cache_read_input_tokens or 0,
         )
 
+    def prompt(self, text: str) -> None:
+        self.history += ({"role": "user", "content": text},)
+
+    def truncated(self) -> bool:
+        if self.reply.stop_reason != "max_tokens":
+            return False
+        # Incomplete tool blocks cannot be replayed or executed. Retry from the
+        # last complete prefix. Plain text can be continued with a user message.
+        if not any(b.type == "tool_use" for b in self.reply.content) and self.reply.content:
+            self.history += (self.reply.to_param(),)
+        self.prompt(CONTINUE)
+        return True
+
     def calls(self) -> list[Call]:
         if self.reply.stop_reason == "refusal":
             raise Stop("refusal")
         if self.reply.stop_reason not in {"tool_use", "end_turn"}:
             raise Stop("provider_error")
         self.history += (self.reply.to_param(),)
-        return [Call(b.id, b.name, b.input) for b in self.reply.content if b.type == "tool_use"]
+        result = []
+        for i, block in enumerate(self.reply.content):
+            if block.type != "tool_use":
+                continue
+            complete = True
+            if i in self.fragments:
+                try:
+                    complete = json.loads("".join(self.fragments[i])) == block.input
+                except ValueError:
+                    complete = False
+            result.append(Call(block.id, block.name, block.input, complete))
+        return result
 
     def append(self, results: list[Result]) -> None:
         blocks: list[ToolResultBlockParam] = []
@@ -125,11 +184,10 @@ class Opus:
 
 class Astra:
     model = ASTRA
-    max_tokens = 4096
 
     def __init__(self, client: AsyncOpenAI, notes: str):
         self.responses = client.responses
-        self.history: tuple[Json, ...] = ({"role": "user", "content": TOUCH + notes},)
+        self.history: tuple[Json, ...] = ({"role": "user", "content": TOUCH + "\n\n" + notes},)
 
     def request(self) -> Json:
         return {
@@ -152,10 +210,10 @@ class Astra:
     async def count(self) -> int:
         return (await self.responses.input_tokens.count(**self.request())).input_tokens
 
-    async def send(self) -> Usage:
+    async def send(self, limit: int) -> Usage:
         self.reply: Response = await self.responses.create(
             **self.request(),
-            max_output_tokens=self.max_tokens,
+            max_output_tokens=limit,
             service_tier="default",
             store=False,
             include=["reasoning.encrypted_content"],
@@ -173,6 +231,24 @@ class Astra:
             details.cached_tokens,
         )
 
+    def prompt(self, text: str) -> None:
+        self.history += ({"role": "user", "content": text},)
+
+    def truncated(self) -> bool:
+        details = self.reply.incomplete_details
+        if (
+            self.reply.status != "incomplete"
+            or not details
+            or details.reason != "max_output_tokens"
+        ):
+            return False
+        if not any(item.type == "function_call" for item in self.reply.output):
+            self.history += tuple(
+                item.model_dump(mode="json", exclude_none=True) for item in self.reply.output
+            )
+        self.prompt(CONTINUE)
+        return True
+
     def calls(self) -> list[Call]:
         calls = []
         if self.reply.status != "completed":
@@ -181,7 +257,10 @@ class Astra:
             if item.type == "message" and any(b.type == "refusal" for b in item.content):
                 raise Stop("refusal")
             if item.type == "function_call":
-                calls.append(Call(item.call_id, item.name, json.loads(item.arguments)))
+                try:
+                    calls.append(Call(item.call_id, item.name, json.loads(item.arguments)))
+                except ValueError:
+                    calls.append(Call(item.call_id, item.name, {}, False))
             self.history += (item.model_dump(mode="json", exclude_none=True),)
         return calls
 

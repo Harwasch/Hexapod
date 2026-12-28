@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
 
 import httpx2
+
+from .retry import Backoff
+
+API_WINDOW = 15 * 60
 
 type Json = dict[str, Any]
 
@@ -18,9 +23,17 @@ class Stop(Exception):
 
 
 def stopped(code: str | None) -> Stop:
-    if code in {"daily_cap", "cap_reached", "budget_exhausted"}:
+    if code in {"cap_reached", "budget_exhausted"}:
         return Stop("cap_reached")
-    if code in {"agent_disabled", "cancelled", "max_age", "no_gain", "provider_error", "refusal"}:
+    if code in {
+        "daily_cap",
+        "agent_disabled",
+        "cancelled",
+        "max_age",
+        "no_gain",
+        "provider_error",
+        "refusal",
+    }:
         return Stop(code)
     return Stop("machine_lost")
 
@@ -40,26 +53,28 @@ class RunAPI:
     service_key: str = field(repr=False)
     place_key: str = field(default="", init=False, repr=False)
     detached: bool = field(default=False, init=False)
+    # A machine renewal must not consume the balance between sizing and reservation.
+    billing: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
 
     @property
     def path(self) -> str:
         return f"/api/v1/scenes/{self.scene}/agent/runs/{self.run}"
 
-    async def _request(
-        self, method: str, path: str, key: str, body: Json | None = None, *, retry: bool = False
-    ) -> Json:
+    async def _request(self, method: str, path: str, key: str, body: Json | None = None) -> Json:
+        backoff = Backoff(API_WINDOW)
         try:
-            for attempt in range(2):
-                try:
-                    response = await self.http.request(
-                        method, path, headers={"Authorization": f"Bearer {key}"}, json=body
-                    )
-                except httpx2.TransportError:
-                    if retry and not attempt:
-                        continue
-                    raise
-                if not (retry and not attempt and response.status_code in {502, 503, 504}):
-                    break
+            async with asyncio.timeout(API_WINDOW):
+                while True:
+                    try:
+                        response = await self.http.request(
+                            method, path, headers={"Authorization": f"Bearer {key}"}, json=body
+                        )
+                        if response.status_code not in {502, 503, 504}:
+                            break
+                    except httpx2.TransportError:
+                        pass
+                    if not await backoff.wait():
+                        raise Stop("machine_lost")
             if response.status_code in {401, 403, 404} and key == self.place_key:
                 # A replacement may already own this run. Never end it with the service key.
                 self.detached = True
@@ -70,7 +85,7 @@ class RunAPI:
             if not response.is_success:
                 raise stopped(data.get("reason") or data.get("code"))
             return data
-        except (httpx2.HTTPError, ValueError, AttributeError) as exc:
+        except (TimeoutError, httpx2.HTTPError, ValueError, AttributeError) as exc:
             raise Stop("machine_lost") from exc
 
     async def claim(self) -> None:
@@ -119,7 +134,6 @@ class RunAPI:
                 "model": model,
                 "units": units,
             },
-            retry=True,
         )
         if data.get("id") != str(charge):
             raise Stop("machine_lost")
@@ -131,7 +145,6 @@ class RunAPI:
             self.path + f"/charges/{charge.id}",
             self.service_key,
             {"units": units} if units is not None else {"unknown": True},
-            retry=True,
         )
 
     async def read(self, tool: str) -> Json:
@@ -191,5 +204,5 @@ class Progress:
         self.reserved = reserved
         self.misses = 0 if version > self.version else self.misses + attempts
         self.judge, self.version = judge, version
-        if self.misses >= 2:
+        if self.misses >= 3:
             raise Stop("no_gain")
