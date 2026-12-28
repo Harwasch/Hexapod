@@ -141,6 +141,9 @@ class Release:
         self.say(bool(offers), "agent runs offered to the owner")
         for (route, state), count in sorted(offers.items()):
             print(f"INFO agent route {route}: {state} x{count}", flush=True)
+        status, model = self.get("/research/status", "operator")
+        known = model.get("modelConfigured") if isinstance(model, dict) else None
+        print(f"INFO the API has a Claude key: {known} ({status})", flush=True)
 
     def page(self, url):
         """(status, text), following redirects: these are public pages, asked with no key."""
