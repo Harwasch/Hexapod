@@ -14,10 +14,10 @@ test("a recording scan says Live only while its phone sends, else Waiting for ph
   const { state } = await place(page, { track: true });
   state.lastChangeAt = new Date().toISOString();
   await page.goto("/scene.html#" + state.scene.id);
-  const live = page.locator("header .scene-live");
-  await expect(live).toHaveText("Live");
-  await expect(live.locator("i.pulse")).toHaveCount(1);
-  await expect(page.locator(".scan-status")).toHaveCount(0);
+  const status = page.locator(".scan-status");
+  await expect(status).toHaveAttribute("data-step", "live");
+  await expect(status).toHaveText("Live");
+  await expect(status.locator("i.pulse")).toHaveCount(1);
   // The timeline's Now pulses with it, and says nothing about quiet.
   const now = page.getByRole("button", { name: "Now", exact: true });
   await expect(now).toHaveAttribute("data-arriving", "true");

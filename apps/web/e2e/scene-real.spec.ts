@@ -311,7 +311,7 @@ test("Real textures the live LiDAR mesh with the phone's photo, sharpened, never
     "aria-pressed",
     "true",
   );
-  await expect(stage).toHaveAttribute("data-cutaway", "true");
+  await expect(stage).toHaveAttribute("data-cutaway", "false");
   await expect(stage).toHaveAttribute("data-mesh", "2");
   await expect(canvas).toHaveAttribute("data-real-textured", /^[1-9]/);
   await expect(canvas).toHaveAttribute("data-photo-at", /\d+/);

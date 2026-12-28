@@ -20,7 +20,6 @@ import { tiles } from "./layers/tiles";
 import type { Rotation } from "./orientation";
 import { waking } from "./layers/waking";
 import { cutaway as cutawayShader, fit, hidden, type Room, type Surface } from "./cutaway";
-import { corner, frame, sample } from "./viewpoint";
 import { orbit, type Navigation } from "./orbit";
 import { frameBudget } from "./frameBudget";
 import { gpuBytes, gpuCap } from "./gpuMemory";
@@ -35,8 +34,6 @@ const factories = {
   Live: live,
   Splat: photo,
 };
-/** The floor before a scan shows one, m. */
-const FLOOR = -0.14;
 export type LayerName = keyof typeof factories;
 /** Back at now, the past stays loaded this long, for the next look at it. */
 const PAST_KEPT_MS = 60_000;
@@ -88,7 +85,7 @@ export function stage(
   const camera = new T.PerspectiveCamera(44, 1, 0.025, 150);
   const ray = new T.Raycaster();
   let cut = false;
-  let floor = FLOOR;
+  let floor = -0.14;
   let room: Room | null = null;
   /** Nearest visible reconstruction surface under the cursor, skipping cut walls. */
   function pick(ndc: T.Vector2) {
@@ -134,9 +131,11 @@ export function stage(
     else return;
     event.preventDefault();
   });
+  const grid = new T.GridHelper(36, 72, 0x405060, 0x29323f);
+  grid.position.y = -0.14;
   const sun = new T.DirectionalLight(0xfff3db, 1.75);
   sun.position.set(3, 7, 4);
-  scene.add(new T.HemisphereLight(0xe4edff, 0xffdecf, 1.82), sun);
+  scene.add(grid, new T.HemisphereLight(0xe4edff, 0xffdecf, 1.82), sun);
   const queue: Sample[] = [];
   const samples: Sample[] = [];
   const packets = journal();
@@ -193,7 +192,7 @@ export function stage(
         else delete host.dataset.waking;
       }
 
-      if (cut || composing) bounds();
+      if (cut) bounds();
       cutaway.update(cut, camera.position, room);
       surfaces.group.visible = at === null && active.Photo.group.visible;
       const saved = layersByName.Photo;
@@ -305,11 +304,7 @@ export function stage(
   layersByName.Splat.group.visible = false;
   let measured: number[] | undefined;
   function bounds() {
-    const active = review ?? layersByName;
-    // A finished scan can have only its built surface left, which the Mesh layer never draws.
-    const built = active.Photo.group.getObjectByName("mesh-lod");
-    const textured = !active.Mesh.group.children.length && !!built?.children.length;
-    const group = textured ? built : active.Mesh.group;
+    const group = (review ?? layersByName).Mesh.group;
     // A replacement anchor or LOD has a new node even when the count is unchanged.
     const previous = measured;
     if (
@@ -326,7 +321,7 @@ export function stage(
       const geometry = node.geometry as T.BufferGeometry;
       // Only the fallback keyframe depth grids carry photo UVs. Their noisy
       // depth must not fabricate room planes or alter the inferred floor.
-      if (!textured && geometry.hasAttribute("uv")) return;
+      if (geometry.hasAttribute("uv")) return;
       if (!geometry.boundingBox) geometry.computeBoundingBox();
       if (geometry.boundingBox)
         box.union(geometry.boundingBox.clone().applyMatrix4(node.matrixWorld));
@@ -337,38 +332,12 @@ export function stage(
       });
     });
     room = box.isEmpty() ? null : fit(surfaces, box);
-    floor = room?.floor ?? FLOOR;
+    floor = room?.floor ?? grid.position.y;
     host.dataset.floor = floor.toFixed(2);
     if (room?.ceiling == null) delete host.dataset.ceiling;
     else host.dataset.ceiling = room.ceiling.toFixed(2);
     host.dataset.walls = String(room?.walls.length ?? 0);
-    if (composing && room) compose(surfaces, room);
   }
-  /** Until someone moves the camera, a finished place is framed whole, from its best corner. */
-  let composing = false;
-  function compose(surfaces: Surface[], room: Room) {
-    const { direction, shown } = corner(sample(surfaces), room);
-    if (!shown.length || !host.clientHeight) return;
-    const { eye, target } = frame(
-      shown,
-      direction,
-      camera,
-      // The bar above; the round buttons and the panel's edge below.
-      host.clientHeight > 420
-        ? { top: 56, bottom: 88, height: host.clientHeight }
-        : { top: 8, bottom: 8, height: host.clientHeight },
-    );
-    camera.position.copy(eye);
-    controls.target.copy(target);
-    controls.update();
-    controls.saveState();
-    host.dataset.composed = "true";
-  }
-  const touched = () => {
-    composing = false;
-  };
-  for (const kind of ["pointerdown", "wheel", "keydown"] as const)
-    renderer.domElement.addEventListener(kind, touched, { capture: true, passive: true });
   const layers = Object.values(layersByName);
   const baseline = tiles(context);
   scene.add(baseline.group);
@@ -409,8 +378,6 @@ export function stage(
     camera.aspect = host.clientWidth / Math.max(1, host.clientHeight);
     camera.updateProjectionMatrix();
     renderer.setSize(host.clientWidth, host.clientHeight);
-    // A new shape of window: frame the place again.
-    if (composing) measured = undefined;
     invalidate();
   });
   resize.observe(host);
@@ -432,12 +399,6 @@ export function stage(
         splats: Number(renderer.domElement.dataset.splats ?? 0),
       };
     },
-    /** Frame the place whole as it loads, until someone moves the camera. */
-    compose() {
-      composing = true;
-      measured = undefined;
-      invalidate();
-    },
     reset() {
       controls.reset();
       invalidate();
@@ -451,7 +412,6 @@ export function stage(
     },
     /** Put the camera at `eye` looking at `target` (benches and review screenshots). */
     look(eye: number[], target: number[]) {
-      composing = false;
       camera.position.fromArray(eye);
       controls.target.fromArray(target);
       controls.update();
@@ -576,6 +536,7 @@ export function stage(
       wake.dispose();
       if (fence) gl.deleteSync(fence);
       void Promise.all(layers.map(async (l) => l.dispose?.())).then(() => renderer.dispose());
+      grid.dispose();
       renderer.domElement.remove();
     },
   };

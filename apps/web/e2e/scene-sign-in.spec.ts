@@ -143,7 +143,7 @@ async function byCode(page: Page) {
   await button(page, "Sign in").tap();
 }
 
-const home = (page: Page) => expect(page.getByText("First place")).toBeVisible();
+const home = (page: Page) => expect(page.getByText("No places")).toBeVisible();
 
 test("a new customer signs in by code, confirms their age, and stays signed in", async ({
   page,

@@ -9,7 +9,7 @@ const shots = process.env.CUTAWAY_SHOTS;
 test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: shots ? 2 : 1 });
 
 // The real Office place: one corner of a room, so no floor in the mesh.
-test("cutaway, on by default, opens the camera-facing walls and ceiling of the Office corner", async ({
+test("cutaway, off by default, opens the camera-facing walls and ceiling of the Office corner", async ({
   page,
 }) => {
   test.skip(!hasOffice(), "Needs the Office prod copy");
@@ -52,11 +52,6 @@ test("cutaway, on by default, opens the camera-facing walls and ceiling of the O
     )
     .toBe(true);
   expect(Number(last.split("/")[0])).toBeGreaterThan(0);
-  // A finished place opens from its best corner, where few walls are in the way. Look from the
-  // view this test was measured in, with the walls between the camera and the room.
-  await page.evaluate(() => {
-    window.sceneBench.look([6.1, 6.3, 8.2], [0, 0.9, 0]);
-  });
   const button = page.getByRole("button", { name: "Cutaway" });
   const shot = async (name: string) => {
     await page.waitForTimeout(500);
@@ -96,9 +91,7 @@ test("cutaway, on by default, opens the camera-facing walls and ceiling of the O
       },
       [a.toString("base64"), b.toString("base64")] as const,
     );
-  // On by default, framed like the place's miniature. Compared from the closed room.
-  await expect(button).toHaveAttribute("aria-pressed", "true");
-  await button.click();
+  // Off by default: walls vanishing toward the camera read as lost mesh.
   await expect(button).toHaveAttribute("aria-pressed", "false");
   await expect(stage).toHaveAttribute("data-cutaway", "false");
   const off = await shot("office-cutaway-off");

@@ -25,7 +25,6 @@ declare global {
     sceneBench: {
       stats: () => Promise<Counters[]>;
       samples: Sample[];
-      look: (eye: number[], target: number[]) => void;
     };
   }
 }

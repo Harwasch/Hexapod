@@ -1,3 +1,4 @@
+import { Boxes, Image } from "lucide-react";
 import type { LayerName } from "./stage";
 import type { join } from "./room";
 
@@ -7,8 +8,8 @@ import type { join } from "./room";
  * camera trail are no longer views: their layers stay for the live build-up and benches.
  */
 export const views = [
-  ["Photo", "Scan"],
-  ["Agent model", "Simulator"],
+  ["Photo", "Scan", Image],
+  ["Agent model", "Simulator", Boxes],
 ] as const;
 export type View = (typeof views)[number][0];
 /** Always on: the live layer draws only while a sensor is streaming. */

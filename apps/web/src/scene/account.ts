@@ -3,7 +3,6 @@
  * The API accepts the session's short-lived JWT (15 min) as a bearer. It lives in memory
  * only, refreshed before it expires: nothing long-lived is kept in localStorage. */
 
-import { forgetMiniatures } from "./miniatures";
 import { useSettings } from "@/state/settings";
 
 /** Production names a path on this site (functions/neon-auth/), so the session cookie is
@@ -359,7 +358,6 @@ export async function signOut(): Promise<void> {
     await answer(client.signOut()).catch(signedOut);
   }
   forget();
-  await forgetMiniatures();
 }
 
 document.addEventListener("visibilitychange", () => {

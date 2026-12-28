@@ -119,7 +119,7 @@ test("an empty catalog shows only the empty state", async ({ page }) => {
   await operator(page);
   await page.route("**/api/v1/scenes", (route) => route.fulfill({ json: [] }));
   await page.goto("/scene.html");
-  await expect(page.getByRole("heading")).toHaveText("First place");
+  await expect(page.getByRole("heading")).toHaveText("No places");
   await expect(page.locator(".stage,footer,form,ul")).toHaveCount(0);
   await shot(page, "index-empty");
 });
@@ -138,9 +138,9 @@ test("a rejected token can be replaced in the shared setting", async ({ page }) 
   await shot(page, "index-token");
   await field.fill(token);
   await field.press("Enter");
-  await expect(page.getByText("First place")).toBeVisible();
+  await expect(page.getByText("No places")).toBeVisible();
   await page.reload();
-  await expect(page.getByText("First place")).toBeVisible();
+  await expect(page.getByText("No places")).toBeVisible();
 });
 
 test("a missing scene links back to the index without requesting a room grant", async ({
@@ -160,7 +160,7 @@ test("a missing scene links back to the index without requesting a room grant", 
   expect(paths).toEqual(["/api/v1/scenes/" + id + "/snapshot"]);
   await shot(page, "not-found");
   await page.getByRole("link", { name: "Places" }).click();
-  await expect(page.getByText("First place")).toBeVisible();
+  await expect(page.getByText("No places")).toBeVisible();
 });
 
 test("phone approval signs the browser in and survives reload", async ({ page }) => {
@@ -203,7 +203,7 @@ print(segno.make("hex://authorize?code=ABCD2345",error="m").svg_inline(border=2,
     .evaluate((el) => (el as HTMLImageElement).decode());
   await captureUX(page, "sign-in");
   approved = true;
-  await expect(page.getByText("First place")).toBeVisible();
+  await expect(page.getByText("No places")).toBeVisible();
   await page.reload();
-  await expect(page.getByText("First place")).toBeVisible();
+  await expect(page.getByText("No places")).toBeVisible();
 });

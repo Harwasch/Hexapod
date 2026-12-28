@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { RotateCcw } from "lucide-react";
+import { RotateCcw, Trash2 } from "lucide-react";
 
 /** Modal confirm. The headline names the thing; the button says the action. */
 export function Confirm({
@@ -21,7 +21,10 @@ export function Confirm({
   }, []);
   return (
     <dialog ref={ref} className="scene-confirm" onCancel={onClose} aria-label="Confirm delete">
-      <h2>{title}</h2>
+      <h2>
+        <Trash2 />
+        {title}
+      </h2>
       <footer>
         <button type="button" onClick={onClose} disabled={busy}>
           Cancel
@@ -41,6 +44,7 @@ export function Confirm({
               });
           }}
         >
+          <Trash2 />
           Delete
         </button>
       </footer>

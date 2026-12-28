@@ -148,8 +148,8 @@ print(json.dumps([evidence(walk(mesh,None,83)[0]),evidence(walk(mesh,-0.84,109)[
     await expect(page.getByRole("slider")).toBeVisible();
     await expect(page.locator(".scan-interval")).toHaveCount(2);
     await expect(page.locator(".stage")).toHaveAttribute("data-keyframes", /^[1-9]/);
-    await page.getByRole("button", { name: "History" }).click();
-    const panel = page.getByRole("region", { name: "History" });
+    await page.getByRole("button", { name: "Scans", exact: true }).click();
+    const panel = page.getByRole("region", { name: "Scans" });
     await expect(panel.getByRole("button", { name: /Jump to scan/ })).toHaveCount(2);
     await panel.getByRole("button", { name: "Jump to scan 1" }).click();
     await expect(page.locator(".now")).toHaveAttribute("aria-pressed", "false");
@@ -166,8 +166,6 @@ print(json.dumps([evidence(walk(mesh,None,83)[0]),evidence(walk(mesh,-0.84,109)[
       .toBe(true);
     await expect(page.locator(".stage canvas")).toHaveAttribute("data-real-textured", /^[1-9]/);
     await shot("place-timeline");
-    // Pressing Now closed the sheet.
-    await page.getByRole("button", { name: "History" }).click();
     await panel.getByRole("button", { name: "Move scan 2" }).click();
     await panel.getByLabel("Destination").selectOption(other.sceneId);
     await panel.getByRole("button", { name: "Move", exact: true }).click();
