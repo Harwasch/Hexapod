@@ -3,6 +3,7 @@ import { decode } from "@twin/live";
 import type { Context, Factory, Layer } from "./layer";
 import type { BuildCoverage } from "./meshLod";
 import { depthPatch } from "./patch";
+import { occupancy, seesPast, trim, type Keys, type Look } from "./occupancy";
 import { LOD_FALLBACK_MS, meshBundle, type Chunk } from "../lod";
 
 function triangles(p: Chunk) {
@@ -30,6 +31,8 @@ const BUNDLED = 32;
 const GRACE_MS = 60000;
 /** Share of a held chunk's box a newly drawn chunk must cover to replace it. */
 const REPLACES = 0.5;
+/** Pieces of replaced surface kept where nothing newer stands yet. */
+const REMAINS = 800;
 const PAD = 0.02;
 
 function covers(held: T.Box3, next: T.Box3) {
@@ -51,16 +54,21 @@ export interface Skin {
     geometry: T.BufferGeometry,
     color: number,
     pose?: number[],
-  ): {
-    node: T.Object3D;
-    back(reason: "depth" | "stale"): void;
-    /** On or off screen. A surface kept for another instant gives back what only drawing needs. */
-    show?(on: boolean): void;
-    /** Whether it would draw complete now, not grey where a photo is still to be chosen. */
-    ready?(): boolean;
-    dispose(): void;
-  };
+    /** What this one takes the place of: it starts on the photos shown there. */
+    before?: Surface,
+  ): Surface;
   dispose?(): void;
+}
+export interface Surface {
+  node: T.Object3D;
+  back(reason: "depth" | "stale"): void;
+  /** On or off screen. A surface kept for another instant gives back what only drawing needs. */
+  show?(on: boolean): void;
+  /** Whether it would draw complete now, not grey where a photo is still to be chosen. */
+  ready?(): boolean;
+  /** The photos on it now. */
+  photos?(): string[];
+  dispose(): void;
 }
 
 /** Shape: flat-shaded grey surfaces with a faint wireframe. */
@@ -162,6 +170,8 @@ export interface MeshLayer extends Layer {
   /** Whether any live surfaces are drawn or waiting to load. */
   frame: (ms: number, build?: BuildCoverage) => boolean;
   leave: (id: string, stopped?: boolean) => void;
+  /** Where its surface is drawn now. */
+  drawn?: { near: (p: T.Vector3) => boolean; readonly revision: number };
 }
 
 export function meshWith(
@@ -172,24 +182,73 @@ export function meshWith(
   const deadline = lodDeadline ?? Date.now() + LOD_FALLBACK_MS;
   const group = new T.Group();
   const surface = skin.surface.bind(skin);
-  type Part = ReturnType<typeof surface>;
+  type Part = Surface;
   interface Anchor {
     part: Part;
     box: T.Box3;
     drawn: boolean;
     previous?: Part;
     reveal?: () => void;
+    /** Where the part on screen is, once it is. */
+    keys?: Keys;
+    /** The box of `previous`. */
+    was?: T.Box3;
+    rough: boolean;
   }
   const anchors = new Map<string, Anchor>();
   const finished = new Set<string>();
-  function drop(key: string) {
+  const filled = occupancy();
+  /**
+   * What is left of replaced surface. The phone cuts a patch of the room into batches by the
+   * order of its triangles, and ARKit changes that order: a batch comes back as another piece
+   * of the patch, seconds before its neighbours fill the hole it left. So while a scan runs,
+   * old surface leaves triangle by triangle, where newer surface stands, or where the phone
+   * has since seen past it.
+   */
+  interface Remain {
+    part: Part;
+    box: T.Box3;
+    sensor: string;
+    /** Scene revision it dates from: a build made since has it. */
+    head: number;
+    place: string;
+  }
+  const remains = new Set<Remain>();
+  const sensorOf = (key: string) => key.split(":")[1] ?? "";
+  const placeOf = (sensor: string) => {
+    const scan = state.store.getState().scans.find((s) => s.sensorId === sensor);
+    return scan && JSON.stringify([scan.id, scan.pose]);
+  };
+  const recording = (sensor: string) =>
+    state.store.getState().scans.some((s) => s.sensorId === sensor && !s.stoppedAt);
+  function letGo(remain: Remain) {
+    remains.delete(remain);
+    remain.part.dispose();
+  }
+  /** Take a part off the screen, all but what nothing else shows. */
+  function retire(part: Part, key: string, box: T.Box3) {
+    const sensor = sensorOf(key);
+    const place = placeOf(sensor);
+    if (!recording(sensor) || !place || !trim(part.node, filled.covers)) {
+      part.dispose();
+      return;
+    }
+    part.back("stale");
+    remains.add({ part, box, sensor, place, head: state.store.getState().version });
+    if (remains.size > REMAINS) for (const oldest of remains) return void letGo(oldest);
+  }
+  function drop(key: string, keep = false) {
     incoming.delete(key);
     transient.delete(key);
     const anchor = anchors.get(key);
-    anchor?.part.dispose();
-    anchor?.previous?.dispose();
     anchors.delete(key);
     finished.delete(key);
+    if (!anchor) return;
+    filled.remove(anchor.keys);
+    const shown = anchor.previous ?? (anchor.drawn ? anchor.part : undefined);
+    if (anchor.part !== shown) anchor.part.dispose();
+    if (keep && shown && !anchor.rough) retire(shown, key, anchor.was ?? anchor.box);
+    else shown?.dispose();
   }
   function draw(
     key: string,
@@ -198,9 +257,9 @@ export function meshWith(
     pose?: number[],
     replaces = key,
   ) {
-    const part = surface(geometry, color, pose);
-    if (geometry.hasAttribute("uv")) part.back("depth");
     const old = anchors.get(replaces);
+    const part = surface(geometry, color, pose, old?.previous ?? old?.part);
+    if (geometry.hasAttribute("uv")) part.back("depth");
     // At most one displayed part and one candidate, even when culled for minutes.
     const previous = old?.previous ?? (old?.drawn ? old.part : undefined);
     if (old && old.part !== previous) old.part.dispose();
@@ -210,7 +269,15 @@ export function meshWith(
     geometry.computeBoundingBox();
     part.node.updateMatrix();
     const box = (geometry.boundingBox ?? new T.Box3()).clone().applyMatrix4(part.node.matrix);
-    const anchor: Anchor = { part, box, drawn: false, previous };
+    const anchor: Anchor = {
+      part,
+      box,
+      drawn: false,
+      previous,
+      keys: old?.keys,
+      was: previous && (old?.was ?? old?.box),
+      rough: geometry.hasAttribute("uv"),
+    };
     if (previous) anchor.reveal = stageReplacement(part.node);
     anchors.set(key, anchor);
     afterDraw(part.node, () => {
@@ -232,13 +299,21 @@ export function meshWith(
     for (const key of finished) {
       const anchor = anchors.get(key);
       if (!anchor) continue;
-      if (anchor.previous) {
+      const { previous } = anchor;
+      filled.remove(anchor.keys);
+      // A photo's own depth is too rough to stand in for surface.
+      anchor.keys = anchor.rough ? undefined : filled.add(anchor.part.node);
+      if (previous) {
         anchor.reveal?.();
         anchor.reveal = undefined;
-        anchor.previous.dispose();
         anchor.previous = undefined;
+        retire(previous, key, anchor.was ?? anchor.box);
+        anchor.was = undefined;
         invalidate();
       }
+      for (const remain of remains)
+        if (remain.part !== previous && remain.box.intersectsBox(anchor.box))
+          if (!trim(remain.part.node, filled.covers)) letGo(remain);
       if (held.has(key)) continue;
       for (const other of held.keys()) {
         const was = anchors.get(other);
@@ -277,12 +352,12 @@ export function meshWith(
       },
     });
   }
-  function release(key: string) {
+  function release(key: string, keep = true) {
     const hold = held.get(key);
     if (!hold) return;
     hold.cancel();
     held.delete(key);
-    drop(key);
+    drop(key, keep);
   }
 
   // Coarse first: the whole place at the lowest level in one read, then finer
@@ -420,6 +495,14 @@ export function meshWith(
           drop(key);
         }
       }
+      if (remains.size)
+        for (const remain of remains)
+          // The scan was deleted or moved, or a build now shows what it saw.
+          if (
+            placeOf(remain.sensor) !== remain.place ||
+            (build && remain.head < build.builtThrough("mesh:" + remain.sensor))
+          )
+            letGo(remain);
       flush();
       if (!ready) return group.children.length > 0 || incoming.size > 0;
       const rows = build?.live ?? state.at(ms).elements;
@@ -470,12 +553,8 @@ export function meshWith(
         // Stop can return to a drawn build when there is no surviving stored
         // chunk. A disconnect alone still gets the full grace period.
         const through = build?.builtThrough(key) ?? 0;
-        if (
-          drawn ||
-          head < through ||
-          (!row && ((stopped && through > 0) || now - since >= GRACE_MS))
-        )
-          release(key);
+        const built = head < through || (!row && stopped && through > 0);
+        if (drawn || built || (!row && now - since >= GRACE_MS)) release(key, !built);
       }
       for (const [id, job] of saved)
         if (wanted.get(id)?.version !== job.version) {
@@ -489,7 +568,7 @@ export function meshWith(
           )
             continue;
           saved.delete(id);
-          drop(id);
+          drop(id, ms === Infinity);
         }
       if (
         stale &&
@@ -566,6 +645,18 @@ export function meshWith(
     previewMesh(id, p) {
       enqueue(id, p, true);
     },
+    drawn: filled,
+    /** What the phone sees past now is no longer there. */
+    look(look) {
+      const past = seesPast(look);
+      const middle = new T.Vector3();
+      for (const remain of remains) {
+        if (remain.sensor !== look.sensor) continue;
+        const gone = (a: T.Vector3, b: T.Vector3, c: T.Vector3) =>
+          past(middle.copy(a).add(b).add(c).divideScalar(3));
+        if (!trim(remain.part.node, gone)) letGo(remain);
+      }
+    },
     leave(id, stopped) {
       // No gap: each live copy goes only once its stored chunk is on screen.
       for (const key of raw.keys()) if (key.startsWith("\0live:" + id + ":")) hold(key, stopped);
@@ -581,6 +672,7 @@ export function meshWith(
       held.forEach((hold) => hold.cancel());
       held.clear();
       for (const key of anchors.keys()) drop(key);
+      for (const remain of remains) letGo(remain);
       incoming.clear();
       skin.dispose?.();
     },

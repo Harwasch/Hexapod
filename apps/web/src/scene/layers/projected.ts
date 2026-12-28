@@ -30,8 +30,9 @@ export interface Slot {
   sharp: number;
   /** Clockwise quarter turns of the stored image from the sensor frame. */
   turn: number;
-  /** Live feeds have radial distortion and fade over the existing surface. */
+  /** Live feeds have radial distortion. */
   radial?: T.Vector4;
+  /** 0..1 while it fades in or out over what else is there. */
   opacity?: number;
 }
 
@@ -81,6 +82,8 @@ const slot = (i: number) => `
     #ifdef LIVE_VIDEO
       alpha = max(alpha, seen * edge);
     }
+    #else
+      alpha = max(alpha, w > 0.0 ? info.w : 0.0);
     #endif
   }`;
 
@@ -127,7 +130,8 @@ void main() {
   gl_FragColor = vec4(sum / total, alpha);
   #else
   vec3 shade = base * (0.62 + 0.38 * abs(normal.y));
-  gl_FragColor = vec4(total > 1e-12 ? sum / total : shade, 1.0);
+  // A photo fades in over bare surface as over another photo.
+  gl_FragColor = vec4(total > 1e-12 ? mix(shade, sum / total, alpha) : shade, 1.0);
   #endif
   #include <colorspace_fragment>
 }`;

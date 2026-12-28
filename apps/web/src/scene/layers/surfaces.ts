@@ -1,6 +1,7 @@
 import * as T from "three";
 import { decode } from "@twin/live";
 import type { Cutaway } from "../cutaway";
+import { occupancy, trim, type Keys, type Look } from "./occupancy";
 import { depthGrid } from "./patch";
 
 interface Still {
@@ -42,12 +43,34 @@ const patches = 150;
 /** A newer surface from within this distance and angle shows the same view: keep only it. */
 const NEAR = 0.15;
 const TURN = Math.cos((6 * Math.PI) / 180 / 2);
-/** Points checked per surface, and the share saved photos must show before it goes. */
-const PROBES = 40;
-const SHOWN = 0.9;
+/**
+ * These surfaces are rough: 80 by 60 depths, a few centimetres off. So they fill in only what
+ * nothing else shows, and are drawn this far behind where they are: real surface wins.
+ */
+const BEHIND = 0.12;
+/** Fewer new triangles than this are not worth a surface. */
+const FEW = 60;
+/** Least time between two checks of what can go, ms. */
+const CHECK_MS = 60;
 
 /** Whether saved data already shows this point of the place, for what `sensor` saw at `head`. */
 export type Shown = (point: T.Vector3, sensor: string, head: number) => boolean;
+
+/** Depth `BEHIND` metres further along each line of sight; the picture stays where it is. */
+function sink(material: T.Material) {
+  const before = material.onBeforeCompile.bind(material);
+  const key = material.customProgramCacheKey.bind(material);
+  material.onBeforeCompile = (shader, renderer) => {
+    before(shader, renderer);
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <project_vertex>",
+      `#include <project_vertex>
+      vec4 sunk = projectionMatrix * (mvPosition + vec4(normalize(mvPosition.xyz) * ${BEHIND.toFixed(2)}, 0.0));
+      gl_Position.z = sunk.z / sunk.w * gl_Position.w;`,
+    );
+  };
+  material.customProgramCacheKey = () => key() + "-sunk";
+}
 
 function readStill(data: Uint8Array) {
   const s = JSON.parse(decoder.decode(data)) as Still;
@@ -75,7 +98,12 @@ export function roomSurfaces(
   invalidate: () => void,
   cutaway?: Cutaway,
   head: () => number = () => 0,
+  /** Gets every look of a scan that has its place, with a picture of its own to keep. */
+  onLook?: (look: Look, picture: ImageBitmap) => void,
 ) {
+  const filled = occupancy(0.08);
+  const keys = new Map<T.Mesh, Keys>();
+  let shownNow: Shown | undefined;
   const group = new T.Group();
   const sessions = new Map<string, Session>();
   const drawn = new Map<T.Mesh, () => void>();
@@ -119,7 +147,11 @@ export function roomSurfaces(
         session.local = false;
         session.pending.clear();
         for (const child of session.group.children) {
-          if (child instanceof T.Mesh) cutaway?.apply(child.material as T.Material);
+          if (!(child instanceof T.Mesh)) continue;
+          const material = child.material as T.Material;
+          cutaway?.apply(material);
+          sink(material);
+          material.needsUpdate = true;
         }
         session.group.position.fromArray(scan.pose);
         session.group.quaternion.fromArray(scan.pose, 3).normalize();
@@ -202,6 +234,45 @@ export function roomSurfaces(
         geometry.dispose();
         return;
       }
+      const spot = new T.Group();
+      spot.position.fromArray(still.pose);
+      spot.quaternion.fromArray(still.pose, 3).normalize();
+      spot.updateMatrix();
+      if (!session.local) {
+        session.group.updateMatrix();
+        const world = session.group.matrix.clone().multiply(spot.matrix);
+        const at = new T.Vector3(),
+          turn = new T.Quaternion();
+        world.decompose(at, turn, new T.Vector3());
+        if (onLook) {
+          const look: Look = {
+            sensor,
+            ms,
+            pose: [...at.toArray(), ...turn.toArray()],
+            k: still.k,
+            depth: { w: 80, h: 60, data: Float32Array.from(depth, (mm) => mm / 1000) },
+          };
+          // Not awaited: the picture on the surface must not wait for its copy.
+          void createImageBitmap(bitmap)
+            .then((copy) => {
+              onLook(look, copy);
+            })
+            .catch(() => undefined);
+        }
+        // Only what nothing shows yet. Two rough surfaces of one wall would fight each other.
+        const probe = new T.Mesh(geometry);
+        probe.applyMatrix4(world);
+        const seen = head();
+        const left = trim(probe, (a, b, c) => {
+          point.copy(a).add(b).add(c).divideScalar(3);
+          return filled.near(point) || !!shownNow?.(point, sensor, seen);
+        });
+        if (left < FEW) {
+          bitmap.close();
+          geometry.dispose();
+          return;
+        }
+      }
       const map = new T.Texture(bitmap);
       map.flipY = false;
       map.colorSpace = T.SRGBColorSpace;
@@ -214,7 +285,10 @@ export function roomSurfaces(
         polygonOffsetFactor: 2,
         polygonOffsetUnits: 2,
       });
-      if (!session.local) cutaway?.apply(material);
+      if (!session.local) {
+        cutaway?.apply(material);
+        sink(material);
+      }
       const mesh = new T.Mesh(geometry, material);
       mesh.position.fromArray(still.pose);
       mesh.quaternion.fromArray(still.pose, 3).normalize();
@@ -222,7 +296,7 @@ export function roomSurfaces(
       mesh.userData.ms = ms;
       mesh.userData.sensor = sensor;
       mesh.userData.head = head();
-      for (const [older, dispose] of drawn)
+      for (const [older, dispose] of session.local ? drawn : [])
         if (
           older.parent === session.group &&
           older.position.distanceTo(mesh.position) < NEAR &&
@@ -234,42 +308,47 @@ export function roomSurfaces(
       drawn.set(mesh, () => {
         drawn.delete(mesh);
         mesh.removeFromParent();
+        filled.remove(keys.get(mesh));
+        keys.delete(mesh);
         geometry.dispose();
         bitmap.close();
         map.dispose();
         material.dispose();
       });
+      if (!session.local) keys.set(mesh, filled.add(mesh));
       if (drawn.size > patches) drawn.values().next().value?.();
       invalidate();
     } catch {
       // Bad depth, JSON or JPEG affects only this preview.
     }
   }
+  let checked = 0;
   /**
-   * Let go of surfaces that saved photos or the finished model now show. One per call, in
-   * turn, so it costs the same however many are held.
+   * Take out the triangles that saved data now shows. One surface per call, in turn, and only
+   * after `revision` says that something new is shown.
    */
-  function settle(shown: Shown) {
-    const next = drawn.entries().next().value;
-    if (!next) return;
-    const [mesh, dispose] = next;
-    drawn.delete(mesh);
-    drawn.set(mesh, dispose);
-    if (mesh.parent?.parent !== group) return;
-    mesh.updateWorldMatrix(true, false);
-    const position = mesh.geometry.getAttribute("position");
-    const index = mesh.geometry.index;
-    if (!index) return;
-    const step = Math.max(1, Math.floor(index.count / PROBES));
-    let seen = 0,
-      count = 0;
-    for (let i = 0; i < index.count; i += step, count++) {
-      point.fromBufferAttribute(position, index.getX(i)).applyMatrix4(mesh.matrixWorld);
-      if (shown(point, mesh.userData.sensor as string, mesh.userData.head as number)) seen++;
-    }
-    if (seen >= SHOWN * count) {
-      dispose();
-      invalidate();
+  function settle(shown: Shown, revision = NaN) {
+    shownNow = shown;
+    const now = performance.now();
+    if (now - checked < CHECK_MS && !Number.isNaN(revision)) return;
+    for (const [mesh, dispose] of drawn) {
+      if (mesh.parent?.parent !== group || mesh.userData.revision === revision) continue;
+      checked = now;
+      mesh.userData.revision = revision;
+      // Last in turn next time.
+      drawn.delete(mesh);
+      drawn.set(mesh, dispose);
+      let cut = false;
+      const { sensor, head: since } = mesh.userData as { sensor: string; head: number };
+      const left = trim(mesh, (a, b, c) => {
+        point.copy(a).add(b).add(c).divideScalar(3);
+        const gone = shown(point, sensor, since);
+        cut ||= gone;
+        return gone;
+      });
+      if (!left) dispose();
+      if (cut) invalidate();
+      return;
     }
   }
   function holding() {

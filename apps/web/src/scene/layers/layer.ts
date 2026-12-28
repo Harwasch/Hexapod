@@ -4,6 +4,7 @@ import type { memory } from "../store";
 import type { Chunk, LodManifest } from "../lod";
 import type { Source } from "./liveLens";
 import type { Cutaway } from "../cutaway";
+import type { Look } from "./occupancy";
 import type { Models } from "./models";
 export interface Context {
   camera: PerspectiveCamera;
@@ -43,9 +44,13 @@ export interface Layer {
   video?: (id: string, video?: HTMLVideoElement) => void;
   project?: (surface?: Group, refreshOnly?: boolean) => void;
   frame?: (ms: number) => void;
+  /** One look of a phone that is scanning now, its picture included. */
+  look?: (look: Look, picture: ImageBitmap) => void;
   leave?: (id: string) => void;
   /** Whether saved data already shows this point, for what `sensor` saw at revision `head`. */
   shows?: (point: Vector3, sensor: string, head: number) => boolean;
+  /** Changes whenever `shows` may answer differently. */
+  shown?: () => number;
   dispose?: () => void | Promise<void>;
 }
 export type Factory = (context: Context) => Layer;
