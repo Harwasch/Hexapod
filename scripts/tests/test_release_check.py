@@ -47,6 +47,9 @@ def api(request, monkeypatch):
             rows = {
                 f"/scenes/{PLACE}/sim/manifest": {"code": "sim_pending"},
                 f"/scenes/{PLACE}/activity": {"spans": [], "sensors": []},
+                f"/scenes/{PLACE}/agent/options": {
+                    "options": [{"route": "claude", "available": True, "reason": None}]
+                },
                 "/scenes": [{"id": PLACE}],
                 "/captures": [{"id": CAPTURE}],
                 "/sites": [{"id": SITE}],
