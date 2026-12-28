@@ -88,17 +88,40 @@ export function readActivity(scene: string, from: number, to: number, signal: Ab
   );
 }
 
-/** The step bar, in order. `failed` is not a step: it marks the one that failed. */
-export const steps = ["uploading", "aligning", "meshing", "texturing", "ready"] as const;
-const names: Record<Step, string> = {
-  preparing: "Preparing",
-  uploading: "Uploading",
+type Stage = NonNullable<StepProgress["stage"]>;
+const named: Record<Stage, string> = {
   aligning: "Aligning photos",
-  meshing: "Building mesh",
-  texturing: "Texturing",
-  ready: "Ready",
-  failed: "Failed",
+  first: "First model",
+  final: "Final model",
 };
+
+/** The step bar: the upload, the build's own stages, then Ready; and where `job` is in it. */
+export function bar(job: Pick<JobProgress, "step" | "stage" | "stages">) {
+  const stages = job.stages ?? (["aligning", "first", "final"] as const);
+  const stage = stageOf(job);
+  return {
+    steps: ["Uploading", ...stages.map((each) => named[each]), "Ready"],
+    at: stage ? stages.indexOf(stage) + 1 : job.step === "ready" ? stages.length + 1 : 0,
+  };
+}
+function stageOf(job: Pick<JobProgress, "step" | "stage">): Stage | null {
+  if (job.stage) return job.stage;
+  if (job.step === "aligning") return "aligning";
+  return job.step === "meshing" || job.step === "texturing" ? "final" : null;
+}
+
+/** 0-1 within the step the bar is at, or null when nobody can tell. */
+export function fractionOf(job: Pick<JobProgress, "fraction" | "stage" | "stageFraction">) {
+  const value = job.stage ? (job.stageFraction ?? null) : job.fraction;
+  return value === null || !Number.isFinite(value) ? null : Math.min(1, Math.max(0, value));
+}
+
+// Unbroken, for the two-line bar of a narrow screen.
+const left = (seconds: number) =>
+  (seconds < 60
+    ? `${Math.max(1, Math.ceil(seconds))}\u00a0s`
+    : `${Math.ceil(seconds / 60)}\u00a0min`) + "\u00a0left";
+
 const failures: Record<FailedStep, string> = {
   uploading: "Upload failed",
   aligning: "Alignment failed",
@@ -106,23 +129,39 @@ const failures: Record<FailedStep, string> = {
   texturing: "Texturing failed",
 };
 
-/** One step's words: "Uploading 42%", "Building mesh", "Mesh failed". */
+/** One step's words: "Uploading 42%", "Final model 71% · 5 min left", "Mesh failed". */
 export function label(
-  job: Pick<
-    JobProgress,
-    "step" | "fraction" | "failedStep" | "confirmedBytes" | "totalBytes" | "bytesPerSecond"
-  >,
+  job: Pick<JobProgress, "step" | "fraction" | "failedStep"> &
+    Partial<
+      Pick<
+        JobProgress,
+        | "confirmedBytes"
+        | "totalBytes"
+        | "bytesPerSecond"
+        | "stage"
+        | "stageFraction"
+        | "remainingS"
+        | "pace"
+      >
+    >,
 ) {
-  if (job.step === "failed") return job.failedStep ? failures[job.failedStep] : names.failed;
-  if (job.fraction === null || !Number.isFinite(job.fraction) || job.step === "ready")
-    return names[job.step];
-  const fraction = Math.min(1, Math.max(0, job.fraction));
+  if (job.step === "failed") return job.failedStep ? failures[job.failedStep] : "Failed";
+  if (job.step === "ready") return "Ready";
+  if (job.step === "preparing") return "Preparing";
+  if (job.pace === "waiting") return "Waiting to start";
+  if (job.pace === "restarting") return "Restarting";
+  const stage = stageOf(job);
+  const name = stage ? named[stage] : "Uploading";
+  const fraction = fractionOf(job);
   // Like the phone, reserve 100% for the final acknowledged byte.
-  const cap = job.step === "uploading" && fraction < 1 ? 99 : 100;
-  const text = `${names[job.step]} ${Math.min(cap, Math.round(fraction * 100))}%`;
+  const cap = !stage && fraction !== null && fraction < 1 ? 99 : 100;
+  const text = fraction === null ? name : `${name} ${Math.min(cap, Math.round(fraction * 100))}%`;
+  if (stage) {
+    if (job.pace === "slow") return text + " · slow";
+    return job.remainingS == null ? text : `${text} · ${left(job.remainingS)}`;
+  }
   const { bytesPerSecond: rate, confirmedBytes, totalBytes } = job;
   if (
-    job.step !== "uploading" ||
     !rate ||
     !Number.isFinite(rate) ||
     rate <= 0 ||
@@ -133,11 +172,9 @@ export function label(
     return text;
   const seconds = Math.ceil((totalBytes - confirmedBytes) / rate);
   if (!Number.isFinite(seconds) || seconds <= 0) return text;
-  const left = seconds < 60 ? `${seconds} s` : `${Math.ceil(seconds / 60)} min`;
   const speed = rate < 50_000 ? "<0.1" : (rate / 1_000_000).toFixed(1);
-  return text + " · " + speed + " MB/s · " + left + " left";
+  return `${text} · ${speed} MB/s · ${left(seconds)}`;
 }
-export const stepName = (step: Step) => names[step];
 
 /** The job the bar follows: a running Make it better job, else the scan's own build. */
 export function current(progress: ScanProgress): JobProgress {

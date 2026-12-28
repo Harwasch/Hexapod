@@ -26422,6 +26422,83 @@
               }
             ]
           },
+          "pace": {
+            "anyOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "running",
+                  "slow",
+                  "restarting"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pace"
+          },
+          "remainingS": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remainings"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "aligning",
+                  "first",
+                  "final"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "stageFraction": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stagefraction"
+          },
+          "stages": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "aligning",
+                    "first",
+                    "final"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stages"
+          },
           "step": {
             "enum": [
               "preparing",
@@ -31209,6 +31286,83 @@
               }
             ],
             "title": "Fraction"
+          },
+          "pace": {
+            "anyOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "running",
+                  "slow",
+                  "restarting"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pace"
+          },
+          "remainingS": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remainings"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "aligning",
+                  "first",
+                  "final"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "stageFraction": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stagefraction"
+          },
+          "stages": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "aligning",
+                    "first",
+                    "final"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stages"
           },
           "step": {
             "enum": [

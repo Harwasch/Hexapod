@@ -18,24 +18,64 @@ struct ScanProgress: Decodable, Sendable, Equatable {
   let fraction: Double?
   let failedStep: String?
   let error: String?
+  /// The build's own stage ("aligning", "first", "final"), 0...1 within it, the seconds it
+  /// has left, and its pace ("waiting", "running", "slow", "restarting"). Nil before a build.
+  var stages: [String]?
+  var stage: String?
+  var stageFraction: Double?
+  var remainingS: Int?
+  var pace: String?
   /// A running Make it better job, same shape.
   let improve: Step?
 }
 
-/// The post-scan step bar: Upload, Align, Mesh, Texture, then Ready. Labels only.
+/// The post-scan step bar: Upload, Align, First model, Final model, then Ready. Labels only.
 struct BuildStatus: Equatable, Sendable {
-  enum Stage: Int, CaseIterable, Sendable { case upload, align, mesh, texture, ready }
+  enum Stage: Int, CaseIterable, Sendable { case upload, align, first, final, ready }
   let stage: Stage
   let label: String
   /// 0...1 within the stage, when known.
   let fraction: Double?
   let failed: Bool
+  /// Taking far longer than past builds, or between two workers.
+  var held = false
+  /// A build without a first model has no such step.
+  var steps: [Stage] = [.upload, .align, .first, .final]
+
+  static func timeLeft(_ seconds: Double) -> String {
+    (seconds < 60 ? String(format: "%.0f s", max(1, ceil(seconds)))
+      : String(format: "%.0f min", ceil(seconds / 60))) + " left"
+  }
+
+  /// "First model 40% · 3 min left": the same words as the web's bar.
+  static func building(_ server: ScanProgress) -> Self? {
+    let stage: Stage, name: String
+    switch server.stage {
+    case "aligning": (stage, name) = (.align, "Aligning photos")
+    case "first": (stage, name) = (.first, "First model")
+    case "final": (stage, name) = (.final, "Final model")
+    default: return nil
+    }
+    let fraction = server.stageFraction.flatMap { $0.isFinite ? min(1, max(0, $0)) : nil }
+    var label = name
+    if let fraction { label += String(format: " %.0f%%", fraction * 100) }
+    switch server.pace {
+    case "waiting": label = "Waiting to start"
+    case "restarting": label = "Restarting"
+    case "slow": label += " · slow"
+    default: if let left = server.remainingS { label += " · " + timeLeft(Double(left)) }
+    }
+    var status = Self(stage: stage, label: label, fraction: fraction, failed: false)
+    status.held = server.pace == "slow" || server.pace == "restarting"
+    if server.stages?.contains("first") == false { status.steps = [.upload, .align, .final] }
+    return status
+  }
 
   static func failure(_ step: String?) -> Self {
     switch step {
     case "aligning": Self(stage: .align, label: "Alignment failed", fraction: nil, failed: true)
-    case "meshing": Self(stage: .mesh, label: "Mesh failed", fraction: nil, failed: true)
-    case "texturing": Self(stage: .texture, label: "Texturing failed", fraction: nil, failed: true)
+    case "meshing": Self(stage: .final, label: "Mesh failed", fraction: nil, failed: true)
+    case "texturing": Self(stage: .final, label: "Texturing failed", fraction: nil, failed: true)
     default: Self(stage: .upload, label: "Upload failed", fraction: nil, failed: true)
     }
   }
@@ -54,9 +94,8 @@ struct BuildStatus: Equatable, Sendable {
   static func speedAndTime(rate: Double?, remaining: UInt64) -> String {
     guard let rate, rate.isFinite, rate > 0, remaining > 0 else { return "" }
     let seconds = ceil(Double(remaining) / rate)
-    let left = seconds < 60 ? String(format: "%.0f s", seconds) : String(format: "%.0f min", ceil(seconds / 60))
     let speed = rate < 50_000 ? "<0.1" : String(format: "%.1f", rate / 1_000_000)
-    return " · \(speed) MB/s · \(left) left"
+    return " · \(speed) MB/s · \(timeLeft(seconds))"
   }
 
   /// Local transfer state is the truth until the archive is stored; then the server's steps.
@@ -64,11 +103,12 @@ struct BuildStatus: Equatable, Sendable {
   static func of(upload: UploadPresentation, started: Bool, offline: Bool,
     server: ScanProgress?) -> Self {
     if let server {
+      if server.step != "failed", server.step != "ready", let build = building(server) { return build }
       switch server.step {
       case "failed": return failure(server.failedStep)
       case "aligning": return Self(stage: .align, label: "Aligning photos", fraction: server.fraction, failed: false)
-      case "meshing": return Self(stage: .mesh, label: "Building mesh", fraction: server.fraction, failed: false)
-      case "texturing": return Self(stage: .texture, label: "Texturing", fraction: server.fraction, failed: false)
+      case "meshing": return Self(stage: .final, label: "Final model", fraction: server.fraction, failed: false)
+      case "texturing": return Self(stage: .final, label: "Final model", fraction: server.fraction, failed: false)
       case "ready": return Self(stage: .ready, label: "Ready", fraction: 1, failed: false)
       default: break
       }

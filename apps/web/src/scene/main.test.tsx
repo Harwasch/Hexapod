@@ -702,13 +702,13 @@ test("after Stop the step bar follows the build, then Higher quality starts one 
   Object.assign(session.view, { centre: () => [1, 0.5, -2] });
   act(() => update(scene.name, [], "Online", stopped));
   const bar = await screen.findByRole("status", { name: "Uploading 42%" });
-  expect(bar).toHaveTextContent("Uploading 42%Aligning photosBuilding meshTexturingReady");
+  expect(bar).toHaveTextContent("Uploading 42%Aligning photosFirst modelFinal modelReady");
   // No quality choice, and nothing to improve before the scan is built.
   expect(screen.queryByRole("button", { name: /High|Max|Fast/ })).toBeNull();
   expect(screen.queryByRole("button", { name: /Higher quality/ })).toBeNull();
   progress = { ...job("meshing", 0.3), improve: null };
   await act(() => vi.advanceTimersByTimeAsync(2000));
-  expect(screen.getByRole("status", { name: "Building mesh 30%" })).toBeVisible();
+  expect(screen.getByRole("status", { name: "Final model 30%" })).toBeVisible();
   progress = { ...job("ready"), improve: null };
   await act(() => vi.advanceTimersByTimeAsync(2000));
   expect(screen.getByRole("status")).toHaveTextContent("Ready");

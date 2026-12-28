@@ -23,6 +23,7 @@ from app.models.enums import RunStatus
 from app.services.live_train import merge_live
 from app.worker.outputs import UploadedArtifact
 from app.worker.pipeline_bridge import MODEL_PHASES
+from app.worker.tool_progress import PHASES
 
 logger = logging.getLogger(__name__)
 
@@ -138,8 +139,9 @@ def finish_step(
     step.finished_at = utcnow()
     # The live viewer's last cameras outlive the stage that solved them: training, which
     # runs next, draws its intermediate splats among them (see `report_live`).
-    live = (step.metrics or {}).get("live")
-    step.metrics = {**metrics, "live": live} if live else metrics
+    # What each tool took outlives it too: the next build's forecast (`tool_progress`).
+    kept = {key: value for key in ("live", PHASES) if (value := (step.metrics or {}).get(key))}
+    step.metrics = {**metrics, **kept}
     step.log_key = log_key
     step.checkpoint_key = checkpoint_key
     # A retried stage replaces what it produced last time rather than accumulating it:
@@ -189,6 +191,15 @@ def report_progress(db: Session, step: JobStep, progress: dict[str, Any]) -> boo
     if step.status != RunStatus.IN_PROGRESS or (step.metrics or {}).get("progress") == progress:
         return False
     step.metrics = {**(step.metrics or {}), "progress": progress}
+    db.commit()
+    return True
+
+
+def report_phases(db: Session, step: JobStep, phases: dict[str, Any]) -> bool:
+    """Record which tool a running stage is in, and what the earlier ones took."""
+    if step.status != RunStatus.IN_PROGRESS or (step.metrics or {}).get(PHASES) == phases:
+        return False
+    step.metrics = {**(step.metrics or {}), PHASES: phases}
     db.commit()
     return True
 

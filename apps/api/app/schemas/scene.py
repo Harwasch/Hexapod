@@ -553,6 +553,7 @@ ProgressStep = Literal[
     "preparing", "uploading", "aligning", "meshing", "texturing", "ready", "failed"
 ]
 FailedStep = Literal["uploading", "aligning", "meshing", "texturing"]
+BuildStage = Literal["aligning", "first", "final"]
 
 
 class StepProgress(CamelModel):
@@ -566,6 +567,15 @@ class StepProgress(CamelModel):
     # Short words for a failure ("Upload failed", "Alignment failed", ...).
     error: str | None = None
     updated_at: AwareDatetime
+    # A build's own stages, in order, and the one running. `step` stays for older phones.
+    stages: list[BuildStage] | None = None
+    stage: BuildStage | None = None
+    # 0-1 within `stage`, and the seconds it has left; null when no past build tells.
+    stage_fraction: float | None = Field(default=None, ge=0, le=1)
+    remaining_s: int | None = Field(default=None, ge=0)
+    # waiting: no worker has it yet. slow: over twice its forecast. restarting: its
+    # worker went away and another takes over.
+    pace: Literal["waiting", "running", "slow", "restarting"] | None = None
 
 
 class ScanProgress(StepProgress):
