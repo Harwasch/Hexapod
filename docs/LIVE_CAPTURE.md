@@ -81,4 +81,5 @@ Known flaws of a quick build: thin things break up, cabinet doors get striped ho
 The final build skips decoding the movie when the photos cover the scan (section 3), and never waits for the quick
 model: the recipe's `beside: normalize` starts that one as soon as the photos are ready, on the phone's cameras, next to
 the camera solve and the mesh. It runs without a GPU (`cpu8`) and is tried once more on the L4. If it fails, or the final
-model is done first, the build goes on without it.
+model is done first, the build goes on without it. The photos are cut on Modal, which takes the scan straight
+from storage (`Workdir.link_input`): the worker neither downloads nor decodes it.
