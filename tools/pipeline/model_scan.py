@@ -216,6 +216,8 @@ def openmvs(
     for index, command in enumerate(mesh):
         _progress(ctx, "mesh", index, len(mesh))
         ctx.run(command if index == 0 else [*command, "--max-threads", threads])
+        if index == 0:
+            _say_no_points(dense / "sparse")
         if fill and index == estimated:
             with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
                 report = fill_depth.fill(dense, ctx.input("poses"), lidar, measured)
@@ -254,6 +256,19 @@ def openmvs(
         ]
     )
     return ctx.work_dir / "atlas.obj"
+
+
+def _say_no_points(sparse: Path) -> None:
+    """Tell InterfaceCOLMAP that a model has no points, as the phone's own cameras do.
+
+    It reads the first point of a binary file without looking at the count before it. With
+    none there, the point and how many photos see it are whatever was in memory: one scan
+    went through and the next filled 16 GB. It looks for a text file first, and reads an
+    empty one as no points.
+    """
+    points = sparse / "points3D.bin"
+    if points.is_file() and points.stat().st_size == 8:
+        (sparse / "points3D.txt").write_text("")
 
 
 def reconstruct(ctx: StageContext) -> StageOutcome:

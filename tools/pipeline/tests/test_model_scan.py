@@ -1,11 +1,16 @@
 import json
+import subprocess
 from pathlib import Path
 from typing import Any, cast
 
+import numpy as np
 import pytest
+from PIL import Image
 
+import arkit_ingest
 import capture_bundle
 import model_scan
+import sfm
 from contracts import StageContext
 from plan import plan_recipe
 from recipe import load_recipe
@@ -255,3 +260,40 @@ def test_quick_build_paints_the_lidar_surface_without_photo_depth(
     assert steps == ["colmap", "InterfaceCOLMAP", "TextureMesh"]
     # The cameras' size, so the painted surface and the photos fit each other.
     assert asked["scale"] == 0.97
+
+
+@pytest.mark.skipif(not sfm.colmap_available(), reason="colmap is not on this machine")
+def test_the_phones_own_cameras_reach_openmvs_as_a_model_without_points(tmp_path: Path) -> None:
+    """InterfaceCOLMAP reads memory it never wrote when a binary model has no points."""
+    (tmp_path / "photos").mkdir()
+    frames = []
+    for i in range(3):
+        Image.new("RGB", (64, 48), (i * 80, 90, 120)).save(
+            tmp_path / "photos" / f"frame_{i:08d}.jpg"
+        )
+        transform = np.eye(4)
+        transform[0, 3] = i / 10
+        frames.append(
+            {
+                "index": i,
+                "transform": transform.ravel().tolist(),
+                "intrinsics": [60.0 + i, 0, 32, 0, 60.0 + i, 24, 0, 0, 1],
+                "imageWidth": 64,
+                "imageHeight": 48,
+            }
+        )
+    arkit_ingest.tracked_model(frames, tmp_path / "poses", ".jpg")
+    sizes = {"--image_path": "photos", "--input_path": "poses", "--output_path": "dense"}
+    argv = [sfm.colmap_exe(), "image_undistorter", "--output_type", "COLMAP"]
+    for flag, name in sizes.items():
+        argv += [flag, str(tmp_path / name)]
+    (tmp_path / "dense").mkdir()
+    subprocess.run(argv, check=True, capture_output=True)
+    model_scan._say_no_points(tmp_path / "dense/sparse")
+    assert (tmp_path / "dense/sparse/points3D.txt").read_text() == ""
+
+
+def test_a_model_with_points_keeps_them(tmp_path: Path) -> None:
+    (tmp_path / "points3D.bin").write_bytes(bytes([1, *bytes(70)]))
+    model_scan._say_no_points(tmp_path)
+    assert not (tmp_path / "points3D.txt").exists()
