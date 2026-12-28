@@ -15,7 +15,9 @@ name: Production corrections
 # holds a database credential. Both commands read and write only database rows (the epochs
 # and their current assets, or the sites, they are given), never object storage, and are
 # idempotent. `repaint-models` (`python -m app.scripts.repaint_models --place <id>...`) also
-# writes each repaired model's file, beside the old one, which stays. Guarded three ways:
+# writes each repaired model's file, beside the old one, which stays. `offload-previews`
+# (`python -m app.scripts.offload_previews --place <id>...`) moves finished models from their
+# rows to object storage: its rollback is a database backup, not the summary. Guarded three ways:
 # * `ids` must name the epochs or sites. Never "all": a boundary drawn by hand before
 #   migration 0038 can look like registration's (docs/DATA_MODEL.md, sites).
 # * It is a dry run, listing before and after, unless `apply` is ticked, and `apply` needs
@@ -38,8 +40,9 @@ on:
           - requeue-jobs
           - repaint-models
           - realign-scan
+          - offload-previews
       ids:
-        description: Epoch ids (redate-epochs), site ids (fit-site-boundaries), capture ids (requeue-jobs), scan ids (realign-scan) or place ids (repaint-models), space-separated
+        description: Epoch ids (redate-epochs), site ids (fit-site-boundaries), capture ids (requeue-jobs), scan ids (realign-scan) or place ids (repaint-models, offload-previews), space-separated
         type: string
         required: true
       apply:
@@ -89,6 +92,9 @@ jobs:
             repaint-models) module=app.scripts.repaint_models; flag=--place ;;
             # A scan its build could not line up in time: compares again, then moves it.
             realign-scan) module=app.scripts.realign_scan; flag=--scan ;;
+            # Finished models out of the database and into object storage, each read back and
+            # compared first. Needs PREVIEW_OFFLOAD on. Not undone by a second run.
+            offload-previews) module=app.scripts.offload_previews; flag=--place ;;
             *) echo "::error::unknown correction '$CORRECTION'."; exit 1 ;;
           esac
           if [ "$APPLY" = "true" ] && [ "$CONFIRM" != "correct-production" ]; then

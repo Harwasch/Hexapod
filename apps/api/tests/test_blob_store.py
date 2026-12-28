@@ -171,6 +171,55 @@ def test_offload_script_moves_old_inline_rows(db: Session, storage: S3Storage) -
     assert offload_previews.candidates(db, blob_store.OFFLOAD_MIN_BYTES) == []
 
 
+def test_offload_run_moves_one_place_then_checks_what_moved(
+    db: Session,
+    storage: S3Storage,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from contextlib import nullcontext
+
+    from app.scripts import offload_previews
+
+    monkeypatch.setattr("app.db.get_session_factory", lambda: lambda: nullcontext(db))
+    monkeypatch.setattr("app.storage.factory.get_storage", lambda: storage)
+    body = b"M" * blob_store.OFFLOAD_MIN_BYTES
+    model = b"glTF" + (2).to_bytes(4, "little") + (len(body) + 12).to_bytes(4, "little") + body
+    first, other = place(db), place(db)
+    for scene in (first, other):
+        db.add(ScenePreview(scene_id=scene.id, version=1, content=model))
+    db.commit()
+    ids = [first.id, other.id]
+
+    def inline() -> list[object]:
+        return [scene for scene, *_ in offload_previews.candidates(db, 1)]
+
+    offload_previews.main(["--place", str(ids[0])])
+    assert "nothing moved\n0 model(s) in storage" in capsys.readouterr().out
+    assert set(inline()) == set(ids)
+
+    offload_previews.main(["--place", str(ids[0]), "--apply"])
+    out = capsys.readouterr().out
+    assert "1 model(s) in storage read back, 0 wrong\nOFFLOAD-PREVIEWS-OK" in out
+    assert not any(str(i) in out for i in ids)
+    assert inline() == [ids[1]]
+
+    key = blob_store.preview_key(ids[0], 1)
+    for damage in (
+        lambda: storage.put_object(key, model[:-1], "x"),
+        lambda: storage.delete_object(key),
+    ):
+        damage()
+        with pytest.raises(SystemExit):
+            offload_previews.main([])
+        assert "1 wrong" in capsys.readouterr().out
+
+    monkeypatch.setattr(blob_store, "enabled", lambda: False)
+    with pytest.raises(SystemExit, match="PREVIEW_OFFLOAD is off"):
+        offload_previews.main(["--place", str(ids[1]), "--apply"])
+    assert inline() == [ids[1]]
+
+
 def test_off_by_default_writes_nothing_to_storage(
     db: Session, storage: S3Storage, monkeypatch: pytest.MonkeyPatch
 ) -> None:

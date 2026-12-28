@@ -113,6 +113,9 @@ class ProductionCorrectionsTests(unittest.TestCase):
         result, outputs = self.plan(correction="fit-site-boundaries", ids=SITE)
         self.assertEqual((outputs["module"], outputs["flags"]), ("app.scripts.fit_site_boundaries", f" --site {SITE}"))
 
+        result, outputs = self.plan(correction="offload-previews", ids=SITE)
+        self.assertEqual((outputs["module"], outputs["flags"]), ("app.scripts.offload_previews", f" --place {SITE}"))
+
     def test_hostile_or_missing_ids_are_refused_before_anything_runs(self):
         # A file whose name is an id: a glob that matched it would pass for one.
         (self.tmp / EPOCH).write_text("")

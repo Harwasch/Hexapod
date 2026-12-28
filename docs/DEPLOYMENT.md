@@ -1938,6 +1938,12 @@ place's models that need it.
 for one whose build ran out of time to. The dry run prints how each comparison came out; with
 `apply` it moves the scan and prints the batch that undoes it.
 
+`offload-previews` (`ids`: places) moves those places' finished models from the database to
+object storage (see "Finished models in R2" above; `PREVIEW_OFFLOAD` must be on). Each file is
+read back and compared before its row is emptied, and every run, dry or not, ends by reading
+all of the named places' moved models back whole. Take a database backup first: nothing here
+puts a model back in its row, and later database backups do not contain the moved models.
+
 ### Re-queue uploaded iPhone bundles after the pose fix
 
 After deploying both the API/worker image and the pipeline's remote pose code,
