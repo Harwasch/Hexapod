@@ -4,6 +4,7 @@ import type { Context, Factory, Layer } from "./layer";
 import type { BuildCoverage } from "./meshLod";
 import { depthPatch } from "./patch";
 import { occupancy, seesPast, trim, type Keys, type Look, type Occupancy } from "./occupancy";
+import { reaches, viewOf } from "./projector";
 import { LOD_FALLBACK_MS, meshBundle, type Chunk } from "../lod";
 
 function triangles(p: Chunk) {
@@ -649,9 +650,13 @@ export function meshWith(
     /** What the phone sees past now is no longer there. */
     look(look) {
       const past = seesPast(look);
+      const { view } = viewOf(look.pose);
       const middle = new T.Vector3();
+      const ball = new T.Sphere();
       for (const remain of remains) {
         if (remain.sensor !== look.sensor) continue;
+        remain.box.getBoundingSphere(ball);
+        if (!reaches({ view, k: look.k }, ball.center, ball.radius)) continue;
         const gone = (a: T.Vector3, b: T.Vector3, c: T.Vector3) =>
           past(middle.copy(a).add(b).add(c).divideScalar(3));
         if (!trim(remain.part.node, gone)) letGo(remain);

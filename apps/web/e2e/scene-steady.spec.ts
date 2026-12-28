@@ -36,4 +36,10 @@ test("while a scan runs, the 3D only gets better", async ({ page }, info) => {
   writeFileSync(info.outputPath("steady.json"), JSON.stringify(log));
   if (process.env.STEADY_SHOT) await page.screenshot({ path: process.env.STEADY_SHOT });
   expect(errors).toEqual([]);
+  // Added up over the scan, as shares of the room. Before: 0.22 and 0.25 lost, 0.07 to 0.13 worse.
+  // Now: below 0.001 lost, 0.0003 to 0.013 worse.
+  expect(r.lost).toBeLessThan(0.02);
+  expect(r.worse).toBeLessThan(0.04);
+  // Steady because it is full, not because it holds things back.
+  expect(r.covered).toBeGreaterThan(0.42);
 });

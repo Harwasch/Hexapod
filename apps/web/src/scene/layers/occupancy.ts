@@ -33,13 +33,16 @@ export function occupancy(size = SIZE) {
       const p = new T.Vector3();
       eachTriangle(root, (a, b, c) => {
         const long = Math.max(a.distanceTo(b), b.distanceTo(c), c.distanceTo(a));
+        middle.copy(a).add(b).add(c).divideScalar(3);
         const n = Math.min(SPLITS, Math.max(1, Math.ceil((2 * long) / size)));
         for (let i = 0; i <= n; i++)
           for (let j = 0; j <= n - i; j++) {
             p.set(0, 0, 0)
               .addScaledVector(a, i / n)
               .addScaledVector(b, j / n)
-              .addScaledVector(c, (n - i - j) / n);
+              .addScaledVector(c, (n - i - j) / n)
+              // An edge on the border of a cube must not fill the next one.
+              .lerp(middle, 0.02);
             keys.add(key(at(p.x), at(p.y), at(p.z)));
           }
       });

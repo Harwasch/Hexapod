@@ -650,3 +650,57 @@ test.each(["failed", "empty", "remove"])(
     void layer.dispose?.();
   },
 );
+
+test("while a scan runs, a batch that comes back as another piece leaves no hole", () => {
+  const { context, state } = fixture();
+  const scan = { id: "s", sensorId: "a", pose: [0, 0, 0, 0, 0, 0, 1], stoppedAt: null };
+  const original = state.store.getState();
+  state.store.setState({ ...original, scans: [scan] as never });
+  const layer = mesh(context);
+  // Two halves of one wall. The phone renumbers them: batch 1 comes back as the right half.
+  const half = (anchor: number, x: number): Packet => ({
+    kind: "add",
+    anchor,
+    color: 0,
+    ms: 1,
+    values: [x, 0, -2, x + 1, 0, -2, x + 1, 1, -2, x, 1, -2],
+    indices: [0, 1, 2, 0, 2, 3],
+  });
+  const draw = () => {
+    layer.frame?.(Infinity);
+    layer.group.traverseVisible((node) =>
+      node.onAfterRender(...([] as unknown as Parameters<typeof node.onAfterRender>)),
+    );
+    layer.frame?.(Infinity);
+  };
+  const piece = (x: number) =>
+    [new Vector3(x, 0.5, -2), new Vector3(x + 0.03, 0.5, -2), new Vector3(x, 0.53, -2)] as const;
+  const triangles = () => {
+    let n = 0;
+    layer.group.traverseVisible((node) => {
+      const index = (node as Mesh).isMesh
+        ? ((node as Mesh).geometry as BufferGeometry).index
+        : null;
+      for (let i = 0; index && i < index.count; i += 3)
+        if (index.getX(i) !== index.getX(i + 1)) n++;
+    });
+    return n;
+  };
+  layer.packet?.("a", half(1, 0));
+  draw();
+  expect(triangles()).toBe(2);
+  layer.packet?.("a", half(1, 1));
+  draw();
+  expect(layer.drawn?.covers(...piece(1.5))).toBe(true);
+  // The left half has no newer surface yet: it stays.
+  expect(triangles()).toBe(4);
+  layer.packet?.("a", half(2, 0));
+  draw();
+  expect(triangles()).toBe(4);
+  // Once the scan has stopped, a revision is the whole truth.
+  state.store.setState({ ...original, scans: [{ ...scan, stoppedAt: "now" }] as never });
+  layer.packet?.("a", half(2, 5));
+  draw();
+  expect(triangles()).toBe(4);
+  void layer.dispose?.();
+});

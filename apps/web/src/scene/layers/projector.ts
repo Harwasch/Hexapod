@@ -104,7 +104,7 @@ export function samples(geometry: T.BufferGeometry, matrix?: T.Matrix4, max = 48
  * Whether the photo's view can reach a ball at all. Most cells of a place are nowhere near
  * most photos, and this answers those without scoring a single sample.
  */
-export function reaches(photo: Photo, centre: T.Vector3, radius: number) {
+export function reaches(photo: Pick<Photo, "view" | "k">, centre: T.Vector3, radius: number) {
   c.copy(centre).applyMatrix4(photo.view);
   const z = -c.z;
   if (z + radius < NEAR || z - radius > FAR) return false;
