@@ -95,6 +95,8 @@ class ChildSpec:
     recipe_dir: str | None = None
     impl_modules: tuple[str, ...] = ()
     skip: tuple[str, ...] = ()
+    #: Stages beside the others that are given up on (`executor.execute`).
+    drop: tuple[str, ...] = ()
     attempts: dict[str, int] | None = None
     #: Per-stage parameter overrides for this run — the capture's coordinate, its sensor,
     #: and whatever `jobs.params` asked for. See `app.worker.params`.
@@ -123,6 +125,7 @@ class ChildSpec:
             "recipeDir": self.recipe_dir,
             "implModules": list(self.impl_modules),
             "skip": list(self.skip),
+            "drop": list(self.drop),
             "attempts": dict(self.attempts or {}),
             "params": dict(self.params or {}),
             "cloudProviders": list(self.cloud_providers),
@@ -150,6 +153,7 @@ class ChildSpec:
             recipe_dir=document.get("recipeDir"),
             impl_modules=tuple(str(name) for name in document.get("implModules", ())),
             skip=tuple(str(name) for name in document.get("skip", ())),
+            drop=tuple(str(name) for name in document.get("drop", ())),
             attempts={str(k): int(v) for k, v in dict(document.get("attempts", {})).items()},
             params={str(k): dict(v) for k, v in dict(document.get("params", {})).items()},
             cloud_providers=tuple(str(n) for n in document.get("cloudProviders", ())),
@@ -256,13 +260,16 @@ def reap_calls(runners: RunnerSet, recipe: Recipe, workdir: Workdir, skip: Seque
 
     Only the first stage this run executes can re-attach to a call: the ones before it
     are skipped as done, and the ones after it will run again on inputs this run makes,
-    so a call of theirs is working on stale ones. Done before anything runs, so such a
-    call stops billing now rather than whenever the run reaches its stage.
+    so a call of theirs is working on stale ones. A stage beside the others can too, once
+    the stage it starts after is done. Done before anything runs, so such a call stops
+    billing now rather than whenever the run reaches its stage.
     """
     if not isinstance(runners.gpu, CloudRunner):
         return
-    first = next((s.id for s in plan_recipe(recipe).stages if s.id not in set(skip)), None)
-    runners.gpu.reap(workdir, keep=first)
+    todo = [stage for stage in plan_recipe(recipe).stages if stage.id not in set(skip)]
+    first = next((stage.id for stage in todo if stage.beside is None), None)
+    beside = [stage.id for stage in todo if stage.beside in set(skip)]
+    runners.gpu.reap(workdir, keep=[*beside, *([first] if first else [])])
 
 
 def load_impl_modules(names: Sequence[str]) -> None:
@@ -295,10 +302,12 @@ class _Reporter:
     def __init__(self, workdir: Workdir | None = None) -> None:
         self.failed_stage = ""
         self._workdir = workdir
+        self._one_line = threading.Lock()
 
     def emit(self, event: Event) -> None:
-        sys.stdout.write(event.to_json() + "\n")
-        sys.stdout.flush()
+        with self._one_line:  # a stage beside the others reports from its own thread
+            sys.stdout.write(event.to_json() + "\n")
+            sys.stdout.flush()
 
     def stage_started(self, stage: PlannedStage, attempt: int) -> None:
         log = self._workdir.log_path(stage.id) if self._workdir is not None else None
@@ -316,6 +325,7 @@ class _Reporter:
                 # Before the stage writes a line: where this attempt's part of it begins.
                 log_from=log.stat().st_size if log is not None and log.is_file() else 0,
                 started_at=time.time(),
+                beside=stage.beside is not None,
             )
         )
 
@@ -344,7 +354,8 @@ class _Reporter:
         )
 
     def stage_failed(self, stage: PlannedStage, attempt: int, error: BaseException) -> None:
-        self.failed_stage = stage.id
+        if stage.beside is None:
+            self.failed_stage = stage.id
         self.emit(
             Event(
                 kind=events.STAGE_FAILED,
@@ -354,6 +365,7 @@ class _Reporter:
                 attempt=attempt,
                 error=_message(error),
                 error_type=type(error).__name__,
+                beside=stage.beside is not None,
             )
         )
 
@@ -405,6 +417,7 @@ def run(spec: ChildSpec) -> int:
             runners,
             observer=reporter,
             skip=set(spec.skip),
+            drop=set(spec.drop),
             attempts=spec.attempts or {},
         )
     except StopRequested as stop:

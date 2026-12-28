@@ -16,6 +16,10 @@ the one genuine fan-out (mesh, point cloud and splat from the same poses) is thr
 consecutive stages. Ordering plus declared artifacts gives the same modularity and the same
 error checking for a fraction of the executor.
 
+`beside: <stage>` is the one exception to the order: the stage starts as soon as that earlier
+one is done and runs next to the stages that follow. It is an extra, not a step on the way:
+nothing may read what it makes, nothing waits for it, and its failure never fails the run.
+
 `gpu:` is the only routing signal there is. A stage either declares it or it does not, and
 that single fact chooses the runner.
 """
@@ -48,9 +52,15 @@ class GpuRequest:
 
     tier: str
     preemptible: bool = False
+    #: Where every attempt after the first goes, for a stage whose own tier may not suit it.
+    fallback: str | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {"tier": self.tier, "preemptible": self.preemptible}
+        return {
+            "tier": self.tier,
+            "preemptible": self.preemptible,
+            **({"fallback": self.fallback} if self.fallback else {}),
+        }
 
 
 @dataclass(frozen=True)
@@ -59,6 +69,8 @@ class RecipeStage:
     impl: str
     params: Mapping[str, Any]
     gpu: GpuRequest | None = None
+    #: The earlier stage this one starts after, running next to the ones that follow it.
+    beside: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -66,6 +78,7 @@ class RecipeStage:
             "impl": self.impl,
             "params": dict(self.params),
             "gpu": self.gpu.to_dict() if self.gpu else None,
+            **({"beside": self.beside} if self.beside else {}),
         }
 
 
@@ -127,11 +140,19 @@ class Recipe:
         if not isinstance(raw_stages, Sequence) or not raw_stages:
             raise RecipeError(f"recipe {name!r}: `stages` must be a non-empty list")
         stages = tuple(_stage_from(name, index, item) for index, item in enumerate(raw_stages))
+        ids: set[str] = set()
         seen: set[str] = set()
         for stage in stages:
-            if stage.id in seen:
+            if stage.id in ids:
                 raise RecipeError(f"recipe {name!r}: duplicate stage id {stage.id!r}")
-            seen.add(stage.id)
+            if stage.beside is not None and stage.beside not in seen:
+                raise RecipeError(
+                    f"recipe {name!r}, stage {stage.id!r}: `beside` names {stage.beside!r}, "
+                    f"which is not an earlier stage that the others follow"
+                )
+            if stage.beside is None:
+                seen.add(stage.id)
+            ids.add(stage.id)
         description = document.get("description", "")
         if not isinstance(description, str):
             raise RecipeError(f"recipe {name!r}: `description` must be a string")
@@ -191,10 +212,15 @@ def _stage_from(recipe: str, index: int, item: Any) -> RecipeStage:
     params = item.get("params") or {}
     if not isinstance(params, Mapping):
         raise RecipeError(f"{where}: `params` must be a mapping")
-    unknown = set(item) - {"id", "impl", "params", "gpu"}
+    unknown = set(item) - {"id", "impl", "params", "gpu", "beside"}
     if unknown:
         raise RecipeError(f"{where}: unknown keys {sorted(unknown)}")
-    return RecipeStage(id=stage_id, impl=impl, params=dict(params), gpu=_gpu_from(where, item))
+    beside = item.get("beside")
+    if beside is not None and not isinstance(beside, str):
+        raise RecipeError(f"{where}: `beside` must be a stage id")
+    return RecipeStage(
+        id=stage_id, impl=impl, params=dict(params), gpu=_gpu_from(where, item), beside=beside
+    )
 
 
 def _gpu_from(where: str, item: Mapping[str, Any]) -> GpuRequest | None:
@@ -207,7 +233,10 @@ def _gpu_from(where: str, item: Mapping[str, Any]) -> GpuRequest | None:
     if not isinstance(tier, str) or not tier:
         raise RecipeError(f"{where}: `gpu.tier` is required (for example `l4`)")
     preemptible = bool(gpu.get("preemptible", False))
-    unknown = set(gpu) - {"tier", "preemptible"}
+    fallback = gpu.get("fallback")
+    if fallback is not None and (not isinstance(fallback, str) or not fallback):
+        raise RecipeError(f"{where}: `gpu.fallback` must be a tier")
+    unknown = set(gpu) - {"tier", "preemptible", "fallback"}
     if unknown:
         raise RecipeError(f"{where}: unknown `gpu` keys {sorted(unknown)}")
-    return GpuRequest(tier=tier, preemptible=preemptible)
+    return GpuRequest(tier=tier, preemptible=preemptible, fallback=fallback)

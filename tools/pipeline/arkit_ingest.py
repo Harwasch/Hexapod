@@ -408,6 +408,15 @@ def tracked_model(frames: list[dict[str, Any]], output: Path, suffix: str) -> No
     (output / "points3D.bin").write_bytes(struct.pack("<Q", 0))
 
 
+def phone_cameras(frames_meta: Path, output: Path) -> None:
+    """`tracked_model` of a capture's normally tracked photos, before anything is solved."""
+    metadata = json.loads(frames_meta.read_text())
+    tracked = [r for r in metadata.get("arkit") or [] if r["trackingState"] == "normal"]
+    if len(tracked) < MIN_TRACKED_FRAMES:
+        raise ValueError(f"{len(tracked)} photos with normal tracking are too few")
+    tracked_model(tracked, output, Path(metadata["frames"][0]["name"]).suffix)
+
+
 def _solve(
     ctx: StageContext, tracked: list[dict[str, Any]], out: Path, suffix: str
 ) -> tuple[sfm.Model, dict[str, Any]]:

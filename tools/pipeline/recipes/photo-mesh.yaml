@@ -42,8 +42,10 @@ stages:
 
   - id: quick
     # A first model within minutes, shown in the place until the full one replaces it: the
-    # surface comes from the phone's LiDAR, so there is no photo depth to wait for.
+    # surface comes from the phone's LiDAR, so there is no photo depth to wait for. It uses
+    # the phone's own cameras and runs beside the solve and the mesh: neither waits for it.
     impl: quick_mesh_lods
+    beside: normalize
     params:
       enabled: true
       backend: openmvs
@@ -59,7 +61,9 @@ stages:
       fine_triangles: 1000000
       fine_texture: 4096
     gpu:
-      tier: l4
+      # It only paints. The second try is on the machine it always ran on.
+      tier: cpu8
+      fallback: l4
       preemptible: false
 
   - id: mesh

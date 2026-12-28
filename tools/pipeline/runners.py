@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -32,6 +33,7 @@ from errors import (
     NoRunnerError,
     PipelineError,
     StageFailedError,
+    StopRequested,
     UndeclaredArtifactError,
 )
 from plan import PlannedStage
@@ -42,10 +44,28 @@ __all__ = [
     "LocalRunner",
     "Runner",
     "RunnerSet",
+    "StopFlag",
     "StubRunner",
     "checkpoint_key",
     "per_attempt",
 ]
+
+
+class StopFlag:
+    """How the thread a signal reaches tells the one beside it to stop, and why."""
+
+    def __init__(self) -> None:
+        self._set = threading.Event()
+        self._why: StopRequested | None = None
+
+    def set(self, why: StopRequested) -> None:
+        self._why = why
+        self._set.set()
+
+    def sleep(self, seconds: float) -> None:
+        """`time.sleep`, cut short by raising the request once there is one."""
+        if self._set.wait(seconds) and self._why is not None:
+            raise self._why
 
 
 def per_attempt(name: str, attempt: int) -> str:
@@ -79,6 +99,11 @@ class Runner(ABC):
 
     @abstractmethod
     def run(self, stage: PlannedStage, workdir: Workdir, attempt: int = 1) -> StepResult: ...
+
+    def beside(self, stop: StopFlag) -> Runner | None:
+        """This runner for one stage on a thread of its own, next to another it is running;
+        `stop` ends it. None where a stage cannot be stopped that way: it runs in order."""
+        return None
 
 
 class BaseRunner(Runner, ABC):

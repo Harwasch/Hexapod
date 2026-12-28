@@ -32,6 +32,7 @@ SLOW = ArtifactDecl("slow.json", content_type="application/json")
 RESUMED = ArtifactDecl("resumed.json", content_type="application/json")
 DOOMED = ArtifactDecl("doomed.json", content_type="application/json")
 TRAINED = ArtifactDecl("trained.json", content_type="application/json")
+EXTRA = ArtifactDecl("extra.json", content_type="application/json")
 
 
 def _write(ctx: StageContext, name: str, **fields: object) -> None:
@@ -156,12 +157,23 @@ def t_gpu_slow(ctx: StageContext) -> StageOutcome:
     """Runs in the fake Modal container (`tests/fake_modal`): `iterations` steps of `step_s`
     each, checkpointing as it goes, and says which process did the work -- so a test can
     tell one call re-attached to from two calls."""
+    return _slow(ctx, TRAINED.name)
+
+
+@stage_impl("t_gpu_extra", produces=(EXTRA,), summary="a remote stage beside the others")
+def t_gpu_extra(ctx: StageContext) -> StageOutcome:
+    return _slow(ctx, EXTRA.name)
+
+
+def _slow(ctx: StageContext, output: str) -> StageOutcome:
     target = int(ctx.param("iterations", 10))
     for done in range(1, target + 1):
+        if done == 2 and ctx.attempt <= int(ctx.param("failing_attempts", 0)):
+            raise RuntimeError("broken for this attempt")
         time.sleep(float(ctx.param("step_s", 0.5)))
         (ctx.checkpoint_dir / "progress.json").write_text(json.dumps({"done": done}))
         ctx.log(f"step {done} of {target}")
-    _write(ctx, TRAINED.name, iterations=target, pid=os.getpid())
+    _write(ctx, output, iterations=target, pid=os.getpid())
     return StageOutcome(metrics={"iterations": target})
 
 
