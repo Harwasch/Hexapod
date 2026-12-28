@@ -32,6 +32,7 @@ SLOW = ArtifactDecl("slow.json", content_type="application/json")
 RESUMED = ArtifactDecl("resumed.json", content_type="application/json")
 DOOMED = ArtifactDecl("doomed.json", content_type="application/json")
 TRAINED = ArtifactDecl("trained.json", content_type="application/json")
+SEEN = ArtifactDecl("seen.json", content_type="application/json")
 EXTRA = ArtifactDecl("extra.json", content_type="application/json")
 
 
@@ -163,6 +164,14 @@ def t_gpu_slow(ctx: StageContext) -> StageOutcome:
 @stage_impl("t_gpu_extra", produces=(EXTRA,), summary="a remote stage beside the others")
 def t_gpu_extra(ctx: StageContext) -> StageOutcome:
     return _slow(ctx, EXTRA.name)
+
+
+@stage_impl("t_reads_upload", consumes=("upload",), produces=(SEEN,), summary="lists the upload")
+def t_reads_upload(ctx: StageContext) -> StageOutcome:
+    upload = ctx.input("upload")
+    found = {p.relative_to(upload).as_posix(): p.read_text() for p in upload.rglob("*.*")}
+    ctx.output(SEEN.name).write_text(json.dumps(found), encoding="utf-8")
+    return StageOutcome(metrics={"files": len(found)})
 
 
 def _slow(ctx: StageContext, output: str) -> StageOutcome:

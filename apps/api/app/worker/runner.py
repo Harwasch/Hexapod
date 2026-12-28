@@ -128,6 +128,7 @@ from app.worker.pipeline_bridge import (
     live_records,
     plan_recipe,
     read_live_payload,
+    remote_only,
     run_cost,
     tail_of,
 )
@@ -1608,6 +1609,13 @@ class JobSupervisor:
                 continue
             target = work.input_path(name)
             target.mkdir(parents=True, exist_ok=True)
+            if self._fetched_remotely(plan, name):
+                # Every stage that reads it runs elsewhere and fetches it there: through
+                # this machine it would come down and go straight back up.
+                work.link_input(name, {filename: key for key, filename in wanted})
+                log.info("worker: job %s leaves %d uploaded files in storage", job.id, len(wanted))
+                continue
+            work.links_path(name).unlink(missing_ok=True)
             log.info("worker: job %s preparing %d uploaded files", job.id, len(wanted))
             progress(0, len(wanted))
             for downloaded, (key, filename) in enumerate(wanted, 1):
@@ -1653,6 +1661,13 @@ class JobSupervisor:
                 ),
                 time.monotonic() - began,
             )
+
+    def _fetched_remotely(self, plan: Plan | None, name: str) -> bool:
+        """Whether this input's readers can each take it from the bucket themselves: they
+        all run on a provider, and what they are sent goes through the bucket too."""
+        config = self._config
+        dispatched = bool(config.cloud_providers) and config.cloud_transfer_dir is None
+        return plan is not None and dispatched and remote_only(plan, name)
 
     def _completed_stages(self, db: Session, job_id: uuid.UUID, workdir_root: Path) -> set[str]:
         """Stages that may be skipped: complete in the database **and** still on disk."""

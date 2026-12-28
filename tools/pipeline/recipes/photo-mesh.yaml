@@ -28,6 +28,12 @@ stages:
       min_turn_deg: 5.0
       # Every LiDAR frame, not only those of the kept photos, for the quick build.
       lidar_between: true
+      threads: 8
+    gpu:
+      # Decoding a 4K movie took the worker's own small machine two minutes. This one
+      # takes the scan straight from storage, so it never passes through the worker.
+      tier: cpu8
+      preemptible: false
 
   - id: pose
     impl: colmap

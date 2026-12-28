@@ -140,7 +140,7 @@ def test_a_second_try_goes_to_the_other_machine_and_the_run_goes_on(tmp_path: Pa
 def test_a_dropped_one_never_runs(tmp_path: Path) -> None:
     gpu = Together()
     run(tmp_path / "run", gpu, drop=["quick"])
-    assert [entry[0] for entry in gpu.ran] == ["pose", "mesh"]
+    assert [entry[0] for entry in gpu.ran] == ["normalize", "pose", "mesh"]
 
 
 def test_a_copy_of_the_cloud_runner_shares_the_money_and_not_the_attempt() -> None:

@@ -30,7 +30,7 @@ from recipe import GpuRequest, Recipe, RecipeStage
 from registry import StageImpl
 from workdir import Workdir
 
-__all__ = ["Plan", "PlannedStage", "plan_recipe"]
+__all__ = ["Plan", "PlannedStage", "plan_recipe", "remote_only"]
 
 INPUT_ORIGIN = "<input>"
 
@@ -106,6 +106,12 @@ def plan_recipe(recipe: Recipe) -> Plan:
                 paths[decl.name] = f"stages/{stage.id}/out/{decl.name}"
         after[stage.id] = dict(paths)
     return Plan(recipe=recipe, stages=tuple(planned), origins=origins)
+
+
+def remote_only(plan: Plan, name: str) -> bool:
+    """Whether every stage that reads this recipe input runs on another machine."""
+    readers = [stage for stage in plan.stages if stage.inputs.get(name) == f"inputs/{name}"]
+    return bool(readers) and all(stage.gpu is not None for stage in readers)
 
 
 def check_inputs(recipe: Recipe, workdir: Workdir) -> None:

@@ -80,8 +80,9 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Collection, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Protocol, cast, runtime_checkable
 
 import live
@@ -131,6 +132,7 @@ __all__ = [
     "billed_from",
     "call_phases",
     "container_billing",
+    "fetch_input",
     "run_cost",
 ]
 
@@ -245,6 +247,9 @@ class StageRequest:
     outputs_key: str
     #: How often the remote should sync `checkpoint/` while it runs.
     checkpoint_every_s: float = 60.0
+    #: Artifact name -> (file name -> transfer key) for an input that was never collected
+    #: under one key: its files are fetched from wherever they are (`Workdir.link_input`).
+    linked: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -261,6 +266,7 @@ class StageRequest:
             "checkpointKey": self.checkpoint_key,
             "outputsKey": self.outputs_key,
             "checkpointEveryS": self.checkpoint_every_s,
+            "linked": {name: dict(files) for name, files in self.linked.items()},
         }
 
     @staticmethod
@@ -281,6 +287,10 @@ class StageRequest:
             checkpoint_key=str(document["checkpointKey"]),
             outputs_key=str(document["outputsKey"]),
             checkpoint_every_s=float(document.get("checkpointEveryS", 60.0)),
+            linked={
+                str(name): {str(k): str(v) for k, v in files.items()}
+                for name, files in dict(document.get("linked") or {}).items()
+            },
         )
 
 
@@ -409,6 +419,31 @@ class Transfer(Protocol):
     def exists(self, key: str) -> bool: ...
 
     def delete(self, key: str) -> None: ...
+
+
+#: How many of a linked input's files are fetched at once, as a directory's members are.
+LINKED_WORKERS = 8
+
+
+def fetch_input(request: StageRequest, name: str, transfer: Transfer, target: Path) -> int:
+    """One input of a stage, on the machine that runs it; the bytes moved.
+
+    A linked input's files come from their own keys. One that is not there is left out:
+    the stage knows which of its files it can do without."""
+    files = request.linked.get(name)
+    if files is None:
+        return transfer.get(request.inputs[name], target)
+    target.mkdir(parents=True, exist_ok=True)
+
+    def one(item: tuple[str, str]) -> int:
+        member, key = item
+        relative = PurePosixPath(member)
+        if relative.is_absolute() or not relative.parts or ".." in relative.parts:
+            raise ValueError(f"unsafe input file name {member!r}")
+        return transfer.get(key, target / relative)
+
+    with ThreadPoolExecutor(LINKED_WORKERS) as pool:
+        return sum(pool.map(one, sorted(files.items())))
 
 
 # --- the attempt ledger ------------------------------------------------------------
@@ -1136,7 +1171,19 @@ class CloudRunner(BaseRunner):
             checkpoint_key=checkpoint_key,
             outputs_key=outputs_key,
             checkpoint_every_s=self._checkpoint_every_s,
+            linked={
+                name: files
+                for name, path in stage.inputs.items()
+                if (files := self._links(context, name, path)) is not None
+            },
         )
+
+    @staticmethod
+    def _links(context: StageContext, name: str, relative: str) -> dict[str, str] | None:
+        """The stored files of a recipe input nobody downloaded, or None."""
+        if relative != f"inputs/{name}":
+            return None
+        return Workdir(context.input(name).parent.parent).links(name)
 
     def _call(
         self,
@@ -1772,6 +1819,12 @@ class CloudRunner(BaseRunner):
         for name, relative in sorted(stage.inputs.items()):
             key = keys.input(relative)
             source = context.input(name)
+            if (files := self._links(context, name, relative)) is not None:
+                # The remote stage fetches these itself. Whatever an earlier use left
+                # under the input's own key is not part of them.
+                self._transfer.delete(key)
+                context.log(f"cloud: input {name!r} is {len(files)} file(s) already in storage")
+                continue
             if name in optional and not source.exists():
                 # Planned but not on disk: a job resumed across a deploy whose producer
                 # finished before it wrote this artifact. The remote stage runs without it

@@ -22,11 +22,12 @@ import pytest
 from adapters import FakeAdapter, LocalTransfer, RemoteExecution, SubprocessAdapter
 from artifacts import ArtifactDecl
 from cloud import AttemptLedger, CloudRunner, Placement, RemoteHandle, StageKeys, run_cost
-from cloud_stages import BROKEN, COUNTED, SURVIVED
+from cloud_stages import BROKEN, COUNTED, LISTED, SURVIVED
 from conftest import make_recipe, seeded_workdir
 from contracts import StageContext, StageOutcome
 from errors import NoRunnerError, PreemptedError, RemoteStageError
 from executor import execute
+from plan import plan_recipe, remote_only
 from providers import PROVIDERS, Rate, provider, rates_from_env, with_rates
 from recipe import Recipe
 from registry import stage_impl
@@ -560,6 +561,26 @@ def test_a_real_stage_runs_in_a_real_process_through_the_same_five_methods(
     assert step["summary"] == "counted to 5"
     # The log the provider produced is the stage's log.
     assert "counting from 0 to 5" in workdir.log_path("count").read_text()
+
+
+def test_a_linked_upload_is_read_where_it_is_and_never_copied(tmp_path: Path) -> None:
+    cloud, _ = subprocess_cloud(tmp_path)
+    stored = tmp_path / "bucket/captures/a"
+    stored.mkdir(parents=True)
+    (stored / "scan.hexcap").write_text("the scan", encoding="utf-8")
+    workdir = Workdir.create(tmp_path / "run")
+    workdir.link_input("upload", {"live/scan.hexcap": "captures/a/scan.hexcap"})
+    recipe = make_recipe(
+        [{"id": "cut", "impl": "t_cloud_lists", "gpu": {"tier": "a100"}}], inputs=["upload"]
+    )
+    assert remote_only(plan_recipe(recipe), "upload")
+
+    execute(recipe, workdir, RunnerSet.cloud(cloud))
+
+    listed = json.loads((workdir.out_dir("cut") / LISTED.name).read_text())
+    assert listed == {"live/scan.hexcap": "the scan"}
+    assert not list((tmp_path / "bucket").rglob("inputs/upload/*"))
+    assert not any(workdir.input_path("upload").iterdir())
 
 
 def test_a_process_killed_by_a_signal_is_preempted_and_the_next_attempt_continues(
