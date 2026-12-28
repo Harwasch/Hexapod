@@ -6,7 +6,7 @@ counts and statuses, never a name, id, URL or response body.
 
 before   counts what the operator key can open, to compare with after the release.
 access   the same, plus: signed-out and made-up keys are refused (docs/SCAN_LOCKDOWN.md),
-         and the phone key and the reads that phone builds up to 71 send without one work.
+         one upload or site by its exact id included, and the phone key still works.
 web      every public page of the website answers with its own scripts, the live bundle is
          served, and the public report form's list is shut. The earlier globe app answers at
          its own address, old links to it still arrive, and no page of the website names it.
@@ -221,23 +221,30 @@ class Release:
         phone = {"X-Hex-Phone-Instance": str(uuid.uuid4())}
         status, _ = self.get("/places/phone/history", "phone", body={}, headers=phone)
         self.say(status == 200, f"phone key opens its history: {status}")
-        # Builds up to 71 read these with no key (COMPAT_READS); later ones send it.
-        for who in ("none", "phone"):
-            for tail in ("", "/model.glb", "/splat.ply"):
-                seen = Counter(
-                    self.get(f"/captures/{c['id']}{tail}", who)[0] for c in captures[:40]
-                )
-                # An upload with no finished build of that kind answers 404 or 409.
-                allowed = {200} if not tail else {200, 302, 303, 307, 404, 409}
-                if who == "phone" and not tail:
-                    # This check is a new phone: another phone's upload answers 404 and one
-                    # no phone made answers 401 (services/phone_access.py).
-                    allowed = {200, 401, 404}
-                fine = 200 in seen and set(seen) <= allowed if not tail else set(seen) <= allowed
-                self.say(
-                    fine,
-                    f"{who} key reads uploads {tail or '/'}: {dict(sorted(seen.items()))}",
-                )
+        # Knowing an exact id opens nothing: real ids are in this repository's history.
+        sites = self.rows("/sites", "operator")[1]
+        by_id = {
+            f"uploads {tail or '/'}": [f"/captures/{c['id']}{tail}" for c in captures]
+            for tail in ("", "/model.glb", "/splat.ply")
+        }
+        by_id["sites /"] = [f"/sites/{site['id']}" for site in sites]
+        for who in ("none", "made-up"):
+            for what, paths in by_id.items():
+                seen = Counter(self.get(path, who)[0] for path in paths)
+                self.say(set(seen) <= {401}, f"{who} key by exact id, {what}: {dict(seen)}")
+        for tail in ("", "/model.glb", "/splat.ply"):
+            seen = Counter(self.get(f"/captures/{c['id']}{tail}", "phone")[0] for c in captures[:40])
+            # An upload with no finished build of that kind answers 404 or 409.
+            allowed = {200, 302, 303, 307, 404, 409}
+            if not tail:
+                # This check is a new phone: another phone's upload answers 404 and one
+                # no phone made answers 401 (services/phone_access.py).
+                allowed = {200, 401, 404}
+            fine = set(seen) <= allowed and (tail or 200 in seen)
+            self.say(
+                bool(fine),
+                f"phone key reads uploads {tail or '/'}: {dict(sorted(seen.items()))}",
+            )
 
 
 def main(argv=None):

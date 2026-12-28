@@ -15,9 +15,9 @@ all three.
 | `full`   | Nothing                                                                  | Scan, stop, build and history work. **Cloud results don't open**           | Everything it owns                     |
 
 - Unset means `full`, so a forgotten setting is closed, not open.
-- Use `compat` until a phone build that sends its key on every read is installed
-  (`claude/fix-phone-read-auth`), then `full`.
-- In `compat`, someone who copied an id from the old public lists can still open that one scan.
+- Production runs `full` since 2026-12-28. Every phone build after 71 sends its key on every read.
+- Don't go back to `compat`: someone who holds an exact id can open that upload's record in it, and
+  real ids are in this public repository's history.
 
 ## Settings
 

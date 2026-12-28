@@ -69,8 +69,9 @@ kill_timeout = "30s"
   API_PORT = "8000"
   # Who may read scans (docs/SCAN_LOCKDOWN.md has the on, off and check steps):
   # off = founder's scans readable by anyone, compat = closed except by exact id, as
-  # iPhone builds up to 71 need, full = every read needs a key or a sign-in.
-  SCAN_LOCKDOWN = "compat"
+  # iPhone builds up to 71 need, full = every read needs a key or a sign-in. Not compat
+  # again: real ids are in this public repository's history.
+  SCAN_LOCKDOWN = "full"
   # Scanning from any browser's camera: off, owner (the founder's places only, shown as a
   # test version; customers see nothing) or on. Not on before real phones have tried it.
   BROWSER_CAMERA = "owner"
