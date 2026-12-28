@@ -5978,7 +5978,7 @@ export interface components {
             /** Lastversion */
             lastVersion: number | null;
             /** Reason */
-            reason: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "machine_lost" | "cancelled") | null;
+            reason: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "refusal" | "machine_lost" | "cancelled") | null;
             /**
              * Route
              * @enum {string}
@@ -6545,7 +6545,7 @@ export interface components {
         /** BeatReply */
         BeatReply: {
             /** Reason */
-            reason?: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "machine_lost" | "cancelled") | null;
+            reason?: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "refusal" | "machine_lost" | "cancelled") | null;
             /** Stop */
             stop: boolean;
         };
@@ -10668,7 +10668,7 @@ export interface components {
              */
             id: string;
             /** Reason */
-            reason: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "machine_lost" | "cancelled") | null;
+            reason: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "refusal" | "machine_lost" | "cancelled") | null;
             /**
              * Route
              * @enum {string}
@@ -14973,12 +14973,12 @@ export interface components {
         /** RunBeat */
         RunBeat: {
             /** Reason */
-            reason?: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "machine_lost" | "cancelled") | null;
+            reason?: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "refusal" | "machine_lost" | "cancelled") | null;
             /**
              * State
              * @enum {string}
              */
-            state: "running" | "paused";
+            state: "running" | "paused" | "done";
         };
         /** RunClaimed */
         RunClaimed: {
@@ -15068,7 +15068,7 @@ export interface components {
         /** RunState */
         RunState: {
             /** Reason */
-            reason?: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "machine_lost" | "cancelled") | null;
+            reason?: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "refusal" | "machine_lost" | "cancelled") | null;
             /** Sandboxid */
             sandboxId?: string | null;
             /**

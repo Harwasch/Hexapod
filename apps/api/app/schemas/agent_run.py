@@ -21,6 +21,7 @@ RunReason = Literal[
     "agent_disabled",
     "no_gain",
     "provider_error",
+    "refusal",
     "machine_lost",
     "cancelled",
 ]
@@ -95,7 +96,7 @@ class RunState(CamelModel):
 
 
 class RunBeat(CamelModel):
-    state: Literal["running", "paused"]
+    state: Literal["running", "paused", "done"]
     reason: RunReason | None = None
 
 

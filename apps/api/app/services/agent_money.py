@@ -1,8 +1,8 @@
 """Price usage and serialize the rolling 24-hour budget across all customers."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import NamedTuple
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
@@ -11,7 +11,7 @@ from app.config import Settings
 from app.models.agent_run import LIVE_STATUSES, AgentCharge, AgentCredit, AgentRun
 from app.models.base import utcnow
 from app.schemas import agent_run as s
-from app.services.errors import ConflictError, InvalidInputError, NotFoundError
+from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
 
 CENT = 10_000
 
@@ -33,6 +33,12 @@ class SandboxPrice(NamedTuple):
     gib_second: int
 
 
+# Mirror piece 4's agent_machines allocation and machine.lifetime beat until joined.
+MACHINE_CPU = 2
+MACHINE_MEMORY_MIB = 8192
+BEAT_SECONDS = 30
+
+
 # Hundredths of a micro-dollar per unit, Standard tier, default cache durations.
 # List prices checked 2026-12-28. Round up once per call, never per token.
 # https://platform.claude.com/docs/en/models/opus-5-6/overview
@@ -45,6 +51,11 @@ PRICES: dict[tuple[str, str | None], ModelPrice | SandboxPrice] = {
     ),
     ("modal", None): SandboxPrice(3942, 667),
 }
+
+
+def _machine_cost(entry: SandboxPrice, units: s.MachineUnits) -> int:
+    amount = entry.core_second * units.core_seconds + entry.gib_second * units.gib_seconds
+    return (amount + 99) // 100
 
 
 def price(settings: Settings, kind: str, provider: str, model: str | None, units: s.Units) -> int:
@@ -63,7 +74,7 @@ def price(settings: Settings, kind: str, provider: str, model: str | None, units
     elif (
         kind == "machine" and isinstance(units, s.MachineUnits) and isinstance(entry, SandboxPrice)
     ):
-        amount = entry.core_second * units.core_seconds + entry.gib_second * units.gib_seconds
+        return _machine_cost(entry, units)
     elif kind == "judge" and isinstance(units, s.JudgeUnits) and model is None:
         return settings.agent_judge_cents * CENT
     else:
@@ -157,6 +168,8 @@ def settle(
     charge = db.get(AgentCharge, charge_id, with_for_update=True, populate_existing=True)
     if charge is None or charge.run_id != run.id:
         raise NotFoundError("charge", charge_id)
+    if run.route == "claude" and charge.kind == "machine":
+        raise ForbiddenError("The API accounts for hosted machine time")
     if charge.state == "settled":
         if not outcome.units or charge.units["actual"] != outcome.units.model_dump(by_alias=True):
             raise ConflictError("Already settled")
@@ -164,14 +177,98 @@ def settle(
     if outcome.units is None:
         charge.state = "unknown"
         return
-    charge.actual_microusd = price(
-        settings, charge.kind, charge.provider, charge.model, outcome.units
+    _record(
+        charge,
+        outcome.units,
+        price(settings, charge.kind, charge.provider, charge.model, outcome.units),
     )
-    charge.units = {**charge.units, "actual": outcome.units.model_dump(by_alias=True)}
-    charge.state = "settled"
-    charge.settled_at = utcnow()
     # A late bill still counts, but a returned credit might now belong to another run.
     if charge.kind == "model" and run.credit_id and run.status in LIVE_STATUSES:
         credit = db.get(AgentCredit, run.credit_id, with_for_update=True)
         if credit and credit.state == "held":
             credit.state = "spent"
+
+
+def _record(charge: AgentCharge, units: s.Units, actual: int) -> None:
+    charge.actual_microusd = actual
+    charge.units = {**charge.units, "actual": units.model_dump(by_alias=True)}
+    charge.state = "settled"
+    charge.settled_at = utcnow()
+
+
+def _machine_units(seconds: int) -> s.MachineUnits:
+    return s.MachineUnits(
+        core_seconds=MACHINE_CPU * seconds, gib_seconds=MACHINE_MEMORY_MIB // 1024 * seconds
+    )
+
+
+def machine_interval_cost() -> int:
+    rates = PRICES[("modal", None)]
+    assert isinstance(rates, SandboxPrice)
+    return _machine_cost(rates, _machine_units(BEAT_SECONDS))
+
+
+def reserve_machine(db: Session, settings: Settings, run: AgentRun) -> None:
+    reserve(
+        db,
+        settings,
+        run,
+        s.ChargeReserve(
+            id=uuid4(), kind="machine", provider="modal", units=_machine_units(BEAT_SECONDS)
+        ),
+    )
+
+
+def bill_machine(db: Session, run: AgentRun, now: datetime, *, final: bool) -> bool:
+    """Settle the open hosted interval under the run lock, including any missed beats."""
+    start = run.started_at or run.created_at
+    # Count whole seconds from a common origin. Splitting a second across two beats
+    # must neither lose that second nor charge for it twice.
+    second = timedelta(seconds=1)
+    elapsed = (now - start) // second
+    if final and (now - start) % second:
+        elapsed += 1
+    previous = ((run.heartbeat_at or start) - start) // second
+    seconds = max(0, elapsed - previous)
+    if not seconds and not final:
+        return False
+    charge = db.scalar(
+        select(AgentCharge)
+        .where(
+            AgentCharge.run_id == run.id,
+            AgentCharge.kind == "machine",
+            AgentCharge.state == "reserved",
+        )
+        .with_for_update()
+    )
+    if not charge:
+        return False
+    _record_machine(db, charge, seconds)
+    return True
+
+
+def _record_machine(db: Session, charge: AgentCharge, seconds: int) -> None:
+    _lock_budget(db)
+    rates = PRICES[("modal", None)]
+    assert isinstance(rates, SandboxPrice)
+    units = _machine_units(seconds)
+    _record(charge, units, _machine_cost(rates, units))
+
+
+def bill_stop_delay(db: Session, run: AgentRun, stopped: datetime) -> None:
+    # A failed termination can leave the sandbox running after revocation. This
+    # overrun is already incurred. Record it once, when clearing the sandbox id.
+    if run.route != "claude" or run.ended_at is None:
+        return
+    seconds = (stopped - run.ended_at) // timedelta(seconds=1)
+    if seconds > 0:
+        charge = AgentCharge(
+            run_id=run.id,
+            scene_id=run.scene_id,
+            kind="machine",
+            provider="modal",
+            reserved_microusd=0,
+            units={"reserved": _machine_units(0).model_dump(by_alias=True)},
+        )
+        _record_machine(db, charge, seconds)
+        db.add(charge)
