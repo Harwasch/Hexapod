@@ -85,6 +85,12 @@ Table `agent_credits`: `id, owner_id, source (plan|purchase|grant), reference (u
 | `POST /runs/{run}/charges`, `PATCH .../{c}` | runner service key    | reserve before a paid call, settle after it             |
 | `POST /runs/{run}/state`                    | runner service key    | `running`, or an end status with its reason             |
 
+Consent is per route, because each sends the photos somewhere different. `PUT /enabled` takes `{enabled: true, source, route,
+textVersion}` and appends to `agent_consents` (new nullable columns `route`, `text_version`). It counts while it is newer
+than the last withdrawal and its version is the current one (`CONSENT_TEXT` in `services/agent_runs.py`). `GET /options`
+answers `consentVersion` and `consented` per route, apart from `available`; `POST /runs` answers 409 `consent_required`.
+A yes without a route keeps its old meaning and starts no customer run.
+
 A run's own place key uses three routes that name neither the place nor the run. The API finds the run from the key,
 so a key can't name another run. A key made by hand has no run and gets 404 `no_run`.
 
@@ -108,6 +114,12 @@ Contracts (camelCase on the wire, `schemas/agent_run.py`):
   cost above its reservation is recorded as it is, and the next reservation sees it.
 - Beat: `{state: "running" | "paused" | "done", reason?}`, answered by `{stop, reason}`. For `ours` the state is ignored, since
   the agent's own shell holds that key: only the runner's `state` route moves that run. Leaving the shell of a hosted machine is `done`.
+- Any call with the key of a `claude` or `computer` run counts as a heartbeat. Silence never ends a `computer` run, since a laptop sleeps and a stock
+  client sends no beats: that run ends when the owner stops it or its key expires. A run of ours that hasn't started
+  after 30 minutes fails as `machine_lost` and gives its credit back.
+- The monthly allowance counts only runs that cost us something and did not fail through our fault.
+- The runner rides out an API restart (up to 15 minutes) and a busy provider (up to 10) before it gives up.
+- Three proposals in a row without a gain end that model's part, not the run: the finishing model still gets its turn.
 - `propose_model` with a run's key reserves and settles its judge call on the run as well as on the scan's cap.
 
 - New owner routes go in `CUSTOMER_ROUTES` with a signed-in test each. The runner gets its own service scope
@@ -129,7 +141,7 @@ founder's own places need no credit.
 - Prices live in one table with their source and date. An unknown model has no price and is refused.
 - Machine time is charged by the second, judge calls by `AGENT_JUDGE_CENTS`.
 - At a cap the run ends with `cap_reached` and keeps its best version. It still spends its credit, because work
-  was delivered; a run that ends `provider_error`, `refusal` or `machine_lost` without a kept version does not.
+  was delivered; a run that ends `provider_error`, `refusal`, `machine_lost` or `daily_cap` without a kept version does not.
 - Route `claude`: only machine time and the judge count. Route `computer`: only the judge.
 
 ## The kit (`tools/agent-kit`, command `worldops`)

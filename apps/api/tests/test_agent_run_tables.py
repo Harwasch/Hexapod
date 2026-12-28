@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.models import AgentCharge, AgentCredit, AgentRun
 from app.models.account import FOUNDER_ACCOUNT_ID
+from app.models.agent_consent import AgentConsent
 from app.models.scene import Scene
 
 
@@ -86,3 +87,17 @@ def test_charges_outlive_the_place(db: Session, place: uuid.UUID) -> None:
 @pytest.mark.parametrize("value", ["", "true", "ON", "everyone"])
 def test_an_unknown_switch_reads_as_off(value: str) -> None:
     assert Settings(agent_customers=value).agent_customers == "off"
+
+
+def test_a_yes_to_a_route_names_the_wording(db: Session, place: uuid.UUID) -> None:
+    def said(enabled: bool = True, **values: Any) -> AgentConsent:
+        return AgentConsent(
+            scene_id=place, enabled=enabled, actor_kind="customer", source="web", **values
+        )
+
+    db.add_all([said(), said(False), said(route="ours", text_version=1)])
+    db.flush()
+    refused(db, said(route="ours"))
+    refused(db, said(text_version=1))
+    refused(db, said(False, route="ours", text_version=1))
+    refused(db, said(route="codex", text_version=1))
