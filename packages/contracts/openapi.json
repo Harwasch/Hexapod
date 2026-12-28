@@ -131,6 +131,13 @@
             ],
             "title": "Lastchangeat"
           },
+          "sensors": {
+            "items": {
+              "$ref": "#/components/schemas/SensorActivity"
+            },
+            "title": "Sensors",
+            "type": "array"
+          },
           "spans": {
             "items": {
               "$ref": "#/components/schemas/ActivitySpan"
@@ -141,7 +148,8 @@
         },
         "required": [
           "spans",
-          "lastChangeAt"
+          "lastChangeAt",
+          "sensors"
         ],
         "title": "Activity",
         "type": "object"
@@ -28007,6 +28015,30 @@
           "explanation"
         ],
         "title": "SelectionInterpretation",
+        "type": "object"
+      },
+      "SensorActivity": {
+        "additionalProperties": false,
+        "description": "When one camera was on. A phone's times are its scans.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "spans": {
+            "items": {
+              "$ref": "#/components/schemas/ActivitySpan"
+            },
+            "title": "Spans",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "spans"
+        ],
+        "title": "SensorActivity",
         "type": "object"
       },
       "SensorCreate": {

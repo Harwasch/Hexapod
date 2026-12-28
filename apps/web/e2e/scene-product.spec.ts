@@ -191,7 +191,7 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     await expect(stage).toHaveAttribute("data-movers", /person/);
     await expect(stage).toHaveAttribute("data-movers", /pet/);
     await expect(stage).toHaveAttribute("data-moved", "1");
-    await expect(page.getByText("chair moved", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Jump to Chair moved" })).toBeVisible();
     await shot("reality-live");
     const changed = async () =>
       (await snapshot()).elements.filter(
@@ -208,7 +208,10 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
       expect(tile.version).toBeGreaterThan(old?.version ?? 0);
       expect((await request.get(path + "/previews/" + String(tile.version))).ok()).toBeTruthy();
     }
-    await page.getByRole("button", { name: "Jump to entered" }).first().click();
+    await page
+      .getByRole("button", { name: /^Jump to .* entered$/ })
+      .first()
+      .click();
     await expect(stage).toHaveAttribute("data-moved", "0");
     await expect(stage).toHaveAttribute("data-movers", /person/);
     await shot("reality");

@@ -37,6 +37,8 @@ const factories = {
 export type LayerName = keyof typeof factories;
 /** Back at now, the past stays loaded this long, for the next look at it. */
 const PAST_KEPT_MS = 60_000;
+/** A scan that has sent nothing for this long has paused. */
+const QUIET_MS = 1500;
 /** Include saved depth grids while they still fill gaps behind live anchors. */
 export function reportMesh(host: HTMLElement, drawnMesh: T.Object3D) {
   host.dataset.mesh = String(drawnMesh.children.length);
@@ -145,6 +147,8 @@ export function stage(
   let at: number | null = null;
   let scale: ReturnType<typeof scaleBar> = null;
   const watchers = new Set<() => void>();
+  /** When a scan last sent something to draw. */
+  let streamed = -Infinity;
   /** Overlays drawn after the built-in layers (placeScenes/overlay.ts). */
   const extras = new Set<Layer>();
   function projectLive(refreshOnly: boolean) {
@@ -196,7 +200,7 @@ export function stage(
       cutaway.update(cut, camera.position, room);
       surfaces.group.visible = at === null && active.Photo.group.visible;
       const saved = layersByName.Photo;
-      if (surfaces.group.visible && saved.shows) surfaces.settle(saved.shows);
+      if (surfaces.group.visible && saved.shows) surfaces.settle(saved.shows, saved.shown?.());
       // Resolve the final scan transforms after place overlays. Current video
       // belongs only to the live head, never to replay or the simulator.
       projectLive(false);
@@ -229,8 +233,15 @@ export function stage(
       }
       fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       clearTimeout(restTimer);
-      restTimer = setTimeout(() => {
+      restTimer = setTimeout(function rest() {
         if (disposed) return;
+        // A scan arriving pauses for a moment all the time. Going to full resolution in every
+        // pause and back would make the whole picture blink.
+        const quiet = performance.now() - streamed;
+        if (quiet < QUIET_MS) {
+          restTimer = setTimeout(rest, QUIET_MS - quiet);
+          return;
+        }
         const wasOver = gpuOver();
         used = gpuBytes(scene);
         host.dataset.gpuMb = String(Math.round(used / 2 ** 20));
@@ -283,7 +294,16 @@ export function stage(
     });
   }
   const cutaway = cutawayShader();
-  const surfaces = roomSurfaces(invalidate, cutaway, () => state.store.getState().version);
+  const surfaces = roomSurfaces(
+    invalidate,
+    cutaway,
+    () => state.store.getState().version,
+    (look, picture) => {
+      streamed = performance.now();
+      layersByName.Mesh.look?.(look, picture);
+      layersByName.Photo.look?.(look, picture);
+    },
+  );
   const localCamera = new T.PerspectiveCamera(55, 4 / 3, 0.025, 150);
   scene.add(surfaces.group);
   const context: Context = {
@@ -483,6 +503,7 @@ export function stage(
     },
     packet(id: string, p: Packet, color: number, received: number, rotation?: Rotation) {
       packets.record(id, p, color);
+      if (p.kind !== "pose") streamed = performance.now();
       layers.forEach((l) => l.packet?.(id, p, color));
       wake.packet(id, p, color, rotation);
       if (p.kind !== "depth" && at === null) {

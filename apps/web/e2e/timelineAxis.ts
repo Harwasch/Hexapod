@@ -1,11 +1,11 @@
 import type { Page } from "@playwright/test";
 
-/** Slider steps across the track (scene/timeline.tsx). */
+/** Slider steps across the track (scene/timeline/Strip.tsx). */
 const STEPS = 1_000_000;
 
 /**
- * Seek the place timeline to a real instant. The slider moves along a warped axis (quiet gaps
- * collapse), so the position comes from the track's segments; rounding errs later, never earlier.
+ * Seek the place timeline to a real instant. The slider moves along the recorded stretches only
+ * (quiet time takes no room), so the position comes from the track's segments; rounding errs later, never earlier.
  */
 export async function seekTo(page: Page, ms: number) {
   const axis = JSON.parse((await page.locator(".track").getAttribute("data-axis")) ?? "[]") as [

@@ -372,6 +372,7 @@ def test_activity_merges_revisions_closer_than_five_seconds(
     assert client.get(f"{ROOT}/{empty.id}/activity", headers=ADMIN).json() == {
         "spans": [],
         "lastChangeAt": None,
+        "sensors": [],
     }
 
 
