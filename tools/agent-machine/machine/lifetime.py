@@ -5,6 +5,7 @@ import contextlib
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from typing import Literal, NotRequired, TypedDict
 
 import aiohttp
 
@@ -15,10 +16,17 @@ BEAT_INTERVAL = 30
 BEAT_GRACE = 15 * 60
 FINAL_REPORT_BUDGET = 20
 REPORT_ERRORS = (aiohttp.ClientError, OSError, ValueError, KeyError, TypeError)
-Report = Callable[[str | None], Awaitable[bool]]
 
 # Modal can kill the entrypoint at the configured deadline, even during an upload.
 FINAL_SAVE_BUDGET = 60
+
+
+class Beat(TypedDict):
+    state: Literal["running", "paused", "done"]
+    reason: NotRequired[str]
+
+
+Report = Callable[[Beat], Awaitable[bool]]
 
 
 class PlanLimit:
@@ -73,6 +81,9 @@ class Lifetime:
     def __post_init__(self) -> None:
         self.last_activity = self.started
 
+    def finish(self) -> None:
+        self.ended.set()
+
     def stop(self, reason: str) -> None:
         if not self.ended.is_set():
             self.reason = reason
@@ -85,11 +96,10 @@ class Lifetime:
             self.stop("plan_limit" if self.plan_limit_at is not None else "idle")
 
 
-async def beat(client: aiohttp.ClientSession, kit: Mapping[str, str], reason: str | None) -> bool:
+async def beat(client: aiohttp.ClientSession, kit: Mapping[str, str], body: Beat) -> bool:
     base = kit["WORLDOPS_URL"].rstrip("/").removesuffix("/mcp")
     if not base.endswith("/api/v1"):
         base += "/api/v1"
-    body = {"state": "running"} if reason is None else {"state": "paused", "reason": reason}
     async with client.post(
         base + "/agent/run/beat",
         headers={"Authorization": "Bearer " + kit["WORLDOPS_PLACE_KEY"]},
@@ -103,17 +113,25 @@ async def beat(client: aiohttp.ClientSession, kit: Mapping[str, str], reason: st
         return bool((await response.json())["stop"])
 
 
-async def final_report(report: Report, reason: str) -> None:
+async def final_report(report: Report, body: Beat) -> None:
     deadline = time.monotonic() + FINAL_REPORT_BUDGET
     delay = 1
     while (remaining := deadline - time.monotonic()) > 0:
         try:
             async with asyncio.timeout(remaining):
-                await report(reason)
+                await report(body)
             return
         except REPORT_ERRORS:
             await asyncio.sleep(min(delay, max(0, deadline - time.monotonic())))
             delay = min(delay * 2, BEAT_INTERVAL)
+
+
+async def save_work(kit: Mapping[str, str]) -> bool:
+    try:
+        return await asyncio.to_thread(save, kit)
+    except Exception:
+        # A broken archive must not prevent the final beat or expose file contents.
+        return False
 
 
 async def supervise(
@@ -140,7 +158,7 @@ async def supervise(
                 # Schedule retries on the supervisor clock so saves and idle checks keep running.
                 try:
                     async with asyncio.timeout(last_answer + BEAT_GRACE - now):
-                        remote_stop = await report(None)
+                        remote_stop = await report({"state": "running"})
                 except REPORT_ERRORS:
                     next_beat = time.monotonic() + retry
                     retry = min(retry * 2, BEAT_INTERVAL)
@@ -152,7 +170,7 @@ async def supervise(
                     next_beat = last_answer + BEAT_INTERVAL
                     retry = 1
             if now >= next_save and (upload is None or upload.done()):
-                upload = asyncio.create_task(asyncio.to_thread(save, kit))
+                upload = asyncio.create_task(save_work(kit))
                 next_save = now + SAVE_INTERVAL
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(life.ended.wait(), timeout=1)
@@ -160,6 +178,12 @@ async def supervise(
         await close_terminal()
         if upload is not None:
             await upload
-        saved = await asyncio.to_thread(save, kit)
-        if life.reason and not remote_stop:
-            await final_report(report, life.reason if saved else "machine_lost")
+        saved = await save_work(kit)
+
+    if remote_stop:
+        return
+    if life.reason is None:
+        await final_report(report, {"state": "done"})
+    else:
+        reason = life.reason if saved else "machine_lost"
+        await final_report(report, {"state": "paused", "reason": reason})

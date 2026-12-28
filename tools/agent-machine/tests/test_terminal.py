@@ -88,7 +88,7 @@ def test_launcher_only_starts_interactive_bash(monkeypatch: pytest.MonkeyPatch) 
     assert kwargs["user"] == 123 and kwargs["group"] == 456
     assert kwargs["env"] == work.shell_environment(KIT)
     assert kwargs["stdin"] == kwargs["stdout"] == kwargs["stderr"]
-    assert life.reason == "cancelled"
+    assert life.reason is None
 
 
 def test_verified_page_and_websocket_only() -> None:
@@ -201,7 +201,7 @@ def test_shell_exit_ends_machine_even_without_a_browser(monkeypatch: pytest.Monk
         assert not life.ended.is_set()
         exited.set()
         await asyncio.wait_for(life.ended.wait(), 1)
-        assert life.reason == "cancelled"
+        assert life.reason is None
         await app.shutdown()
         await app.cleanup()
         launch.assert_awaited_once()
@@ -369,5 +369,44 @@ def test_shutdown_cancels_blocked_send_and_drain() -> None:
             drain.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(drain, 1)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("saved", [True, False, OSError("disk full")])
+def test_shell_hangup_saves_before_done_even_if_save_fails(saved: bool | OSError) -> None:
+    from functools import partial
+
+    from machine import lifetime
+
+    life = Lifetime(300, 3600)
+    session = terminal.Terminal(life, KIT)
+    client = MagicMock()
+    response = client.post.return_value.__aenter__.return_value
+    response.status = 200
+    response.raise_for_status = MagicMock()
+    response.json.return_value = {"stop": True, "reason": None}
+
+    beats_before_save: list[int] = []
+
+    def save(kit: object) -> bool:
+        beats_before_save.append(client.post.call_count)
+        if isinstance(saved, OSError):
+            raise saved
+        return saved
+
+    async def exercise() -> None:
+        with (
+            patch.object(terminal, "ready", new_callable=AsyncMock),
+            patch.object(os, "read", return_value=b""),
+        ):
+            await session.output()
+        assert life.ended.is_set()
+        with patch.object(lifetime, "save", side_effect=save) as upload:
+            await lifetime.supervise(life, KIT, partial(lifetime.beat, client, KIT), AsyncMock())
+        upload.assert_called_once_with(KIT)
+        assert beats_before_save == [0]
+        client.post.assert_called_once()
+        assert client.post.call_args.kwargs["json"] == {"state": "done"}
 
     asyncio.run(exercise())

@@ -89,7 +89,7 @@ class Terminal:
 
             async def watch() -> None:
                 await process.wait()
-                self.life.stop("cancelled")
+                self.life.finish()
 
             watcher = asyncio.create_task(watch())
             drain = asyncio.create_task(self.output())
@@ -160,7 +160,7 @@ class Terminal:
             if exc.errno != errno.EIO:
                 self.life.stop("machine_lost")
                 return
-        self.life.stop("cancelled")
+        self.life.finish()
 
     async def keyboard(self, socket: web.WebSocketResponse) -> None:
         first_size = True

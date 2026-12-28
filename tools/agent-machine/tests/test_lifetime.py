@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from machine import lifetime
-from machine.lifetime import Lifetime, PlanLimit, beat, supervise
+from machine.lifetime import Beat, Lifetime, PlanLimit, beat, supervise
 
 KIT = {"WORLDOPS_URL": "https://api.invalid/api/v1/mcp", "WORLDOPS_PLACE_KEY": "test-run"}
 
@@ -38,9 +38,9 @@ def test_every_five_minutes_then_final_save_before_pause() -> None:
     events: list[str] = []
     now = 0
 
-    async def report(reason: str | None) -> bool:
-        if reason:
-            events.append(reason)
+    async def report(body: Beat) -> bool:
+        if "reason" in body:
+            events.append(body["reason"])
         return False
 
     async def close() -> None:
@@ -78,7 +78,7 @@ def test_failed_final_save_does_not_claim_a_resumable_pause(reason: str) -> None
     with patch.object(lifetime, "save", return_value=False) as save:
         asyncio.run(supervise(life, KIT, report, AsyncMock()))
     save.assert_called_once_with(KIT)
-    report.assert_awaited_once_with("machine_lost")
+    report.assert_awaited_once_with({"state": "paused", "reason": "machine_lost"})
 
 
 def test_revocation_stops_and_closes_the_terminal() -> None:
@@ -89,7 +89,7 @@ def test_revocation_stops_and_closes_the_terminal() -> None:
     with patch.object(lifetime, "save") as save:
         asyncio.run(supervise(life, KIT, report, close))
     assert life.reason == "cancelled"
-    report.assert_awaited_once_with(None)
+    report.assert_awaited_once_with({"state": "running"})
     close.assert_awaited_once()
     save.assert_called_once_with(KIT)
 
@@ -101,7 +101,8 @@ def test_beat_sends_only_state_and_reason(reason: str | None) -> None:
     response.status = 200
     response.raise_for_status = MagicMock()
     response.json.return_value = {"stop": False, "reason": None}
-    assert not asyncio.run(beat(client, KIT, reason))
+    body: Beat = {"state": "running"} if reason is None else {"state": "paused", "reason": reason}
+    assert not asyncio.run(beat(client, KIT, body))
     args, params = client.post.call_args
     assert args == ("https://api.invalid/api/v1/agent/run/beat",)
     assert params["headers"] == {"Authorization": "Bearer test-run"}
@@ -111,7 +112,7 @@ def test_beat_sends_only_state_and_reason(reason: str | None) -> None:
     )
     for status in (401, 403, 404):
         response.status = status
-        assert asyncio.run(beat(client, KIT, reason))
+        assert asyncio.run(beat(client, KIT, body))
 
 
 def test_outage_backs_off_recovers_and_keeps_saving() -> None:
@@ -119,8 +120,8 @@ def test_outage_backs_off_recovers_and_keeps_saving() -> None:
     times: list[int] = []
     life = Lifetime(1800, 3600, started=0)
 
-    async def report(reason: str | None) -> bool:
-        if reason:
+    async def report(body: Beat) -> bool:
+        if body["state"] != "running":
             return False
         times.append(now)
         if now < 610 or 660 <= now < 1200:
@@ -153,8 +154,8 @@ def test_fifteen_minutes_without_a_reply_and_bounded_final_report() -> None:
         nonlocal now
         now += seconds
 
-    async def offline(reason: str | None) -> bool:
-        if reason:
+    async def offline(body: Beat) -> bool:
+        if body["state"] != "running":
             final.append(now)
         raise TimeoutError
 
@@ -177,4 +178,18 @@ def test_final_report_retries_transient_errors() -> None:
     report = AsyncMock(side_effect=[TimeoutError(), ValueError(), False])
     with patch.object(lifetime, "save", return_value=True), patch.object(asyncio, "sleep"):
         asyncio.run(supervise(life, KIT, report, AsyncMock()))
-    assert [call.args for call in report.await_args_list] == [("idle",)] * 3
+    assert [call.args for call in report.await_args_list] == [
+        ({"state": "paused", "reason": "idle"},)
+    ] * 3
+
+
+def test_killing_shell_during_supervisor_teardown_does_not_report_done() -> None:
+    life = Lifetime(300, 3600)
+    report = AsyncMock(side_effect=[asyncio.CancelledError(), False])
+
+    async def close() -> None:
+        life.finish()
+
+    with patch.object(lifetime, "save", return_value=True), pytest.raises(asyncio.CancelledError):
+        asyncio.run(supervise(life, KIT, report, close))
+    report.assert_awaited_once_with({"state": "running"})

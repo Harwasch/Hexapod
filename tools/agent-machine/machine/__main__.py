@@ -9,6 +9,7 @@ import shutil
 import signal
 import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 
 from aiohttp import ClientSession, ClientTimeout, web
@@ -50,10 +51,7 @@ async def main(run: str, idle: int, age: int) -> None:
         await runner.setup()
         await web.TCPSite(runner, "0.0.0.0", 8080).start()
 
-        async def report(reason: str | None) -> bool:
-            return await beat(client, kit, reason)
-
-        await supervise(life, kit, report, runner.cleanup)
+        await supervise(life, kit, partial(beat, client, kit), runner.cleanup)
 
 
 if __name__ == "__main__":
