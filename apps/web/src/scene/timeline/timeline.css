@@ -1,0 +1,419 @@
+/* The line under the place: one thin strip, opened to named rows on request.
+   Ids in the selectors outrank the page's rules for every bare button, b and svg. */
+@media (min-width: 1001px) {
+  #root {
+    grid-template-rows: 70px minmax(0, 1fr) auto;
+  }
+}
+#root > .line {
+  position: relative;
+  z-index: 9;
+  display: block;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+/* The model's own controls make room for the opened line and the date over the handle. */
+main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
+  margin-bottom: 0;
+}
+@media (min-width: 1001px) {
+  main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
+    margin-bottom: var(--lift, 0);
+  }
+}
+#root .line-dock {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 28px;
+  padding: 0 24px 0 36px;
+  border-top: 1px solid var(--line);
+  background: #15181e;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+#root .line-dock[data-open="true"] {
+  box-shadow: 0 -12px 36px #06091080;
+}
+#root .line button {
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  white-space: nowrap;
+}
+#root .line-grip {
+  position: absolute;
+  z-index: 6;
+  top: -22px;
+  left: 50%;
+  width: 72px;
+  height: 22px;
+  margin-left: -36px;
+  padding: 0;
+  background: none;
+}
+#root .line-grip::after {
+  content: "";
+  width: 34px;
+  height: 4px;
+  margin-top: 9px;
+  border-radius: 2px;
+  background: #657386;
+  transition: background-color 0.16s ease;
+}
+#root .line-grip:hover::after {
+  background: #e9edf2;
+}
+
+#root .track {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  touch-action: none;
+  cursor: pointer;
+}
+/* The slider is for keys and screen readers; the line is drawn and dragged itself. */
+#root .track input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+#root .track:has(input:focus-visible) {
+  outline: 2px solid #8ab7ff;
+  outline-offset: -2px;
+  border-radius: 8px;
+}
+#root .track > canvas {
+  position: absolute;
+  top: 0;
+  left: -22px;
+  width: calc(100% + 44px);
+  height: 100%;
+  pointer-events: none;
+}
+#root .line-name {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 16px;
+  margin-top: -8px;
+  color: #b7c4d6;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#root .line-name svg {
+  width: 14px;
+  height: 14px;
+}
+
+#root .knob {
+  position: absolute;
+  z-index: 4;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  padding: 0;
+  border-radius: 50%;
+  background: #e9edf2;
+  color: #15181e;
+  box-shadow:
+    0 0 0 3px #15181e,
+    0 2px 10px #000a;
+  cursor: grab;
+}
+#root .knob[hidden] {
+  display: none;
+}
+#root .knob svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+#root .knob::before {
+  content: "";
+  position: absolute;
+  inset: -8px;
+  border-radius: 50%;
+}
+#root .knob.live {
+  background: #e6261f;
+  color: white;
+}
+#root .knob.live::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  animation: pulse 1.4s ease-out infinite;
+}
+
+#root .mark {
+  position: absolute;
+  z-index: 3;
+  padding: 0;
+  border-radius: 50%;
+  background: #46566c;
+  color: #e9edf2;
+  box-shadow: 0 0 0 2px #15181e;
+  transform: translate(-50%, -50%);
+}
+#root .mark svg {
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.4;
+}
+#root .mark.people {
+  background: #e9edf2;
+  color: #15181e;
+}
+#root .mark[data-later] {
+  background: #303b4a;
+  color: #9ca6b5;
+}
+#root .mark.people[data-later] {
+  background: #7d8794;
+  color: #15181e;
+}
+#root .mark:is([data-on], :hover, :focus-visible) {
+  z-index: 5;
+  background: #5a6d88;
+  color: white;
+  box-shadow: 0 0 0 2px #8ab7ff;
+}
+#root .mark.people:is([data-on], :hover, :focus-visible) {
+  background: white;
+  color: #15181e;
+}
+#root .mark[data-fanned] {
+  z-index: 4;
+  transition: left 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.1);
+}
+#root .mark[data-fanned]::after {
+  content: "";
+  position: absolute;
+  inset: -9px -2px;
+}
+#root .fan {
+  position: absolute;
+  z-index: 3;
+  height: 32px;
+  margin-top: -16px;
+  border: 1px solid #354253;
+  border-radius: 16px;
+  background: #26303d;
+  box-shadow: 0 3px 16px #000a;
+  transform: translateX(-50%);
+}
+
+#root .above {
+  position: absolute;
+  z-index: 8;
+  transform: translateX(-50%);
+  cursor: default;
+}
+#root .line-card {
+  width: 216px;
+  overflow: hidden;
+  border: 1px solid #354253;
+  border-radius: 14px;
+  background: #1d2530;
+  box-shadow: 0 12px 36px #06091090;
+  color: #e4eaf3;
+  pointer-events: none;
+}
+#root .line-card img {
+  display: block;
+  width: 100%;
+  height: 132px;
+  background: #090c10;
+  object-fit: cover;
+}
+#root .line-card div {
+  display: grid;
+  gap: 2px;
+  padding: 9px 12px 10px;
+}
+#root .line-card strong {
+  padding: 0;
+  background: none;
+  font-size: 14px;
+}
+#root .line-card span {
+  color: #b7c4d6;
+  font-size: 12px;
+}
+#root .line-when {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 19px;
+  background: #151b23ed;
+  color: #e4eaf3;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+#root .line-when strong {
+  padding: 0;
+  background: none;
+  font-size: 14px;
+}
+#root .line-when strong + time {
+  color: #b7c4d6;
+  font-weight: 500;
+}
+#root .scan-options {
+  position: relative;
+  margin-right: -14px;
+}
+#root .scan-options > button {
+  width: 40px;
+  height: 34px;
+  padding: 0;
+  border-radius: 19px;
+  background: none;
+}
+
+#root .line-side {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 66px;
+  padding-bottom: 12px;
+}
+#root .line-side .now {
+  width: 100%;
+  height: 34px;
+  padding: 0;
+  background: #e9edf2;
+  color: #15181e;
+}
+#root .line-show > button {
+  width: 44px;
+  height: 34px;
+  padding: 0;
+  background: #292e36;
+}
+#root .line-show > button[aria-expanded="true"] {
+  background: #334662;
+  color: white;
+}
+#root .line-menu {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  z-index: 9;
+  min-width: max-content;
+  padding: 8px;
+  border: 1px solid #354253;
+  border-radius: 14px;
+  background: #1d2530;
+  box-shadow: 0 12px 36px #06091090;
+}
+#root .scan-options .line-menu {
+  right: -4px;
+}
+#root .line-show .line-menu {
+  right: 24px;
+  width: min(300px, calc(100% - 24px));
+  max-height: 60vh;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+#root .line-menu button {
+  gap: 10px;
+  justify-content: flex-start;
+  width: 100%;
+  padding: 9px 12px;
+  background: none;
+  color: #e4eaf3;
+}
+#root .line-menu button:hover {
+  background: #303c4b;
+}
+#root .line-menu .delete-scan {
+  color: #ff8581;
+}
+#root .line-menu b {
+  flex: 1;
+  padding: 0;
+  overflow: hidden;
+  background: none;
+  color: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  text-overflow: ellipsis;
+}
+#root .line-menu em {
+  color: var(--muted);
+  font-style: normal;
+}
+#root .line-menu form {
+  display: flex;
+  gap: 8px;
+}
+#root .line-menu select {
+  max-width: 200px;
+  padding: 8px;
+  border: 1px solid #354253;
+  border-radius: 8px;
+  background: #0d1118;
+  color: #e4eaf3;
+  font: inherit;
+}
+#root .line-menu form button {
+  width: auto;
+  background: var(--blue);
+  color: white;
+}
+#root > .scene-undo {
+  bottom: 88px;
+}
+
+@media (max-width: 1000px), (pointer: coarse) {
+  #root .line-side {
+    padding-bottom: 7px;
+  }
+  #root :is(.line-side .now, .line-show > button) {
+    height: 44px;
+  }
+  #root .line-when {
+    height: 44px;
+    border-radius: 22px;
+  }
+  #root .scan-options > button {
+    width: 44px;
+    height: 44px;
+  }
+  #root .line-menu button {
+    min-height: 44px;
+  }
+}
+@media (max-width: 1000px) {
+  #root .line-dock {
+    gap: 22px;
+    padding: 0 12px 0 24px;
+  }
+  #root .line-side {
+    width: 58px;
+  }
+  #root .line-show .line-menu {
+    right: 12px;
+  }
+}

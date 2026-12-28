@@ -18,6 +18,7 @@ export function SensorPanel({
   session,
   cursor,
   hidden,
+  tint,
 }: {
   editing: boolean;
   edit: (active: boolean) => void;
@@ -26,6 +27,8 @@ export function SensorPanel({
   session: Session;
   cursor: number | null;
   hidden: boolean;
+  /** This device's colour on the timeline. */
+  tint: string;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -109,7 +112,7 @@ export function SensorPanel({
       data-sensor={s.name}
     >
       <h3>
-        {phone ? <Smartphone color="#ffb400" /> : <Video color="#5898ff" />}
+        {phone ? <Smartphone color={tint} /> : <Video color={tint} />}
         <span className="device-name" title={s.name}>
           {s.name}
         </span>

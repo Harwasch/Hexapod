@@ -11,10 +11,10 @@ import { randomUUID } from "node:crypto";
 // Screenshots for review: CLARITY_SHOTS=<directory>, CLARITY_PREFIX=before|after.
 const shots = process.env.CLARITY_SHOTS;
 export const deviceScaleFactor = shots ? 2 : 1;
-export async function shot(page: Page, name: string) {
+export async function shot(page: Page, name: string, hover = false) {
   if (!shots) return;
   mkdirSync(shots, { recursive: true });
-  await page.mouse.move(0, 0);
+  if (!hover) await page.mouse.move(0, 0);
   await page.screenshot({
     path: resolve(shots, (process.env.CLARITY_PREFIX ?? "after") + "-" + name + ".png"),
   });

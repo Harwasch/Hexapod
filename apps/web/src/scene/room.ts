@@ -763,6 +763,8 @@ export function join(
     prepare(t: number) {
       if (!history.find(t)) void history.load(t).catch(() => undefined);
     },
+    /** One photo's bytes; `max` asks for a smaller copy (longest edge, px). */
+    photo: (version: number, signal: AbortSignal, max: number) => preview(version, signal, max),
     state,
     stats,
     pin,

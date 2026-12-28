@@ -67,7 +67,7 @@ test("three cameras track a person and pet, rebuild only the chair and rewind", 
     await expect(stage).toHaveAttribute("data-movers", /person/);
     await expect(stage).toHaveAttribute("data-movers", /pet/);
     await expect(stage).toHaveAttribute("data-moved", "1");
-    await expect(page.getByText("chair moved", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Jump to Chair moved" })).toBeVisible();
     if (photos) {
       await pickView(page, "Trail");
       await page.screenshot({
@@ -120,7 +120,7 @@ test("three cameras track a person and pet, rebuild only the chair and rewind", 
     expect(caught).toBeGreaterThan(0);
     expect(Number.isFinite(caught)).toBe(true);
     expect(samples.some((s) => s.topic === "person" && s.provenance === "predicted")).toBe(true);
-    await page.getByRole("button", { name: "Jump to moved" }).click();
+    await page.getByRole("button", { name: "Jump to Chair moved" }).click();
     await expect(stage).toHaveAttribute("data-movers", /person/);
     await expect(stage).toHaveAttribute("data-movers", /pet/);
     if (photos)
@@ -128,7 +128,10 @@ test("three cameras track a person and pet, rebuild only the chair and rewind", 
         path: resolve(live, "../../docs/images/live-reality/reality.jpg"),
         quality: 78,
       });
-    await page.getByRole("button", { name: "Jump to entered" }).first().click();
+    await page
+      .getByRole("button", { name: /^Jump to .* entered$/ })
+      .first()
+      .click();
     await expect(stage).toHaveAttribute("data-moved", "0");
     await page.getByRole("button", { name: "Play", exact: true }).click();
     await page.getByRole("button", { name: "Pause", exact: true }).click();
@@ -154,8 +157,8 @@ test("three cameras track a person and pet, rebuild only the chair and rewind", 
     });
     expect(response.ok()).toBe(true);
     await page.reload();
-    await expect(page.getByText("person occluded", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Jump to moved" }).click();
+    await expect(page.getByRole("button", { name: "Jump to Person occluded" })).toBeVisible();
+    await page.getByRole("button", { name: "Jump to Chair moved" }).click();
     await expect(stage).toHaveAttribute("data-movers", /person/);
     await expect(stage).toHaveAttribute("data-moved", "1");
     expect(errors).toEqual([]);
