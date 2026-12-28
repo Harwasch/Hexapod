@@ -37,6 +37,8 @@ export interface Context {
 
   read: <T>(path: string, body?: object) => Promise<T>;
 }
+export type Triangle = readonly [Vector3, Vector3, Vector3];
+
 export interface Layer {
   group: Group;
   previewMesh?: (id: string, p: Chunk) => void;
@@ -47,8 +49,8 @@ export interface Layer {
   /** One look of a phone that is scanning now, its picture included. */
   look?: (look: Look, picture: ImageBitmap) => void;
   leave?: (id: string) => void;
-  /** Whether saved data already shows this point, for what `sensor` saw at revision `head`. */
-  shows?: (point: Vector3, sensor: string, head: number) => boolean;
+  /** Whether saved data already shows this triangle, for what `sensor` saw at revision `head`. */
+  shows?: (triangle: Triangle, sensor: string, head: number) => boolean;
   /** Changes whenever `shows` may answer differently. */
   shown?: () => number;
   dispose?: () => void | Promise<void>;

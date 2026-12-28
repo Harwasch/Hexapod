@@ -59,6 +59,10 @@ const PAST_AHEAD_MS = 10_000;
 /** A full frame is evicted for a nearer one only past this distance ratio. */
 const HYSTERESIS = 1.25;
 const RETRY_MS = 3000;
+/** Stills nothing shows are kept this long: the surface they saw comes seconds after them. */
+const STILLS_KEPT = 60;
+/** Photos on their way out that stay on the surface while others come in. */
+const LEAVING = 2;
 /** A photo takes over from another this gradually while the place is being scanned. */
 const FADE_MS = 500;
 const LOD_READS = 2;
@@ -447,6 +451,12 @@ function realWith(context: Context, past = false) {
         // How far in each photo on the surface is, 0 to 1, and which way it goes.
         let mix = new Map<string, { from: number; to: number; since: number }>();
         let order: string[] = [];
+        let solid = false;
+        // Below zero: this weight, but never see-through.
+        const opacity = (id: string, now: number) => {
+          const much = Math.max(level(id, now), 1e-3);
+          return solid && mix.get(id)?.to ? -much : much;
+        };
         const level = (id: string, now: number) => {
           const m = mix.get(id);
           if (!m) return 0;
@@ -463,15 +473,19 @@ function realWith(context: Context, past = false) {
             : [...new Set([...cell.displayed, ...cell.leaving])].filter(
                 (id) => !ids.includes(id) && level(id, now) > 0,
               );
+          const kept = leaving.slice(0, Math.max(LEAVING, SLOTS - ids.length));
+          // Where only a photo that had no room was, its successor stands at once: never bare.
+          solid = leaving.length > kept.length;
           const next: typeof mix = new Map();
-          for (const id of ids) next.set(id, { from: cut ? 1 : level(id, now), to: 1, since: now });
-          for (const id of leaving.slice(0, SLOTS - ids.length))
-            next.set(id, { from: level(id, now), to: 0, since: now });
+          // The least useful of the new photos wait until the old ones are out.
+          for (const id of ids.slice(0, SLOTS - kept.length))
+            next.set(id, { from: cut ? 1 : level(id, now), to: 1, since: now });
+          for (const id of kept) next.set(id, { from: level(id, now), to: 0, since: now });
           mix = next;
           const slots: Slot[] = [];
           order = [];
           for (const id of mix.keys()) {
-            const slot = slotOf(id, level(id, now));
+            const slot = slotOf(id, opacity(id, now));
             if (!slot) continue;
             slots.push(slot);
             order.push(id);
@@ -490,11 +504,11 @@ function realWith(context: Context, past = false) {
           before: shownBefore?.length ? new Set(shownBefore) : undefined,
           leaving: [],
           fade(now) {
-            order.forEach((id, i) =>
-              skinned.uniforms.photoInfo.value[i]?.setW(Math.max(level(id, now), 1e-4)),
-            );
+            order.forEach((id, i) => skinned.uniforms.photoInfo.value[i]?.setW(opacity(id, now)));
             if ([...mix.values()].some((m) => m.from !== m.to && now - m.since < FADE_MS))
               return true;
+            for (const m of mix.values()) m.from = m.to;
+            solid = false;
             const out = cell.leaving;
             if (out.length) {
               cell.leaving = [];
@@ -503,8 +517,11 @@ function realWith(context: Context, past = false) {
               skinned.bind(kept.flatMap((id) => slotOf(id, 1) ?? []));
               order = kept;
               releaseUnused(cell, out);
+              if (cell.chosen.some((id) => !mix.has(id))) {
+                apply(false);
+                return fading.has(cell);
+              }
             }
-            for (const m of mix.values()) m.from = m.to;
             return false;
           },
           hidden: false,
@@ -760,7 +777,7 @@ function realWith(context: Context, past = false) {
       if (
         !scans.some((s) => s.sensorId === sensor) ||
         (build && head < build.builtThrough("mesh:" + sensor)) ||
-        (!entry.users.size && entry.index < behind && entry.index < arrivals.length - 3)
+        (!entry.users.size && entry.index < behind && entry.index < arrivals.length - STILLS_KEPT)
       )
         forget(entry);
     }
@@ -962,9 +979,9 @@ function realWith(context: Context, past = false) {
       if (past || closed) picture.close();
       else addStill(look, picture);
     },
-    shows(point, sensor, head) {
+    shows(triangle, sensor, head) {
       if (build && head < build.builtThrough("mesh:" + sensor)) return true;
-      return shape.drawn?.near(point) ?? false;
+      return shape.drawn?.covers(...triangle) ?? false;
     },
     shown: () => (shape.drawn?.revision ?? 0) + coveredCount,
     leave(id) {

@@ -8,7 +8,7 @@ const SIZE = 0.05;
 /** A revised surface may move this far along its own normal and still be the same surface. */
 const DRIFT = 2;
 /** Long triangles are sampled this many times along an edge at most. */
-const SPLITS = 12;
+const SPLITS = 24;
 
 export type Keys = readonly number[];
 export type Occupancy = ReturnType<typeof occupancy>;
@@ -18,17 +18,7 @@ export function occupancy(size = SIZE) {
   // 17 bits an axis: 6.5 km at 5 cm. Numbers hash far faster than strings here.
   const key = (x: number, y: number, z: number) =>
     ((x & 0x1ffff) * 0x20000 + (y & 0x1ffff)) * 0x20000 + (z & 0x1ffff);
-  const near = (x: number, y: number, z: number, wide: boolean) => {
-    if (cells.has(key(x, y, z))) return true;
-    if (!wide)
-      return (
-        cells.has(key(x + 1, y, z)) ||
-        cells.has(key(x - 1, y, z)) ||
-        cells.has(key(x, y + 1, z)) ||
-        cells.has(key(x, y - 1, z)) ||
-        cells.has(key(x, y, z + 1)) ||
-        cells.has(key(x, y, z - 1))
-      );
+  const near = (x: number, y: number, z: number) => {
     for (let i = -1; i <= 1; i++)
       for (let j = -1; j <= 1; j++)
         for (let k = -1; k <= 1; k++) if (cells.has(key(x + i, y + j, z + k))) return true;
@@ -43,7 +33,7 @@ export function occupancy(size = SIZE) {
       const p = new T.Vector3();
       eachTriangle(root, (a, b, c) => {
         const long = Math.max(a.distanceTo(b), b.distanceTo(c), c.distanceTo(a));
-        const n = Math.min(SPLITS, Math.max(1, Math.ceil(long / size)));
+        const n = Math.min(SPLITS, Math.max(1, Math.ceil((2 * long) / size)));
         for (let i = 0; i <= n; i++)
           for (let j = 0; j <= n - i; j++) {
             p.set(0, 0, 0)
@@ -67,23 +57,25 @@ export function occupancy(size = SIZE) {
       api.revision++;
     },
     /** Whether surface is within about a cube of this point. */
-    near: (p: T.Vector3) => near(at(p.x), at(p.y), at(p.z), true),
-    /** Whether surface stands in for this triangle: close beside it, looser along its normal. */
+    near: (p: T.Vector3) => near(at(p.x), at(p.y), at(p.z)),
+    /** Whether surface stands in for all of this triangle: right there, looser along its normal. */
     covers(a: T.Vector3, b: T.Vector3, c: T.Vector3) {
-      normal.subVectors(b, a).cross(edge.subVectors(c, a)).normalize().multiplyScalar(size);
+      normal
+        .subVectors(b, a)
+        .cross(edge.subVectors(c, a))
+        .normalize()
+        .multiplyScalar(size / 2);
       middle.copy(a).add(b).add(c).divideScalar(3);
       const stands = (p: T.Vector3) => {
-        for (let s = -DRIFT; s <= DRIFT; s++)
-          if (near(at(p.x + s * normal.x), at(p.y + s * normal.y), at(p.z + s * normal.z), false))
+        for (let s = -2 * DRIFT; s <= 2 * DRIFT; s++)
+          if (
+            cells.has(key(at(p.x + s * normal.x), at(p.y + s * normal.y), at(p.z + s * normal.z)))
+          )
             return true;
         return false;
       };
       if (!stands(middle)) return false;
-      // A triangle no longer than a cube is answered by its middle.
-      return [a, b, c].every(
-        (corner) =>
-          corner.distanceTo(middle) < size || stands(probe.copy(corner).lerp(middle, 0.3)),
-      );
+      return [a, b, c].every((corner) => stands(probe.copy(corner).lerp(middle, 0.3)));
     },
   };
   return api;

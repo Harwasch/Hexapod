@@ -32,7 +32,7 @@ export interface Slot {
   turn: number;
   /** Live feeds have radial distortion. */
   radial?: T.Vector4;
-  /** 0..1 while it fades in or out over what else is there. */
+  /** 0..1 while it fades in or out over what else is there. Negative: never see-through. */
   opacity?: number;
 }
 
@@ -46,7 +46,7 @@ const slot = (i: number) => `
   {
     vec4 info = photoInfo[${i}];
     #ifdef LIVE_VIDEO
-    if (info.w > 0.0) {
+    if (info.w != 0.0) {
     #endif
     vec4 c = photoView[${i}] * vec4(vWorld, 1.0);
     float z = max(-c.z, 1e-4);
@@ -72,7 +72,7 @@ const slot = (i: number) => `
       float limit = d <= 0.0 ? farZ : d * ${f(1 + OCCLUDED_SHARE)} + ${f(OCCLUDED)};
     #endif
     float border = borderOf(uv);
-    float seen = info.w * step(nearZ, -c.z) * step(-c.z, farZ) * step(z, limit);
+    float seen = abs(info.w) * step(nearZ, -c.z) * step(-c.z, farZ) * step(z, limit);
     float facing = abs(dot(normalize(mat3(photoView[${i}]) * normal), normalize(c.xyz)));
     float edge = smoothstep(0.0, ${f(EDGE)}, border);
     float detail = k.x * info.x / z * facing * info.y * edge;
@@ -83,7 +83,8 @@ const slot = (i: number) => `
       alpha = max(alpha, seen * edge);
     }
     #else
-      alpha = max(alpha, w > 0.0 ? info.w : 0.0);
+      // One going out and one coming in make one whole photo.
+      alpha = min(1.0, alpha + (w > 0.0 ? (info.w < 0.0 ? 1.0 : info.w) : 0.0));
     #endif
   }`;
 

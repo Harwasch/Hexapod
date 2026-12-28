@@ -1,6 +1,7 @@
 import * as T from "three";
 import { decode } from "@twin/live";
 import type { Cutaway } from "../cutaway";
+import type { Triangle } from "./layer";
 import { occupancy, trim, type Keys, type Look } from "./occupancy";
 import { depthGrid } from "./patch";
 
@@ -53,8 +54,8 @@ const FEW = 60;
 /** Least time between two checks of what can go, ms. */
 const CHECK_MS = 60;
 
-/** Whether saved data already shows this point of the place, for what `sensor` saw at `head`. */
-export type Shown = (point: T.Vector3, sensor: string, head: number) => boolean;
+/** Whether saved data already shows this triangle of the place, for what `sensor` saw at `head`. */
+export type Shown = (triangle: Triangle, sensor: string, head: number) => boolean;
 
 /** Depth `BEHIND` metres further along each line of sight; the picture stays where it is. */
 function sink(material: T.Material) {
@@ -101,7 +102,7 @@ export function roomSurfaces(
   /** Gets every look of a scan that has its place, with a picture of its own to keep. */
   onLook?: (look: Look, picture: ImageBitmap) => void,
 ) {
-  const filled = occupancy(0.08);
+  const filled = occupancy();
   const keys = new Map<T.Mesh, Keys>();
   let shownNow: Shown | undefined;
   const group = new T.Group();
@@ -109,7 +110,6 @@ export function roomSurfaces(
   const drawn = new Map<T.Mesh, () => void>();
   let scans: readonly Scan[] = [];
   let decoding = 0;
-  const point = new T.Vector3();
 
   function drop(identity: string) {
     const session = sessions.get(identity);
@@ -264,8 +264,7 @@ export function roomSurfaces(
         probe.applyMatrix4(world);
         const seen = head();
         const left = trim(probe, (a, b, c) => {
-          point.copy(a).add(b).add(c).divideScalar(3);
-          return filled.near(point) || !!shownNow?.(point, sensor, seen);
+          return filled.covers(a, b, c) || !!shownNow?.([a, b, c], sensor, seen);
         });
         if (left < FEW) {
           bitmap.close();
@@ -341,8 +340,7 @@ export function roomSurfaces(
       let cut = false;
       const { sensor, head: since } = mesh.userData as { sensor: string; head: number };
       const left = trim(mesh, (a, b, c) => {
-        point.copy(a).add(b).add(c).divideScalar(3);
-        const gone = shown(point, sensor, since);
+        const gone = shown([a, b, c], sensor, since);
         cut ||= gone;
         return gone;
       });

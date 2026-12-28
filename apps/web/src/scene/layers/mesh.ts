@@ -3,7 +3,7 @@ import { decode } from "@twin/live";
 import type { Context, Factory, Layer } from "./layer";
 import type { BuildCoverage } from "./meshLod";
 import { depthPatch } from "./patch";
-import { occupancy, seesPast, trim, type Keys, type Look } from "./occupancy";
+import { occupancy, seesPast, trim, type Keys, type Look, type Occupancy } from "./occupancy";
 import { LOD_FALLBACK_MS, meshBundle, type Chunk } from "../lod";
 
 function triangles(p: Chunk) {
@@ -171,7 +171,7 @@ export interface MeshLayer extends Layer {
   frame: (ms: number, build?: BuildCoverage) => boolean;
   leave: (id: string, stopped?: boolean) => void;
   /** Where its surface is drawn now. */
-  drawn?: { near: (p: T.Vector3) => boolean; readonly revision: number };
+  drawn?: Pick<Occupancy, "covers" | "revision">;
 }
 
 export function meshWith(
