@@ -1,0 +1,498 @@
+"""Real gate, transactions and migrations. Machine, identity, storage and judge are fakes."""
+
+import hashlib
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Barrier
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine, delete, select
+from sqlalchemy.orm import Session
+
+from app.config import Settings, get_settings
+from app.models.account import Account
+from app.models.agent_run import AgentCharge, AgentCredit, AgentRun
+from app.models.base import utcnow
+from app.models.scene import Scene
+from app.schemas import agent_run as s
+from app.services import agent_money as money
+from app.services import agent_runs as runs
+from app.services import place_keys
+from app.services.errors import ConflictError
+from app.storage import S3Storage, get_storage
+from tests.modeling_fixtures import box
+from tests.test_agent_access import switch
+from tests.test_mcp import Agent, place
+from tests.test_mcp import judge as judge
+from tests.test_places import rooms as rooms
+from tests.test_scan_lockdown import OPERATOR, World, bearer, fill, make_world, routes
+from tests.test_scan_lockdown import locked as locked
+
+KIT = "/api/v1/agent/run"
+TOKEN = uuid4().hex
+RUNNER = bearer(TOKEN)
+MODEL = {
+    "kind": "model",
+    "provider": "anthropic",
+    "model": "claude-opus-5-6",
+    "units": {"inputTokens": 4, "outputTokens": 3, "cacheWriteTokens": 1, "cacheReadTokens": 2},
+}
+
+
+class Machines:
+    def __init__(self) -> None:
+        self.keys: list[str] = []
+        self.dispatched: list[UUID] = []
+        self.killed: list[str] = []
+        self.fail = False
+
+    def spawn(self, scene_id: UUID, run_id: UUID) -> None:
+        self.dispatched.append(run_id)
+
+    def start_claude(
+        self, scene_id: UUID, run_id: UUID, place_key: str, save_key: str | None
+    ) -> str:
+        self.keys.append(place_key)
+        return str(run_id)
+
+    def kill(self, sandbox_id: str) -> None:
+        if self.fail:
+            raise RuntimeError
+        self.killed.append(sandbox_id)
+
+    def terminal(self, sandbox_id: str) -> str:
+        return "https://machine.invalid/" + sandbox_id
+
+
+@pytest.fixture
+def machines(monkeypatch: pytest.MonkeyPatch) -> Machines:
+    fake = Machines()
+    monkeypatch.setattr(runs, "machines", fake)
+    monkeypatch.setattr(get_settings(), "agent_customers", "on")
+    monkeypatch.setattr(
+        get_settings(),
+        "api_service_keys",
+        "agent-runner=" + hashlib.sha256(TOKEN.encode()).hexdigest(),
+    )
+    return fake
+
+
+@pytest.fixture
+def world(locked: TestClient, db: Session, machines: Machines) -> World:
+    w = make_world(locked, db)
+    assert switch(locked, w.place, w.alice).is_success
+    return w
+
+
+def root(w: World) -> str:
+    return f"/api/v1/scenes/{w.place}/agent"
+
+
+def start(client: TestClient, w: World, route: str) -> tuple[str, Any]:
+    path = root(w) + "/runs"
+    res = client.post(path, headers=w.alice, json={"route": route})
+    assert res.is_success, res.text
+    assert res.headers["cache-control"] == "no-store"
+    return path + "/" + res.json()["run"]["id"], res.json()["placeKey"]
+
+
+def grant(db: Session, w: World) -> AgentCredit:
+    credit = AgentCredit(owner_id=w.alice_id, source="grant", reference=uuid4().hex)
+    db.add(credit)
+    db.commit()
+    return credit
+
+
+def test_walk_all_routes(
+    locked: TestClient, world: World, db: Session, capsys: pytest.CaptureFixture[str]
+) -> None:
+    w = world
+    first, cancelled = start(locked, w, "computer")
+    assert locked.delete(first, headers=w.alice).is_success
+    path, key = start(locked, w, "computer")
+    stale, raw = place_keys.issue(
+        db, owner_id=w.alice_id, scene_id=UUID(w.place), label="manual", scopes=["place:read"]
+    )
+    db.commit()
+    for method, tail in (("GET", ""), ("POST", "/beat"), ("POST", "/save")):
+        res = locked.request(method, KIT + tail, headers=bearer(raw), json={})
+        assert res.status_code == 404 and res.json()["code"] == "no_run"
+    stale.expires_at = utcnow() - timedelta(seconds=1)
+    db.commit()
+    walked = 0
+    for method, template, route in routes(locked):
+        if "agent-runs" not in getattr(route, "tags", []):
+            continue
+        url = fill(template, {"scene_id": w.place, "run_id": path.split("/")[-1]})
+        for headers in (w.bob, bearer(raw), bearer(cancelled), {}):
+            code = locked.request(method, url, headers=headers, json={}).status_code
+            assert code in ((403, 404) if headers == w.bob else (401,)), (method, url, code)
+        if not url.startswith(KIT):
+            assert locked.request(method, url, headers=bearer(key), json={}).status_code == 403
+        if not url.endswith(("/charges", "/claim", "/state")) and "/charges/" not in url:
+            assert locked.request(method, url, headers=RUNNER, json={}).status_code == 403
+        walked += 1
+    assert walked == 13
+    for url in ("/api/v1/me", f"/api/v1/scenes/{w.place}/snapshot"):
+        assert locked.get(url, headers=RUNNER).status_code == 403
+    with capsys.disabled():
+        print(f"\nWalked {walked} agent run routes for each denied caller")  # noqa: T201
+
+
+def test_own_plans(
+    locked: TestClient,
+    world: World,
+    machines: Machines,
+    monkeypatch: pytest.MonkeyPatch,
+    storage: S3Storage,
+) -> None:
+    w = world
+    locked.app.dependency_overrides[get_storage] = lambda: storage  # type: ignore[attr-defined]
+    monkeypatch.setattr(get_settings(), "agent_own_ai_runs_per_month", 2)
+    options = locked.get(root(w) + "/options", headers=w.alice).json()["options"]
+    assert [v["left"] for v in options] == [0, 2, 2]
+    assert options[0]["reason"] == "plan_required"
+
+    def blocked(route: str, code: str) -> None:
+        res = locked.post(root(w) + "/runs", headers=w.alice, json={"route": route})
+        assert res.status_code == 409 and res.json()["code"] == code
+
+    blocked("ours", "plan_required")
+    path, key = start(locked, w, "computer")
+    blocked("claude", "run_live")
+    for url, headers in ((root(w) + "/runs", w.alice), (path, w.alice), (KIT, bearer(key))):
+        res = locked.get(url, headers=headers)
+        assert res.is_success and key not in res.text and "placeKey" not in res.text
+    assert locked.post(path + "/terminal", headers=w.alice).status_code == 409
+    assert (
+        locked.post(KIT + "/save", headers=bearer(key), json={"sizeBytes": 200_000_001}).status_code
+        == 422
+    )
+    upload = locked.post(KIT + "/save", headers=bearer(key), json={"sizeBytes": 200_000_000}).json()
+    assert "content-length" in parse_qs(urlsplit(upload["url"]).query)["X-Amz-SignedHeaders"][0]
+    assert locked.get(path, headers=w.alice).json()["saved"] is False
+    storage.put_object(
+        f"places/{w.place}/agent/work/{path.split('/')[-1]}", b"work", "application/octet-stream"
+    )
+    assert locked.get(path, headers=w.alice).json()["saved"] is True
+    assert locked.delete(path, headers=w.alice).json()["status"] == "cancelled"
+    path, key = start(locked, w, "claude")
+    assert key is None
+    assert (
+        locked.post(path + "/terminal", headers=w.alice).json()["url"].endswith(path.split("/")[-1])
+    )
+    assert (
+        locked.post(
+            path + "/charges", headers=RUNNER, json={**MODEL, "id": uuid4().hex}
+        ).status_code
+        == 422
+    )
+    result = locked.post(
+        KIT + "/beat",
+        headers=bearer(machines.keys[-1]),
+        json={"state": "paused", "reason": "plan_limit"},
+    )
+    assert result.json() == {"stop": True, "reason": "plan_limit"}
+    assert machines.killed == [path.split("/")[-1]]
+    blocked("computer", "allowance_used")
+    blocked("claude", "allowance_used")
+
+
+def test_rollout(locked: TestClient, world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = world
+    founder = f"/api/v1/scenes/{w.founder_place}/agent/runs"
+    assert switch(locked, w.founder_place, OPERATOR).is_success
+    for flag in ("off", "owner"):
+        monkeypatch.setattr(get_settings(), "agent_customers", flag)
+        assert (
+            locked.post(root(w) + "/runs", headers=w.alice, json={"route": "computer"}).json()[
+                "code"
+            ]
+            == "not_offered"
+        )
+        answer = locked.post(founder, headers=OPERATOR, json={"route": "ours"})
+        if flag == "off":
+            assert answer.json()["code"] == "not_offered"
+        else:
+            assert answer.json()["run"]["status"] == "queued"
+
+
+@pytest.mark.parametrize(
+    ("reason", "kept", "final"),
+    [
+        ("machine_lost", False, "available"),
+        ("provider_error", False, "available"),
+        ("provider_error", True, "spent"),
+        ("cap_reached", False, "spent"),
+    ],
+)
+def test_our_run(
+    locked: TestClient,
+    world: World,
+    db: Session,
+    machines: Machines,
+    reason: str,
+    kept: bool,
+    final: str,
+) -> None:
+    credit = grant(db, world)
+    path, key = start(locked, world, "ours")
+    db.refresh(credit)
+    assert key is None and credit.state == "held"
+    assert machines.dispatched == [UUID(path.split("/")[-1])]
+    key = locked.post(path + "/claim", headers=RUNNER).json()["placeKey"]
+    assert locked.post(path + "/claim", headers=RUNNER).status_code == 409
+    assert (
+        locked.post(KIT + "/beat", headers=bearer(key), json={"state": "paused"}).json()["stop"]
+        is False
+    )
+    assert locked.get(path, headers=world.alice).json()["status"] == "starting"
+    assert locked.post(
+        path + "/state", headers=RUNNER, json={"status": "running", "sandboxId": "box"}
+    ).is_success
+    charge = path + "/charges"
+    body = {**MODEL, "id": str(uuid4())}
+    for _ in range(2):
+        assert locked.post(charge, headers=RUNNER, json=body).json()["reservedMicrousd"] == 82
+    assert locked.post(charge, headers=RUNNER, json={**body, "model": "unknown"}).status_code == 422
+    assert locked.post(charge, headers=RUNNER, json={**body, "amount": 1}).status_code == 422
+    settle = charge + "/" + str(body["id"])
+    assert locked.patch(settle, headers=RUNNER, json={"unknown": True}).status_code == 204
+    assert locked.get(path, headers=world.alice).json()["spentMicrousd"] == 82
+    db.refresh(credit)
+    assert credit.state == "held"
+    for _ in range(2):
+        assert locked.patch(
+            settle, headers=RUNNER, json={"units": {"inputTokens": 20, "outputTokens": 1}}
+        ).is_success
+    assert locked.get(path, headers=world.alice).json()["spentMicrousd"] == 100
+    db.refresh(credit)
+    assert credit.state == "spent"
+    if kept:
+        run = db.scalars(select(AgentRun)).one()
+        run.last_version = 2
+        db.commit()
+    assert locked.post(
+        path + "/state", headers=RUNNER, json={"status": "failed", "reason": reason}
+    ).is_success
+    db.refresh(credit)
+    assert credit.state == final
+    assert machines.killed == ["box"]
+    assert locked.get(KIT, headers=bearer(key)).status_code == 401
+
+
+@pytest.mark.parametrize("cap", ["cap_reached", "daily_cap"])
+def test_parallel_reservations(engine: Engine, db: Session, cap: str) -> None:
+    settings = Settings(agent_customers="on", agent_daily_cap_cents=1 if cap == "daily_cap" else 2)
+    targets = []
+    for _ in range(4 if cap == "daily_cap" else 1):
+        owner = Account()
+        db.add(owner)
+        db.flush()
+        scene = Scene(owner_id=owner.id, name="Desk", agent_enabled=True)
+        db.add(scene)
+        db.flush()
+        row = AgentRun(
+            owner_id=owner.id,
+            scene_id=scene.id,
+            route="ours",
+            status="running",
+            cap_microusd=10_000 if cap == "cap_reached" else 20_000,
+        )
+        db.add(row)
+        db.flush()
+        targets.append((scene.id, row.id))
+    # Leave exactly 20 micro-dollars. Each competing call costs one after rounding.
+    db.add(
+        AgentCharge(
+            scene_id=scene.id,
+            run_id=row.id,
+            kind="machine",
+            provider="modal",
+            reserved_microusd=9980,
+        )
+    )
+    db.commit()
+    barrier = Barrier(4)
+
+    def race(index: int) -> list[str | None]:
+        result: list[str | None] = []
+        with Session(engine, expire_on_commit=False) as worker:
+            barrier.wait(timeout=10)
+            for _ in range(20):
+                request = s.ChargeReserve(
+                    id=uuid4(),
+                    kind="model",
+                    model="claude-opus-5-6",
+                    provider="anthropic",
+                    units=s.ModelUnits(input_tokens=0, cache_read_tokens=1, output_tokens=0),
+                )
+                try:
+                    receipt = runs.reserve(
+                        worker,
+                        settings,
+                        runs.locked(worker, *targets[index % len(targets)]),
+                        request,
+                    )
+                    assert receipt.reserved_microusd == 1
+                    result.append("ok")
+                except ConflictError as exc:
+                    worker.rollback()
+                    result.append(exc.code)
+        return result
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = [r for group in pool.map(race, range(4)) for r in group]
+    assert results.count("ok") == 20 and results.count(cap) == 60
+    assert sum(money.spent(db, rid) for _, rid in targets) == 10_000
+    assert money.daily_left(db, settings) == settings.agent_daily_cap_cents * money.CENT - 10_000
+
+
+@pytest.mark.parametrize("action", ["disable", "delete", "close", "sweep"])
+def test_revocation_survives_machine_failure(
+    locked: TestClient, world: World, db: Session, machines: Machines, action: str
+) -> None:
+    path, _ = start(locked, world, "claude")
+    rid = UUID(path.split("/")[-1])
+    machines.fail = True
+    if action == "disable":
+        assert switch(locked, world.place, world.alice, False).is_success
+    elif action == "delete":
+        assert locked.delete("/api/v1/places/" + world.place, headers=world.alice).is_success
+    elif action == "close":
+        assert locked.delete("/api/v1/me", headers=world.alice).is_success
+    else:
+        scene = db.get_one(Scene, UUID(world.place))
+        scene.deleted_at = utcnow()
+        db.commit()
+        runs.sweep(db, get_settings())
+    assert locked.get(KIT, headers=bearer(machines.keys[0])).status_code == 401
+    row = db.get_one(AgentRun, rid)
+    assert (row.status, row.sandbox_id) == ("cancelled", str(rid))
+    machines.fail = False
+    runs.sweep(db, get_settings())
+    runs.sweep(db, get_settings())
+    assert machines.killed == [str(rid)]
+
+
+def test_queued_retry_and_vanished_credit(
+    locked: TestClient, world: World, db: Session, machines: Machines
+) -> None:
+    credit = grant(db, world)
+    path, _ = start(locked, world, "ours")
+    row = db.scalars(select(AgentRun)).one()
+    row.created_at = utcnow() - timedelta(minutes=3)
+    db.commit()
+    runs.sweep(db, get_settings())
+    assert machines.dispatched == [row.id, row.id]
+    key = locked.post(path + "/claim", headers=RUNNER).json()["placeKey"]
+    db.refresh(row)
+    row.heartbeat_at = utcnow() - timedelta(minutes=2)
+    db.commit()
+    runs.sweep(db, get_settings())
+    assert locked.get(KIT, headers=bearer(key)).status_code == 401
+    assert locked.post(path + "/claim", headers=RUNNER).json()["placeKey"] != key
+    machine = {
+        "id": uuid4().hex,
+        "kind": "machine",
+        "provider": "modal",
+        "units": {"coreSeconds": 1, "gibSeconds": 2},
+    }
+    res = locked.post(path + "/charges", headers=RUNNER, json=machine)
+    assert res.json()["reservedMicrousd"] == 53
+    db.execute(delete(Scene).where(Scene.id == UUID(world.place)))
+    db.commit()
+    runs.sweep(db, get_settings())
+    db.refresh(credit)
+    assert credit.state == "available"
+    bill = db.scalars(select(AgentCharge)).one()
+    assert bill.scene_id is bill.run_id is None
+    assert (
+        money.daily_left(db, get_settings())
+        == get_settings().agent_daily_cap_cents * money.CENT - 53
+    )
+
+
+def test_release_and_cap(locked: TestClient, world: World, db: Session) -> None:
+    credit = grant(db, world)
+    path, _ = start(locked, world, "ours")
+    assert locked.delete(path, headers=world.alice).is_success
+    db.refresh(credit)
+    assert credit.state == "available"
+    path, _ = start(locked, world, "ours")
+    locked.post(path + "/claim", headers=RUNNER).raise_for_status()
+    body = {**MODEL, "id": uuid4().hex, "units": {"inputTokens": 2_000_000, "outputTokens": 1}}
+    assert locked.post(path + "/charges", headers=RUNNER, json=body).json()["code"] == "cap_reached"
+    db.refresh(credit)
+    assert credit.state == "spent"
+
+
+def test_delete_returns_held_credit(locked: TestClient, world: World, db: Session) -> None:
+    credit = grant(db, world)
+    start(locked, world, "ours")
+    assert locked.delete("/api/v1/places/" + world.place, headers=world.alice).is_success
+    db.refresh(credit)
+    assert credit.state == "available"
+
+
+def test_judge_counts_on_both_budgets(
+    client: TestClient, db: Session, judge: Any, machines: Machines, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scene, _, _, _ = place(client, db)
+    monkeypatch.setattr(get_settings(), "api_write_token", "operator-write-token")
+    monkeypatch.setattr(get_settings(), "agent_run_cap_cents", 10)
+    monkeypatch.setattr(get_settings(), "agent_judge_cents", 10)
+    result = client.post(scene + "/agent/runs", headers=OPERATOR, json={"route": "computer"}).json()
+    agent = Agent(client, result["placeKey"])
+    assert agent.ok("propose_model", objects=[box("lamp")])["committed"]
+    row = db.scalars(select(AgentRun)).one()
+    assert row.first_version == row.last_version == 1
+    bill = db.scalars(select(AgentCharge)).one()
+    assert (bill.kind, bill.state, bill.actual_microusd) == ("judge", "settled", 100_000)
+    assert agent.refused("propose_model", objects=[box("lamp")])["code"] == "cap_reached"
+    assert len(judge.requests) == 1
+
+
+def test_cancel_during_judging(
+    client: TestClient,
+    db: Session,
+    judge: Any,
+    machines: Machines,
+    monkeypatch: pytest.MonkeyPatch,
+    engine: Engine,
+) -> None:
+    scene, _, _, _ = place(client, db)
+    monkeypatch.setattr(get_settings(), "api_write_token", "operator-write-token")
+    result = client.post(scene + "/agent/runs", headers=OPERATOR, json={"route": "computer"}).json()
+    agent = Agent(client, result["placeKey"])
+    evaluate = judge.evaluate
+
+    def cancel(request: Any) -> Any:
+        with Session(engine) as other:
+            row = other.scalars(select(AgentRun).with_for_update()).one()
+            runs.finish(other, row, "cancelled", "cancelled")
+            other.commit()
+        return evaluate(request)
+
+    monkeypatch.setattr(judge, "evaluate", cancel)
+    proposal = agent.ok("propose_model", objects=[box("lamp")])
+    assert not proposal["committed"]
+    db.expire_all()
+    row = db.scalars(select(AgentRun)).one()
+    assert row.status == "cancelled" and row.last_version is None
+    assert db.scalars(select(AgentCharge)).one().state == "settled"
+
+
+def test_astra_long_context_and_rounding() -> None:
+    settings = Settings()
+
+    def cost(cached: int) -> int:
+        units = s.ModelUnits(input_tokens=270_000, cache_read_tokens=cached, output_tokens=2)
+        return money.price(settings, "model", "openai", "gpt-6.3-astra", units)
+
+    assert cost(2000) == 2_160_880
+    assert cost(2001) == 4_321_721

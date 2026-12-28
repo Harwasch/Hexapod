@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import utcnow
 from app.models.scene import Element, Revision, Scene, SceneEvent, SceneScan, Sensor
-from app.services import blob_store, full_delete
+from app.services import agent_runs, blob_store, full_delete
 from app.services.errors import ConflictError, GoneError
 from app.storage import ObjectStorage
 
@@ -26,6 +26,7 @@ RETENTION = timedelta(days=7)
 def delete_place(db: Session, place: Scene, now: datetime | None = None) -> None:
     now = now or utcnow()
     place.deleted_at = now
+    agent_runs.cancel_place(db, place.id)
     # The place takes its live visits with it. Visits deleted earlier keep
     # their own time, so restoring the place does not bring them back.
     for scan in db.scalars(
@@ -159,6 +160,8 @@ def purge(
             )
             db.delete(sensor)
     if write:
+        for place in places:
+            agent_runs.cancel_place(db, place.id)
         if stores:
             receipts = full_delete.purge_places(db, places, stores, now)
             counts["objects"] = sum(r.counts.get("objects", 0) for r in receipts)
