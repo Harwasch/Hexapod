@@ -22,6 +22,7 @@ import capture_bundle as bundle
 import colmap4
 import frame_meta
 import sfm
+import tracked_pairs
 from contracts import StageContext, StageOutcome
 from global_sfm import KEEP
 
@@ -443,6 +444,24 @@ def _solve(
     seed_model(database, tracked, seed, suffix)
     # Known metric poses remove the need for incremental/backbone pose estimation.
     # Only normal-tracking images entered the database, so matching cannot include others.
+    if ctx.param("pairs") == "tracked":
+        listed = ctx.work_dir / "arkit-pairs.txt"
+        names = [bundle.frame_name(r["index"], suffix) for r in tracked]
+        pairs = tracked_pairs.tracked_pairs(tracked)
+        listed.write_text("".join(f"{names[i]} {names[j]}\n" for i, j in pairs))
+        ctx.log(f"matching {len(pairs)} pairs chosen from the phone's cameras")
+        ctx.run(sfm.pairs_argv(database, listed, num_threads=threads))
+        try:
+            model, refinement = _refined(ctx, tracked, out, suffix, database, seed)
+        except (ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+            refinement = {"status": "fallback", "fallbackReason": str(error)}
+        if refinement["status"] in ("accepted", "disabled"):
+            return model, refinement
+        # The database keeps the pairs it has: this adds the ones only a look at the
+        # photos can find, for a scan whose tracking was too far off to choose by.
+        ctx.log(f"matching again without the phone's cameras: {refinement['fallbackReason']}")
+        shutil.rmtree(out)
+        out.mkdir()
     ctx.run(
         sfm.matcher_argv(
             database,
@@ -452,6 +471,20 @@ def _solve(
             vocab_tree=sfm.vocab_tree_path(),
         )
     )
+    return _refined(ctx, tracked, out, suffix, database, seed)
+
+
+def _refined(
+    ctx: StageContext,
+    tracked: list[dict[str, Any]],
+    out: Path,
+    suffix: str,
+    database: Path,
+    seed: Path,
+) -> tuple[sfm.Model, dict[str, Any]]:
+    """The matched photos' points and, when they hold up, the cameras refined with them."""
+    threads = int(ctx.param("threads", 4))
+    frames = ctx.input("frames")
     argv = sfm.point_triangulator_argv(database, frames, seed, out, threads)
     argv += ["--Mapper.fix_existing_images", "1"]
     ctx.run(argv)
