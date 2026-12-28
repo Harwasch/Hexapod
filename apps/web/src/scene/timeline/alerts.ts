@@ -29,6 +29,8 @@ export function tidy(text: string) {
 export interface Alerts {
   /** The cameras here are checked at all, so an alert can be added. */
   available: boolean;
+  /** The day's checks are used up: nothing is watched before this time. */
+  pausedUntil: number | null;
   list: Alert[];
   /** Adds an alert, or rewords `id`. */
   save: (text: string, id?: string) => Promise<void>;
@@ -36,15 +38,25 @@ export interface Alerts {
   remove: (id: string) => Promise<void>;
 }
 
+const REFRESH_MS = 60_000;
+
 /** The place's alerts. Empty while unknown, and for good on an older API. */
 export function useAlerts(place: string): Alerts {
-  const [state, setState] = useState<Schemas["Alerts"]>({ available: false, alerts: [] });
+  const [state, setState] = useState({
+    available: false,
+    pausedUntil: null as number | null,
+    alerts: [] as Alert[],
+  });
   const base = sceneBase(place) + "/alerts";
   const reload = useCallback(
     (signal: AbortSignal) =>
       read<Partial<Schemas["Alerts"]>>(base, signal).then((next) => {
         if (Array.isArray(next.alerts))
-          setState({ available: next.available === true, alerts: next.alerts });
+          setState({
+            available: next.available === true,
+            pausedUntil: next.pausedUntil ? Date.parse(next.pausedUntil) : null,
+            alerts: next.alerts,
+          });
       }),
     [base],
   );
@@ -54,10 +66,12 @@ export function useAlerts(place: string): Alerts {
       if (!document.hidden) void reload(request.signal).catch(() => undefined);
     };
     load();
-    // Another tab or person may have changed them.
+    // Another tab or person may have changed them, and a daily limit pauses them.
+    const timer = setInterval(load, REFRESH_MS);
     document.addEventListener("visibilitychange", load);
     return () => {
       request.abort();
+      clearInterval(timer);
       document.removeEventListener("visibilitychange", load);
     };
   }, [reload]);
@@ -68,6 +82,7 @@ export function useAlerts(place: string): Alerts {
   const one = (id: string) => base + "/" + encodeURIComponent(id);
   return {
     available: state.available,
+    pausedUntil: state.pausedUntil,
     list: state.alerts,
     save: (text, id) => change(id ? one(id) : base, id ? "PATCH" : "POST", { text }),
     notify: (id, notify) => change(one(id), "PATCH", { notify }),

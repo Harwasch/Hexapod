@@ -31,7 +31,12 @@ async function keyframe(page: Page, k: number) {
 /** Four days of one phone and two cameras, with camera and people events. */
 export async function days(
   page: Page,
-  options: { track?: boolean; short?: boolean; alerts?: boolean | "off" } = {},
+  options: {
+    track?: boolean;
+    short?: boolean;
+    alerts?: boolean | "off";
+    pausedUntil?: string;
+  } = {},
 ) {
   const base = await place(page, { stopped: !options.track, track: options.track });
   const { sensor, iso, state } = base;
@@ -127,7 +132,10 @@ export async function days(
       if (method === "PATCH") Object.assign(alerts[at]!, body);
       if (method === "DELETE") alerts.splice(at, 1);
       return route.fulfill({
-        json: method === "GET" ? { available: options.alerts === true, alerts } : {},
+        json:
+          method === "GET"
+            ? { available: options.alerts === true, alerts, pausedUntil: options.pausedUntil }
+            : {},
       });
     }
     if (method === "DELETE") {
