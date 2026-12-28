@@ -32,7 +32,7 @@ stages:
     gpu:
       # Decoding a 4K movie took the worker's own small machine two minutes. This one
       # takes the scan straight from storage, so it never passes through the worker.
-      tier: cpu8
+      tier: cpu4
       preemptible: false
 
   - id: pose
