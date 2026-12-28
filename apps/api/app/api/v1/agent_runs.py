@@ -8,9 +8,10 @@ from typing import Annotated, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import func, select
 
-from app.api.deps import DbSession, SettingsDep, Storage
+from app.api.deps import DbSession, RequireWriteToken, SettingsDep, Storage
 from app.api.gate import caller_of, require_place_key
 from app.api.v1.scenes import scene
 from app.config import Settings
@@ -75,9 +76,26 @@ router = APIRouter(tags=["agent-runs"], dependencies=[Depends(_private)], lifesp
 root = "/scenes/{scene_id}/agent"
 runs = root + "/runs"
 one = runs + "/{run_id}"
-service = [Depends(_runner)]
+place_key_scheme = HTTPBearer(
+    auto_error=False,
+    scheme_name="placeKey",
+    description="A run's own place key, as `Authorization: Bearer wo_pk_...`.",
+)
+
+
+def _grant(
+    grant: Annotated[PlaceGrant, Depends(require_place_key())],
+    _: Annotated[HTTPAuthorizationCredentials | None, Depends(place_key_scheme)],
+) -> PlaceGrant:
+    # The gate has checked the key. The scheme only puts it in the published contract.
+    return grant
+
+
+# The gate clears customers and the runner. Anyone else needs the write token.
+owned = [RequireWriteToken]
+service = [RequireWriteToken, Depends(_runner)]
 Owner = Annotated[UUID, Depends(_owner)]
-Grant = Annotated[PlaceGrant, Depends(require_place_key())]
+Grant = Annotated[PlaceGrant, Depends(_grant)]
 
 
 @router.get(root + "/options")
@@ -85,7 +103,7 @@ def run_options(scene_id: UUID, owner: Owner, db: DbSession, settings: SettingsD
     return agent_runs.options(db, settings, scene(db, scene_id))
 
 
-@router.post(runs)
+@router.post(runs, dependencies=owned)
 def create_run(
     scene_id: UUID,
     value: s.AgentRunCreate,
@@ -123,7 +141,7 @@ def get_run(
     return agent_runs.read(db, run, storage)
 
 
-@router.delete(one)
+@router.delete(one, dependencies=owned)
 def cancel_run(
     scene_id: UUID, run_id: UUID, owner: Owner, db: DbSession, storage: Storage
 ) -> s.AgentRunRead:
@@ -134,7 +152,7 @@ def cancel_run(
     return agent_runs.read(db, run, storage)
 
 
-@router.post(one + "/terminal")
+@router.post(one + "/terminal", dependencies=owned)
 def terminal(
     scene_id: UUID, run_id: UUID, owner: Owner, db: DbSession, settings: SettingsDep
 ) -> s.TerminalLink:

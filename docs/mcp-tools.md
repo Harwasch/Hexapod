@@ -108,7 +108,8 @@ place we don't own, whatever the owner said yes to. Customers bring their own ag
 
 ## Not connected yet
 
-- **Adding it to Claude or ChatGPT as a custom connector**: _on hold until Anthropic and OpenAI answer in writing._
+- **Adding it to Claude or ChatGPT as a custom connector**: not built. People use their own plan through Codex or
+  Claude Code instead ([agent-customers.md](agent-customers.md)).
   The plan is to add the endpoint URL as a custom (remote MCP) connector. Whether the place key can be sent as a
   static bearer token, or the connector requires OAuth, is one of the open questions. We do not build a customer
   sign-in or a hosted login for this.

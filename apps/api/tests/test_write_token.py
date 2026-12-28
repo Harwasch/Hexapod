@@ -41,6 +41,8 @@ GATING_SCHEMES = {
     "sceneBuilder",
     "tapoCode",
     "tapoBridge",
+    # A customer run's own key, checked in app.api.gate (services/place_keys.py).
+    "placeKey",
 }
 #: Mutating operations open to anyone, on purpose, each named here with a reviewer attached.
 #: Each is rate-limited per client and body-capped (app/main.py PUBLIC_BODY_LIMITS) instead:
