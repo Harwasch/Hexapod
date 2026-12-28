@@ -205,6 +205,19 @@ route and stored with the text's version:
 
 The panel shows state, spend, the version list with before and after, Stop, and what to do when paused.
 
+## Putting it live
+
+1. Modal secret `agent-models`: `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, each from an account with a monthly limit.
+   Harrison makes it, so nobody else handles the keys.
+2. Modal secret `agent-runner`: `AGENT_RUNNER_KEY` (a new random key), `WORLDOPS_URL` and `OBJECT_STORAGE_PUBLIC_URL`.
+3. API secrets: add `agent-runner=<sha256 of that key>` to the existing `API_SERVICE_KEYS`, which holds the live room's key
+   too. Set `PUBLIC_API_BASE` to the API's https address.
+4. `modal deploy tools/agent-cloud/cloud.py`, then `python tools/agent-machine/image.py`.
+5. A Neon branch as a backup, then the API with migration `0064_agent_runs`, then the website.
+6. `AGENT_CUSTOMERS=owner` for Harrison's account only. `on` needs his yes (below).
+
+Off again: `AGENT_CUSTOMERS=off` ends every live run within a minute and stops its machine.
+
 ## Done when
 
 1. Every gate in `AGENTS.md` passes on the joined branch, plus browser tests of all three routes with fakes.

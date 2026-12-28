@@ -25,7 +25,7 @@ image = with_kit(
 
 @app.function(
     image=image,
-    secrets=[modal.Secret.from_name("agent-runner")],
+    secrets=[modal.Secret.from_name("agent-runner"), modal.Secret.from_name("agent-models")],
     # Leave time for claim and cleanup retries outside the 90-minute work deadline.
     timeout=LIMIT + 3 * API_WINDOW + 120,
     retries=0,

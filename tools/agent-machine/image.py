@@ -37,3 +37,11 @@ def machine_image() -> Any:
             "command -v worldops && command -v blender && test -x /usr/local/bin/claude",
         )
     )
+
+
+if __name__ == "__main__":
+    import modal
+
+    # docs/agent-customers.md "Putting it live". The API starts machines from this name.
+    app = modal.App.lookup("worldops-machines", create_if_missing=True)
+    machine_image().build(app).publish("worldops-machine:v1")
