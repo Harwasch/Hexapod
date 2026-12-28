@@ -29,6 +29,8 @@ const livekit = (sensor: string, track: boolean) => `
     localParticipant={publishData:async()=>{}}
     on(key,fn){this.callbacks[key]=fn}
     async connect(){
+      // A test sends what the live services would: a committed change of the place.
+      addEventListener("fixture-state",e=>this.callbacks.DataReceived(new TextEncoder().encode(JSON.stringify(e.detail)),{identity:"worker:fixture"},null,"state"))
       if (!${track}) return
       const person={identity:"sensor:${sensor}"}
       this.remoteParticipants.set(person.identity,person)
