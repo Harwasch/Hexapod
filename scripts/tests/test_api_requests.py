@@ -8,7 +8,7 @@ assert SPEC and SPEC.loader
 requests = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(requests)
 
-ID = "02005772-5de5-44f3-97b3-79ebba89bb02"
+ID = "00000000-0000-4000-8000-000000000001"
 
 
 def test_only_time_method_route_and_status_are_printed():
