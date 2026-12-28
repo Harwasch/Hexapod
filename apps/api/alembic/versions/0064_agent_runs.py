@@ -16,6 +16,15 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # Each route sends the photos somewhere different, so a yes names its route and text.
+    op.add_column("agent_consents", sa.Column("route", sa.String(16)))
+    op.add_column("agent_consents", sa.Column("text_version", sa.Integer()))
+    op.create_check_constraint(
+        "ck_agent_consents_route",
+        "agent_consents",
+        "(route IS NULL) = (text_version IS NULL)"
+        " AND (route IS NULL OR (enabled AND route IN ('ours', 'claude', 'computer')))",
+    )
     op.create_table(
         "agent_credits",
         sa.Column("id", sa.Uuid(), primary_key=True),
@@ -119,3 +128,6 @@ def downgrade() -> None:
     op.drop_table("agent_charges")
     op.drop_table("agent_runs")
     op.drop_table("agent_credits")
+    op.drop_constraint("ck_agent_consents_route", "agent_consents")
+    op.drop_column("agent_consents", "text_version")
+    op.drop_column("agent_consents", "route")
