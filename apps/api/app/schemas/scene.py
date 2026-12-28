@@ -631,6 +631,14 @@ class ActivitySpan(CamelModel):
     end: AwareDatetime
 
 
+class SensorActivity(CamelModel):
+    """When one camera was on. A phone's times are its scans."""
+
+    id: UUID
+    spans: list[ActivitySpan]
+
+
 class Activity(CamelModel):
     spans: list[ActivitySpan]
     last_change_at: AwareDatetime | None
+    sensors: list[SensorActivity]

@@ -153,6 +153,17 @@ class Sensor(UUIDPrimaryKeyMixin, Base):
     device_hash: Mapped[str | None] = mapped_column(String(64))
 
 
+class SensorPresence(Base):
+    """A stretch of time a camera was in its room (app/services/presence.py)."""
+
+    __tablename__ = "sensor_presence"
+    sensor_id: Mapped[UUID] = mapped_column(
+        ForeignKey("scene_sensors.id", ondelete="CASCADE"), primary_key=True
+    )
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    ended_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class Calibration(Base):
     __tablename__ = "sensor_calibrations"
     sensor_id: Mapped[UUID] = mapped_column(

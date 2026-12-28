@@ -9,8 +9,8 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from alembic import op
 
-revision = "0064_agent_runs"
-down_revision = "0063_bridge_requests"
+revision = "0065_agent_runs"
+down_revision = "0064_sensor_presence"
 branch_labels = None
 depends_on = None
 

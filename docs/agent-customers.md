@@ -54,8 +54,7 @@ Source: <https://code.claude.com/docs/en/legal-and-compliance> (read 2026-12-28)
 
 ## Runs (API)
 
-Table `agent_runs` (migration `0064_agent_runs`, after `0063_bridge_requests`; `claude/feat-improve-reuse2` also
-has a 0064 on 0063, so whichever is released second changes its `down_revision`):
+Table `agent_runs` (migration `0065_agent_runs`, after `0064_sensor_presence`):
 `id, scene_id, owner_id, route, status, reason, cap_microusd, key_id, consent_seq, sandbox_id, heartbeat_at,
 created_at, started_at, ended_at, first_version, last_version, save_key, credit_id`.
 
@@ -209,12 +208,12 @@ The panel shows state, spend, the version list with before and after, Stop, and 
 
 1. Modal secret `agent-models`: `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, each from an account with a monthly limit.
    Harrison makes it, so nobody else handles the keys.
-2. Modal secret `agent-runner`: `AGENT_RUNNER_KEY` (a new random key), `WORLDOPS_URL` and `OBJECT_STORAGE_PUBLIC_URL`.
-3. API secrets: add `agent-runner=<sha256 of that key>` to the existing `API_SERVICE_KEYS`, which holds the live room's key
-   too. Set `PUBLIC_API_BASE` to the API's https address.
-4. `modal deploy tools/agent-cloud/cloud.py`, then `python tools/agent-machine/image.py`.
-5. A Neon branch as a backup, then the API with migration `0064_agent_runs`, then the website.
-6. `AGENT_CUSTOMERS=owner` for Harrison's account only. `on` needs his yes (below).
+2. A Neon branch as a backup.
+3. `deploy.yml` with target `agents`. It publishes the hosted machine's image. Once `agent-models` exists it also makes
+   the runner's key (Modal secret `agent-runner`, and its hash on Fly as `AGENT_RUNNER_KEY_SHA256`) and deploys
+   `tools/agent-cloud`. Until then "WorldOps runs it" answers `not_ready` and the other two routes work.
+4. The API, with migration `0065_agent_runs`. This applies the staged hash. Then the website.
+5. `AGENT_CUSTOMERS=owner` in `fly.toml` for Harrison's account only. `on` needs his yes (below).
 
 Off again: `AGENT_CUSTOMERS=off` ends every live run within a minute and stops its machine.
 

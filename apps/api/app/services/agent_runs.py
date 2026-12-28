@@ -147,7 +147,8 @@ def _options(
         if not reason and left == 0:
             reason = "plan_required" if route == "ours" else "allowance_used"
         if not reason and (
-            (route == "claude" and machines is None) or (route == "ours" and spawn_ours is None)
+            (route == "claude" and machines is None)
+            or (route == "ours" and not (spawn_ours and settings.agent_runner_key_sha256))
         ):
             reason = "not_ready"
         routes.append(

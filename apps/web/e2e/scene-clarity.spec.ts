@@ -18,10 +18,8 @@ test("a recording scan says Live only while its phone sends, else Waiting for ph
   await expect(status).toHaveAttribute("data-step", "live");
   await expect(status).toHaveText("Live");
   await expect(status.locator("i.pulse")).toHaveCount(1);
-  // The timeline's Now pulses with it, and says nothing about quiet.
-  const now = page.getByRole("button", { name: "Now", exact: true });
-  await expect(now).toHaveAttribute("data-arriving", "true");
-  await expect(page.getByText(/No new data since/)).toHaveCount(0);
+  // The timeline's handle pulses with it.
+  await expect(page.locator(".knob")).toHaveAttribute("data-arriving", "true");
   await shot(page, "live");
   expect(errors).toEqual([]);
 });
@@ -129,52 +127,30 @@ test("Ready offers Higher quality: priced options, a focus area, then the bar fo
   expect(errors).toEqual([]);
 });
 
-test("the timeline collapses a quiet gap, plays across it and seeks real times", async ({
+test("quiet time takes no room on the timeline, and Play goes straight past it", async ({
   page,
 }) => {
-  test.setTimeout(120000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   const { state, now } = await place(page, { stopped: true });
   await page.goto("/scene.html#" + state.scene.id);
-  const gaps = page.locator(".track .gap");
-  // The 40 minute quiet stretch and the 2 minutes since the last change.
-  await expect(gaps).toHaveCount(2);
-  await expect(gaps.nth(0)).toHaveText("40 min");
-  await expect(gaps.nth(1)).toHaveText("2 min");
-  const track = (await page.locator(".track").boundingBox())!;
-  const widths = await gaps.evaluateAll((all) => all.map((g) => g.getBoundingClientRect().width));
-  for (const w of widths) expect(w).toBeCloseTo(track.width * 0.04, 0);
-  // Busy stretches fill the rest in proportion: 10 and 8 minutes.
-  const intervals = await page
-    .locator(".scan-interval")
-    .evaluateAll((all) => all.map((g) => g.getBoundingClientRect().width));
-  expect(intervals[0]! / intervals[1]!).toBeCloseTo(10 / 8, 1);
-  expect(intervals[0]! + intervals[1]!).toBeGreaterThan(track.width * 0.85);
-  // Quiet: grey Now and when data last came.
-  const nowButton = page.getByRole("button", { name: "Now", exact: true });
-  await expect(nowButton).toHaveAttribute("data-arriving", "false");
-  const last = new Date(now - 2 * MIN).toLocaleTimeString("en-GB", {
-    hour12: false,
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  await expect(page.getByText("No new data since " + last)).toBeVisible();
+  const track = page.locator(".track");
+  // Two scans, 10 and 8 minutes, with 40 quiet minutes between and 2 after.
+  await expect(track).toHaveAttribute("data-spans", "2");
+  await expect(page.locator(".knob")).toHaveAttribute("data-arriving", "false");
+  const [first, second, ...more] = JSON.parse(
+    (await track.getAttribute("data-axis")) ?? "[]",
+  ) as number[][];
+  expect(more).toEqual([]);
+  expect([first![2], second![3]]).toEqual([0, 1]);
+  expect(second![2]! - first![3]!).toBeCloseTo(0.005);
   await shot(page, "timeline-gap");
-  // A seek in the middle of the gap still asks for that real instant.
-  const box = (await gaps.nth(0).boundingBox())!;
-  await page.mouse.click(box.x + box.width / 2, track.y + track.height / 2);
   const stage = page.locator(".stage");
-  await expect(stage).toHaveAttribute("data-at", /^\d+$/);
-  const at = Number(await stage.getAttribute("data-at"));
-  expect(at).toBeGreaterThan(now - 50 * MIN);
-  expect(at).toBeLessThan(now - 10 * MIN);
-  // Play from just before the gap: it jumps to the next busy stretch at once.
   await seekTo(page, now - 50 * MIN - 500);
   await expect
     .poll(async () => Number(await stage.getAttribute("data-at")))
     .toBeLessThan(now - 50 * MIN);
-  await page.getByRole("button", { name: "Play" }).click();
+  await page.getByRole("button", { name: "Play", exact: true }).click();
   await expect
     .poll(async () => Number(await stage.getAttribute("data-at")), { timeout: 10000 })
     .toBeGreaterThanOrEqual(now - 10 * MIN);

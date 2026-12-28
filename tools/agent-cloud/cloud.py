@@ -33,7 +33,7 @@ image = with_kit(
 )
 async def run_ours(scene_id: str | UUID, run_id: str | UUID) -> str | None:
     url = os.environ["WORLDOPS_URL"]
-    storage = os.environ["OBJECT_STORAGE_PUBLIC_URL"]
+    storage = os.environ["OBJECT_STORAGE_ENDPOINT_URL"]
     async with (
         httpx2.AsyncClient(base_url=f"https://{host(url)}", timeout=15, trust_env=False) as http,
         AsyncAnthropic(api_key=os.environ["ANTHROPIC_API_KEY"], max_retries=0) as claude,

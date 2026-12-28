@@ -287,11 +287,6 @@ footer button {
 footer button[aria-pressed="true"] {
   color: white;
 }
-/* Looking at the past: the way back stands out. */
-footer .now[aria-pressed="false"] {
-  background: #e9edf2;
-  color: #15181e;
-}
 input[type="range"] {
   flex: 1;
   min-width: 10px;
@@ -380,110 +375,12 @@ input::-webkit-slider-thumb {
   position: relative;
   --rail: 314px;
 }
-.events {
-  position: absolute;
-  z-index: 2;
-  background: #161b22eb;
-  border: 1px solid #353c46;
-  box-shadow: 0 4px 18px #0002;
-  border-radius: 12px;
-}
-.events {
-  top: 90px;
-  left: 20px;
-  overflow: hidden;
-  min-width: 164px;
-}
-.events button {
-  width: 100%;
-  font-size: 13px;
-  padding: 10px 14px;
-  border-radius: 0;
-  color: #d6dee8;
-}
-.events .log {
-  font-size: 14px;
-  color: #fff;
-}
-.log svg:first-child {
-  color: #70a4fa;
-}
-.log svg:last-child {
-  margin-left: auto;
-}
-.log[aria-expanded="false"] svg:last-child {
-  transform: rotate(-90deg);
-}
-.events div {
-  max-height: 198px;
-  overflow-y: auto;
-  border-top: 1px solid var(--line);
-  padding: 4px 0;
-  scrollbar-width: thin;
-}
-.events div button {
-  font-weight: 500;
-}
-.events span {
-  min-width: 104px;
-  max-width: 178px;
-  text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.events span:first-letter {
-  text-transform: uppercase;
-}
-.events time {
-  font-variant-numeric: tabular-nums;
-  margin-left: auto;
-  color: var(--muted);
-  font-size: 12px;
-}
-.track {
-  position: relative;
-  flex: 1;
-}
-.track input {
-  display: block;
-  margin: 0;
-  width: 100%;
-}
-.track button {
-  position: absolute;
-  top: -2px;
-  margin-left: -5px;
-  width: 10px;
-  height: 10px;
-  border-radius: 2px;
-  padding: 0;
-  transform: rotate(45deg);
-  box-shadow: 0 0 0 2px #15181e;
-}
-.track button:hover {
-  outline: 2px solid #ffffff80;
-}
-.play {
-  padding: 9px;
-}
-.play svg {
-  fill: currentColor;
-}
 @media (max-width: 1000px) {
   #root {
     --rail: 255px;
   }
 }
 @media (max-width: 1000px) {
-  .events {
-    top: 114px;
-    left: 10px;
-    min-width: 100px;
-  }
-  .events div {
-    max-height: 110px;
-  }
   footer {
     gap: 6px;
   }
@@ -511,10 +408,6 @@ input::-webkit-slider-thumb {
 }
 .scene-status button {
   color: #aaceff;
-}
-#root .events {
-  left: auto;
-  right: calc(var(--rail) + 20px);
 }
 button,
 a,
@@ -549,8 +442,7 @@ canvas:focus-visible {
   }
 }
 .agent-card,
-article,
-.events div {
+article {
   animation: reveal 0.18s ease-out;
 }
 @media (min-width: 1001px) {
@@ -579,20 +471,6 @@ article,
   }
 }
 @media (max-width: 1000px) {
-  #root .events {
-    right: 10px;
-  }
-  #root .events:not(:focus-within) div {
-    max-height: 64px;
-  }
-  #root .events button {
-    font-size: 11px;
-    padding: 6px;
-  }
-  #root .events span {
-    min-width: 0;
-    max-width: 84px;
-  }
   .scale {
     display: none;
   }
@@ -614,104 +492,6 @@ article,
   *::after {
     animation: none !important;
     transition: none !important;
-  }
-}
-
-.track .scan-interval {
-  top: 100%;
-  height: 7px;
-  min-width: 4px;
-  transform: none;
-  margin: 0;
-  background: #478bf585;
-  border-inline: 2px solid #91bcff;
-  box-shadow: none;
-}
-.scan-list {
-  position: relative;
-  z-index: 5;
-}
-.scan-list > button {
-  color: #b6d3ff;
-  background: #213552;
-}
-.scan-list section {
-  position: absolute;
-  bottom: 54px;
-  left: -4px;
-  width: min(380px, calc(100vw - 24px));
-  max-height: min(55vh, 420px);
-  overflow: auto;
-  padding: 14px;
-  border: 1px solid #394352;
-  box-shadow: 0 18px 48px #05070d88;
-  border-radius: 14px;
-  background: #171d26f7;
-}
-.scan-list h2 {
-  font-size: 15px;
-  margin: 2px 8px 10px;
-}
-.scan-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  border-top: 1px solid var(--line);
-  padding: 4px 0;
-}
-.scan-row button {
-  font-size: 13px;
-  background: transparent;
-  padding: 10px 8px;
-  color: #bbc7d7;
-}
-.scan-row button:first-child {
-  flex: 1;
-}
-.scan-row button:hover {
-  background: #26354b;
-  color: white;
-}
-.scan-row b {
-  color: #92bfff;
-  background: #223553;
-  padding: 4px;
-  border-radius: 5px;
-}
-.scan-row time {
-  margin-left: auto;
-  font-weight: 400;
-}
-.scan-row form {
-  display: flex;
-  width: 100%;
-  gap: 8px;
-  padding: 4px;
-}
-.scan-row select {
-  flex: 1;
-  min-width: 0;
-  padding: 6px;
-  color: white;
-  border: 1px solid #394352;
-  background: #131921;
-  border-radius: 6px;
-}
-.scan-row form button {
-  color: white;
-  background: var(--blue);
-  padding: 8px 16px;
-}
-.scan-list [role="alert"] {
-  padding: 8px;
-  color: #ffb39a;
-}
-@media (max-width: 600px) {
-  footer .scan-list > button {
-    gap: 4px;
-  }
-  .scan-list > button svg:last-child {
-    display: none;
   }
 }
 .reset,
@@ -1427,37 +1207,10 @@ i.pulse {
   justify-content: center;
   padding: 8px;
 }
-/* A collapsed quiet gap on the timeline: a break mark and its length. */
-.track .gap {
-  position: absolute;
-  top: 6px;
-  height: 20px;
-  pointer-events: none;
-  background: repeating-linear-gradient(-60deg, #15181e 0 3px, #3a4350 3px 5px);
-  border-inline: 1px solid #657386;
-}
-.track .gap b {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  padding: 1px 4px;
-  border-radius: 4px;
-  background: #15181e;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--muted);
-  white-space: nowrap;
-}
 .after-stop {
   display: flex;
   flex-direction: column;
   align-items: center;
-}
-footer .quiet {
-  color: var(--muted);
-  font-size: 12px;
-  white-space: nowrap;
 }
 .stage[data-context-lost="true"] canvas {
   opacity: 0.35;
@@ -1590,33 +1343,21 @@ footer .quiet {
 .place-scenes {
   bottom: 88px;
 }
-/* A gap too narrow for its length shows only the break. */
-.track .gap {
-  container-type: inline-size;
-}
-@container (max-width: 44px) {
-  .track .gap b {
-    display: none;
-  }
-}
 
-/* Fingers: every control is at least 44 px. The timeline's marks sit on a wider slider. */
+/* Fingers: every control is at least 44 px. */
 @media (max-width: 1000px), (pointer: coarse) {
-  #root button:not(:where(.track *)),
+  #root button,
   #root .place-options a,
   header > a {
     min-width: 44px;
     min-height: 44px;
     justify-content: center;
   }
-  #root :is(.place-options, .prices, .scan-row, .events) button {
+  #root :is(.place-options, .prices) button {
     justify-content: flex-start;
   }
   #root :is(button[role="switch"], .prices .price-row > button) {
     justify-content: space-between;
-  }
-  .track input {
-    touch-action: pan-y;
   }
 }
 /* A press is not keyboard focus: no ring around the whole model. */
@@ -1709,46 +1450,6 @@ canvas[data-pressed]:focus-visible {
     line-height: 1.25;
     white-space: normal;
   }
-  #root .events {
-    top: 70px;
-    right: 12px;
-    left: auto;
-    max-width: calc(100vw - 24px);
-  }
-  #root .events:has(.log[aria-expanded="false"]) {
-    min-width: 0;
-  }
-  #root .events .log svg:first-child {
-    display: none;
-  }
-  #root .events:not(:focus-within) div,
-  #root .events div {
-    max-height: 30dvh;
-  }
-  #root .events button {
-    padding: 8px 12px;
-    font-size: 13px;
-  }
-  #root .events span {
-    max-width: 46vw;
-  }
-  /* The track takes the full width; its controls sit under it. */
-  #root > footer {
-    flex-wrap: wrap;
-    gap: 6px 10px;
-    padding: 14px 12px calc(8px + env(safe-area-inset-bottom));
-  }
-  #root > footer .track {
-    order: -1;
-    flex: 1 0 100%;
-    margin-bottom: 12px;
-  }
-  #root > footer .now {
-    margin-left: auto;
-  }
-  footer .quiet {
-    display: none;
-  }
 }
 /* A phone on its side: devices go beside the model, the timeline back to one row. */
 @media (max-width: 1000px) and (max-height: 500px) {
@@ -1767,18 +1468,5 @@ canvas[data-pressed]:focus-visible {
   article + article {
     width: 100%;
     min-width: 0;
-  }
-  #root .events {
-    top: 62px;
-    right: calc(var(--rail) + 12px);
-  }
-  #root > footer {
-    flex-wrap: nowrap;
-    padding: 4px 12px;
-  }
-  #root > footer .track {
-    order: 0;
-    flex: 1;
-    margin-bottom: 0;
   }
 }

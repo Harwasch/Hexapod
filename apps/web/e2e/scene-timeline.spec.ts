@@ -282,7 +282,7 @@ test("moving through time reads each surface once, and Now is there at once", as
     () => CHUNKS,
   );
   await expect(stage).toHaveAttribute("data-at", "now");
-  await expect(now).toHaveAttribute("aria-pressed", "true");
+  await expect(now).toHaveCount(0);
   const again = await step(
     "seek after Now",
     () => seekTo(page, early),

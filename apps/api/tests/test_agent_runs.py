@@ -91,8 +91,8 @@ def machines(monkeypatch: pytest.MonkeyPatch) -> Machines:
     monkeypatch.setattr(get_settings(), "public_api_base", "https://api.invalid/")
     monkeypatch.setattr(
         get_settings(),
-        "api_service_keys",
-        "agent-runner=" + hashlib.sha256(TOKEN.encode()).hexdigest(),
+        "agent_runner_key_sha256",
+        hashlib.sha256(TOKEN.encode()).hexdigest(),
     )
     return fake
 
@@ -243,6 +243,19 @@ def test_rollout(locked: TestClient, world: World, monkeypatch: pytest.MonkeyPat
             assert answer.json()["code"] == "not_offered"
         else:
             assert answer.json()["run"]["status"] == "queued"
+
+
+def test_ours_waits_for_the_runner_key(
+    locked: TestClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "agent_runner_key_sha256", "")
+    options = locked.get(root(world) + "/options", headers=world.alice).json()["options"]
+    reasons = {o["route"]: o["reason"] for o in options}
+    assert reasons["claude"] is None and reasons["computer"] is None
+    assert reasons["ours"] in ("not_ready", "plan_required")
+    founder = f"/api/v1/scenes/{world.founder_place}/agent"
+    options = locked.get(founder + "/options", headers=OPERATOR).json()["options"]
+    assert {o["route"]: o["reason"] for o in options}["ours"] == "not_ready"
 
 
 @pytest.mark.parametrize(

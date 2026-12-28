@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { ArrowLeft, Focus, ScanLine, Scissors } from "lucide-react";
 import { join, type Sensor } from "./room";
 import type { LayerName } from "./stage";
 import type { Snapshot } from "./store";
-import { Timeline } from "./timeline";
+import { Timeline } from "./timeline/Timeline";
+import { tints } from "./timeline/lanes";
 import { isBrowserSession, type Failure } from "./api";
 import { devices } from "./devices";
 import { trash, UNDO_KEY } from "./trash";
-import { Confirm } from "./Confirm";
+import { Confirm, Undo } from "./Confirm";
 import { LiveDot } from "./LiveDot";
 import { AddDevice } from "./AddDevice";
 import { AgentCard } from "./AgentCard";
@@ -74,6 +75,9 @@ export default function RoomView({
   const [cut, setCut] = useState(false);
   const [placing, setPlacing] = useState<string>();
   const [deleting, setDeleting] = useState(false);
+  // Here and not in the timeline: deleting the newest scan starts a new timeline.
+  const [undo, setUndo] = useState<string>();
+  const clearUndo = useCallback(() => setUndo(undefined), []);
   useEffect(() => {
     if (!host.current) return;
     const session = join(
@@ -118,6 +122,7 @@ export default function RoomView({
   const history = cursor !== null;
   const past = history ? session?.state.store.getState().review?.sensors : null;
   const groups = devices(model.sensors);
+  const colours = tints(groups);
   const count = past ? devices(past).length : groups.length;
   const arriving = model.sensors.some((s) => s.fresh);
   const recording = !!model.scene.scanId && !model.scene.stoppedAt;
@@ -219,6 +224,7 @@ export default function RoomView({
               sensor={s}
               session={session}
               cursor={cursor}
+              tint={colours.get(s.id) ?? "#5898ff"}
             />
           ))}
       </aside>
@@ -227,10 +233,13 @@ export default function RoomView({
           key={model.scene.scanId}
           session={session}
           place={model.scene.id}
+          sensors={model.sensors}
           live={recording && arriving}
           onCursor={setCursor}
+          onDeleted={setUndo}
         />
       )}
+      {session && undo && <Undo onDone={clearUndo} onUndo={() => session.restoreScan(undo)} />}
     </>
   );
 }

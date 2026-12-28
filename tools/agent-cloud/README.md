@@ -4,9 +4,9 @@
 
 `cloud.py` defines the Modal app `agent-cloud`. Its Function takes
 `run_ours(scene_id, run_id)`. The ids are UUIDs or UUID strings. The
-`agent-runner` Function secret supplies `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `AGENT_RUNNER_KEY`
-(the scoped service bearer), `WORLDOPS_URL` (the kit URL on the API host) and
-`OBJECT_STORAGE_PUBLIC_URL` (the host serving signed training downloads). The Anthropic
+secret `agent-models` supplies `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`. The secret `agent-runner`
+supplies `AGENT_RUNNER_KEY` (the scoped service bearer), `WORLDOPS_URL` (the kit URL on the API
+host) and `OBJECT_STORAGE_ENDPOINT_URL` (the host serving signed training downloads). The Anthropic
 organization must have [30-day retention](https://platform.claude.com/docs/en/models/opus-5-6/overview).
 The runner cannot set that on individual requests.
 

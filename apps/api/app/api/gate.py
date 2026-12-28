@@ -553,15 +553,19 @@ def _admit(request: Request, settings: Settings, db: Session) -> None:
 
 
 def service_keys(settings: Settings) -> dict[str, str]:
-    """name -> sha256 hex, from API_SERVICE_KEYS="live=<sha256>,other=<sha256>"."""
+    """name -> sha256 hex, from API_SERVICE_KEYS="live=<sha256>,other=<sha256>", and the
+    cloud runner's own setting."""
     pairs = (
         item.split("=", 1) for item in (settings.api_service_keys or "").split(",") if "=" in item
     )
-    return {name.strip(): digest.strip().lower() for name, digest in pairs}
+    keys = {name.strip(): digest.strip().lower() for name, digest in pairs}
+    if settings.agent_runner_key_sha256:
+        keys["agent-runner"] = settings.agent_runner_key_sha256.strip().lower()
+    return keys
 
 
 def service_of(settings: Settings, supplied: str) -> str | None:
-    if not settings.api_service_keys or len(supplied) < 32:
+    if len(supplied) < 32:
         return None
     mine = hashlib.sha256(supplied.encode()).hexdigest()
     for name, digest in service_keys(settings).items():

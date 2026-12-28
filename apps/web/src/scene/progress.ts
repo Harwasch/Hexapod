@@ -21,6 +21,8 @@ export interface Focus {
 export interface Activity {
   spans: { start: string; end: string }[];
   lastChangeAt: string | null;
+  /** When each camera was on. Absent on an older API. */
+  sensors?: { id: string; spans: { start: string; end: string }[] }[];
 }
 
 const scanBase = (scene: string, scan: string) =>
@@ -83,7 +85,11 @@ export function readActivity(scene: string, from: number, to: number, signal: Ab
   return read<Partial<Activity>>(sceneBase(scene) + "/activity?" + query.toString(), signal).then(
     (body) => {
       if (!Array.isArray(body.spans)) throw unknown();
-      return { spans: body.spans, lastChangeAt: body.lastChangeAt ?? null };
+      return {
+        spans: body.spans,
+        lastChangeAt: body.lastChangeAt ?? null,
+        sensors: Array.isArray(body.sensors) ? body.sensors : [],
+      };
     },
   );
 }

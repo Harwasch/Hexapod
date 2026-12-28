@@ -115,6 +115,9 @@ class Settings(BaseSettings):
     #: Machine keys narrower than the write token: "live=<sha256 hex of the key>,...".
     #: Only the hash is configured here. Scopes are in app.api.gate.SERVICE_SCOPES.
     api_service_keys: str | None = Field(default=None, repr=False)
+    #: sha256 of our cloud runner's key, on its own so that deploy.yml (target agents) can
+    #: set it without reading or replacing the others. Unset, "we run it" isn't ready.
+    agent_runner_key_sha256: str = Field(default="", repr=False)
     # Lets a browser join a place as a camera (camera.html, app/api/v1/browser_camera.py):
     # off, owner (the founder's places only, marked as a test version) or on for everyone.
     # Not on until its estimated positions are shown accurate on more than one real scan.
