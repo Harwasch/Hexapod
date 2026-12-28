@@ -29,7 +29,10 @@ async function keyframe(page: Page, k: number) {
 }
 
 /** Four days of one phone and two cameras, with camera and people events. */
-export async function days(page: Page, options: { track?: boolean; short?: boolean } = {}) {
+export async function days(
+  page: Page,
+  options: { track?: boolean; short?: boolean; alerts?: boolean | "off" } = {},
+) {
   const base = await place(page, { stopped: !options.track, track: options.track });
   const { sensor, iso, state } = base;
   const noon = new Date().setHours(12, 0, 0, 0) - DAY;
@@ -59,10 +62,14 @@ export async function days(page: Page, options: { track?: boolean; short?: boole
     id: randomUUID(),
     kind,
     time: iso(at),
-    payload: { label, provenance: "inferred", evidenceRefs: [camera + ":" + String(at)] },
+    payload: {
+      label,
+      provenance: "inferred",
+      evidenceRefs: [camera + ":" + String(at)],
+    } as Record<string, unknown>,
     elementRefs: [],
     version: 1,
-    sensorId: null,
+    sensorId: null as string | null,
     revises: null,
   });
   const events = [
@@ -74,6 +81,20 @@ export async function days(page: Page, options: { track?: boolean; short?: boole
     event("changed", noon + 60 * MIN, "Camera view", room),
     event("changed", noon + 200 * MIN, "Camera view", door),
   ];
+  // An API with alerts: what the page asked of it, and hits of the first one.
+  const alerts: { id: string; text: string; notify: boolean; createdAt: string }[] = [];
+  const hit = (at: number, alert = alerts[0]!) => ({
+    ...event("alert", at, alert.text, door),
+    sensorId: door,
+    payload: { alertId: alert.id, label: alert.text, source: "alerts", provenance: "inferred" },
+  });
+  if (options.alerts === true) {
+    alerts.push({ id: randomUUID(), text: "Back door opened", notify: true, createdAt: iso(noon) });
+    events.push(hit(noon + 30 * MIN), hit(noon + 100 * MIN));
+    const removed = { ...alerts[0]!, id: randomUUID(), text: "Removed alert" };
+    events.push(hit(noon + 130 * MIN, removed));
+    events.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
+  }
   const photos = await Promise.all([1, 2, 3, 4, 5].map((k) => keyframe(page, k)));
   const elements = photos.map((_, k) => ({
     id: `kf:${sensor.id}:${String(k)}`,
@@ -92,7 +113,24 @@ export async function days(page: Page, options: { track?: boolean; short?: boole
   const deleted: string[] = [];
   await page.route("**/api/v1/scenes/*/**", (route) => {
     const path = new URL(route.request().url()).pathname;
-    if (route.request().method() === "DELETE") {
+    const method = route.request().method();
+    if (options.alerts !== undefined && /\/alerts(\/|$)/.test(path)) {
+      const at = alerts.findIndex((a) => path.endsWith(a.id));
+      const body = (route.request().postDataJSON() ?? {}) as { text?: string; notify?: boolean };
+      if (method === "POST")
+        alerts.push({
+          id: randomUUID(),
+          text: body.text ?? "",
+          notify: true,
+          createdAt: iso(Date.now()),
+        });
+      if (method === "PATCH") Object.assign(alerts[at]!, body);
+      if (method === "DELETE") alerts.splice(at, 1);
+      return route.fulfill({
+        json: method === "GET" ? { available: options.alerts === true, alerts } : {},
+      });
+    }
+    if (method === "DELETE") {
       deleted.push(path);
       scans.splice(
         scans.findIndex((s) => path.includes(s.id)),
@@ -132,5 +170,5 @@ export async function days(page: Page, options: { track?: boolean; short?: boole
     if (version) return route.fulfill({ body: photos[Number(version) - 100] ?? Buffer.alloc(0) });
     return route.fallback();
   });
-  return { ...base, scene, scans, events, noon, deleted };
+  return { ...base, scene, scans, events, noon, deleted, alerts, hit, sent: 0 };
 }

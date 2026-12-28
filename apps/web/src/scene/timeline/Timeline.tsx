@@ -5,12 +5,14 @@ import { Confirm } from "../Confirm";
 import { isBrowserSession } from "../api";
 import { devices, isCamera } from "../devices";
 import type { join, Sensor } from "../room";
+import { useAlerts, useNews } from "./alerts";
 import { axis as build } from "./axis";
 import { Card } from "./Card";
 import { geometry } from "./geometry";
 import { lanes as laneRows } from "./lanes";
 import { useHidden } from "./look";
-import { mark as markOf, type Mark, type Row } from "./marks";
+import { mark as markOf, rowsOf, type Mark } from "./marks";
+import { News } from "./News";
 import { ScanOptions } from "./ScanOptions";
 import { Show } from "./Show";
 import { Strip } from "./Strip";
@@ -57,6 +59,7 @@ export function Timeline({
   const [now, setNow] = useState(Date.now);
   const [deleting, setDeleting] = useState<string>();
   const [hidden, show] = useHidden();
+  const alerts = useAlerts(place);
   const e = useGrow(open);
   const arriving = live || sensors.some((s) => s.fresh && isCamera(s.kind));
 
@@ -72,10 +75,13 @@ export function Timeline({
     () =>
       events
         .map(markOf)
+        // Marks of an alert that was removed go with it.
         .filter((m) => m !== null)
+        .filter((m) => !m.alert || alerts.list.some((a) => a.id === m.alert))
         .sort((a, b) => a.t - b.t),
-    [events],
+    [events, alerts.list],
   );
+  const [news, dismiss] = useNews(marks, alerts.list);
   const spans = [
     ...all.flatMap((l) => l.spans),
     ...marks.map((m) => ({ start: m.t - EVENT_MS, end: Math.min(m.t + EVENT_MS, now) })),
@@ -94,9 +100,8 @@ export function Timeline({
     { start, end: Math.max(now, start + 1) },
   );
   const lanes = all.filter((l) => !hidden.has(l.id));
-  const rows = (["people", "changes"] as Row[]).filter((r) => marks.some((m) => m.row === r));
-  const shownRows = rows.filter((r) => !hidden.has(r));
   const shown = marks.filter((m) => !hidden.has(m.row));
+  const shownRows = rowsOf(shown, alerts.list);
 
   const latest = useRef({ axis, shown });
   useEffect(() => {
@@ -242,10 +247,21 @@ export function Timeline({
             </button>
           )}
           {(!past || e > 0.5) && (
-            <Show lanes={all} rows={rows} marks={marks} hidden={hidden} show={show} />
+            <Show lanes={all} alerts={alerts} marks={marks} hidden={hidden} show={show} />
           )}
         </div>
       </div>
+      {news && (
+        <News
+          mark={news}
+          camera={sensors.find((s) => s.id === news.sensorId)?.name}
+          onOpen={() => {
+            seek(news.t, news);
+            dismiss();
+          }}
+          onClose={dismiss}
+        />
+      )}
       {deleting && (
         <Confirm
           title="Delete scan?"

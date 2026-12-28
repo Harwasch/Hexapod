@@ -1,6 +1,7 @@
 import {
   ArrowLeftRight,
   ArrowRight,
+  Bell,
   Circle,
   Minus,
   PawPrint,
@@ -18,6 +19,7 @@ const MARKS = {
   added: Plus,
   removed: Minus,
   changed: ArrowLeftRight,
+  alert: Bell,
   other: Circle,
 };
 export function MarkIcon({ icon }: { icon: Mark["icon"] }) {

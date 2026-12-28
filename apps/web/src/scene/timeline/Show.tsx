@@ -1,30 +1,32 @@
 import { SlidersHorizontal } from "lucide-react";
 import { usePopover } from "../usePopover";
+import { AlertRows } from "./AlertRows";
+import type { Alerts } from "./alerts";
 import { DeviceIcon, MarkIcon } from "./icons";
 import type { Lane } from "./lanes";
-import { ROWS, type Mark, type Row } from "./marks";
+import { rowsOf, type Mark } from "./marks";
 
 /** Choose what the line shows. */
 export function Show({
   lanes,
-  rows,
+  alerts,
   marks,
   hidden,
   show,
 }: {
   lanes: Lane[];
-  rows: Row[];
+  alerts: Alerts;
   marks: Mark[];
   hidden: ReadonlySet<string>;
   show: (id: string, on: boolean) => void;
 }) {
   const { ref, open, setOpen } = usePopover<HTMLDivElement>();
   const items = [
-    ...rows.map((r) => ({
-      id: r,
-      name: ROWS[r].name,
-      icon: <MarkIcon icon={ROWS[r].icon} />,
-      count: marks.filter((m) => m.row === r).length,
+    ...rowsOf(marks, []).map((r) => ({
+      id: r.id,
+      name: r.name,
+      icon: <MarkIcon icon={r.icon} />,
+      count: marks.filter((m) => m.row === r.id).length,
     })),
     ...lanes.map((l) => ({
       id: l.id,
@@ -45,6 +47,7 @@ export function Show({
       </button>
       {open && (
         <div className="line-menu" role="group" aria-label="What the line shows">
+          <AlertRows alerts={alerts} marks={marks} hidden={hidden} show={show} />
           {items.map((item) => {
             const on = !hidden.has(item.id);
             return (

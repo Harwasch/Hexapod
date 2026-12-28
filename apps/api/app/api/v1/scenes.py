@@ -49,6 +49,7 @@ from app.models.scene import (
 from app.schemas import scene as s
 from app.services import (
     activity,
+    alerts,
     blob_store,
     browser_pairing,
     held_split,
@@ -601,8 +602,9 @@ def people_allowed(settings: Settings, place: Scene) -> bool:
 def sensors(
     scene_id: UUID, db: DbSession, settings: SettingsDep, response: Response
 ) -> list[s.SensorRead]:
-    allowed = people_allowed(settings, scene(db, scene_id))
-    response.headers["X-Live-People"] = "on" if allowed else "off"
+    place = scene(db, scene_id)
+    response.headers["X-Live-People"] = "on" if people_allowed(settings, place) else "off"
+    response.headers["X-Live-Alerts"] = "on" if alerts.watching(db, settings, place) else "off"
     response.headers["Cache-Control"] = "no-store"
     stmt = (
         select(Sensor)
@@ -922,6 +924,8 @@ def batch(
                 raise ForbiddenError("People detection disabled")
         if any(value.event and value.event.kind in {"departed", "arrived"} for value in values):
             raise InvalidInputError("Reserved scan event")
+        if any(value.event and value.event.kind == alerts.KIND for value in values):
+            raise InvalidInputError("Reserved alert event")
         # A live worker can still have a keyframe or its first tile in flight at
         # Stop. expectedVersion=0 would succeed even after a remove. Serialize this
         # check with the swap, only for that phone's numeric live photo namespace.

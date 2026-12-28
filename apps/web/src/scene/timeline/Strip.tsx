@@ -13,7 +13,7 @@ import type { Axis } from "./axis";
 import type { Geometry } from "./geometry";
 import { DeviceIcon, MarkIcon } from "./icons";
 import { SHORT, shortAt, type Lane } from "./lanes";
-import { place, ROWS, type Fan, type Mark, type Placed, type Row } from "./marks";
+import { inRow, place, type Fan, type Mark, type Placed, type RowInfo } from "./marks";
 import { clock, day } from "./times";
 
 /** Slider steps across the whole line: positions, not times. */
@@ -164,7 +164,7 @@ export function Strip({
   geometry: Geometry;
   e: number;
   lanes: Lane[];
-  rows: Row[];
+  rows: RowInfo[];
   marks: Mark[];
   /** The instant shown, or null for now. */
   cursor: number | null;
@@ -230,7 +230,7 @@ export function Strip({
   const visible = marks
     .map((mark) => ({ mark, x: at(axis.toX(mark.t)) }))
     .filter(({ x }) => x > -12 && x < width + 12);
-  const groups = opened ? rows.map((r) => visible.filter((v) => v.mark.row === r)) : [visible];
+  const groups = opened ? rows.map((r) => visible.filter((v) => inRow(v.mark, r.id))) : [visible];
   groups.forEach((group, i) => {
     const y = geometry.rowY(i);
     const result = place(group, size, width, stack);
@@ -379,11 +379,11 @@ export function Strip({
   const names: { key: string; y: number; name: string; icon: ReactNode; marks: number[] }[] = opened
     ? [
         ...rows.map((r, i) => ({
-          key: r,
+          key: r.id,
           y: geometry.rowY(i),
-          name: ROWS[r].name,
-          icon: <MarkIcon icon={ROWS[r].icon} />,
-          marks: placed.filter((p) => p.mark.row === r).map((p) => p.x),
+          name: r.name,
+          icon: <MarkIcon icon={r.icon} />,
+          marks: placed.filter((p) => inRow(p.mark, r.id)).map((p) => p.x),
         })),
         ...lanes.map((l, i) => ({
           key: l.id,
@@ -458,7 +458,7 @@ export function Strip({
         return (
           <button
             key={p.mark.id}
-            className={"mark " + p.mark.row}
+            className={"mark " + (p.mark.alert ? "alerts" : p.mark.row)}
             aria-label={"Jump to " + p.mark.text}
             data-on={p.mark.id === selected?.id || undefined}
             data-later={(cursor !== null && p.mark.t > cursor) || undefined}

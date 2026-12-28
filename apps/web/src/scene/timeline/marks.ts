@@ -1,19 +1,40 @@
 import type { Event } from "../store";
 
-export type Row = "people" | "changes";
+/** A row of marks once the line is open: people, changes, one alert, or all alerts together. */
+export type Row = "people" | "changes" | "alerts" | `alert:${string}`;
 export interface Mark {
   id: string;
   t: number;
   row: Row;
-  icon: "person" | "pet" | "moved" | "added" | "removed" | "changed" | "other";
+  icon: "person" | "pet" | "moved" | "added" | "removed" | "changed" | "alert" | "other";
   text: string;
   sensorId: string | null;
+  /** The owner's alert this is a hit of. */
+  alert: string | null;
+}
+export interface RowInfo {
+  id: Row;
+  name: string;
+  icon: Mark["icon"];
 }
 
-export const ROWS: Record<Row, { name: string; icon: Mark["icon"] }> = {
-  people: { name: "People and pets", icon: "person" },
-  changes: { name: "Changes", icon: "changed" },
-};
+const PEOPLE_ROW: RowInfo = { id: "people", name: "People and pets", icon: "person" };
+const CHANGES_ROW: RowInfo = { id: "changes", name: "Changes", icon: "changed" };
+/** More alerts than this share one row, or the opened line would cover the model. */
+const ALERT_ROWS = 3;
+
+/** The rows that have something to show, alerts first. */
+export function rowsOf(marks: Mark[], alerts: { id: string; text: string }[]): RowInfo[] {
+  const seen = alerts.filter((a) => marks.some((m) => m.alert === a.id));
+  return [
+    ...(seen.length > ALERT_ROWS
+      ? [{ id: "alerts", name: "Alerts", icon: "alert" } as const]
+      : seen.map((a) => ({ id: `alert:${a.id}`, name: a.text, icon: "alert" }) as const)),
+    ...[PEOPLE_ROW, CHANGES_ROW].filter((r) => marks.some((m) => m.row === r.id)),
+  ];
+}
+export const inRow = (mark: Mark, row: Row) =>
+  row === "alerts" ? mark.alert !== null : mark.row === row;
 
 /** Bookkeeping between a phone and the server, nothing a person did or could see. */
 const HIDDEN = new Set(["relocalized"]);
@@ -25,8 +46,20 @@ export function mark(event: Event): Mark | null {
   const t = Date.parse(event.time);
   if (HIDDEN.has(event.kind) || !Number.isFinite(t)) return null;
   const word = WORDS[event.kind] ?? event.kind;
-  const { label, evidenceRefs } = event.payload;
+  const { label, evidenceRefs, alertId } = event.payload;
   const name = typeof label === "string" ? label : "";
+  if (event.kind === "alert")
+    return typeof alertId === "string"
+      ? {
+          id: event.id,
+          t,
+          row: `alert:${alertId}`,
+          icon: "alert",
+          text: name,
+          sensorId: event.sensorId ?? null,
+          alert: alertId,
+        }
+      : null;
   const row = PEOPLE.has(word) ? "people" : "changes";
   const text = (name ? name + " " : "") + word;
   // A camera's own events name it in their evidence: "<sensor>:<ms>".
@@ -45,6 +78,7 @@ export function mark(event: Event): Mark | null {
           : "other",
     text: text.charAt(0).toUpperCase() + text.slice(1),
     sensorId: event.sensorId ?? (typeof first === "string" ? (first.split(":")[0] ?? null) : null),
+    alert: null,
   };
 }
 
