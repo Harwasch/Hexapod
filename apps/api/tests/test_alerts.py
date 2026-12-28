@@ -147,6 +147,28 @@ def test_cameras_send_stills_only_where_it_is_on_and_wanted(
     assert ask.asked == []
 
 
+def test_another_accounts_camera_is_never_checked_while_it_is_for_the_owner(
+    client: TestClient, db: Session, on: None, ask: Fake
+) -> None:
+    account = Account(principal_id="alerts-customer")
+    db.add(account)
+    db.flush()
+    theirs = Scene(name="Customer", owner_id=account.id)
+    db.add(theirs)
+    db.flush()
+    camera = Sensor(scene_id=theirs.id, name="Door", kind="tapo", simulated=False)
+    # Even with an alert left from a time when it was on for everyone.
+    db.add_all([camera, SceneAlert(scene_id=theirs.id, text="The door opened")])
+    db.commit()
+    place = f"/api/v1/scenes/{theirs.id}"
+    assert client.get(place + "/sensors").headers["X-Live-Alerts"] == "off"
+    body = {"sensorId": str(camera.id), "frames": stills()}
+    assert client.post(place + "/alerts/check", json=body).status_code == 403
+    assert client.post(place + "/alerts", json={"text": "More"}).status_code == 403
+    assert ask.asked == []
+    assert db.scalars(select(AlertChecks.checks)).all() == []
+
+
 def test_a_hit_is_one_event_that_names_its_alert_and_camera(
     client: TestClient, db: Session, room: tuple[str, str], on: None, ask: Fake
 ) -> None:
