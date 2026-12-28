@@ -371,6 +371,17 @@ no header, answers nothing. The app offers only ids from its own local
 records, so the claim is trust on first use; a UUID that leaked before the
 owner's first lookup cannot be told apart.
 
+**Freeing the phone.** `POST /places/phone/stored` with `{captureIds}` (at
+most 25) returns `{captures: [{captureId, bytes}]}`: the scans whose raw files
+the phone may delete. A scan is listed only while storage holds its complete
+archive and every live segment that archive left out, each at its recorded
+size, and no build failed to open it. The phone checks `bytes` against its own
+finished upload, writes `stored.json` beside the manifest, then deletes the
+recording and the staged upload. The record, name, place, thumbnail and small
+surface stay, so the scan keeps its row and opens from the server. No answer,
+or a scan left out, deletes nothing. Builds from before this one treat a
+cleared scan as damaged, so do not install an older build over it.
+
 **Deletion.** Owner only (write token). `DELETE /scenes/{id}` and
 `/places/{id}` soft-delete a place with its visits. `DELETE
 /scenes/{id}/scans/{scanId}` (or `/places/...`) soft-deletes one stopped

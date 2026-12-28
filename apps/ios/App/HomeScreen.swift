@@ -461,6 +461,9 @@ private struct ScanShares: View {
     if ModelQueue.shared.jobs[capture.id]?.phase == .ready {
       return ScanSidecars(capture: capture.local.directory).model
     }
+    if capture.local.freed {
+      return ScanSidecars(capture: capture.local.directory).directory.appendingPathComponent("poster.jpg")
+    }
     return capture.video
   }
 
@@ -568,7 +571,7 @@ private struct CaptureQualityBadge: View {
         } else { CaptureThumbnail(video: capture.video).frame(height: 300).clipped() }
         HStack(spacing: 18) {
           if scanTools, !capture.local.quarantined, capture.isModel, ModelQueue.shared.enabled,
-            ModelQueue.shared.jobs[capture.id] == nil, capture.manifest != nil || capture.local.frozenArea {
+            ModelQueue.shared.jobs[capture.id] == nil, !capture.local.freed, capture.manifest != nil || capture.local.frozenArea {
             Button {
               if let manifest = capture.manifest {
                 ModelQueue.shared.enqueue(capture.local.directory, summary: manifest)
@@ -642,7 +645,7 @@ private struct CaptureQualityBadge: View {
             .frame(minHeight: 48).accessibilityIdentifier(TrainingID.shareCloud)
         }
         HStack(spacing: 32) {
-          if !capture.local.interrupted || scanTools { share }
+          if canShare { share }
           Button(role: .destructive) {
             deleteConfirmation = true
           } label: {
@@ -770,6 +773,16 @@ private struct CaptureQualityBadge: View {
     .onDisappear { player?.pause() }
   }
 
+  // A freed scan has no video here, so it shares its web link.
+  private var webLink: URL? {
+    capture.local.freed ? capture.local.cloudSplat?.shareURL(webBaseURL: registry.configuration.webBaseURL) : nil
+  }
+  private var canShare: Bool {
+    guard capture.local.freed else { return !capture.local.interrupted || scanTools }
+    return webLink != nil || hasPhone
+      || FileManager.default.fileExists(atPath: UploadDiagnostics.file(in: capture.local.uploadDirectory).path)
+  }
+
   // Keep media sharing one tap away when there is no diagnostics file. Never
   // attach a local log to a photo or video without an explicit selection.
   private var share: some View {
@@ -785,11 +798,17 @@ private struct CaptureQualityBadge: View {
         }
         .popover(isPresented: $shareOptions) {
           HStack(spacing: 16) {
-            ShareLink(item: capture.video) {
-              Image(systemName: capture.video.pathExtension == "jpg" ? "photo" : "video")
-                .frame(width: 44, height: 44)
-            }.accessibilityLabel("Share")
-            if scanTools {
+            if !capture.local.freed {
+              ShareLink(item: capture.video) {
+                Image(systemName: capture.video.pathExtension == "jpg" ? "photo" : "video")
+                  .frame(width: 44, height: 44)
+              }.accessibilityLabel("Share")
+            }
+            if let webLink {
+              ShareLink(item: webLink) { Image(systemName: "cloud").frame(width: 44, height: 44) }
+                .accessibilityLabel("Share")
+            }
+            if scanTools, !capture.local.freed {
               ShareLink(item: capture.local.directory) {
                 Image(systemName: "folder").frame(width: 44, height: 44)
               }.accessibilityLabel("Share raw bundle")

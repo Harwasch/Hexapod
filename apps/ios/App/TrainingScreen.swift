@@ -141,12 +141,14 @@
       .onChange(of: model.inPlace) { _, value in
         camera?.showTrainedSplat(value ? model.renderer : nil)
       }
+      .onAppear { StoredScanSweep.shared.hold(model.capture.id) }
       .onDisappear {
         camera?.showTrainedSplat(nil)
         cloudController?.onReady = nil
         cloudController?.webView.stopLoading()
         Task {
           await model.stop()
+          StoredScanSweep.shared.release(model.capture.id)
           camera?.setTrainingBusy(false, capture: model.capture.directory)
         }
       }
