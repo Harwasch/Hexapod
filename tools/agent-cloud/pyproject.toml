@@ -1,0 +1,25 @@
+[project]
+name = "agent-cloud"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "anthropic==1.6.0",
+    "httpx2==2.18.4",
+    "modal==1.7.1",
+    "openai==3.76.1",
+]
+
+[dependency-groups]
+dev = ["mypy==2.5.0", "pytest==9.2.0", "ruff==0.17.8"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
+
+[tool.mypy]
+strict = true
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
