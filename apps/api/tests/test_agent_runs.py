@@ -64,7 +64,7 @@ class Machines:
             raise RuntimeError
         self.killed.append(sandbox_id)
 
-    def terminal(self, run_id: UUID, sandbox_id: str) -> str:
+    def terminal(self, sandbox_id: str) -> str:
         return "https://machine.invalid/" + sandbox_id
 
 
