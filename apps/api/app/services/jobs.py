@@ -171,7 +171,14 @@ def cancel_job(db: Session, job_id: uuid.UUID) -> Job:
     job = get_job(db, job_id)
     if job.status not in ACTIVE_STATUSES:
         raise ConflictError(f"job {job.id} is {job.status.value} and cannot be cancelled")
-    now = datetime.now(tz=UTC)
+    mark_cancelled(job, datetime.now(tz=UTC))
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+def mark_cancelled(job: Job, now: datetime) -> None:
+    """`cancel_job` for a caller that commits itself."""
     job.status = RunStatus.CANCELLED
     job.finished_at = now
     if job.claimed_at is not None:
@@ -181,9 +188,6 @@ def cancel_job(db: Session, job_id: uuid.UUID) -> Job:
         if step.status in ACTIVE_STATUSES:
             step.status = RunStatus.CANCELLED
             step.finished_at = now
-    db.commit()
-    db.refresh(job)
-    return job
 
 
 def retry_job(db: Session, job_id: uuid.UUID, from_stage: str | None = None) -> Job:
