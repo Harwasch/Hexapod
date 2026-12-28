@@ -48,19 +48,28 @@ test("after Stop the step bar walks the build; failures are words", async ({ pag
   await expect(status.locator("li")).toHaveText([
     "Uploading 42%",
     "Aligning photos",
-    "Building mesh",
-    "Texturing",
+    "First model",
+    "Final model",
     "Ready",
   ]);
   // No quality choice and nothing to improve while it builds.
   await expect(page.getByRole("button", { name: /^(Fast|High|Max)/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Higher quality/ })).toHaveCount(0);
   await shot(page, "uploading");
-  state.progress = progress("meshing", 0.3);
-  await expect(status.locator('li[data-state="current"]')).toHaveText("Building mesh 30%");
+  state.progress = progress("meshing", 0.5, {
+    stages: ["aligning", "first", "final"],
+    stage: "final",
+    stageFraction: 0.3,
+    remainingS: 290,
+    pace: "running",
+  });
+  await expect(status.locator('li[data-state="current"]')).toHaveText(
+    "Final model 30% · 5\u00a0min\u00a0left",
+  );
   await expect(status.locator('li[data-state="done"]')).toHaveText([
     "Uploading",
     "Aligning photos",
+    "First model",
   ]);
   await shot(page, "processing");
   state.progress = progress("failed", null, { failedStep: "meshing", error: "Too few photos" });
@@ -85,7 +94,7 @@ test("Ready offers Higher quality: priced options, a focus area, then the bar fo
   state.progress = progress("texturing", 0.8);
   await page.goto("/scene.html#" + state.scene.id);
   const status = page.locator(".scan-status");
-  await expect(status.locator('li[data-state="current"]')).toHaveText("Texturing 80%");
+  await expect(status.locator('li[data-state="current"]')).toHaveText("Final model 80%");
   state.progress = progress("ready");
   await expect(status).toHaveAttribute("data-step", "ready");
   await expect(status).toHaveText("Ready");

@@ -498,10 +498,19 @@ def direct(db: Session, head: Scene, scan: SceneScan, value: s.MatchScan) -> Non
 
 
 @place_router.post("/{place_id}/observations", dependencies=operator, status_code=201)
-def upload_views(place_id: UUID, value: s.PlaceObservation, db: DbSession) -> s.ScanRead:
+def upload_views(
+    place_id: UUID,
+    value: s.PlaceObservation,
+    request: Request,
+    db: DbSession,
+    settings: SettingsDep,
+) -> s.ScanRead:
     views = observations(value)
     head = scene(db, place_id, lock=True)
     check_target(db, head, False)
+    owner = gate.creator(request)
+    if owner != FOUNDER_ACCOUNT_ID:
+        usage.spend(db, settings, owner, "scan")
     now = utcnow()
     device = Sensor(
         id=uuid4(),

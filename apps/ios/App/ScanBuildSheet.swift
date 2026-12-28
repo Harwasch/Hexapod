@@ -180,15 +180,14 @@
     }
   }
 
-  /// Upload → Align → Mesh → Texture, then Ready. One label under it, in words.
+  /// Upload → Align → First model → Final model, then Ready. One label under it, in words.
   @MainActor struct StepBar: View {
     let status: BuildStatus
-    private static let steps: [BuildStatus.Stage] = [.upload, .align, .mesh, .texture]
 
     var body: some View {
       VStack(alignment: .leading, spacing: 10) {
         HStack(spacing: 6) {
-          ForEach(Self.steps, id: \.rawValue) { step in
+          ForEach(status.steps, id: \.rawValue) { step in
             VStack(alignment: .leading, spacing: 6) {
               GeometryReader { geometry in
                 ZStack(alignment: .leading) {
@@ -209,13 +208,13 @@
         .accessibilityIdentifier("build.step")
     }
 
-    /// Upload the scan, line up its photos, build the 3D shape, paint the photos on.
+    /// Upload the scan, line up its photos, show a first model, then the full one.
     static func name(_ step: BuildStatus.Stage) -> String {
       switch step {
       case .upload: "Upload"
       case .align: "Align"
-      case .mesh: "Shape"
-      case .texture: "Color"
+      case .first: "First model"
+      case .final: "Final model"
       case .ready: "Ready"
       }
     }
@@ -228,7 +227,8 @@
     }
 
     private func color(_ step: BuildStatus.Stage) -> Color {
-      status.failed && step == status.stage ? HexStyle.red : HexStyle.teal
+      guard step == status.stage else { return HexStyle.teal }
+      return status.failed ? HexStyle.red : status.held ? HexStyle.amber : HexStyle.teal
     }
   }
 
