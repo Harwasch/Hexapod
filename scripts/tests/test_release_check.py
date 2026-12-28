@@ -46,6 +46,7 @@ def api(request, monkeypatch):
                     status = 404
             rows = {
                 f"/scenes/{PLACE}/sim/manifest": {"code": "sim_pending"},
+                f"/scenes/{PLACE}/activity": {"spans": [], "sensors": []},
                 "/scenes": [{"id": PLACE}],
                 "/captures": [{"id": CAPTURE}],
                 "/sites": [{"id": SITE}],

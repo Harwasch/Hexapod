@@ -106,14 +106,20 @@ class Release:
         status, places = self.rows("/scenes", "operator")
         self.say(status == 200, f"operator lists places: {status}, {len(places)} places")
         opened = Counter()
+        named = 0
         for place in places:
             for tail in PLACE_READS:
-                code, _ = self.get(f"/scenes/{place['id']}{tail}", "operator")
+                code, data = self.get(f"/scenes/{place['id']}{tail}", "operator")
                 opened[tail or "/", code] += 1
+                if tail == "/activity":
+                    named += isinstance(data, dict) and isinstance(data.get("sensors"), list)
         for (tail, code), count in sorted(opened.items()):
             # /lod answers 404 for a place with no mesh yet.
             fine = code == 200 or (tail == "/lod" and code == 404)
             self.say(fine, f"operator opens every place {tail}: {code} x{count}")
+        self.say(
+            named == len(places), f"timeline names its cameras: {named} of {len(places)} places"
+        )
         status, captures = self.rows("/captures?limit=200", "operator")
         self.say(status == 200, f"operator lists uploads: {status}, {len(captures)} uploads")
         status, sites = self.rows("/sites", "operator")
