@@ -79,9 +79,9 @@ def test_a_locked_api_with_every_place_open_passes(api, capsys):
 
 @pytest.mark.parametrize("api", ["/captures"], indirect=True)
 def test_a_list_open_to_strangers_fails(api, capsys):
+    assert check.main(["--api", api, "--check", "before"]) == 0
     assert check.main(["--api", api, "--check", "access"]) == 1
     assert "FAIL none key /captures: 200" in capsys.readouterr().out
-    assert check.main(["--api", api, "--check", "before"]) == 0
 
 
 @pytest.mark.parametrize(
