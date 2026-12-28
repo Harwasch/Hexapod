@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session, SessionTransaction
 from app.config import Settings
 from app.models.account import FOUNDER_ACCOUNT_ID, Account, PlaceKey
 from app.models.agent_consent import AgentConsent
-from app.models.agent_run import LIVE_STATUSES, AgentCredit, AgentRun
+from app.models.agent_run import LIVE_STATUSES, AgentCharge, AgentCredit, AgentRun
 from app.models.base import utcnow
 from app.models.scene import Scene
 from app.schemas import agent_run as s
@@ -49,6 +49,8 @@ spawn_ours: Callable[[UUID, UUID], None] | None = agent_machines.spawn_ours if m
 # Match machine.lifetime's allowance for a temporary API outage and its final save.
 BEAT_GRACE = timedelta(minutes=15)
 FINAL_SAVE = timedelta(seconds=60)
+START_TIMEOUT = timedelta(minutes=30)
+CONSENT_TEXT: dict[s.RunRoute, int] = {"ours": 1, "claude": 1, "computer": 1}
 
 
 def offered(settings: Settings, owner_id: UUID) -> bool:
@@ -65,13 +67,34 @@ def _credits(owner: UUID) -> Select[tuple[AgentCredit]]:
     )
 
 
-def options(db: Session, settings: Settings, place: Scene) -> s.RunOptions:
-    owner = place.owner_id
-    builds = (
-        None
-        if owner == FOUNDER_ACCOUNT_ID
-        else db.scalar(select(func.count()).select_from(_credits(owner).subquery()))
+def _consents(db: Session, place: Scene) -> dict[str, int]:
+    if not place.agent_enabled:
+        return {}
+    withdrawal = (
+        select(func.coalesce(func.max(AgentConsent.seq), 0))
+        .where(AgentConsent.scene_id == place.id, ~AgentConsent.enabled)
+        .correlate(None)
+        .scalar_subquery()
     )
+    rows = db.execute(
+        select(AgentConsent.route, AgentConsent.text_version, func.max(AgentConsent.seq))
+        .where(
+            AgentConsent.scene_id == place.id,
+            AgentConsent.actor_id == place.owner_id,
+            AgentConsent.enabled,
+            AgentConsent.route.is_not(None),
+            AgentConsent.seq > withdrawal,
+        )
+        .group_by(AgentConsent.route, AgentConsent.text_version)
+    )
+    return {
+        route: seq for route, version, seq in rows if route and CONSENT_TEXT.get(route) == version
+    }
+
+
+def _allowance(db: Session, settings: Settings, owner: UUID) -> int | None:
+    if owner == FOUNDER_ACCOUNT_ID:
+        return None
     used = db.scalar(
         select(func.count())
         .select_from(AgentRun)
@@ -79,15 +102,36 @@ def options(db: Session, settings: Settings, place: Scene) -> s.RunOptions:
             AgentRun.owner_id == owner,
             AgentRun.route.in_(("claude", "computer")),
             AgentRun.created_at >= utcnow() - timedelta(days=30),
+            or_(
+                AgentRun.reason.is_(None),
+                AgentRun.reason.not_in(("machine_lost", "provider_error")),
+            ),
+            select(AgentCharge.id)
+            .where(AgentCharge.run_id == AgentRun.id, money.COST > 0)
+            .exists(),
         )
     )
-    allowance = max(0, settings.agent_own_ai_runs_per_month - (used or 0))
+    return max(0, settings.agent_own_ai_runs_per_month - (used or 0))
+
+
+def options(db: Session, settings: Settings, place: Scene) -> s.RunOptions:
+    return _options(db, settings, place, _consents(db, place))
+
+
+def _options(
+    db: Session, settings: Settings, place: Scene, consents: dict[str, int]
+) -> s.RunOptions:
+    owner = place.owner_id
+    builds = (
+        None
+        if owner == FOUNDER_ACCOUNT_ID
+        else db.scalar(select(func.count()).select_from(_credits(owner).subquery()))
+    )
+    allowance = _allowance(db, settings, owner)
     common: s.Unavailable | None = None
     daily = money.daily_left(db, settings)
     if not offered(settings, owner):
         common = "not_offered"
-    elif not place.agent_enabled:
-        common = "agent_disabled"
     elif db.scalar(
         select(AgentRun.id).where(AgentRun.scene_id == place.id, AgentRun.status.in_(LIVE_STATUSES))
     ):
@@ -106,7 +150,16 @@ def options(db: Session, settings: Settings, place: Scene) -> s.RunOptions:
             (route == "claude" and machines is None) or (route == "ours" and spawn_ours is None)
         ):
             reason = "not_ready"
-        routes.append(s.RouteOption(route=route, available=not reason, reason=reason, left=left))
+        routes.append(
+            s.RouteOption(
+                route=route,
+                available=not reason,
+                reason=reason,
+                left=left,
+                consent_version=CONSENT_TEXT[route],
+                consented=route in consents,
+            )
+        )
     return s.RunOptions(options=routes)
 
 
@@ -194,7 +247,10 @@ def create(
     route = value.route
     if value.client and route != "computer":
         raise InvalidInputError("Only computer accepts a client")
-    for choice in options(db, settings, place).options:
+    consents = _consents(db, place)
+    if offered(settings, owner) and route not in consents:
+        raise ConflictError("Consent required for this route", code="consent_required")
+    for choice in _options(db, settings, place, consents).options:
         if choice.route == route and choice.reason:
             raise ConflictError("Run unavailable", code=choice.reason)
     run = AgentRun(
@@ -203,11 +259,7 @@ def create(
         owner_id=owner,
         route=route,
         cap_microusd=settings.agent_run_cap_cents * money.CENT,
-        consent_seq=db.scalar(
-            select(func.max(AgentConsent.seq)).where(
-                AgentConsent.scene_id == scene_id, AgentConsent.enabled
-            )
-        ),
+        consent_seq=consents[route],
     )
     key = None
     if route == "ours":
@@ -289,6 +341,7 @@ def claim(db: Session, settings: Settings, run: AgentRun) -> s.RunClaimed:
     if run.route != "ours" or run.status != "queued":
         raise ConflictError("Run is not queued", code=run.reason or "not_ready")
     check_enabled(db, settings, run)
+    check_start(db, run)
     key = _issue(db, run, settings)
     run.status = "starting"
     run.heartbeat_at = utcnow()
@@ -347,7 +400,10 @@ def finish(db: Session, run: AgentRun, status: str, reason: str | None) -> None:
         return
     run.status, run.reason, run.ended_at = status, reason, utcnow()
     if run.route == "claude":
-        money.bill_machine(db, run, run.ended_at, final=True)
+        # A failed launch without a sandbox or a beat used no machine time.
+        failed_launch = reason == "machine_lost" and not run.sandbox_id and not run.heartbeat_at
+        end = run.started_at if failed_launch and run.started_at else run.ended_at
+        money.bill_machine(db, run, end, final=True)
     if run.key_id:
         place_keys.revoke(db, scene_id=run.scene_id, key_id=run.key_id)
     if run.credit_id:
@@ -356,7 +412,8 @@ def finish(db: Session, run: AgentRun, status: str, reason: str | None) -> None:
             if reason == "cap_reached":
                 credit.state = "spent"
             elif credit.state == "held" or (
-                reason in ("machine_lost", "provider_error", "refusal") and run.last_version is None
+                reason in ("machine_lost", "provider_error", "refusal", "daily_cap")
+                and run.last_version is None
             ):
                 credit.state = "available"
     _after_commit(db, run)
@@ -372,6 +429,14 @@ def cancel_place(db: Session, scene_id: UUID) -> None:
         finish(db, row, "cancelled", "agent_disabled")
 
 
+def _start_expired(run: AgentRun) -> bool:
+    return (
+        run.route == "ours"
+        and run.started_at is None
+        and utcnow() - run.created_at >= START_TIMEOUT
+    )
+
+
 def check_enabled(db: Session, settings: Settings, run: AgentRun) -> None:
     place = db.get(Scene, run.scene_id)
     if (
@@ -383,6 +448,13 @@ def check_enabled(db: Session, settings: Settings, run: AgentRun) -> None:
         finish(db, run, "cancelled", "agent_disabled")
         db.commit()
         raise ConflictError("Agent disabled", code="agent_disabled")
+
+
+def check_start(db: Session, run: AgentRun) -> None:
+    if _start_expired(run):
+        finish(db, run, "failed", "machine_lost")
+        db.commit()
+        raise ConflictError("Runner did not start in time", code="machine_lost")
 
 
 def for_key(db: Session, grant: PlaceGrant, *, optional: bool = False) -> AgentRun | None:
@@ -414,18 +486,11 @@ def keep_version(db: Session, grant: PlaceGrant, version: int) -> None:
 
 
 def reserve(
-    db: Session, settings: Settings, run: AgentRun, request: s.ChargeReserve, *, commit: bool = True
+    db: Session, settings: Settings, run: AgentRun, request: s.ChargeReserve
 ) -> s.ChargeReserved:
     check_enabled(db, settings, run)
-    try:
-        answer = money.reserve(db, settings, run, request)
-    except ConflictError as exc:
-        if exc.code in ("cap_reached", "daily_cap"):
-            finish(db, run, "done", exc.code)
-            db.commit()
-        raise
-    if commit:
-        db.commit()
+    answer = money.reserve(db, settings, run, request)
+    db.commit()
     return answer
 
 
@@ -479,7 +544,7 @@ def sweep(db: Session, settings: Settings) -> None:
                 or not offered(settings, run.owner_id)
             ):
                 finish(db, run, "cancelled", "agent_disabled")
-            elif run.route == "claude" and silent >= BEAT_GRACE:
+            elif _start_expired(run) or (run.route == "claude" and silent >= BEAT_GRACE):
                 finish(db, run, "failed", "machine_lost")
             elif now - run.created_at >= timedelta(hours=settings.agent_machine_max_hours):
                 finish(db, run, "done", "max_age")
@@ -488,15 +553,18 @@ def sweep(db: Session, settings: Settings) -> None:
                     place_keys.revoke(db, scene_id=scene_id, key_id=run.key_id)
                 run.status, run.heartbeat_at = "queued", now
                 dispatch = True
+            elif run.route == "computer":
+                key = db.get(PlaceKey, run.key_id, populate_existing=True) if run.key_id else None
+                if not key or key.revoked_at:
+                    finish(db, run, "cancelled", "cancelled")
+                elif key.expires_at <= now:
+                    finish(db, run, "done", "max_age")
             elif (
-                run.route != "claude"
-                and run.status != "queued"
+                run.route == "ours"
+                and run.started_at
                 and silent >= timedelta(minutes=settings.agent_machine_idle_min)
             ):
-                if run.route == "ours" or run.status == "starting":
-                    finish(db, run, "failed", "machine_lost")
-                else:
-                    finish(db, run, "paused", "idle")
+                finish(db, run, "failed", "machine_lost")
             db.commit()
             if dispatch:
                 _spawn(scene_id, run_id)

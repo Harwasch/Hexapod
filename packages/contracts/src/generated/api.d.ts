@@ -6042,12 +6042,16 @@ export interface components {
         AgentSwitch: {
             /** Enabled */
             enabled: boolean;
+            /** Route */
+            route?: ("ours" | "claude" | "computer") | null;
             /**
              * Source
              * @default api
              * @enum {string}
              */
             source?: "simulator" | "web" | "api";
+            /** Textversion */
+            textVersion?: number | null;
         };
         /**
          * AlignmentCapRead
@@ -14952,10 +14956,14 @@ export interface components {
         RouteOption: {
             /** Available */
             available: boolean;
+            /** Consented */
+            consented: boolean;
+            /** Consentversion */
+            consentVersion: number;
             /** Left */
             left?: number | null;
             /** Reason */
-            reason?: ("not_offered" | "plan_required" | "allowance_used" | "agent_disabled" | "run_live" | "daily_cap" | "not_ready") | null;
+            reason?: ("not_offered" | "plan_required" | "allowance_used" | "run_live" | "daily_cap" | "not_ready") | null;
             /**
              * Route
              * @enum {string}

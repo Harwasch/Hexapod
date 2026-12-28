@@ -3,8 +3,9 @@
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import AwareDatetime, Field, StrictBool, model_validator
+from pydantic import AwareDatetime, Field, StrictBool, StrictInt, model_validator
 
+from app.schemas import modeling
 from app.schemas.base import CamelModel
 
 RunRoute = Literal["ours", "claude", "computer"]
@@ -30,16 +31,28 @@ Unavailable = Literal[
     "not_offered",
     "plan_required",
     "allowance_used",
-    "agent_disabled",
     "run_live",
     "daily_cap",
     "not_ready",
 ]
 
 
+class AgentSwitch(modeling.AgentSwitch):
+    route: RunRoute | None = None
+    text_version: StrictInt | None = None
+
+    @model_validator(mode="after")
+    def consent(self) -> Self:
+        if (self.route is None) != (self.text_version is None) or (self.route and not self.enabled):
+            raise ValueError("Supply route and textVersion together only when enabling")
+        return self
+
+
 class RouteOption(CamelModel):
     route: RunRoute
     available: bool
+    consent_version: int
+    consented: bool
     reason: Unavailable | None = None
     #: Paid builds left for `ours`, this month's allowance left for the others. Null: unlimited.
     left: int | None = Field(default=None, ge=0)

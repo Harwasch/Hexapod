@@ -195,6 +195,7 @@ def runner_state(
             raise ConflictError("Sandbox changed", code="machine_lost")
         run.sandbox_id = value.sandbox_id
     if value.status == "running":
+        agent_runs.check_start(db, run)
         run.started_at = run.started_at or utcnow()
         run.heartbeat_at, run.status = utcnow(), "running"
     else:
