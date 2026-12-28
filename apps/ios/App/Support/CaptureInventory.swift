@@ -114,19 +114,19 @@ enum CaptureInventory {
     guard !names.isEmpty else { return nil }
     let manifest: CaptureManifest?
     if names.contains("manifest.json") {
-      manifest = try validate(directory)
+      manifest = capture.freed ? try ScanMetadata.manifest(directory) : try validate(directory)
     } else {
       // Only a frozen area can be a legitimate local-only job.
       guard capture.frozenArea, names.contains("frames.jsonl") else { throw CaptureError.incomplete }
       manifest = nil
     }
-    if let manifest {
+    if let manifest, !capture.freed {
       guard (manifest.mode == "model") == capture.isModel,
         (manifest.video != nil) == capture.hasVideo,
         (manifest.engine == "area") == capture.frozenArea else { throw CaptureError.invalidFile }
     }
-    if capture.frozenArea { _ = try AreaInventory.load(directory) }
-    if names.contains("session.jsonl"),
+    if capture.frozenArea, !capture.freed { _ = try AreaInventory.load(directory) }
+    if names.contains("session.jsonl"), !capture.freed,
       manifest?.files.contains(where: { $0.path == "session.jsonl" }) == true
         || !SessionJournal.replayOmitted(in: directory) {
       try SessionJournal.read(in: directory) { _ in }
@@ -166,6 +166,21 @@ enum CaptureInventory {
     }
     NSLog("Scan %@ isolated: %@", capture.id, ModelDiagnostics.reason(error))
     return LocalCapture(directory: location, upload: nil, quarantined: true)
+  }
+
+  /// The one step that lets a scan's raw files go. The archive the server measured must
+  /// be the finished upload on disk now, not the one the pass started with.
+  static func markStored(_ capture: LocalCapture, as stored: StoredScan) throws {
+    try lock.withLock {
+      let upload = try UploadState.load(from: capture.uploadDirectory.appendingPathComponent("upload.json"))
+      guard upload.uploadComplete, upload.archiveIncomplete != true, upload.totalBytes == stored.bytes,
+        upload.captureID.flatMap(UUID.init(uuidString:)) == stored.captureID,
+        !CloudRefineIntent.pending(for: capture), !RecordingDirectories.shared.contains(capture.directory)
+      else { throw UploadError.changedArchive }
+      _ = try ScanMetadata.manifest(capture.directory)
+      try JSONEncoder().encode(stored).write(
+        to: capture.directory.appendingPathComponent(StoredScan.file), options: .atomic)
+    }
   }
 
   // Serialize the upload.json rename with inspect(), which would otherwise

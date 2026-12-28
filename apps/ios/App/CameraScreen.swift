@@ -162,7 +162,7 @@ private typealias CameraStyle = HexStyle
       }
       if let directory = model.savedCapture {
         let capture = LocalCapture(directory: directory, upload: nil)
-        if capture.canTrainSplat {
+        if capture.canTrainSplat || (capture.freed && !capture.isModel) {
           ScanBuildSheet(capture: capture, siteName: model.siteName, siteID: model.siteID,
             focus: model.viewCentre, onSettings: onSettings, onSite: { showSites = true },
             resume: model.resumeScan, close: model.dismissCapture,

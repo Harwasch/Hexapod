@@ -254,7 +254,8 @@ protocol ModelRebuilding: Sendable {
 
   private func enqueue(_ directory: URL, engine: ModelEngine, start: String) {
     let id = directory.lastPathComponent
-    guard enabled, jobs[id] == nil, FileManager.default.fileExists(atPath: directory.path) else { return }
+    guard enabled, jobs[id] == nil, FileManager.default.fileExists(atPath: directory.path),
+      StoredScan.read(directory) == nil else { return }
     let files = ScanSidecars(capture: directory)
     directories[id] = directory
     var job = ModelJob(
