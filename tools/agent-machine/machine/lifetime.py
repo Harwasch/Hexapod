@@ -1,0 +1,133 @@
+"""Only the reason for stopping crosses the terminal boundary."""
+
+import asyncio
+import contextlib
+import time
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+
+import aiohttp
+
+from machine.work import save
+
+SAVE_INTERVAL = 300
+BEAT_INTERVAL = 30
+# Modal can kill the entrypoint at the configured deadline, even during an upload.
+FINAL_SAVE_BUDGET = 60
+
+
+class PlanLimit:
+    """Match across reads and terminal colour changes without retaining a transcript."""
+
+    phrases = (
+        "you've hit your limit",
+        "you've hit your session limit",
+        "you've hit your weekly limit",
+        "you've hit your usage limit",
+        "you've reached your usage limit",
+        "you've reached your session limit",
+        "you've reached your plan limit",
+        "claude usage limit reached",
+        "claude ai usage limit reached",
+        "plan usage limit reached",
+    )
+    prefixes = frozenset(phrase[:i] for phrase in phrases for i in range(1, len(phrase) + 1))
+
+    def __init__(self) -> None:
+        self.prefix = ""
+        self.escape = ""
+
+    def detected(self, data: str) -> bool:
+        for char in data.lower().replace("\u2019", "'"):
+            if char == "\x1b":
+                self.escape = "start"
+            elif self.escape == "start":
+                self.escape = "csi" if char == "[" else ""
+            elif self.escape == "csi":
+                if "@" <= char <= "~":
+                    self.escape = ""
+            else:
+                self.prefix += char
+                while self.prefix and self.prefix not in self.prefixes:
+                    self.prefix = self.prefix[1:]
+                if self.prefix in self.phrases:
+                    return True
+        return False
+
+
+@dataclass
+class Lifetime:
+    idle: int
+    age: int
+    started: float = field(default_factory=time.monotonic)
+    last_input: float = field(init=False)
+    ended: asyncio.Event = field(default_factory=asyncio.Event)
+    reason: str | None = None
+
+    def __post_init__(self) -> None:
+        self.last_input = self.started
+
+    def stop(self, reason: str) -> None:
+        if not self.ended.is_set():
+            self.reason = reason
+            self.ended.set()
+
+    def check(self, now: float) -> None:
+        if now >= self.started + self.age - FINAL_SAVE_BUDGET:
+            self.stop("max_age")
+        elif now >= self.last_input + self.idle:
+            self.stop("idle")
+
+
+async def beat(client: aiohttp.ClientSession, kit: Mapping[str, str], reason: str | None) -> bool:
+    base = kit["WORLDOPS_URL"].rstrip("/").removesuffix("/mcp")
+    if not base.endswith("/api/v1"):
+        base += "/api/v1"
+    body = {"state": "running"} if reason is None else {"state": "paused", "reason": reason}
+    async with client.post(
+        base + "/agent/run/beat",
+        headers={"Authorization": "Bearer " + kit["WORLDOPS_PLACE_KEY"]},
+        json=body,
+        allow_redirects=False,
+        timeout=aiohttp.ClientTimeout(total=5),
+    ) as response:
+        if response.status in (401, 403, 404):
+            return True
+        response.raise_for_status()
+        return bool((await response.json())["stop"])
+
+
+async def supervise(
+    life: Lifetime,
+    kit: Mapping[str, str],
+    report: Callable[[str | None], Awaitable[bool]],
+    close_terminal: Callable[[], Awaitable[None]],
+) -> None:
+    next_save = life.started + SAVE_INTERVAL
+    next_beat = life.started
+    upload: asyncio.Task[bool] | None = None
+    try:
+        while not life.ended.is_set():
+            now = time.monotonic()
+            life.check(now)
+            if life.ended.is_set():
+                break
+            if now >= next_beat:
+                if await report(None):
+                    life.stop("cancelled")
+                    break
+                next_beat = now + BEAT_INTERVAL
+            if now >= next_save and (upload is None or upload.done()):
+                upload = asyncio.create_task(asyncio.to_thread(save, kit))
+                next_save = now + SAVE_INTERVAL
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(life.ended.wait(), timeout=1)
+    except (aiohttp.ClientError, TimeoutError, ValueError, KeyError):
+        life.stop("machine_lost")
+    finally:
+        await close_terminal()
+        if upload is not None:
+            await upload
+        saved = await asyncio.to_thread(save, kit)
+        if life.reason and life.reason != "cancelled":
+            await report(life.reason if saved else "machine_lost")
