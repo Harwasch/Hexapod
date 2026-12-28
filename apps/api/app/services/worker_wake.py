@@ -180,6 +180,16 @@ def after_cancel(
     return wake
 
 
+def after_purge(settings: Settings | None = None) -> Wake | None:
+    """Start the stopped worker machines after builds were deleted or stopped by a purge:
+    their volume still holds the files (`app/worker/disk.py`), whichever runner builds use.
+    One that is up looks on its next pass. Never raises."""
+    resolved = settings or get_settings()
+    if resolved.build_runner == "modal":
+        build_dispatch.spawn(resolved, reason="reap")
+    return wake_workers(resolved)
+
+
 def start_soon(settings: Settings) -> None:
     """`after_cancel` on a thread of its own, for a route whose answer is an error: FastAPI
     runs no background task then. For work that is not a job, such as a physics scene, which

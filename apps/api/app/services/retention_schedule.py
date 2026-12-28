@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.models.account import FOUNDER_ACCOUNT_ID
-from app.services import captures, full_delete, place_retention
+from app.services import captures, full_delete, place_retention, worker_wake
 from app.storage import ObjectStorage, get_public_storage
 from app.storage.factory import get_storage
 
@@ -62,6 +62,9 @@ def sweep(
         return counts
     counts["liveRounds"] = full_delete.purge_rounds(db, buckets)
     db.commit()
+    if counts.get("waiting") or counts.get("builds"):
+        # It cancels the remote calls of a stopped build, and drops a deleted one's files.
+        worker_wake.after_purge()
     # Commits one locked batch. Needs the configured bucket to abort multiparts.
     counts["expiredUploads"] = captures.expire_stale_uploads(db, get_storage(), limit=10_000)
     return counts

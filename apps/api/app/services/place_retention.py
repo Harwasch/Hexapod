@@ -68,7 +68,8 @@ def restore_scan(db: Session, place: Scene, scan: SceneScan, now: datetime | Non
 
 
 def visit_elements(db: Session, scene_id: object, sensor: object) -> list[str]:
-    prefixes = (f"kf:{sensor}:%", f"mesh:{sensor}:%", f"tile:kf:{sensor}:%")
+    # Every id whose publisher is this sensor (scene_history.publisher).
+    prefixes = (f"kf:{sensor}:%", f"mesh:{sensor}:%", f"tile:kf:{sensor}:%", f"real:{sensor}:%")
     return list(
         db.scalars(
             select(Revision.element_id)
@@ -93,15 +94,16 @@ def purge(
 
     Read-only unless write. The caller commits. Places go with everything
     they own (ON DELETE CASCADE). A visit takes its own keyframes, mesh
-    chunks, per-keyframe tiles, their preview bytes and its sensor. Shared
+    chunks, per-keyframe tiles, finished models, their preview bytes and its sensor. Shared
     elements (tile:place, agent, library) stay: their evidence lists name
     the visit but are not owned by it.
 
     With `stores`, a purged place also loses every file of its uploads and
     builds, and gets a DeletionReceipt (services/full_delete.py). Purging a
     place without its stores leaves its files behind, so production always
-    passes them (scripts/purge_deleted.py). `keep_owner` leaves one account's
-    deleted places and visits alone, however old.
+    passes them (scripts/purge_deleted.py). One whose build still runs is left for the
+    next pass (counted as `waiting`). `keep_owner` leaves one account's deleted places
+    and visits alone, however old.
     """
     cutoff = (now or utcnow()) - RETENTION
     # A cascade must never shorten a child's own recovery window, even
@@ -122,18 +124,42 @@ def purge(
         kept = select(Scene.id).where(Scene.owner_id == keep_owner)
         visits = visits.where(SceneScan.scene_id.not_in(kept))
     scans = list(db.scalars(visits.with_for_update() if write else visits))
+    waiting = builds = 0
+    if write and stores:
+        at = now or utcnow()
+
+        def ready(gone: Sequence[SceneScan]) -> bool:
+            nonlocal waiting, builds
+            captures = full_delete.scan_captures(db, gone)
+            if not full_delete.quiet(db, captures, at):
+                waiting += 1
+                return False
+            builds += len(full_delete.builds(db, captures))
+            return True
+
+        places = [p for p in places if ready(full_delete.place_scans(db, p.id))]
+        scans = [scan for scan in scans if ready([scan])]
     counts = {"places": len(places), "scans": len(scans), "elements": 0}
+    if waiting:
+        counts["waiting"] = waiting
+    if builds:
+        counts["builds"] = builds
     for scan in scans:
         ids = visit_elements(db, scan.scene_id, scan.sensor_id) if scan.sensor_id else []
         counts["elements"] += len(ids)
         if not write:
             continue
-        if ids:
-            versions = select(Revision.version).where(
-                Revision.scene_id == scan.scene_id, Revision.element_id.in_(ids)
+        versions = list(
+            db.scalars(
+                select(Revision.version).where(
+                    Revision.scene_id == scan.scene_id, Revision.element_id.in_(ids)
+                )
             )
+        )
+        copies = full_delete.scan_copies(db, scan, versions, stores) if stores else set()
+        if ids:
             # Rows now, a model's object once the caller commits.
-            blob_store.delete_previews(db, scan.scene_id, list(db.scalars(versions)))
+            blob_store.delete_previews(db, scan.scene_id, versions)
             db.execute(
                 delete(Element).where(Element.scene_id == scan.scene_id, Element.id.in_(ids))
             )
@@ -145,10 +171,10 @@ def purge(
         if stores:
             owner = db.scalar(select(Scene.owner_id).where(Scene.id == scan.scene_id))
             receipt = full_delete.purge_scan_upload(
-                db, scan, stores, owner or FOUNDER_ACCOUNT_ID, now
+                db, scan, stores, owner or FOUNDER_ACCOUNT_ID, now, copies
             )
-            if receipt is not None:
-                counts["objects"] = counts.get("objects", 0) + receipt.counts.get("objects", 0)
+            for name in ("objects", "objectsRemaining"):
+                counts[name] = counts.get(name, 0) + receipt.counts.get(name, 0)
         sensor = db.get(Sensor, scan.sensor_id) if scan.sensor_id else None
         db.delete(scan)
         db.flush()
@@ -164,8 +190,9 @@ def purge(
             agent_runs.cancel_place(db, place.id)
         if stores:
             receipts = full_delete.purge_places(db, places, stores, now)
-            counts["objects"] = sum(r.counts.get("objects", 0) for r in receipts)
-            counts["objectsRemaining"] = sum(r.counts.get("objectsRemaining", 0) for r in receipts)
+            for name in ("objects", "objectsRemaining"):
+                swept = sum(r.counts.get(name, 0) for r in receipts)
+                counts[name] = counts.get(name, 0) + swept
         for place in places:
             db.delete(place)
         db.flush()
