@@ -12,6 +12,8 @@ from .money import CORES, GIB, LIMIT
 from .providers import Call, Image
 
 KIT = Path("/opt/agent-kit")
+#: Outlives the work deadline by the final save.
+SAVE = 120
 TEXT_LIMIT = 16_384
 IMAGE_LIMIT = 3 * 1024 * 1024
 
@@ -73,7 +75,7 @@ async def create(app: modal.App, url: str, storage: str, place_key: str) -> moda
         app=app,
         image=sandbox_image(),
         workdir="/work",
-        timeout=LIMIT,
+        timeout=LIMIT + SAVE,
         cpu=(CORES, CORES),
         memory=(GIB * 1024, GIB * 1024),
         env={"WORLDOPS_URL": url, "WORLDOPS_PLACE_KEY": place_key},

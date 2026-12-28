@@ -988,3 +988,59 @@ def test_continuation_keeps_reasoning_and_text(model: str) -> None:
     assert second[: len(first)] == first
     assert signature in json.dumps(second) and "working on the oak" in json.dumps(second)
     assert second[-1]["role"] == "user" and "Continue" in second[-1]["content"]
+
+
+@pytest.mark.parametrize("wire", ["", None])
+def test_finish_without_arguments_ends_the_stage(wire: str | None) -> None:
+    # The wire carries no JSON for a tool without arguments, not "{}".
+    f = Fakes()
+    raw = stream(FINISH).content
+    delta = b'"partial_json": "{}"'
+    assert delta in raw
+    if wire is None:
+        lines = raw.split(b"\n\n")
+        raw = b"\n\n".join(line for line in lines if delta not in line)
+    else:
+        raw = raw.replace(delta, b'"partial_json": ""')
+    f.failures = [httpx2.Response(200, headers={"Content-Type": "text/event-stream"}, content=raw)]
+    assert asyncio.run(f.start()) is None
+    assert [r["model"] for r in f.sent] == [OPUS, ASTRA]
+
+
+def test_thinking_cut_off_at_the_limit_is_not_replayed() -> None:
+    # Its signature arrives last, so the API would refuse an unfinished block.
+    from anthropic.types import Message
+
+    from runner.providers import CONTINUE, Opus
+
+    model = Opus(MagicMock())
+    before = model.history
+    model.reply = Message.model_validate(
+        {
+            "id": "msg",
+            "type": "message",
+            "role": "assistant",
+            "model": OPUS,
+            "content": [{"type": "thinking", "thinking": "", "signature": ""}],
+            "stop_reason": "max_tokens",
+            "stop_sequence": None,
+            "usage": {"input_tokens": 1, "output_tokens": 8000},
+        }
+    )
+    assert model.truncated()
+    assert model.history == (*before, {"role": "user", "content": CONTINUE})
+
+
+def test_a_long_answer_uses_up_no_retry_time(clock: Clock, monkeypatch: pytest.MonkeyPatch) -> None:
+    from runner.providers import Opus
+
+    f = Fakes()
+    f.failures = [500]
+    send = Opus.send
+
+    async def slow(self: Opus, limit: int) -> object:
+        clock.time += 11 * 60
+        return await send(self, limit)
+
+    monkeypatch.setattr(Opus, "send", slow)
+    assert asyncio.run(f.start()) is None

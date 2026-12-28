@@ -72,7 +72,7 @@ def test_only_kit_files_and_place_key_cross_boundary(
     assert options["env"] == {"WORLDOPS_PLACE_KEY": key, "WORLDOPS_URL": url}
     assert options["secrets"] == [] and options["include_oidc_identity_token"] is False
     assert "volumes" not in options and "encrypted_ports" not in options
-    assert options["timeout"] == 5400 and options["workdir"] == "/work"
+    assert options["timeout"] == 5400 + 120 and options["workdir"] == "/work"
     base.apt_install.assert_called_once_with("blender", "git", "npm")
     assert "three" in str(base.run_commands.call_args_list)
     assert "pip install /opt/agent-kit" in str(base.run_commands.call_args_list)

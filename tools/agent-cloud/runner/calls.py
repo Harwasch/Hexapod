@@ -15,6 +15,8 @@ from .providers import Astra, Opus
 
 type Model = Opus | Astra
 WINDOW = 10 * 60
+#: One answer of 32,000 tokens can take longer than the retry window.
+ANSWER = 20 * 60
 
 
 def retry_after(exc: Exception) -> float | None:
@@ -81,10 +83,8 @@ async def paid(api: RunAPI, model: Model, count: int, floor: int) -> bool:
             # A newer server price can invalidate the local estimate.
             await api.settle(charge, Usage(0, 0).units())
             return False
-        if backoff is None:
-            backoff = retry.Backoff(WINDOW)
         try:
-            async with asyncio.timeout(backoff.deadline - retry.now()):
+            async with asyncio.timeout(ANSWER):
                 actual = (await model.send(limit)).units()
         except asyncio.CancelledError:
             await api.settle(charge, None)
@@ -94,6 +94,8 @@ async def paid(api: RunAPI, model: Model, count: int, floor: int) -> bool:
                 exc.status_code in {429, 529}
             )
             await api.settle(charge, Usage(0, 0).units() if rejected else None)
+            # The window runs from the first failure, not from the start of a long answer.
+            backoff = backoff or retry.Backoff(WINDOW)
             await pause(backoff, exc)
         else:
             await api.settle(charge, actual)

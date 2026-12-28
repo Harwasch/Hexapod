@@ -133,8 +133,10 @@ class Opus:
         if self.reply.stop_reason != "max_tokens":
             return False
         # Incomplete tool blocks cannot be replayed or executed. Retry from the
-        # last complete prefix. Plain text can be continued with a user message.
-        if not any(b.type == "tool_use" for b in self.reply.content) and self.reply.content:
+        # last complete prefix. So must thinking cut off before its signature. Text can
+        # be continued with a user message.
+        blocks = self.reply.content
+        if blocks and blocks[-1].type == "text" and all(b.type != "tool_use" for b in blocks):
             self.history += (self.reply.to_param(),)
         self.prompt(CONTINUE)
         return True
@@ -150,9 +152,9 @@ class Opus:
             if block.type != "tool_use":
                 continue
             complete = True
-            if i in self.fragments:
+            if wire := "".join(self.fragments.get(i, [])):  # Empty for a tool with no arguments.
                 try:
-                    complete = json.loads("".join(self.fragments[i])) == block.input
+                    complete = json.loads(wire) == block.input
                 except ValueError:
                     complete = False
             result.append(Call(block.id, block.name, block.input, complete))
