@@ -126,6 +126,22 @@ def check_join_site(db: Session, site_id: uuid.UUID) -> None:
         )
 
 
+def check_scan_run(db: Session, place: Scene | None, capture_id: uuid.UUID) -> None:
+    """Before a run of a scan's archive: hold a phone place to the phone key's rules.
+
+    They are for what the phone key uploaded. A person signed in on the phone uploads as
+    themselves, with no origin, and the gate has already checked that the place and the
+    capture are theirs; epochs.requested_site keeps their run to their own sites.
+    """
+    if place is None or not place.phone_owned:
+        return
+    row = db.get(Capture, capture_id)
+    signed_in = row is not None and not (row.metadata_ or {}).get("origin")
+    if row is not None and signed_in and row.owner_id == place.owner_id:
+        return
+    check_run(db, capture(db, capture_id))
+
+
 def check_run(db: Session, capture: Capture) -> None:
     """A run the phone key starts goes into a site the key may still join.
 

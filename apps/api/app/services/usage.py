@@ -56,13 +56,18 @@ def spend(
     if (used or 0) >= limit_of(settings, kind):
         raise RateLimited(_retry_after(db, owner_id, kind))
     if new_place:
-        places = db.scalar(
-            select(func.count()).where(Scene.owner_id == owner_id, Scene.deleted_at.is_(None))
-        )
-        if (places or 0) >= settings.customer_max_places:
-            raise RateLimited(24 * 3600)
+        admit_new_place(db, settings, owner_id)
     db.add(UsageEvent(owner_id=owner_id, kind=kind))
     db.flush()
+
+
+def admit_new_place(db: Session, settings: Settings, owner_id: uuid.UUID) -> None:
+    """How many places one customer keeps at once, checked before another is made."""
+    places = db.scalar(
+        select(func.count()).where(Scene.owner_id == owner_id, Scene.deleted_at.is_(None))
+    )
+    if (places or 0) >= settings.customer_max_places:
+        raise RateLimited(24 * 3600)
 
 
 def admit_new_account(db: Session, settings: Settings) -> None:

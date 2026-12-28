@@ -546,13 +546,23 @@ NO_STORE = {"Cache-Control": "no-store"}
 
 
 @place_router.post("/pairing", dependencies=operator, status_code=201)
-def new_paired_place(value: s.PairingCreate, db: DbSession, response: Response) -> s.PairingRead:
+def new_paired_place(
+    value: s.PairingCreate,
+    request: Request,
+    db: DbSession,
+    settings: SettingsDep,
+    response: Response,
+) -> s.PairingRead:
     """A new, empty phone place and a code to pair a phone with it.
 
     The first phone visit sets the place's frame. Phone-owned, so the phone key
     can join it; the daily new-place budget is not charged (the operator made it).
+    A signed-in customer's place is theirs, and counts toward how many they may keep.
     """
-    place = Scene(id=uuid4(), name=value.name, phone_owned=True)
+    owner = gate.creator(request)
+    if owner != FOUNDER_ACCOUNT_ID:
+        usage.admit_new_place(db, settings, owner)
+    place = Scene(id=uuid4(), name=value.name, phone_owned=True, owner_id=owner)
     db.add(place)
     db.flush()
     code, expires = place_pairing.issue(db, place)
@@ -581,6 +591,9 @@ def redeem_pairing(value: s.PairingRedeem, request: Request, db: DbSession) -> s
     # A hidden place must not disclose its UUID through a scene lookup error.
     place = db.get(Scene, place_id, populate_existing=True)
     if place is None or place.deleted_at is not None or not place.phone_owned:
+        raise NotFoundError("pairing", "code")
+    if place.owner_id != gate.creator(request):
+        # Another account's code: nothing is committed, so it stays good for its owner.
         raise NotFoundError("pairing", "code")
     if device:
         browser_pairing.remember(db, device, place.id, paired=True)

@@ -107,8 +107,9 @@ def improve(
         raise ConflictError(f"Over the ${cap:g} per-job cost cap")
     capture_bundles.completed_capture(db, cid)
     place = db.get(Scene, scan.scene_id)
+    phone_access.check_scan_run(db, place, cid)
     if place and place.phone_owned:
-        phone_access.check_run(db, phone_access.controlled_capture(db, cid, scan.device_hash))
+        phone_access.check_bound(db, cid, scan.device_hash)
     if db.scalar(select(Job.id).where(Job.capture_id == cid, Job.status.in_(jobs.ACTIVE_STATUSES))):
         raise ConflictError("Build in progress")
     focus = capture_focus(scan, value.focus) if value.focus is not None else None

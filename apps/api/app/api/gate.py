@@ -183,6 +183,11 @@ CUSTOMER_ROUTES = [
     ("POST", _SCAN + "/improve"),
     ("DELETE", _SCENE + "/scans/{scan_id}"),
     ("POST", _SCENE + "/scans/{scan_id}/restore"),
+    # "New place" and its phone code. A code names no place in the path, so redeeming one
+    # checks the owner itself (places.redeem_pairing).
+    ("POST", V1 + "/places/pairing"),
+    ("POST", V1 + "/places/pairing/redeem"),
+    ("POST", _PLACE + "/pairing"),
     ("GET", _PLACE + "/scenes"),
     ("GET", _PLACE + "/lod"),
     ("PATCH", _PLACE),
