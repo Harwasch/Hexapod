@@ -1,7 +1,7 @@
 """Check that a release kept every existing place open, and shut to strangers.
 
 Dispatch-only (.github/workflows/phone-smoke.yml, check = before or access); stdlib only.
-before and access only read: no scan, upload, job or report is created. The log is public, so it prints
+before, access and models only read: no scan, upload, job or report is created. The log is public, so it prints
 counts and statuses, never a name, id, URL or response body.
 
 before   counts what the operator key can open, to compare with after the release.
@@ -12,9 +12,13 @@ web      every public page of the website answers with its own scripts, the live
          its own address, old links to it still arrive, and no page of the website names it.
 sim      opens each place's robot physics as the Simulator does, which queues the conversion
          of a place that has none, and says how each came out.
+models   downloads every finished model shown, whole, as the 3D view does, and prints one
+         checksum of them all: the same before and after their files move is no change.
 """
 
 import argparse
+import hashlib
+import http.client
 import json
 import os
 import re
@@ -213,6 +217,41 @@ class Release:
         seen["still converting"] += len(waiting)
         self.say(seen["200 ready"] > 0, f"robot physics of {len(places)} places: {dict(+seen)}")
 
+    def model(self, path):
+        """(status, bytes) of one whole file."""
+        request = urllib.request.Request(self.base + path)
+        request.add_header("Authorization", "Bearer " + self.keys["operator"])
+        try:
+            with self.opener.open(request, timeout=120) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, b""
+        except (OSError, http.client.HTTPException):
+            return 0, b""
+
+    def models(self):
+        _, places = self.rows("/scenes", "operator")
+        seen, size, digest = Counter(), 0, hashlib.sha256()
+        for place in sorted(places, key=lambda p: p["id"]):
+            status, data = self.get(f"/scenes/{place['id']}/snapshot", "operator")
+            if status != 200:
+                seen[f"place {status}"] += 1
+                continue
+            shown = [e["version"] for e in data["elements"] if e.get("className") == "mesh-lod"]
+            for version in sorted(shown):
+                status, content = self.model(f"/scenes/{place['id']}/previews/{version}")
+                # A GLB's header states its own length.
+                whole = content[:4] == b"glTF" and int.from_bytes(content[8:12], "little") == len(
+                    content
+                )
+                seen["whole" if status == 200 and whole else f"broken {status}"] += 1
+                size += len(content)
+                digest.update(hashlib.sha256(content).digest())
+        self.say(
+            set(seen) == {"whole"},
+            f"models shown: {dict(seen)}, {size / 1e6:.1f} MB, checksum {digest.hexdigest()[:16]}",
+        )
+
     def access(self, captures):
         for who in ("none", "made-up"):
             for path in SHUT:
@@ -230,7 +269,9 @@ class Release:
         by_id["sites /"] = [f"/sites/{site['id']}" for site in sites]
         self.refused("none", by_id, {401})
         for tail in ("", "/model.glb", "/splat.ply"):
-            seen = Counter(self.get(f"/captures/{c['id']}{tail}", "phone")[0] for c in captures[:40])
+            seen = Counter(
+                self.get(f"/captures/{c['id']}{tail}", "phone")[0] for c in captures[:40]
+            )
             # An upload with no finished build of that kind answers 404 or 409.
             allowed = {200, 302, 303, 307, 404, 409}
             if not tail:
@@ -255,7 +296,9 @@ class Release:
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--api", required=True)
-    parser.add_argument("--check", choices=("before", "access", "web", "sim"), required=True)
+    parser.add_argument(
+        "--check", choices=("before", "access", "web", "sim", "models"), required=True
+    )
     parser.add_argument("--web", default=WEB)
     parser.add_argument("--globe", default=GLOBE)
     args = parser.parse_args(argv)
@@ -272,6 +315,9 @@ def main(argv=None):
         return int(release.failed)
     if args.check == "sim":
         release.sim()
+        return int(release.failed)
+    if args.check == "models":
+        release.models()
         return int(release.failed)
     captures = release.places()
     if args.check == "access":
