@@ -9,7 +9,7 @@ import modal
 from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
 
-from runner.api import RunAPI
+from runner.api import API_WINDOW, RunAPI
 from runner.loop import run
 from runner.money import LIMIT
 from runner.sandbox import create, host, with_kit
@@ -26,7 +26,8 @@ image = with_kit(
 @app.function(
     image=image,
     secrets=[modal.Secret.from_name("agent-runner")],
-    timeout=LIMIT + 120,
+    # Leave time for claim and cleanup retries outside the 90-minute work deadline.
+    timeout=LIMIT + 3 * API_WINDOW + 120,
     retries=0,
     single_use_containers=True,
 )

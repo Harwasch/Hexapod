@@ -14,9 +14,34 @@ import pytest
 from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
 
-from runner import loop
+from runner import loop, retry
 from runner.api import Json, RunAPI
 from runner.money import ASTRA, LIMIT, OPUS, worst_case
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.time = 0.0
+        self.waiting = asyncio.Event()
+        self.waits: list[float] = []
+
+    def now(self) -> float:
+        return self.time
+
+    async def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        self.time += seconds
+        self.waiting.set()
+        await asyncio.sleep(0)
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    fake = Clock()
+    monkeypatch.setattr(retry, "now", fake.now)
+    monkeypatch.setattr(retry, "sleep", fake.sleep)
+    return fake
+
 
 FINISH: tuple[str, Json] = ("finish", {})
 PROPOSE = ("shell", {"command": "worldops propose"})
@@ -69,7 +94,7 @@ def stream(action: Action, *, full: bool = False) -> httpx2.Response:
     event(
         "message_delta",
         delta={"stop_reason": "refusal" if name == "refuse" else "tool_use", "stop_sequence": None},
-        usage={"output_tokens": 8192 if full else 19},
+        usage={"output_tokens": 32_000 if full else 19},
     )
     event("message_stop")
     text = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
@@ -132,16 +157,16 @@ def response(action: Action) -> httpx2.Response:
     )
 
 
-MACHINE_HOLD = 700_000
+MACHINE_HOLD = 79_320
 
 
 def price(provider: str, units: Json) -> int:
-    # Deliberately synthetic rates. Only the mock API knows them.
+    # Mirror the service to check the preflight against the actual reservation.
     if provider == "modal":
-        return MACHINE_HOLD if units["coreSeconds"] == 10_800 else int(units["coreSeconds"]) * 50
+        return MACHINE_HOLD if units["coreSeconds"] == 1200 else int(units["coreSeconds"]) * 50
     return int(
         5 * units["cacheWriteTokens"]
-        + 8 * units["inputTokens"]
+        + (4 if provider == "anthropic" else 8) * units["inputTokens"]
         + units["cacheReadTokens"]
         + (20 if provider == "anthropic" else 40) * units["outputTokens"]
     )
@@ -156,6 +181,10 @@ class Fakes:
         self.claim_denied = False
         self.revoked = 0
         self.rotate_on_launch = False
+        self.outages: dict[str, list[int]] = {}
+        self.failures: list[int | httpx2.Response] = []
+        self.retry_after = "0"
+        self.count_errors = 0
         self.drop_reply = False
         self.claims = 0
         self.cap = 0
@@ -185,6 +214,8 @@ class Fakes:
     async def execute(self, *args: str, **kwargs: object) -> SimpleNamespace:
         command = args[4] if args[0] == "bash" else args[-1]
         self.commands.append(command)
+        if command == "worldops save":
+            self.events.append("save")
         for _ in range(command.count("worldops propose")):
             self.judges += 1
             self.version += int(self.judges in self.gains)
@@ -204,6 +235,12 @@ class Fakes:
         key = "fake-service" if path.startswith(self.path + "/") else "fake-place"
         assert req.headers["authorization"] == f"Bearer {key}"
         assert b"Microusd" not in req.content
+        route = "settle" if req.method == "PATCH" else path.split("/")[-1]
+        if self.outages.get(route):
+            status = self.outages[route].pop(0)
+            if status == 0:
+                raise httpx2.ReadTimeout("lost")
+            return httpx2.Response(status, json={"code": "not_ready"})
         if path == self.path + "/claim":
             self.claims += 1
             assert req.method == "POST" and not req.content
@@ -286,6 +323,9 @@ class Fakes:
         body = json.loads(req.content)
         if req.url.path.endswith(("/count_tokens", "/input_tokens")):
             self.counted.append(body)
+            if self.count_errors:
+                self.count_errors -= 1
+                return httpx2.Response(503, json={"error": "down"})
             self.events.append("count")
             return httpx2.Response(
                 200,
@@ -296,6 +336,15 @@ class Fakes:
             )
         self.sent.append(body)
         self.events.append("paid")
+        if self.failures:
+            failure = self.failures.pop(0)
+            if isinstance(failure, httpx2.Response):
+                return failure
+            if failure == 0:
+                raise httpx2.ReadTimeout("provider")
+            return httpx2.Response(
+                failure, json={"error": "busy"}, headers={"retry-after": self.retry_after}
+            )
         if self.hang:
             self.stop = "cancelled"
             await asyncio.Event().wait()
@@ -359,25 +408,26 @@ def test_count_reserve_stream_settle_then_responses() -> None:
         "reserve openai",
         "paid",
         "settle openai",
+        "save",
         "state done",
         "terminate",
         "settle modal",
     ]
     assert f.reserved.keys() == f.settled.keys()
     machine, opus, astra = f.reserved.values()
-    assert machine["units"] == {"coreSeconds": 10_800, "gibSeconds": 43_200}
+    assert machine["units"] == {"coreSeconds": 1200, "gibSeconds": 4800}
     assert machine["kind"] == "machine" and machine["model"] is None
     assert opus["units"] == {
         "inputTokens": 0,
         "cacheWriteTokens": 200,
         "cacheReadTokens": 0,
-        "outputTokens": 8192,
+        "outputTokens": 32_000,
     }
     assert astra["units"] == {
         "inputTokens": 200,
         "cacheWriteTokens": 0,
         "cacheReadTokens": 0,
-        "outputTokens": 4096,
+        "outputTokens": 16_000,
     }
     assert opus["model"] == OPUS and astra["model"] == ASTRA
     first, last, elapsed = f.settled.values()
@@ -396,10 +446,11 @@ def test_count_reserve_stream_settle_then_responses() -> None:
         "outputTokens": 25,
     }
     a, b = f.sent
-    assert a["model"] == OPUS and a["stream"] and a["max_tokens"] == 8192
+    assert a["model"] == OPUS and a["stream"] and a["max_tokens"] == 32_000
+    assert all(t["eager_input_streaming"] for t in a["tools"])
     assert a["thinking"] == {"type": "adaptive"} and a["output_config"]["effort"] == "high"
     assert a["cache_control"] == a["system"][0]["cache_control"] == {"type": "ephemeral"}
-    assert b["model"] == ASTRA and b["max_output_tokens"] == 4096 and not b["store"]
+    assert b["model"] == ASTRA and b["max_output_tokens"] == 16_000 and not b["store"]
     assert b["prompt_cache_options"] == {"mode": "explicit"}
     for request, count in zip(f.sent, f.counted, strict=True):
         assert all(request[k] == v for k, v in count.items())
@@ -424,7 +475,7 @@ def test_append_only_history_and_same_workspace() -> None:
         assert current["messages"][-1]["content"][0]["tool_use_id"] == "tool"
     assert "fake-place" not in json.dumps(f.sent)
     assert c["messages"][-1]["content"][0]["content"][0]["source"]["media_type"] == "image/png"
-    assert "Keep the oak tree" in d["input"][0]["content"]
+    assert ".\n" in d["input"][0]["content"] and "Keep the oak tree" in d["input"][0]["content"]
     assert g["input"][: len(e["input"])] == e["input"]
     assert e["input"][1]["encrypted_content"] == "opaque"
     assert e["input"][-1]["output"][0]["image_url"].startswith("data:image/png;base64,")
@@ -434,28 +485,41 @@ def test_append_only_history_and_same_workspace() -> None:
         "cat notes.md",
         "training/1.png",
         "worldops propose",
+        "worldops save",
     ]
 
 
 def test_compaction_starts_over_and_recounts() -> None:
     f = Fakes()
-    f.counts = [200, loop.COMPACT_AT, 201, 200]
-    f.opus = [VIEW, FINISH]
+    f.counts = [200, 150_000, 150_025, 201, 200]
+    f.opus = [VIEW, ("shell", {"command": "echo oak > notes.md"}), FINISH]
     assert asyncio.run(f.start()) is None
-    assert len(f.counted[1]["messages"]) == 3
-    fresh = f.sent[1]["messages"]
+    assert loop.COMPACT_AT == 150_000
+    assert "image/png" in json.dumps(f.counted[1])
+    assert f.sent[1]["messages"][:-1] == f.counted[1]["messages"]
+    assert "notes.md" in f.sent[1]["messages"][-1]["content"]
+    fresh = f.sent[2]["messages"]
     assert len(fresh) == 1 and "Keep the oak tree" in fresh[0]["content"]
-    assert f.counted[2]["messages"] == fresh
-    assert list(f.reserved.values())[2]["units"]["cacheWriteTokens"] == 201
+    assert f.commands[:3] == ["training/1.png", "echo oak > notes.md", "cat notes.md"]
+    assert f.counted[3]["messages"] == fresh
+    assert list(f.reserved.values())[3]["units"]["cacheWriteTokens"] == 201
 
 
-def test_judge_results_span_both_models_and_ignore_shell_claims() -> None:
+def test_gain_resets_streak_and_astra_starts_fresh() -> None:
     f = Fakes()
-    f.gains = {2}
-    f.opus = [PROPOSE, PROPOSE, PROPOSE, ("shell", {"command": "ls"}), FINISH]
-    f.astra = [PROPOSE, FINISH]
+    f.gains = {3}
+    f.opus = [PROPOSE] * 6 + [FINISH]
+    f.astra = [PROPOSE, PROPOSE, FINISH]
+    assert asyncio.run(f.start()) is None
+    assert f.opus == [FINISH] and f.astra == [] and f.judges == 8
+
+
+def test_three_astra_misses_end_its_stage() -> None:
+    f = Fakes()
+    f.opus = [PROPOSE, PROPOSE, FINISH]
+    f.astra = [PROPOSE] * 3 + [FINISH]
     assert asyncio.run(f.start()) == "no_gain"
-    assert f.judges == 4 and f.astra == [FINISH]
+    assert f.judges == 5 and f.astra == [FINISH]
     assert f.states[-1] == {"status": "done", "reason": "no_gain"}
 
 
@@ -471,7 +535,8 @@ def test_stopped_before_start(reason: str) -> None:
 def test_reservation_denied(reason: str) -> None:
     f = Fakes()
     f.denied = reason
-    assert asyncio.run(f.start()) == "cap_reached"
+    assert asyncio.run(f.start()) == reason
+    assert f.states[-1]["reason"] == reason
     assert not f.sent
     f.box.terminate.aio.assert_awaited_once_with(wait=True)
 
@@ -481,7 +546,7 @@ def test_astra_cannot_borrow_unused_budget() -> None:
     f.counts = [200, 60_000]
     assert asyncio.run(f.start(cap=MACHINE_HOLD + 2_000_000)) == "cap_reached"
     assert [r["model"] for r in f.sent] == [OPUS]
-    assert all(n == 0 for n in list(f.settled.values())[1]["units"].values())
+    assert len(f.attempts) == 2
 
 
 def test_unknown_model_is_unpriced() -> None:
@@ -493,7 +558,7 @@ def test_refusal_settled_with_no_tools_or_handoff() -> None:
     f = Fakes()
     f.opus = [("refuse", {})]
     assert asyncio.run(f.start()) == "refusal"
-    assert not f.commands and f.reserved.keys() == f.settled.keys()
+    assert f.commands == ["worldops save"] and f.reserved.keys() == f.settled.keys()
     assert f.states[-1] == {"status": "failed", "reason": "refusal"}
 
 
@@ -506,17 +571,42 @@ def test_astra_refusal_keeps_its_reason_and_settles_usage() -> None:
     assert list(f.settled.values())[1]["units"]["outputTokens"] == 3
 
 
-def test_lost_provider_response_is_never_retried_or_released() -> None:
+@pytest.mark.parametrize("status", [429, 529, 500, 503, 0])
+def test_provider_retry_has_new_reservation(status: int, clock: Clock) -> None:
     f = Fakes()
-    f.opus = []
+    f.failures = [status]
+    f.retry_after = "37"
+    assert asyncio.run(f.start()) is None
+    assert len(f.sent) == 3 and f.sent[0] == f.sent[1]
+    assert clock.waits == [37 if status else 1]
+    assert f.attempts[1]["id"] != f.attempts[2]["id"]
+    first = list(f.settled.values())[0]
+    if status in (429, 529):
+        assert not any(first["units"].values())
+    else:
+        assert first == {"unknown": True}
+
+
+def test_no_retry_on_bad_request(clock: Clock) -> None:
+    f = Fakes()
+    f.failures = [400]
     assert asyncio.run(f.start()) == "provider_error"
-    assert (
-        len(f.sent) == 1
-        and len(f.reserved) == 2
-        and list(f.settled.values())[0] == {"unknown": True}
-    )
-    assert f.events[-1] == "settle modal"
-    assert f.states[-1] == {"status": "failed", "reason": "provider_error"}
+    assert len(f.sent) == 1 and not clock.waits
+
+
+def test_provider_backoff_expires(clock: Clock) -> None:
+    f = Fakes()
+    f.failures = [429] * 100
+    assert asyncio.run(f.start()) == "provider_error"
+    assert clock.time == 600 and max(clock.waits) <= 30
+    assert len(f.sent) == len(clock.waits)
+
+
+def test_retry_token_count_without_charging(clock: Clock) -> None:
+    f = Fakes()
+    f.count_errors = 2
+    assert asyncio.run(f.start()) is None
+    assert clock.waits == [1, 2] and len(f.reserved) == 3
 
 
 def test_cancel_mid_stream(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -547,11 +637,11 @@ def test_cancel_while_launching(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not f.sent and list(f.settled.values()) == [{"unknown": True}]
 
 
-def test_two_misses_in_one_shell() -> None:
+def test_two_misses_in_one_shell_continue() -> None:
     f = Fakes()
     f.opus = [("shell", {"command": "worldops propose; worldops propose"}), FINISH]
-    assert asyncio.run(f.start()) == "no_gain"
-    assert len(f.sent) == 1
+    assert asyncio.run(f.start()) is None
+    assert len(f.sent) == 3
 
 
 def test_cap_too_small_to_build_stops_before_paid_work() -> None:
@@ -566,8 +656,8 @@ def test_opus_exhaustion_preserves_astra_share() -> None:
     # Make the next count too big for the remaining Opus allowance.
     f.opus = [VIEW, FINISH]
     f.full = True
-    f.counts = [63_000, 63_999, 200]
-    assert asyncio.run(f.start(cap=MACHINE_HOLD + 1_110_000)) == "cap_reached"
+    f.counts = [63_000, 149_999, 200]
+    assert asyncio.run(f.start(cap=MACHINE_HOLD + 2_180_000)) == "cap_reached"
     assert [r["model"] for r in f.sent] == [OPUS, ASTRA]
 
 
@@ -587,7 +677,7 @@ def test_retry_only_the_reservation_with_the_same_id() -> None:
     assert len(f.sent) == 2
 
 
-@pytest.mark.parametrize("status", [401, 404])
+@pytest.mark.parametrize("status", [401, 403, 404])
 def test_revoked_or_unbound_key_does_not_end_a_replacement(status: int) -> None:
     f = Fakes()
     f.revoked = status
@@ -613,3 +703,288 @@ def test_actual_usage_can_exceed_the_reservation() -> None:
     astra = list(f.reserved.values())[-1]
     assert astra["units"]["inputTokens"] == 1
     assert f.settled[astra["id"]]["units"]["inputTokens"] == 200
+
+
+@pytest.mark.parametrize("route", ["claim", "beat", "state", "run", "charges", "settle", "mcp"])
+def test_restart_recovers_every_api_request(route: str, clock: Clock) -> None:
+    f = Fakes()
+    f.outages[route] = [0, 502, 503, 504] * 4
+    assert asyncio.run(f.start()) is None
+    assert 240 < clock.time < 900 and max(clock.waits) <= 30
+    assert len(f.sent) == 2
+
+
+def test_api_outage_expires(clock: Clock) -> None:
+    f = Fakes()
+    f.outages["claim"] = [503] * 100
+    assert asyncio.run(f.start()) == "machine_lost"
+    assert clock.time == 900 and max(clock.waits) == 30 and not f.events
+
+
+def test_lost_claim_then_conflict_waits_for_sweeper(clock: Clock) -> None:
+    f = Fakes()
+    f.outages["claim"] = [0, 409]
+    assert asyncio.run(f.start()) == "machine_lost"
+    assert clock.waits == [1] and not f.events
+
+
+def test_eight_thousand_fallback_checked_before_reserving() -> None:
+    f = Fakes()
+    f.counts = [200, 200]
+    assert asyncio.run(f.start(cap=MACHINE_HOLD + 600_000)) == "cap_reached"
+    assert len(f.attempts) == 2 and f.sent[0]["max_tokens"] == 8000
+    g = Fakes()
+    assert asyncio.run(g.start(cap=MACHINE_HOLD + 2_500_000)) is None
+    assert g.sent[1]["max_output_tokens"] == 8000
+    h = Fakes()
+    assert asyncio.run(h.start(cap=MACHINE_HOLD + 100_000)) == "cap_reached"
+    assert len(h.attempts) == 1 and not h.sent
+
+
+def test_stream_drop_never_executes_partial_tool(clock: Clock) -> None:
+    f = Fakes()
+    body = stream(PROPOSE).content.split(b"event: message_stop")[0]
+    f.failures = [httpx2.Response(200, headers={"Content-Type": "text/event-stream"}, content=body)]
+    assert asyncio.run(f.start()) is None
+    assert not f.judges and clock.waits == [1]
+    assert list(f.settled.values())[0] == {"unknown": True}
+
+
+@pytest.mark.parametrize("model", [OPUS, ASTRA])
+def test_truncation_never_executes_tools_and_keeps_prefix(model: str) -> None:
+    f = Fakes()
+    if model == OPUS:
+        raw = stream(PROPOSE).content.replace(
+            b'"stop_reason": "tool_use"', b'"stop_reason": "max_tokens"'
+        )
+        f.failures = [
+            stream(VIEW),
+            httpx2.Response(200, headers={"Content-Type": "text/event-stream"}, content=raw),
+        ]
+        field = "messages"
+    else:
+        data = response(PROPOSE).json()
+        data.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
+        f.failures = [stream(FINISH), response(VIEW), httpx2.Response(200, json=data)]
+        field = "input"
+    assert asyncio.run(f.start()) is None
+    requests = [r[field] for r in f.sent if r["model"] == model]
+    assert len(requests) == 3 and not f.judges
+    assert requests[-1][: len(requests[1])] == requests[1]
+    assert "worldops propose" not in json.dumps(requests[-1])
+
+
+@pytest.mark.parametrize(
+    "invalid", [{"command": "worldops propose", "extra": 1}, {"command": 23}, {}]
+)
+def test_bad_tool_input_rejected_before_execution(invalid: Json) -> None:
+    f = Fakes()
+    f.opus = [("shell", invalid), FINISH]
+    assert asyncio.run(f.start()) is None
+    assert not f.judges and "Invalid" in json.dumps(f.sent[1])
+
+
+def test_final_save_precedes_terminal_state() -> None:
+    f = Fakes()
+    assert asyncio.run(f.start()) is None
+    assert f.events.index("save") < f.events.index("state done") < f.events.index("terminate")
+
+
+@pytest.mark.parametrize("end", [559.5, 600.0, 617.1, 1245.1, 5400.0])
+def test_meter_reserves_ahead_and_bills_each_second_once(clock: Clock, end: float) -> None:
+    import math
+
+    from runner.machine import Meter
+
+    f = Fakes()
+    f.cap = 5_000_000
+
+    async def scenario() -> None:
+        async with httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(f.api)
+        ) as http:
+            api = RunAPI(http, f.scene, f.run, "fake-service")
+            await api.claim()
+            meter = await Meter.begin(api)
+            assert len(f.reserved) == 1
+            for t in range(15, int(end) + 1, 15):
+                clock.time = t
+                await meter.update()
+                if t == 525:
+                    assert len(f.reserved) == 1
+                if t == 555:
+                    assert len(f.reserved) == 2 and not f.settled
+                if t == 600:
+                    assert len(f.settled) == 1
+            clock.time = end
+            await meter.close(cast(modal.Sandbox, f.box))
+
+    asyncio.run(scenario())
+    assert f.reserved.keys() == f.settled.keys()
+    assert len(f.reserved) <= 9
+    for entry in f.reserved.values():
+        assert entry["units"] == {"coreSeconds": 1200, "gibSeconds": 4800}
+    assert sum(c["units"]["coreSeconds"] for c in f.settled.values()) == 2 * math.ceil(end)
+    assert sum(c["units"]["gibSeconds"] for c in f.settled.values()) == 8 * math.ceil(end)
+
+
+def test_partial_json_never_becomes_a_valid_shell_command() -> None:
+    f = Fakes()
+    raw = stream(PROPOSE).content
+    partial = json.dumps(PROPOSE[1])[:-1]
+    raw = raw.replace(json.dumps(partial + "}").encode(), json.dumps(partial).encode())
+    f.failures = [httpx2.Response(200, headers={"Content-Type": "text/event-stream"}, content=raw)]
+    assert asyncio.run(f.start()) is None
+    assert not f.judges and "Invalid" in json.dumps(f.sent[1])
+
+
+def test_astra_retry_after_uses_new_charge(clock: Clock) -> None:
+    f = Fakes()
+    f.failures = [stream(FINISH), 429]
+    f.retry_after = "41"
+    assert asyncio.run(f.start()) is None
+    assert clock.waits == [41]
+    assert [r["model"] for r in f.sent] == [OPUS, ASTRA, ASTRA]
+    assert len(f.settled) == 4
+
+
+def test_astra_compacts_with_images_and_a_notes_turn() -> None:
+    f = Fakes()
+    f.counts = [100, 200, 150_000, 150_021, 201]
+    f.astra = [VIEW, ("shell", {"command": "echo maple > notes.md"}), FINISH]
+    assert asyncio.run(f.start(cap=15_000_000)) is None
+    assert "image/png" in json.dumps(f.counted[2])
+    assert f.sent[2]["input"][:-1] == f.counted[2]["input"]
+    assert "notes.md" in f.sent[2]["input"][-1]["content"]
+    assert len(f.sent[3]["input"]) == 1
+    assert f.commands[-3:] == ["echo maple > notes.md", "cat notes.md", "worldops save"]
+
+
+def test_notes_are_separate_from_both_goals() -> None:
+    from runner.providers import BUILD, TOUCH, Astra, Opus
+
+    opus = Opus(MagicMock(), "notes")
+    astra = Astra(MagicMock(), "notes")
+    assert opus.history[0]["content"] == BUILD + "\n\nnotes"
+    assert astra.history[0]["content"] == TOUCH + "\n\nnotes"
+
+
+def test_slice_renewal_during_api_restart(clock: Clock) -> None:
+    from runner.machine import Meter
+
+    f = Fakes()
+    f.cap = 5_000_000
+
+    async def scenario() -> None:
+        async with httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(f.api)
+        ) as http:
+            api = RunAPI(http, f.scene, f.run, "fake-service")
+            await api.claim()
+            meter = await Meter.begin(api)
+            clock.time = 540
+            f.outages["charges"] = [503] * 18
+            await meter.update()
+            assert 900 < clock.time < 1200
+            assert list(f.settled.values()) == [
+                {"units": {"coreSeconds": 1200, "gibSeconds": 4800}}
+            ]
+            await meter.close(cast(modal.Sandbox, f.box))
+
+    asyncio.run(scenario())
+    assert len(f.reserved) == len(f.settled) == 2
+    assert sum(s["units"]["coreSeconds"] for s in f.settled.values()) == clock.time * 2
+
+
+def test_provider_window_resets_after_success(clock: Clock) -> None:
+    f = Fakes()
+    f.retry_after = "400"
+    f.failures = [429, stream(VIEW), 529]
+    assert asyncio.run(f.start()) is None
+    assert clock.waits == [400, 400] and len(f.sent) == 5
+
+
+def test_expired_provider_retry_does_not_create_charge(clock: Clock) -> None:
+    f = Fakes()
+    f.retry_after = "700"
+    f.failures = [429]
+    assert asyncio.run(f.start()) == "provider_error"
+    assert clock.time == 600 and len(f.reserved) == 2
+
+
+def test_timeout_and_partial_stream_are_not_free() -> None:
+    f = Fakes()
+    raw = stream(PROPOSE).content.split(b"event: message_delta")[0] + (
+        b'event: error\ndata: {"type":"error","error":{"type":"overloaded_error"}}\n\n'
+    )
+    f.failures = [httpx2.Response(200, headers={"Content-Type": "text/event-stream"}, content=raw)]
+    assert asyncio.run(f.start()) is None
+    assert list(f.settled.values())[0] == {"unknown": True}
+    assert not f.judges
+
+
+def test_shutdown_during_slice_retry_settles_only_live_seconds(clock: Clock) -> None:
+    from runner.machine import Meter
+
+    f = Fakes()
+    f.cap = 5_000_000
+
+    async def scenario() -> None:
+        async with httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(f.api)
+        ) as http:
+            api = RunAPI(http, f.scene, f.run, "fake-service")
+            await api.claim()
+            meter = await Meter.begin(api)
+            clock.time = 540
+            f.outages["charges"] = [503] * 16
+            task = asyncio.create_task(meter.update())
+            await asyncio.wait_for(clock.waiting.wait(), 1)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            end = clock.time
+            await meter.close(cast(modal.Sandbox, f.box))
+            assert sum(s["units"]["coreSeconds"] for s in f.settled.values()) == end * 2
+
+    asyncio.run(scenario())
+    assert len(f.settled) == len(f.reserved) == 2
+    assert list(f.settled.values())[-1]["units"] == {"coreSeconds": 0, "gibSeconds": 0}
+
+
+@pytest.mark.parametrize("model", [OPUS, ASTRA])
+def test_continuation_keeps_reasoning_and_text(model: str) -> None:
+    f = Fakes()
+    if model == OPUS:
+        raw = stream(VIEW).content
+        start = raw.index(b"event: content_block_start", raw.index(b"event: content_block_stop"))
+        end = raw.index(b"event: message_delta")
+        raw = (
+            raw[:start]
+            + (
+                b'event: content_block_start\ndata: {"type":"content_block_start","index":1,'
+                b'"content_block":{"type":"text","text":"working on the oak"}}\n\n'
+                b'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n'
+            )
+            + raw[end:].replace(b'"stop_reason": "tool_use"', b'"stop_reason": "max_tokens"')
+        )
+        f.failures = [
+            httpx2.Response(200, headers={"Content-Type": "text/event-stream"}, content=raw)
+        ]
+        field, signature = "messages", "signed"
+    else:
+        data = response(VIEW).json()
+        data.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
+        data["output"][1] = {
+            "type": "message",
+            "id": "msg",
+            "status": "incomplete",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "working on the oak", "annotations": []}],
+        }
+        f.failures = [stream(FINISH), httpx2.Response(200, json=data)]
+        field, signature = "input", "opaque"
+    assert asyncio.run(f.start()) is None
+    first, second = [r[field] for r in f.sent if r["model"] == model]
+    assert second[: len(first)] == first
+    assert signature in json.dumps(second) and "working on the oak" in json.dumps(second)
+    assert second[-1]["role"] == "user" and "Continue" in second[-1]["content"]
