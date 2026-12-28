@@ -15,7 +15,7 @@ def _sheet(size: int) -> tuple[photo_surface.F32, photo_surface.Faces]:
     a = (np.arange(size)[:, None] * (size + 1) + np.arange(size)).ravel()
     one = np.stack([a, a + size + 1, a + 1], 1)
     two = np.stack([a + 1, a + size + 1, a + size + 2], 1)
-    return points, np.concatenate([one, two]).astype(np.int32)
+    return np.asarray(points, np.float32), np.concatenate([one, two]).astype(np.int32)
 
 
 def test_areas_hold_every_point_once_and_about_evenly() -> None:
@@ -53,7 +53,7 @@ def test_joined_areas_cover_the_whole_surface_with_only_a_thin_lap(tmp_path: Pat
 def test_clean_drops_the_edge_between_two_things_and_keeps_a_slanted_wall() -> None:
     column = np.arange(40, dtype=np.float32)
     wall = np.tile(1 / (0.5 - 0.004 * column), (30, 1))
-    assert (photo_surface.clean(wall)[1:-1, 1:-1] > 0).all()
+    assert (photo_surface.clean(wall.astype(np.float32))[1:-1, 1:-1] > 0).all()
     step = np.where(column < 20, 1.0, 2.0) * np.ones((30, 1), np.float32)
     kept = photo_surface.clean(step.astype(np.float32)) > 0
     assert not kept[:, 19:21].any()
