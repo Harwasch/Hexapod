@@ -17,7 +17,7 @@ from app.models.enums import UploadStatus
 from app.models.scene import Scene
 from app.services import capture_bundles
 from tests.test_customer_scanning import BUNDLE, phone, start
-from tests.test_places import ROOT
+from tests.test_places import ROOT, observation
 from tests.test_places import rooms as rooms
 from tests.test_scan_lockdown import OPERATOR, World, bearer, token
 from tests.test_scan_lockdown import locked as locked
@@ -122,3 +122,48 @@ def test_a_signed_in_phone_scans_into_it_and_the_build_starts(
     )
     assert built.status_code == 200, built.text
     assert db.scalar(select(Job.capture_id).where(Job.capture_id == capture)) == capture
+
+
+@pytest.mark.parametrize("who", ["founder", "customer"])
+def test_observations_and_hand_placing_work_in_ones_own_place_only(
+    locked: TestClient, world: World, me: dict[str, str], who: str
+) -> None:
+    founder = who == "founder"
+    mine, headers = (world.founder_place, me) if founder else (world.place, world.alice)
+    other = world.place if founder else world.founder_place
+    # A second scan of the place that matches nothing in it, so it can be placed by hand.
+    scan = str(uuid.uuid4())
+    begun, _ = start(locked, phone(headers), scan, placeId=mine, keyframes=[observation(9)])
+    assert begun == 201
+    assert locked.post(f"{ROOT}/phone/{scan}/stop", headers=headers).status_code == 200
+    views = {"keyframes": [observation(1)]}
+    pose = {"mode": "set", "x": 2.0, "y": 0.0, "z": -9.0, "yawDeg": 90.0} | {
+        "uncertaintyM": 0.5,
+        "uncertaintyDeg": 5.0,
+    }
+
+    def url(place: str, tail: str) -> str:
+        return f"{PLACES}/{place}/{tail}"
+
+    bob = world.bob
+    moved = locked.post(url(mine, f"scenes/{scan}/pose"), json=pose, headers=headers)
+    assert moved.status_code == 200, moved.text
+    undo = f"placements/{moved.json()['batch']}/undo"
+    # Neither another account, nor this account through another place.
+    assert locked.post(url(mine, undo), headers=bob).status_code == 404
+    assert locked.post(url(mine, f"scenes/{scan}/pose"), json=pose, headers=bob).status_code == 404
+    assert locked.post(url(mine, "observations"), json=views, headers=bob).status_code == 404
+    assert locked.post(url(other, undo), headers=headers).status_code == 404
+    assert locked.post(url(other, "observations"), json=views, headers=headers).status_code == 404
+    assert locked.post(url(mine, undo), headers=headers).status_code == 200
+    added = locked.post(url(mine, "observations"), json=views, headers=headers)
+    assert added.status_code == 201, added.text
+
+
+def test_uploaded_observations_count_toward_a_customers_daily_scans(
+    locked: TestClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "customer_daily_scans", 1)
+    url, views = f"{PLACES}/{world.place}/observations", {"keyframes": [observation(1)]}
+    assert locked.post(url, json=views, headers=world.alice).status_code == 201
+    assert locked.post(url, json=views, headers=world.alice).status_code == 429

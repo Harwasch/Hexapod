@@ -43,7 +43,7 @@ private func server(_ step: String, failed: String? = nil) -> ScanProgress {
   let (stored, _) = try presentation(1, stored: true)
   #expect(BuildStatus.of(upload: stored, started: true, offline: false, server: server("uploading")).label
     == "Uploading 100%")
-  let steps = ["aligning": "Aligning photos", "meshing": "Building mesh", "texturing": "Texturing", "ready": "Ready"]
+  let steps = ["aligning": "Aligning photos", "meshing": "Final model", "texturing": "Final model", "ready": "Ready"]
   for (step, label) in steps {
     #expect(BuildStatus.of(upload: stored, started: true, offline: false, server: server(step)).label == label)
   }
@@ -53,7 +53,27 @@ private func server(_ step: String, failed: String? = nil) -> ScanProgress {
     let status = BuildStatus.of(upload: stored, started: true, offline: false, server: server("failed", failed: step))
     #expect(status.label == label && status.failed)
   }
-  #expect(BuildStatus.of(upload: stored, started: true, offline: false, server: server("meshing")).stage == .mesh)
+  #expect(BuildStatus.of(upload: stored, started: true, offline: false, server: server("meshing")).stage == .final)
+}
+
+@Test func aBuildsStageShowsItsFractionTimeLeftAndPace() throws {
+  func shown(_ tail: String) throws -> BuildStatus {
+    let server = try JSONDecoder().decode(ScanProgress.self, from: Data(
+      #"{"step":"meshing","fraction":0.1,"updatedAt":"2026-12-28T10:00:00Z","improve":null,\#(tail)}"#.utf8))
+    let (stored, _) = try presentation(1, stored: true)
+    return BuildStatus.of(upload: stored, started: true, offline: false, server: server)
+  }
+  let all = #""stages":["aligning","first","final"]"#
+  let first = try shown(all + #","stage":"first","stageFraction":0.4,"remainingS":130,"pace":"running""#)
+  #expect(first.label == "First model 40% · 3 min left")
+  #expect(first.stage == .first && first.fraction == 0.4 && !first.held)
+  #expect(first.steps == [.upload, .align, .first, .final])
+  let slow = try shown(all + #","stage":"final","stageFraction":0.95,"remainingS":null,"pace":"slow""#)
+  #expect(slow.label == "Final model 95% · slow" && slow.held)
+  #expect(try shown(all + #","stage":"aligning","stageFraction":0,"pace":"waiting""#).label == "Waiting to start")
+  #expect(try shown(all + #","stage":"aligning","stageFraction":0.2,"pace":"restarting""#).label == "Restarting")
+  let short = try shown(#""stages":["aligning","final"],"stage":"final","stageFraction":null,"pace":"running""#)
+  #expect(short.label == "Final model" && short.steps == [.upload, .align, .final])
 }
 
 @Test func decisionsAcceptTheAutomaticRecipeAndOldQualities() throws {

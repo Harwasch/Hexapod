@@ -132,6 +132,7 @@ from app.worker.pipeline_bridge import (
     tail_of,
 )
 from app.worker.publish import Publisher
+from app.worker.tool_progress import LogTrack, StageTrack
 
 log = logging.getLogger("app.worker")
 
@@ -184,6 +185,8 @@ class _RunState:
     #: Stage id -> how long its log was when this process started it: where the attempt's
     #: own lines begin, which is what a failure is classified from (`app.worker.retry`).
     log_from: dict[str, int] = field(default_factory=dict)
+    #: (stage id, attempt) -> its tools, timed from its log (`app.worker.tool_progress`).
+    tracks: dict[tuple[str, int], LogTrack] = field(default_factory=dict)
 
     def stage_producing(self, artifact: str) -> str | None:
         for stage_id, refs in self.produced.items():
@@ -704,6 +707,9 @@ class JobSupervisor:
                 impl=event.impl,
                 attempt=event.attempt,
             )
+            if current is not None:
+                # Before the uploads: their time is not the last tool's.
+                self._report_phases(db, step, workdir_root, state, ended=True)
             self._record_finished(db, job, step, event.step, workdir_root, stop)
             return None
         if event.kind == events.STAGE_FAILED:
@@ -1296,6 +1302,7 @@ class JobSupervisor:
 
     @staticmethod
     def _report_running(db: Session, step: JobStep, workdir_root: Path, state: _RunState) -> None:
+        JobSupervisor._report_phases(db, step, workdir_root, state)
         if step.impl not in MESH_IMPLS:
             JobSupervisor._report_progress(db, step, workdir_root)
             return
@@ -1314,6 +1321,20 @@ class JobSupervisor:
         ]
         if observations:
             steps.report_model_progress(db, step, observations)
+
+    @staticmethod
+    def _report_phases(
+        db: Session, step: JobStep, workdir_root: Path, state: _RunState, *, ended: bool = False
+    ) -> None:
+        now = time.time()
+        track = state.tracks.get((step.stage_id, step.attempt))
+        if track is None:
+            started = step.started_at.timestamp() if step.started_at else now
+            track = LogTrack(StageTrack(started), offset=state.log_from.get(step.stage_id, 0))
+            state.tracks[(step.stage_id, step.attempt)] = track
+        track.read(Workdir(workdir_root).log_path(step.stage_id), now)
+        phases = track.track.finished(now) if ended else track.track.running()
+        steps.report_phases(db, step, phases)
 
     @staticmethod
     def _report_progress(db: Session, step: JobStep, workdir_root: Path) -> None:

@@ -15254,6 +15254,16 @@ export interface components {
             /** Fraction */
             fraction?: number | null;
             improve?: components["schemas"]["StepProgress"] | null;
+            /** Pace */
+            pace?: ("waiting" | "running" | "slow" | "restarting") | null;
+            /** Remainings */
+            remainingS?: number | null;
+            /** Stage */
+            stage?: ("aligning" | "first" | "final") | null;
+            /** Stagefraction */
+            stageFraction?: number | null;
+            /** Stages */
+            stages?: ("aligning" | "first" | "final")[] | null;
             /**
              * Step
              * @enum {string}
@@ -16906,6 +16916,16 @@ export interface components {
             failedStep?: ("uploading" | "aligning" | "meshing" | "texturing") | null;
             /** Fraction */
             fraction?: number | null;
+            /** Pace */
+            pace?: ("waiting" | "running" | "slow" | "restarting") | null;
+            /** Remainings */
+            remainingS?: number | null;
+            /** Stage */
+            stage?: ("aligning" | "first" | "final") | null;
+            /** Stagefraction */
+            stageFraction?: number | null;
+            /** Stages */
+            stages?: ("aligning" | "first" | "final")[] | null;
             /**
              * Step
              * @enum {string}

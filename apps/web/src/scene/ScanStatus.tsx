@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, CircleAlert, LoaderCircle } from "lucide-react";
-import { current, label, stepName, steps, type ScanProgress } from "./progress";
+import { bar, current, fractionOf, label, type ScanProgress } from "./progress";
 
 /** How long a finished build keeps its "Ready" after it last changed. */
 const READY_SHOW_MS = 10 * 60000;
@@ -58,9 +58,16 @@ export function ScanStatus({
           Ready
         </div>
       ) : null;
-    const at = job.step === "preparing" ? 0 : steps.indexOf(job.step);
+    const { steps, at } = bar(job);
+    const fraction = fractionOf(job);
     return (
-      <div role="status" className="scan-status" data-step={job.step} aria-label={label(job)}>
+      <div
+        role="status"
+        className="scan-status"
+        data-step={job.step}
+        data-pace={job.pace ?? undefined}
+        aria-label={label(job)}
+      >
         <ol>
           {steps.map((step, i) => (
             <li key={step} data-state={i < at ? "done" : i === at ? "current" : "next"}>
@@ -69,7 +76,12 @@ export function ScanStatus({
               ) : i === at ? (
                 <LoaderCircle className="spin" aria-hidden />
               ) : null}
-              {i === at ? label(job) : stepName(step)}
+              {i === at ? label(job) : step}
+              {i === at && fraction !== null && (
+                <span className="scan-meter" aria-hidden>
+                  <i style={{ transform: `scaleX(${fraction})` }} />
+                </span>
+              )}
             </li>
           ))}
         </ol>
