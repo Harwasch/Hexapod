@@ -208,3 +208,50 @@ def test_mesh_reports_real_commands_and_publishes_native_glb(
     assert live_payload.Poller().poll(request, Transfer(), tmp_path, 0) == [
         ("model", {"phase": "export", "done": 4, "total": 5, "attempt": 2})
     ]
+
+
+def test_quick_build_paints_the_lidar_surface_without_photo_depth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import lidar_surface
+
+    steps: list[str] = []
+    asked: dict[str, Any] = {}
+
+    class Stub:
+        work_dir = tmp_path
+        attempt = 1
+
+        def log(self, message: str) -> None:
+            pass
+
+        def has_input(self, name: str) -> bool:
+            return (tmp_path / name).exists()
+
+        def input(self, name: str) -> Path:
+            return tmp_path / name
+
+        def param(self, name: str, default: Any = None) -> Any:
+            return {"surface": "lidar", "fill_lidar": True}.get(name, default)
+
+        def run(self, argv: list[str]) -> None:
+            steps.append(argv[0])
+            if argv[0] == "InterfaceCOLMAP":
+                (tmp_path / "scene.mvs").write_text("scene")
+            if argv[0] == "TextureMesh":
+                assert (tmp_path / argv[1]).read_text() == "scene"
+                assert (tmp_path / argv[3]).read_text() == "surface"
+
+    def build(poses: Path, lidar: Path, target: Path, **options: Any) -> dict[str, int]:
+        asked.update(options)
+        target.write_text("surface")
+        return {"faces": 1}
+
+    monkeypatch.setattr(lidar_surface, "build", build)
+    with pytest.raises(ValueError, match="LiDAR"):
+        model_scan.openmvs(cast(StageContext, Stub()))
+    (tmp_path / "lidar.npz").write_text("planes")
+    model_scan.openmvs(cast(StageContext, Stub()), measured=0.97)
+    assert steps == ["colmap", "InterfaceCOLMAP", "TextureMesh"]
+    # The cameras' size, so the painted surface and the photos fit each other.
+    assert asked["scale"] == 0.97

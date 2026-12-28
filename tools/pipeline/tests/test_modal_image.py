@@ -323,8 +323,14 @@ def test_holdout_build_check_rejects_incompatible_renderer_or_parser(
 
 
 def test_mesh_has_a_dedicated_l4_function_and_bundled_scene_tools() -> None:
+    from modal_adapter import CPU_TIERS
+
     source = APP.read_text()
     assert 'name="run_stage_mesh_l4"' in source
     assert "image=mesh_image," in source
+    # The quick build's own machine is the tier the adapter prices.
+    assert 'name="run_stage_mesh_cpu8"' in source
+    cores, memory = CPU_TIERS["cpu8"]
+    assert f"MESH_CPU_CORES, MESH_CPU_MEMORY_MIB = {cores}, {memory}" in source
     assert '"/opt/scan-to-scene"' in source
     assert "OpenMVS_USE_CUDA=ON" in APP.with_name("mesh_image.py").read_text()

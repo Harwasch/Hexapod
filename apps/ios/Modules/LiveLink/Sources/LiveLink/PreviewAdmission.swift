@@ -16,7 +16,7 @@ public struct PreviewAdmission: Sendable {
   public mutating func request(_ demand: Demand) { self.demand = demand }
 
   public mutating func take(at time: Double, recording: Bool,
-    canMatch: @autoclosure () -> Bool = true) -> Plan?
+    meshHz: @autoclosure () -> Int = 10, canMatch: @autoclosure () -> Bool = true) -> Plan?
   {
     guard let demand, time.isFinite, time >= 0 else { return nil }
     // Compare intervals at the camera clock's nanosecond resolution.
@@ -39,7 +39,7 @@ public struct PreviewAdmission: Sendable {
       guard due(&pose, p.poses) else { return nil }
       self.demand = nil
       return Plan(video: due(&video, min(Self.maxFPS, p.fps)), depth: due(&depth, p.depth),
-        mesh: p.mesh && due(&mesh, 10))
+        mesh: p.mesh && due(&mesh, meshHz()))
     }
   }
 }

@@ -32,7 +32,7 @@ import logging
 from collections.abc import Collection, Iterable
 from uuid import UUID
 
-from sqlalchemy import delete, event, select
+from sqlalchemy import LargeBinary, bindparam, delete, event, func, select
 from sqlalchemy.orm import Session, SessionTransaction
 
 from app.config import get_settings
@@ -59,6 +59,10 @@ def place_prefix(scene_id: UUID) -> str:
 
 def preview_key(scene_id: UUID, version: int) -> str:
     return f"{place_prefix(scene_id)}previews/{version}"
+
+
+#: Bytes per query when a model is read in pieces.
+PIECE = 8 << 20
 
 
 def _storage(storage: ObjectStorage | None) -> ObjectStorage:
@@ -94,6 +98,28 @@ def read(row: ScenePreview, *, storage: ObjectStorage | None = None) -> bytes:
     if row.object_key:
         return _storage(storage).get_object(row.object_key)
     return row.content
+
+
+def read_in_pieces(db: Session, scene_id: UUID, version: int) -> bytes | None:
+    """A stored preview's bytes, for a caller short of memory; None when there is none.
+
+    An inline model travels as text of twice its size, and the connection keeps a buffer
+    that large afterwards. Reading it in pieces keeps the buffer at a piece.
+    """
+    of = (ScenePreview.scene_id == scene_id, ScenePreview.version == version)
+    found = db.execute(
+        select(ScenePreview.object_key, func.length(ScenePreview.content)).where(*of)
+    ).one_or_none()
+    if found is None:
+        return None
+    key, size = found
+    if key:
+        return _storage(None).get_object(key)
+    piece = func.substring(ScenePreview.content, bindparam("start"), PIECE, type_=LargeBinary)
+    return b"".join(
+        db.execute(select(piece).where(*of), {"start": start}).scalar_one()
+        for start in range(1, size + 1, PIECE)
+    )
 
 
 def presigned_url(

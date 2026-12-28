@@ -22,8 +22,9 @@ from app.services.errors import ConflictError
 
 #: The last line of a run that finished, for a caller over SSH.
 DONE = "REPAINT-MODELS-OK"
-#: Painting the largest model the build makes (1M triangles, 4096 px) takes 480 MB. This
-#: runs beside the live API, so it stops rather than push that machine out of memory.
+#: Repairing a 98 MB level (1M triangles over six 4096 px pages, the largest seen is 71 MB)
+#: takes 511 MB above the program itself. This runs beside the live API, so it stops rather
+#: than push that machine out of memory.
 NEEDED_MB = 700
 
 
@@ -32,6 +33,11 @@ def available_mb(meminfo: Path = Path("/proc/meminfo")) -> int:
         if line.startswith("MemAvailable:"):
             return int(line.split()[1]) // 1024
     raise RuntimeError("no MemAvailable in /proc/meminfo")
+
+
+def die_first(score: Path = Path("/proc/self/oom_score_adj")) -> None:
+    """If the machine runs out of memory after all, the kernel kills this, not the API."""
+    score.write_text("1000")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -50,6 +56,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     from app.db import get_session_factory
 
+    die_first()
     found = 0
     with get_session_factory()() as db:
         for place in mesh_repaint.places(db, args.place):

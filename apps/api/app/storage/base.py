@@ -87,6 +87,11 @@ class MultipartPart:
     etag: str
 
 
+class ObjectBody(Protocol):
+    def read(self, size: int, /) -> bytes: ...
+    def close(self) -> None: ...
+
+
 class ObjectStorage(Protocol):
     name: str
 
@@ -124,6 +129,10 @@ class ObjectStorage(Protocol):
         ...
 
     def get_object(self, key: str) -> bytes: ...
+
+    def open_object(self, key: str) -> ObjectBody:
+        """One streaming GET. The caller closes the body, including on early exits."""
+        ...
 
     def get_object_tail(self, key: str, max_bytes: int) -> tuple[bytes, int]:
         """The last `max_bytes` of an object, and the object's whole size, in one ranged GET.

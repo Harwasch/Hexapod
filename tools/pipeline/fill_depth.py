@@ -35,6 +35,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
+import capture_bundle
 import phone_depth
 import sfm
 
@@ -56,6 +57,10 @@ MAX_SCALE = 0.05
 #: OpenMVS confidence of a filled pixel. Its fusion weight is 1 / (1 - confidence), so
 #: photo depth at 0.9 counts nine times as much.
 CONFIDENCE = 0.1
+
+#: LiDAR frames between the kept photos: how close together, how many, and how far in time
+#: from a kept one, whose solved camera they follow.
+BETWEEN_S, BETWEEN_MAX, BETWEEN_REACH_S = 0.1, 1200, 2.0
 
 _HEADER = struct.Struct("<2sBBIIIIff")
 _DEPTH, _NORMAL, _CONFIDENCE, _VIEWS = 1, 2, 4, 8
@@ -131,15 +136,62 @@ def write_dmap(path: Path, dmap: DepthMap) -> None:
     temporary.replace(path)
 
 
-def save_lidar(directory: Path, rows: list[dict[str, Any]], names: list[str], out: Path) -> int:
-    """`out`: the LiDAR of each kept frame, from the unpacked bundle. Returns how many."""
+def _between(rows: list[dict[str, Any]], names: list[str], log: list[dict[str, Any]]) -> Any:
+    """Recorded frames whose photo was not kept: (row, stem of the nearest kept frame, the
+    move from that camera to this one by the phone's own tracking)."""
+    kept = {
+        row["depth"]["file"]: Path(name).stem
+        for name, row in zip(names, rows, strict=True)
+        if isinstance(row.get("depth"), dict)
+    }
+    usable = [row for row in log if isinstance(row.get("depth"), dict)]
+    anchors = [row for row in usable if row["depth"]["file"] in kept]
+    if not anchors:
+        return
+    times = np.array([row["timestamp"] for row in anchors])
+    others = [row for row in usable if row["depth"]["file"] not in kept]
+    last = -np.inf
+    chosen = []
+    for row in others:
+        if row["timestamp"] - last >= BETWEEN_S:
+            last = row["timestamp"]
+            chosen.append(row)
+    for row in chosen[:: max(1, -(-len(chosen) // BETWEEN_MAX))]:
+        gap = np.abs(times - row["timestamp"])
+        anchor = anchors[int(gap.argmin())]
+        if gap.min() > BETWEEN_REACH_S:
+            continue
+        r0, t0 = capture_bundle.world_to_camera(capture_bundle.matrix(anchor["transform"], 4))
+        r1, t1 = capture_bundle.world_to_camera(capture_bundle.matrix(row["transform"], 4))
+        turn = r1 @ r0.T
+        move = np.column_stack([turn, t1 - turn @ t0])
+        yield row, kept[anchor["depth"]["file"]], move
+
+
+def save_lidar(
+    directory: Path,
+    rows: list[dict[str, Any]],
+    names: list[str],
+    out: Path,
+    log: list[dict[str, Any]] | None = None,
+) -> int:
+    """`out`: the LiDAR of each kept frame, from the unpacked bundle. Returns how many.
+
+    With `log`, every recorded frame, also those in between: `~<n>.depth`, `.confidence`,
+    `.near` (the kept frame it hangs on) and `.move` (3x4, that camera to this one).
+    """
     planes: dict[str, npt.NDArray[Any]] = {}
-    for name, row in zip(names, rows, strict=True):
+    wanted = [(row, Path(name).stem) for name, row in zip(names, rows, strict=True)]
+    count = 0
+    for n, (row, near, move) in enumerate(_between(rows, names, log) if log else ()):
+        wanted.append((row, f"~{n}"))
+        planes[f"~{n}.near"], planes[f"~{n}.move"] = np.array(near), move
+    for row, stem in wanted:
         reference = row.get("depth")
         if not isinstance(reference, dict):
             continue
+        count += not stem.startswith("~")
         width, height = int(reference["width"]), int(reference["height"])
-        stem = Path(name).stem
         depth = phone_depth.metres(directory / reference["file"], width, height)
         raw = phone_depth.plane(directory / reference["confidence"], width, height, confidence=True)
         planes[f"{stem}.depth"] = np.nan_to_num(depth, nan=0.0, posinf=0.0, neginf=0.0).astype(
@@ -148,7 +200,7 @@ def save_lidar(directory: Path, rows: list[dict[str, Any]], names: list[str], ou
         planes[f"{stem}.confidence"] = np.frombuffer(raw, np.uint8).reshape(height, width)
     with out.open("wb") as handle:
         np.savez_compressed(handle, **planes)  # type: ignore[arg-type]
-    return len(planes) // 2
+    return count
 
 
 def _distort(camera: sfm.Camera, x: F64, y: F64) -> tuple[F64, F64]:

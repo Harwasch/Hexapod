@@ -5,12 +5,36 @@ import pytest
 
 from change.geometry import Box, render
 from change.tiles import ChangeSignal, Tile, Tiles
-from change.view import Frame
+from change.view import Frame, Renderer
 from change.worker import Reality, delta, instant
+from movers.track import Tracker
 from physics.motion import Motion, Shell
 from sim.reality import CAMERAS, HEIGHT, baseline, capture, truth
 
 IDS = ["west", "east", "phone"]
+
+
+def test_pet_motion_inside_furniture_is_not_a_second_pet() -> None:
+    # Both cameras agree on two shifting silhouettes. Only the left one has
+    # free ground beneath it. The right one is residual error at a rebuilt seat.
+    floor = next(t for t in baseline() if t.name == "floor")
+    tiles = Tiles([floor])
+    renderer = Renderer(tiles)
+    room = Shell(tiles.shell.bounds, [np.array([0.3, -1.1, 1.3, -0.1])])
+    tracker, unobstructed = Tracker(), Tracker()
+    for ms, shift in [(0, -0.1), (200, 0.1)]:
+        patches = [
+            Box("patch", (x + shift, 0.2, -0.6), (0.6, 0.4, 0.4), 0xF4C482) for x in (-0.8, 0.8)
+        ]
+        views = []
+        for i, camera in enumerate(CAMERAS[:2]):
+            rgb, _ = render([*tiles.boxes, *patches], camera.pose, HEIGHT)
+            views.append(renderer.compare(Frame(IDS[i], ms, camera, rgb)))
+        tracks = tracker.step(views, ms, room)
+        both = unobstructed.step(views, ms, tiles.shell)
+    assert [t.kind for t in both] == ["pet", "pet"]
+    assert [t.kind for t in tracks] == ["pet"]
+    assert tracks[0].origin[0] < 0
 
 
 def test_replay_and_held_out_prediction() -> None:

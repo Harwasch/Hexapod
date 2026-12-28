@@ -46,8 +46,11 @@ def test_options_cost_more_than_the_automatic_build_and_rank_sensibly() -> None:
     auto = mesh_estimate.estimate("auto", 240)
     detail = mesh_estimate.estimate("detail", 240)
     texture = mesh_estimate.estimate("texture", 240)
+    assert detail.usd[0] > auto.usd[0]
+    # The low end of the texture option can be below: only the automatic build pays for a
+    # quick one first.
     for option in (detail, texture):
-        assert option.usd[0] > auto.usd[0] and option.usd[1] > auto.usd[1]
+        assert option.usd[1] > auto.usd[1]
     assert detail.usd[1] > texture.usd[1]
     # A short scan keeps fewer frames than the cap and costs less.
     short = mesh_estimate.estimate("auto", 30)

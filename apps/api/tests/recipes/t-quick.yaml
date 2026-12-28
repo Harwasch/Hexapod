@@ -1,0 +1,8 @@
+# A quick build followed by a stage that always fails.
+name: t-quick
+version: 1
+description: What the quick build shows does not depend on what comes after it.
+inputs: [upload]
+stages:
+  - { id: quick, impl: t_quick_lods }
+  - { id: after, impl: t_fails }

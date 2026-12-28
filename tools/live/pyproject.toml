@@ -20,7 +20,8 @@ dependencies = [
 
 [dependency-groups]
 # The scene supervisor's vision worker calls the deployed GPU class (infra/modal/live_vision.py).
-vision = ["modal>=1,<2"]
+# Keep server inference out of hub-only installs.
+vision = ["modal>=1,<2", "onnxruntime==1.26.0"]
 # The home runner needs the model clients. The --no-dev scene supervisor does not.
 modeling = [
   "claude-agent-sdk>=0.2.201",
@@ -34,6 +35,7 @@ modeling = [
 ]
 dev = [
   { include-group = "modeling" },
+  { include-group = "vision" },
   "pytest>=8.4",
   "pytest-asyncio>=0.24",
   "ruff>=0.13",

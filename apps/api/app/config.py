@@ -63,6 +63,9 @@ class Settings(BaseSettings):
     # woken with a GET of its origin and discovery always asks it.
     live_room_fly_token: str | None = Field(default=None, repr=False)
     live_room_app: str = "hex-scene-room"
+    # Builds of scans still being recorded (app/services/live_build.py), all scans together
+    # in 24 h. 0 turns them off. A round costs a few cents; a scan has at most four.
+    live_mesh_daily: int = Field(default=0, ge=0)
     # Live-preview L4 seconds per UTC day across all scenes (POST /live/gpu). 0: CPU only.
     live_gpu_daily_seconds: float = Field(default=7200.0, ge=0)
     app_name: str = "Digital Twin API"
@@ -116,6 +119,14 @@ class Settings(BaseSettings):
     # off, owner (the founder's places only, marked as a test version) or on for everyone.
     # Not on until its estimated positions are shown accurate on more than one real scan.
     browser_camera: Literal["off", "owner", "on"] = "off"
+    live_people: Literal["off", "owner", "on"] = "off"
+    live_people_retention_hours: float = Field(default=24, gt=0, allow_inf_nan=False)
+
+    @field_validator("live_people", mode="before")
+    @classmethod
+    def people_scope(cls, value: object) -> object:
+        return value if value in ("owner", "on") else "off"
+
     # Separate credential scoped to the modeling service (app.api.deps).
     agent_write_token: str | None = Field(default=None, repr=False)
     # The deployed Modal app whose `judge_place` scores proposals from a customer's own

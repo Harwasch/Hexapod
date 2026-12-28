@@ -98,16 +98,33 @@ def held(
     # bucket just leaves more members to send after Stop.
     deadline = time.monotonic() + 10
     offered = {(f.path, f.bytes, f.sha256) for f in files if f.sha256}
+    paths = {name for name, _, _ in offered}
     stored: set[tuple[str, int, str]] = set()
-    for segment in bundle_segments.complete(db, bundle_id, device, lock=True):
-        if time.monotonic() >= deadline:
-            break
-        matched = bundle_segments.verified(storage, segment).intersection(offered)
+    segments = bundle_segments.complete(db, bundle_id, device, lock=True)
+    # Pin optional photos for later rebuilds. Never spend the archive diff's
+    # storage deadline downloading JPEGs, or vouch for them as archive bytes.
+    photos = [segment for segment in segments if bundle_segments.is_photo(segment)]
+    pin = bundle_segments.usable_photos(len(photos))
+    if pin:
+        for segment in photos:
+            segment.promised = True
+    for segment in segments:
+        if bundle_segments.is_photo(segment):
+            continue
+        if not any(m["path"] in paths for m in segment.members):
+            continue
+        if all("sha256" in m for m in segment.members):
+            checked = {(m["path"], m["bytes"], m["sha256"]) for m in segment.members}
+        elif time.monotonic() < deadline:
+            checked = bundle_segments.verified(storage, segment)
+        else:
+            continue
+        matched = checked.intersection(offered)
         if matched - stored:
             segment.promised = True
             stored.update(matched)
     # Commit the promise before a sweep can see these rows again.
-    if stored:
+    if stored or pin:
         db.commit()
     return [f for f in files if f.sha256 and (f.path, f.bytes, f.sha256) in stored]
 

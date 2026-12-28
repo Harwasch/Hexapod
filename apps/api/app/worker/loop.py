@@ -59,7 +59,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings, get_settings
 from app.db import get_session_factory
-from app.services import scan_build
+from app.services import live_build, scan_build
 from app.storage import ObjectStorage, build_storage
 from app.storage.factory import build_publish_storage
 from app.worker import sim_scene, steps
@@ -104,7 +104,11 @@ def cpu_only_recipes(local_dir: Path | None = None) -> frozenset[str]:
             continue
         # A Fast scan holds both the archive and its unpacked copy and runs a 4K
         # decoder. Keep it in the single general slot even though it has no GPU.
-        if not any(stage.gpu or stage.impl == "fullres_photo" for stage in recipe.stages):
+        # A build of a scan still being recorded is worthless behind a long run, and all it
+        # does here is hand over some photos: its one `gpu:` stage is a few minutes away.
+        if name == live_build.RECIPE or not any(
+            stage.gpu or stage.impl == "fullres_photo" for stage in recipe.stages
+        ):
             found.add(name)
     return frozenset(found)
 

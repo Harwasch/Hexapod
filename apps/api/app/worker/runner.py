@@ -78,7 +78,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.models import Capture, Job, JobStep
 from app.models.enums import CaptureStatus, RunStatus, UploadStatus
-from app.services import bundle_segments, epochs, fill_gate
+from app.services import bundle_segments, epochs, fill_gate, live_build
 from app.storage import ObjectStorage
 from app.storage.null import StorageUnavailableError
 from app.worker import (
@@ -775,6 +775,28 @@ class JobSupervisor:
             checkpoint_key=_optional_str(result.get("checkpointKey")),
             artifacts=uploaded,
         )
+        quick = next((ref for ref in refs if ref.name == mesh_publish.QUICK), None)
+        if quick is not None:
+            self._show_quick(db, job, workdir_root / quick.path)
+
+    def _show_quick(self, db: Session, job: Job, directory: Path) -> None:
+        """Put the quick build in its place now. It is only a first look: the run goes on
+        to the full build whatever happens here."""
+        job_id, capture_id = job.id, job.capture_id
+        try:
+            _end_transaction(db)
+            summary = (
+                mesh_publish.publish_quick(db, capture_id, job_id, directory)
+                if self._still_ours(db, job)
+                else None
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            log.exception("worker: job %s could not show its quick build", job_id)
+            return
+        if summary is not None:
+            log.info("worker: job %s shows its quick build: %s", job_id, summary)
 
     def _settle_finished(
         self,
@@ -1388,7 +1410,9 @@ class JobSupervisor:
         _end_transaction(db)
         if not focus_start.fetch(self._storage, build, workdir_root):
             return False
-        for stage in plan.stages[:-1]:
+        for stage in plan.stages:
+            if stage.id not in build.stages:
+                continue
             row = steps.start_step(
                 db,
                 job.id,
@@ -1463,6 +1487,16 @@ class JobSupervisor:
                 (key, f"{bundle_segments.LIVE_DIR}/{segment}.hexseg")
                 for segment, key in bundle_segments.members_for(db, capture)
             ]
+            if live_build.is_live(capture):
+                wanted += [
+                    (key, f"{bundle_segments.LIVE_DIR}/{segment}.hex{'photo' if photo else 'seg'}")
+                    for segment, key, photo in live_build.members(db, capture)
+                ]
+            if job.recipe == "photo-mesh":
+                wanted += [
+                    (key, f"{bundle_segments.LIVE_DIR}/{segment}.hexphoto")
+                    for segment, key in bundle_segments.members_for(db, capture, photos=True)
+                ]
         _end_transaction(db)
         began = time.monotonic()
         last_report = float("-inf")
@@ -1525,6 +1559,13 @@ class JobSupervisor:
                     try:
                         self._storage.download_file(key, path)
                     except Exception:
+                        if (
+                            path.parent == target / bundle_segments.LIVE_DIR
+                            and path.suffix == ".hexphoto"
+                        ):
+                            log.warning("worker: skipping unavailable phone photo %s", path.name)
+                            progress(downloaded, len(wanted))
+                            continue
                         # A lost diff reply can leave a full archive plus a
                         # redundant promise. Only normalize knows which members
                         # are missing. Keep ordinary and transient errors fatal.

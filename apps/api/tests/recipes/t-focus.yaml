@@ -11,4 +11,5 @@ stages:
   - id: pose
     impl: colmap
     params: { capture_bundle: true, arkit_refine: true }
+  - { id: quick, impl: quick_mesh_lods, params: { enabled: true }, gpu: { tier: l4 } }
   - { id: mesh, impl: t_mesh_lods }

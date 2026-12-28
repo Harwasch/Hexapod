@@ -1,3 +1,10 @@
+import Capture
+
+func shouldOfferScanPhoto(_ frame: Capture.CaptureFrame, model: Bool, recordVideo: Bool,
+  server: Bool) -> Bool {
+  server && !model && recordVideo && frame.depth != nil && frame.trackingState == "normal"
+}
+
 enum ModelStillEncoding {
   static let jpegQuality = 0.95
 }
@@ -9,7 +16,7 @@ enum ModelStillEncoding {
   import CoreMedia
   import CoreVideo
   import ImageIO
-  import Capture
+  import PhoneTrain
   import Foundation
 
   /// ARFrame and pixel buffers are immutable snapshots. Only a reserved queue slot retains one.
@@ -141,7 +148,10 @@ enum ModelStillEncoding {
       let (sink, recording): ((any ScanPreviewSink)?, Bool) = lock.withLock {
         if let writer, cadence.admit(frame.timestamp) {
           guard frame.sceneDepth?.confidenceMap != nil
-          else { missingDepth += 1; return (preview, true) }
+          else {
+            missingDepth += 1
+            return (preview, true)
+          }
           let exposure = camera.exposure(frame)
           if !writer.submit(makeJob: { .frame(ScanFrame(frame, exposure: exposure)) }) {
             backpressure += 1
@@ -154,6 +164,39 @@ enum ModelStillEncoding {
     }
     func location(_ fix: CaptureLocation) {
       lock.withLock { _ = writer?.submit { .location(fix) } }
+    }
+  }
+
+  /// Borrow the original, immutable camera buffer. ARFrame exposes pixels here,
+  /// so make a single JPEG directly from them, never from the HEVC stream.
+  struct CameraPhoto: @unchecked Sendable {
+    let image: CVPixelBuffer
+    let frame: Capture.CaptureFrame
+
+    func score(_ context: CIContext) throws -> Double {
+      try CaptureDatasetBuilder.liveBlurScore(CIImage(cvPixelBuffer: image), context: context)
+    }
+
+    func jpeg(_ context: CIContext) -> Data? {
+      guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+      let quality = CIImageRepresentationOption(
+        rawValue: kCGImageDestinationLossyCompressionQuality as String)
+      return context.jpegRepresentation(of: CIImage(cvPixelBuffer: image),
+        colorSpace: space, options: [quality: 0.9])
+    }
+  }
+
+  private actor CameraPhotoEncoder {
+    private let context = CIContext(options: [.cacheIntermediates: false])
+    private var picker = LivePhotoPicker<CameraPhoto>()
+
+    func offer(_ photo: CameraPhoto, to live: LiveSegments) async {
+      guard let rate = live.photoRate,
+        let score = try? photo.score(context),
+        let best = picker.offer(photo, time: photo.frame.timestamp,
+          transform: photo.frame.transform, score: score, maxRate: rate),
+        let jpeg = best.jpeg(context) else { return }
+      await live.photo(best.frame, jpeg: jpeg)
     }
   }
 
@@ -176,6 +219,7 @@ enum ModelStillEncoding {
     private var depthCadence = CaptureCadence(framesPerSecond: 5)
     private lazy var context = CIContext(options: [.cacheIntermediates: false])
     /// Finished members go up while recording, when the scan has a live room.
+    private var photos: BackgroundWriter<CameraPhoto>?
     private var segments: LiveSegments?
     func upload(_ segments: LiveSegments?) { self.segments = segments }
     init(directory: URL, device: String, model: Bool = false, recordVideo: Bool = true) throws {
@@ -230,7 +274,7 @@ enum ModelStillEncoding {
     }
     func appendStill(_ sample: ScanSample, blur: Double) throws {
       guard model, let origin, sample.timestamp >= origin else { throw CaptureError.invalidFrame }
-      let metadata = CaptureFrame(
+      let metadata = Capture.CaptureFrame(
         index: stillIndex, timestamp: sample.timestamp - origin,
         transform: sample.transform, intrinsics: sample.intrinsics,
         imageWidth: CVPixelBufferGetWidth(sample.image),
@@ -294,6 +338,7 @@ enum ModelStillEncoding {
         }
         // Drop the WHOLE packet before converting or appending either stream.
         guard input.isReadyForMoreMediaData else {
+          segments?.uplink.budget.withLock { $0.droppedFrame() }
           journal.record(.skipped(time: frame.timestamp, reason: "codec"))
           return
         }
@@ -313,7 +358,7 @@ enum ModelStillEncoding {
         files = []
       }
       let timestamp = frame.timestamp - (origin ?? frame.timestamp)
-      var metadata = CaptureFrame(
+      var metadata = Capture.CaptureFrame(
         index: index, timestamp: timestamp,
         transform: frame.transform, intrinsics: frame.intrinsics,
         imageWidth: width, imageHeight: height, trackingState: frame.tracking, depth: raw,
@@ -325,6 +370,7 @@ enum ModelStillEncoding {
             withPresentationTime: CMTime(
               value: Int64((timestamp * 1e9).rounded()), timescale: 1_000_000_000)) == true
       else {
+        segments?.uplink.budget.withLock { $0.droppedFrame() }
         throw video?.error ?? ModelDiagnostics.VideoFailure.appendPixel
       }
       do {
@@ -339,7 +385,17 @@ enum ModelStillEncoding {
         try bundle.append(metadata)
       }
       // Named only once the frame that references them is in the log.
-      segments?.closed(files.map(\.name))
+      segments?.closed(files.map(\.name), frame: metadata)
+      // Never wait on scoring, encoding or the network. Keep at most the
+      // current scorer and one possible peak alive alongside the recorder.
+      if let live = segments, shouldOfferScanPhoto(metadata, model: model, recordVideo: recordVideo,
+        server: live.acceptsPhotos) {
+        if photos == nil {
+          let encoder = CameraPhotoEncoder()
+          photos = BackgroundWriter(capacity: 1) { photo in await encoder.offer(photo, to: live) }
+        }
+        photos?.submit(CameraPhoto(image: frame.image, frame: metadata))
+      }
       journal.record(.frame(index: index, time: frame.timestamp))
       origin = origin ?? frame.timestamp
       index += 1

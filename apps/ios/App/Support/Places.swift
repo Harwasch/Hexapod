@@ -8,11 +8,13 @@ enum ScanPreferences {
   static let quality = "hex.scan.quality"
   static let improve = "hex.scan.improve"
   static let stream = "hex.scan.stream"
+  static let cellularUploads = "hex.scan.cellularUploads"
   static let join = "hex.scan.autoJoin"
   static let voice = "hex.ask.enabled"
 
   static func enabled(_ key: String, in defaults: UserDefaults = .standard) -> Bool {
-    defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
+    if defaults.object(forKey: key) == nil { return key != cellularUploads }
+    return defaults.bool(forKey: key)
   }
   static func build(in defaults: UserDefaults = .standard) -> ScanBuild {
     let quality = defaults.string(forKey: quality).flatMap(ScanQuality.init(rawValue:)) ?? .fast

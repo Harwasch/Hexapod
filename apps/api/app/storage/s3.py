@@ -11,6 +11,7 @@ from botocore.exceptions import ClientError
 from app.storage.base import (
     DEFAULT_EXPIRES_IN,
     MultipartPart,
+    ObjectBody,
     ObjectPage,
     ObjectSummary,
     RangeNotHonouredError,
@@ -149,6 +150,9 @@ class S3Storage:
     def get_object(self, key: str) -> bytes:
         response = self._client.get_object(Bucket=self._bucket, Key=key)
         return response["Body"].read()
+
+    def open_object(self, key: str) -> ObjectBody:
+        return self._client.get_object(Bucket=self._bucket, Key=key)["Body"]
 
     def get_object_tail(self, key: str, max_bytes: int) -> tuple[bytes, int]:
         try:
