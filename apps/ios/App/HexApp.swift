@@ -47,6 +47,12 @@ struct HexApp: App {
             try? await Task.sleep(for: .seconds(60))
           }
         }
+        // Uploaded scans leave the phone: after each finished pass, and when a scan ends.
+        .onChange(of: StoredScanTrigger(active: scenePhase == .active, recording: RoomActivity.shared.recording,
+          uploads: CaptureUploadQueue.shared.uploadRevision), initial: true) { _, now in
+          guard now.active, !now.recording, !LaunchMode.current.isUITest else { return }
+          Task { await StoredScanSweep.shared.freeUploaded() }
+        }
         .onChange(of: scenePhase, initial: true) { _, phase in
           ModelQueue.shared.environment(foreground: phase == .active,
             hot: PhoneModel.tooHot)

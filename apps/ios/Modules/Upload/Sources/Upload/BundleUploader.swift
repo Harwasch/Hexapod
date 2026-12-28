@@ -137,6 +137,8 @@ public actor BundleUploader {
   private var expiry: Date?
   private var retrying = false
   private var windowError: UploadError?
+  // Runs before each body is written. Tests throw here to fill the disk.
+  private var willStage: @Sendable (Int) throws -> Void = { _ in }
   private var phase: UploadDiagnostics.Phase = .begin
   private var abandoned = false
   private var pumping = false
@@ -212,11 +214,13 @@ public actor BundleUploader {
     directory: URL, apiBase: URL, token: @escaping @Sendable () async throws -> String,
     transport: any APITransport, session: any PartSession,
     beginBackgroundTask: @escaping @MainActor @Sendable () -> FinishBackgroundTask = { {} },
-    clock: @escaping @Sendable () -> Date = { Date() }
+    clock: @escaping @Sendable () -> Date = { Date() },
+    willStage: @escaping @Sendable (Int) throws -> Void = { _ in }
   ) async throws {
     try self.init(directory: directory, apiBase: apiBase, token: token, transport: transport,
       beginBackgroundTask: beginBackgroundTask, clock: clock)
     background = session
+    self.willStage = willStage
   }
 
   // One queue observes each uploader, even when no capture screen is visible.
@@ -590,9 +594,9 @@ public actor BundleUploader {
     let needed = Set(try state.nextWindow(excluding: started))
     let parts = window.parts.filter { needed.contains($0.partNumber) }
     expiry = window.expiresIn.map { clock().addingTimeInterval(TimeInterval($0)) }
-    spare = window.parts.filter { $0.partNumber > (parts.last?.partNumber ?? 0) }
-    try stage(parts, plan: plan, archive: archive, session: session)
-    return Set(parts.map(\.partNumber))
+    let begun = try stage(parts, plan: plan, archive: archive, session: session)
+    spare = window.parts.filter { !begun.contains($0.partNumber) }
+    return begun
   }
 
   private func refill() throws {
@@ -602,31 +606,38 @@ public actor BundleUploader {
       let size = state.partSize else { return }
     let needed = Set(try state.nextWindow(excluding: ledger.outstanding))
     let parts = spare.filter { needed.contains($0.partNumber) }
-    guard let last = parts.last else { return }
-    spare.removeAll { $0.partNumber <= last.partNumber }
-    try stage(parts, plan: ChunkPlan(totalBytes: state.totalBytes, partSize: size),
+    guard !parts.isEmpty else { return }
+    let begun = try stage(parts, plan: ChunkPlan(totalBytes: state.totalBytes, partSize: size),
       archive: directory.appendingPathComponent("capture.hexcap"), session: session())
+    spare.removeAll { begun.contains($0.partNumber) }
   }
 
-  private func stage(_ parts: [PartURL], plan: ChunkPlan, archive: URL, session: any PartSession) throws {
+  /// Returns the parts it started. A nearly full phone sends the bodies that fit; each one
+  /// leaves the disk as it finishes, which makes room for the next.
+  private func stage(_ parts: [PartURL], plan: ChunkPlan, archive: URL, session: any PartSession) throws -> Set<Int> {
     state.starting(parts.map(\.partNumber), now: clock())
     if let expiry { state.signed(parts.map(\.partNumber), until: expiry) }
     try save()
     // Validate and stage the entire window before starting any of its tasks. No partial
-    // window can be running if a short read or a disk write fails.
+    // window can be running if a short read fails.
+    var ready: [PartURL] = []
     do {
       for part in parts {
         let chunk = try plan.chunk(part.partNumber)
         let destination = partFile(part.partNumber)
+        try willStage(part.partNumber)
         if let virtual { try virtual.materialize(chunk, destination: destination) }
         else { try Self.materialize(chunk, archive: archive, destination: destination) }
+        ready.append(part)
       }
     } catch {
+      let fits = UploadPause(error) == .phoneFull ? Set(ready.map(\.partNumber)) : []
       // A failed write can fill the volume even if this window never starts.
-      try? removeStaleBodies(keeping: ledger.outstanding)
-      throw error
+      try? removeStaleBodies(keeping: ledger.outstanding.union(fits))
+      guard !fits.isEmpty else { throw error }
+      log(error, phase: .parts)
     }
-    for part in parts {
+    for part in ready {
       var put = URLRequest(url: part.url)
       put.timeoutInterval = 90
       put.httpMethod = "PUT"
@@ -635,6 +646,7 @@ public actor BundleUploader {
       session.submit(put, file: partFile(part.partNumber),
         description: state.taskDescription(for: part.partNumber), suspended: livePriority == true)
     }
+    return Set(ready.map(\.partNumber))
   }
 
   public static func materialize(_ chunk: UploadChunk, archive: URL, destination: URL) throws {

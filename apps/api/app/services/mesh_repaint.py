@@ -8,20 +8,34 @@ A second run finds nothing to do.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models.base import utcnow
-from app.models.scene import Scene, ScenePreview
+from app.models.scene import Scene
 from app.schemas import scene as s
 from app.services import blob_store
 from app.services.place_transfer import MESH_CLASS, MESH_LAYER, preview_url
 from app.services.scene_history import visible_elements
 from app.worker.pipeline_bridge import paint_gaps
+
+#: A GLB in; the painted GLB and what was done to it out.
+Paint = Callable[[bytes], tuple[bytes, dict[str, int]]]
+
+
+def paint_on_modal(data: bytes) -> tuple[bytes, dict[str, int]]:
+    """`paint_gaps` in a container of its own. Beside the API it took minutes of the only
+    CPU and slowed every request (2026-12-27)."""
+    import modal
+
+    function = modal.Function.from_name(get_settings().worker_modal_app, "paint_model")
+    painted, done = function.remote(data)
+    return painted, done
 
 
 @dataclass(frozen=True)
@@ -66,7 +80,14 @@ def places(db: Session, only: Sequence[UUID] = ()) -> list[UUID]:
     return list(db.scalars(query.order_by(Scene.id)))
 
 
-def repaint(db: Session, scene_id: UUID, shown: s.ElementRead, *, apply: bool) -> Repaint | None:
+def repaint(
+    db: Session,
+    scene_id: UUID,
+    shown: s.ElementRead,
+    *,
+    apply: bool,
+    paint: Paint = paint_gaps,
+) -> Repaint | None:
     """Repaint one level, committing it; None when it needs nothing.
 
     The place is locked only to write: painting a large model takes a while. A model
@@ -74,12 +95,11 @@ def repaint(db: Session, scene_id: UUID, shown: s.ElementRead, *, apply: bool) -
     """
     from app.api.v1.scenes import append, scene
 
-    row = db.get(ScenePreview, (scene_id, shown.version))
-    if row is None:
+    before = blob_store.read_in_pieces(db, scene_id, shown.version)
+    if before is None:
         return None
-    before = blob_store.read(row)
     db.rollback()
-    after, done = paint_gaps(before)
+    after, done = paint(before)
     if after == before:
         return None
     version = None

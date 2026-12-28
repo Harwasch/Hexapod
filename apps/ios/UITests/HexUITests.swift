@@ -103,6 +103,10 @@ import XCTest
     }
     waitUntilReady(element, file: file, line: line)
   }
+  /// Settings grows; a row below the fold exists but cannot be tapped.
+  private func scrollUntilHittable(_ element: XCUIElement) {
+    for _ in 0..<5 where !element.isHittable { app.scrollViews.firstMatch.swipeUp() }
+  }
   private func screenshot(_ name: String) {
     let attachment = XCTAttachment(screenshot: app.screenshot())
     attachment.name = name
@@ -350,6 +354,7 @@ import XCTest
     XCTAssertTrue(row.waitForExistence(timeout: 30))
     // A SwiftUI Form can expose the row and the nested UISwitch as switches.
     let toggle = row.switches.firstMatch.exists ? row.switches.firstMatch : row
+    scrollUntilHittable(toggle)
     waitUntilReady(toggle)
     let original = try XCTUnwrap(toggle.value as? String)
     XCTAssertTrue(["0", "1"].contains(original))
@@ -359,6 +364,7 @@ import XCTest
     screenshot("Live splat toggled")
     tap("settings.back", shot: "Back to camera")
     tap("home.settings", shot: "Reopen Settings")
+    scrollUntilHittable(toggle)
     waitUntilReady(toggle)
     waitFor(changed, on: toggle)
     toggle.tap()

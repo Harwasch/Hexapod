@@ -164,6 +164,10 @@ def run_packages(mode, ios=IOS, destination=None, shard=None, full=False):
                 log.write(f'{error}\n')
                 status = 1
         elapsed = time.monotonic() - started
+        # The full log is an artifact. Show what a run measured, and why it failed, here.
+        for line in log_path.read_text(errors='replace').splitlines():
+            if 'MEASURED ' in line or (status and re.search(r'\berror: |✘', line)):
+                print(line[:400], flush=True)
         rows.append(f'| {label} | {"PASS" if status == 0 else "FAIL"} | {action} | {elapsed:.1f} s |')
         failed = failed or status != 0
     summary = '\n'.join(rows) + '\n'

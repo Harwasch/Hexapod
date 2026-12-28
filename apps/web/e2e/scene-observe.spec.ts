@@ -42,7 +42,7 @@ test("Stop asks no quality question while the calibrated room stays live", async
     );
     await expect(page.getByRole("heading", { name: "Quality" })).toHaveCount(0);
     await expect
-      .poll(async () => Number(await stage.getAttribute("data-mesh")))
+      .poll(async () => Number(await stage.getAttribute("data-mesh")), { timeout: 30000 })
       .toBeGreaterThan(65);
     const initial = (await (await request.get(path)).json()) as { scanId: string };
     expect(

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import sys
 import uuid
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.orm import Session
@@ -15,7 +17,7 @@ from app.scripts import repaint_models
 from app.services import blob_store, mesh_repaint
 from app.services.errors import ConflictError
 from app.worker import mesh_publish
-from app.worker.pipeline_bridge import PIPELINE_DIR
+from app.worker.pipeline_bridge import PIPELINE_DIR, paint_gaps
 from tests.test_scan_mesh import levels, mesh_place
 
 sys.path.append(str(PIPELINE_DIR / "tests"))
@@ -84,6 +86,53 @@ def test_a_model_replaced_meanwhile_is_left_alone(db: Session, tmp_path: Path) -
         mesh_repaint.repaint(db, place, stale, apply=True)
     db.rollback()
     assert {e.id: e.version for e in mesh_repaint.models(db, place)} == now
+
+
+def test_a_model_is_read_in_pieces(
+    db: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    place = published(db, tmp_path)
+    version = mesh_repaint.models(db, place)[0].version
+    whole = content(db, place, version)
+    for piece in (7, len(whole) - 1, len(whole), len(whole) + 1):
+        monkeypatch.setattr(blob_store, "PIECE", piece)
+        assert blob_store.read_in_pieces(db, place, version) == whole
+    assert blob_store.read_in_pieces(db, place, 10**6) is None
+
+
+def test_the_script_paints_on_modal_unless_told_otherwise(
+    db: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    place = published(db, tmp_path)
+    asked: list[tuple[str, str]] = []
+
+    class Function:
+        def remote(self, data: bytes) -> tuple[bytes, dict[str, int]]:
+            return paint_gaps(data)
+
+    def from_name(app: str, name: str) -> Function:
+        asked.append((app, name))
+        return Function()
+
+    fake = SimpleNamespace(Function=SimpleNamespace(from_name=from_name))
+    monkeypatch.setitem(sys.modules, "modal", fake)
+    monkeypatch.setattr("app.db.get_session_factory", lambda: lambda: nullcontext(db))
+    monkeypatch.setattr(repaint_models, "die_first", lambda: None)
+    monkeypatch.setattr(repaint_models, "available_mb", lambda: 4096)
+
+    repaint_models.main(["--place", str(place), "--here", "--apply"])
+    assert asked == []
+    other = published(db, tmp_path / "other")
+    repaint_models.main(["--place", str(other), "--apply"])
+    assert set(asked) == {("twin-pipeline", "paint_model")}
+    for repaired in (place, other):
+        level = {e.lod: e for e in mesh_repaint.models(db, repaired)}[0]
+        assert level.triangles == 9
+
+
+def test_the_repaint_is_what_dies_when_memory_runs_out(tmp_path: Path) -> None:
+    repaint_models.die_first(tmp_path / "score")
+    assert (tmp_path / "score").read_text() == "1000"
 
 
 def test_deleted_places_are_skipped(db: Session, tmp_path: Path) -> None:

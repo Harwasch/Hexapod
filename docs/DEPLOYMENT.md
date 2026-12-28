@@ -1938,7 +1938,8 @@ centroid as WKT. Nothing is deleted.
 `repaint-models` (`ids`: places) takes the orange patches out of finished models built
 before 2026-12-27, when the build started colouring surfaces no photo saw. It repairs the
 published file, so it needs no rebuild and no GPU, and writes it as a new version; the old
-one is kept. It takes about a minute per model and stops if the machine is short of memory.
+one is kept. The painting runs on Modal (`paint_model` in `infra/modal/app.py`, 2 CPU cores), so
+deploy Modal before the API; this machine only reads the model and stores the result.
 On the machine itself, without `--place`, `python -m app.scripts.repaint_models` lists every
 place's models that need it.
 
