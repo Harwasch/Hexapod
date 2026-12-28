@@ -14,6 +14,7 @@ import numpy as np
 from livekit import rtc
 
 from buildup.worker import intrinsics, valid_pose
+from change.alerts import Alerts
 from change.people import People, lost
 from change.view import Camera, Frame
 from change.worker import BaselinePending, Message, Writer
@@ -29,6 +30,7 @@ class Receiver:
 
     def __init__(self, people: People | None = None) -> None:
         self.people = people
+        self.alerts = Alerts()
         self.placement = Placement()
         self.colors = FrameColors()
         self.cameras: dict[str, Camera] = {}
@@ -106,6 +108,7 @@ class Receiver:
         if person.identity.startswith("sensor:"):
             sid = person.identity[7:]
             self.placement.leave(sid)
+            self.alerts.leave(sid)
             if self.people:
                 self.people.retire(sid)
             for cache in (
@@ -169,7 +172,8 @@ class Receiver:
                 return
             self.cameras[sid] = Camera(current.values, self.lenses[sid])
         single = self.people and sid in self.people.sources
-        if not single and sid not in self.cameras:
+        watched = self.alerts.wants(sid, self.placement.fixed.get(sid))
+        if not single and not watched and sid not in self.cameras:
             return
         remote = self.times.get(sid)
         stamp = round(remote - self.clocks.get(sid, (0, 0))[1]) if remote else now
@@ -182,11 +186,15 @@ class Receiver:
         ):
             return
         self.accepted[sid] = stamp
+        if watched:
+            self.alerts.offer(sid, stamp, rgb)
         pose = self.poses.get(sid)
         if single and self.people:
             self.people.offer(
                 sid, stamp, rgb, self.placement.fixed.get(sid), pose.values if pose else None
             )
+            return
+        if sid not in self.cameras:
             return
         camera = self.cameras[sid]
         if sid in self.fixed:
@@ -245,6 +253,7 @@ async def run(scene: str) -> None:
                     await writer.connect(subscribe=True)
                     connected = True
                     tasks.add(asyncio.create_task(receiver.placement.follow(writer)))
+                    tasks.add(asyncio.create_task(receiver.alerts.run(writer)))
                 if reality is None:
                     reality = await writer.load()
                     if receiver.people:

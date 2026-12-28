@@ -309,19 +309,23 @@ class Writer:
     async def commit(self, ops: list[Message]) -> None:
         revisions = await self.request("/versions/batch", ops)
         for op, rev in zip(ops, revisions, strict=True):
-            packet = json.dumps(delta(op, rev), separators=(",", ":")).encode()
-            if len(packet) > 15 * 1024:
-                # The next version would otherwise look contiguous. Send a gap
-                # hint so the viewer fetches the full committed tile by HTTP.
-                packet = json.dumps(
-                    {
-                        "op": "version",
-                        "version": rev["version"],
-                        "ms": delta(op, rev)["ms"],
-                        "refresh": True,
-                    }
-                ).encode()
-            await self.room.local_participant.publish_data(packet, topic="state", reliable=True)
+            await self.announce(op, rev)
+
+    async def announce(self, op: Message, rev: Message) -> None:
+        """Tell open viewers about a change the API has already committed."""
+        packet = json.dumps(delta(op, rev), separators=(",", ":")).encode()
+        if len(packet) > 15 * 1024:
+            # The next version would otherwise look contiguous. Send a gap
+            # hint so the viewer fetches the full committed tile by HTTP.
+            packet = json.dumps(
+                {
+                    "op": "version",
+                    "version": rev["version"],
+                    "ms": delta(op, rev)["ms"],
+                    "refresh": True,
+                }
+            ).encode()
+        await self.room.local_participant.publish_data(packet, topic="state", reliable=True)
 
     async def close(self) -> None:
         if self.queue:
