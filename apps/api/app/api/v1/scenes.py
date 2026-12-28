@@ -58,6 +58,7 @@ from app.services import (
     place_graph,
     place_lod,
     place_retention,
+    presence,
     scan_build,
     scan_improve,
     scan_progress,
@@ -522,6 +523,7 @@ def active_scenes(
 ) -> list[UUID]:
     if not present:
         return assigned(builder, [], response, settings)
+    presence.CAMERAS.saw(db, [sensor for _, sensor in present])
     # stopped_at ends recording only. A parked phone or fixed camera may still observe.
     stmt = (
         select(Sensor.scene_id)

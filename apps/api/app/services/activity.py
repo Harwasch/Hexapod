@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.models.scene import Revision
 from app.schemas import scene as s
+from app.services import presence
 
 GAP = timedelta(seconds=5)
 MAX_SPANS = 5000
@@ -49,5 +50,7 @@ def activity(
     ).all()
     last = db.scalar(select(func.max(Revision.effective_at)).where(*window))
     return s.Activity(
-        spans=[s.ActivitySpan(start=low, end=high) for low, high in rows], last_change_at=last
+        spans=[s.ActivitySpan(start=low, end=high) for low, high in rows],
+        last_change_at=last,
+        sensors=presence.sensors(db, scene_id, start, end),
     )

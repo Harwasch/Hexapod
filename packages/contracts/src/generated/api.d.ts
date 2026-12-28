@@ -5728,6 +5728,8 @@ export interface components {
         Activity: {
             /** Lastchangeat */
             lastChangeAt: string | null;
+            /** Sensors */
+            sensors: components["schemas"]["SensorActivity"][];
             /** Spans */
             spans: components["schemas"]["ActivitySpan"][];
         };
@@ -15365,6 +15367,19 @@ export interface components {
             /** Widthm */
             widthM?: number | null;
         };
+        /**
+         * SensorActivity
+         * @description When one camera was on. A phone's times are its scans.
+         */
+        SensorActivity: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Spans */
+            spans: components["schemas"]["ActivitySpan"][];
+        };
         /** SensorCreate */
         SensorCreate: {
             /** Kind */
@@ -18126,6 +18141,7 @@ export type SchemaSegmentUpload = components['schemas']['SegmentUpload'];
 export type SchemaSelect = components['schemas']['Select'];
 export type SchemaSelectionInstruction = components['schemas']['SelectionInstruction'];
 export type SchemaSelectionInterpretation = components['schemas']['SelectionInterpretation'];
+export type SchemaSensorActivity = components['schemas']['SensorActivity'];
 export type SchemaSensorCreate = components['schemas']['SensorCreate'];
 export type SchemaSensorRead = components['schemas']['SensorRead'];
 export type SchemaSessionCreate = components['schemas']['SessionCreate'];
