@@ -1,3 +1,7 @@
+/* Focus moves here so a screen reader hears the new state. It is not a control. */
+#root .agent-runs [role="status"]:focus {
+  outline: none;
+}
 #root .agent-runs .agent-choice {
   justify-content: space-between;
   text-align: left;

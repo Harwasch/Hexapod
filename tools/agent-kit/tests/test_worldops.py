@@ -720,3 +720,12 @@ def test_netrc_never_supplies_auth(
     invoke(capsys, "save")
     lookup.assert_not_called()
     assert any(path.endswith("/signed") and not auth for path, auth in api.requests)
+
+
+def test_pull_leaves_the_guides_where_agents_look(
+    api: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    Path("CLAUDE.md").write_text("my own rules")
+    invoke(capsys, "pull")
+    assert "scene.json" in Path("AGENTS.md").read_text(encoding="utf-8")
+    assert Path("CLAUDE.md").read_text() == "my own rules"

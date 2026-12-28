@@ -51,14 +51,14 @@ function accept(body: { name: string }) {
 
 function mockPatch(...answers: ((body: { name: string }) => unknown)[]) {
   let call = 0;
-  return vi.spyOn(api, "PATCH").mockImplementation(((
+  return vi.spyOn(api, "PATCH").mockImplementation((
     _path: string,
     init: { body: { name: string } },
   ) => {
     const answer = answers[Math.min(call, answers.length - 1)] ?? accept;
     call += 1;
     return Promise.resolve(answer(init.body));
-  }) as unknown as typeof api.PATCH);
+  });
 }
 
 function wrap(children: ReactNode) {

@@ -70,8 +70,8 @@ export async function options(id: string, signal: AbortSignal) {
     const result = await read<Schema["RunOptions"]>(base(id) + "/options", signal);
     return result.options;
   } catch (error) {
-    // Older APIs still serve the Simulator card.
-    if (error instanceof SceneError && error.status === 404) return [];
+    // Older APIs and people who don't own the place still get the Simulator card.
+    if (error instanceof SceneError && [401, 403, 404].includes(error.status)) return [];
     throw error;
   }
 }

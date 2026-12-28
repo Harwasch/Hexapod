@@ -62,7 +62,7 @@ tool_timeout_sec = 600`;
 python -m pip install '${location.origin}/kit/${kit.wheel}'
 export WORLDOPS_URL='${url}'
 worldops pull
-${claude ? "claude" : "codex"} 'Model this place using the installed worldops package. Follow its ${claude ? "CLAUDE" : "AGENTS"}.md.'`;
+${claude ? "claude" : "codex -c sandbox_workspace_write.network_access=true"} 'Model this place. Follow ${claude ? "CLAUDE" : "AGENTS"}.md.'`;
 
   return (
     <div className="agent-ask">

@@ -384,6 +384,8 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      # `pnpm build` also makes the kit people install on their own computer.
+      - uses: astral-sh/setup-uv@v6
       - run: pnpm install --frozen-lockfile
       # Every VITE_ value is baked into the bundle at build time and is public once it
       # ships. The ion token is a secret only in the sense that it is yours: scope it to

@@ -229,6 +229,13 @@ def pull(api: Place, *, replace: bool = False) -> Row:
             if file.name != "index.json":
                 file.replace(training / file.name)
         (folder / "index.json").replace(previous)
+    # Codex and Claude Code read these from the work folder by themselves.
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        guide, target = Path(__file__).with_name(name), Path(name)
+        if not guide.is_file():
+            guide = Path(__file__).parents[1] / name  # A source checkout, not the wheel.
+        if not (target.exists() or target.is_symlink()):
+            target.write_bytes(guide.read_bytes())
     return {
         "preservedLocal": preserve,
         "model": (destination / "scene.json").as_posix(),

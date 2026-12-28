@@ -4,6 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
 KIT = Path(__file__).resolve().parents[1]
 
@@ -35,6 +36,8 @@ def test_wheel_help() -> None:
         )
         help_text = run(scripts / f"worldops{suffix}", "--help")
         assert "worldops" in help_text and "--replace" in help_text
+        with ZipFile(wheel) as archive:
+            assert {"worldops/AGENTS.md", "worldops/CLAUDE.md"} <= set(archive.namelist())
 
 
 def test_no_registry_install_in_docs() -> None:
