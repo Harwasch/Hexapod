@@ -31429,6 +31429,44 @@
         "title": "StorageReconciliation",
         "type": "object"
       },
+      "StoredCapture": {
+        "additionalProperties": false,
+        "description": "The server holds every byte of this scan. `bytes` is its archive's size.",
+        "properties": {
+          "bytes": {
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "captureId": {
+            "format": "uuid",
+            "title": "Captureid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "captureId",
+          "bytes"
+        ],
+        "title": "StoredCapture",
+        "type": "object"
+      },
+      "StoredCaptures": {
+        "additionalProperties": false,
+        "properties": {
+          "captures": {
+            "items": {
+              "$ref": "#/components/schemas/StoredCapture"
+            },
+            "title": "Captures",
+            "type": "array"
+          }
+        },
+        "required": [
+          "captures"
+        ],
+        "title": "StoredCaptures",
+        "type": "object"
+      },
       "StoredModel": {
         "additionalProperties": false,
         "properties": {
@@ -31565,6 +31603,26 @@
           "source"
         ],
         "title": "StoredModel",
+        "type": "object"
+      },
+      "StoredQuery": {
+        "additionalProperties": false,
+        "description": "POST /places/phone/stored. Uploaded scans whose raw files the phone wants to free.",
+        "properties": {
+          "captureIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 25,
+            "title": "Captureids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "captureIds"
+        ],
+        "title": "StoredQuery",
         "type": "object"
       },
       "Suggestion": {
@@ -50280,6 +50338,93 @@
           }
         ],
         "summary": "Phone History",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/places/phone/stored": {
+      "post": {
+        "description": "Which of these scans the phone may delete its raw files of: every byte is in\nstorage now. A scan left out is not confirmed, and the phone keeps it.",
+        "operationId": "phone_stored_api_v1_places_phone_stored_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StoredQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoredCaptures"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Object storage is not configured"
+          }
+        },
+        "security": [
+          {
+            "writeOrPhoneKey": []
+          }
+        ],
+        "summary": "Phone Stored",
         "tags": [
           "places"
         ]

@@ -43,6 +43,7 @@ ALLOW = {
     ("POST", "/api/v1/places/phone/{scan_id}/stop"),
     ("POST", "/api/v1/places/phone/{scan_id}/match"),
     ("POST", "/api/v1/places/phone/history"),
+    ("POST", "/api/v1/places/phone/stored"),
     # Pairing: a phone spends a laptop code to learn a place id (decision: simple flow).
     ("POST", "/api/v1/places/pairing/redeem"),
     ("POST", "/api/v1/places/pairing/browser/details"),
@@ -165,6 +166,7 @@ def test_every_allowed_route_accepts_phone_key(app_client: TestClient, db: Sessi
     # No Fly token in these settings: answered without a network call.
     assert call("POST", "/api/v1/live/wake", 200) == {"room": "unmanaged", "services": "unmanaged"}
     call("POST", "/api/v1/places/phone/history", 200, {})
+    call("POST", "/api/v1/places/phone/stored", 200, {"captureIds": []})
     call("POST", "/api/v1/places/pairing/redeem", 404, {"code": "AAAA-AAAA"})
     for action in ("details", "approve"):
         call("POST", "/api/v1/places/pairing/browser/" + action, 401, {"code": "AAAA-AAAA"})

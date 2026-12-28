@@ -6,14 +6,15 @@ from fastapi import APIRouter, Request, Response
 from sqlalchemy.orm import Session
 
 from app.api import gate
-from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken
+from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken, Storage
 from app.api.scene_access import viewer
+from app.api.v1.captures import STORAGE_RESPONSES
 from app.api.v1.scenes import SnapshotReader, describe, save, scene
 from app.models.base import utcnow
 from app.models.scene import SceneScan
 from app.schemas import scene as s
 from app.services import phone_history as phone_history_service
-from app.services import place_lod, place_retention
+from app.services import place_lod, place_retention, stored_captures
 from app.services.errors import NotFoundError
 from app.services.phone_device import device_hash
 
@@ -39,6 +40,25 @@ def phone_history(value: s.HistoryQuery, request: Request, db: DbSession) -> s.H
         db, device_hash(request), value, phone=phone, owner=gate.creator(request)
     )
     return phone_history_service.page(found, value.cursor)
+
+
+@router.post("/phone/stored", dependencies=[RequireWriteOrPhoneKey], responses=STORAGE_RESPONSES)
+def phone_stored(
+    value: s.StoredQuery, request: Request, db: DbSession, storage: Storage
+) -> s.StoredCaptures:
+    """Which of these scans the phone may delete its raw files of: every byte is in
+    storage now. A scan left out is not confirmed, and the phone keeps it."""
+    phone = request.state.api_credential == "phone"
+    return s.StoredCaptures(
+        captures=stored_captures.confirmed(
+            db,
+            storage,
+            device_hash(request),
+            value.capture_ids,
+            phone=phone,
+            owner=gate.creator(request),
+        )
+    )
 
 
 @router.delete("/{place_id}", dependencies=operator, status_code=204)

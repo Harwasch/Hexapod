@@ -2778,6 +2778,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/places/phone/stored": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Phone Stored
+         * @description Which of these scans the phone may delete its raw files of: every byte is in
+         *     storage now. A scan left out is not confirmed, and the phone keeps it.
+         */
+        post: operations["phone_stored_api_v1_places_phone_stored_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/plans": {
         parameters: {
             query?: never;
@@ -16552,6 +16573,24 @@ export interface components {
             /** Truncated */
             truncated: boolean;
         };
+        /**
+         * StoredCapture
+         * @description The server holds every byte of this scan. `bytes` is its archive's size.
+         */
+        StoredCapture: {
+            /** Bytes */
+            bytes: number;
+            /**
+             * Captureid
+             * Format: uuid
+             */
+            captureId: string;
+        };
+        /** StoredCaptures */
+        StoredCaptures: {
+            /** Captures */
+            captures: components["schemas"]["StoredCapture"][];
+        };
         /** StoredModel */
         StoredModel: {
             /** Approved */
@@ -16582,6 +16621,14 @@ export interface components {
             score: components["schemas"]["Metrics"];
             /** Source */
             source: string;
+        };
+        /**
+         * StoredQuery
+         * @description POST /places/phone/stored. Uploaded scans whose raw files the phone wants to free.
+         */
+        StoredQuery: {
+            /** Captureids */
+            captureIds: string[];
         };
         /**
          * Suggestion
@@ -18109,7 +18156,10 @@ export type SchemaStep = components['schemas']['Step'];
 export type SchemaStepProgress = components['schemas']['StepProgress'];
 export type SchemaStepRecord = components['schemas']['StepRecord'];
 export type SchemaStorageReconciliation = components['schemas']['StorageReconciliation'];
+export type SchemaStoredCapture = components['schemas']['StoredCapture'];
+export type SchemaStoredCaptures = components['schemas']['StoredCaptures'];
 export type SchemaStoredModel = components['schemas']['StoredModel'];
+export type SchemaStoredQuery = components['schemas']['StoredQuery'];
 export type SchemaSuggestion = components['schemas']['Suggestion'];
 export type SchemaSupportRead = components['schemas']['SupportRead'];
 export type SchemaSupportRequest = components['schemas']['SupportRequest'];
@@ -29765,6 +29815,75 @@ export interface operations {
             };
             /** @description Validation error */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    phone_stored_api_v1_places_phone_stored_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StoredQuery"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoredCaptures"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Object storage is not configured */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -415,6 +415,23 @@ class HistoryPage(CamelModel):
     next_cursor: str | None
 
 
+class StoredQuery(CamelModel):
+    """POST /places/phone/stored. Uploaded scans whose raw files the phone wants to free."""
+
+    capture_ids: list[UUID] = Field(max_length=25)
+
+
+class StoredCapture(CamelModel):
+    """The server holds every byte of this scan. `bytes` is its archive's size."""
+
+    capture_id: UUID
+    bytes: int
+
+
+class StoredCaptures(CamelModel):
+    captures: list[StoredCapture]
+
+
 class BundleMember(CamelModel):
     path: str = Field(min_length=1, max_length=1024)
     bytes: int = Field(ge=0)

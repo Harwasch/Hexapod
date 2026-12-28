@@ -112,6 +112,12 @@ import Upload
     return state.uploadComplete || state.lastError != nil || state.paused == true
   }
 
+  /// Nothing here is sending, preparing or refining the scan.
+  func finished(_ capture: LocalCapture) -> Bool {
+    !busy(capture.id) && refinementTasks[capture.id] == nil
+      && !replaced.contains(capture.id) && states[capture.id]?.uploadComplete != false
+  }
+
   func attach(_ uploader: BundleUploader, to capture: LocalCapture) {
     guard uploaders[capture.id] == nil else { return }
     uploaders[capture.id] = uploader
@@ -219,7 +225,8 @@ import Upload
 
   private func start(_ capture: LocalCapture, siteName: String?, siteID: UUID?, manual: Bool = false) async {
     let id = capture.id
-    guard !capture.interrupted, !busy(id) else { return }
+    // A freed scan is stored, and its files are no longer here to send.
+    guard !capture.interrupted, !capture.freed, !busy(id) else { return }
     let task = Task { [self] in
       defer { starts[id] = nil }
       guard await admit(capture, manual: manual) else { return }

@@ -75,6 +75,8 @@
           }.value
           try Task.checkCancellation()
           guard let capture else { throw PrepError.invalid("No saved capture found") }
+          StoredScanSweep.shared.hold(capture.lastPathComponent)
+          defer { StoredScanSweep.shared.release(capture.lastPathComponent) }
           await benchmark.setActive(scenePhase == .active)
           polling = Task {
             while !Task.isCancelled {
