@@ -8,6 +8,7 @@ from app.api.property_memory import router as property_router
 from app.api.v1 import (
     account,
     agent,
+    alerts,
     artifacts,
     ask,
     assets,
@@ -131,5 +132,6 @@ api_v1.include_router(places.router)
 api_v1.include_router(browser_pairing.router)
 api_v1.include_router(browser_camera.router)
 api_v1.include_router(places.place_router)
+api_v1.include_router(alerts.router)
 api_v1.include_router(place_records.router)
 api_v1.include_router(place_records.scene_router)

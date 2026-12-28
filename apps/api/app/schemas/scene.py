@@ -8,6 +8,7 @@ from pydantic import (
     Field,
     FiniteFloat,
     StrictBool,
+    StringConstraints,
 )
 
 from app.schemas.base import CamelModel
@@ -642,3 +643,48 @@ class Activity(CamelModel):
     spans: list[ActivitySpan]
     last_change_at: AwareDatetime | None
     sensors: list[SensorActivity]
+
+
+AlertText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
+
+
+class AlertCreate(CamelModel):
+    text: AlertText
+    notify: StrictBool = True
+
+
+class AlertUpdate(CamelModel):
+    text: AlertText | None = None
+    notify: StrictBool | None = None
+
+
+class AlertRead(CamelModel):
+    id: UUID
+    text: str
+    notify: bool
+    created_at: AwareDatetime
+
+
+class Alerts(CamelModel):
+    """`available`: this place's cameras are checked at all (LIVE_ALERTS)."""
+
+    available: bool
+    alerts: list[AlertRead]
+
+
+class AlertFrame(CamelModel):
+    at: AwareDatetime
+    # A still no wider than 768 px. The JPEG is about 60 KB.
+    jpeg_base64: str = Field(min_length=4, max_length=400_000)
+
+
+class AlertCheck(CamelModel):
+    """One change of a camera's view: stills in order, the first from just before it."""
+
+    sensor_id: UUID
+    frames: list[AlertFrame] = Field(min_length=2, max_length=8)
+
+
+class AlertHit(CamelModel):
+    event: EventCreate
+    revision: RevisionRead

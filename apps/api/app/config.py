@@ -122,7 +122,14 @@ class Settings(BaseSettings):
     live_people: Literal["off", "owner", "on"] = "off"
     live_people_retention_hours: float = Field(default=24, gt=0, allow_inf_nan=False)
 
-    @field_validator("live_people", mode="before")
+    # Alerts in the owner's own words (app/services/alerts.py). On, stills from a place's
+    # cameras go to Anthropic when a view changes and the place has an alert. A check with
+    # Haiku 5.5 costs about $0.0005 (estimated from list prices, not measured).
+    live_alerts: Literal["off", "owner", "on"] = "off"
+    alerts_model: str = "claude-haiku-5-5"
+    alerts_daily_checks: int = Field(default=2000, ge=0)
+
+    @field_validator("live_people", "live_alerts", mode="before")
     @classmethod
     def people_scope(cls, value: object) -> object:
         return value if value in ("owner", "on") else "off"
