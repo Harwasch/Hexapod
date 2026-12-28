@@ -48,7 +48,7 @@ PINS = (
 if modal.is_local():
     sys.path.insert(0, str(HERE))
     from app import cpu_image as pose_image
-    from mesh_image import base
+    from mesh_image import base, without_gpu
 
     ROOT = HERE.parents[1]
 
@@ -59,14 +59,15 @@ if modal.is_local():
             .add_local_dir(ROOT / "tools/captures", "/opt/captures", ignore=IGNORE)
         )
 
-    build_image = _code(base.pip_install("numpy==2.5.3", *PINS))
+    tools = base.pip_install("numpy==2.5.3", *PINS)
+    build_image, build_cpu_image = _code(tools), _code(without_gpu(tools))
     score_image = _code(
         modal.Image.debian_slim("3.12")
         .apt_install("libgl1", "libgomp1", "libglib2.0-0", "libx11-6")
         .pip_install("pycolmap==4.2.0", "scipy", "open3d==0.19.0", *PINS)
     )
 else:
-    build_image = score_image = pose_image = None
+    build_image = build_cpu_image = score_image = pose_image = None
 
 SECRET = modal.Secret.from_name("twin-object-storage")
 DATA = Path("/data")
@@ -689,7 +690,7 @@ build = app.function(
 )(_build)
 #: `--cpu`: the quick variant on the machine production uses for it (`cpu8`).
 build_cpu = app.function(
-    image=build_image, cpu=8, memory=16384, ephemeral_disk=524288, name="build_cpu", **BUILD
+    image=build_cpu_image, cpu=8, memory=16384, ephemeral_disk=524288, name="build_cpu", **BUILD
 )(_build)
 
 

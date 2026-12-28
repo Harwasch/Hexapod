@@ -95,6 +95,32 @@ base = (
     )
 )
 
+#: Stands in for NVIDIA's driver library on a machine without a GPU. The OpenMVS programs are
+#: linked against libcuda.so.1, which only a GPU container has, so without it none of them
+#: starts. Every call answers CUDA_ERROR_NO_DEVICE (100), after which OpenMVS works on the CPU.
+#: NVIDIA's own stub is no substitute: its cuGetErrorName leaves the name unset and OpenMVS
+#: prints it.
+NO_GPU_DIR = "/opt/no-gpu"
+NO_GPU_SOURCE = (
+    "nm -D --defined-only {stub} | awk '$2 == \"T\" && $3 ~ /^cu/ {{print $3}}' | cut -d@ -f1 | sort -u | "
+    "awk '/^cuGetError(Name|String)$/ {{print \"int \" $1 \"(int e, const char **s) "
+    "{{ *s = \\\"no GPU\\\"; return 0; }}\"; next}} "
+    "{{print \"int \" $1 \"(void) {{ return 100; }}\"}}'"
+)
+
+
+def without_gpu(image: modal.Image) -> modal.Image:
+    """`image` for a machine without a GPU. Never use it with one: it hides the real driver."""
+    source = NO_GPU_SOURCE.format(stub="/usr/local/cuda/lib64/stubs/libcuda.so")
+    library = f"{NO_GPU_DIR}/libcuda.so.1"
+    return image.run_commands(
+        f"mkdir -p {NO_GPU_DIR} && {source} > /tmp/no-gpu.c && grep -q 'int cuInit(' /tmp/no-gpu.c && "
+        f"gcc -w -shared -fPIC -Wl,-soname,libcuda.so.1 -o {library} /tmp/no-gpu.c && rm /tmp/no-gpu.c && "
+        "for tool in InterfaceCOLMAP DensifyPointCloud ReconstructMesh TextureMesh; do "
+        f"LD_LIBRARY_PATH={NO_GPU_DIR} ldd /usr/bin/$tool > /tmp/needs && "
+        "! grep 'not found' /tmp/needs || exit 1; done && rm /tmp/needs"
+    ).env({"LD_LIBRARY_PATH": f"{NO_GPU_DIR}:/usr/local/cuda/lib64"})
+
 
 @app.function(image=base, timeout=600, retries=0)
 def check() -> None:
