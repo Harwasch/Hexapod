@@ -25,6 +25,7 @@ from app.models.base import utcnow
 from app.models.scene import Scene, SceneScan
 from app.models.scene_library import LibraryEntry
 from app.schemas import modeling as m
+from app.schemas.agent_run import AgentSwitch
 from app.schemas.scene import ElementCreate, RevisionCreate, RevisionRead
 from app.services import agent_runs, model_edits, model_geometry, model_proposals
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
@@ -115,6 +116,10 @@ def save(db: Session, sid: UUID, state: m.AgentStatus) -> m.AgentStatus:
             data=state.model_dump(mode="json", exclude=DERIVED),
         )
     )
+    if reserve := db.info.pop("reserve_judge", None):
+        # Finish the scan write before taking the global budget lock. Both commit together.
+        db.flush()
+        reserve()
     db.commit()
     state.steps, state.steps_before = steps(db, sid)
     return state
@@ -176,7 +181,7 @@ def get_enabled(scene_id: UUID, db: DbSession) -> m.AgentEnabled:
 
 @router.put("/enabled")
 def set_enabled(
-    scene_id: UUID, value: m.AgentSwitch, db: DbSession, request: Request
+    scene_id: UUID, value: AgentSwitch, db: DbSession, request: Request
 ) -> m.AgentEnabled:
     """The person's yes or withdrawal. Every call is recorded in agent_consents.
 
@@ -185,6 +190,8 @@ def set_enabled(
     "open" marks a development API with no token.
     """
     head = scene(db, scene_id, lock=True)
+    if value.route and value.text_version != agent_runs.CONSENT_TEXT[value.route]:
+        raise ConflictError("Consent wording changed", code="consent_required")
     head.agent_enabled = value.enabled
     caller = caller_of(request)
     kinds = {"customer": "customer", "anonymous": "open"}
@@ -196,6 +203,8 @@ def set_enabled(
             actor_kind=kinds.get(caller.kind, "owner_token"),
             actor_id=caller.owner_id,
             source=value.source,
+            route=value.route,
+            text_version=value.text_version,
         )
     )
     if not value.enabled:

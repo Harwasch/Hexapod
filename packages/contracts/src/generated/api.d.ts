@@ -5978,7 +5978,7 @@ export interface components {
             /** Lastversion */
             lastVersion: number | null;
             /** Reason */
-            reason: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "machine_lost" | "cancelled") | null;
+            reason: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "refusal" | "machine_lost" | "cancelled") | null;
             /**
              * Route
              * @enum {string}
@@ -6042,12 +6042,16 @@ export interface components {
         AgentSwitch: {
             /** Enabled */
             enabled: boolean;
+            /** Route */
+            route?: ("ours" | "claude" | "computer") | null;
             /**
              * Source
              * @default api
              * @enum {string}
              */
             source?: "simulator" | "web" | "api";
+            /** Textversion */
+            textVersion?: number | null;
         };
         /**
          * AlignmentCapRead
@@ -6545,7 +6549,7 @@ export interface components {
         /** BeatReply */
         BeatReply: {
             /** Reason */
-            reason?: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "machine_lost" | "cancelled") | null;
+            reason?: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "refusal" | "machine_lost" | "cancelled") | null;
             /** Stop */
             stop: boolean;
         };
@@ -10668,7 +10672,7 @@ export interface components {
              */
             id: string;
             /** Reason */
-            reason: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "machine_lost" | "cancelled") | null;
+            reason: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "refusal" | "machine_lost" | "cancelled") | null;
             /**
              * Route
              * @enum {string}
@@ -14952,10 +14956,14 @@ export interface components {
         RouteOption: {
             /** Available */
             available: boolean;
+            /** Consented */
+            consented: boolean;
+            /** Consentversion */
+            consentVersion: number;
             /** Left */
             left?: number | null;
             /** Reason */
-            reason?: ("not_offered" | "plan_required" | "allowance_used" | "agent_disabled" | "run_live" | "daily_cap" | "not_ready") | null;
+            reason?: ("not_offered" | "plan_required" | "allowance_used" | "run_live" | "daily_cap" | "not_ready") | null;
             /**
              * Route
              * @enum {string}
@@ -14973,12 +14981,12 @@ export interface components {
         /** RunBeat */
         RunBeat: {
             /** Reason */
-            reason?: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "machine_lost" | "cancelled") | null;
+            reason?: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "refusal" | "machine_lost" | "cancelled") | null;
             /**
              * State
              * @enum {string}
              */
-            state: "running" | "paused";
+            state: "running" | "paused" | "done";
         };
         /** RunClaimed */
         RunClaimed: {
@@ -15068,7 +15076,7 @@ export interface components {
         /** RunState */
         RunState: {
             /** Reason */
-            reason?: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "machine_lost" | "cancelled") | null;
+            reason?: ("cap_reached" | "daily_cap" | "plan_required" | "allowance_used" | "plan_limit" | "idle" | "max_age" | "agent_disabled" | "no_gain" | "provider_error" | "refusal" | "machine_lost" | "cancelled") | null;
             /** Sandboxid */
             sandboxId?: string | null;
             /**

@@ -322,6 +322,7 @@
                   "agent_disabled",
                   "no_gain",
                   "provider_error",
+                  "refusal",
                   "machine_lost",
                   "cancelled"
                 ],
@@ -486,6 +487,22 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "route": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ours",
+                  "claude",
+                  "computer"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route"
+          },
           "source": {
             "default": "api",
             "enum": [
@@ -495,6 +512,17 @@
             ],
             "title": "Source",
             "type": "string"
+          },
+          "textVersion": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Textversion"
           }
         },
         "required": [
@@ -2039,6 +2067,7 @@
                   "agent_disabled",
                   "no_gain",
                   "provider_error",
+                  "refusal",
                   "machine_lost",
                   "cancelled"
                 ],
@@ -13197,6 +13226,7 @@
                   "agent_disabled",
                   "no_gain",
                   "provider_error",
+                  "refusal",
                   "machine_lost",
                   "cancelled"
                 ],
@@ -26178,6 +26208,14 @@
             "title": "Available",
             "type": "boolean"
           },
+          "consentVersion": {
+            "title": "Consentversion",
+            "type": "integer"
+          },
+          "consented": {
+            "title": "Consented",
+            "type": "boolean"
+          },
           "left": {
             "anyOf": [
               {
@@ -26197,7 +26235,6 @@
                   "not_offered",
                   "plan_required",
                   "allowance_used",
-                  "agent_disabled",
                   "run_live",
                   "daily_cap",
                   "not_ready"
@@ -26222,7 +26259,9 @@
         },
         "required": [
           "route",
-          "available"
+          "available",
+          "consentVersion",
+          "consented"
         ],
         "title": "RouteOption",
         "type": "object"
@@ -26259,6 +26298,7 @@
                   "agent_disabled",
                   "no_gain",
                   "provider_error",
+                  "refusal",
                   "machine_lost",
                   "cancelled"
                 ],
@@ -26273,7 +26313,8 @@
           "state": {
             "enum": [
               "running",
-              "paused"
+              "paused",
+              "done"
             ],
             "title": "State",
             "type": "string"
@@ -26581,6 +26622,7 @@
                   "agent_disabled",
                   "no_gain",
                   "provider_error",
+                  "refusal",
                   "machine_lost",
                   "cancelled"
                 ],

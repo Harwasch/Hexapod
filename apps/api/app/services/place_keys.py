@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from starlette.routing import compile_path
 
 from app.models.account import PlaceKey
+from app.models.agent_run import LIVE_STATUSES, AgentRun
 from app.models.base import utcnow
 from app.services.errors import ForbiddenError, InvalidInputError, UnauthorizedError
 
@@ -134,8 +135,22 @@ def authenticate(db: Session, key: str) -> PlaceGrant:
     row = db.scalar(select(PlaceKey).where(PlaceKey.key_hash == digest(key)))
     if row is None or row.revoked_at is not None or row.expires_at <= now:
         raise UnauthorizedError("That key is not valid.")
-    if row.last_used_at is None or now - row.last_used_at > timedelta(minutes=5):
+    # A stock client sends no beats. Claude's heartbeat is also its billing clock.
+    activity = db.scalar(
+        update(AgentRun)
+        .where(
+            AgentRun.scene_id == row.scene_id,
+            AgentRun.key_id == row.id,
+            AgentRun.route == "computer",
+            AgentRun.status.in_(LIVE_STATUSES),
+        )
+        .values(heartbeat_at=now)
+        .returning(AgentRun.id)
+    )
+    touch = row.last_used_at is None or now - row.last_used_at > timedelta(minutes=5)
+    if touch:
         db.execute(update(PlaceKey).where(PlaceKey.id == row.id).values(last_used_at=now))
+    if touch or activity:
         db.commit()
     return PlaceGrant(row.id, row.owner_id, row.scene_id, tuple(row.scopes))
 
