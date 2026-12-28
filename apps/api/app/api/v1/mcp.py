@@ -21,7 +21,7 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Annotated, Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import anyio
 from fastapi import APIRouter, Depends, Request, Response
@@ -35,10 +35,12 @@ from app.api.deps import DbSession, SettingsDep, Storage
 from app.api.gate import require_place_key
 from app.api.v1 import modeling
 from app.api.v1.scenes import scene
+from app.config import Settings
 from app.models.base import utcnow
 from app.models.scene import SceneScan
+from app.schemas import agent_run as runs
 from app.schemas import modeling as m
-from app.services import model_geometry, model_proposals, place_frames
+from app.services import agent_money, agent_runs, model_geometry, model_proposals, place_frames
 from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
 from app.services.model_judge import Judge, JudgeUnavailableError, get_judge
 from app.services.place_keys import PlaceGrant
@@ -107,6 +109,7 @@ class Call:
     storage: ObjectStorage
     judge: Judge
     grant: PlaceGrant
+    settings: Settings
     #: Set by a tool that spends money, for its step row.
     cost_cents: int = 0
     note: str | None = None
@@ -262,9 +265,31 @@ def propose_model(call: Call, args: ProposeModel) -> dict[str, Any]:
     def charged(cents: int) -> None:
         call.cost_cents = cents  # Recorded on the step even if the judge then fails.
 
-    result = model_proposals.propose(
-        call.db, call.storage, call.judge, call.place, args.objects, args.note, charged
-    )
+    run = agent_runs.for_key(call.db, call.grant, optional=True)
+    charge_id = uuid4()
+    if run:
+        # model_proposals.save commits both reservations before calling the judge.
+        agent_runs.reserve(
+            call.db,
+            call.settings,
+            run,
+            runs.ChargeReserve(
+                id=charge_id, kind="judge", provider="modal", units=runs.JudgeUnits()
+            ),
+            commit=False,
+        )
+        call.db.info["proposal_grant"] = call.grant
+    try:
+        result = model_proposals.propose(
+            call.db, call.storage, call.judge, call.place, args.objects, args.note, charged
+        )
+    finally:
+        call.db.info.pop("proposal_grant", None)
+    if run:
+        run = agent_runs.locked(call.db, call.place, run.id)
+        agent_money.settle(
+            call.db, call.settings, run, charge_id, runs.ChargeSettle(units=runs.JudgeUnits())
+        )
     call.note = (
         f"committed v{result.version}" if result.committed else f"not committed: {result.reason}"
     )
@@ -530,7 +555,7 @@ async def endpoint(
     if isinstance(message, list):
         # Batches left the protocol in 2025-06-18.
         return JSONResponse(_error(None, -32600, "Batches are not supported"), status_code=400)
-    call = Call(db=db, storage=storage, judge=judge, grant=grant)
+    call = Call(db=db, storage=storage, judge=judge, grant=grant, settings=settings)
     if _slow(message) and "text/event-stream" in request.headers.get("accept", ""):
         return StreamingResponse(
             _stream(call, message),

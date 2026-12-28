@@ -8,6 +8,7 @@ from app.api.property_memory import router as property_router
 from app.api.v1 import (
     account,
     agent,
+    agent_runs,
     artifacts,
     ask,
     assets,
@@ -76,6 +77,7 @@ api_v1.include_router(assets.router)
 api_v1.include_router(layers.router)
 api_v1.include_router(ion.router)
 api_v1.include_router(agent.router)
+api_v1.include_router(agent_runs.router)
 api_v1.include_router(plans.router)
 api_v1.include_router(captures.router)
 api_v1.include_router(phone.router)

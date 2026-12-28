@@ -222,6 +222,178 @@
         "title": "AgentEnabled",
         "type": "object"
       },
+      "AgentRunCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "client": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claude",
+                  "codex"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client"
+          },
+          "route": {
+            "enum": [
+              "ours",
+              "claude",
+              "computer"
+            ],
+            "title": "Route",
+            "type": "string"
+          }
+        },
+        "required": [
+          "route"
+        ],
+        "title": "AgentRunCreate",
+        "type": "object"
+      },
+      "AgentRunRead": {
+        "additionalProperties": false,
+        "properties": {
+          "capMicrousd": {
+            "minimum": 0.0,
+            "title": "Capmicrousd",
+            "type": "integer"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "endedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endedat"
+          },
+          "firstVersion": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Firstversion"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "lastVersion": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastversion"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "cap_reached",
+                  "daily_cap",
+                  "plan_required",
+                  "allowance_used",
+                  "plan_limit",
+                  "idle",
+                  "max_age",
+                  "agent_disabled",
+                  "no_gain",
+                  "provider_error",
+                  "machine_lost",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "route": {
+            "enum": [
+              "ours",
+              "claude",
+              "computer"
+            ],
+            "title": "Route",
+            "type": "string"
+          },
+          "saved": {
+            "title": "Saved",
+            "type": "boolean"
+          },
+          "spentMicrousd": {
+            "minimum": 0.0,
+            "title": "Spentmicrousd",
+            "type": "integer"
+          },
+          "startedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Startedat"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "starting",
+              "running",
+              "paused",
+              "done",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "route",
+          "status",
+          "reason",
+          "capMicrousd",
+          "spentMicrousd",
+          "firstVersion",
+          "lastVersion",
+          "createdAt",
+          "startedAt",
+          "endedAt",
+          "saved"
+        ],
+        "title": "AgentRunRead",
+        "type": "object"
+      },
       "AgentStatus": {
         "additionalProperties": false,
         "properties": {
@@ -1848,6 +2020,45 @@
           "text"
         ],
         "title": "Attribution",
+        "type": "object"
+      },
+      "BeatReply": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "cap_reached",
+                  "daily_cap",
+                  "plan_required",
+                  "allowance_used",
+                  "plan_limit",
+                  "idle",
+                  "max_age",
+                  "agent_disabled",
+                  "no_gain",
+                  "provider_error",
+                  "machine_lost",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "stop": {
+            "title": "Stop",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stop"
+        ],
+        "title": "BeatReply",
         "type": "object"
       },
       "BillingImport": {
@@ -5483,6 +5694,120 @@
           "toFrameM"
         ],
         "title": "ChangeUncertaintyRead",
+        "type": "object"
+      },
+      "ChargeReserve": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "model",
+              "machine",
+              "judge"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "provider": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Provider",
+            "type": "string"
+          },
+          "units": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelUnits"
+              },
+              {
+                "$ref": "#/components/schemas/MachineUnits"
+              },
+              {
+                "$ref": "#/components/schemas/JudgeUnits"
+              }
+            ],
+            "title": "Units"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "provider",
+          "units"
+        ],
+        "title": "ChargeReserve",
+        "type": "object"
+      },
+      "ChargeReserved": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "leftMicrousd": {
+            "title": "Leftmicrousd",
+            "type": "integer"
+          },
+          "reservedMicrousd": {
+            "title": "Reservedmicrousd",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "reservedMicrousd",
+          "leftMicrousd"
+        ],
+        "title": "ChargeReserved",
+        "type": "object"
+      },
+      "ChargeSettle": {
+        "additionalProperties": false,
+        "properties": {
+          "units": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelUnits"
+              },
+              {
+                "$ref": "#/components/schemas/MachineUnits"
+              },
+              {
+                "$ref": "#/components/schemas/JudgeUnits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Units"
+          },
+          "unknown": {
+            "default": false,
+            "title": "Unknown",
+            "type": "boolean"
+          }
+        },
+        "title": "ChargeSettle",
         "type": "object"
       },
       "ChartOutput": {
@@ -12693,6 +13018,13 @@
         "type": "string"
       },
       "JsonValue": {},
+      "JudgeUnits": {
+        "additionalProperties": false,
+        "description": "One proposal always buys one evaluation.",
+        "properties": {},
+        "title": "JudgeUnits",
+        "type": "object"
+      },
       "KeyRead": {
         "properties": {
           "createdAt": {
@@ -12836,6 +13168,83 @@
           "pose"
         ],
         "title": "KeyframeRef",
+        "type": "object"
+      },
+      "KitRun": {
+        "additionalProperties": false,
+        "properties": {
+          "capMicrousd": {
+            "minimum": 0.0,
+            "title": "Capmicrousd",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "cap_reached",
+                  "daily_cap",
+                  "plan_required",
+                  "allowance_used",
+                  "plan_limit",
+                  "idle",
+                  "max_age",
+                  "agent_disabled",
+                  "no_gain",
+                  "provider_error",
+                  "machine_lost",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "route": {
+            "enum": [
+              "ours",
+              "claude",
+              "computer"
+            ],
+            "title": "Route",
+            "type": "string"
+          },
+          "spentMicrousd": {
+            "minimum": 0.0,
+            "title": "Spentmicrousd",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "starting",
+              "running",
+              "paused",
+              "done",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "route",
+          "status",
+          "reason",
+          "capMicrousd",
+          "spentMicrousd"
+        ],
+        "title": "KitRun",
         "type": "object"
       },
       "KnowledgeCellRead": {
@@ -18733,6 +19142,29 @@
         "title": "LonLatGrid",
         "type": "object"
       },
+      "MachineUnits": {
+        "additionalProperties": false,
+        "properties": {
+          "coreSeconds": {
+            "maximum": 1000000000000.0,
+            "minimum": 0.0,
+            "title": "Coreseconds",
+            "type": "integer"
+          },
+          "gibSeconds": {
+            "maximum": 1000000000000.0,
+            "minimum": 0.0,
+            "title": "Gibseconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "coreSeconds",
+          "gibSeconds"
+        ],
+        "title": "MachineUnits",
+        "type": "object"
+      },
       "MapFeature": {
         "additionalProperties": false,
         "properties": {
@@ -19492,6 +19924,43 @@
           "edits"
         ],
         "title": "ModelEdits",
+        "type": "object"
+      },
+      "ModelUnits": {
+        "additionalProperties": false,
+        "properties": {
+          "cacheReadTokens": {
+            "default": 0,
+            "maximum": 1000000000000.0,
+            "minimum": 0.0,
+            "title": "Cachereadtokens",
+            "type": "integer"
+          },
+          "cacheWriteTokens": {
+            "default": 0,
+            "maximum": 1000000000000.0,
+            "minimum": 0.0,
+            "title": "Cachewritetokens",
+            "type": "integer"
+          },
+          "inputTokens": {
+            "maximum": 1000000000000.0,
+            "minimum": 0.0,
+            "title": "Inputtokens",
+            "type": "integer"
+          },
+          "outputTokens": {
+            "maximum": 1000000000000.0,
+            "minimum": 0.0,
+            "title": "Outputtokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "inputTokens",
+          "outputTokens"
+        ],
+        "title": "ModelUnits",
         "type": "object"
       },
       "ModelVersion": {
@@ -25702,6 +26171,62 @@
         "title": "RevisionRead",
         "type": "object"
       },
+      "RouteOption": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "left": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Left"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "not_offered",
+                  "plan_required",
+                  "allowance_used",
+                  "agent_disabled",
+                  "run_live",
+                  "daily_cap",
+                  "not_ready"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "route": {
+            "enum": [
+              "ours",
+              "claude",
+              "computer"
+            ],
+            "title": "Route",
+            "type": "string"
+          }
+        },
+        "required": [
+          "route",
+          "available"
+        ],
+        "title": "RouteOption",
+        "type": "object"
+      },
       "Run": {
         "additionalProperties": false,
         "properties": {
@@ -25715,6 +26240,63 @@
           "confirmTraining"
         ],
         "title": "Run",
+        "type": "object"
+      },
+      "RunBeat": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "cap_reached",
+                  "daily_cap",
+                  "plan_required",
+                  "allowance_used",
+                  "plan_limit",
+                  "idle",
+                  "max_age",
+                  "agent_disabled",
+                  "no_gain",
+                  "provider_error",
+                  "machine_lost",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "state": {
+            "enum": [
+              "running",
+              "paused"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "RunBeat",
+        "type": "object"
+      },
+      "RunClaimed": {
+        "additionalProperties": false,
+        "properties": {
+          "placeKey": {
+            "title": "Placekey",
+            "type": "string"
+          }
+        },
+        "required": [
+          "placeKey"
+        ],
+        "title": "RunClaimed",
         "type": "object"
       },
       "RunCreate": {
@@ -25780,6 +26362,47 @@
           "question"
         ],
         "title": "RunCreate",
+        "type": "object"
+      },
+      "RunCreated": {
+        "additionalProperties": false,
+        "properties": {
+          "placeKey": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Placekey"
+          },
+          "run": {
+            "$ref": "#/components/schemas/AgentRunRead"
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "title": "RunCreated",
+        "type": "object"
+      },
+      "RunOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/RouteOption"
+            },
+            "title": "Options",
+            "type": "array"
+          }
+        },
+        "required": [
+          "options"
+        ],
+        "title": "RunOptions",
         "type": "object"
       },
       "RunRead": {
@@ -25925,6 +26548,80 @@
         "title": "RunRead",
         "type": "object"
       },
+      "RunSave": {
+        "additionalProperties": false,
+        "properties": {
+          "sizeBytes": {
+            "maximum": 200000000.0,
+            "minimum": 1.0,
+            "title": "Sizebytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sizeBytes"
+        ],
+        "title": "RunSave",
+        "type": "object"
+      },
+      "RunState": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "cap_reached",
+                  "daily_cap",
+                  "plan_required",
+                  "allowance_used",
+                  "plan_limit",
+                  "idle",
+                  "max_age",
+                  "agent_disabled",
+                  "no_gain",
+                  "provider_error",
+                  "machine_lost",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "sandboxId": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sandboxid"
+          },
+          "status": {
+            "enum": [
+              "running",
+              "done",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "RunState",
+        "type": "object"
+      },
       "RunStatus": {
         "description": "Lifecycle of a job and of each of its steps \u2014 one vocabulary, because a step's\nstates and a run's states are the same states.\n\nAgain ion's words, plus ``cancelled``: a run stopped on purpose is not an error, and\nion's asset lifecycle has nothing to say about it because ion has no cancel. There is\ndeliberately no ``preempted`` member \u2014 a preempted step goes back to ``in-progress``\non the next attempt, and ``job_steps.preempted_at`` and ``attempt`` record that it\nhappened without inventing a state the step is never resting in.",
         "enum": [
@@ -25936,6 +26633,20 @@
         ],
         "title": "RunStatus",
         "type": "string"
+      },
+      "SaveLink": {
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "SaveLink",
+        "type": "object"
       },
       "ScaleEvidence": {
         "additionalProperties": false,
@@ -32503,6 +33214,20 @@
         "title": "TemporalExtent",
         "type": "object"
       },
+      "TerminalLink": {
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "TerminalLink",
+        "type": "object"
+      },
       "TextEmbedding": {
         "additionalProperties": false,
         "description": "The query embedded with SigLIP 2's text tower, comparable with `instances.emb` rows.\n\nUse it only when `model` equals the scan's `instances.json` `embedding.model`; a\nvector from another model is not in the same space.",
@@ -34471,6 +35196,209 @@
         "summary": "Draft a mission plan from a goal",
         "tags": [
           "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/run": {
+      "get": {
+        "operationId": "kit_run_api_v1_agent_run_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KitRun"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Kit Run",
+        "tags": [
+          "agent-runs"
+        ]
+      }
+    },
+    "/api/v1/agent/run/beat": {
+      "post": {
+        "operationId": "beat_api_v1_agent_run_beat_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunBeat"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BeatReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Beat",
+        "tags": [
+          "agent-runs"
+        ]
+      }
+    },
+    "/api/v1/agent/run/save": {
+      "post": {
+        "operationId": "save_work_api_v1_agent_run_save_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunSave"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaveLink"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Save Work",
+        "tags": [
+          "agent-runs"
         ]
       }
     },
@@ -57702,6 +58630,79 @@
         ]
       }
     },
+    "/api/v1/scenes/{scene_id}/agent/options": {
+      "get": {
+        "operationId": "run_options_api_v1_scenes__scene_id__agent_options_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunOptions"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Run Options",
+        "tags": [
+          "agent-runs"
+        ]
+      }
+    },
     "/api/v1/scenes/{scene_id}/agent/rollback/{version}": {
       "post": {
         "description": "Explicit operator restore of an already reviewed snapshot. Invalidate pending work.",
@@ -57787,6 +58788,776 @@
         "summary": "Rollback",
         "tags": [
           "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/runs": {
+      "get": {
+        "operationId": "list_runs_api_v1_scenes__scene_id__agent_runs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AgentRunRead"
+                  },
+                  "title": "Response List Runs Api V1 Scenes  Scene Id  Agent Runs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "List Runs",
+        "tags": [
+          "agent-runs"
+        ]
+      },
+      "post": {
+        "operationId": "create_run_api_v1_scenes__scene_id__agent_runs_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentRunCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunCreated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Create Run",
+        "tags": [
+          "agent-runs"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/runs/{run_id}": {
+      "delete": {
+        "operationId": "cancel_run_api_v1_scenes__scene_id__agent_runs__run_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRunRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Cancel Run",
+        "tags": [
+          "agent-runs"
+        ]
+      },
+      "get": {
+        "operationId": "get_run_api_v1_scenes__scene_id__agent_runs__run_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRunRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Get Run",
+        "tags": [
+          "agent-runs"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/runs/{run_id}/charges": {
+      "post": {
+        "operationId": "reserve_charge_api_v1_scenes__scene_id__agent_runs__run_id__charges_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChargeReserve"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChargeReserved"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Reserve Charge",
+        "tags": [
+          "agent-runs"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/runs/{run_id}/charges/{charge_id}": {
+      "patch": {
+        "operationId": "settle_charge_api_v1_scenes__scene_id__agent_runs__run_id__charges__charge_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "charge_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Charge Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChargeSettle"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Settle Charge",
+        "tags": [
+          "agent-runs"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/runs/{run_id}/claim": {
+      "post": {
+        "operationId": "claim_run_api_v1_scenes__scene_id__agent_runs__run_id__claim_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunClaimed"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Claim Run",
+        "tags": [
+          "agent-runs"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/runs/{run_id}/state": {
+      "post": {
+        "operationId": "runner_state_api_v1_scenes__scene_id__agent_runs__run_id__state_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunState"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRunRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Runner State",
+        "tags": [
+          "agent-runs"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/runs/{run_id}/terminal": {
+      "post": {
+        "operationId": "terminal_api_v1_scenes__scene_id__agent_runs__run_id__terminal_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TerminalLink"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Terminal",
+        "tags": [
+          "agent-runs"
         ]
       }
     },
