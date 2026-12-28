@@ -228,10 +228,7 @@ class Release:
             for tail in ("", "/model.glb", "/splat.ply")
         }
         by_id["sites /"] = [f"/sites/{site['id']}" for site in sites]
-        for who in ("none", "made-up"):
-            for what, paths in by_id.items():
-                seen = Counter(self.get(path, who)[0] for path in paths)
-                self.say(set(seen) <= {401}, f"{who} key by exact id, {what}: {dict(seen)}")
+        self.refused("none", by_id, {401})
         for tail in ("", "/model.glb", "/splat.ply"):
             seen = Counter(self.get(f"/captures/{c['id']}{tail}", "phone")[0] for c in captures[:40])
             # An upload with no finished build of that kind answers 404 or 409.
@@ -245,6 +242,14 @@ class Release:
                 bool(fine),
                 f"phone key reads uploads {tail or '/'}: {dict(sorted(seen.items()))}",
             )
+        # Last: past ten wrong keys the API answers this address 429 before it looks at the
+        # key (services/ratelimit.py), which would refuse the phone reads above too.
+        self.refused("made-up", by_id, {401, 429})
+
+    def refused(self, who, by_id, answers):
+        for what, paths in by_id.items():
+            seen = Counter(self.get(path, who)[0] for path in paths)
+            self.say(set(seen) <= answers, f"{who} key by exact id, {what}: {dict(seen)}")
 
 
 def main(argv=None):

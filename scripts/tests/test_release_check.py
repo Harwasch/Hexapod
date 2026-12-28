@@ -32,7 +32,9 @@ def api(request, monkeypatch):
             path = self.path.removeprefix("/api/v1").split("?")[0]
             key = (self.headers.get("Authorization") or "").removeprefix("Bearer ")
             known = key in ("operator-key", "phone-key")
-            status = 200 if known or path == leaks else 401
+            self.server.wrong_keys += bool(key) and not known
+            limited = self.server.wrong_keys > 4  # four lists, then the exact ids
+            status = 429 if key and limited else 200 if known or path == leaks else 401
             if status == 200 and path.endswith(("/model.glb", "/splat.ply")):
                 self.send_response(307)
                 self.send_header("Location", "http://127.0.0.1:9/never-followed")
@@ -60,6 +62,7 @@ def api(request, monkeypatch):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.wrong_keys = 0
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_port}"
     server.shutdown()
