@@ -265,9 +265,17 @@ export function roomSurfaces(
         const probe = new T.Mesh(geometry);
         probe.applyMatrix4(world);
         const seen = head();
-        const left = trim(probe, (a, b, c) => {
-          return filled.covers(a, b, c, OVERLAP) || !!shownNow?.([a, b, c], sensor, seen);
+        // First whether it shows anything new at all: a phone held still sends the same view again.
+        let fresh = 0;
+        trim(probe, (a, b, c) => {
+          if (!filled.covers(a, b, c) && !shownNow?.([a, b, c], sensor, seen)) fresh++;
         });
+        const left =
+          fresh < FEW
+            ? 0
+            : trim(probe, (a, b, c) => {
+                return filled.covers(a, b, c, OVERLAP) || !!shownNow?.([a, b, c], sensor, seen);
+              });
         if (left < FEW) {
           bitmap.close();
           geometry.dispose();
@@ -317,7 +325,14 @@ export function roomSurfaces(
         material.dispose();
       });
       if (!session.local) keys.set(mesh, filled.add(mesh));
-      if (drawn.size > patches) drawn.values().next().value?.();
+      if (drawn.size > patches) {
+        // The one with the least left of it: the rest of its view is shown by now.
+        const size = (m: T.Mesh) => (m.userData.left as number | undefined) ?? Infinity;
+        let least = drawn.keys().next().value;
+        for (const other of drawn.keys())
+          if (least && other !== mesh && size(other) < size(least)) least = other;
+        if (least) drawn.get(least)?.();
+      }
       invalidate();
     } catch {
       // Bad depth, JSON or JPEG affects only this preview.
@@ -346,6 +361,7 @@ export function roomSurfaces(
         cut ||= gone;
         return gone;
       });
+      mesh.userData.left = left;
       if (!left) dispose();
       if (cut) invalidate();
       return;
