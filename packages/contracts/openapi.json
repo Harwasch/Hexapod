@@ -35042,6 +35042,11 @@
         "scheme": "bearer",
         "type": "http"
       },
+      "placeKey": {
+        "description": "A run's own place key, as `Authorization: Bearer wo_pk_...`.",
+        "scheme": "bearer",
+        "type": "http"
+      },
       "sceneBuilder": {
         "description": "Operator, phone or scoped browser credential.",
         "scheme": "bearer",
@@ -35296,6 +35301,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "placeKey": []
+          }
+        ],
         "summary": "Kit Run",
         "tags": [
           "agent-runs"
@@ -35367,6 +35377,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "placeKey": []
+          }
+        ],
         "summary": "Beat",
         "tags": [
           "agent-runs"
@@ -35438,6 +35453,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "placeKey": []
+          }
+        ],
         "summary": "Save Work",
         "tags": [
           "agent-runs"
@@ -58985,6 +59005,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
         "summary": "Create Run",
         "tags": [
           "agent-runs"
@@ -59068,6 +59093,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
         "summary": "Cancel Run",
         "tags": [
           "agent-runs"
@@ -59242,6 +59272,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
         "summary": "Reserve Charge",
         "tags": [
           "agent-runs"
@@ -59338,6 +59373,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
         "summary": "Settle Charge",
         "tags": [
           "agent-runs"
@@ -59421,6 +59461,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
         "summary": "Claim Run",
         "tags": [
           "agent-runs"
@@ -59514,6 +59559,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
         "summary": "Runner State",
         "tags": [
           "agent-runs"
@@ -59597,6 +59647,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
         "summary": "Terminal",
         "tags": [
           "agent-runs"
