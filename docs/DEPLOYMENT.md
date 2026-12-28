@@ -1934,7 +1934,7 @@ deploy Modal before the API; this machine only reads the model and stores the re
 On the machine itself, without `--place`, `python -m app.scripts.repaint_models` lists every
 place's models that need it.
 
-`realign-scan` (`ids`: captures) lines a finished scan up with its place's other scans again,
+`realign-scan` (`ids`: scans) lines a finished scan up with its place's other scans again,
 for one whose build ran out of time to. The dry run prints how each comparison came out; with
 `apply` it moves the scan and prints the batch that undoes it.
 

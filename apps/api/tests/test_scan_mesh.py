@@ -780,12 +780,15 @@ def test_a_finished_build_compares_for_longer_and_outside_a_transaction(
     monkeypatch.setattr(realign_scan, "get_session_factory", lambda: lambda: db)
     monkeypatch.setattr(realign_scan, "die_first", lambda: None)
     monkeypatch.setattr("os.nice", lambda _n: 0)
-    key = str(capture.id)
-    realign_scan.main(["--capture", key])
+    key, upload = str(scans[-1].id), str(capture.id)
+    realign_scan.main(["--scan", key])
     assert applied == [False]
-    realign_scan.main(["--capture", key, "--apply"])
+    realign_scan.main(["--scan", key, "--apply"])
     assert applied == [False, False]
-    assert capsys.readouterr().out.endswith(realign_scan.DONE + "\n")
+    out = capsys.readouterr().out
+    assert out.endswith(realign_scan.DONE + "\n")
+    # The log is public, and an exact upload id opens the upload.
+    assert key in out and upload not in out
 
 
 def test_apply_plan_rechecks_under_the_lock(db: Session) -> None:
