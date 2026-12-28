@@ -12,6 +12,7 @@ import {
 import { usePopover } from "./usePopover";
 import { agentState, type AgentStatus } from "./agentStatus";
 import { Busy, Failed, Offline } from "./Status";
+import { RunPanel } from "./agent/RunPanel";
 import { RobotCard } from "./RobotCard";
 
 const metrics = [
@@ -25,6 +26,14 @@ function missing(error: unknown) {
 }
 
 export function AgentCard({ id }: { id: string }) {
+  return (
+    <RunPanel key={id} id={id}>
+      <SimulatorCard id={id} />
+    </RunPanel>
+  );
+}
+
+function SimulatorCard({ id }: { id: string }) {
   const base = sceneBase(id) + "/agent";
   const [status, setStatus] = useState<AgentStatus>();
   const [hasSwitch, setHasSwitch] = useState(false);
