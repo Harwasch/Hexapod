@@ -5,6 +5,7 @@ import json
 import re
 import struct
 from collections.abc import Mapping
+from hashlib import file_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
@@ -151,7 +152,28 @@ def photo_mesh(api: Place, place: UUID, folder: Path) -> Row | None:
     return {k: mesh[k] for k in ("level", "levels", "format")}
 
 
-def pull(api: Place) -> Row:
+def sha256(path: Path) -> str:
+    with path.open("rb") as source:
+        return file_digest(source, "sha256").hexdigest()
+
+
+def local_changes(previous: dict[str, str], incoming: dict[str, str]) -> bool:
+    # Check the whole previous model, including deleted meshes and new name collisions.
+    for name in previous.keys() | incoming.keys():
+        if name != "scene.json" and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}\.(tri|atx)", name):
+            raise KitError("Invalid model path in training index")
+        path = Path(name)
+        if path.is_symlink():
+            return True
+        if name in previous:
+            if not path.is_file() or sha256(path) != previous[name]:
+                return True
+        elif path.exists():
+            return True
+    return False
+
+
+def pull(api: Place, *, replace: bool = False) -> Row:
     summary = api.call("place_summary")
     place = UUID(summary["place"]["id"])
     if not summary["agentEnabled"]:
@@ -160,7 +182,8 @@ def pull(api: Place) -> Row:
     if training.is_symlink():
         raise KitError("training must be a local directory")
     previous = training / "index.json"
-    if previous.exists() and json.loads(previous.read_bytes())["place"] != str(place):
+    prior = json.loads(previous.read_bytes()) if previous.exists() else {}
+    if prior and prior["place"] != str(place):
         raise KitError("Work folder belongs to a different place")
     allowed = listing(api)
     with TemporaryDirectory(dir=".", prefix=".worldops-") as scratch:
@@ -173,22 +196,42 @@ def pull(api: Place) -> Row:
             (folder / name).write_bytes(data)
         mesh = photo_mesh(api, place, folder)
         current = api.call("get_current_model", includeMeshes=True)
-        objects = unpack_model(stage, current)
+        model = stage / "model"
+        model.mkdir()
+        objects = unpack_model(model, current)
+        incoming = {file.name: sha256(file) for file in model.iterdir()}
+        hashes = prior.get("modelHashes", {})
+        preserve = not replace and local_changes(hashes, incoming)
+        destination = training / "current" if preserve else Path(".")
+        if destination.is_symlink():
+            raise KitError("Invalid model destination")
         edits = {
             o["key"]: {"offset": o.get("offset"), "hidden": o.get("hidden", False)}
             for o in current["objects"]
             if o.get("offset") or o.get("hidden")
         }
-        manifest = dict(catalog, place=str(place), frames=rows, photoMesh=mesh, edits=edits)
+        # Keep comparing against the last model written to the work folder.
+        manifest = dict(
+            catalog,
+            place=str(place),
+            frames=rows,
+            photoMesh=mesh,
+            edits=edits,
+            modelHashes=hashes if preserve else incoming,
+        )
         (folder / "index.json").write_text(json.dumps(manifest, indent=2) + "\n")
         # Publish only after the entire list and all returned frames have passed.
         training.mkdir(exist_ok=True)
+        destination.mkdir(exist_ok=True)
+        for file in model.iterdir():
+            file.replace(destination / file.name)
         for file in folder.iterdir():
-            file.replace(training / file.name)
-        for file in stage.iterdir():
-            if file.is_file():
-                file.replace(file.name)
+            if file.name != "index.json":
+                file.replace(training / file.name)
+        (folder / "index.json").replace(previous)
     return {
+        "preservedLocal": preserve,
+        "model": (destination / "scene.json").as_posix(),
         "training": len(rows),
         "photoMesh": mesh is not None,
         "version": current["version"],

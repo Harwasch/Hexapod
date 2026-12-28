@@ -2,6 +2,7 @@
 
 import base64
 import os
+import sys
 from dataclasses import dataclass
 from threading import Lock
 from typing import Any
@@ -103,6 +104,8 @@ _software = {"LIBGL_ALWAYS_SOFTWARE": "1", "EGL_PLATFORM": "surfaceless"}
 def _context() -> gl.Context:
     # Mesa reads process-wide settings at initialization. Serialize only that step.
     with _context_lock:
+        if sys.platform != "linux":
+            return gl.create_context(standalone=True)
         try:
             return gl.create_context(standalone=True, backend="egl")  # type: ignore[arg-type]
         except Exception as exc:  # glcontext raises plain Exception on eglInitialize failure.

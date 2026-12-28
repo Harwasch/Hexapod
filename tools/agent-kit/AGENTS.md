@@ -20,14 +20,16 @@ plastic, other) and `hinge` (left, right, top). Unknown is null. Owner edits fol
 
 `worldops` uses WORLDOPS_URL and WORLDOPS_PLACE_KEY. Keep the key private.
 
-- `pull` refreshes scene.json, its assets and training/index.json with camera poses, normalized
-  fx fy cx cy, JPEGs, little-endian uint16 depth in mm (zero missing), photo patches and any GLB.
-- `check` uses EGL locally. Training photos and renders appear in training/checks. LPIPS is
+- `pull` downloads scene.json and its meshes. If local work changed, the server model goes in
+  training/current/ instead. `pull --replace` overwrites local edits. training/index.json lists
+  poses, normalized fx fy cx cy, JPEGs, little-endian uint16 depth in mm (zero missing),
+  photo patches and any GLB.
+- `check` uses local OpenGL. Training photos and renders appear in training/checks. LPIPS is
   null without local Torch, LPIPS and cached AlexNet weights.
 - `propose` validates and submits the whole model for a paid judgement.
 - `feedback` returns worst regions and coarse error maps. `status` shows run state, cap and spend.
 - `log "…"` records up to 160 characters for the owner. `save` uploads work under 200 MB
-  excluding training, hidden files and links. Keys without a run get `no_run` for `status` and
-  `save`. A revoked run key returns `stop`.
+  excluding training, hidden files and links. It lists files skipped for containing the key.
+  Keys without a run get `no_run` for `status` and `save`. A revoked run key returns `stop`.
 
 Python helpers include `agent.scene_parts.Scene` and `agent.photo_patch.Patch`.

@@ -1,46 +1,64 @@
 """worldops command line."""
 
+from __future__ import annotations
+
 import argparse
 import json
 import os
+import ssl
 import struct
 import sys
-from typing import Never
+from typing import TYPE_CHECKING, Never
 
-import httpx
-
-from worldops.check import check
-from worldops.client import KitError, Place, Row
-from worldops.save import save
-from worldops.scene import candidate
-from worldops.training import pull
+if TYPE_CHECKING:
+    from worldops.client import Row
 
 
 class Parser(argparse.ArgumentParser):
     def error(self, message: str) -> Never:
-        raise KitError("Invalid arguments. See worldops --help.")
+        raise ValueError("Invalid arguments. See worldops --help.")
 
 
-def run(argv: list[str] | None) -> Row:
+def parse(argv: list[str] | None) -> argparse.Namespace:
     parser = Parser(prog="worldops", allow_abbrev=False)
     parser.add_argument("--verbose", action="store_true", help="show tool names on stderr")
     parser.add_argument(
         "command", choices=["pull", "check", "propose", "feedback", "log", "save", "status"]
     )
     parser.add_argument("note", nargs="?")
+    parser.add_argument(
+        "--replace", action="store_true", help="pull only: overwrite local model edits"
+    )
     args = parser.parse_intermixed_args(argv)
+    if args.replace and args.command != "pull":
+        raise ValueError("--replace is only valid for pull")
     if args.command == "log":
         if not args.note or not args.note.strip() or len(args.note) > 160:
-            raise KitError("log needs a note of 1–160 characters")
+            raise ValueError("log needs a note of 1–160 characters")
     elif args.note is not None:
-        raise KitError("Only log takes a note")
+        raise ValueError("Only log takes a note")
+    return args
+
+
+def run(args: argparse.Namespace) -> Row:
+    import httpx
+
+    from worldops.check import check
+    from worldops.client import KitError, Place
+    from worldops.save import save
+    from worldops.scene import candidate
+    from worldops.training import pull
+
     if args.command == "check":
         return check()
-    with httpx.Client(timeout=60, trust_env=False) as http:
+    # HTTPX uses proxy settings but only consults .netrc with explicit NetRCAuth.
+    bundle = os.getenv("SSL_CERT_FILE") or os.getenv("REQUESTS_CA_BUNDLE")
+    verify = ssl.create_default_context(cafile=bundle) if bundle else True
+    with httpx.Client(timeout=60, trust_env=True, auth=None, verify=verify) as http:
         api = Place(http, args.verbose)
         match args.command:
             case "pull":
-                return pull(api)
+                return pull(api, replace=args.replace)
             case "save":
                 return save(api)
             case "status":
@@ -76,9 +94,19 @@ def run(argv: list[str] | None) -> Row:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        args = parse(argv)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    import httpx
+
+    from worldops.client import KitError
+
     key = os.getenv("WORLDOPS_PLACE_KEY", "")
     try:
-        message = json.dumps(run(argv), allow_nan=False)
+        message = json.dumps(run(args), allow_nan=False)
         code = 0
     except KitError as exc:
         message, code = str(exc), 1

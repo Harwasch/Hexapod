@@ -1,20 +1,26 @@
 import base64
+import gzip
 import hashlib
 import io
 import json
+import netrc
+import ssl
 import struct
+import sys
 import tarfile
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
+from unittest.mock import Mock
 
 import httpx
+import moderngl
 import numpy as np
 import pytest
 from PIL import Image
 
-from agent import judge
+from agent import judge, rendering
 from agent.geometry import Frame
 from agent.rendering import Geometry
 from agent.scene_parts import Scene
@@ -41,6 +47,8 @@ class Fake:
         self.url = ""
         self.run_requests: list[tuple[str, str, Row | None]] = []
         self.upload = b""
+        self.mesh = TRI
+        self.tunnels: list[str] = []
         self.fault = ""
         self.frame_changes: Row = {}
         self.list_changes: Row = {}
@@ -105,7 +113,7 @@ class Fake:
                         {
                             **BOX,
                             "meshFormat": "triangles-v1",
-                            "meshBase64": ENCODED,
+                            "meshBase64": base64.b64encode(self.mesh).decode(),
                             "hasMesh": True,
                             "meshPath": "/private",
                             "elementId": "obj:chair",
@@ -173,6 +181,10 @@ def api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Fake]:
             else:
                 self.reply(json.dumps({"url": fake.url + "/signed"}).encode())
 
+        def do_CONNECT(self) -> None:
+            fake.tunnels.append(self.path)
+            self.reply(b"", status=403)
+
         def do_GET(self) -> None:
             if self.path == "/api/v1/agent/run":
                 self.run_reply(None)
@@ -224,6 +236,17 @@ def api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Fake]:
                 self.reply(message.encode())
 
     monkeypatch.chdir(tmp_path)
+    for name in (
+        "ALL_PROXY",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "NO_PROXY",
+        "SSL_CERT_FILE",
+        "REQUESTS_CA_BUNDLE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     monkeypatch.setenv("WORLDOPS_PLACE_KEY", KEY)
     with HTTPServer(("127.0.0.1", 0), Handler) as server:
         fake.url = f"http://127.0.0.1:{server.server_port}"
@@ -493,8 +516,6 @@ def test_save(
 def test_save_failures(
     api: Fake, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    Path("notes.md").write_text("a" * 16380 + KEY)
-    invoke(capsys, "save", ok=False)
     Path("notes.md").write_text("safe")
     monkeypatch.setattr(save, "LIMIT", 20)
     invoke(capsys, "save", ok=False)
@@ -584,3 +605,118 @@ def test_beat_reports_state_and_obeys_stop(api: Fake) -> None:
         ("POST", "/api/v1/agent/run/beat", {"state": "running"}),
         ("POST", "/api/v1/agent/run/beat", {"state": "paused", "reason": "plan_limit"}),
     ]
+
+
+@pytest.mark.parametrize("changed", ["scene.json", "chair.tri", "deleted"])
+def test_pull_protects_the_whole_local_model(
+    api: Fake, capsys: pytest.CaptureFixture[str], changed: str
+) -> None:
+    invoke(capsys, "pull")
+    if changed == "deleted":
+        Path("chair.tri").unlink()
+    else:
+        Path(changed).write_bytes(b"unproposed")
+    scene = Path("scene.json").read_bytes()
+    mesh = Path("chair.tri").read_bytes() if changed != "deleted" else None
+    api.mesh = TRI * 2
+    for _ in range(2):
+        result = invoke(capsys, "pull")
+        assert Path("scene.json").read_bytes() == scene
+        assert (Path("chair.tri").read_bytes() if Path("chair.tri").exists() else None) == mesh
+        assert result["preservedLocal"] and result["model"] == "training/current/scene.json"
+        server = Path(result["model"])
+        assert (server.parent / json.loads(server.read_bytes())[0]["mesh"]).read_bytes() == api.mesh
+    result = invoke(capsys, "pull", "--replace")
+    assert not result["preservedLocal"] and result["model"] == "scene.json"
+    assert Path("chair.tri").read_bytes() == api.mesh
+    assert json.loads(Path("scene.json").read_bytes())[0]["key"] == "chair"
+    api.mesh = TRI
+    assert not invoke(capsys, "pull")["preservedLocal"]
+    assert Path("chair.tri").read_bytes() == TRI
+
+
+@pytest.mark.parametrize("existing", ["scene.json", "chair.tri"])
+def test_first_pull_preserves_existing_files(
+    api: Fake, capsys: pytest.CaptureFixture[str], existing: str
+) -> None:
+    Path(existing).write_text("local")
+    result = invoke(capsys, "pull")
+    assert Path(existing).read_text() == "local"
+    assert result["preservedLocal"]
+    assert Path("training/current/scene.json").exists()
+
+
+def test_pull_tracks_model_hashes(api: Fake, capsys: pytest.CaptureFixture[str]) -> None:
+    invoke(capsys, "pull")
+    index = json.loads(Path("training/index.json").read_bytes())
+    assert index["modelHashes"] == {
+        name: hashlib.sha256(Path(name).read_bytes()).hexdigest()
+        for name in ("scene.json", "chair.tri")
+    }
+    invoke(capsys, "propose", "--replace", ok=False)
+    assert all(name != "propose_model" for name, _ in api.calls)
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+def test_render_context(platform: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    create = Mock()
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(moderngl, "create_context", create)
+    assert rendering._context() is create.return_value
+    if platform == "linux":
+        create.assert_called_once_with(standalone=True, backend="egl")
+    else:
+        create.assert_called_once_with(standalone=True)
+
+
+def test_save_skips_only_key_files(api: Fake, capsys: pytest.CaptureFixture[str]) -> None:
+    Path("notes.md").write_text("a" * (128 * 1024 - 4) + KEY)
+    Path("scripts").mkdir()
+    Path("scripts/debug.txt").write_text(KEY)
+    Path(f"secret-{KEY}").write_text("sensitive name")
+    Path("scene.json").write_text("[]")
+    result = invoke(capsys, "save")
+    assert sorted(result["skipped"]) == ["notes.md", "scripts/debug.txt", "secret-[redacted]"]
+    with tarfile.open(fileobj=io.BytesIO(api.upload), mode="r:gz") as archive:
+        assert archive.getnames() == ["scene.json"]
+    assert KEY.encode() not in gzip.decompress(api.upload)
+
+
+def test_https_proxy_and_bypass(
+    api: Fake, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", api.url)
+    monkeypatch.setenv("WORLDOPS_URL", api.url.replace("http:", "https:"))
+    invoke(capsys, "status", ok=False)
+    assert not api.tunnels
+    monkeypatch.delenv("NO_PROXY")
+    invoke(capsys, "status", ok=False)
+    assert api.tunnels == [api.url.removeprefix("http://")]
+
+
+@pytest.mark.parametrize("bundle", ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"])
+def test_custom_certificates(
+    api: Fake, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, bundle: str
+) -> None:
+    path = str(Path("fake-ca.pem").resolve())
+    monkeypatch.setenv(bundle, path)
+    context = Mock(return_value=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+    monkeypatch.setattr(ssl, "create_default_context", context)
+    invoke(capsys, "status")
+    context.assert_any_call(cafile=path)
+
+
+def test_netrc_never_supplies_auth(
+    api: Fake, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    credentials = Path(".netrc").resolve()
+    credentials.write_text("machine 127.0.0.1 login local password fake\n")
+    credentials.chmod(0o600)
+    monkeypatch.setenv("HOME", str(Path.cwd()))
+    monkeypatch.setenv("NETRC", str(credentials))
+    lookup = Mock(side_effect=AssertionError("unexpected netrc lookup"))
+    monkeypatch.setattr(netrc, "netrc", lookup)
+    invoke(capsys, "pull")
+    invoke(capsys, "save")
+    lookup.assert_not_called()
+    assert any(path.endswith("/signed") and not auth for path, auth in api.requests)

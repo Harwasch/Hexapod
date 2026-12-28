@@ -12,6 +12,10 @@ from worldops.client import KitError, Place, Row, success
 LIMIT = 200_000_000
 
 
+class ContainsKey(KitError):
+    pass
+
+
 class WorkFile(io.BufferedReader):
     """Check the exact stream tar reads, including keys spanning a block boundary."""
 
@@ -27,12 +31,25 @@ class WorkFile(io.BufferedReader):
             raise KitError("Save must be under 200 MB")
         data = super().read(size)
         if self.key in self.tail + data:
-            raise KitError("Place key found in work folder")
+            raise ContainsKey("File changed to contain the place key during save")
         self.tail = (self.tail + data)[-len(self.key) :]
         return data
 
+    def contains_key(self) -> bool:
+        # A gzip stream cannot retract an entry. Scan first, then guard the exact
+        # bytes tar reads too, in case a file changes between the two passes.
+        try:
+            while self.read(128 * 1024):
+                pass
+        except ContainsKey:
+            return True
+        self.seek(0)
+        self.tail = b""
+        return False
 
-def work_files(target: BinaryIO, key: str) -> int:
+
+def work_files(target: BinaryIO, key: str) -> tuple[int, list[str]]:
+    skipped = []
     config = os.getenv("CLAUDE_CONFIG_DIR")
     private = Path(config).resolve() if config else None
     if private and Path.cwd().is_relative_to(private):
@@ -57,13 +74,14 @@ def work_files(target: BinaryIO, key: str) -> int:
                     or path.stat().st_nlink != 1
                 ):
                     continue
-                if key in str(path):
-                    raise KitError("Place key found in work folder")
                 with WorkFile(path, key, target) as source:
                     info = archive.gettarinfo(name=str(path), arcname=str(path))
                     if not info.isfile() or not os.path.samestat(
                         path.stat(), os.fstat(source.fileno())
                     ):
+                        continue
+                    if key in path.as_posix() or source.contains_key():
+                        skipped.append(path.as_posix().replace(key, "[redacted]"))
                         continue
                     archive.addfile(info, source)
                 if target.tell() >= LIMIT:
@@ -72,13 +90,13 @@ def work_files(target: BinaryIO, key: str) -> int:
     if size >= LIMIT:
         raise KitError("Save must be under 200 MB")
     target.seek(0)
-    return size
+    return size, sorted(skipped)
 
 
 def save(api: Place) -> Row:
     with TemporaryFile() as target:
-        size = work_files(target, api.key)
+        size, skipped = work_files(target, api.key)
         url = api.save_url()
         response = api.http.put(url, content=target, headers={"Content-Length": str(size)})
         success(response)
-    return {"savedBytes": size}
+    return {"savedBytes": size, "skipped": skipped}

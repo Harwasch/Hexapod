@@ -46,7 +46,7 @@ def check() -> Row:
             image = scores.measure(scene, frame, distance or (lambda x, y: 0.0))
         except Exception:  # noqa: BLE001 - glcontext raises plain Exception on EGL failure.
             raise KitError(
-                "Training render failed. Check EGL and local metric dependencies."
+                "Training render failed. Check OpenGL and local metric dependencies."
             ) from None
         path = out / f"{i:03}.png"
         if path.is_symlink():
