@@ -267,29 +267,40 @@ def propose_model(call: Call, args: ProposeModel) -> dict[str, Any]:
 
     run = agent_runs.for_key(call.db, call.grant, optional=True)
     charge_id = uuid4()
+    outcome = runs.ChargeSettle(units=runs.JudgeUnits())
     if run:
-        # model_proposals.save commits both reservations before calling the judge.
-        agent_runs.reserve(
-            call.db,
-            call.settings,
-            run,
-            runs.ChargeReserve(
-                id=charge_id, kind="judge", provider="modal", units=runs.JudgeUnits()
-            ),
-            commit=False,
-        )
+        agent_runs.check_enabled(call.db, call.settings, run)
+
+        def reserve_judge() -> None:
+            agent_money.reserve(
+                call.db,
+                call.settings,
+                run,
+                runs.ChargeReserve(
+                    id=charge_id, kind="judge", provider="modal", units=runs.JudgeUnits()
+                ),
+            )
+
+        call.db.info["reserve_judge"] = reserve_judge
         call.db.info["proposal_grant"] = call.grant
     try:
         result = model_proposals.propose(
             call.db, call.storage, call.judge, call.place, args.objects, args.note, charged
         )
+    except Exception as exc:
+        if run and call.cost_cents:
+            call.db.rollback()
+            if isinstance(exc, JudgeUnavailableError):
+                outcome = runs.ChargeSettle(unknown=True)
+        raise
     finally:
+        call.db.info.pop("reserve_judge", None)
         call.db.info.pop("proposal_grant", None)
-    if run:
-        run = agent_runs.locked(call.db, call.place, run.id)
-        agent_money.settle(
-            call.db, call.settings, run, charge_id, runs.ChargeSettle(units=runs.JudgeUnits())
-        )
+        if run and call.cost_cents:
+            # The judge costs one evaluation even if its answer is unusable.
+            current = agent_runs.locked(call.db, call.place, run.id)
+            agent_money.settle(call.db, call.settings, current, charge_id, outcome)
+            call.db.commit()
     call.note = (
         f"committed v{result.version}" if result.committed else f"not committed: {result.reason}"
     )
