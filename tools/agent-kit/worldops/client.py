@@ -80,8 +80,8 @@ class Place:
         run: Row = self._request("/agent/run").json()
         return run
 
-    def save_url(self) -> str:
-        signed = self._request("/agent/run/save", {}).json()
+    def save_url(self, size: int) -> str:
+        signed = self._request("/agent/run/save", {"sizeBytes": size}).json()
         return checked_url(signed["url"])
 
     def beat(self, state: Literal["running", "paused"], reason: str | None = None) -> Row:

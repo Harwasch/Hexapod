@@ -96,7 +96,7 @@ def work_files(target: BinaryIO, key: str) -> tuple[int, list[str]]:
 def save(api: Place) -> Row:
     with TemporaryFile() as target:
         size, skipped = work_files(target, api.key)
-        url = api.save_url()
+        url = api.save_url(size)
         response = api.http.put(url, content=target, headers={"Content-Length": str(size)})
         success(response)
     return {"savedBytes": size, "skipped": skipped}

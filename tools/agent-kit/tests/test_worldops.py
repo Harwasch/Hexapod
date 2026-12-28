@@ -504,7 +504,7 @@ def test_save(
     Path("scene.json").write_text("[]")
     Path("notes.md").write_text("draft")
     assert invoke(capsys, "save")["savedBytes"] == len(api.upload)
-    assert api.run_requests == [("POST", "/api/v1/agent/run/save", {})]
+    assert api.run_requests == [("POST", "/api/v1/agent/run/save", {"sizeBytes": len(api.upload)})]
     assert not api.calls
     assert api.requests[-1] == ("/signed", None)
     with tarfile.open(fileobj=io.BytesIO(api.upload), mode="r:gz") as archive:
