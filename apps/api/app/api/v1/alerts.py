@@ -12,7 +12,7 @@ from app.api.v1.scenes import append, operator, scene, sensor
 from app.models.base import utcnow
 from app.models.scene import SceneAlert
 from app.schemas import scene as s
-from app.services import alerts
+from app.services import alert_spend, alerts
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError
 
 logger = logging.getLogger(__name__)
@@ -35,6 +35,7 @@ def read_alerts(scene_id: UUID, db: DbSession, settings: SettingsDep) -> s.Alert
     place = scene(db, scene_id)
     return s.Alerts(
         available=alerts.allowed(settings, place),
+        paused_until=alerts.paused_until(db, settings, place),
         alerts=[s.AlertRead.model_validate(row) for row in alerts.of(db, scene_id)],
     )
 
@@ -101,17 +102,24 @@ def check_alerts(
         )
         for row in rows
     ]
-    if alerts.count(db, scene_id, utcnow()) > settings.alerts_daily_checks:
+    asked = utcnow()
+    if alerts.count(db, scene_id, asked) > settings.alerts_daily_checks:
         db.rollback()
         raise HTTPException(429, "Daily checks used")
+    if not alert_spend.reserve(db, settings, asked):
+        db.rollback()
+        raise HTTPException(429, "Daily spending limit reached")
     # Commit also hands the connection back: the model takes seconds.
     db.commit()
     try:
-        hits = ask.check(wanted, value.frames)
+        answer = ask.check(wanted, value.frames)
     except alerts.CheckError as exc:
         logger.warning("Alert check failed (%s)", type(exc.__cause__ or exc).__name__)
         raise HTTPException(503, "Alert check unavailable") from None
-    if not hits:
+    alert_spend.settle(db, asked.date(), answer.micros)
+    # Before the place is locked: this row is everyone's.
+    db.commit()
+    if not answer.hits:
         return []
     head = scene(db, scene_id, lock=True)
     sensor(db, scene_id, value.sensor_id)
@@ -119,7 +127,7 @@ def check_alerts(
     marked = alerts.last_marked(db, scene_id, start)
     out = []
     now = utcnow()
-    for alert, at in hits:
+    for alert, at in answer.hits:
         before = marked.get(str(alert.id))
         # Reworded meanwhile: the answer was to another question.
         if left.get(alert.id) != alert.text or (before and abs(at - before) < alerts.SAME):

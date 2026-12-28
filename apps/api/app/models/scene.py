@@ -185,6 +185,15 @@ class AlertChecks(Base):
     checks: Mapped[int]
 
 
+class AlertSpend(Base):
+    """What all alert checks cost on one UTC day (app/services/alert_spend.py)."""
+
+    __tablename__ = "alert_spend"
+    day: Mapped[date] = mapped_column(primary_key=True)
+    #: Millionths of a dollar, including what running checks have set aside.
+    micros: Mapped[int] = mapped_column(BigInteger)
+
+
 class Calibration(Base):
     __tablename__ = "sensor_calibrations"
     sensor_id: Mapped[UUID] = mapped_column(

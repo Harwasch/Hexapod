@@ -84,6 +84,9 @@ kill_timeout = "30s"
   # (app/services/alerts.py). off, owner (the founder's places only) or on. Not on without
   # Harrison's yes and a notice in the app. Off stops every check at once.
   LIVE_ALERTS = "owner"
+  # The most all alert checks together may cost in a UTC day. At the limit the timeline says
+  # until when alerts are paused.
+  ALERTS_DAILY_CAP_CENTS = "500"
   # The most all runs together may cost us in 24 h: $25 while the first real builds are tested.
   AGENT_DAILY_CAP_CENTS = "2500"
   # Where a hosted agent machine reaches this API.
