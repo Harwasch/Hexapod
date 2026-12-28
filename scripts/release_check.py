@@ -120,11 +120,27 @@ class Release:
         self.say(
             named == len(places), f"timeline names its cameras: {named} of {len(places)} places"
         )
+        self.runs(places)
         status, captures = self.rows("/captures?limit=200", "operator")
         self.say(status == 200, f"operator lists uploads: {status}, {len(captures)} uploads")
         status, sites = self.rows("/sites", "operator")
         self.say(status == 200, f"operator lists sites: {status}, {len(sites)} sites")
         return captures
+
+    def runs(self, places):
+        """Where the modeling agent could run, per place. Starts nothing."""
+        offers = Counter()
+        for place in places:
+            path = f"/scenes/{place['id']}/agent/options"
+            status, data = self.get(path, "operator")
+            for option in data.get("options", []) if isinstance(data, dict) else []:
+                offers[option["route"], option["reason"] or "ready"] += 1
+            stranger, _ = self.get(path, "none")
+            if status != 200 or stranger != 401:
+                self.say(False, f"agent options: owner {status}, stranger {stranger}")
+        self.say(bool(offers), "agent runs offered to the owner")
+        for (route, state), count in sorted(offers.items()):
+            print(f"INFO agent route {route}: {state} x{count}", flush=True)
 
     def page(self, url):
         """(status, text), following redirects: these are public pages, asked with no key."""
