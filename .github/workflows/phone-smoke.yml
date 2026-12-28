@@ -8,9 +8,9 @@ on:
         type: string
         default: ""
       check:
-        description: "upload = phone key smoke (writes a test upload); before/access = read-only release check; web = public pages; sim = robot physics of each place; requests = recent API requests, routes and statuses only; unfinished = what storage holds of unfinished uploads"
+        description: "upload = phone key smoke (writes a test upload); before/access = read-only release check; web = public pages; sim = robot physics of each place; models = every finished model downloads whole; requests = recent API requests, routes and statuses only; unfinished = what storage holds of unfinished uploads"
         type: choice
-        options: [upload, before, access, web, sim, requests, unfinished]
+        options: [upload, before, access, web, sim, models, requests, unfinished]
         default: upload
 
 permissions:

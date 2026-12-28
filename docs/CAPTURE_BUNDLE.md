@@ -680,6 +680,7 @@ time per step. Until a bench says otherwise, train 4K bundles with
 ## Optional scan photos for Real
 
 Set `HEX_PHONE_PHOTOS=1` on both the API and worker to enable the server side.
+The worker passes it on to Modal, where the photos are cut, as the `phone_photos` parameter.
 On a v1 scan, the first successful ordinary live segment registration
 advertises support. The phone's [uplink budget](LIVE_CAPTURE.md) then
 decides when to offer photos. The v2 shutter path stays separate.

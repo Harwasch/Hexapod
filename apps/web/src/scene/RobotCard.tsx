@@ -117,7 +117,6 @@ export function RobotCard({ id }: { id: string }) {
               role="radio"
               aria-checked={able && job.kind === (picking ? "pick" : "goto")}
               disabled={!able || running}
-              data-able={able}
               title={able ? job.label : why}
               onClick={() => {
                 if (job.kind !== "walk")

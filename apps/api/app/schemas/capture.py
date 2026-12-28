@@ -20,6 +20,8 @@ from app.schemas.common import Attribution, LicenseMetadata, Provenance, Tempora
 from app.schemas.job import JobRead
 
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+#: The captures `services/live_build.py` makes.
+RESERVED_SLUG = re.compile(r"^live-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 #: What a capture's `metadata.upAxis` may say: the axis of the uploaded splat file that
 #: points up. The same six `tools/pipeline/gaussians.UP_AXES` names, restated because
@@ -100,6 +102,8 @@ class CaptureCreate(CaptureBase):
             # The worker reads it out of the uploaded video (`worker/video_gps.py`) and
             # the site join trusts it as the file's: a request does not get to claim one.
             raise ValueError("metadata.videoLocation is read from the uploaded video")
+        if {"liveScan", "liveRounds"} & set(self.metadata) or RESERVED_SLUG.match(self.slug or ""):
+            raise ValueError("live builds are made by the server")
         return self
 
 

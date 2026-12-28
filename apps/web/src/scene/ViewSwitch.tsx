@@ -14,7 +14,7 @@ export function ViewSwitch({
   return (
     <nav aria-label="View">
       <div className="segments">
-        {views.map(([layer, label]) => (
+        {views.map(([layer, label, Icon]) => (
           <button
             key={layer}
             data-layer={layer}
@@ -25,6 +25,7 @@ export function ViewSwitch({
               setOn(next);
             }}
           >
+            <Icon />
             {label}
           </button>
         ))}

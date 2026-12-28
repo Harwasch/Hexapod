@@ -16,17 +16,30 @@ import json
 import os
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
 from adapters import FakeAdapter, LocalTransfer, RemoteExecution, SubprocessAdapter
 from artifacts import ArtifactDecl
-from cloud import AttemptLedger, CloudRunner, Placement, RemoteHandle, StageKeys, run_cost
-from cloud_stages import BROKEN, COUNTED, SURVIVED
+from cloud import (
+    AttemptLedger,
+    CloudRunner,
+    Placement,
+    Poll,
+    RemoteHandle,
+    StageKeys,
+    StageRequest,
+    fetch_input,
+    run_cost,
+)
+from cloud_stages import BROKEN, COUNTED, LISTED, SURVIVED
 from conftest import make_recipe, seeded_workdir
 from contracts import StageContext, StageOutcome
-from errors import NoRunnerError, PreemptedError, RemoteStageError
+from errors import NoRunnerError, PreemptedError, RemoteStageError, RemoteTimeoutError
 from executor import execute
+from plan import plan_recipe, remote_only
 from providers import PROVIDERS, Rate, provider, rates_from_env, with_rates
 from recipe import Recipe
 from registry import stage_impl
@@ -291,6 +304,73 @@ def test_a_stage_stuck_pending_is_given_up_on_long_before_max_wait(tmp_path: Pat
     with pytest.raises(RemoteStageError, match="never started"):
         execute(gpu_recipe(), workdir, RunnerSet.cloud(runner_))
     assert len(cancelled) == 1
+
+
+def test_a_first_look_without_a_log_does_not_count_as_a_start(tmp_path: Path) -> None:
+    transfer = LocalTransfer(tmp_path / "bucket")
+    looks = iter([Poll(state="running", assumed=True)])
+
+    class CrashLoops(FakeAdapter):
+        def poll(self, handle: RemoteHandle) -> Poll:
+            return next(looks, Poll(state="pending"))
+
+    runner_ = CloudRunner(
+        Placement((CrashLoops(transfer, tmp_path / "sandbox", script=counts),)),
+        transfer,
+        poll_interval_s=0.0,
+        max_pending_s=1800.0,
+        clock=iter(float(t) for t in range(0, 100_000, 600)).__next__,
+        sleep=lambda _seconds: None,
+    )
+    workdir = seeded_workdir(tmp_path / "run", upload=False)
+    with pytest.raises(RemoteStageError, match="never started"):
+        execute(gpu_recipe(), workdir, RunnerSet.cloud(runner_))
+
+
+def test_a_stage_may_have_a_shorter_limit_than_the_runner(tmp_path: Path) -> None:
+    transfer = LocalTransfer(tmp_path / "bucket")
+
+    class Restarts(FakeAdapter):
+        def poll(self, handle: RemoteHandle) -> Poll:
+            return Poll(state="running")
+
+    runner_ = CloudRunner(
+        Placement((Restarts(transfer, tmp_path / "sandbox", script=counts),)),
+        transfer,
+        poll_interval_s=0.0,
+        clock=iter(float(t) for t in range(0, 100_000, 600)).__next__,
+        sleep=lambda _seconds: None,
+    )
+    recipe = make_recipe(
+        [{"id": "train", "impl": "t_gpu", "gpu": {"tier": "a100", "max_minutes": 40}}], inputs=[]
+    )
+    with pytest.raises(RemoteTimeoutError, match="after 2400s"):
+        execute(recipe, seeded_workdir(tmp_path / "run", upload=False), RunnerSet.cloud(runner_))
+
+
+@pytest.mark.parametrize("name", ["a.hexphoto", "a.hexseg"])
+def test_a_storage_that_cannot_say_is_not_a_missing_file(tmp_path: Path, name: str) -> None:
+    """Read as absent, a segment made the phone upload its whole scan again. A photo is
+    only left out: there is the movie."""
+
+    class Broken(LocalTransfer):
+        def get_file(self, key: str, target: Path) -> bool:
+            if key.endswith("broken"):
+                raise OSError("503")
+            return super().get_file(key, target)
+
+    transfer = Broken(tmp_path / "bucket")
+    (tmp_path / "bucket").mkdir()
+    (tmp_path / "bucket/there").write_text("here")
+    files = {f"live/{name}": "broken", "scan.hexcap": "there", "live/gone.hexseg": "gone"}
+    asked = cast("StageRequest", SimpleNamespace(linked={"upload": files}))
+    target = tmp_path / "in"
+    if name.endswith("hexseg"):
+        with pytest.raises(OSError, match="503"):
+            fetch_input(asked, "upload", transfer, target)
+        return
+    assert fetch_input(asked, "upload", transfer, target) == 4
+    assert [p.name for p in target.rglob("*") if p.is_file()] == ["scan.hexcap"]
 
 
 def test_a_running_stage_is_not_held_to_the_pending_deadline(tmp_path: Path) -> None:
@@ -560,6 +640,26 @@ def test_a_real_stage_runs_in_a_real_process_through_the_same_five_methods(
     assert step["summary"] == "counted to 5"
     # The log the provider produced is the stage's log.
     assert "counting from 0 to 5" in workdir.log_path("count").read_text()
+
+
+def test_a_linked_upload_is_read_where_it_is_and_never_copied(tmp_path: Path) -> None:
+    cloud, _ = subprocess_cloud(tmp_path)
+    stored = tmp_path / "bucket/captures/a"
+    stored.mkdir(parents=True)
+    (stored / "scan.hexcap").write_text("the scan", encoding="utf-8")
+    workdir = Workdir.create(tmp_path / "run")
+    workdir.link_input("upload", {"live/scan.hexcap": "captures/a/scan.hexcap"})
+    recipe = make_recipe(
+        [{"id": "cut", "impl": "t_cloud_lists", "gpu": {"tier": "a100"}}], inputs=["upload"]
+    )
+    assert remote_only(plan_recipe(recipe), "upload")
+
+    execute(recipe, workdir, RunnerSet.cloud(cloud))
+
+    listed = json.loads((workdir.out_dir("cut") / LISTED.name).read_text())
+    assert listed == {"live/scan.hexcap": "the scan"}
+    assert not list((tmp_path / "bucket").rglob("inputs/upload/*"))
+    assert not any(workdir.input_path("upload").iterdir())
 
 
 def test_a_process_killed_by_a_signal_is_preempted_and_the_next_attempt_continues(

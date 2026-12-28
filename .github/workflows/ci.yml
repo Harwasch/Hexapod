@@ -80,6 +80,8 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      # `pnpm build` also makes the kit people install on their own computer.
+      - uses: astral-sh/setup-uv@v6
       - run: pnpm install --frozen-lockfile
       - run: pnpm audit --audit-level high
       - run: pnpm format:check

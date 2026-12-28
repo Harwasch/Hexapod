@@ -275,3 +275,19 @@ test("Map: one wheel gesture looks up the point under the cursor once", () => {
   expect(pick).toHaveBeenCalledTimes(2);
   vi.unstubAllGlobals();
 });
+
+test("a press takes the keys without the focus ring, which tabbing in brings back", () => {
+  const element = document.createElement("canvas");
+  element.tabIndex = 0;
+  document.body.append(element);
+  const camera = new PerspectiveCamera(44, 1, 0.01, 100);
+  camera.position.set(0, 4, 8);
+  const controls = orbit(camera, element, () => new Vector3(), vi.fn());
+  element.dispatchEvent(touch("pointerdown", 1, 10, 10));
+  expect(document.activeElement).toBe(element);
+  expect(element.dataset.pressed).toBe("");
+  element.blur();
+  expect(element.dataset.pressed).toBeUndefined();
+  controls.dispose();
+  element.remove();
+});

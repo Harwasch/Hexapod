@@ -1,11 +1,16 @@
 import json
+import subprocess
 from pathlib import Path
 from typing import Any, cast
 
+import numpy as np
 import pytest
+from PIL import Image
 
+import arkit_ingest
 import capture_bundle
 import model_scan
+import sfm
 from contracts import StageContext
 from plan import plan_recipe
 from recipe import load_recipe
@@ -258,3 +263,63 @@ def test_quick_build_paints_the_lidar_surface_without_photo_depth(
     assert steps == ["colmap", "InterfaceCOLMAP", "TextureMesh"]
     # The cameras' size, so the painted surface and the photos fit each other.
     assert asked["scale"] == 0.97
+
+
+@pytest.mark.skipif(not sfm.colmap_available(), reason="colmap is not on this machine")
+def test_the_phones_own_cameras_reach_openmvs_as_a_model_without_points(tmp_path: Path) -> None:
+    """InterfaceCOLMAP reads memory it never wrote when a binary model has no points."""
+    (tmp_path / "frames").mkdir()
+    frames = []
+    for i in range(3):
+        Image.new("RGB", (64, 48), (i * 80, 90, 120)).save(
+            tmp_path / "frames" / f"frame_{i:08d}.jpg"
+        )
+        transform = np.eye(4)
+        transform[0, 3] = i / 10
+        frames.append(
+            {
+                "index": i,
+                "transform": transform.ravel().tolist(),
+                "intrinsics": [60.0 + i, 0, 32, 0, 60.0 + i, 24, 0, 0, 1],
+                "imageWidth": 64,
+                "imageHeight": 48,
+            }
+        )
+    arkit_ingest.tracked_model(frames, tmp_path / "poses", ".jpg")
+    (tmp_path / "lidar.npz").write_text("planes")
+    (tmp_path / "work").mkdir()
+
+    class ReachedError(Exception):
+        pass
+
+    class Stub:
+        work_dir = tmp_path / "work"
+        attempt = 1
+
+        def log(self, message: str) -> None:
+            pass
+
+        def has_input(self, name: str) -> bool:
+            return (tmp_path / name).exists()
+
+        def input(self, name: str) -> Path:
+            return tmp_path / name
+
+        def param(self, name: str, default: Any = None) -> Any:
+            return {"surface": "lidar"}.get(name, default)
+
+        def run(self, argv: list[str]) -> None:
+            if "InterfaceCOLMAP" in argv[0]:
+                (said,) = self.work_dir.rglob("points3D.txt")
+                assert said.read_text() == ""
+                raise ReachedError
+            subprocess.run(argv, check=True, capture_output=True, cwd=self.work_dir)
+
+    with pytest.raises(ReachedError):
+        model_scan.openmvs(cast(StageContext, Stub()))
+
+
+def test_a_model_with_points_keeps_them(tmp_path: Path) -> None:
+    (tmp_path / "points3D.bin").write_bytes(bytes([1, *bytes(70)]))
+    model_scan._say_no_points(tmp_path)
+    assert not (tmp_path / "points3D.txt").exists()

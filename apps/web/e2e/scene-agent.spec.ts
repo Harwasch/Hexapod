@@ -146,14 +146,11 @@ test("only a reviewed simulation commit populates the model and survives reload"
     ).toBe(true);
     await expect(stage).toHaveAttribute("data-agent-committed", "3", { timeout: 30000 });
     await expect(card).toContainText("Done");
-    await card.getByLabel("Model menu").click();
     await expect(card).toContainText("12 → 15");
-    await page.keyboard.press("Escape");
     for (const layer of ["shell", "big", "small"])
       await expect(stage).toHaveAttribute("data-agent-" + layer, "1");
     await expect(page.getByText("Simulated", { exact: true }).first()).toBeVisible();
-    // Project the simulated seat centre through a known camera.
-    const look = () => page.evaluate(() => window.sceneBench.look([6.1, 6.3, 8.2], [0, 0.9, 0]));
+    // Project the simulated seat centre through the default stage camera.
     const { width, height } = await stage
       .locator("canvas")
       .evaluate((c) => c.getBoundingClientRect().toJSON() as { width: number; height: number });
@@ -162,12 +159,10 @@ test("only a reviewed simulation commit populates the model and survives reload"
     camera.lookAt(0, 0.9, 0);
     camera.updateMatrixWorld();
     const seat = new T.Vector3(1.55, 0.47, 0.51).project(camera);
-    const pick = async () => {
-      await look();
-      await stage
+    const pick = () =>
+      stage
         .locator("canvas")
         .click({ position: { x: ((1 + seat.x) * width) / 2, y: ((1 - seat.y) * height) / 2 } });
-    };
     await pick();
     const panel = page.getByRole("region", { name: "Object inspector" });
     await expect(panel).toContainText("chair");

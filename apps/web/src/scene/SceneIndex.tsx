@@ -1,14 +1,5 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type ReactNode,
-} from "react";
-import { History, RotateCcw, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { RotateCcw, ScanLine, Trash2 } from "lucide-react";
 import { daysLeft, trash, UNDO_KEY } from "./trash";
 import { Confirm, Undo } from "./Confirm";
 import { PlaceMenu } from "./PlaceMenu";
@@ -28,52 +19,47 @@ import {
 } from "./api";
 import type { Snapshot } from "./store";
 import { ExistingPlaces } from "./SignIn";
-import { Slab } from "./Slab";
-import { TopBar } from "./TopBar";
-import { assignColours, paint, type Colour } from "./colours";
-import { useDrawMiniature, useMiniature } from "./miniatures";
 
 type Scene = Snapshot["scene"] & { deletedAt?: string | null; restoreUntil?: string | null };
-const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const date = new Intl.DateTimeFormat(undefined, {
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
 
-/** The place's stored photo: its object URL, or undefined when there is none. */
-function usePhoto(scene: Scene, fallback?: string) {
+function Cover({ scene, fallback }: { scene: Scene; fallback?: string | undefined }) {
   const key = scene.thumbnailVersion ? scene.id + ":" + String(scene.thumbnailVersion) : "";
   // A thumbnail revision never changes: one read per tab, shown at once on every later visit.
   const [url, setUrl] = useState<string>();
+  // The thumbnail read finished without an image (none stored, or the read failed).
+  const [done, setDone] = useState(false);
+  const [broken, setBroken] = useState(false);
   useEffect(() => {
     if (!key || remembered.covers.has(key)) return;
     let live = true;
     void readCover(key, sceneBase(scene.id) + "/thumbnail/" + String(scene.thumbnailVersion)).then(
       (found) => {
-        if (live) setUrl(found ?? undefined);
+        if (!live) return;
+        setUrl(found ?? undefined);
+        setDone(true);
       },
     );
     return () => {
       live = false;
     };
   }, [key, scene.id, scene.thumbnailVersion]);
-  return (key ? remembered.covers.get(key) : undefined) ?? url ?? fallback;
-}
-
-/** The place's miniature; its photo until there is a surface to draw; else an empty floor. */
-function Cover({ mini, photo }: { mini: string | null | undefined; photo?: string | undefined }) {
-  const [broken, setBroken] = useState<string>();
-  const src = mini ?? photo;
-  if (!src || src === broken)
-    return (
-      <span className={"scene-cover" + (mini === undefined ? " loading" : "")}>
-        <Slab />
-      </span>
-    );
-  return (
-    <img
-      className={mini ? "mini" : "photo"}
-      src={src}
-      alt=""
-      draggable={false}
-      onError={() => setBroken(src)}
-    />
+  const src = (key ? remembered.covers.get(key) : undefined) ?? url ?? fallback;
+  if (src && !broken)
+    return <img src={src} alt="" loading="lazy" onError={() => setBroken(true)} />;
+  // Still reading: a shimmer. Nothing to show: the place icon, never a blank tile.
+  return scene.thumbnailVersion && !done && !broken ? (
+    <span className="scene-cover loading" />
+  ) : (
+    <span className="scene-cover">
+      <ScanLine aria-hidden />
+    </span>
   );
 }
 
@@ -114,197 +100,41 @@ function useIntent() {
   );
 }
 
-/** An empty floor while the list loads, with the dock's own shape under it. */
-function Skeleton({ account }: { account?: ReactNode }) {
+/** The list's title, the same while loading, so nothing moves when the cards arrive. */
+function Head({ children }: { children?: ReactNode }) {
+  return (
+    <div className="scene-head">
+      <h1>
+        <span className="logo">
+          <ScanLine />
+        </span>
+        Places
+      </h1>
+      {children}
+    </div>
+  );
+}
+
+/** Placeholder cards while the list loads, in the cards' own shape. */
+function Skeleton() {
   return (
     <>
-      <TopBar>{account}</TopBar>
-      <h1 className="sr-only">Places</h1>
-      <div className="blank" role="status" aria-label="Loading places">
-        <span className="scene-cover loading">
-          <Slab />
-        </span>
-      </div>
+      <Head />
+      <ul className="scene-cards" role="status" aria-label="Loading places">
+        {[0, 1, 2].map((i) => (
+          <li key={i} className="scene-skeleton">
+            <div className="scene-thumbnail">
+              <span className="scene-cover loading" />
+            </div>
+            <div className="scene-meta">
+              <i />
+              <i />
+            </div>
+          </li>
+        ))}
+      </ul>
     </>
   );
-}
-
-/** One place: its colour fills the screen, its model stands on it. The whole slide opens it. */
-function Slide({
-  scene,
-  colour,
-  current,
-  live,
-  simulated,
-  fallback,
-  intent,
-}: {
-  scene: Scene;
-  colour: Colour;
-  current: boolean;
-  live: boolean;
-  simulated: boolean;
-  fallback?: string | undefined;
-  intent: ReturnType<typeof useIntent>;
-}) {
-  useDrawMiniature(scene.id, scene.updatedAt ?? scene.createdAt, live, !scene.version);
-  const drawn = useMiniature(scene.id);
-  // A place nobody has scanned has nothing to wait for.
-  const mini = scene.version ? drawn : null;
-  const photo = usePhoto(scene, fallback);
-  return (
-    <li aria-current={current || undefined} style={{ background: colour.field, color: colour.ink }}>
-      <a
-        href={"scene.html#" + encodeURIComponent(scene.id)}
-        // Only the slide on screen takes the Tab key; the dock reaches the others.
-        tabIndex={current ? undefined : -1}
-        // Intent: a pointer resting on the place, a press, or keyboard focus.
-        onPointerEnter={() => intent.rest(scene.id)}
-        onPointerLeave={() => intent.leave()}
-        onPointerDown={() => prefetchPlace(scene.id)}
-        onFocus={() => prefetchPlace(scene.id)}
-      >
-        <span className="scene-thumbnail">
-          <Cover mini={mini} photo={photo} />
-        </span>
-        <span className="scene-meta">
-          {(live || simulated) && (
-            <span className="marks">
-              {live && (
-                <span className="scene-live">
-                  <i className="red pulse" />
-                  Live
-                </span>
-              )}
-              {simulated && <small>Simulated</small>}
-            </span>
-          )}
-          <h2>{scene.name}</h2>
-        </span>
-      </a>
-    </li>
-  );
-}
-
-/** A place in the dock: the same picture, small. */
-function Stop({
-  scene,
-  colour,
-  current,
-  live,
-  fallback,
-  onClick,
-}: {
-  scene: Scene;
-  colour: Colour;
-  current: boolean;
-  live: boolean;
-  fallback?: string | undefined;
-  onClick: () => void;
-}) {
-  const drawn = useMiniature(scene.id);
-  // A place nobody has scanned has nothing to wait for.
-  const mini = scene.version ? drawn : null;
-  const photo = usePhoto(scene, fallback);
-  const at = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (current) at.current?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
-  }, [current]);
-  return (
-    <button
-      ref={at}
-      aria-label={scene.name}
-      title={scene.name}
-      aria-current={current || undefined}
-      style={{ "--tile": colour.field, "--tile-ink": colour.ink } as CSSProperties}
-      onClick={onClick}
-    >
-      <Cover mini={mini} photo={photo} />
-      {live && <i className="red" />}
-    </button>
-  );
-}
-
-/** Deleted places, for as long as they can come back. */
-function Deleted({
-  rows,
-  restored,
-  close,
-}: {
-  rows: Scene[];
-  restored: () => void;
-  close: () => void;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    if (!ref.current?.open) ref.current?.showModal?.();
-  }, []);
-  return (
-    <dialog ref={ref} className="scene-confirm scene-deleted" aria-label="Deleted" onCancel={close}>
-      <div className="sheet-head">
-        <h2>Deleted</h2>
-        <button aria-label="Close" onClick={close}>
-          <X />
-        </button>
-      </div>
-      {rows.map((row) => (
-        <div key={row.id} className="deleted-row">
-          <span>{row.name}</span>
-          <small>{daysLeft(row)} days left</small>
-          <button
-            aria-label={"Restore " + row.name}
-            onClick={() => void trash.restorePlace(row.id).then(restored)}
-          >
-            <RotateCcw />
-            Restore
-          </button>
-        </div>
-      ))}
-    </dialog>
-  );
-}
-
-/** Which slide is on screen. Follows the finger, the dock, and the arrow keys. */
-function usePager(ids: string[]) {
-  const ref = useRef<HTMLUListElement>(null);
-  const [current, setCurrent] = useState(() => remembered.current);
-  const index = Math.max(0, ids.indexOf(current ?? ""));
-  const at = ids[index];
-  const count = ids.length;
-  const order = ids.join();
-  const go = useCallback((to: number, behavior: ScrollBehavior = "smooth") => {
-    const list = ref.current;
-    list?.scrollTo?.({ left: to * list.clientWidth, behavior });
-  }, []);
-  // The list re-sorts as places change, and the window resizes: stay on the same place.
-  useLayoutEffect(() => {
-    const stay = () => go(index, "instant");
-    stay();
-    window.addEventListener("resize", stay);
-    return () => window.removeEventListener("resize", stay);
-    // Only when the order changes: a swipe moves the index by itself.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [order, go]);
-  useEffect(() => {
-    remembered.current = at;
-  }, [at]);
-  useEffect(() => {
-    function key(event: KeyboardEvent) {
-      const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-      if (!step || event.metaKey || event.altKey || document.querySelector("dialog[open]")) return;
-      if (event.target instanceof HTMLInputElement) return;
-      event.preventDefault();
-      go(Math.min(count - 1, Math.max(0, index + step)));
-    }
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, [index, count, go]);
-  const onScroll = () => {
-    const list = ref.current;
-    if (!list?.clientWidth) return;
-    setCurrent(ids[Math.round(list.scrollLeft / list.clientWidth)]);
-  };
-  return { ref, index, go, onScroll };
 }
 
 async function thumbnails(scenes: Scene[], signal: AbortSignal) {
@@ -395,14 +225,7 @@ function useActive(
   return active;
 }
 
-export function SceneIndex({
-  onFailure,
-  account,
-}: {
-  onFailure: (failure: Failure) => void;
-  /** Sign in, or the account's menu. */
-  account?: ReactNode;
-}) {
+export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => void }) {
   const [scenes, setScenes] = useState(() => remembered.scenes as Scene[] | undefined);
   const [images, setImages] = useState(new Map<string, string>());
   const [simulated, setSimulated] = useState(() => remembered.simulated);
@@ -516,32 +339,7 @@ export function SceneIndex({
     return () => controller.abort();
   }, [onFailure, scenes]);
 
-  const { places, archives, colour } = useMemo(() => {
-    const rows = scenes ?? [];
-    const ids = new Set(rows.map((row) => row.id));
-    const archives = new Map<string, Scene[]>();
-    const places = rows.filter((row) => {
-      if (!row.mergedInto || !ids.has(row.mergedInto)) return true;
-      const visits = archives.get(row.mergedInto) ?? [];
-      visits.push(row);
-      archives.set(row.mergedInto, visits);
-      return false;
-    });
-    return { places, archives, colour: assignColours(places, !!scenes) };
-  }, [scenes]);
-  const { ref: list, index, go, onScroll } = usePager(places.map((row) => row.id));
-  const place = places[index];
-  const field = place && colour(place.id);
-  useEffect(() => paint(field), [field]);
-  const [showDeleted, setShowDeleted] = useState(false);
-
-  if (!scenes) return <Skeleton account={account} />;
-  const deletedItem = deleted.length > 0 && (
-    <button onClick={() => setShowDeleted(true)}>
-      <History />
-      Deleted <b>{deleted.length}</b>
-    </button>
-  );
+  if (!scenes) return <Skeleton />;
   const extras = (
     <>
       {deleting && (
@@ -565,77 +363,103 @@ export function SceneIndex({
           }}
         />
       )}
-      {showDeleted && deleted.length > 0 && (
-        <Deleted rows={deleted} restored={reload} close={() => setShowDeleted(false)} />
+      {deleted.length > 0 && (
+        <details className="scene-deleted">
+          <summary>
+            <Trash2 />
+            {deleted.length}
+          </summary>
+          {deleted.map((row) => (
+            <div key={row.id}>
+              <span>{row.name}</span>
+              <small>{daysLeft(row)} d</small>
+              <button
+                aria-label={"Restore " + row.name}
+                onClick={() => void trash.restorePlace(row.id).then(reload)}
+              >
+                <RotateCcw />
+              </button>
+            </div>
+          ))}
+        </details>
       )}
     </>
   );
-  const scoped = isBrowserSession();
-  if (!place)
+  if (!scenes.length)
     return (
       <>
-        <TopBar>
-          {deletedItem && (
-            <button className="ic" aria-label="Deleted" onClick={() => setShowDeleted(true)}>
-              <Trash2 />
-            </button>
-          )}
-          {account}
-        </TopBar>
-        <div className="blank">
-          <Slab />
-          <h1>{scoped ? "No places" : "First place"}</h1>
-          {!scoped && <NewPlace />}
-          <ExistingPlaces linked={reload} />
-        </div>
+        <h1 className="scene-prompt">
+          <ScanLine aria-hidden />
+          No places
+        </h1>
+        <ExistingPlaces linked={reload} />
+        <div className="scene-new">{!isBrowserSession() && <NewPlace />}</div>
         {extras}
       </>
     );
-  const image = (scene: Scene) => (scene.captureId ? images.get(scene.captureId) : undefined);
+  const ids = new Set(scenes.map((row) => row.id));
+  const archives = new Map<string, Scene[]>();
+  const places = scenes.filter((row) => {
+    if (!row.mergedInto || !ids.has(row.mergedInto)) return true;
+    const visits = archives.get(row.mergedInto) ?? [];
+    visits.push(row);
+    archives.set(row.mergedInto, visits);
+    return false;
+  });
   return (
     <>
-      <TopBar>
-        <PlaceMenu key={place.id} name={place.name} onDelete={() => setDeleting(place)}>
-          {archives.get(place.id)?.map((visit) => (
-            <a key={visit.id} href={"scene.html#" + encodeURIComponent(visit.id)}>
-              {visit.name} <b>{date.format(new Date(visit.createdAt))}</b>
-            </a>
-          ))}
-          {deletedItem}
-        </PlaceMenu>
-        {account}
-      </TopBar>
-      <h1 className="sr-only">Places</h1>
-      <ul className="scene-cards" ref={list} onScroll={onScroll}>
-        {places.map((scene, i) => (
-          <Slide
-            key={scene.id}
-            scene={scene}
-            colour={colour(scene.id)}
-            current={i === index}
-            live={active.includes(scene.id)}
-            simulated={simulated.has(scene.id)}
-            fallback={image(scene)}
-            intent={intent}
-          />
-        ))}
+      <Head>{!isBrowserSession() && <NewPlace />}</Head>
+      <ul className="scene-cards">
+        {places.map((scene) => {
+          const updated = scene.updatedAt ?? scene.createdAt;
+          return (
+            <li key={scene.id}>
+              <a
+                href={"scene.html#" + encodeURIComponent(scene.id)}
+                // Intent: a pointer resting on the card, a press, or keyboard focus.
+                onPointerEnter={() => intent.rest(scene.id)}
+                onPointerLeave={() => intent.leave()}
+                onPointerDown={() => prefetchPlace(scene.id)}
+                onFocus={() => prefetchPlace(scene.id)}
+              >
+                <div className="scene-thumbnail">
+                  <Cover
+                    scene={scene}
+                    fallback={scene.captureId ? images.get(scene.captureId) : undefined}
+                  />
+                  {active.includes(scene.id) && (
+                    <span className="scene-live">
+                      <i />
+                      Live
+                    </span>
+                  )}
+                </div>
+                <div className="scene-meta">
+                  <h2>{scene.name}</h2>
+                  {simulated.has(scene.id) && <small>Simulated</small>}
+                  <time dateTime={updated}>{date.format(new Date(updated))}</time>
+                  {!!scene.visitCount && (
+                    <small>
+                      {scene.visitCount} {scene.visitCount === 1 ? "visit" : "visits"}
+                    </small>
+                  )}
+                </div>
+              </a>
+              <PlaceMenu name={scene.name} onDelete={() => setDeleting(scene)} />
+              {archives.has(scene.id) && (
+                <details className="merged-visits">
+                  <summary>Merged visits</summary>
+                  {archives.get(scene.id)?.map((visit) => (
+                    <a key={visit.id} href={"scene.html#" + encodeURIComponent(visit.id)}>
+                      {visit.name} · {date.format(new Date(visit.createdAt))}
+                    </a>
+                  ))}
+                </details>
+              )}
+            </li>
+          );
+        })}
       </ul>
-      <div className="dock" role="group" aria-label="All places">
-        <div>
-          {places.map((scene, i) => (
-            <Stop
-              key={scene.id}
-              scene={scene}
-              colour={colour(scene.id)}
-              current={i === index}
-              live={active.includes(scene.id)}
-              fallback={image(scene)}
-              onClick={() => go(i)}
-            />
-          ))}
-        </div>
-        {!scoped && <NewPlace />}
-      </div>
       {extras}
     </>
   );

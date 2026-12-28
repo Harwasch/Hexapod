@@ -202,21 +202,24 @@ enum HexStyle {
         }
       #endif
       let root = CaptureRow.root
-      var next = try await Task.detached(priority: .utility) {
+      let base = root.deletingLastPathComponent()
+      // The last known places come from one small file, before any scan is read.
+      if history.isEmpty && !LaunchMode.current.isUITest {
+        let configuration = registry.configuration
+        history = await Task.detached(priority: .userInitiated) {
+          PhoneHistoryCache.load(in: base, for: configuration)
+        }.value
+        if places.isEmpty { places = ScanPlace.grouped([], history: history) }
+      }
+      var next = try await Task.detached(priority: .userInitiated) {
         try CaptureInventory.list(at: root, forPlaces: true).map(CaptureRow.init)
       }.value
-      guard !Task.isCancelled, reading == read else { return }
+      // A newer read replaces this one, but never at the cost of an empty screen.
+      guard !loaded || (!Task.isCancelled && reading == read) else { return }
       if LaunchMode.current.showBuild {
         for index in next.indices { await next[index].refresh(configuration: registry.configuration) }
       }
       ModelQueue.shared.restore(next.map(\.local))
-      let base = root.deletingLastPathComponent()
-      if history.isEmpty && !LaunchMode.current.isUITest {
-        let configuration = registry.configuration
-        history = await Task.detached(priority: .utility) {
-          PhoneHistoryCache.load(in: base, for: configuration)
-        }.value
-      }
       // Display local evidence and the last known device history immediately,
       // including while the API is cold or offline.
       places = history.isEmpty ? ScanPlace.grouped(next) : ScanPlace.grouped(next, history: history)
@@ -1230,7 +1233,7 @@ private struct ReconstructionStatus: View {
     case .signedIn(let email, _): email
     case .lapsed: "Sign in again"
     case .age, .code: "Sign in"
-    case .signedOut: APICredentials.token.isEmpty ? "Sign in" : "Signed in"
+    case .signedOut: APICredentials.token.isEmpty ? "Sign in" : APICredentials.writeToken.isEmpty ? "App key" : "Token"
     }
   }
 

@@ -79,4 +79,30 @@ Measured on one real scan (90 photos, `infra/modal/mesh_bench.py`), 2026-12-27:
 Known flaws of a quick build: thin things break up, cabinet doors get striped holes, corners get slivers.
 
 The final build skips decoding the movie when the photos cover the scan (section 3), and never waits for the quick
-model.
+model: the recipe's `beside: normalize` starts that one as soon as the photos are ready, on the phone's cameras, next to
+the camera solve and the mesh. It runs without a GPU (`cpu8`) and is tried once more on the L4. If it fails, or the final
+model is done first, the build goes on without it. The photos are cut on Modal, which takes the scan straight
+from storage (`Workdir.link_input`): the worker neither downloads nor decodes it.
+
+Release Modal (`modal.yml`) before the worker, and roll the worker back before Modal: an older Modal does not know how
+to read a scan from storage, and an older worker keeps only one of a build's two running calls. Neither while a scan
+is being built.
+
+## 5. The live view only gets better
+
+The phone cuts each ARKit anchor into batches of 300 triangles by index. When ARKit revises the anchor the order
+changes, so batch 7 comes back as another piece of the room, seconds before its neighbours fill the hole it left. On
+a real 68 s scan 107 of 858 updates took away more than half of what the batch had shown. The rules in
+`apps/web/src/scene/layers`:
+
+- Replaced surface leaves triangle by triangle, only where newer surface stands (`occupancy.ts`), or where the phone
+  has since seen past it (`seesPast`). What is left goes once the build shows it.
+- The instant pictures (80 x 60 depths) fill only what nothing else shows, and are drawn 12 cm behind real surface and reach 8 cm
+  under it, so no crack shows.
+- The same pictures colour the LiDAR surface until a saved photo of it arrives, so it is not grey first.
+- A photo gives way only to one with 1.4 times its detail there, and the change is a half-second cross-fade.
+- While a scan arrives the picture does not go back to full resolution in every short pause (`stage.ts`).
+
+`e2e/scene-steady.spec.ts` replays a made-up scan with reshuffled batches and adds up, over the scan, the share of
+the room that lost its surface or got clearly worse. Before: 0.22 to 0.25 lost, 0.07 to 0.13 worse. Now: under 0.001
+and 0.0003 to 0.013.

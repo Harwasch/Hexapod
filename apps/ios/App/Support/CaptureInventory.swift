@@ -27,6 +27,7 @@ enum ScanMetadata {
 /// Serialize enumeration and renames, never hold a lock across a suspension.
 enum CaptureInventory {
   private static let lock = NSLock()
+  private static let check = NSLock()
 
   private static func folders(_ parent: URL) throws -> [URL] {
     let fm = FileManager.default
@@ -57,54 +58,100 @@ enum CaptureInventory {
     }
   }
 
+  /// `forPlaces` reads what the list shows and nothing more; see `glance`.
   static func list(at root: URL, forPlaces: Bool = false) throws -> [LocalCapture] {
-    try lock.withLock {
-      let quarantine = root.deletingLastPathComponent().appendingPathComponent("Quarantine/Captures")
-      var rows: [LocalCapture] = []
+    if forPlaces { return try glance(at: root) }
+    // Two full checks side by side would read every recording twice.
+    return try check.withLock { try checked(at: root) }
+  }
+
+  /// Every file of every scan is checked here, which takes long on a full phone. The
+  /// inventory is held for one scan at a time, and never while its journal is read.
+  private static func checked(at root: URL) throws -> [LocalCapture] {
+    let quarantine = root.deletingLastPathComponent().appendingPathComponent("Quarantine/Captures")
+    var rows: [LocalCapture] = []
+    do {
+      rows = try lock.withLock { try folders(quarantine) }
+        .map { LocalCapture(directory: $0, upload: nil, quarantined: true) }
+    } catch { NSLog("Scan quarantine unavailable: %@", ModelDiagnostics.reason(error)) }
+    var sessions = Set<UUID>()
+    var journals = JournalChecks.load(at: root)
+    for directory in try lock.withLock({ try folders(root) }) {
+      let capture = LocalCapture(directory: directory, upload: nil)
+      func present() -> Bool {
+        !RecordingDirectories.shared.contains(directory) && FileManager.default.fileExists(atPath: directory.path)
+      }
       do {
-        rows = try folders(quarantine).map { LocalCapture(directory: $0, upload: nil, quarantined: true) }
-      } catch { NSLog("Scan quarantine unavailable: %@", ModelDiagnostics.reason(error)) }
-      var sessions = Set<UUID>()
-      for directory in try folders(root) where !RecordingDirectories.shared.contains(directory) {
-        let capture = LocalCapture(directory: directory, upload: nil)
-        do {
-          guard let row = try inspect(capture) else {
-            if forPlaces { rows.append(LocalCapture(directory: directory, upload: nil, quarantined: true)) }
-            continue
-          }
-          if let upload = row.upload, !upload.uploadComplete, !sessions.insert(upload.bundleID).inserted {
-            throw UploadError.invalidState
-          }
-          rows.append(row)
-        } catch {
-          guard !RecordingDirectories.shared.contains(directory) else { continue }
-          rows.append(isolate(capture, in: quarantine, error: error))
+        guard let row = try lock.withLock({ present() ? try inspect(capture) : nil }) else { continue }
+        try journals.check(row)
+        if let upload = row.upload, !upload.uploadComplete, !sessions.insert(upload.bundleID).inserted {
+          throw UploadError.invalidState
         }
+        rows.append(row)
+      } catch {
+        // Recorded, deleted or cleared of its files since the look above.
+        guard let row = lock.withLock({
+          present() && !capture.freed ? isolate(capture, in: quarantine, error: error) : nil
+        }) else { continue }
+        rows.append(row)
       }
-      if forPlaces {
-        // These are read-only evidence. Never feed them to recovery, upload or training.
-        let base = root.deletingLastPathComponent()
-        let discarded = base.appendingPathComponent("DiscardedScans")
-        for folder in (try? folders(discarded)) ?? [] {
-          rows.append(LocalCapture(directory: folder, upload: nil, quarantined: true))
-        }
-        var known = Set(rows.map(\.id))
-        for name in ["Uploads", "ScanData"] {
-          for folder in (try? folders(base.appendingPathComponent(name))) ?? [] {
-            let id = folder.lastPathComponent
-            let original = root.appendingPathComponent(id)
-            guard !known.contains(id), !RecordingDirectories.shared.contains(original),
-              !FileManager.default.fileExists(atPath: original.path),
-              let files = try? FileManager.default.contentsOfDirectory(atPath: folder.path),
-              !Set(files).isDisjoint(with: ["upload.json", "capture.hexcap", "mesh.ply", "place.json", "model.usdz"])
-            else { continue }
-            known.insert(id)
-            rows.append(LocalCapture(directory: folder, upload: nil, quarantined: true))
-          }
-        }
-      }
-      return rows.sorted { $0.id < $1.id }
     }
+    journals.save(at: root, keeping: Set(rows.map(\.id)))
+    return rows.sorted { $0.id < $1.id }
+  }
+
+  /// The rows Places draws, from each scan's small records. It waits for no check, moves
+  /// nothing and reads no recording, so a phone full of scans still opens at once. A scan
+  /// it cannot read shows as damaged; only the full check may set one aside.
+  private static func glance(at root: URL) throws -> [LocalCapture] {
+    let base = root.deletingLastPathComponent()
+    let captures = try folders(root).filter { !RecordingDirectories.shared.contains($0) }
+    var rows = captures.map(glimpse)
+    // These are read-only evidence. Never feed them to recovery, upload or training.
+    for shelf in ["Quarantine/Captures", "DiscardedScans"] {
+      for folder in (try? folders(base.appendingPathComponent(shelf))) ?? [] {
+        rows.append(LocalCapture(directory: folder, upload: nil, quarantined: true))
+      }
+    }
+    var known = Set(rows.map(\.id))
+    for name in ["Uploads", "ScanData"] {
+      for folder in (try? folders(base.appendingPathComponent(name))) ?? [] {
+        let id = folder.lastPathComponent
+        let original = root.appendingPathComponent(id)
+        guard !known.contains(id), !RecordingDirectories.shared.contains(original),
+          !FileManager.default.fileExists(atPath: original.path),
+          let files = try? FileManager.default.contentsOfDirectory(atPath: folder.path),
+          !Set(files).isDisjoint(with: ["upload.json", "capture.hexcap", "mesh.ply", "place.json", "model.usdz"])
+        else { continue }
+        known.insert(id)
+        rows.append(LocalCapture(directory: folder, upload: nil, quarantined: true))
+      }
+    }
+    return rows.sorted { $0.id < $1.id }
+  }
+
+  private static func glimpse(_ directory: URL) -> LocalCapture {
+    let capture = LocalCapture(directory: directory, upload: nil)
+    do {
+      let manifest: CaptureManifest?
+      if FileManager.default.fileExists(atPath: directory.appendingPathComponent("manifest.json").path) {
+        manifest = try ScanMetadata.manifest(directory)
+      } else {
+        guard capture.frozenArea, capture.interrupted else { throw CaptureError.incomplete }
+        manifest = nil
+      }
+      return try row(capture, manifest: manifest)
+    } catch {
+      return LocalCapture(directory: directory, upload: nil, quarantined: true)
+    }
+  }
+
+  private static func row(_ capture: LocalCapture, manifest: CaptureManifest?) throws -> LocalCapture {
+    let job = try ModelJob.load(for: capture, manifest: manifest)
+    let file = capture.uploadDirectory.appendingPathComponent("upload.json")
+    let upload = FileManager.default.fileExists(atPath: file.path) ? try UploadState.load(from: file) : nil
+    return LocalCapture(directory: capture.directory, upload: upload, savedJob: job,
+      summary: manifest.map(CaptureSummary.init))
   }
 
   private static func inspect(_ capture: LocalCapture) throws -> LocalCapture? {
@@ -126,16 +173,7 @@ enum CaptureInventory {
         (manifest.engine == "area") == capture.frozenArea else { throw CaptureError.invalidFile }
     }
     if capture.frozenArea, !capture.freed { _ = try AreaInventory.load(directory) }
-    if names.contains("session.jsonl"), !capture.freed,
-      manifest?.files.contains(where: { $0.path == "session.jsonl" }) == true
-        || !SessionJournal.replayOmitted(in: directory) {
-      try SessionJournal.read(in: directory) { _ in }
-    }
-    let job = try ModelJob.load(for: capture, manifest: manifest)
-    let file = capture.uploadDirectory.appendingPathComponent("upload.json")
-    let upload = fm.fileExists(atPath: file.path) ? try UploadState.load(from: file) : nil
-    return LocalCapture(directory: directory, upload: upload, savedJob: job,
-      summary: manifest.map(CaptureSummary.init))
+    return try row(capture, manifest: manifest)
   }
 
   private static func isolate(_ capture: LocalCapture, in quarantine: URL, error: any Error) -> LocalCapture {
@@ -216,5 +254,49 @@ enum CaptureInventory {
       guard stills.allSatisfy({ names.contains($0.file) }) else { throw CaptureError.incomplete }
     }
     return manifest
+  }
+}
+
+/// A finished journal never changes, so one full read proves it for good. Kept on disk:
+/// decoding every scan's journal again at each launch held up the uploads behind it.
+struct JournalChecks {
+  struct Stamp: Codable, Equatable {
+    let bytes: Int
+    let changed: Date
+  }
+  private static let file = "JournalChecks.json"
+  private(set) var proved: [String: Stamp] = [:]
+  private var changed = false
+
+  static func load(at root: URL) -> Self {
+    let url = root.deletingLastPathComponent().appendingPathComponent(file)
+    var checks = Self()
+    if let data = try? ScanMetadata.read(url, limit: 4 << 20),
+      let proved = try? JSONDecoder().decode([String: Stamp].self, from: data) { checks.proved = proved }
+    return checks
+  }
+
+  mutating func check(_ capture: LocalCapture) throws {
+    let directory = capture.directory
+    let journal = directory.appendingPathComponent("session.jsonl")
+    guard !capture.freed, FileManager.default.fileExists(atPath: journal.path) else { return }
+    let info = try FileManager.default.attributesOfItem(atPath: journal.path)
+    let stamp = (info[.size] as? NSNumber).flatMap { size in
+      (info[.modificationDate] as? Date).map { Stamp(bytes: size.intValue, changed: $0) }
+    }
+    if let stamp, proved[capture.id] == stamp { return }
+    guard capture.manifest?.files.contains(where: { $0.path == "session.jsonl" }) == true
+      || !SessionJournal.replayOmitted(in: directory) else { return }
+    try SessionJournal.read(in: directory) { _ in }
+    // An area scan without a manifest may still be written to.
+    guard let stamp, capture.manifest != nil else { return }
+    proved[capture.id] = stamp
+    changed = true
+  }
+
+  func save(at root: URL, keeping ids: Set<String>) {
+    let kept = proved.filter { ids.contains($0.key) }
+    guard changed || kept.count != proved.count, let data = try? JSONEncoder().encode(kept) else { return }
+    try? data.write(to: root.deletingLastPathComponent().appendingPathComponent(Self.file), options: .atomic)
   }
 }

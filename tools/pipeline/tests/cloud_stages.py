@@ -21,6 +21,21 @@ SURVIVED = ArtifactDecl("survived.json", content_type="application/json")
 BROKEN = ArtifactDecl("broken.json", content_type="application/json")
 
 
+LISTED = ArtifactDecl("listed.json", content_type="application/json")
+
+
+@stage_impl("t_cloud_lists", consumes=("upload",), produces=(LISTED,), summary="lists its input")
+def t_cloud_lists(ctx: StageContext) -> StageOutcome:
+    upload = ctx.input("upload")
+    found = {
+        p.relative_to(upload).as_posix(): p.read_text(encoding="utf-8")
+        for p in upload.rglob("*")
+        if p.is_file()
+    }
+    ctx.output(LISTED.name).write_text(json.dumps(found), encoding="utf-8")
+    return StageOutcome(metrics={"files": len(found)})
+
+
 def _progress(ctx: StageContext) -> int:
     path = ctx.checkpoint_dir / "progress.json"
     if not path.is_file():

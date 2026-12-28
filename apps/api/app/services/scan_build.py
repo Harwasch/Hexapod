@@ -68,8 +68,7 @@ def dispatch(db: Session, head: SceneScan, background: BackgroundTasks) -> None:
     cid = head.capture_id
     capture = capture_bundles.locked_capture(db, cid)
     place = db.get(Scene, head.scene_id)
-    if place and place.phone_owned:
-        phone_access.check_run(db, phone_access.capture(db, cid))
+    phone_access.check_scan_run(db, place, cid)
     if not any(file.status == UploadStatus.COMPLETE for file in capture.files):
         return
     capture_bundles.completed_capture(db, cid)
@@ -144,8 +143,9 @@ def _upgrade_archive(db: Session, scan: SceneScan) -> UUID:
         raise ConflictError("Archive unavailable")
     capture_bundles.completed_capture(db, cid)
     place = db.get(Scene, scan.scene_id)
+    phone_access.check_scan_run(db, place, cid)
     if place and place.phone_owned:
-        phone_access.check_run(db, phone_access.controlled_capture(db, cid, scan.device_hash))
+        phone_access.check_bound(db, cid, scan.device_hash)
     return cid
 
 
@@ -268,8 +268,7 @@ def dispatch_mesh(db: Session, head: SceneScan, background: BackgroundTasks) -> 
         if not any(file.status == UploadStatus.COMPLETE for file in capture.files):
             return
         place = db.get(Scene, head.scene_id)
-        if place and place.phone_owned:
-            phone_access.check_run(db, phone_access.capture(db, cid))
+        phone_access.check_scan_run(db, place, cid)
         if db.scalar(
             select(Job.id).where(
                 Job.capture_id == cid,

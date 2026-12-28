@@ -105,6 +105,19 @@ test("each surface keeps its sharpest, nearest photo; a coarser one never replac
   expect(choose(many, 6).length).toBeLessThanOrEqual(6);
 });
 
+test("a photo on show gives way only to one that is clearly better there", () => {
+  const n = 8;
+  const flat = (v: number) => new Float32Array(n).fill(v);
+  const columns = new Map([
+    ["shown", flat(100)],
+    ["alike", flat(115)],
+  ]);
+  expect(choose(columns, 6)).toEqual(["alike"]);
+  expect(choose(columns, 6, new Set(["shown"]))).toEqual(["shown"]);
+  columns.set("closer", flat(200));
+  expect(choose(columns, 6, new Set(["shown"]))[0]).toBe("closer");
+});
+
 test("sharpness: a blurred image has less Laplacian variance and weighs less", () => {
   const w = 32,
     h = 32;

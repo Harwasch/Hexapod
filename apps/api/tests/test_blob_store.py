@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models.scene import Scene, ScenePreview
-from app.services import blob_store
+from app.services import blob_store, place_frames
 from app.storage.null import NullStorage
 from app.storage.s3 import S3Storage
 from app.worker import mesh_publish
@@ -136,6 +136,21 @@ def test_a_published_model_is_served_from_storage_and_can_redirect(
     assert moved.headers["cache-control"] == "private, no-store"
 
 
+def test_the_tool_link_to_a_moved_model_holds_its_bytes(
+    db: Session, storage: S3Storage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(blob_store, "get_storage", lambda: storage)
+    monkeypatch.setattr(blob_store, "OFFLOAD_MIN_BYTES", 1)
+    head, _scan, capture = mesh_place(db)
+    mesh_publish.publish(db, capture.id, uuid4(), levels(tmp_path / "a", [0]))
+    db.commit()
+    row = db.scalars(select(ScenePreview).where(ScenePreview.scene_id == head.id)).one()
+    assert row.object_key and row.content == b""
+    place_frames.photo_mesh(db, storage, head.id, None)
+    linked = f"{place_frames.prefix(head.id)}mesh/{row.version}.glb"
+    assert storage.get_object(linked) == tiny_glb(10)
+
+
 def test_offload_script_moves_old_inline_rows(db: Session, storage: S3Storage) -> None:
     from app.scripts import offload_previews
 
@@ -154,6 +169,55 @@ def test_offload_script_moves_old_inline_rows(db: Session, storage: S3Storage) -
     assert blob_store.read(row, storage=storage) == BIG
     assert offload_previews.move(db, storage, scene.id, 1) == 0
     assert offload_previews.candidates(db, blob_store.OFFLOAD_MIN_BYTES) == []
+
+
+def test_offload_run_moves_one_place_then_checks_what_moved(
+    db: Session,
+    storage: S3Storage,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from contextlib import nullcontext
+
+    from app.scripts import offload_previews
+
+    monkeypatch.setattr("app.db.get_session_factory", lambda: lambda: nullcontext(db))
+    monkeypatch.setattr("app.storage.factory.get_storage", lambda: storage)
+    body = b"M" * blob_store.OFFLOAD_MIN_BYTES
+    model = b"glTF" + (2).to_bytes(4, "little") + (len(body) + 12).to_bytes(4, "little") + body
+    first, other = place(db), place(db)
+    for scene in (first, other):
+        db.add(ScenePreview(scene_id=scene.id, version=1, content=model))
+    db.commit()
+    ids = [first.id, other.id]
+
+    def inline() -> list[object]:
+        return [scene for scene, *_ in offload_previews.candidates(db, 1)]
+
+    offload_previews.main(["--place", str(ids[0])])
+    assert "nothing moved\n0 model(s) in storage" in capsys.readouterr().out
+    assert set(inline()) == set(ids)
+
+    offload_previews.main(["--place", str(ids[0]), "--apply"])
+    out = capsys.readouterr().out
+    assert "1 model(s) in storage read back, 0 wrong\nOFFLOAD-PREVIEWS-OK" in out
+    assert not any(str(i) in out for i in ids)
+    assert inline() == [ids[1]]
+
+    key = blob_store.preview_key(ids[0], 1)
+    for damage in (
+        lambda: storage.put_object(key, model[:-1], "x"),
+        lambda: storage.delete_object(key),
+    ):
+        damage()
+        with pytest.raises(SystemExit):
+            offload_previews.main([])
+        assert "1 wrong" in capsys.readouterr().out
+
+    monkeypatch.setattr(blob_store, "enabled", lambda: False)
+    with pytest.raises(SystemExit, match="PREVIEW_OFFLOAD is off"):
+        offload_previews.main(["--place", str(ids[1]), "--apply"])
+    assert inline() == [ids[1]]
 
 
 def test_off_by_default_writes_nothing_to_storage(

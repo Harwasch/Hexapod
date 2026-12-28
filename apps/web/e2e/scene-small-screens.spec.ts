@@ -30,10 +30,8 @@ for (const [name, width, height, share] of [
     const stage = await box(page.locator("main"));
     expect(stage.width * stage.height).toBeGreaterThan(share * width * height);
 
-    const history = page.getByRole("button", { name: "History" });
     const over = [
       improve,
-      history,
       page.locator(".scan-status"),
       page.getByRole("button", { name: "Cutaway" }),
       page.getByRole("button", { name: "Reset camera" }),
@@ -43,35 +41,31 @@ for (const [name, width, height, share] of [
       for (const b of boxes.slice(i + 1)) expect(apart(a, b)).toBe(true);
     });
     const controls = [
-      page.getByRole("button", { name: "Play" }),
       page.locator(".track"),
-      page.getByRole("button", { name: "Now", exact: true }),
+      page.getByRole("button", { name: "What the line shows" }),
     ];
     const row = await Promise.all(controls.map(box));
     row.forEach((a, i) => {
       expect(a.x + a.width).toBeLessThanOrEqual(width);
       for (const b of row.slice(i + 1)) expect(apart(a, b)).toBe(true);
     });
-    // Every control is big enough for a finger.
+    // Every control is big enough for a finger. A tap anywhere on the line opens it too, so
+    // its small handle may stay small.
     const small = await page.evaluate(() =>
       [...document.querySelectorAll("button, header a")]
-        .filter((e) => e.checkVisibility() && !e.closest(".track"))
+        .filter((e) => e.checkVisibility() && !e.closest(".track, .line-grip"))
         .map((e) => [e.textContent, e.getBoundingClientRect()] as const)
         .filter(([, r]) => r.width < 43.5 || r.height < 43.5)
         .map(([text]) => text),
     );
     expect(small).toEqual([]);
 
-    // The history opens on request, inside the screen, and closes again.
-    await expect(history).toHaveAttribute("aria-expanded", "false");
-    await history.click();
-    const sheet = page.locator(".scan-list section");
-    await expect(sheet.locator("time").first()).toBeVisible();
-    const opened = await box(sheet);
-    expect(opened.x).toBeGreaterThanOrEqual(0);
-    expect(opened.x + opened.width).toBeLessThanOrEqual(width);
-    expect(opened.y + opened.height).toBeLessThanOrEqual(height);
-    await page.keyboard.press("Escape");
-    await expect(sheet).toBeHidden();
-    await expect(history).toHaveAttribute("aria-expanded", "false");
+    // The line opens on request, closes again, and stays thin until then.
+    const grip = page.getByRole("button", { name: "Expand timeline" });
+    const dock = page.locator(".line-dock");
+    expect((await box(dock)).height).toBeLessThanOrEqual(60);
+    await grip.click();
+    await expect.poll(async () => (await box(dock)).height).toBeGreaterThan(70);
+    await page.getByRole("button", { name: "Shrink timeline" }).click();
+    await expect.poll(async () => (await box(dock)).height).toBeLessThanOrEqual(60);
   });

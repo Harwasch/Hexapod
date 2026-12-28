@@ -14,11 +14,15 @@ const at = (step: ScanProgress["step"], extra: Partial<ScanProgress> = {}): Scan
   ...extra,
 });
 
-test("recording: Waiting for phone only while no data arrives; the name says Live", () => {
-  const { rerender } = render(<ScanStatus {...base} recording arriving progress={null} />);
-  expect(screen.queryByRole("status")).toBeNull();
+test("recording: Live with a pulsing dot only while data arrives, else Waiting for phone", () => {
+  const { rerender, container } = render(
+    <ScanStatus {...base} recording arriving progress={null} />,
+  );
+  expect(screen.getByRole("status")).toHaveTextContent("Live");
+  expect(container.querySelector("i.pulse")).not.toBeNull();
   rerender(<ScanStatus {...base} recording progress={null} />);
   expect(screen.getByRole("status")).toHaveTextContent("Waiting for phone");
+  expect(container.querySelector("i.pulse")).toBeNull();
   rerender(<ScanStatus {...base} empty progress={null} />);
   expect(screen.getByRole("status")).toHaveTextContent("Waiting for phone");
   rerender(<ScanStatus {...base} progress={null} />);
@@ -27,13 +31,13 @@ test("recording: Waiting for phone only while no data arrives; the name says Liv
 
 test("the step bar marks done, current and next steps", () => {
   render(<ScanStatus {...base} progress={at("meshing", { fraction: 0.5 })} />);
-  const bar = screen.getByRole("status", { name: "Building mesh 50%" });
+  const bar = screen.getByRole("status", { name: "Final model 50%" });
   const states = [...bar.querySelectorAll("li")].map((li) => [li.textContent, li.dataset.state]);
   expect(states).toEqual([
     ["Uploading", "done"],
     ["Aligning photos", "done"],
-    ["Building mesh 50%", "current"],
-    ["Texturing", "next"],
+    ["First model", "done"],
+    ["Final model 50%", "current"],
     ["Ready", "next"],
   ]);
 });
@@ -60,7 +64,7 @@ test("an old Ready stays quiet; a Make it better job takes over the bar", () => 
   const { rerender } = render(<ScanStatus {...base} progress={at("ready", { updatedAt: old })} />);
   expect(screen.queryByRole("status")).toBeNull();
   rerender(<ScanStatus {...base} progress={at("ready", { improve: at("texturing") })} />);
-  expect(screen.getByRole("status", { name: "Texturing" })).toBeVisible();
+  expect(screen.getByRole("status", { name: "Final model" })).toBeVisible();
 });
 
 test("labels and prices", () => {
@@ -86,11 +90,56 @@ test("the upload label uses confirmed bytes, decimal MB/s and the phone's roundi
   });
   render(<ScanStatus {...base} progress={sample} />);
   expect(
-    screen.getByRole("status", { name: "Uploading 42% · 6.1 MB/s · 3 min left" }),
+    screen.getByRole("status", {
+      name: "Uploading 42% · 6.1 MB/s · 3\u00a0min\u00a0left",
+    }),
   ).toBeVisible();
   expect(label({ ...sample, fraction: 0.999, confirmedBytes: 1_498_500_000 })).toBe(
-    "Uploading 99% · 6.1 MB/s · 1 s left",
+    "Uploading 99% · 6.1 MB/s · 1\u00a0s\u00a0left",
   );
   expect(label({ ...sample, bytesPerSecond: 0 })).toBe("Uploading 42%");
   expect(label({ ...sample, step: "aligning" })).toBe("Aligning photos 42%");
+});
+
+test("a build's stage shows its own fraction, time left and pace", () => {
+  const job = at("meshing", {
+    fraction: 0.1,
+    stages: ["aligning", "first", "final"],
+    stage: "first",
+    stageFraction: 0.4,
+    remainingS: 130,
+    pace: "running",
+  });
+  const { container, rerender } = render(<ScanStatus {...base} progress={job} />);
+  expect(
+    screen.getByRole("status", {
+      name: "First model 40% · 3\u00a0min\u00a0left",
+    }),
+  ).toBeVisible();
+  expect(container.querySelector(".scan-meter i")).toHaveStyle({ transform: "scaleX(0.4)" });
+  expect([...container.querySelectorAll("li")].map((li) => li.textContent)).toEqual([
+    "Uploading",
+    "Aligning photos",
+    "First model 40% · 3\u00a0min\u00a0left",
+    "Final model",
+    "Ready",
+  ]);
+  expect(label({ ...job, remainingS: 20 })).toBe("First model 40% · 20\u00a0s\u00a0left");
+  expect(label({ ...job, remainingS: null })).toBe("First model 40%");
+  expect(label({ ...job, remainingS: null, pace: "slow" })).toBe("First model 40% · slow");
+  expect(label({ ...job, pace: "restarting" })).toBe("Restarting");
+  expect(label({ ...job, pace: "waiting" })).toBe("Waiting to start");
+  // Nobody can tell how far: no number and no meter.
+  rerender(<ScanStatus {...base} progress={{ ...job, stageFraction: null, remainingS: null }} />);
+  expect(screen.getByRole("status", { name: "First model" })).toBeVisible();
+  expect(container.querySelector(".scan-meter")).toBeNull();
+  // A build with no first model has no such step.
+  rerender(
+    <ScanStatus
+      {...base}
+      progress={{ ...job, stages: ["aligning", "final"], stage: "final", stageFraction: 0.7 }}
+    />,
+  );
+  expect(container.querySelectorAll("li")).toHaveLength(4);
+  expect(container.querySelector('li[data-state="current"]')).toHaveTextContent("Final model 70%");
 });

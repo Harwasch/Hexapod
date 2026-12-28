@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from starlette.routing import compile_path
 
 from app.models.account import PlaceKey
+from app.models.agent_run import LIVE_STATUSES, AgentRun
 from app.models.base import utcnow
 from app.services.errors import ForbiddenError, InvalidInputError, UnauthorizedError
 
@@ -32,6 +33,8 @@ MAX_LIVE_PER_PLACE = 20
 MCP = "/api/v1/mcp"
 #: GET and DELETE answer 405, which is how a client learns there is no stream or session.
 _MCP = (("POST", MCP), ("GET", MCP), ("DELETE", MCP))
+_RUN = "/api/v1/agent/run"
+_RUN_PATHS = (("GET", _RUN), ("POST", _RUN + "/save"), ("POST", _RUN + "/beat"))
 _SCENE = "/api/v1/scenes/{scene_id}"
 _PLACE = "/api/v1/places/{scene_id}"
 #: No keyframe pixels (previews, thumbnails, library files): some are held out to judge
@@ -132,14 +135,31 @@ def authenticate(db: Session, key: str) -> PlaceGrant:
     row = db.scalar(select(PlaceKey).where(PlaceKey.key_hash == digest(key)))
     if row is None or row.revoked_at is not None or row.expires_at <= now:
         raise UnauthorizedError("That key is not valid.")
-    if row.last_used_at is None or now - row.last_used_at > timedelta(minutes=5):
+    # A stock client sends no beats. Claude's heartbeat is also its billing clock.
+    activity = db.scalar(
+        update(AgentRun)
+        .where(
+            AgentRun.scene_id == row.scene_id,
+            AgentRun.key_id == row.id,
+            AgentRun.route == "computer",
+            AgentRun.status.in_(LIVE_STATUSES),
+        )
+        .values(heartbeat_at=now)
+        .returning(AgentRun.id)
+    )
+    touch = row.last_used_at is None or now - row.last_used_at > timedelta(minutes=5)
+    if touch:
         db.execute(update(PlaceKey).where(PlaceKey.id == row.id).values(last_used_at=now))
+    if touch or activity:
         db.commit()
     return PlaceGrant(row.id, row.owner_id, row.scene_id, tuple(row.scopes))
 
 
 def allow(grant: PlaceGrant, method: str, path: str, params: dict[str, object]) -> None:
     """Refuse a route outside the key's scopes, or a path naming another place."""
+    if (method, path) in _RUN_PATHS:
+        # The handler looks up this exact key id. A hand-issued key has no run.
+        return
     if not any(
         m == method and pattern.fullmatch(path)
         for scope in grant.scopes

@@ -1,45 +1,54 @@
 .registration {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 9px;
-  min-height: 32px;
-  font-weight: 600;
+  gap: 7px;
+  font-size: 13px;
+  color: #b7c0cd;
+  text-transform: capitalize;
+  margin-top: 10px;
   font-variant-numeric: tabular-nums;
 }
-.registration::first-letter {
-  text-transform: uppercase;
-}
 .registration span {
-  color: var(--muted);
+  margin-left: auto;
+  text-transform: none;
+}
+.registration i {
+  background: #6b7380;
 }
 .registration[data-registration="registered"] i {
-  background: var(--green);
+  background: #0a5cff;
 }
-.registration:is([data-registration="drift"], [data-registration="lost"]) i {
-  background: var(--amber);
+.registration[data-registration="drift"] i {
+  background: #ffb400;
 }
-.placement-status button {
-  justify-content: center;
-  width: 100%;
+.mount-editor,
+.placement-status {
   margin-top: 8px;
-  background: var(--soft);
-}
-.mount-editor {
-  display: grid;
-  gap: 12px;
-}
-.mount-editor p {
-  font-weight: 600;
-  text-align: center;
+  font-size: 13px;
+  color: #b7c0cd;
 }
 .mount-editor div {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
 }
-.mount-editor button {
-  flex: 1;
-  justify-content: center;
-  background: var(--soft);
-  white-space: nowrap;
+.mount-editor button,
+.placement-status button {
+  color: white;
+  border-radius: 7px;
+  background: #283647;
+  padding: 6px 9px;
+}
+.mount-editor button:disabled {
+  opacity: 0.5;
+}
+.placement-status .registration {
+  flex-wrap: wrap;
+  text-transform: none;
+}
+.placement-status button {
+  margin-top: 6px;
+}
+.registration[data-registration="lost"] i {
+  background: #ffb400;
 }

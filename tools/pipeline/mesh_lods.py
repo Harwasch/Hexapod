@@ -403,10 +403,14 @@ def quick(ctx: StageContext) -> StageOutcome:
     elif not ctx.has_input(fill_depth.LIDAR):
         reason = "no LiDAR"
     else:
-        photos = len(sfm._read_images(ctx.input("poses") / "images.bin"))
-        if photos > QUICK_SHARP:
-            ctx = dataclasses.replace(ctx, params={**ctx.params, "texture_resolution_level": 1})
         try:
+            if not ctx.has_input("poses"):
+                poses = ctx.work_dir / "phone-poses"
+                arkit_ingest.phone_cameras(ctx.input("frames_meta.json"), poses)
+                ctx = dataclasses.replace(ctx, _inputs={**ctx.inputs, "poses": poses})
+            photos = len(sfm._read_images(ctx.input("poses") / "images.bin"))
+            if photos > QUICK_SHARP:
+                ctx = dataclasses.replace(ctx, params={**ctx.params, "texture_resolution_level": 1})
             return build(ctx, "quick")
         except (ValueError, OSError, RuntimeError) as error:
             reason = f"{type(error).__name__}: {error}"[:300]

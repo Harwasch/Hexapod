@@ -165,6 +165,11 @@ def test_together_the_two_containers_run_the_commands_one_did(
 
     def run(ctx: StageContext, argv: list[str], **_: object) -> None:
         ran.append(argv)
+        if argv[1] == "image_undistorter":
+            (ctx.work_dir / "sparse").mkdir()
+            (ctx.work_dir / "sparse/points3D.bin").write_bytes(bytes(8))
+        if argv[0] == "InterfaceCOLMAP":  # it misreads a binary file of no points
+            assert (ctx.work_dir / "sparse/points3D.txt").read_text() == ""
         if argv[0] == "DensifyPointCloud" and "--geometric-iters" not in argv:
             (ctx.work_dir / "depth0000.dmap").write_bytes(b"depth")
         if argv[0] == "ReconstructMesh":

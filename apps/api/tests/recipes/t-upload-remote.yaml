@@ -1,0 +1,9 @@
+# A seeded upload whose only reader runs on another machine, as photo-mesh's first stage does.
+name: t-upload-remote
+version: 1
+description: One dispatched stage over a seeded upload.
+inputs: [upload]
+stages:
+  - id: one
+    impl: t_reads_upload
+    gpu: { tier: a100, preemptible: false }

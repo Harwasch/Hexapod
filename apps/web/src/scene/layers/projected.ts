@@ -30,8 +30,9 @@ export interface Slot {
   sharp: number;
   /** Clockwise quarter turns of the stored image from the sensor frame. */
   turn: number;
-  /** Live feeds have radial distortion and fade over the existing surface. */
+  /** Live feeds have radial distortion. */
   radial?: T.Vector4;
+  /** 0..1 while it fades in or out over what else is there. Negative: never see-through. */
   opacity?: number;
 }
 
@@ -45,7 +46,7 @@ const slot = (i: number) => `
   {
     vec4 info = photoInfo[${i}];
     #ifdef LIVE_VIDEO
-    if (info.w > 0.0) {
+    if (info.w != 0.0) {
     #endif
     vec4 c = photoView[${i}] * vec4(vWorld, 1.0);
     float z = max(-c.z, 1e-4);
@@ -71,7 +72,7 @@ const slot = (i: number) => `
       float limit = d <= 0.0 ? farZ : d * ${f(1 + OCCLUDED_SHARE)} + ${f(OCCLUDED)};
     #endif
     float border = borderOf(uv);
-    float seen = info.w * step(nearZ, -c.z) * step(-c.z, farZ) * step(z, limit);
+    float seen = abs(info.w) * step(nearZ, -c.z) * step(-c.z, farZ) * step(z, limit);
     float facing = abs(dot(normalize(mat3(photoView[${i}]) * normal), normalize(c.xyz)));
     float edge = smoothstep(0.0, ${f(EDGE)}, border);
     float detail = k.x * info.x / z * facing * info.y * edge;
@@ -81,6 +82,9 @@ const slot = (i: number) => `
     #ifdef LIVE_VIDEO
       alpha = max(alpha, seen * edge);
     }
+    #else
+      // One going out and one coming in make one whole photo.
+      alpha = min(1.0, alpha + (w > 0.0 ? (info.w < 0.0 ? 1.0 : info.w) : 0.0));
     #endif
   }`;
 
@@ -127,7 +131,8 @@ void main() {
   gl_FragColor = vec4(sum / total, alpha);
   #else
   vec3 shade = base * (0.62 + 0.38 * abs(normal.y));
-  gl_FragColor = vec4(total > 1e-12 ? sum / total : shade, 1.0);
+  // A photo fades in over bare surface as over another photo.
+  gl_FragColor = vec4(total > 1e-12 ? mix(shade, sum / total, alpha) : shade, 1.0);
   #endif
   #include <colorspace_fragment>
 }`;

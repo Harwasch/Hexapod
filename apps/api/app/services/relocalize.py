@@ -201,6 +201,17 @@ def rigid(a: Array, b: Array) -> Array:
     return t
 
 
+def _rigid_each(a: Array, b: Array) -> tuple[Array, Array]:
+    """`rigid` for many point sets at once (k, n, 3): the turns and the shifts."""
+    middle_a, middle_b = a.mean(1), b.mean(1)
+    u, _, vt = np.linalg.svd(
+        np.einsum("kni,knj->kij", b - middle_b[:, None], a - middle_a[:, None])
+    )
+    u[:, :, 2] *= np.linalg.det(u @ vt)[:, None]
+    turns = u @ vt
+    return turns, middle_b - np.einsum("kij,kj->ki", turns, middle_a)
+
+
 def correspond(frame: View, ref: View, matcher: Any) -> tuple[Array, Array]:
     """The two views' matching features, as points in their own frames."""
     if len(frame.xyz) < 2 or len(ref.xyz) < 2:
@@ -226,6 +237,10 @@ def solve(live: list[View], baseline: list[View], seed: list[float] | None = Non
     )
 
 
+#: Three-point guesses at a fit, a multiple of the batch below.
+TRIALS = 256
+
+
 def fit_points(a: Array, b: Array, seed: list[float] | None = None) -> Fit | None:
     from scipy.spatial import cKDTree  # type: ignore[import-untyped]
 
@@ -236,12 +251,15 @@ def fit_points(a: Array, b: Array, seed: list[float] | None = None) -> Fit | Non
     best = np.zeros(len(a), bool)
     if seed is not None:
         best = np.linalg.norm(apply(matrix(seed), a) - b, axis=1) < 0.06
-    for _ in range(256):
-        idx = rng.choice(len(a), 3, replace=False)
-        trial = rigid(a[idx], b[idx])
-        mask = np.linalg.norm(apply(trial, a) - b, axis=1) < 0.06
-        if mask.sum() > best.sum():
-            best = mask
+    # Solved in batches: one at a time, these trials were most of a comparison's time.
+    draws = np.array([rng.choice(len(a), 3, replace=False) for _ in range(TRIALS)])
+    for batch in draws.reshape(-1, 16, 3):
+        turns, shifts = _rigid_each(a[batch], b[batch])
+        moved = np.einsum("kij,nj->kni", turns, a) + shifts[:, None]
+        masks = ((moved - b) ** 2).sum(2) < 0.06**2
+        k = int(np.argmax(masks.sum(1)))
+        if masks[k].sum() > best.sum():
+            best = masks[k]
             if best.mean() > 0.75:
                 break
     for radius in (0.06, 0.04, 0.03):

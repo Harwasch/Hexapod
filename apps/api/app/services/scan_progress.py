@@ -14,7 +14,9 @@ the server can see:
   pass, packaging) count as `meshing`; a complete job is `ready`.
 
 A failed job names the step it failed in, with "Alignment failed", "Mesh failed" or
-"Texturing failed". `improve` is the scan's Make it better job in the same shape.
+"Texturing failed". Beside the step, a running build says which of its own stages runs
+(aligning, first model, final model), how far that is, the time it has left
+(`build_estimate`) and whether anybody is working on it. `improve` is the scan's Make it better job in the same shape.
 """
 
 from __future__ import annotations
@@ -32,6 +34,8 @@ from app.models.enums import RunStatus, UploadStatus
 from app.models.job import JobStep
 from app.models.scene import SceneScan
 from app.schemas import scene as s
+from app.services.build_estimate import Forecast, Reading, forecast
+from app.services.scan_build import MESH_RECIPE
 
 FAILED_WORDS: dict[str, str] = {
     "uploading": "Upload failed",
@@ -42,11 +46,29 @@ FAILED_WORDS: dict[str, str] = {
 ALIGNING_STAGES = {"normalize", "pose", "georeference", "align", "mask"}
 MESH_IMPLS = {"textured_mesh", "textured_mesh_lods", "quick_mesh_lods"}
 TEXTURE_PHASES = {"texture", "materials", "export"}
+QUICK_IMPL = "quick_mesh_lods"
+#: A lease this long over is a worker that is gone, not a late heartbeat.
+LOST_AFTER = timedelta(seconds=30)
+#: 100% is for a stage that ended.
+NOT_DONE = 0.99
 
 
 def _latest(*times: datetime | None) -> datetime:
     known = [t for t in times if t is not None]
     return max(known) if known else utcnow()
+
+
+def _unfinished(steps: list[JobStep]) -> JobStep | None:
+    """The stage to show. The first model is made beside the others: while the photos are
+    still aligned that is what is said, and without it the final one goes on."""
+    final = any(step.impl in MESH_IMPLS - {QUICK_IMPL} for step in steps)
+    for step in steps:
+        if step.status == RunStatus.COMPLETE:
+            continue
+        if step.impl == QUICK_IMPL and final and step.status != RunStatus.IN_PROGRESS:
+            continue
+        return step
+    return None
 
 
 def _fraction(done: Any, total: Any) -> float | None:
@@ -60,7 +82,7 @@ def _step_of(step: JobStep) -> tuple[s.ProgressStep, float | None]:
     progress = metrics.get("progress") or {}
     if step.stage_id in ALIGNING_STAGES:
         return "aligning", None if step.status != RunStatus.COMPLETE else 1.0
-    if step.impl == "quick_mesh_lods":
+    if step.impl == QUICK_IMPL:
         # Its phases would run the bar to texturing and back to meshing.
         return "meshing", None
     if step.impl in MESH_IMPLS:
@@ -76,6 +98,76 @@ def _step_of(step: JobStep) -> tuple[s.ProgressStep, float | None]:
     return "meshing", _fraction(progress.get("done"), progress.get("total"))
 
 
+def _stages(job: Job, steps: list[JobStep]) -> list[s.BuildStage]:
+    quick = (job.params or {}).get("quick")
+    off = isinstance(quick, dict) and quick.get("enabled") is False
+    coming = job.recipe == MESH_RECIPE and all(step.stage_id in ALIGNING_STAGES for step in steps)
+    first = coming or any(step.impl == QUICK_IMPL for step in steps)
+    return ["aligning", "first", "final"] if first and not off else ["aligning", "final"]
+
+
+def _pace(job: Job, now: datetime, reading: Reading) -> str:
+    if job.status == RunStatus.NOT_STARTED:
+        return "waiting"
+    if job.lease_expires_at is None or now - job.lease_expires_at > LOST_AFTER:
+        return "restarting"
+    return "slow" if reading.slow else "running"
+
+
+def _running(
+    db: Session, job: Job, steps: list[JobStep], current: JobStep | None, base: s.StepProgress
+) -> s.StepProgress:
+    """`base` with the build's own stage, its fraction, its time left and its pace."""
+    now = utcnow()
+    stages = _stages(job, steps)
+    plan: Forecast = forecast(db, job, steps)
+    # Nobody has been working on it since the lease ended: the clock stops there.
+    seen = min(now, job.lease_expires_at) if job.lease_expires_at else now
+    waiting = current is None or current.status == RunStatus.NOT_STARTED
+    reading = Reading(None, None) if waiting else plan.reading(current, seen)  # type: ignore[arg-type]
+    pace = _pace(job, now, reading)
+    fraction, left = reading.fraction, reading.remaining_s
+    stage: s.BuildStage
+    if current is None and steps:
+        stage, fraction, left = "final", NOT_DONE, None  # publishing
+    elif current is None or current.stage_id in ALIGNING_STAGES:
+        stage = "aligning"
+        part = plan.share("normalize", "pose")
+        if current is None or current.stage_id == "normalize":
+            after = plan.seconds("pose")
+            fraction = 0.0 if waiting else None if fraction is None else fraction * part
+            left = None if left is None or after is None else left + after
+        elif current.stage_id == "pose" and fraction is not None:
+            fraction = part + fraction * (1 - part)
+    elif current.impl == QUICK_IMPL:
+        stage = "first" if "first" in stages else "final"
+        if stage == "final":
+            fraction, left = 0.0, None  # off: it ends at once
+    else:
+        stage = "final"
+    if fraction is None and stage == "final":
+        fraction = base.fraction if base.step == "meshing" else None
+    if fraction is not None:
+        fraction = round(min(NOT_DONE, max(0.0, fraction)), 3)
+    old = base.fraction
+    if fraction is not None and stage == "aligning":
+        old = fraction
+    elif fraction is not None and "first" in stages and base.step == "meshing":
+        # An older phone has one mesh bar for both models: it must not run twice.
+        part = plan.share("quick", "mesh")
+        old = fraction * part if stage == "first" else part + fraction * (1 - part)
+    return base.model_copy(
+        update={
+            "fraction": old,
+            "stages": stages,
+            "stage": stage,
+            "stage_fraction": fraction,
+            "remaining_s": None if left is None or pace != "running" else round(left),
+            "pace": pace,
+        }
+    )
+
+
 def job_progress(db: Session, job: Job) -> s.StepProgress:
     steps = list(
         db.scalars(select(JobStep).where(JobStep.job_id == job.id).order_by(JobStep.ordinal))
@@ -85,7 +177,8 @@ def job_progress(db: Session, job: Job) -> s.StepProgress:
         return s.StepProgress(step="ready", fraction=1.0, updated_at=updated)
     if job.status in (RunStatus.ERROR, RunStatus.CANCELLED):
         # The step it stopped in: an error, a cancel, or the one running when it ended.
-        failing = next((step for step in steps if step.status != RunStatus.COMPLETE), None)
+        failing = _unfinished([step for step in steps if step.impl != QUICK_IMPL])
+        failing = failing or _unfinished(steps)
         if failing is None:
             # Every stage finished: publishing the result was refused.
             failing = steps[-1] if steps else None
@@ -96,10 +189,16 @@ def job_progress(db: Session, job: Job) -> s.StepProgress:
             error=FAILED_WORDS[where],
             updated_at=updated,
         )
+    current = _unfinished(steps)
+    return _running(db, job, steps, current, _step_progress(steps, current, updated))
+
+
+def _step_progress(
+    steps: list[JobStep], current: JobStep | None, updated: datetime
+) -> s.StepProgress:
     if not steps:
         # Queued: the worker writes the step rows when it starts the run.
         return s.StepProgress(step="aligning", fraction=0.0, updated_at=updated)
-    current = next((step for step in steps if step.status != RunStatus.COMPLETE), None)
     if current is None:
         # Stages done, publishing: the last moment of texturing.
         return s.StepProgress(step="texturing", fraction=1.0, updated_at=updated)

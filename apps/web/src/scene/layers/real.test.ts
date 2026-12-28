@@ -119,6 +119,10 @@ const settle = (layer: Layer, check: () => void) =>
     check();
   });
 
+/** A small triangle that faces +Z. */
+const piece = (x: number, y: number, z: number) =>
+  [new Vector3(x, y, z), new Vector3(x + 0.03, y, z), new Vector3(x, y + 0.03, z)] as const;
+
 function drawVisible(root: Object3D) {
   root.traverseVisible((node) =>
     node.onAfterRender(...([] as unknown as Parameters<typeof node.onAfterRender>)),
@@ -139,8 +143,10 @@ test("the live mesh shows the photo that sees it, and reads that photo's full fr
   expect(calls).toContain("1");
   expect(stats.photoLevel).toBe("coarse");
   // Live surfaces may leave where a photo is drawn, and only there.
-  expect(layer.shows?.(new Vector3(0, 0, -2), "a", 9)).toBe(true);
-  expect(layer.shows?.(new Vector3(0, 0, 5), "a", 9)).toBe(false);
+  drawVisible(layer.group);
+  layer.frame?.(Infinity);
+  expect(layer.shows?.(piece(0, 0, -2), "a", 9)).toBe(true);
+  expect(layer.shows?.(piece(0, 0, 5), "a", 9)).toBe(false);
   // Never a splat: the Real layer reads no tile.
   void layer.dispose?.();
 });
@@ -212,8 +218,8 @@ test("after the build the coarse mesh replaces the live one, then finer tiles, n
   expect(live()).toBe(false);
   expect(stats.realLive).toBe("false");
   // The model stands in for what was seen before it was built, not for a later visit.
-  expect(layer.shows?.(new Vector3(9, 9, 9), "a", 50)).toBe(true);
-  expect(layer.shows?.(new Vector3(9, 9, 9), "a", 500)).toBe(false);
+  expect(layer.shows?.(piece(9, 9, 9), "a", 50)).toBe(true);
+  expect(layer.shows?.(piece(9, 9, 9), "a", 500)).toBe(false);
   await vi.waitFor(() => {
     frame();
     expect(reads.size).toBe(3);

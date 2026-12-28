@@ -97,7 +97,12 @@ jobs:
                   raise SystemExit("::error::API request failed; check the public job endpoints before retrying")
               return json.loads(result.stdout)
 
-          capture = request(capture_url)
+          token = os.environ.get("API_WRITE_TOKEN", "")
+          if not token:
+              raise SystemExit("::error::API_WRITE_TOKEN is not set; add the repository secret (docs/DEPLOYMENT.md)")
+          # Read the Authorization header from stdin so the token stays off curl's argv.
+          authorization = f"Authorization: Bearer {token}\n"
+          capture = request(capture_url, "--header", "@-", input=authorization)
           print(f"Capture: {capture['slug']} | kind: {capture['kind']} | status: {capture['status']}")
           summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
           with summary.open("a") as output:
@@ -105,8 +110,8 @@ jobs:
                   f"## Process capture\n\n"
                   f"- Capture: `{capture_id}` ({capture['slug']})\n"
                   f"- Recipe: `{recipe}`\n"
-                  f"- Public capture and job history: GET `{capture_url}`\n"
-                  f"- Public jobs: GET `{origin}/api/v1/jobs?captureId={capture_id}`\n"
+                  f"- Capture and job history (needs the key): GET `{capture_url}`\n"
+                  f"- Jobs (needs the key): GET `{origin}/api/v1/jobs?captureId={capture_id}`\n"
               )
           if os.environ["DRY_RUN"] == "true":
               with summary.open("a") as output:
@@ -121,16 +126,12 @@ jobs:
               raise SystemExit("::error::capture has no completed upload; nothing was queued")
           if any(job["status"] in {"not-started", "in-progress"} for job in capture["jobs"]):
               raise SystemExit("::error::capture already has a queued or running job; nothing was queued")
-          token = os.environ.get("API_WRITE_TOKEN", "")
-          if not token:
-              raise SystemExit("::error::API_WRITE_TOKEN is not set; add the repository secret (docs/DEPLOYMENT.md)")
-          # Read the Authorization header from stdin so the token stays off curl's argv.
           job = request(
               f"{capture_url}/process", "--request", "POST",
               "--header", "@-",
               "--header", "Content-Type: application/json",
               "--data", json.dumps({"recipe": recipe}),
-              input=f"Authorization: Bearer {token}\n",
+              input=authorization,
           )
           print(f"Job id: {job['id']} | status: {job['status']}")
           with summary.open("a") as output:

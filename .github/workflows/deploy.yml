@@ -31,6 +31,7 @@ on:
           - globe
           - preflight
           - scene-room
+          - agents
           - staging
           - restore-check
         default: everything
@@ -147,6 +148,71 @@ jobs:
     secrets:
       FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
       API_WRITE_TOKEN: ${{ secrets.API_WRITE_TOKEN }}
+
+  # The two Modal apps behind customers' agent runs (docs/agent-customers.md § Putting it
+  # live). Run it before the API deploy that applies the staged hash. It starts no build.
+  agents:
+    name: Agent machines and runner · Modal
+    needs: staging-gate
+    if: inputs.target == 'agents'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Publish the hosted machine's image
+        working-directory: tools/agent-machine
+        run: uv run --frozen --group image python image.py
+      # Names only: `modal secret list` never shows a value.
+      - name: Which secrets exist
+        id: have
+        working-directory: tools/agent-cloud
+        run: |
+          set -euo pipefail
+          names=$(uv run --frozen modal secret list --json | jq -r '.[] | .Name // .name')
+          for name in agent-models agent-runner; do
+            if grep -qxF "$name" <<< "$names"; then found=true; else found=false; fi
+            echo "${name}=${found}" >> "$GITHUB_OUTPUT"
+            echo "${name}: ${found}"
+          done
+          [ -n "$names" ] || { echo "::error::Modal listed no secrets"; exit 1; }
+      - name: Our runner waits for the model keys
+        if: steps.have.outputs.agent-models != 'true'
+        run: echo "::warning::Modal secret agent-models does not exist; the runner was not deployed."
+      - name: Install flyctl
+        if: steps.have.outputs.agent-models == 'true' && steps.have.outputs.agent-runner != 'true'
+        run: |
+          curl -L https://fly.io/install.sh | sh
+          echo "$HOME/.fly/bin" >> "$GITHUB_PATH"
+      # The key lives in this step and in Modal; Fly gets only its hash. Fly first: if
+      # Modal then fails, the next run finds no secret and makes both again.
+      - name: Make the runner's key
+        if: steps.have.outputs.agent-models == 'true' && steps.have.outputs.agent-runner != 'true'
+        working-directory: tools/agent-cloud
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          app=$(sed -n 's/^app *= *"\(.*\)"/\1/p' ../../fly.toml | head -1)
+          key=$(openssl rand -hex 32)
+          echo "::add-mask::$key"
+          hash=$(printf '%s' "$key" | sha256sum | cut -d' ' -f1)
+          printf 'AGENT_RUNNER_KEY_SHA256=%s\n' "$hash" | flyctl secrets import --app "$app" --stage
+          file=$(mktemp)
+          trap 'rm -f "$file"' EXIT
+          AGENT_RUNNER_KEY="$key" WORLDOPS_URL="https://${app}.fly.dev/api/v1/mcp" \
+            OBJECT_STORAGE_ENDPOINT_URL="https://${CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com" \
+            jq -n '{AGENT_RUNNER_KEY: env.AGENT_RUNNER_KEY, WORLDOPS_URL: env.WORLDOPS_URL,
+                    OBJECT_STORAGE_ENDPOINT_URL: env.OBJECT_STORAGE_ENDPOINT_URL}' > "$file"
+          uv run --frozen modal secret create agent-runner --from-json "$file" > /dev/null
+      - name: Deploy our runner
+        if: steps.have.outputs.agent-models == 'true'
+        working-directory: tools/agent-cloud
+        run: uv run --frozen modal deploy cloud.py
 
   # The test copy, or a restore of the newest database copy. Neither touches production.
   staging:
@@ -384,6 +450,8 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      # `pnpm build` also makes the kit people install on their own computer.
+      - uses: astral-sh/setup-uv@v6
       - run: pnpm install --frozen-lockfile
       # Every VITE_ value is baked into the bundle at build time and is public once it
       # ships. The ion token is a secret only in the sense that it is yours: scope it to

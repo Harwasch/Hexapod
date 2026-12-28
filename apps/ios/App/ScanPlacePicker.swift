@@ -70,7 +70,7 @@ import UIKit
     let root = CaptureRow.root
     let base = root.deletingLastPathComponent()
     let configuration = ServiceConfiguration(defaults: .standard)
-    let entries = await Task.detached(priority: .utility) { () -> [PlacePickEntry] in
+    let entries = await Task.detached(priority: .userInitiated) { () -> [PlacePickEntry] in
       let rows = (try? CaptureInventory.list(at: root, forPlaces: true).map(CaptureRow.init)) ?? []
       let history = LaunchMode.current.isUITest ? [] : PhoneHistoryCache.load(in: base, for: configuration)
       return ScanPlace.grouped(rows, history: history).compactMap { place -> PlacePickEntry? in

@@ -6,7 +6,9 @@
         [--variants old,new,nofill]
 
 Leave --poses out to run this checkout's pose stage on the frames first, as the recipe does;
-with --tracked it keeps the phone's own cameras instead of solving them.
+with --tracked it keeps the phone's own cameras instead of solving them, and with
+--pairs tracked it matches only the photos those cameras say see the same things.
+With --numbers no model and no picture of the scan leaves Modal, only times and scores.
 
 Every tenth frame is held out of the pose model the build sees, so it reaches neither
 depth nor texture. Photo depth is estimated once and shared. Each variant runs the real
@@ -47,7 +49,7 @@ PINS = (
 if modal.is_local():
     sys.path.insert(0, str(HERE))
     from app import cpu_image as pose_image
-    from mesh_image import base
+    from mesh_image import base, without_gpu
 
     ROOT = HERE.parents[1]
 
@@ -58,14 +60,15 @@ if modal.is_local():
             .add_local_dir(ROOT / "tools/captures", "/opt/captures", ignore=IGNORE)
         )
 
-    build_image = _code(base.pip_install("numpy==2.5.3", *PINS))
+    tools = base.pip_install("numpy==2.5.3", *PINS)
+    build_image, build_cpu_image = _code(tools), _code(without_gpu(tools))
     score_image = _code(
         modal.Image.debian_slim("3.12")
         .apt_install("libgl1", "libgomp1", "libglib2.0-0", "libx11-6")
         .pip_install("pycolmap==4.2.0", "scipy", "open3d==0.19.0", *PINS)
     )
 else:
-    build_image = score_image = pose_image = None
+    build_image = build_cpu_image = score_image = pose_image = None
 
 SECRET = modal.Secret.from_name("twin-object-storage")
 DATA = Path("/data")
@@ -415,12 +418,12 @@ def _download(prefix, target):
 @app.function(
     image=pose_image, secrets=[SECRET], cpu=4, memory=8192, timeout=7200, ephemeral_disk=524288
 )
-def repose(volume_id, frames, meta, scale_limit=0.0, solve=True):
+def repose(volume_id, frames, meta, scale_limit=0.0, solve=True, pairs=""):
     """The recipe's pose stage from this checkout, written to the volume as `poses`.
 
     `scale_limit`: stand-in for `arkit_refine.MAX_SCALE_DELTA`, to see what a refinement
     the real limit refuses is worth. `solve` off: the phone's own cameras, as the build
-    during a scan uses them.
+    during a scan uses them. `pairs`: the pose stage's param of that name.
     """
     sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
     import subprocess
@@ -441,7 +444,8 @@ def repose(volume_id, frames, meta, scale_limit=0.0, solve=True):
         work_dir = root / "work"
 
         def param(self, key, default=None):
-            return solve if key == "solve" else default
+            given = {"solve": solve, "pairs": pairs or None, "threads": 8 if pairs else 4}
+            return given.get(key, default)
 
         def input(self, key):
             return root / ("meta/frames_meta.json" if key == "frames_meta.json" else key)
@@ -688,12 +692,12 @@ build = app.function(
 )(_build)
 #: `--cpu`: the quick variant on the machine production uses for it (`cpu8`).
 build_cpu = app.function(
-    image=build_image, cpu=8, memory=16384, ephemeral_disk=524288, name="build_cpu", **BUILD
+    image=build_cpu_image, cpu=8, memory=16384, ephemeral_disk=524288, name="build_cpu", **BUILD
 )(_build)
 
 
 @app.function(image=score_image, cpu=8, memory=32768, timeout=2400)
-def score(volume_id, variants):
+def score(volume_id, variants, draw=True):
     """Per-variant picture and shape numbers, and three side-by-side pictures (JPEG)."""
     sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
     import io
@@ -816,7 +820,7 @@ def score(volume_id, variants):
                     row["gap"].append(np.median(gap[np.isfinite(gap)]))
                     row["ratio"].append(np.median((depth[known] / truth[known])[np.isfinite(gap)]))
                 row["hit"].append((gap < 0.02).mean())
-        if number in {len(held) // 4, len(held) // 2, 3 * len(held) // 4}:
+        if draw and number in {len(held) // 4, len(held) // 2, 3 * len(held) // 4}:
             strip = np.concatenate([photo, *(c for c, _ in drawn.values())], 1)
             data = io.BytesIO()
             Image.fromarray(strip.clip(0, 255).astype(np.uint8)).save(data, "JPEG", quality=85)
@@ -851,6 +855,8 @@ def main(
     scale_limit: float = 0.0,
     tracked: bool = False,
     cpu: bool = False,
+    numbers: bool = False,
+    pairs: str = "",
 ):
     names = variants.split(",")
     target = Path(out)
@@ -859,7 +865,8 @@ def main(
         # Only the cameras, that many times side by side: how much does the solve vary?
         with modal.Volume.ephemeral() as volume:
             calls = [
-                repose.spawn(volume.object_id, frames, meta, scale_limit) for _ in range(solves)
+                repose.spawn(volume.object_id, frames, meta, scale_limit, True, pairs)
+                for _ in range(solves)
             ]
             found = [call.get() for call in calls]
         (target / "solves.json").write_text(json.dumps(found, indent=1))
@@ -868,7 +875,7 @@ def main(
     with modal.Volume.ephemeral() as volume:
         volume_id = volume.object_id
         if not poses:
-            posed = repose.remote(volume_id, frames, meta, scale_limit, not tracked)
+            posed = repose.remote(volume_id, frames, meta, scale_limit, not tracked, pairs)
             (target / "pose.json").write_text(json.dumps(posed, indent=1))
             print("posed", posed)
         ready = prepare.remote(volume_id, frames, poses, meta, upload, segments)
@@ -880,11 +887,11 @@ def main(
         (target / "build.json").write_text(json.dumps(results, indent=1))
         built = [name for name in names if "error" not in results.get(name, {"error": 1})]
         print(json.dumps(results, indent=1))
-        for name in built:
+        for name in [] if numbers else built:
             with (target / f"{name}.glb").open("wb") as handle:
                 for chunk in volume.read_file(f"meshes/{name}.glb"):
                     handle.write(chunk)
-        table, pictures = score.remote(volume_id, built)
+        table, pictures = score.remote(volume_id, built, not numbers)
         (target / "score.json").write_text(json.dumps(table, indent=1))
         for index, picture in enumerate(pictures):
             (target / f"held-{index}.jpg").write_bytes(picture)

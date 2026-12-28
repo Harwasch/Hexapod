@@ -115,6 +115,9 @@ class Settings(BaseSettings):
     #: Machine keys narrower than the write token: "live=<sha256 hex of the key>,...".
     #: Only the hash is configured here. Scopes are in app.api.gate.SERVICE_SCOPES.
     api_service_keys: str | None = Field(default=None, repr=False)
+    #: sha256 of our cloud runner's key, on its own so that deploy.yml (target agents) can
+    #: set it without reading or replacing the others. Unset, "we run it" isn't ready.
+    agent_runner_key_sha256: str = Field(default="", repr=False)
     # Lets a browser join a place as a camera (camera.html, app/api/v1/browser_camera.py):
     # off, owner (the founder's places only, marked as a test version) or on for everyone.
     # Not on until its estimated positions are shown accurate on more than one real scan.
@@ -122,9 +125,16 @@ class Settings(BaseSettings):
     live_people: Literal["off", "owner", "on"] = "off"
     live_people_retention_hours: float = Field(default=24, gt=0, allow_inf_nan=False)
 
-    @field_validator("live_people", mode="before")
+    # Alerts in the owner's own words (app/services/alerts.py). On, stills from a place's
+    # cameras go to Anthropic when a view changes and the place has an alert. A check with
+    # Haiku 5.5 costs about $0.0005 (estimated from list prices, not measured).
+    live_alerts: Literal["off", "owner", "on"] = "off"
+    alerts_model: str = "claude-haiku-5-5"
+    alerts_daily_checks: int = Field(default=2000, ge=0)
+
+    @field_validator("live_people", "live_alerts", "agent_customers", mode="before")
     @classmethod
-    def people_scope(cls, value: object) -> object:
+    def off_unless_known(cls, value: object) -> object:
         return value if value in ("owner", "on") else "off"
 
     # Separate credential scoped to the modeling service (app.api.deps).
@@ -135,6 +145,17 @@ class Settings(BaseSettings):
     # about 8), reserved against the scan's 500.
     agent_judge_app: str = ""
     agent_judge_cents: int = Field(default=10, ge=1, le=500)
+    #: Customer runs of the modeling agent (docs/agent-customers.md): off, owner (the
+    #: founder's account only) or on. Anything else reads as off.
+    agent_customers: Literal["off", "owner", "on"] = "off"
+    #: The most one run may cost us, and all customers' runs together in 24 h.
+    agent_run_cap_cents: int = Field(default=500, ge=1, le=2_000)
+    agent_daily_cap_cents: int = Field(default=5_000, ge=0)
+    #: Runs on a person's own Claude or ChatGPT plan, per rolling 30 days. It bounds our
+    #: machine and judge cost; it is never sold, OpenAI's terms bar charging for it.
+    agent_own_ai_runs_per_month: int = Field(default=4, ge=0)
+    agent_machine_idle_min: int = Field(default=30, ge=5, le=240)
+    agent_machine_max_hours: int = Field(default=24, ge=1, le=24)
 
     # OIDC workspaces and the legacy single-operator pilot are separate auth modes.
     land_document_workspace_quota_bytes: int = Field(

@@ -49,6 +49,8 @@ class Event:
     #: stage before -- and a `started_at` later than the stage's own `step.json` is a
     #: start that cannot be compared with it (`JobSupervisor._proof_of_finish`).
     started_at: float | None = None
+    #: The stage runs beside the others: its failure is its own, not the run's.
+    beside: bool = False
 
     def to_json(self) -> str:
         return json.dumps(
@@ -63,6 +65,7 @@ class Event:
                 "step": self.step,
                 "logFrom": self.log_from,
                 "startedAt": self.started_at,
+                "beside": self.beside,
             },
             sort_keys=True,
         )
@@ -92,6 +95,7 @@ class Event:
             step=step if isinstance(step, dict) else {},
             log_from=int(document.get("logFrom", 0) or 0),
             started_at=_seconds(document.get("startedAt")),
+            beside=document.get("beside") is True,
         )
 
 

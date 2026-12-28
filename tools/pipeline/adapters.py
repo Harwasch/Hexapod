@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import IO
 
 from artifacts import ArtifactDecl
-from cloud import Poll, RemoteHandle, RemoteState, StageRequest, Transfer
+from cloud import Poll, RemoteHandle, RemoteState, StageRequest, Transfer, fetch_input
 from contracts import MetricValue
 from providers import Rate, provider
 
@@ -88,6 +88,12 @@ class LocalTransfer:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
         return _bytes_under(source)
+
+    def get_file(self, key: str, target: Path) -> bool:
+        if not self._at(key).is_file():
+            return False
+        self.get(key, target)
+        return True
 
     def exists(self, key: str) -> bool:
         return self._at(key).exists()
@@ -265,8 +271,8 @@ class FakeAdapter:
             execution.checkpoint_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
-        for artifact, key in request.inputs.items():
-            self._transfer.get(key, execution.input(artifact))
+        for artifact in request.inputs:
+            fetch_input(request, artifact, self._transfer, execution.input(artifact))
         self._transfer.get(request.checkpoint_key, execution.checkpoint_dir)
         execution.log(f"fake: started on {self.name} ({request.tier})")
         self._runs[handle.id] = _FakeRun(execution=execution, steps=self._script(execution))
@@ -420,8 +426,8 @@ class SubprocessAdapter:
         root = self._sandbox / handle.id
         for name in ("inputs", "out", "work", "checkpoint"):
             (root / name).mkdir(parents=True, exist_ok=True)
-        for artifact, key in request.inputs.items():
-            self._transfer.get(key, root / "inputs" / artifact)
+        for artifact in request.inputs:
+            fetch_input(request, artifact, self._transfer, root / "inputs" / artifact)
         self._transfer.get(request.checkpoint_key, root / "checkpoint")
         spec = root / "stage.json"
         spec.write_text(

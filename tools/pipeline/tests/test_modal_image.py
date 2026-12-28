@@ -12,7 +12,9 @@ out of `app.py` with `ast` too, so neither side needs `modal` installed.
 from __future__ import annotations
 
 import ast
+import ctypes
 import runpy
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -334,3 +336,45 @@ def test_mesh_has_a_dedicated_l4_function_and_bundled_scene_tools() -> None:
     assert f"MESH_CPU_CORES, MESH_CPU_MEMORY_MIB = {cores}, {memory}" in source
     assert '"/opt/scan-to-scene"' in source
     assert "OpenMVS_USE_CUDA=ON" in APP.with_name("mesh_image.py").read_text()
+
+
+@pytest.mark.skipif(not shutil.which("gcc") or not shutil.which("nm"), reason="needs gcc and nm")
+def test_the_stand_in_driver_says_there_is_no_gpu(tmp_path: Path) -> None:
+    """OpenMVS will not start without libcuda.so.1, and prints the name of any error."""
+    source = APP.with_name("mesh_image.py").read_text()
+    template = next(
+        ast.literal_eval(node.value)
+        for node in ast.parse(source).body
+        if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "NO_GPU_SOURCE"
+    )
+    (tmp_path / "driver.c").write_text(
+        "int cuInit(int f) { return 34; } int cuMemAlloc_v2(void) { return 34; }"
+        "int cuGetErrorName(int e, const char **s) { return 34; }"
+        "int cuGetErrorString(int e, const char **s) { return 34; } int other(void) { return 1; }"
+    )
+    build = ["gcc", "-shared", "-fPIC", "-w", "-o"]
+    subprocess.run([*build, "driver.so", "driver.c"], cwd=tmp_path, check=True)
+    made = subprocess.run(
+        ["sh", "-c", template.format(stub="driver.so")],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    (tmp_path / "stand_in.c").write_text(made)
+    subprocess.run([*build, "stand_in.so", "stand_in.c"], cwd=tmp_path, check=True)
+    library = ctypes.CDLL(str(tmp_path / "stand_in.so"))
+    assert library.cuInit(0) == library.cuMemAlloc_v2() == 100
+    for call in (library.cuGetErrorName, library.cuGetErrorString):
+        name = ctypes.c_char_p()
+        assert call(100, ctypes.byref(name)) == 0
+        assert name.value == b"no GPU"
+    assert "other" not in made
+
+
+def test_only_the_machine_without_a_gpu_gets_the_stand_in_driver() -> None:
+    source = APP.read_text()
+    assert "run_stage_mesh_cpu8 = app.function(\n    image=mesh_cpu_image," in source
+    assert "run_stage_mesh_l4 = app.function(\n    image=mesh_image," in source
+    assert "run_stage_mesh_split = app.function(\n    image=mesh_cpu_image," in source
+    assert source.count("image=mesh_cpu_image") == 2

@@ -1,20 +1,24 @@
 """Check that a release kept every existing place open, and shut to strangers.
 
 Dispatch-only (.github/workflows/phone-smoke.yml, check = before or access); stdlib only.
-before and access only read: no scan, upload, job or report is created. The log is public, so it prints
+before, access and models only read: no scan, upload, job or report is created. The log is public, so it prints
 counts and statuses, never a name, id, URL or response body.
 
 before   counts what the operator key can open, to compare with after the release.
 access   the same, plus: signed-out and made-up keys are refused (docs/SCAN_LOCKDOWN.md),
-         and the phone key and the reads that phone builds up to 71 send without one work.
+         one upload or site by its exact id included, and the phone key still works.
 web      every public page of the website answers with its own scripts, the live bundle is
          served, and the public report form's list is shut. The earlier globe app answers at
          its own address, old links to it still arrive, and no page of the website names it.
 sim      opens each place's robot physics as the Simulator does, which queues the conversion
          of a place that has none, and says how each came out.
+models   downloads every finished model shown, whole, as the 3D view does, and prints one
+         checksum of them all: the same before and after their files move is no change.
 """
 
 import argparse
+import hashlib
+import http.client
 import json
 import os
 import re
@@ -102,19 +106,44 @@ class Release:
         status, places = self.rows("/scenes", "operator")
         self.say(status == 200, f"operator lists places: {status}, {len(places)} places")
         opened = Counter()
+        named = 0
         for place in places:
             for tail in PLACE_READS:
-                code, _ = self.get(f"/scenes/{place['id']}{tail}", "operator")
+                code, data = self.get(f"/scenes/{place['id']}{tail}", "operator")
                 opened[tail or "/", code] += 1
+                if tail == "/activity":
+                    named += isinstance(data, dict) and isinstance(data.get("sensors"), list)
         for (tail, code), count in sorted(opened.items()):
             # /lod answers 404 for a place with no mesh yet.
             fine = code == 200 or (tail == "/lod" and code == 404)
             self.say(fine, f"operator opens every place {tail}: {code} x{count}")
+        self.say(
+            named == len(places), f"timeline names its cameras: {named} of {len(places)} places"
+        )
+        self.runs(places)
         status, captures = self.rows("/captures?limit=200", "operator")
         self.say(status == 200, f"operator lists uploads: {status}, {len(captures)} uploads")
         status, sites = self.rows("/sites", "operator")
         self.say(status == 200, f"operator lists sites: {status}, {len(sites)} sites")
         return captures
+
+    def runs(self, places):
+        """Where the modeling agent could run, per place. Starts nothing."""
+        offers = Counter()
+        for place in places:
+            path = f"/scenes/{place['id']}/agent/options"
+            status, data = self.get(path, "operator")
+            for option in data.get("options", []) if isinstance(data, dict) else []:
+                offers[option["route"], option["reason"] or "ready"] += 1
+            stranger, _ = self.get(path, "none")
+            if status != 200 or stranger != 401:
+                self.say(False, f"agent options: owner {status}, stranger {stranger}")
+        self.say(bool(offers), "agent runs offered to the owner")
+        for (route, state), count in sorted(offers.items()):
+            print(f"INFO agent route {route}: {state} x{count}", flush=True)
+        status, model = self.get("/research/status", "operator")
+        known = model.get("modelConfigured") if isinstance(model, dict) else None
+        print(f"INFO the API has a Claude key: {known} ({status})", flush=True)
 
     def page(self, url):
         """(status, text), following redirects: these are public pages, asked with no key."""
@@ -213,6 +242,41 @@ class Release:
         seen["still converting"] += len(waiting)
         self.say(seen["200 ready"] > 0, f"robot physics of {len(places)} places: {dict(+seen)}")
 
+    def model(self, path):
+        """(status, bytes) of one whole file."""
+        request = urllib.request.Request(self.base + path)
+        request.add_header("Authorization", "Bearer " + self.keys["operator"])
+        try:
+            with self.opener.open(request, timeout=120) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, b""
+        except (OSError, http.client.HTTPException):
+            return 0, b""
+
+    def models(self):
+        _, places = self.rows("/scenes", "operator")
+        seen, size, digest = Counter(), 0, hashlib.sha256()
+        for place in sorted(places, key=lambda p: p["id"]):
+            status, data = self.get(f"/scenes/{place['id']}/snapshot", "operator")
+            if status != 200:
+                seen[f"place {status}"] += 1
+                continue
+            shown = [e["version"] for e in data["elements"] if e.get("class") == "mesh-lod"]
+            for version in sorted(shown):
+                status, content = self.model(f"/scenes/{place['id']}/previews/{version}")
+                # A GLB's header states its own length.
+                whole = content[:4] == b"glTF" and int.from_bytes(content[8:12], "little") == len(
+                    content
+                )
+                seen["whole" if status == 200 and whole else f"broken {status}"] += 1
+                size += len(content)
+                digest.update(hashlib.sha256(content).digest())
+        self.say(
+            set(seen) == {"whole"},
+            f"models shown: {dict(seen)}, {size / 1e6:.1f} MB, checksum {digest.hexdigest()[:16]}",
+        )
+
     def access(self, captures):
         for who in ("none", "made-up"):
             for path in SHUT:
@@ -221,29 +285,45 @@ class Release:
         phone = {"X-Hex-Phone-Instance": str(uuid.uuid4())}
         status, _ = self.get("/places/phone/history", "phone", body={}, headers=phone)
         self.say(status == 200, f"phone key opens its history: {status}")
-        # Builds up to 71 read these with no key (COMPAT_READS); later ones send it.
-        for who in ("none", "phone"):
-            for tail in ("", "/model.glb", "/splat.ply"):
-                seen = Counter(
-                    self.get(f"/captures/{c['id']}{tail}", who)[0] for c in captures[:40]
-                )
-                # An upload with no finished build of that kind answers 404 or 409.
-                allowed = {200} if not tail else {200, 302, 303, 307, 404, 409}
-                if who == "phone" and not tail:
-                    # This check is a new phone: another phone's upload answers 404 and one
-                    # no phone made answers 401 (services/phone_access.py).
-                    allowed = {200, 401, 404}
-                fine = 200 in seen and set(seen) <= allowed if not tail else set(seen) <= allowed
-                self.say(
-                    fine,
-                    f"{who} key reads uploads {tail or '/'}: {dict(sorted(seen.items()))}",
-                )
+        # Knowing an exact id opens nothing: real ids are in this repository's history.
+        sites = self.rows("/sites", "operator")[1]
+        by_id = {
+            f"uploads {tail or '/'}": [f"/captures/{c['id']}{tail}" for c in captures]
+            for tail in ("", "/model.glb", "/splat.ply")
+        }
+        by_id["sites /"] = [f"/sites/{site['id']}" for site in sites]
+        self.refused("none", by_id, {401})
+        for tail in ("", "/model.glb", "/splat.ply"):
+            seen = Counter(
+                self.get(f"/captures/{c['id']}{tail}", "phone")[0] for c in captures[:40]
+            )
+            # An upload with no finished build of that kind answers 404 or 409.
+            allowed = {200, 302, 303, 307, 404, 409}
+            if not tail:
+                # This check is a new phone: another phone's upload answers 404 and one
+                # no phone made answers 401 (services/phone_access.py).
+                allowed = {200, 401, 404}
+            fine = set(seen) <= allowed and (tail or 200 in seen)
+            self.say(
+                bool(fine),
+                f"phone key reads uploads {tail or '/'}: {dict(sorted(seen.items()))}",
+            )
+        # Last: past ten wrong keys the API answers this address 429 before it looks at the
+        # key (services/ratelimit.py), which would refuse the phone reads above too.
+        self.refused("made-up", by_id, {401, 429})
+
+    def refused(self, who, by_id, answers):
+        for what, paths in by_id.items():
+            seen = Counter(self.get(path, who)[0] for path in paths)
+            self.say(set(seen) <= answers, f"{who} key by exact id, {what}: {dict(seen)}")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--api", required=True)
-    parser.add_argument("--check", choices=("before", "access", "web", "sim"), required=True)
+    parser.add_argument(
+        "--check", choices=("before", "access", "web", "sim", "models"), required=True
+    )
     parser.add_argument("--web", default=WEB)
     parser.add_argument("--globe", default=GLOBE)
     args = parser.parse_args(argv)
@@ -260,6 +340,9 @@ def main(argv=None):
         return int(release.failed)
     if args.check == "sim":
         release.sim()
+        return int(release.failed)
+    if args.check == "models":
+        release.models()
         return int(release.failed)
     captures = release.places()
     if args.check == "access":

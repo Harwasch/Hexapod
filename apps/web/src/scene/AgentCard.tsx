@@ -12,6 +12,7 @@ import {
 import { usePopover } from "./usePopover";
 import { agentState, type AgentStatus } from "./agentStatus";
 import { Busy, Failed, Offline } from "./Status";
+import { RunPanel } from "./agent/RunPanel";
 import { RobotCard } from "./RobotCard";
 
 const metrics = [
@@ -25,6 +26,14 @@ function missing(error: unknown) {
 }
 
 export function AgentCard({ id }: { id: string }) {
+  return (
+    <RunPanel key={id} id={id}>
+      <SimulatorCard id={id} />
+    </RunPanel>
+  );
+}
+
+function SimulatorCard({ id }: { id: string }) {
   const base = sceneBase(id) + "/agent";
   const [status, setStatus] = useState<AgentStatus>();
   const [hasSwitch, setHasSwitch] = useState(false);
@@ -32,7 +41,6 @@ export function AgentCard({ id }: { id: string }) {
   const { ref, open, setOpen } = usePopover<HTMLElement>();
   const [text, setText] = useState("");
   const [error, setError] = useState(false);
-  const [card, setCard] = useState<"Model" | "Robot">("Model");
   // Before the first status: still reading, or the read failed (it retries on its own).
   const [unreachable, setUnreachable] = useState(false);
   const [missingAgent, setMissingAgent] = useState(false);
@@ -132,14 +140,6 @@ export function AgentCard({ id }: { id: string }) {
   const ask = start && !latest;
   return (
     <>
-      {/* A phone has room for one of the two cards; larger screens show both. */}
-      <div className="segments card-tabs" role="group" aria-label="Card" data-card={card}>
-        {(["Model", "Robot"] as const).map((name) => (
-          <button key={name} aria-pressed={card === name} onClick={() => setCard(name)}>
-            {name}
-          </button>
-        ))}
-      </div>
       <section ref={ref} className="model-agent" aria-label="Model agent">
         <div className="agent-line">
           <Box />
@@ -151,7 +151,7 @@ export function AgentCard({ id }: { id: string }) {
               Start
             </button>
           )}
-          {(hasSwitch || !!latest?.score || versions.length > 1 || !!status.steps?.length) && (
+          {(hasSwitch || versions.length > 1 || !!status.steps?.length) && (
             <button
               aria-label="Model menu"
               title="Model menu"
@@ -175,23 +175,6 @@ export function AgentCard({ id }: { id: string }) {
         {state.detail && <div className="agent-detail">{state.detail}</div>}
         {open && (
           <div className="versions">
-            {latest?.score && (
-              <dl>
-                {metrics.map(([key, label]) => {
-                  const score = latest.score?.[key];
-                  const before = latest.before?.[key];
-                  return score == null ? null : (
-                    <div key={key}>
-                      <dt>{label}</dt>
-                      <dd>
-                        {before != null && <span>{before} → </span>}
-                        {score}
-                      </dd>
-                    </div>
-                  );
-                })}
-              </dl>
-            )}
             {hasSwitch && (
               <button
                 role="switch"
@@ -225,6 +208,23 @@ export function AgentCard({ id }: { id: string }) {
               ))}
           </div>
         )}
+        {latest?.score && (
+          <dl>
+            {metrics.map(([key, label]) => {
+              const score = latest.score?.[key];
+              const before = latest.before?.[key];
+              return score == null ? null : (
+                <div key={key}>
+                  <dt>{label}</dt>
+                  <dd>
+                    {before != null && <span>{before} → </span>}
+                    {score}
+                  </dd>
+                </div>
+              );
+            })}
+          </dl>
+        )}
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -233,7 +233,7 @@ export function AgentCard({ id }: { id: string }) {
         >
           <input
             aria-label="Nudge"
-            placeholder="Ask for a change"
+            placeholder="Nudge"
             maxLength={500}
             value={text}
             disabled={busy}

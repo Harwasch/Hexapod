@@ -17,6 +17,8 @@ import {
   type Photo,
   type Samples,
 } from "./projector";
+import type { Look } from "./occupancy";
+import { OVERLAP } from "./surfaces";
 import { projected, SLOTS, type Slot } from "./projected";
 import {
   buildCoverage,
@@ -40,8 +42,11 @@ import {
 // behind them: a scan's stream of new photos used to starve sharpening.
 const THUMBS = 6;
 const FULLS = 3;
-/** Full-resolution photo pixels kept on the GPU (about 130 MB with mipmaps). */
+/** Full-resolution photo pixels kept on the GPU: 24 million are about 130 MB with mipmaps. */
 const FULL_PIXELS = 24e6;
+const MOST_FULL_PIXELS = 72e6;
+/** Share of the device's budget full photos may take. */
+const FULL_SHARE = 0.25;
 /** Selection work per frame, ms; the rest waits for the next frame. */
 const WORK_MS = 4;
 /** The same while showing the past: a frame of video there costs less than a late one. */
@@ -55,6 +60,12 @@ const PAST_AHEAD_MS = 10_000;
 /** A full frame is evicted for a nearer one only past this distance ratio. */
 const HYSTERESIS = 1.25;
 const RETRY_MS = 3000;
+/** Stills nothing shows are kept this long: the surface they saw comes seconds after them. */
+const STILLS_KEPT = 60;
+/** Photos on their way out that stay on the surface while others come in. */
+const LEAVING = 2;
+/** A photo takes over from another this gradually while the place is being scanned. */
+const FADE_MS = 500;
 const LOD_READS = 2;
 
 interface Image {
@@ -68,6 +79,8 @@ interface Entry {
   retired?: boolean;
   /** Not part of the instant shown: kept decoded, chosen by no cell. */
   off?: boolean;
+  /** The phone's own small picture of this instant, not saved: the scene head it came over. */
+  still?: { head: number; sensor: string };
   element: Element;
   photo?: Photo;
   turn: number;
@@ -86,8 +99,14 @@ interface Cell {
   hidden: boolean;
   material: T.ShaderMaterial;
   back?: "depth" | "stale";
-  bind: (slots: Slot[], sharpen: boolean) => void;
+  bind: (sharpen: boolean, immediate: boolean) => void;
   sharpen: boolean;
+  /** The photos of the surface it took the place of, until it has chosen its own. */
+  before?: ReadonlySet<string>;
+  /** Photos on their way out: still on the GPU. */
+  leaving: string[];
+  /** Moves its fades on. Whether any is still running. */
+  fade(now: number): boolean;
   reveal(): void;
   cancel(): void;
   samples: Samples;
@@ -98,9 +117,8 @@ interface Cell {
   displayed: string[];
   dirty: boolean;
   centre: T.Vector3;
-  /** Radius around `centre` that holds the whole cell, and its square. */
+  /** Radius around `centre` that holds the whole cell. */
   radius: number;
-  reach: number;
 }
 
 function texture(bitmap: ImageBitmap, anisotropy: number) {
@@ -169,30 +187,30 @@ function realWith(context: Context, past = false) {
     image.texture ??= texture(image.bitmap, anisotropy);
     return image;
   }
-  function bind(cell: Cell, sharpen = false) {
-    const slots: Slot[] = [];
-    for (const id of cell.chosen) {
-      const entry = entries.get(id);
-      const image = entry && map(entry);
-      if (!entry?.photo || !entry.depth || !image?.texture) continue;
-      slots.push({
-        map: image.texture,
-        depth: entry.depth,
-        view: entry.photo.view,
-        k: entry.photo.k,
-        pixels: image.pixels,
-        sharp: entry.photo.sharp,
-        turn: entry.turn,
-      });
-    }
-    cell.bind(slots, sharpen);
+  function slotOf(id: string, opacity: number): Slot | undefined {
+    const entry = entries.get(id);
+    const image = entry && map(entry);
+    if (!entry?.photo || !entry.depth || !image?.texture) return undefined;
+    return {
+      map: image.texture,
+      depth: entry.depth,
+      view: entry.photo.view,
+      k: entry.photo.k,
+      pixels: image.pixels,
+      sharp: entry.photo.sharp,
+      turn: entry.turn,
+      opacity,
+    };
+  }
+  function bind(cell: Cell, sharpen = false, immediate = false) {
+    cell.bind(sharpen, immediate);
     cell.sharpen = false;
   }
   // A projection holds both its current images and its pending selection
   // until the latter has drawn. Repeated changes release unused candidates.
   function releaseUnused(cell: Cell, ids: string[]) {
     for (const id of ids) {
-      if (cell.chosen.includes(id) || cell.displayed.includes(id)) continue;
+      if ([cell.chosen, cell.displayed, cell.leaving].some((ids) => ids.includes(id))) continue;
       const entry = entries.get(id);
       if (entry) {
         entry.users.delete(cell);
@@ -200,9 +218,10 @@ function realWith(context: Context, past = false) {
       }
     }
   }
-  function displayed(cell: Cell) {
-    const previous = cell.displayed;
+  function displayed(cell: Cell, leaving: string[]) {
+    const previous = [...cell.displayed, ...cell.leaving];
     cell.displayed = cell.chosen;
+    cell.leaving = leaving;
     releaseUnused(cell, previous);
   }
   /** Free GPU copies of a photo no cell shows; its thumbnail bitmap stays for reuse. */
@@ -233,12 +252,15 @@ function realWith(context: Context, past = false) {
     entry.fullLoad?.abort();
     const key = photoKey(entry.element);
     for (const cell of cells) {
-      if (cell.columns.delete(key)) cell.dirty = true;
+      if (cell.columns.delete(key) && cell.chosen.includes(key)) cell.dirty = true;
     }
     if (entry.index >= 0) arrivals[entry.index] = undefined;
     // A correction or rewind cannot keep evidence that is no longer valid.
     if (!replacing) {
-      for (const cell of [...entry.users]) choosePhotos(cell, true);
+      for (const cell of [...entry.users]) {
+        cell.leaving = cell.leaving.filter((id) => id !== key);
+        choosePhotos(cell, true);
+      }
     }
     if (entries.has(key)) idle(entry);
   }
@@ -320,6 +342,11 @@ function realWith(context: Context, past = false) {
       });
   }
   let fullPixels = 0;
+  // A photo that has to make room goes back to its thumbnail, so give a big GPU more of them.
+  const fullLimit = Math.min(
+    MOST_FULL_PIXELS,
+    Math.max(FULL_PIXELS, ((context.gpu?.cap ?? 0) * FULL_SHARE) / (4 * (4 / 3))),
+  );
   function loadFull(entry: Entry) {
     const abort = new AbortController();
     entry.fullLoad = abort;
@@ -351,14 +378,17 @@ function realWith(context: Context, past = false) {
     const columns = past
       ? new Map([...cell.columns].filter(([id]) => !entries.get(id)?.off))
       : cell.columns;
-    const picked = choose(columns, SLOTS);
+    const held = past ? undefined : (cell.before ?? new Set(cell.chosen));
+    cell.before = undefined;
+    const picked = choose(columns, SLOTS, held);
     const before = cell.chosen;
     cell.chosen = picked;
     for (const id of picked) entries.get(id)?.users.add(cell);
     releaseUnused(cell, before);
-    bind(cell, !immediate && cell.displayed.length > 0 && picked.length > 0);
+    bind(cell, !immediate && cell.displayed.length > 0 && picked.length > 0, immediate);
     // A newly shown photo wants its full frame: decide that on the next frame.
-    if (picked.some((id) => !entries.get(id)?.full) && !closed) invalidate();
+    if (picked.some((id) => !entries.get(id)?.full && !entries.get(id)?.still) && !closed)
+      invalidate();
   }
   const eye = () => camera.position;
   function work() {
@@ -394,8 +424,10 @@ function realWith(context: Context, past = false) {
 
   // Promote only on the frame after the renderer has submitted the new projection.
   const promotions = new Set<() => void>();
+  const fading = new Set<Cell>();
   const skin: Skin = {
-    surface(geometry, color, pose) {
+    surface(geometry, color, pose, before) {
+      const shownBefore = before?.photos?.();
       const node = new T.Group();
       if (pose) {
         node.position.fromArray(pose);
@@ -417,7 +449,82 @@ function realWith(context: Context, past = false) {
         surface.visible = past || !arrivals.length;
         let staged: T.Mesh<T.BufferGeometry, T.ShaderMaterial> | undefined;
         let promote: (() => void) | undefined;
+        // How far in each photo on the surface is, 0 to 1, and which way it goes.
+        let mix = new Map<string, { from: number; to: number; since: number }>();
+        let order: string[] = [];
+        let solid = false;
+        // Below zero: this weight, but never see-through.
+        const opacity = (id: string, now: number) => {
+          const much = Math.max(level(id, now), 1e-3);
+          return solid && mix.get(id)?.to ? -much : much;
+        };
+        const level = (id: string, now: number) => {
+          const m = mix.get(id);
+          if (!m) return 0;
+          return m.from + (m.to - m.from) * Math.min(1, (now - m.since) / FADE_MS);
+        };
+        /** Put the chosen photos on, over the ones they replace. */
+        function apply(immediate: boolean) {
+          const now = performance.now();
+          const ids = cell.chosen;
+          // Nothing to fade from on a surface that has not been seen yet.
+          const cut = immediate || past || !surface.visible;
+          const leaving = cut
+            ? []
+            : [...new Set([...cell.displayed, ...cell.leaving])].filter(
+                (id) => !ids.includes(id) && level(id, now) > 0,
+              );
+          const kept = leaving.slice(0, Math.max(LEAVING, SLOTS - ids.length));
+          // Where only a photo that had no room was, its successor stands at once: never bare.
+          solid = leaving.length > kept.length;
+          const next: typeof mix = new Map();
+          // The least useful of the new photos wait until the old ones are out.
+          for (const id of ids.slice(0, SLOTS - kept.length))
+            next.set(id, { from: cut ? 1 : level(id, now), to: 1, since: now });
+          for (const id of kept) next.set(id, { from: level(id, now), to: 0, since: now });
+          mix = next;
+          const slots: Slot[] = [];
+          order = [];
+          for (const id of mix.keys()) {
+            const slot = slotOf(id, opacity(id, now));
+            if (!slot) continue;
+            slots.push(slot);
+            order.push(id);
+          }
+          skinned.bind(slots);
+          displayed(
+            cell,
+            [...mix].filter(([, m]) => !m.to).map(([id]) => id),
+          );
+          if ([...mix.values()].some((m) => m.from !== m.to)) {
+            fading.add(cell);
+            invalidate();
+          } else fading.delete(cell);
+        }
         const cell: Cell = {
+          before: shownBefore?.length ? new Set(shownBefore) : undefined,
+          leaving: [],
+          fade(now) {
+            order.forEach((id, i) => skinned.uniforms.photoInfo.value[i]?.setW(opacity(id, now)));
+            if ([...mix.values()].some((m) => m.from !== m.to && now - m.since < FADE_MS))
+              return true;
+            for (const m of mix.values()) m.from = m.to;
+            solid = false;
+            const out = cell.leaving;
+            if (out.length) {
+              cell.leaving = [];
+              for (const id of out) mix.delete(id);
+              const kept = order.filter((id) => !out.includes(id));
+              skinned.bind(kept.flatMap((id) => slotOf(id, 1) ?? []));
+              order = kept;
+              releaseUnused(cell, out);
+              if (cell.chosen.some((id) => !mix.has(id))) {
+                apply(false);
+                return fading.has(cell);
+              }
+            }
+            return false;
+          },
           hidden: false,
           material,
           sharpen: false,
@@ -431,23 +538,21 @@ function realWith(context: Context, past = false) {
             staged?.material.dispose();
             staged = undefined;
           },
-          bind(slots, sharpen) {
+          bind(sharpen, immediate) {
             cell.cancel();
             if (!sharpen) {
-              skinned.bind(slots);
-              displayed(cell);
+              apply(immediate);
               return;
             }
             // Warm the exact projected pass without touching colour or depth.
             // The thumbnail is still bound if the cell is culled or superseded.
             const candidate = projected(cutaway, color || 0xd5dbe2);
-            candidate.bind(slots);
+            candidate.bind(cell.chosen.flatMap((id) => slotOf(id, 1) ?? []));
             candidate.material.depthWrite = false;
             candidate.material.colorWrite = false;
             staged = new T.Mesh(part, candidate.material);
             promote = () => {
-              skinned.bind(slots);
-              displayed(cell);
+              apply(false);
               if (cell.chosen.some((id) => entries.get(id)?.full)) stats.photoLevel = "full";
               cell.cancel();
             };
@@ -469,7 +574,6 @@ function realWith(context: Context, past = false) {
             node.matrix,
           ),
           radius: part.boundingSphere?.radius ?? 0,
-          reach: (part.boundingSphere?.radius ?? 0) ** 2,
         };
         surface.onAfterRender = () => {
           if (!stats.photoAt && cell.chosen.length) stats.photoAt = String(Date.now());
@@ -490,19 +594,22 @@ function realWith(context: Context, past = false) {
             if (on) choosePhotos(cell, true);
             else {
               cell.cancel();
-              const before = new Set([...cell.chosen, ...cell.displayed]);
-              cell.chosen = cell.displayed = [];
+              const before = new Set([...cell.chosen, ...cell.displayed, ...cell.leaving]);
+              cell.chosen = cell.displayed = cell.leaving = [];
+              fading.delete(cell);
               releaseUnused(cell, [...before]);
             }
           }
         },
+        photos: () => [...new Set(owned.flatMap(({ cell }) => cell.displayed))],
         ready: () => owned.every(({ cell }) => cell.cursor >= arrivals.length),
         dispose() {
           node.removeFromParent();
           for (const { cell, material, geometry: part } of owned) {
             cell.cancel();
             cells.delete(cell);
-            for (const id of new Set([...cell.chosen, ...cell.displayed])) {
+            fading.delete(cell);
+            for (const id of new Set([...cell.chosen, ...cell.displayed, ...cell.leaving])) {
               const entry = entries.get(id);
               entry?.users.delete(cell);
               if (entry) idle(entry);
@@ -621,6 +728,62 @@ function realWith(context: Context, past = false) {
     return liveHidden ? rows : covered.length ? covered : undefined;
   }
 
+  /** The phone's own picture of this instant, on the surface a second before any saved photo. */
+  function addStill(look: Look, picture: ImageBitmap) {
+    const id = "still:" + look.sensor + ":" + String(look.ms);
+    const element = {
+      id,
+      version: look.ms,
+      layer: "photo",
+      class: "still",
+      pose: look.pose,
+    } as unknown as Element;
+    const { w, h, data } = look.depth;
+    const depth = new T.DataTexture(data, w, h, T.RedFormat, T.FloatType);
+    depth.needsUpdate = true;
+    // Counted coarser than it is: the saved photo of the same view must always win.
+    const pixels = picture.width / 3;
+    const blur = variance(picture);
+    const sorted = variances.toSorted((a, b) => a - b);
+    const median = sorted[Math.floor(sorted.length / 2)];
+    const entry: Entry = {
+      ...fresh(element),
+      still: { head: state.store.getState().version, sensor: look.sensor },
+      thumb: { bitmap: picture, pixels },
+      depth,
+      index: arrivals.length,
+      photo: {
+        id,
+        version: look.ms,
+        ...viewOf(look.pose),
+        k: look.k,
+        pixels,
+        depth: look.depth,
+        sharp:
+          Number.isFinite(blur) && median && sorted.length >= 4 ? sharpWeight(blur, median) : 1,
+      },
+    };
+    entries.set(photoKey(element), entry);
+    arrivals.push(entry);
+    invalidate();
+  }
+  /** Stills no surface shows, or whose scan has gone or is in the build by now. */
+  function tidyStills() {
+    const { scans } = state.store.getState();
+    let behind: number | undefined;
+    for (const entry of [...entries.values()]) {
+      if (!entry.still || entry.retired) continue;
+      const { sensor, head } = entry.still;
+      behind ??= Math.min(arrivals.length, ...[...cells].map((c) => c.cursor));
+      if (
+        !scans.some((s) => s.sensorId === sensor) ||
+        (build && head < build.builtThrough("mesh:" + sensor)) ||
+        (!entry.users.size && entry.index < behind && entry.index < arrivals.length - STILLS_KEPT)
+      )
+        forget(entry);
+    }
+  }
+
   // A live packet can precede its stored chunk. Record the head it arrived over.
   const scanning = new Map<string, number>();
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -697,6 +860,7 @@ function realWith(context: Context, past = false) {
             .map((e) => [e.id, e]),
         );
         for (const entry of past ? [] : [...entries.values()]) {
+          if (entry.still) continue;
           const e = photos.get(entry.element.id);
           if (e?.version === entry.element.version && !entry.retired) continue;
           if (ms === Infinity && e && e.version > entry.element.version && entry.users.size)
@@ -733,6 +897,7 @@ function realWith(context: Context, past = false) {
           if (entry.thumbLoad) busy++;
           if (entry.fullLoad) fulls++;
           if (!entry.photo && !entry.thumbLoad && entry.retry <= now) missing.push(entry);
+          else if (entry.still) continue;
           else if (entry.users.size && !entry.full && !entry.fullLoad && entry.retry <= now)
             wanted.push(entry);
         }
@@ -753,7 +918,7 @@ function realWith(context: Context, past = false) {
           }
         held.sort((a, b) => distance(b) - distance(a));
         const sharpen = resting(ms);
-        const limit = past ? FULL_PIXELS / 2 : FULL_PIXELS;
+        const limit = past ? FULL_PIXELS / 2 : fullLimit;
         for (const entry of wanted) {
           if (!sharpen || fulls >= FULLS) break;
           const area = (entry.thumb?.bitmap.width ?? 0) * (entry.thumb?.bitmap.height ?? 0);
@@ -780,7 +945,11 @@ function realWith(context: Context, past = false) {
             invalidate();
           }, retryAt - now);
       }
+      tidyStills();
       if (work()) invalidate();
+      const time = performance.now();
+      for (const cell of fading) if (!cell.fade(time)) fading.delete(cell);
+      if (fading.size) invalidate();
       let textured = 0;
       let onScreen = 0;
       for (const cell of cells) {
@@ -806,13 +975,16 @@ function realWith(context: Context, past = false) {
       if (p.kind === "add" || p.kind === "update") scanning.set(id, state.store.getState().version);
       shape.packet?.(id, p, color);
     },
-    shows(point, sensor, head) {
-      if (build && head < build.builtThrough("mesh:" + sensor)) return true;
-      for (const cell of cells)
-        if (cell.displayed.length && cell.centre.distanceToSquared(point) <= cell.reach)
-          return true;
-      return false;
+    look(look, picture) {
+      shape.look?.(look, picture);
+      if (past || closed) picture.close();
+      else addStill(look, picture);
     },
+    shows(triangle, sensor, head) {
+      if (build && head < build.builtThrough("mesh:" + sensor)) return true;
+      return shape.drawn?.covers(...triangle, OVERLAP) ?? false;
+    },
+    shown: () => (shape.drawn?.revision ?? 0) + coveredCount,
     leave(id) {
       scanning.delete(id);
       shape.leave(id);

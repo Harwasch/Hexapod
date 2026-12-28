@@ -27,7 +27,7 @@ export function AccountMenu({ signIn, changed }: { signIn: () => void; changed: 
   if (!customerSignIn) return null;
   if (!customerToken())
     return (
-      <button className="account-sign-in primary" onClick={signIn}>
+      <button className="account-sign-in" onClick={signIn}>
         Sign in
       </button>
     );

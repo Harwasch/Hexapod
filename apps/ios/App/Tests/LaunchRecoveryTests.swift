@@ -271,6 +271,11 @@ private struct UnexpectedBuild: ModelRebuilding {
   try Data("partial".utf8).write(to: discarded.appendingPathComponent("session.jsonl"))
   try fm.createDirectory(at: library.root.appendingPathComponent("empty"), withIntermediateDirectories: true)
   try library.upload("orphan", "{}")
+  // Places shows the damaged scan where it lies. The full check sets it aside.
+  let first = try CaptureInventory.list(at: library.root, forPlaces: true).map(CaptureRow.init)
+  #expect(Set(first.map(\.id)) == ["movie", "isolated/model", "discarded/model", "isolated/empty", "remnant/orphan"])
+  #expect(fm.fileExists(atPath: broken.path))
+  #expect(try LocalCapture.list(at: library.root).filter { !$0.quarantined }.map(\.id) == ["movie"])
   for _ in 0..<2 {
     let rows = try CaptureInventory.list(at: library.root, forPlaces: true).map(CaptureRow.init)
     #expect(Set(rows.map(\.id)) == ["movie", "quarantine/model", "discarded/model", "isolated/empty", "remnant/orphan"])

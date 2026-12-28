@@ -1,0 +1,17 @@
+# The shape of photo-mesh: `extra` starts after `one` and runs next to `train` and `last`.
+name: t-beside
+version: 1
+description: Two remote stages at once, one of which nothing waits for.
+inputs: []
+stages:
+  - { id: one, impl: t_first }
+  - id: train
+    impl: t_gpu_slow
+    params: { iterations: 8, step_s: 0.5 }
+    gpu: { tier: l4 }
+  - id: extra
+    impl: t_gpu_extra
+    beside: one
+    params: { iterations: 4, step_s: 0.5 }
+    gpu: { tier: cpu8, fallback: l4 }
+  - { id: last, impl: t_second }

@@ -8,11 +8,7 @@ export const remembered: {
   simulated: Set<string>;
   /** Thumbnail object URLs by place and revision, oldest first. */
   covers: Map<string, string>;
-  /** Miniatures by place; a null url: the place has no surface to draw. */
-  miniatures: Map<string, { version: string; url: string | null }>;
-  /** The place last shown, so Back returns to it. */
-  current?: string;
-} = { simulated: new Set(), covers: new Map(), miniatures: new Map() };
+} = { simulated: new Set(), covers: new Map() };
 
 /** Covers kept at most: a few MB of small JPEGs. */
 export const COVERS_KEPT = 64;
@@ -35,6 +31,4 @@ export function forgetPlaces() {
   remembered.simulated = new Set();
   remembered.covers.forEach((url) => URL.revokeObjectURL(url));
   remembered.covers = new Map();
-  remembered.miniatures = new Map();
-  remembered.current = undefined;
 }

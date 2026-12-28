@@ -11,10 +11,10 @@ import { randomUUID } from "node:crypto";
 // Screenshots for review: CLARITY_SHOTS=<directory>, CLARITY_PREFIX=before|after.
 const shots = process.env.CLARITY_SHOTS;
 export const deviceScaleFactor = shots ? 2 : 1;
-export async function shot(page: Page, name: string) {
+export async function shot(page: Page, name: string, hover = false) {
   if (!shots) return;
   mkdirSync(shots, { recursive: true });
-  await page.mouse.move(0, 0);
+  if (!hover) await page.mouse.move(0, 0);
   await page.screenshot({
     path: resolve(shots, (process.env.CLARITY_PREFIX ?? "after") + "-" + name + ".png"),
   });
@@ -29,6 +29,8 @@ const livekit = (sensor: string, track: boolean) => `
     localParticipant={publishData:async()=>{}}
     on(key,fn){this.callbacks[key]=fn}
     async connect(){
+      // A test sends what the live services would: a committed change of the place.
+      addEventListener("fixture-state",e=>this.callbacks.DataReceived(new TextEncoder().encode(JSON.stringify(e.detail)),{identity:"worker:fixture"},null,"state"))
       if (!${track}) return
       const person={identity:"sensor:${sensor}"}
       this.remoteParticipants.set(person.identity,person)
@@ -194,7 +196,7 @@ export async function place(page: Page, { track = false, stopped = false } = {})
       });
     return route.fulfill({ json: state.scene });
   });
-  return { state, sensor, scans, events, now, iso };
+  return { state, sensor, scans, now, iso };
 }
 
 export const progress = (step: Step, fraction: number | null = null, extra = {}): Progress => ({

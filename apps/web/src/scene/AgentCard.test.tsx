@@ -5,6 +5,16 @@ import { AgentCard } from "./AgentCard";
 import { sceneBase } from "./api";
 import { useSettings } from "@/state/settings";
 
+const off = {
+  options: ["ours", "claude", "computer"].map((route) => ({
+    route,
+    available: false,
+    reason: "not_offered",
+    consentVersion: 1,
+    consented: false,
+  })),
+};
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -38,7 +48,11 @@ test("one agent card shows the ratchet and queues an authenticated nudge", async
     ],
   };
   const request = vi.fn((url: string) =>
-    Promise.resolve(Response.json(url === base + "/enabled" ? { enabled: true } : status)),
+    Promise.resolve(
+      Response.json(
+        url === base + "/options" ? off : url === base + "/enabled" ? { enabled: true } : status,
+      ),
+    ),
   );
   vi.stubGlobal("fetch", request);
   render(<AgentCard id="desk" />);
@@ -87,6 +101,7 @@ test("an off agent with no model asks first; Build records a Simulator yes, then
   const status = { agentEnabled: false, tasks: [], steps: [], versions: [] };
   let enabled = false;
   const request = vi.fn((url: string, init?: RequestInit) => {
+    if (url === base + "/options") return Promise.resolve(Response.json(off));
     if (url === base + "/enabled") {
       if (init?.method === "PUT") enabled = true;
       return Promise.resolve(Response.json({ enabled }));
@@ -97,6 +112,8 @@ test("an off agent with no model asks first; Build records a Simulator yes, then
   vi.stubGlobal("fetch", request);
   render(<AgentCard id="desk" />);
   const build = await screen.findByRole("button", { name: "Build" });
+  expect(screen.queryByText("WorldOps")).toBeNull();
+  expect(request.mock.calls.some(([url]) => url.endsWith("/runs"))).toBe(false);
   // One way to say yes, and it is the one that says what the AI does.
   expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
   fireEvent.click(build);

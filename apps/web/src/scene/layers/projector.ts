@@ -104,7 +104,7 @@ export function samples(geometry: T.BufferGeometry, matrix?: T.Matrix4, max = 48
  * Whether the photo's view can reach a ball at all. Most cells of a place are nowhere near
  * most photos, and this answers those without scoring a single sample.
  */
-export function reaches(photo: Photo, centre: T.Vector3, radius: number) {
+export function reaches(photo: Pick<Photo, "view" | "k">, centre: T.Vector3, radius: number) {
   c.copy(centre).applyMatrix4(photo.view);
   const z = -c.z;
   if (z + radius < NEAR || z - radius > FAR) return false;
@@ -131,25 +131,39 @@ export function column(photo: Photo, s: Samples) {
   return out;
 }
 
+/** A photo must put this much more detail on a point to take it from one shown there. */
+export const BETTER = 1.4;
+/** Least gain worth a change, in doublings of detail averaged over the samples. */
+const WORTH = 0.02;
+
 /**
  * Pick at most `k` photos for one cell, greedily: each pick adds the most
  * log-detail over the samples, beyond what earlier picks already give there.
  * A coarser photo of a point some pick already shows sharper adds nothing, so
  * it can never displace that pick: detail at a point only goes up.
+ *
+ * `held` are the photos the cell shows now. Two photos of one place never match
+ * exactly (light, exposure, a centimetre of tracking), so each change is seen.
+ * One that is only slightly sharper does not get to make it.
  */
-export function choose(columns: Map<string, Float32Array>, k: number) {
+export function choose(
+  columns: Map<string, Float32Array>,
+  k: number,
+  held: ReadonlySet<string> = new Set(),
+) {
   const first = columns.values().next().value;
   if (!first) return [];
   const best = new Float32Array(first.length);
   const picked: string[] = [];
   const left = new Map(columns);
   while (picked.length < k && left.size) {
-    let top = 1e-3;
+    let top = held.size ? WORTH * first.length : 1e-3;
     let pick: string | undefined;
     for (const [id, values] of left) {
+      const worth = held.has(id) ? BETTER : 1;
       let gain = 0;
       for (let i = 0; i < values.length; i++) {
-        const v = values[i] ?? 0;
+        const v = (values[i] ?? 0) * worth;
         const b = best[i] ?? 0;
         if (v > b) gain += Math.log2(1 + v) - Math.log2(1 + b);
       }
@@ -160,7 +174,9 @@ export function choose(columns: Map<string, Float32Array>, k: number) {
     }
     if (pick === undefined) break;
     const values = left.get(pick) ?? new Float32Array(0);
-    for (let i = 0; i < values.length; i++) best[i] = Math.max(best[i] ?? 0, values[i] ?? 0);
+    const worth = held.has(pick) ? BETTER : 1;
+    for (let i = 0; i < values.length; i++)
+      best[i] = Math.max(best[i] ?? 0, (values[i] ?? 0) * worth);
     left.delete(pick);
     picked.push(pick);
   }

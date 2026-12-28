@@ -118,6 +118,12 @@ class ProcessCaptureTests(unittest.TestCase):
     def response(self, body, returncode=0):
         return subprocess.CompletedProcess([], returncode, json.dumps(body), "")
 
+    def assert_reads_with_the_key(self, call):
+        argv = call.args[0]
+        self.assertNotIn("--request", argv)
+        self.assertEqual(argv[argv.index("--header") + 1], "@-")
+        self.assertEqual(call.kwargs["input"], f"Authorization: Bearer {self.env['API_WRITE_TOKEN']}\n")
+
     def test_invalid_inputs_fail_in_first_step_without_requests(self):
         for key, value in (
             ("CAPTURE_ID", "$(touch injected); not-a-uuid"),
@@ -130,18 +136,17 @@ class ProcessCaptureTests(unittest.TestCase):
                 self.assertNotEqual(code, 0)
                 self.assertEqual(calls, [])
 
-    def test_dry_run_reads_only_even_when_not_eligible_and_without_token(self):
-        self.env.update(DRY_RUN="true", API_WRITE_TOKEN="")
+    def test_dry_run_reads_only_even_when_not_eligible(self):
+        self.env.update(DRY_RUN="true")
         self.capture.update(status="awaiting-files", files=[])
         code, calls, output, summary = self.execute(self.steps[-1], [self.response(self.capture)])
         self.assertEqual(code, 0)
         self.assertEqual(len(calls), 1)
-        self.assertNotIn("--header", calls[0].args[0])
-        self.assertIsNone(calls[0].kwargs.get("input"))
+        self.assert_reads_with_the_key(calls[0])
         self.assertIn("pumpkin | kind: photos | status: awaiting-files", output)
         self.assertIn("none (dry run; no POST)", summary)
 
-    def test_queue_matches_api_body_and_public_follow_urls(self):
+    def test_queue_matches_api_body_and_follow_urls(self):
         self.env["API_BASE_URL"] = "https://example.invalid/"
         # A capture status alone is not a blocker in create_job, including a stale
         # in-progress status after cancellation. Only active job statuses block.
@@ -157,8 +162,7 @@ class ProcessCaptureTests(unittest.TestCase):
             self.assertIn("--fail-with-body", call.args[0])
             for argument in call.args[0]:
                 self.assertNotIn(self.env["API_WRITE_TOKEN"], argument)
-        self.assertNotIn("--header", calls[0].args[0])
-        self.assertIsNone(calls[0].kwargs.get("input"))
+        self.assert_reads_with_the_key(calls[0])
         argv = calls[1].args[0]
         self.assertEqual(argv[-1], f"https://example.invalid/api/v1/captures/{CAPTURE_ID}/process")
         self.assertEqual(argv[argv.index("--request") + 1], "POST")
@@ -181,11 +185,15 @@ class ProcessCaptureTests(unittest.TestCase):
                 self.assertNotEqual(code, 0)
                 self.assertEqual(len(calls), 1)
 
-    def test_missing_token_refuses_post(self):
+    def test_missing_token_makes_no_request(self):
+        # Production answers no read without a key either (SCAN_LOCKDOWN=full).
         self.env["API_WRITE_TOKEN"] = ""
-        code, calls, _, _ = self.execute(self.steps[-1], [self.response(self.capture)])
-        self.assertIn("API_WRITE_TOKEN is not set", code)
-        self.assertEqual(len(calls), 1)
+        for dry_run in ("true", "false"):
+            with self.subTest(dry_run=dry_run):
+                self.env["DRY_RUN"] = dry_run
+                code, calls, _, _ = self.execute(self.steps[-1])
+                self.assertIn("API_WRITE_TOKEN is not set", code)
+                self.assertEqual(calls, [])
 
     def test_http_failure_stops_without_retry_or_success_summary(self):
         for responses in (

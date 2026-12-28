@@ -142,10 +142,21 @@ _BRIDGE_MANAGEMENT = [
     ("POST", _SCENE + "/tapo/device"),
 ]
 _CALIBRATE = ("PUT", _SCENE + "/sensors/{sensor_id}/calibration")
-_OWNER_ONLY = _compile(_BRIDGE_MANAGEMENT)
+_RUNS = _SCENE + "/agent/runs"
+_RUN = _RUNS + "/{run_id}"
+_RUN_OWNER = [
+    ("GET", _SCENE + "/agent/options"),
+    ("GET", _RUNS),
+    ("POST", _RUNS),
+    ("GET", _RUN),
+    ("DELETE", _RUN),
+    ("POST", _RUN + "/terminal"),
+]
+_OWNER_ONLY = _compile([*_BRIDGE_MANAGEMENT, *_RUN_OWNER])
 _PLACEMENT = _compile([_CALIBRATE])
 
 CUSTOMER_ROUTES = [
+    *_RUN_OWNER,
     *_BRIDGE_MANAGEMENT,
     _CALIBRATE,
     ("GET", V1 + "/me"),
@@ -171,6 +182,10 @@ CUSTOMER_ROUTES = [
     ("GET", _SCENE + "/events"),
     ("GET", _SCENE + "/elements"),
     ("GET", _SCENE + "/activity"),
+    ("GET", _SCENE + "/alerts"),
+    ("POST", _SCENE + "/alerts"),
+    ("PATCH", _SCENE + "/alerts/{alert_id}"),
+    ("DELETE", _SCENE + "/alerts/{alert_id}"),
     ("GET", _SCENE + "/history"),
     ("GET", _SCENE + "/chunks"),
     ("GET", _SCENE + "/sensors"),
@@ -183,7 +198,15 @@ CUSTOMER_ROUTES = [
     ("POST", _SCAN + "/improve"),
     ("DELETE", _SCENE + "/scans/{scan_id}"),
     ("POST", _SCENE + "/scans/{scan_id}/restore"),
+    # "New place" and its phone code. A code names no place in the path, so redeeming one
+    # checks the owner itself (places.redeem_pairing).
+    ("POST", V1 + "/places/pairing"),
+    ("POST", V1 + "/places/pairing/redeem"),
+    ("POST", _PLACE + "/pairing"),
+    ("POST", _PLACE + "/observations"),
     ("GET", _PLACE + "/scenes"),
+    ("POST", _PLACE + "/scenes/{group}/pose"),
+    ("POST", _PLACE + "/placements/{batch}/undo"),
     ("GET", _PLACE + "/lod"),
     ("PATCH", _PLACE),
     ("DELETE", _PLACE),
@@ -302,6 +325,10 @@ BROWSER_ROUTES = [
     ("GET", _SCENE),
     ("PATCH", _SCENE),
     ("GET", _SCENE + "/activity"),
+    ("GET", _SCENE + "/alerts"),
+    ("POST", _SCENE + "/alerts"),
+    ("PATCH", _SCENE + "/alerts/{alert_id}"),
+    ("DELETE", _SCENE + "/alerts/{alert_id}"),
     ("GET", _SCENE + "/history"),
     ("GET", _SCENE + "/chunks"),
     ("POST", _SCENE + "/build"),
@@ -369,7 +396,13 @@ _LIVE = [
     ),
     ("DELETE", _SCENE + "/{rest:path}"),
 ]
-SERVICE_SCOPES = {"live": _compile(_LIVE)}
+_RUNNER = [
+    ("POST", _RUN + "/claim"),
+    ("POST", _RUN + "/charges"),
+    ("PATCH", _RUN + "/charges/{charge_id}"),
+    ("POST", _RUN + "/state"),
+]
+SERVICE_SCOPES = {"live": _compile(_LIVE), "agent-runner": _compile(_RUNNER)}
 
 #: Path slots that name a row with an owner, and how to find it.
 _UUID_SLOTS = ("scene_id", "place_id", "scan_id", "capture_id", "site_id", "job_id", "asset_id")
@@ -528,15 +561,19 @@ def _admit(request: Request, settings: Settings, db: Session) -> None:
 
 
 def service_keys(settings: Settings) -> dict[str, str]:
-    """name -> sha256 hex, from API_SERVICE_KEYS="live=<sha256>,other=<sha256>"."""
+    """name -> sha256 hex, from API_SERVICE_KEYS="live=<sha256>,other=<sha256>", and the
+    cloud runner's own setting."""
     pairs = (
         item.split("=", 1) for item in (settings.api_service_keys or "").split(",") if "=" in item
     )
-    return {name.strip(): digest.strip().lower() for name, digest in pairs}
+    keys = {name.strip(): digest.strip().lower() for name, digest in pairs}
+    if settings.agent_runner_key_sha256:
+        keys["agent-runner"] = settings.agent_runner_key_sha256.strip().lower()
+    return keys
 
 
 def service_of(settings: Settings, supplied: str) -> str | None:
-    if not settings.api_service_keys or len(supplied) < 32:
+    if len(supplied) < 32:
         return None
     mine = hashlib.sha256(supplied.encode()).hexdigest()
     for name, digest in service_keys(settings).items():

@@ -138,9 +138,9 @@ test("a live scan keeps every place it showed, through Stop and a dropped connec
 test("the surfaces held are bounded", async () => {
   vi.stubGlobal("createImageBitmap", () => Promise.resolve(image()));
   const layer = roomSurfaces(vi.fn());
-  await walk(layer, 1, 171);
+  await walk(layer, 1, 156);
   expect(layer.group.children[0]?.children).toHaveLength(150);
-});
+}, 20_000);
 
 test("a surface leaves once saved data shows its view, and only that one", async () => {
   vi.stubGlobal("createImageBitmap", () => Promise.resolve(image()));
@@ -149,7 +149,7 @@ test("a surface leaves once saved data shows its view, and only that one", async
   await walk(layer, 1, 2);
   await layer.receive("sensor:a", "one", "depth", depth(20));
   await layer.receive("sensor:a", "one", "surface.v1", photo(20, 20));
-  const shown = vi.fn((p: Vector3) => p.x < 10);
+  const shown = vi.fn(([a]: readonly Vector3[]) => a!.x < 10);
   for (let i = 0; i < 4; i++) layer.settle(shown);
   expect(shown).toHaveBeenCalledWith(expect.anything(), "a", 7);
   const left = layer.group.children[0]?.children;

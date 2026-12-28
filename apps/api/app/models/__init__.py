@@ -8,6 +8,7 @@ from app.models.account import (
     UsageEvent,
 )
 from app.models.agent_consent import AgentConsent
+from app.models.agent_run import AgentCharge, AgentCredit, AgentRun
 from app.models.agent_step import AgentStep
 from app.models.ask import AskRun, ScanEntity
 from app.models.asset import Asset
@@ -87,7 +88,10 @@ __all__ = [
     "FOUNDER_ACCOUNT_ID",
     "AccessLog",
     "Account",
+    "AgentCharge",
     "AgentConsent",
+    "AgentCredit",
+    "AgentRun",
     "AgentStep",
     "Artifact",
     "ArtifactKind",

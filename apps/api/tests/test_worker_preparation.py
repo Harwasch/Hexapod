@@ -416,4 +416,5 @@ def test_model_progress_tracks_commands_across_log_and_checkpoint(
     path.write_text("")
     JobSupervisor._report_running(db, step, tmp_path, state)
     assert step.metrics["modelPhase"] == "materials"
-    assert db.commit.call_count == 3
+    # One for each of the three phases, and one for the stage's clock (`metrics.phases`).
+    assert db.commit.call_count == 4

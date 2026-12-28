@@ -28,6 +28,12 @@ stages:
       min_turn_deg: 5.0
       # Every LiDAR frame, not only those of the kept photos, for the quick build.
       lidar_between: true
+      threads: 8
+    gpu:
+      # Decoding a 4K movie took the worker's own small machine two minutes. This one
+      # takes the scan straight from storage, so it never passes through the worker.
+      tier: cpu4
+      preemptible: false
 
   - id: pose
     impl: colmap
@@ -36,14 +42,19 @@ stages:
       arkit_refine: true
       arkit_shared_lens: true
       colmap: "4.2"
+      # `cpu4` is four cores with two threads each. `pairs: tracked` would halve the solve
+      # again, but one finished model made with it fitted the LiDAR less well: not yet.
+      threads: 8
     gpu:
       tier: cpu4
       preemptible: false
 
   - id: quick
     # A first model within minutes, shown in the place until the full one replaces it: the
-    # surface comes from the phone's LiDAR, so there is no photo depth to wait for.
+    # surface comes from the phone's LiDAR, so there is no photo depth to wait for. It uses
+    # the phone's own cameras and runs beside the solve and the mesh: neither waits for it.
     impl: quick_mesh_lods
+    beside: normalize
     params:
       enabled: true
       backend: openmvs
@@ -59,7 +70,11 @@ stages:
       fine_triangles: 1000000
       fine_texture: 4096
     gpu:
-      tier: l4
+      # It only paints. The second try is on the machine it always ran on.
+      tier: cpu8
+      fallback: l4
+      # It takes 3 to 8 minutes. One that ran out of memory was restarted for hours.
+      max_minutes: 40
       preemptible: false
 
   - id: mesh

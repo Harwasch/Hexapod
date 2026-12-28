@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -151,6 +151,38 @@ class Sensor(UUIDPrimaryKeyMixin, Base):
     retired: Mapped[bool] = mapped_column(default=False)
     calibration_version: Mapped[int] = mapped_column(default=0)
     device_hash: Mapped[str | None] = mapped_column(String(64))
+
+
+class SensorPresence(Base):
+    """A stretch of time a camera was in its room (app/services/presence.py)."""
+
+    __tablename__ = "sensor_presence"
+    sensor_id: Mapped[UUID] = mapped_column(
+        ForeignKey("scene_sensors.id", ondelete="CASCADE"), primary_key=True
+    )
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    ended_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class SceneAlert(UUIDPrimaryKeyMixin, Base):
+    """Something the owner wants marked every time a camera sees it, in their words."""
+
+    __tablename__ = "scene_alerts"
+    scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"), index=True)
+    text: Mapped[str] = mapped_column(String(120))
+    notify: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AlertChecks(Base):
+    """How many times a place's cameras were checked on one UTC day, for the daily cap."""
+
+    __tablename__ = "alert_checks"
+    scene_id: Mapped[UUID] = mapped_column(
+        ForeignKey("scenes.id", ondelete="CASCADE"), primary_key=True
+    )
+    day: Mapped[date] = mapped_column(primary_key=True)
+    checks: Mapped[int]
 
 
 class Calibration(Base):

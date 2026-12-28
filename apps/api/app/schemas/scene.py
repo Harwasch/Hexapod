@@ -8,6 +8,7 @@ from pydantic import (
     Field,
     FiniteFloat,
     StrictBool,
+    StringConstraints,
 )
 
 from app.schemas.base import CamelModel
@@ -553,6 +554,7 @@ ProgressStep = Literal[
     "preparing", "uploading", "aligning", "meshing", "texturing", "ready", "failed"
 ]
 FailedStep = Literal["uploading", "aligning", "meshing", "texturing"]
+BuildStage = Literal["aligning", "first", "final"]
 
 
 class StepProgress(CamelModel):
@@ -566,6 +568,15 @@ class StepProgress(CamelModel):
     # Short words for a failure ("Upload failed", "Alignment failed", ...).
     error: str | None = None
     updated_at: AwareDatetime
+    # A build's own stages, in order, and the one running. `step` stays for older phones.
+    stages: list[BuildStage] | None = None
+    stage: BuildStage | None = None
+    # 0-1 within `stage`, and the seconds it has left; null when no past build tells.
+    stage_fraction: float | None = Field(default=None, ge=0, le=1)
+    remaining_s: int | None = Field(default=None, ge=0)
+    # waiting: no worker has it yet. slow: over twice its forecast. restarting: its
+    # worker went away and another takes over.
+    pace: Literal["waiting", "running", "slow", "restarting"] | None = None
 
 
 class ScanProgress(StepProgress):
@@ -621,6 +632,59 @@ class ActivitySpan(CamelModel):
     end: AwareDatetime
 
 
+class SensorActivity(CamelModel):
+    """When one camera was on. A phone's times are its scans."""
+
+    id: UUID
+    spans: list[ActivitySpan]
+
+
 class Activity(CamelModel):
     spans: list[ActivitySpan]
     last_change_at: AwareDatetime | None
+    sensors: list[SensorActivity]
+
+
+AlertText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
+
+
+class AlertCreate(CamelModel):
+    text: AlertText
+    notify: StrictBool = True
+
+
+class AlertUpdate(CamelModel):
+    text: AlertText | None = None
+    notify: StrictBool | None = None
+
+
+class AlertRead(CamelModel):
+    id: UUID
+    text: str
+    notify: bool
+    created_at: AwareDatetime
+
+
+class Alerts(CamelModel):
+    """`available`: this place's cameras are checked at all (LIVE_ALERTS)."""
+
+    available: bool
+    alerts: list[AlertRead]
+
+
+class AlertFrame(CamelModel):
+    at: AwareDatetime
+    # A still no wider than 768 px. The JPEG is about 60 KB.
+    jpeg_base64: str = Field(min_length=4, max_length=400_000)
+
+
+class AlertCheck(CamelModel):
+    """One change of a camera's view: stills in order, the first from just before it."""
+
+    sensor_id: UUID
+    frames: list[AlertFrame] = Field(min_length=2, max_length=8)
+
+
+class AlertHit(CamelModel):
+    event: EventCreate
+    revision: RevisionRead
