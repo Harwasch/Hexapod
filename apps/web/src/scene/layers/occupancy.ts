@@ -61,8 +61,11 @@ export function occupancy(size = SIZE) {
     },
     /** Whether surface is within about a cube of this point. */
     near: (p: T.Vector3) => near(at(p.x), at(p.y), at(p.z)),
-    /** Whether surface stands in for all of this triangle: right there, looser along its normal. */
-    covers: (a: T.Vector3, b: T.Vector3, c: T.Vector3): boolean => {
+    /**
+     * Whether surface stands in for all of this triangle: right there, looser along its normal,
+     * and reaches `margin` metres past it.
+     */
+    covers: (a: T.Vector3, b: T.Vector3, c: T.Vector3, margin = 0): boolean => {
       normal
         .subVectors(b, a)
         .cross(edge.subVectors(c, a))
@@ -78,7 +81,11 @@ export function occupancy(size = SIZE) {
         return false;
       };
       if (!stands(middle)) return false;
-      return [a, b, c].every((corner) => stands(probe.copy(corner).lerp(middle, 0.3)));
+      return [a, b, c].every((corner) => {
+        if (!margin) return stands(probe.copy(corner).lerp(middle, 0.3));
+        probe.subVectors(corner, middle);
+        return stands(probe.setLength(probe.length() + margin).add(middle));
+      });
     },
   };
   return api;

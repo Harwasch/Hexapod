@@ -18,6 +18,7 @@ import {
   type Samples,
 } from "./projector";
 import type { Look } from "./occupancy";
+import { OVERLAP } from "./surfaces";
 import { projected, SLOTS, type Slot } from "./projected";
 import {
   buildCoverage,
@@ -981,7 +982,7 @@ function realWith(context: Context, past = false) {
     },
     shows(triangle, sensor, head) {
       if (build && head < build.builtThrough("mesh:" + sensor)) return true;
-      return shape.drawn?.covers(...triangle) ?? false;
+      return shape.drawn?.covers(...triangle, OVERLAP) ?? false;
     },
     shown: () => (shape.drawn?.revision ?? 0) + coveredCount,
     leave(id) {

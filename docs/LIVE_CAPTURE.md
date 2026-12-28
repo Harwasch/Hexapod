@@ -90,7 +90,8 @@ a real 68 s scan 107 of 858 updates took away more than half of what the batch h
 
 - Replaced surface leaves triangle by triangle, only where newer surface stands (`occupancy.ts`), or where the phone
   has since seen past it (`seesPast`). What is left goes once the build shows it.
-- The instant pictures (80 x 60 depths) fill only what nothing else shows, and are drawn 12 cm behind real surface.
+- The instant pictures (80 x 60 depths) fill only what nothing else shows, and are drawn 12 cm behind real surface and reach 8 cm
+  under it, so no crack shows.
 - The same pictures colour the LiDAR surface until a saved photo of it arrives, so it is not grey first.
 - A photo gives way only to one with 1.4 times its detail there, and the change is a half-second cross-fade.
 - While a scan arrives the picture does not go back to full resolution in every short pause (`stage.ts`).

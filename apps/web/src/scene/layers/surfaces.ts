@@ -49,6 +49,8 @@ const TURN = Math.cos((6 * Math.PI) / 180 / 2);
  * nothing else shows, and are drawn this far behind where they are: real surface wins.
  */
 const BEHIND = 0.12;
+/** They reach this far under what is there already, so that no crack shows between them. */
+export const OVERLAP = 0.08;
 /** Fewer new triangles than this are not worth a surface. */
 const FEW = 60;
 /** Least time between two checks of what can go, ms. */
@@ -264,7 +266,7 @@ export function roomSurfaces(
         probe.applyMatrix4(world);
         const seen = head();
         const left = trim(probe, (a, b, c) => {
-          return filled.covers(a, b, c) || !!shownNow?.([a, b, c], sensor, seen);
+          return filled.covers(a, b, c, OVERLAP) || !!shownNow?.([a, b, c], sensor, seen);
         });
         if (left < FEW) {
           bitmap.close();
