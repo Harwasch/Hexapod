@@ -29,13 +29,24 @@ from typing import Protocol
 
 from artifacts import ArtifactManifest, ArtifactRef
 from contracts import StepResult
-from errors import CancelRequested, CostCapError, DetachRequested, ResumeError, StopRequested
+from errors import (
+    CancelRequested,
+    CostCapError,
+    DetachRequested,
+    RemoteTimeoutError,
+    ResumeError,
+    StopRequested,
+)
 from plan import Plan, PlannedStage, check_inputs, plan_recipe
 from recipe import Recipe, load_recipe
 from runners import Runner, RunnerSet, StopFlag
 from workdir import Workdir
 
 __all__ = ["RunResult", "StageObserver", "execute", "execute_recipe"]
+
+
+#: What a stage beside the others gets in all: its own tier, then its fallback.
+BESIDE_ATTEMPTS = 2
 
 
 class StageObserver(Protocol):
@@ -80,6 +91,7 @@ def execute(
     skip: Collection[str] = (),
     attempts: Mapping[str, int] | None = None,
     drop: Collection[str] = (),
+    beside_attempts: int = BESIDE_ATTEMPTS,
 ) -> RunResult:
     """Validate, then run every stage in order.
 
@@ -91,6 +103,7 @@ def execute(
     attempt number to record for a stage that is about to run -- A2's `job_steps.attempt`,
     which counts a resumed or preempted stage rather than pretending it ran once. `drop`
     names stages beside the others that are given up on: the run goes on without them.
+    `beside_attempts` is how many attempts such a stage gets, earlier processes' included.
     """
     plan = plan_recipe(recipe)
     check_inputs(recipe, workdir)
@@ -100,7 +113,7 @@ def execute(
     workdir.stages_dir.mkdir(parents=True, exist_ok=True)
     _write_plan(plan, workdir)
     results: dict[str, StepResult] = {}
-    beside = _Beside(workdir, runners, observer, results)
+    beside = _Beside(workdir, runners, observer, results, beside_attempts)
 
     def number(stage: PlannedStage) -> int:
         return (attempts or {}).get(stage.id, 1)
@@ -175,6 +188,9 @@ def _placed(stage: PlannedStage, attempt: int) -> PlannedStage:
 #: How long a stage beside the others has to stop: a poll, and cancelling its call. Under
 #: the worker's `terminate_grace_s`, after which this whole process is killed.
 STOP_S = 12.0
+#: How much longer to wait for one that is just starting a remote call: gone before the
+#: call's id is written down, nobody could find that call to stop it.
+SUBMIT_S = 120.0
 
 
 class _Beside:
@@ -189,7 +205,9 @@ class _Beside:
         runners: RunnerSet,
         observer: StageObserver | None,
         results: dict[str, StepResult],
+        most: int = BESIDE_ATTEMPTS,
     ) -> None:
+        self._most = most
         self._workdir = workdir
         self._runners = runners
         self._observer = observer
@@ -224,10 +242,10 @@ class _Beside:
                 if runner is None:
                     raise
                 return
-            except CostCapError:
+            except (CostCapError, RemoteTimeoutError):
                 return
             except Exception:
-                if attempt > 1 or stage.gpu is None or stage.gpu.fallback is None:
+                if attempt >= self._most or stage.gpu is None or stage.gpu.fallback is None:
                     return
                 attempt += 1
 
@@ -236,8 +254,10 @@ class _Beside:
         for thread, flag in self._running.values():
             if thread.is_alive():
                 flag.set(why)
-        for thread, _ in self._running.values():
+        for thread, flag in self._running.values():
             thread.join(STOP_S)
+            if thread.is_alive() and flag.settled(SUBMIT_S):
+                thread.join(STOP_S)
 
 
 def execute_recipe(

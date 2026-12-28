@@ -73,6 +73,8 @@ stages:
       # It only paints. The second try is on the machine it always ran on.
       tier: cpu8
       fallback: l4
+      # It takes 3 to 8 minutes. One that ran out of memory was restarted for hours.
+      max_minutes: 40
       preemptible: false
 
   - id: mesh

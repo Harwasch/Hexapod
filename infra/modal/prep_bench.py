@@ -16,6 +16,7 @@ camera position or model of the scan leaves Modal.
 import json
 import sqlite3
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -41,6 +42,7 @@ PHOTOS = {"max_frames": 350, "min_move_m": 0.05, "min_turn_deg": 5.0}
 
 def _prepare(upload, segments, cores, threads, pairs):
     sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
+    import importlib
     import os
     import subprocess
     from concurrent.futures import ThreadPoolExecutor
@@ -50,13 +52,17 @@ def _prepare(upload, segments, cores, threads, pairs):
     import arkit_ingest
     import tracked_pairs
 
+    # Undoes the last run's `every` in a warm container.
+    importlib.reload(tracked_pairs)
     if pairs == "every":
 
         def every(frames):
             return [(i, j) for i in range(len(frames)) for j in range(i + 1, len(frames))]
 
         tracked_pairs.tracked_pairs = every
-    root = Path("/tmp/prep")
+    # Its own for each run: a warm container keeps its disk.
+    held = tempfile.TemporaryDirectory(prefix="prep-")
+    root = Path(held.name)
     steps = []
 
     class Context:
@@ -132,6 +138,7 @@ def _prepare(upload, segments, cores, threads, pairs):
         counted = "SELECT count(*), sum(rows >= 15), sum(rows) FROM two_view_geometries"
         tried, held, matches = db.execute(counted).fetchone()
     poses = json.loads((root / "pose/out/poses/poses.json").read_text())
+    held.cleanup()
     return {
         "run": f"{cores}:{threads}:{pairs}",
         "steps": steps,

@@ -43,7 +43,7 @@ def photo(path: Path, row: dict[str, Any], fault: str = "") -> bytes:
     return data
 
 
-def run(root: Path, fault: str = "", video: bool = False) -> tuple[Path, str, bytes]:
+def run(root: Path, fault: str = "", video: bool = False, **extra: Any) -> tuple[Path, str, bytes]:
     root.mkdir()
     work = Workdir.create(root / "run")
     upload = work.input_path("upload")
@@ -91,7 +91,7 @@ def run(root: Path, fault: str = "", video: bool = False) -> tuple[Path, str, by
                 first = jpeg
         if fault == "duplicate":
             photo(live / "another.hexphoto", rows[1])
-    params: dict[str, Any] = {"capture_bundle": True, "max_frames": 130}
+    params: dict[str, Any] = {"capture_bundle": True, "max_frames": 130, **extra}
     if fault == "focus":
         params["focus"] = {"center": [5, 0, 0], "radiusM": 10}
     recipe = make_recipe(
@@ -129,7 +129,12 @@ def test_switch_off_matches_legacy_outputs(tmp_path: Path, monkeypatch: pytest.M
     off, log, _ = run(tmp_path / "off", video=True)
     assert tree(old) == tree(off)
     assert "video" in log and "disabled" in log
+    # The stage may run where the worker's environment is not.
+    told, log, _ = run(tmp_path / "told", phone_photos=True)
+    assert "phone photos" in log and tree(told) != tree(off)
     monkeypatch.setenv("HEX_PHONE_PHOTOS", "1")
+    refused, _, _ = run(tmp_path / "refused", video=True, phone_photos=False)
+    assert tree(refused) == tree(off)
     missing, _, _ = run(tmp_path / "missing", "absent", video=True)
     assert tree(old) == tree(missing)
 

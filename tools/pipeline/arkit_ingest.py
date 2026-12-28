@@ -54,7 +54,10 @@ def _phone_photos(ctx: StageContext, capture: bundle.Bundle, frames: Path) -> li
     if ctx.recipe != "photo-mesh" or capture.manifest["version"] != 1:
         ctx.log("normalize: video (not a v1 photo-mesh scan)")
         return None
-    if os.getenv("HEX_PHONE_PHOTOS") != "1":
+    # The worker says so in the stage's parameters: this may run on a machine that does not
+    # have the worker's environment.
+    allowed = ctx.param("phone_photos", None)
+    if not (os.getenv("HEX_PHONE_PHOTOS") == "1" if allowed is None else allowed):
         ctx.log("normalize: video (phone photos disabled)")
         return None
     try:

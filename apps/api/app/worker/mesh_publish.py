@@ -84,6 +84,10 @@ def publish_quick(
     scan = live_build.scan_of(db, capture_id)
     if scan is None or scan.sensor_id is None:
         return None
+    from app.api.v1.scenes import scene
+
+    # What the place shows is only settled once nobody else can be publishing into it.
+    scene(db, scan.scene_id, lock=True)
     rounds = live_build.capture_of(db, scan.id)
     now = utcnow()
     for element in visible_elements(

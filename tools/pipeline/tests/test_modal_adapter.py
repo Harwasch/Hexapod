@@ -721,3 +721,29 @@ def test_mesh_routes_to_its_own_image_with_l4_accounting() -> None:
     handle = adapter.submit(replace(request(), impl="textured_mesh"))
     assert asked == ["mesh_l4"]
     assert handle.tier == "l4"
+
+
+def test_a_client_that_cannot_ask_says_nothing_about_the_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Called failed, it would be forgotten and a second call started next to it."""
+    call = FakeCall(raises=modal_exception("ConnectionError")("no route"))
+    adapter, handle, _ = adapter_over(call)
+    assert adapter.poll(handle).state == "running"
+    call._raises, call._outcome = None, {"metrics": {}, "summary": "done"}
+    assert adapter.poll(handle).state == "succeeded"
+    # Given up on after a while, and cancelled as far as that is possible.
+    call = FakeCall(raises=modal_exception("ConnectionError")("no route"))
+    adapter, handle, _ = adapter_over(call)
+    monkeypatch.setattr("modal_adapter.UNREACHABLE_S", 0.0)
+    assert adapter.poll(handle).state == "failed"
+    assert call.cancelled_with == {"terminate_containers": True}
+
+
+def test_an_unread_log_is_no_evidence_of_a_start() -> None:
+    call = FakeCall(raises=TimeoutError())
+    adapter, handle, _ = adapter_over(call)
+    assert adapter.poll(handle).assumed
+    call.logs = FakeLogs([FakeEntry("run_stage: gsplat for stage 'train', attempt 1")])
+    adapter.logs(handle)
+    assert not adapter.poll(handle).assumed

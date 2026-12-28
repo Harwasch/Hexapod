@@ -9,6 +9,7 @@ import json
 import threading
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,12 +17,28 @@ import pytest
 import arkit_ingest
 import mesh_lods
 import sfm
-from cloud import CloudRunner, Placement
+from cloud import (
+    CALL_BOOK,
+    AttemptLedger,
+    CallBook,
+    CallRecord,
+    CloudRunner,
+    Placement,
+    Poll,
+    RemoteHandle,
+)
 from conftest import make_recipe, seeded_workdir
 from contracts import StepResult
-from errors import CancelRequested, PipelineError, RecipeError, UnresolvedArtifactError
+from errors import (
+    CancelRequested,
+    PipelineError,
+    RecipeError,
+    RemoteTimeoutError,
+    UnresolvedArtifactError,
+)
 from executor import RunResult, execute
 from plan import PlannedStage, plan_recipe
+from providers import Rate
 from recipe import load_recipe
 from runners import Runner, RunnerSet, StopFlag, StubRunner
 from workdir import Workdir
@@ -187,3 +204,112 @@ def test_without_solved_cameras_it_uses_the_phones(
     monkeypatch.setattr(mesh_lods, "build", build)
     mesh_lods.quick(ctx)
     assert seen == [count]
+
+
+def test_no_call_is_started_after_a_stop_and_one_being_started_is_waited_for() -> None:
+    flag = StopFlag()
+    starting, go = threading.Event(), threading.Event()
+
+    def submit() -> None:
+        with flag.submitting():
+            starting.set()
+            assert go.wait(10)
+
+    thread = threading.Thread(target=submit)
+    thread.start()
+    assert starting.wait(10)
+    flag.set(CancelRequested())
+    assert not flag.settled(0.05)
+    go.set()
+    assert flag.settled(10)
+    thread.join()
+    with pytest.raises(CancelRequested), flag.submitting():
+        raise AssertionError("started")
+
+
+def test_a_timeout_or_a_spent_allowance_gets_no_second_try(tmp_path: Path) -> None:
+    gpu = Together(lets_go="quick", fails=2, mesh_waits=1)
+    run(tmp_path / "one", gpu, beside_attempts=1)
+    assert [entry[1] for entry in gpu.ran if entry[0] == "quick"] == [1]
+
+    class Late(Together):
+        def run(self, stage: PlannedStage, workdir: Workdir, attempt: int = 1) -> StepResult:
+            try:
+                return super().run(stage, workdir, attempt)
+            except PipelineError as error:
+                raise RemoteTimeoutError("r", stage.id, "i", "p", "late") from error
+
+    late = Late(lets_go="quick", fails=2, mesh_waits=1)
+    run(tmp_path / "two", late)
+    assert [entry[1] for entry in late.ran if entry[0] == "quick"] == [1]
+
+
+def test_the_cap_counts_a_call_once_while_it_ends(tmp_path: Path) -> None:
+    """Read between a call's end and its ledger, its cost was missing or there twice."""
+
+    class Adapter:
+        name, interruptible = "x", False
+
+        def rate(self, tier: str) -> Rate:
+            return Rate(usd_per_hour=3600.0, source="test")
+
+    adapter = Adapter()
+    runner = CloudRunner(Placement.of(adapter), None, cost_cap_usd=100.0)  # type: ignore[arg-type]
+    other = runner.beside(StopFlag())
+    work = Workdir.create(tmp_path / "run")
+
+    def context(stage: str) -> Any:
+        work.stage_dir(stage).mkdir(parents=True)
+        return SimpleNamespace(
+            stage_id=stage,
+            attempts_path=work.attempts_path(stage),
+            attempt=1,
+            recipe="r",
+            log=lambda line: None,
+        )
+
+    mine, theirs = context("pose"), context("quick")
+    seen: set[float] = set()
+    ended = threading.Event()
+
+    def ends() -> None:
+        for n in range(200):
+            other._running_usd["quick"] = 1.0
+            done = Poll(state="succeeded", billed_s=1.0)
+            other._record(adapter, theirs, "l4", done, AttemptLedger(), call=str(n))  # type: ignore[arg-type]
+        ended.set()
+
+    other._running_usd["quick"] = 1.0
+    thread = threading.Thread(target=ends)
+    thread.start()
+    while not ended.is_set():
+        seen.add(round(runner._spent(mine), 6))
+    thread.join()
+    assert 0.0 not in seen
+    assert runner._spent(mine) == pytest.approx(1.0)
+
+
+def test_a_call_that_would_not_be_cancelled_is_kept_and_never_picked_up(tmp_path: Path) -> None:
+    class Adapter:
+        name, interruptible, refuses = "x", False, True
+
+        def cancel(self, handle: RemoteHandle) -> None:
+            if self.refuses:
+                raise OSError("no answer")
+
+    adapter = Adapter()
+    runner = CloudRunner(Placement.of(adapter), None)  # type: ignore[arg-type]
+    work = Workdir.create(tmp_path / "run")
+    path = work.stage_dir("mesh") / CALL_BOOK
+    record = CallRecord(RemoteHandle(id="c1", provider="x", tier="l4"), 0.0, 1, None)
+    CallBook(path).put("", record)
+    assert runner.reap(work, keep=None) == []
+    book = CallBook.read(path)
+    assert [r.handle.id for r in book.calls.values()] == ["c1"]
+    assert book.idle and "" not in book.calls
+    # The stage's own call beside it is left alone; the stale one is tried again.
+    own = CallRecord(RemoteHandle(id="c2", provider="x", tier="l4"), 0.0, 2, None)
+    book.put("", own)
+    adapter.refuses = False
+    assert runner.reap(work, keep="mesh") == ["c1"]
+    assert list(CallBook.read(path).calls) == [""]

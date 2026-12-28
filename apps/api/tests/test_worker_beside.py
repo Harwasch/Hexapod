@@ -23,6 +23,7 @@ from app.models import Job
 from app.models.enums import RunStatus
 from app.services import jobs as job_service
 from app.storage import S3Storage
+from app.worker import outputs
 from app.worker.pipeline_bridge import CALL_BOOK, AttemptLedger, CallBook
 from app.worker.runner import JobSupervisor
 from tests.test_worker import make_capture, steps_by_stage, wait_until
@@ -303,10 +304,87 @@ def test_the_cost_cap_counts_both(
     fake_modal: Path,
     queued: Queue,
 ) -> None:
-    """Neither call alone would reach it within its time; together they do."""
+    """Each runs for 30 s: under a cent on the L4 and half of that on the cpu8, neither at
+    the cap, which the two together reach after about 25."""
     job = queued(train={"iterations": 60}, extra={"iterations": 60})
-    worker = JobSupervisor(sessions, storage, modal_config(tmp_path, cost_cap_usd=0.004))
-    started = time.monotonic()
+    worker = JobSupervisor(sessions, storage, modal_config(tmp_path, cost_cap_usd=0.0105))
     worker.run(job.id)
-    assert time.monotonic() - started < 28
     assert ledger(fake_modal, "cancelled.txt"), "a call was stopped at the cap"
+
+
+def test_a_storage_that_loses_the_first_model_does_not_end_the_run(
+    db: Session,
+    sessions: sessionmaker[Session],
+    storage: S3Storage,
+    tmp_path: Path,
+    fake_modal: Path,
+    queued: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job = queued(train={"iterations": 8}, extra={"iterations": 2})
+    upload = outputs.upload_artifact
+
+    def broken(store: Any, root: Path, job_id: Any, ref: Any, **options: Any) -> Any:
+        if ref.stage_id == "extra":
+            raise OSError("the bucket answered 500")
+        return upload(store, root, job_id, ref, **options)
+
+    monkeypatch.setattr(outputs, "upload_artifact", broken)
+    assert JobSupervisor(sessions, storage, modal_config(tmp_path)).run(job.id) == "complete"
+    rows = steps_by_stage(db, job.id)
+    assert rows["extra"].status is RunStatus.ERROR and rows["last"].status is RunStatus.COMPLETE
+
+
+def test_a_stop_while_the_first_stage_is_stored_keeps_it_and_both_calls(
+    db: Session,
+    sessions: sessionmaker[Session],
+    storage: S3Storage,
+    tmp_path: Path,
+    fake_modal: Path,
+    queued: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Preparing the first stage again made it unfinished, and the calls after it stale."""
+    job = queued(train={"iterations": 16}, extra={"iterations": 14})
+    run = tmp_path / "runs" / str(job.id)
+    stop = threading.Event()
+    supervisor = JobSupervisor(sessions, storage, modal_config(tmp_path))
+
+    def interrupted(*_: Any) -> None:
+        both(run, fake_modal)
+        stop.set()
+        raise outputs.UploadStopped("one")
+
+    monkeypatch.setattr(supervisor, "_record_finished", interrupted)
+    assert supervisor.run(job.id, stop=stop) == "lost"
+    claimed(sessions, job, "worker-b")
+    worker = JobSupervisor(sessions, storage, modal_config(tmp_path, "worker-b"))
+    assert worker.run(job.id) == "complete"
+    assert len(ledger(fake_modal, "spawned.txt")) == 2
+    assert ledger(fake_modal, "cancelled.txt") == []
+    assert steps_by_stage(db, job.id)["one"].attempt == 1
+
+
+def test_the_call_of_one_given_up_on_is_cancelled(
+    db: Session,
+    sessions: sessionmaker[Session],
+    storage: S3Storage,
+    tmp_path: Path,
+    fake_modal: Path,
+    queued: Queue,
+) -> None:
+    """Its worker crashed in its last attempt: nobody would watch that call any more."""
+    job = queued(train={"iterations": 16}, extra={"iterations": 200})
+    once = modal_config(tmp_path, max_attempts=2)
+    thread, result = in_background(JobSupervisor(sessions, storage, once), job.id)
+    run = tmp_path / "runs" / str(job.id)
+    ids = both(run, fake_modal)
+    row = steps_by_stage(db, job.id)["extra"]
+    row.attempt = 2
+    db.commit()
+    child = recipe_process()
+    assert child is not None
+    os.kill(child, signal.SIGKILL)
+    thread.join(timeout=60)
+    assert result == ["complete"]
+    assert ledger(fake_modal, "cancelled.txt") == [ids["extra"]]

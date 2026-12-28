@@ -54,12 +54,16 @@ class GpuRequest:
     preemptible: bool = False
     #: Where every attempt after the first goes, for a stage whose own tier may not suit it.
     fallback: str | None = None
+    #: Minutes after which a call is stopped as timed out; None for the runner's own limit.
+    #: A provider may restart a container that ran out of memory again and again.
+    max_minutes: float | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
             "tier": self.tier,
             "preemptible": self.preemptible,
             **({"fallback": self.fallback} if self.fallback else {}),
+            **({"max_minutes": self.max_minutes} if self.max_minutes else {}),
         }
 
 
@@ -236,7 +240,12 @@ def _gpu_from(where: str, item: Mapping[str, Any]) -> GpuRequest | None:
     fallback = gpu.get("fallback")
     if fallback is not None and (not isinstance(fallback, str) or not fallback):
         raise RecipeError(f"{where}: `gpu.fallback` must be a tier")
-    unknown = set(gpu) - {"tier", "preemptible", "fallback"}
+    minutes = gpu.get("max_minutes")
+    if minutes is not None and (
+        isinstance(minutes, bool) or not isinstance(minutes, int | float) or minutes <= 0
+    ):
+        raise RecipeError(f"{where}: `gpu.max_minutes` must be a positive number")
+    unknown = set(gpu) - {"tier", "preemptible", "fallback", "max_minutes"}
     if unknown:
         raise RecipeError(f"{where}: unknown `gpu` keys {sorted(unknown)}")
-    return GpuRequest(tier=tier, preemptible=preemptible, fallback=fallback)
+    return GpuRequest(tier=tier, preemptible=preemptible, fallback=fallback, max_minutes=minutes)

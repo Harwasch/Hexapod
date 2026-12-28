@@ -107,6 +107,7 @@ from app.worker.child import (
 from app.worker.config import WorkerConfig
 from app.worker.events import Event
 from app.worker.pipeline_bridge import (
+    BESIDE_ATTEMPTS,
     CALL_BOOK,
     DEFAULT_ALIGN_MAX_FRAMES,
     LIVE_PAYLOAD_NAME,
@@ -299,12 +300,18 @@ class JobSupervisor:
             recipe = resolve_recipe(job.recipe, self._recipe_dir())
             plan = plan_recipe(recipe)
             preparation = None
+            # First: preparing a stage starts its attempt over, and one that finished while
+            # its worker was stopped would lose the proof of it (`_proof_of_finish`).
+            self._settle_finished(db, job, plan, self._config.workdir_for(job_id), stop)
             if plan.stages:
                 first = plan.stages[0]
                 preparation = steps.prepare_step(
                     db, job.id, stage_id=first.id, ordinal=first.index, impl=first.impl.name
                 )
             stage_params = self._stage_params(db, job, plan)
+        except outputs.UploadStopped:
+            claim.release(db, job.id, worker_id=self._config.worker_id)
+            return "lost"
         except (PipelineError, ValueError) as error:
             # A recipe that will not resolve will not resolve on the next attempt either,
             # and neither will a `params` of the wrong shape, so this dead-letters
@@ -474,6 +481,7 @@ class JobSupervisor:
             skip=tuple(sorted(completed)),
             drop=drop,
             attempts=attempts,
+            beside_attempts=self._beside_attempts(),
             params=stage_params,
             cloud_providers=self._config.cloud_providers,
             preemptions_before_fallback=self._config.preemptions_before_fallback,
@@ -739,7 +747,10 @@ class JobSupervisor:
             if current is not None:
                 # Before the uploads: their time is not the last tool's.
                 self._report_phases(db, step, workdir_root, state, ended=True)
-            self._record_finished(db, job, step, event.step, workdir_root, stop)
+            record = (
+                self._record_beside if event.stage_id in state.beside else self._record_finished
+            )
+            record(db, job, step, event.step, workdir_root, stop)
             active.pop(event.stage_id, None)
         elif event.kind == events.STAGE_FAILED:
             preempted = event.error_type == PREEMPTED
@@ -818,13 +829,40 @@ class JobSupervisor:
             checkpoint_key=_optional_str(result.get("checkpointKey")),
             artifacts=uploaded,
         )
-        quick = next((ref for ref in refs if ref.name == mesh_publish.QUICK), None)
-        if quick is not None:
-            self._show_quick(db, job, workdir_root / quick.path)
+        self._show_quick(db, job, result, workdir_root)
 
-    def _show_quick(self, db: Session, job: Job, directory: Path) -> None:
-        """Put the quick build in its place now. It is only a first look: the run goes on
-        to the full build whatever happens here."""
+    def _record_beside(
+        self,
+        db: Session,
+        job: Job,
+        step: JobStep,
+        result: dict[str, Any],
+        workdir_root: Path,
+        stop: threading.Event | None,
+    ) -> None:
+        """`_record_finished` for a stage nothing waits for: a storage that fails it leaves
+        that stage failed, and the run beside it as it was. The database is not excused."""
+        job_id, stage_id = job.id, step.stage_id
+        try:
+            self._record_finished(db, job, step, result, workdir_root, stop)
+        except (outputs.UploadStopped, SQLAlchemyError):
+            raise
+        except Exception:
+            log.exception("worker: job %s could not store its stage %s", job_id, stage_id)
+            db.rollback()
+            steps.fail_step(db, step, log_key=None, checkpoint_key=None)
+            self._show_quick(db, job, result, workdir_root)
+
+    def _show_quick(
+        self, db: Session, job: Job, result: dict[str, Any], workdir_root: Path
+    ) -> None:
+        """Put the quick build in its place now, if this stage made one. It is only a first
+        look: the run goes on to the full build whatever happens here."""
+        refs = (ArtifactRef.from_dict(entry) for entry in result.get("artifacts", ()))
+        quick = next((ref for ref in refs if ref.name == mesh_publish.QUICK), None)
+        if quick is None:
+            return
+        directory = workdir_root / quick.path
         job_id, capture_id = job.id, job.capture_id
         try:
             _end_transaction(db)
@@ -889,7 +927,8 @@ class JobSupervisor:
                 stage.id,
                 row.attempt,
             )
-            self._record_finished(db, job, row, result, workdir_root, stop)
+            record = self._record_finished if stage.beside is None else self._record_beside
+            record(db, job, row, result, workdir_root, stop)
             done.add(stage.id)
 
     @staticmethod
@@ -1442,7 +1481,12 @@ class JobSupervisor:
             steps.report_live(db, step, {"checkpointKeys": keys}, records=records)
 
     def _upload_log(self, job_id: uuid.UUID, workdir_root: Path, stage_id: str) -> str | None:
-        return outputs.upload_log(self._storage, workdir_root, job_id, stage_id)
+        try:
+            return outputs.upload_log(self._storage, workdir_root, job_id, stage_id)
+        except Exception:
+            # A log nobody can read later is no reason to end the run it is about.
+            log.exception("worker: job %s could not store the log of %s", job_id, stage_id)
+            return None
 
     @staticmethod
     def _checkpoint_key(
@@ -1736,8 +1780,12 @@ class JobSupervisor:
             for stage in plan.stages
             if stage.beside is not None
             and stage.id not in completed
-            and attempts.get(stage.id, 1) > self._config.max_attempts
+            and attempts.get(stage.id, 1) > self._beside_attempts()
         )
+
+    def _beside_attempts(self) -> int:
+        """In all, whichever process makes them, so a retry of another stage buys no more."""
+        return min(self._config.max_attempts, BESIDE_ATTEMPTS)
 
     @staticmethod
     def _preemptions(workdir_root: Path, stage_id: str) -> int:

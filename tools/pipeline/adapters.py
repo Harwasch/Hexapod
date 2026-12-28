@@ -89,6 +89,12 @@ class LocalTransfer:
             shutil.copy2(source, target)
         return _bytes_under(source)
 
+    def get_file(self, key: str, target: Path) -> bool:
+        if not self._at(key).is_file():
+            return False
+        self.get(key, target)
+        return True
+
     def exists(self, key: str) -> bool:
         return self._at(key).exists()
 

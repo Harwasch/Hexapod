@@ -23,6 +23,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.models import Capture, Job
+from app.services import bundle_segments
 from app.worker.pipeline_bridge import Plan
 
 #: The impl that turns an operator's coordinate into `georef.json`.
@@ -39,6 +40,8 @@ ALIGN_EPOCH = "align_epoch"
 #: `ingest_splat` each becomes. Metadata is camelCase because the console writes it;
 #: stage parameters are snake_case because the recipes are.
 ORIENTATION_KEYS: dict[str, str] = {"upAxis": "up_axis", "headingDeg": "heading_deg"}
+#: The impl that takes a scan's photos, from its movie or as the phone sent them.
+PHONE_FRAMES = "phone_frames"
 #: The impl that writes what the run should register.
 CATALOG = "catalog"
 #: The artifact whose producer describes the uploaded bytes.
@@ -132,6 +135,10 @@ def stage_params(
             resolved.setdefault(stage.id, {}).update({"slug": capture.slug, "title": capture.name})
     for stage_id, overrides in requested.items():
         resolved.setdefault(stage_id, {}).update(overrides)
+    for stage in plan.stages:
+        if stage.impl.name == PHONE_FRAMES:
+            # The stage may run on a machine without this worker's environment.
+            resolved.setdefault(stage.id, {})["phone_photos"] = bundle_segments.photos_enabled()
     if VIDEO_LOCATION in (capture.metadata_ or {}):
         for stage in plan.stages:
             if stage.impl.name == FFMPEG_FRAMES:

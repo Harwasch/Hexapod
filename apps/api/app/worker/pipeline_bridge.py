@@ -93,7 +93,7 @@ from errors import (  # noqa: E402
     StopRequested,
     parse_quality_gate,
 )
-from executor import RunResult, execute  # noqa: E402
+from executor import BESIDE_ATTEMPTS, RunResult, execute  # noqa: E402
 from focus_region import photos as focus_photos  # noqa: E402
 from harmonics import check_degree as check_sh_degree  # noqa: E402
 from live import MESH_IMPLS, MODEL_PHASES  # noqa: E402
@@ -115,6 +115,7 @@ from workdir import Workdir  # noqa: E402
 
 __all__ = [
     "BAD_INPUT_ERRORS",
+    "BESIDE_ATTEMPTS",
     "CALL_BOOK",
     "DEFAULT_ALIGN_MAX_FRAMES",
     "LIVE_PAYLOAD_NAME",

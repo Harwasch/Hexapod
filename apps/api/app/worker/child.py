@@ -60,6 +60,7 @@ from app.worker import events
 from app.worker.cloud import build_runners
 from app.worker.events import Event
 from app.worker.pipeline_bridge import (
+    BESIDE_ATTEMPTS,
     LIVE_PAYLOAD_NAME,
     MESH_IMPLS,
     CancelRequested,
@@ -98,6 +99,8 @@ class ChildSpec:
     #: Stages beside the others that are given up on (`executor.execute`).
     drop: tuple[str, ...] = ()
     attempts: dict[str, int] | None = None
+    #: How many attempts a stage beside the others gets in all.
+    beside_attempts: int = BESIDE_ATTEMPTS
     #: Per-stage parameter overrides for this run — the capture's coordinate, its sensor,
     #: and whatever `jobs.params` asked for. See `app.worker.params`.
     params: dict[str, dict[str, Any]] | None = None
@@ -127,6 +130,7 @@ class ChildSpec:
             "skip": list(self.skip),
             "drop": list(self.drop),
             "attempts": dict(self.attempts or {}),
+            "besideAttempts": self.beside_attempts,
             "params": dict(self.params or {}),
             "cloudProviders": list(self.cloud_providers),
             "preemptionsBeforeFallback": self.preemptions_before_fallback,
@@ -155,6 +159,7 @@ class ChildSpec:
             skip=tuple(str(name) for name in document.get("skip", ())),
             drop=tuple(str(name) for name in document.get("drop", ())),
             attempts={str(k): int(v) for k, v in dict(document.get("attempts", {})).items()},
+            beside_attempts=int(document.get("besideAttempts", BESIDE_ATTEMPTS)),
             params={str(k): dict(v) for k, v in dict(document.get("params", {})).items()},
             cloud_providers=tuple(str(n) for n in document.get("cloudProviders", ())),
             preemptions_before_fallback=int(document.get("preemptionsBeforeFallback", 2)),
@@ -255,20 +260,27 @@ def build_runner_set(spec: ChildSpec) -> RunnerSet:
     raise ValueError(f"unknown runner {spec.runner!r}: expected stub, local or cloud")
 
 
-def reap_calls(runners: RunnerSet, recipe: Recipe, workdir: Workdir, skip: Sequence[str]) -> None:
+def reap_calls(
+    runners: RunnerSet,
+    recipe: Recipe,
+    workdir: Workdir,
+    skip: Sequence[str],
+    drop: Sequence[str] = (),
+) -> None:
     """Cancel the remote calls an earlier process left that this run will not pick up.
 
     Only the first stage this run executes can re-attach to a call: the ones before it
     are skipped as done, and the ones after it will run again on inputs this run makes,
     so a call of theirs is working on stale ones. A stage beside the others can too, once
-    the stage it starts after is done. Done before anything runs, so such a call stops
+    the stage it starts after is done -- unless it is given up on (`drop`), when nobody
+    would watch its call. Done before anything runs, so such a call stops
     billing now rather than whenever the run reaches its stage.
     """
     if not isinstance(runners.gpu, CloudRunner):
         return
     todo = [stage for stage in plan_recipe(recipe).stages if stage.id not in set(skip)]
     first = next((stage.id for stage in todo if stage.beside is None), None)
-    beside = [stage.id for stage in todo if stage.beside in set(skip)]
+    beside = [s.id for s in todo if s.beside in set(skip) and s.id not in set(drop)]
     runners.gpu.reap(workdir, keep=[*beside, *([first] if first else [])])
 
 
@@ -410,7 +422,7 @@ def run(spec: ChildSpec) -> int:
     try:
         recipe = resolve_recipe(spec.recipe, spec.recipe_dir).with_params(spec.params or {})
         runners = build_runner_set(spec)
-        reap_calls(runners, recipe, workdir, spec.skip)
+        reap_calls(runners, recipe, workdir, spec.skip, spec.drop)
         execute(
             recipe,
             workdir,
@@ -419,6 +431,7 @@ def run(spec: ChildSpec) -> int:
             skip=set(spec.skip),
             drop=set(spec.drop),
             attempts=spec.attempts or {},
+            beside_attempts=spec.beside_attempts,
         )
     except StopRequested as stop:
         # Asked to, by the supervisor: whatever had to happen to a remote call on the way

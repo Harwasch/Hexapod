@@ -19,11 +19,13 @@ practice: a stub cannot drift from the real thing by forgetting a rule.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import threading
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from artifacts import ArtifactDecl, ArtifactRef, checksum_of, size_of
@@ -57,6 +59,7 @@ class StopFlag:
     def __init__(self) -> None:
         self._set = threading.Event()
         self._why: StopRequested | None = None
+        self._submitting = threading.Lock()
 
     def set(self, why: StopRequested) -> None:
         self._why = why
@@ -64,8 +67,28 @@ class StopFlag:
 
     def sleep(self, seconds: float) -> None:
         """`time.sleep`, cut short by raising the request once there is one."""
-        if self._set.wait(seconds) and self._why is not None:
+        if self._set.wait(seconds):
+            self.check()
+
+    def check(self) -> None:
+        """Raise the request, if there is one."""
+        if self._set.is_set() and self._why is not None:
             raise self._why
+
+    @contextlib.contextmanager
+    def submitting(self) -> Iterator[None]:
+        """Around starting a remote call and writing its id down: not begun once a stop was
+        asked for, and `settled` waits for one that was."""
+        with self._submitting:
+            self.check()
+            yield
+
+    def settled(self, timeout: float) -> bool:
+        """Wait until no call is being started: whatever is out there is written down."""
+        if not self._submitting.acquire(timeout=timeout):
+            return False
+        self._submitting.release()
+        return True
 
 
 def per_attempt(name: str, attempt: int) -> str:

@@ -262,6 +262,22 @@ _STATES: Mapping[str, RemoteState | None] = {
 #: cost of the whole limit in GPU time.
 _TIMEOUTS: frozenset[str] = frozenset({"modal.exception.FunctionTimeoutError"})
 
+#: What the client raises when it could not ask, which says nothing about the call: Modal
+#: 1.7's `grpc_utils`, after its own retries.
+_UNREACHABLE: frozenset[str] = frozenset(
+    {
+        "modal.exception.ConnectionError",
+        "modal.exception.InternalError",
+        "modal.exception.ResourceExhaustedError",
+        "modal.exception.ServiceError",
+        "modal._utils.grpc_utils.RetryTimeoutError",
+        "grpclib.exceptions.GRPCError",
+        "grpclib.exceptions.StreamTerminatedError",
+    }
+)
+#: How long a call may go unanswered before it is given up on (and cancelled).
+UNREACHABLE_S = 15 * 60.0
+
 #: The prefix of the first line `run_stage` prints inside the container. Its appearance
 #: in a call's log is what moves the call from `pending` to `running`.
 START_MARKER = "run_stage: "
@@ -290,6 +306,8 @@ class _Call:
     queue_s: float | None = None
     detail: str = ""
     timed_out: bool = False
+    #: Since when every poll has failed to reach Modal; None while they get through.
+    unreachable_since: float | None = None
     billed_s: float = 0.0
     metrics: Mapping[str, Any] = field(default_factory=dict)
     summary: str = ""
@@ -475,8 +493,25 @@ class ModalAdapter:
             outcome = run.call.get(timeout=0)
         except Exception as error:  # every outcome of a poll arrives as one
             state = self._state_of(error)
+            if _qualified(error) in _UNREACHABLE:
+                # Nobody knows how the call is doing. It is not called failed for that: a
+                # second one would be started next to it.
+                now = time.monotonic()
+                run.unreachable_since = run.unreachable_since or now
+                if now - run.unreachable_since < UNREACHABLE_S:
+                    state = None
+                else:
+                    with suppress(Exception):
+                        run.call.cancel(terminate_containers=True)
+            else:
+                run.unreachable_since = None
             if state is None:
-                return Poll(state=self._liveness(run), billed_s=run.billed_s, billing=BILLING_PROXY)
+                return Poll(
+                    state=self._liveness(run),
+                    billed_s=run.billed_s,
+                    billing=BILLING_PROXY,
+                    assumed=not run.logs_read,
+                )
             run.state = state
             run.detail = f"{type(error).__name__}: {error}"
             run.timed_out = _qualified(error) in _TIMEOUTS

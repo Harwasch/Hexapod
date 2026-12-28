@@ -438,6 +438,19 @@ class S3Transfer:
 
         return sum(_parallel(one, self._listing(f"{key}/")))
 
+    def get_file(self, key: str, target: Path) -> bool:
+        try:
+            self._client.head_object(Bucket=self._bucket, Key=key)
+        except Exception as error:
+            # botocore's `ClientError`, by what it carries.
+            answer = getattr(error, "response", None) or {}
+            if answer.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+                return False
+            raise
+        target.parent.mkdir(parents=True, exist_ok=True)
+        self._download(key, target)
+        return True
+
     def _download(self, key: str, destination: Path) -> None:
         import os
 

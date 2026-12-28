@@ -84,6 +84,10 @@ the camera solve and the mesh. It runs without a GPU (`cpu8`) and is tried once 
 model is done first, the build goes on without it. The photos are cut on Modal, which takes the scan straight
 from storage (`Workdir.link_input`): the worker neither downloads nor decodes it.
 
+Release Modal (`modal.yml`) before the worker, and roll the worker back before Modal: an older Modal does not know how
+to read a scan from storage, and an older worker keeps only one of a build's two running calls. Neither while a scan
+is being built.
+
 ## 5. The live view only gets better
 
 The phone cuts each ARKit anchor into batches of 300 triangles by index. When ARKit revises the anchor the order
