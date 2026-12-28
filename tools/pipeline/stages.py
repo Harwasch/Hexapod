@@ -4999,8 +4999,9 @@ def textured_mesh_lods(ctx: StageContext) -> StageOutcome:
 
 @stage_impl(
     "quick_mesh_lods",
-    consumes=("frames", "poses"),
-    optional_consumes=("lidar.npz",),
+    consumes=("frames",),
+    # Without solved cameras it uses the phone's own, which `frames_meta.json` has.
+    optional_consumes=("poses", "frames_meta.json", "lidar.npz"),
     produces=(
         ArtifactDecl(
             "quick",

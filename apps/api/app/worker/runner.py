@@ -107,6 +107,7 @@ from app.worker.child import (
 from app.worker.config import WorkerConfig
 from app.worker.events import Event
 from app.worker.pipeline_bridge import (
+    BESIDE_ATTEMPTS,
     CALL_BOOK,
     DEFAULT_ALIGN_MAX_FRAMES,
     LIVE_PAYLOAD_NAME,
@@ -128,6 +129,7 @@ from app.worker.pipeline_bridge import (
     live_records,
     plan_recipe,
     read_live_payload,
+    remote_only,
     run_cost,
     tail_of,
 )
@@ -187,6 +189,8 @@ class _RunState:
     log_from: dict[str, int] = field(default_factory=dict)
     #: (stage id, attempt) -> its tools, timed from its log (`app.worker.tool_progress`).
     tracks: dict[tuple[str, int], LogTrack] = field(default_factory=dict)
+    #: The stages that ran beside the others, whose failure is not the run's.
+    beside: set[str] = field(default_factory=set)
 
     def stage_producing(self, artifact: str) -> str | None:
         for stage_id, refs in self.produced.items():
@@ -296,12 +300,18 @@ class JobSupervisor:
             recipe = resolve_recipe(job.recipe, self._recipe_dir())
             plan = plan_recipe(recipe)
             preparation = None
+            # First: preparing a stage starts its attempt over, and one that finished while
+            # its worker was stopped would lose the proof of it (`_proof_of_finish`).
+            self._settle_finished(db, job, plan, self._config.workdir_for(job_id), stop)
             if plan.stages:
                 first = plan.stages[0]
                 preparation = steps.prepare_step(
                     db, job.id, stage_id=first.id, ordinal=first.index, impl=first.impl.name
                 )
             stage_params = self._stage_params(db, job, plan)
+        except outputs.UploadStopped:
+            claim.release(db, job.id, worker_id=self._config.worker_id)
+            return "lost"
         except (PipelineError, ValueError) as error:
             # A recipe that will not resolve will not resolve on the next attempt either,
             # and neither will a `params` of the wrong shape, so this dead-letters
@@ -368,7 +378,16 @@ class JobSupervisor:
                     job.id,
                     ", ".join(dropped),
                 )
-            state = self._supervise(db, job, workdir_root, completed, attempts, run_params, stop)
+            state = self._supervise(
+                db,
+                job,
+                workdir_root,
+                completed,
+                attempts,
+                run_params,
+                stop,
+                drop=self._given_up(plan, completed, attempts),
+            )
             if state.outcome == "stopped":
                 # This worker is shutting down. Let go of the lease so the next one can
                 # take the job now rather than waiting it out; the stages that finished
@@ -450,6 +469,8 @@ class JobSupervisor:
         attempts: dict[str, int],
         stage_params: dict[str, dict[str, Any]],
         stop: threading.Event | None = None,
+        *,
+        drop: tuple[str, ...] = (),
     ) -> _RunState:
         spec_path = ChildSpec(
             recipe=job.recipe,
@@ -458,7 +479,9 @@ class JobSupervisor:
             recipe_dir=self._recipe_dir(),
             impl_modules=self._config.impl_modules,
             skip=tuple(sorted(completed)),
+            drop=drop,
             attempts=attempts,
+            beside_attempts=self._beside_attempts(),
             params=stage_params,
             cloud_providers=self._config.cloud_providers,
             preemptions_before_fallback=self._config.preemptions_before_fallback,
@@ -518,30 +541,39 @@ class JobSupervisor:
         """
         self._process = process
         try:
-            state, current, ended = self._watch_loop(db, job, process, workdir_root, stop)
+            state, active, ended = self._watch_loop(db, job, process, workdir_root, stop)
         except BaseException:
             _stop(process, self._config.terminate_grace_s, self._signal_after_failure(job.id))
             raise
         if not ended:
             return state
         process.wait()
-        if not state.outcome:
+        killed = not state.outcome
+        if killed:
             # No RUN_FINISHED and no RUN_FAILED: the child was killed from outside.
             state.outcome = events.RUN_FAILED
             state.error = state.error or (
                 f"the process running the recipe exited with code {process.returncode} "
                 f"without reporting a result"
             )
-            if current is not None:
-                state.failed_stage = current.stage_id
-                steps.fail_step(
-                    db,
-                    current,
-                    log_key=self._upload_log(job.id, workdir_root, current.stage_id),
-                    checkpoint_key=self._checkpoint_key(
-                        job.id, workdir_root, current.stage_id, current.attempt
-                    ),
-                )
+        for step in active.values():
+            beside = step.stage_id in state.beside
+            if not killed:
+                if beside:
+                    # Left going when the stage it ran beside failed, for the next attempt.
+                    self._report_calls(db, step, workdir_root)
+                    self._mark_detached(db, step)
+                continue
+            if not beside:
+                state.failed_stage = step.stage_id
+            steps.fail_step(
+                db,
+                step,
+                log_key=self._upload_log(job.id, workdir_root, step.stage_id),
+                checkpoint_key=self._checkpoint_key(
+                    job.id, workdir_root, step.stage_id, step.attempt
+                ),
+            )
         return state
 
     def _watch_loop(
@@ -551,15 +583,16 @@ class JobSupervisor:
         process: subprocess.Popen[str],
         workdir_root: Path,
         stop: threading.Event | None,
-    ) -> tuple[_RunState, JobStep | None, bool]:
-        """`_watch_child`'s loop: the state so far, the step running, and whether the
-        recipe process's output ended (False: it was stopped, and `state` says why)."""
+    ) -> tuple[_RunState, dict[str, JobStep], bool]:
+        """`_watch_child`'s loop: the state so far, the steps running by stage id (one, and
+        any that run beside it), and whether the recipe process's output ended (False: it
+        was stopped, and `state` says why)."""
         inbox: queue.Queue[object] = queue.Queue()
         reader = threading.Thread(target=_pump, args=(process.stdout, inbox), daemon=True)
         reader.start()
 
         state = _RunState()
-        current: JobStep | None = None
+        active: dict[str, JobStep] = {}
         next_beat = time.monotonic()
         held_at = next_beat
         while True:
@@ -569,11 +602,11 @@ class JobSupervisor:
                 # leaves its remote call running and written down, and the step is marked
                 # so the next worker resumes it without spending an attempt.
                 _stop(process, self._config.terminate_grace_s, DETACH_SIGNAL)
-                if current is not None:
-                    self._report_calls(db, current, workdir_root)
-                    self._mark_detached(db, current)
+                for step in active.values():
+                    self._report_calls(db, step, workdir_root)
+                    self._mark_detached(db, step)
                 state.outcome = "stopped"
-                return state, current, False
+                return state, active, False
             if now >= next_beat:
                 try:
                     beat = claim.heartbeat(
@@ -616,25 +649,26 @@ class JobSupervisor:
                     state.outcome = "cancelled" if beat is claim.Heartbeat.CANCELLED else "lost"
                     if beat is claim.Heartbeat.LOST:
                         self._log_lost(db, job.id)
-                    elif current is not None:
-                        # The call is cancelled and struck from the book by now; the row's
-                        # copy goes with it, or the reaper (`app.worker.reaper`) would
+                    else:
+                        # The calls are cancelled and struck from the book by now; the row's
+                        # copy goes with them, or the reaper (`app.worker.reaper`) would
                         # find a call of a cancelled job and cancel it a second time.
-                        self._report_calls(db, current, workdir_root)
-                    return state, current, False
-                if current is not None:
-                    self._report_running(db, current, workdir_root, state)
-                    self._report_calls(db, current, workdir_root)
+                        for step in active.values():
+                            self._report_calls(db, step, workdir_root)
+                    return state, active, False
+                for step in active.values():
+                    self._report_running(db, step, workdir_root, state)
+                    self._report_calls(db, step, workdir_root)
                 next_beat = now + self._config.poll_s
             try:
                 item = inbox.get(timeout=max(0.01, next_beat - time.monotonic()))
             except queue.Empty:
                 continue
             if item is _EOF:
-                return state, current, True
+                return state, active, True
             if isinstance(item, Event):
                 try:
-                    current = self._apply(db, job, item, workdir_root, state, current, stop)
+                    self._apply(db, job, item, workdir_root, state, active, stop)
                 except outputs.UploadStopped:
                     # A stop landed between two objects of a finished stage's upload. The
                     # stop branch at the top of the loop takes it from here: the recipe
@@ -676,12 +710,15 @@ class JobSupervisor:
         event: Event,
         workdir_root: Path,
         state: _RunState,
-        current: JobStep | None,
+        active: dict[str, JobStep],
         stop: threading.Event | None = None,
-    ) -> JobStep | None:
+    ) -> None:
+        current = active.get(event.stage_id)
         if event.kind == events.STAGE_STARTED:
             state.log_from[event.stage_id] = event.log_from
-            return steps.start_step(
+            if event.beside:
+                state.beside.add(event.stage_id)
+            active[event.stage_id] = steps.start_step(
                 db,
                 job.id,
                 stage_id=event.stage_id,
@@ -694,11 +731,11 @@ class JobSupervisor:
                     else None
                 ),
             )
-        if event.kind in (events.STAGE_FINISHED, events.STAGE_SKIPPED):
+        elif event.kind in (events.STAGE_FINISHED, events.STAGE_SKIPPED):
             refs = tuple(ArtifactRef.from_dict(entry) for entry in event.step.get("artifacts", ()))
             state.produced[event.stage_id] = refs
             if event.kind == events.STAGE_SKIPPED:
-                return None
+                return
             step = current or steps.start_step(
                 db,
                 job.id,
@@ -710,13 +747,26 @@ class JobSupervisor:
             if current is not None:
                 # Before the uploads: their time is not the last tool's.
                 self._report_phases(db, step, workdir_root, state, ended=True)
-            self._record_finished(db, job, step, event.step, workdir_root, stop)
-            return None
-        if event.kind == events.STAGE_FAILED:
-            state.failed_stage = event.stage_id
-            state.error = event.error
-            state.error_type = event.error_type
-            state.preempted = event.error_type == PREEMPTED
+            record = (
+                self._record_beside if event.stage_id in state.beside else self._record_finished
+            )
+            record(db, job, step, event.step, workdir_root, stop)
+            active.pop(event.stage_id, None)
+        elif event.kind == events.STAGE_FAILED:
+            preempted = event.error_type == PREEMPTED
+            if event.beside:
+                log.warning(
+                    "worker %s: job %s goes on without stage %s, which failed: %s",
+                    self._id,
+                    job.id,
+                    event.stage_id,
+                    event.error,
+                )
+            else:
+                state.failed_stage = event.stage_id
+                state.error = event.error
+                state.error_type = event.error_type
+                state.preempted = preempted
             if current is not None:
                 # The failed attempt's calls are struck from the book by now (cancelled,
                 # or ended); a copy left on the row would be cancelled again by id.
@@ -726,20 +776,18 @@ class JobSupervisor:
                     db,
                     current,
                     log_key=self._upload_log(job.id, workdir_root, event.stage_id),
-                    preempted=state.preempted,
+                    preempted=preempted,
                     checkpoint_key=self._checkpoint_key(
                         job.id, workdir_root, event.stage_id, event.attempt
                     ),
                 )
-            return None
-        if event.kind in (events.RUN_FINISHED, events.RUN_FAILED):
+            active.pop(event.stage_id, None)
+        elif event.kind in (events.RUN_FINISHED, events.RUN_FAILED):
             state.outcome = event.kind
             if event.kind == events.RUN_FAILED:
                 state.failed_stage = state.failed_stage or event.stage_id
                 state.error = state.error or event.error
                 state.error_type = state.error_type or event.error_type
-            return current
-        return current
 
     def _record_finished(
         self,
@@ -781,13 +829,40 @@ class JobSupervisor:
             checkpoint_key=_optional_str(result.get("checkpointKey")),
             artifacts=uploaded,
         )
-        quick = next((ref for ref in refs if ref.name == mesh_publish.QUICK), None)
-        if quick is not None:
-            self._show_quick(db, job, workdir_root / quick.path)
+        self._show_quick(db, job, result, workdir_root)
 
-    def _show_quick(self, db: Session, job: Job, directory: Path) -> None:
-        """Put the quick build in its place now. It is only a first look: the run goes on
-        to the full build whatever happens here."""
+    def _record_beside(
+        self,
+        db: Session,
+        job: Job,
+        step: JobStep,
+        result: dict[str, Any],
+        workdir_root: Path,
+        stop: threading.Event | None,
+    ) -> None:
+        """`_record_finished` for a stage nothing waits for: a storage that fails it leaves
+        that stage failed, and the run beside it as it was. The database is not excused."""
+        job_id, stage_id = job.id, step.stage_id
+        try:
+            self._record_finished(db, job, step, result, workdir_root, stop)
+        except (outputs.UploadStopped, SQLAlchemyError):
+            raise
+        except Exception:
+            log.exception("worker: job %s could not store its stage %s", job_id, stage_id)
+            db.rollback()
+            steps.fail_step(db, step, log_key=None, checkpoint_key=None)
+            self._show_quick(db, job, result, workdir_root)
+
+    def _show_quick(
+        self, db: Session, job: Job, result: dict[str, Any], workdir_root: Path
+    ) -> None:
+        """Put the quick build in its place now, if this stage made one. It is only a first
+        look: the run goes on to the full build whatever happens here."""
+        refs = (ArtifactRef.from_dict(entry) for entry in result.get("artifacts", ()))
+        quick = next((ref for ref in refs if ref.name == mesh_publish.QUICK), None)
+        if quick is None:
+            return
+        directory = workdir_root / quick.path
         job_id, capture_id = job.id, job.capture_id
         try:
             _end_transaction(db)
@@ -823,19 +898,27 @@ class JobSupervisor:
         anything runs, each stage in order that is not complete on its row but has this
         attempt's proof of finishing (`_proof_of_finish`) has its upload redone and its
         row finished, and is skipped like any completed stage. The first stage without
-        that proof is where the run resumes, and nothing after it is looked at.
+        that proof is where the run resumes, and nothing after it is looked at -- but for a
+        stage that ran beside the others, whose inputs were done before that one started.
         """
         rows = steps.steps_of(db, job.id)
         workdir = Workdir(workdir_root)
+        done: set[str] = set()
+        resumes = False
         for stage in plan.stages:
+            if resumes if stage.beside is None else stage.beside not in done:
+                continue
             row = rows.get(stage.id)
             if row is not None and row.status is RunStatus.COMPLETE:
                 if workdir.step_path(stage.id).is_file():
-                    continue
-                return
+                    done.add(stage.id)
+                else:
+                    resumes = resumes or stage.beside is None
+                continue
             result = self._proof_of_finish(row, workdir, stage.id)
             if row is None or result is None:
-                return
+                resumes = resumes or stage.beside is None
+                continue
             log.info(
                 "worker %s: job %s stage %s finished (attempt %d) while its worker was "
                 "recording it; finishing its upload instead of running it again",
@@ -844,7 +927,9 @@ class JobSupervisor:
                 stage.id,
                 row.attempt,
             )
-            self._record_finished(db, job, row, result, workdir_root, stop)
+            record = self._record_finished if stage.beside is None else self._record_beside
+            record(db, job, row, result, workdir_root, stop)
+            done.add(stage.id)
 
     @staticmethod
     def _proof_of_finish(
@@ -1396,7 +1481,12 @@ class JobSupervisor:
             steps.report_live(db, step, {"checkpointKeys": keys}, records=records)
 
     def _upload_log(self, job_id: uuid.UUID, workdir_root: Path, stage_id: str) -> str | None:
-        return outputs.upload_log(self._storage, workdir_root, job_id, stage_id)
+        try:
+            return outputs.upload_log(self._storage, workdir_root, job_id, stage_id)
+        except Exception:
+            # A log nobody can read later is no reason to end the run it is about.
+            log.exception("worker: job %s could not store the log of %s", job_id, stage_id)
+            return None
 
     @staticmethod
     def _checkpoint_key(
@@ -1563,6 +1653,13 @@ class JobSupervisor:
                 continue
             target = work.input_path(name)
             target.mkdir(parents=True, exist_ok=True)
+            if self._fetched_remotely(plan, name):
+                # Every stage that reads it runs elsewhere and fetches it there: through
+                # this machine it would come down and go straight back up.
+                work.link_input(name, {filename: key for key, filename in wanted})
+                log.info("worker: job %s leaves %d uploaded files in storage", job.id, len(wanted))
+                continue
+            work.links_path(name).unlink(missing_ok=True)
             log.info("worker: job %s preparing %d uploaded files", job.id, len(wanted))
             progress(0, len(wanted))
             for downloaded, (key, filename) in enumerate(wanted, 1):
@@ -1608,6 +1705,13 @@ class JobSupervisor:
                 ),
                 time.monotonic() - began,
             )
+
+    def _fetched_remotely(self, plan: Plan | None, name: str) -> bool:
+        """Whether this input's readers can each take it from the bucket themselves: they
+        all run on a provider, and what they are sent goes through the bucket too."""
+        config = self._config
+        dispatched = bool(config.cloud_providers) and config.cloud_transfer_dir is None
+        return plan is not None and dispatched and remote_only(plan, name)
 
     def _completed_stages(self, db: Session, job_id: uuid.UUID, workdir_root: Path) -> set[str]:
         """Stages that may be skipped: complete in the database **and** still on disk."""
@@ -1658,13 +1762,30 @@ class JobSupervisor:
         and retrying it forever would pay for the same hours again and again.
         """
         for stage in plan.stages:
-            if stage.id in completed:
+            if stage.id in completed or stage.beside is not None:
                 continue
             attempt = attempts.get(stage.id, 1)
             preemptions = self._preemptions(workdir_root, stage.id)
             allowance = self._config.max_attempts + min(preemptions, self._config.max_preemptions)
             return (stage.id, attempt, preemptions) if attempt > allowance else None
         return None
+
+    def _given_up(
+        self, plan: Plan, completed: set[str], attempts: dict[str, int]
+    ) -> tuple[str, ...]:
+        """The stages beside the others that have had their attempts: the run goes on
+        without them, where any other stage would end it (`_exhausted`)."""
+        return tuple(
+            stage.id
+            for stage in plan.stages
+            if stage.beside is not None
+            and stage.id not in completed
+            and attempts.get(stage.id, 1) > self._beside_attempts()
+        )
+
+    def _beside_attempts(self) -> int:
+        """In all, whichever process makes them, so a retry of another stage buys no more."""
+        return min(self._config.max_attempts, BESIDE_ATTEMPTS)
 
     @staticmethod
     def _preemptions(workdir_root: Path, stage_id: str) -> int:

@@ -291,3 +291,48 @@ def test_the_worker_times_a_stage_and_keeps_it_when_it_ends(
     )
     assert step.metrics["registered"] == 4
     assert step.metrics["phases"]["spent"][-1][0] == "colmap feature_extractor: Processed file"
+
+
+def test_the_first_model_beside_the_others(db: Session, now: datetime) -> None:
+    """It starts with the photos cut, while they are aligned, and may come to nothing."""
+    finished_build(db, now)
+    job, pose = running_build(db, now, 1, 100)
+    quick = JobStep(
+        job_id=job.id,
+        stage_id="quick",
+        ordinal=2,
+        impl="quick_mesh_lods",
+        status=RunStatus.IN_PROGRESS,
+        started_at=now - timedelta(seconds=100),
+        metrics={},
+    )
+    db.add(quick)
+    db.commit()
+
+    def shown() -> str | None:
+        return scan_progress.job_progress(db, job).stage
+
+    assert shown() == "aligning"
+    assert scan_progress.job_progress(db, job).stages == ["aligning", "first", "final"]
+    pose.status = RunStatus.COMPLETE
+    db.add(
+        JobStep(
+            job_id=job.id,
+            stage_id="mesh",
+            ordinal=3,
+            impl="textured_mesh_lods",
+            status=RunStatus.IN_PROGRESS,
+            started_at=now,
+            metrics={},
+        )
+    )
+    db.commit()
+    assert shown() == "first"
+    quick.status = RunStatus.ERROR
+    db.commit()
+    assert shown() == "final"
+    # The build fails for what stopped it, not for the first model.
+    db.query(JobStep).filter_by(job_id=job.id, ordinal=3).one().metrics = {"modelPhase": "texture"}
+    job.status = RunStatus.ERROR
+    db.commit()
+    assert scan_progress.job_progress(db, job).failed_step == "texturing"

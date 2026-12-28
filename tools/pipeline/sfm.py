@@ -88,6 +88,7 @@ __all__ = [
     "matcher_argv",
     "matching_plan",
     "model_aligner_argv",
+    "pairs_argv",
     "quat_to_matrix",
     "read_model",
     "read_points",
@@ -310,6 +311,25 @@ def matcher_argv(
                 "--SequentialMatching.vocab_tree_path",
                 str(vocab_tree),
             ]
+    if num_threads is not None:
+        argv += ["--SiftMatching.num_threads", str(num_threads)]
+    return argv
+
+
+def pairs_argv(database: Path, listed: Path, *, num_threads: int | None = None) -> list[str]:
+    """Match only the pairs of image names in `listed`, one pair to a line."""
+    argv = [
+        colmap_exe(),
+        "matches_importer",
+        "--database_path",
+        str(database),
+        "--match_list_path",
+        str(listed),
+        "--match_type",
+        "pairs",
+        "--SiftMatching.use_gpu",
+        "0",
+    ]
     if num_threads is not None:
         argv += ["--SiftMatching.num_threads", str(num_threads)]
     return argv

@@ -4,6 +4,7 @@
       recipe.json              the recipe exactly as executed (name, version, stages, params)
       artifacts.json           every artifact produced, with sizes and checksums
       inputs/<name>            artifacts the caller seeded before the run (the upload)
+      inputs/<name>.links.json the same, left in object storage: file name -> object key
       stages/<stage id>/
         out/<artifact name>    everything this stage declared it produces, and nothing else
         work/                  scratch; never an artifact, safe to delete at any time
@@ -18,7 +19,9 @@ workdir (object storage, a fresh GPU container) by changing `root` and nothing e
 
 from __future__ import annotations
 
+import json
 import shutil
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,6 +56,29 @@ class Workdir:
 
     def input_path(self, name: str) -> Path:
         return self.inputs_dir / name
+
+    def links_path(self, name: str) -> Path:
+        return self.inputs_dir / f"{name}.links.json"
+
+    def link_input(self, name: str, links: Mapping[str, str]) -> None:
+        """Leave an input where it is, for stages that run elsewhere to fetch themselves.
+
+        The list is beside the input's directory and never inside it: what is inside is
+        whatever a person uploaded, and a file of theirs must not be able to name another
+        object. Only a dispatched stage reads it (`cloud.StageRequest.linked`).
+        """
+        self.input_path(name).mkdir(parents=True, exist_ok=True)
+        path = self.links_path(name)
+        partial = path.with_suffix(".partial")
+        partial.write_text(json.dumps(dict(links), sort_keys=True) + "\n", encoding="utf-8")
+        partial.replace(path)
+
+    def links(self, name: str) -> dict[str, str] | None:
+        """The objects `link_input` left for an input, or None if its files are here."""
+        path = self.links_path(name)
+        if not path.is_file():
+            return None
+        return {str(k): str(v) for k, v in json.loads(path.read_text(encoding="utf-8")).items()}
 
     def stage_dir(self, stage_id: str) -> Path:
         return self.stages_dir / stage_id

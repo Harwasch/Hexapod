@@ -22,6 +22,7 @@ import capture_bundle as bundle
 import colmap4
 import frame_meta
 import sfm
+import tracked_pairs
 from contracts import StageContext, StageOutcome
 from global_sfm import KEEP
 
@@ -53,7 +54,10 @@ def _phone_photos(ctx: StageContext, capture: bundle.Bundle, frames: Path) -> li
     if ctx.recipe != "photo-mesh" or capture.manifest["version"] != 1:
         ctx.log("normalize: video (not a v1 photo-mesh scan)")
         return None
-    if os.getenv("HEX_PHONE_PHOTOS") != "1":
+    # The worker says so in the stage's parameters: this may run on a machine that does not
+    # have the worker's environment.
+    allowed = ctx.param("phone_photos", None)
+    if not (os.getenv("HEX_PHONE_PHOTOS") == "1" if allowed is None else allowed):
         ctx.log("normalize: video (phone photos disabled)")
         return None
     try:
@@ -244,7 +248,7 @@ def _video(ctx: StageContext, capture: bundle.Bundle, frames: Path) -> tuple[lis
             "-nostdin",
             "-y",
             "-threads",
-            "2",
+            str(int(ctx.param("threads", 2))),
             "-noautorotate",
             "-i",
             str(capture.directory / "rgb.mov"),
@@ -257,7 +261,7 @@ def _video(ctx: StageContext, capture: bundle.Bundle, frames: Path) -> tuple[lis
             "-start_number",
             "0",
             "-threads",
-            "2",
+            str(int(ctx.param("threads", 2))),
             str(frames / f"frame_%08d{suffix}"),
         ]
     )
@@ -408,10 +412,20 @@ def tracked_model(frames: list[dict[str, Any]], output: Path, suffix: str) -> No
     (output / "points3D.bin").write_bytes(struct.pack("<Q", 0))
 
 
+def phone_cameras(frames_meta: Path, output: Path) -> None:
+    """`tracked_model` of a capture's normally tracked photos, before anything is solved."""
+    metadata = json.loads(frames_meta.read_text())
+    tracked = [r for r in metadata.get("arkit") or [] if r["trackingState"] == "normal"]
+    if len(tracked) < MIN_TRACKED_FRAMES:
+        raise ValueError(f"{len(tracked)} photos with normal tracking are too few")
+    tracked_model(tracked, output, Path(metadata["frames"][0]["name"]).suffix)
+
+
 def _solve(
     ctx: StageContext, tracked: list[dict[str, Any]], out: Path, suffix: str
 ) -> tuple[sfm.Model, dict[str, Any]]:
     """Points matched between the photos, then the cameras refined with them."""
+    threads = int(ctx.param("threads", 4))
     image_list = ctx.work_dir / "arkit-images.txt"
     image_list.write_text("".join(bundle.frame_name(r["index"], suffix) + "\n" for r in tracked))
     frames = ctx.input("frames")
@@ -426,23 +440,55 @@ def _solve(
         max_features=int(ctx.param("max_features", 4096)),
         max_image_size=int(ctx.param("max_image_size", 1600)),
         first_octave=0,
-        num_threads=4,
+        num_threads=threads,
     )
     argv += ["--image_list_path", str(image_list)]
     ctx.run(argv)
     seed_model(database, tracked, seed, suffix)
     # Known metric poses remove the need for incremental/backbone pose estimation.
     # Only normal-tracking images entered the database, so matching cannot include others.
+    if ctx.param("pairs") == "tracked":
+        listed = ctx.work_dir / "arkit-pairs.txt"
+        names = [bundle.frame_name(r["index"], suffix) for r in tracked]
+        pairs = tracked_pairs.tracked_pairs(tracked)
+        listed.write_text("".join(f"{names[i]} {names[j]}\n" for i, j in pairs))
+        ctx.log(f"matching {len(pairs)} pairs chosen from the phone's cameras")
+        ctx.run(sfm.pairs_argv(database, listed, num_threads=threads))
+        try:
+            model, refinement = _refined(ctx, tracked, out, suffix, database, seed)
+        except (ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+            refinement = {"status": "fallback", "fallbackReason": str(error)}
+        if refinement["status"] in ("accepted", "disabled"):
+            return model, refinement
+        # The database keeps the pairs it has: this adds the ones only a look at the
+        # photos can find, for a scan whose tracking was too far off to choose by.
+        ctx.log(f"matching again without the phone's cameras: {refinement['fallbackReason']}")
+        shutil.rmtree(out)
+        out.mkdir()
     ctx.run(
         sfm.matcher_argv(
             database,
             matcher="sequential",
             overlap=10,
-            num_threads=4,
+            num_threads=threads,
             vocab_tree=sfm.vocab_tree_path(),
         )
     )
-    argv = sfm.point_triangulator_argv(database, frames, seed, out, 4)
+    return _refined(ctx, tracked, out, suffix, database, seed)
+
+
+def _refined(
+    ctx: StageContext,
+    tracked: list[dict[str, Any]],
+    out: Path,
+    suffix: str,
+    database: Path,
+    seed: Path,
+) -> tuple[sfm.Model, dict[str, Any]]:
+    """The matched photos' points and, when they hold up, the cameras refined with them."""
+    threads = int(ctx.param("threads", 4))
+    frames = ctx.input("frames")
+    argv = sfm.point_triangulator_argv(database, frames, seed, out, threads)
     argv += ["--Mapper.fix_existing_images", "1"]
     ctx.run(argv)
     model = sfm.read_model(out)

@@ -19,7 +19,7 @@ import paint_gaps
 import true_scale
 from artifacts import ArtifactDecl
 from contracts import StageContext
-from plan import plan_recipe
+from plan import plan_recipe, remote_only
 from recipe import load_recipe
 
 
@@ -298,6 +298,8 @@ def test_photo_mesh_recipe_runs_frames_pose_then_mesh_on_the_l4_image() -> None:
     ]
     normalize, pose, quick, mesh = plan.stages
     assert quick.params["surface"] == "lidar" and normalize.params["lidar_between"]
+    # The scan goes from storage to the machine that cuts it, not through the worker.
+    assert remote_only(plan, "upload")
     assert normalize.params["capture_bundle"] and normalize.params["max_frames"] == 350
     assert pose.params["capture_bundle"] and pose.params["arkit_refine"]
     assert mesh.gpu is not None and mesh.gpu.tier == "l4"

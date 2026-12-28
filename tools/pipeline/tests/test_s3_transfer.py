@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 APP = Path(__file__).resolve().parents[3] / "infra" / "modal" / "app.py"
 WANTED = {"S3Transfer", "_parallel", "_signature", "TRANSFER_WORKERS"}
 
@@ -149,3 +151,29 @@ def test_input_mtimes_are_stable_across_downloads_for_resume_identity(tmp_path: 
     assert (tmp_path / "first/frames/a.jpg").stat().st_mtime == bucket.modified[
         "frames/a.jpg"
     ].timestamp()
+
+
+def test_a_file_that_storage_cannot_answer_for_is_not_missing(tmp_path: Path) -> None:
+    class ClientError(Exception):
+        """botocore's, which carries the answer it got."""
+
+        def __init__(self, code: str) -> None:
+            self.response = {"Error": {"Code": code}}
+
+    class Answers(Bucket):
+        code = "404"
+
+        def head_object(self, Bucket: str, Key: str) -> dict[str, Any]:  # noqa: N803
+            if Key not in self.objects:
+                raise ClientError(self.code)
+            return super().head_object(Bucket, Key)
+
+    bucket = Answers()
+    bucket.objects["there"], bucket.modified["there"] = b"here", datetime(2026, 11, 7, tzinfo=UTC)
+    transfer = s3_transfer()(bucket, "b")
+    assert transfer.get_file("there", tmp_path / "live/a.hexseg")
+    assert (tmp_path / "live/a.hexseg").read_bytes() == b"here"
+    assert not transfer.get_file("gone", tmp_path / "b")
+    bucket.code = "503"
+    with pytest.raises(ClientError):
+        transfer.get_file("gone", tmp_path / "b")

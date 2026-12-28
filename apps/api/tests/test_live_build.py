@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 import uuid
 from datetime import timedelta
 from pathlib import Path
@@ -15,8 +17,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.config import Settings
 from app.models import BundleSegment, Capture, CaptureFile, Job
 from app.models.base import utcnow
-from app.models.enums import RunStatus, UploadStatus
+from app.models.enums import CaptureKind, RunStatus, UploadStatus
 from app.models.scene import Scene, SceneScan
+from app.schemas.capture import CaptureCreate
 from app.services import full_delete, live_build, phone_access, scan_build
 from app.services.captures import list_captures
 from app.storage import S3Storage
@@ -238,3 +241,57 @@ def test_a_rounds_files_go_after_two_days(db: Session, storage: S3Storage) -> No
 def test_a_round_does_not_wait_behind_a_long_build() -> None:
     recipes = cpu_only_recipes()
     assert "live-mesh" in recipes and "photo-mesh" not in recipes
+
+
+@pytest.mark.parametrize("field", ["liveScan", "liveRounds"])
+def test_only_the_server_makes_live_captures(field: str) -> None:
+    with pytest.raises(ValueError, match="made by the server"):
+        CaptureCreate(name="a", kind=CaptureKind.VIDEO, metadata={field: str(uuid.uuid4())})
+    with pytest.raises(ValueError, match="made by the server"):
+        CaptureCreate(name="a", kind=CaptureKind.VIDEO, slug=f"live-{uuid.uuid4()}")
+    assert CaptureCreate(name="a", kind=CaptureKind.VIDEO, slug="live-oak").slug == "live-oak"
+
+
+def test_a_capture_that_only_says_it_is_live_is_not(db: Session) -> None:
+    _, scan = recording(db)
+    photos(db, scan, 0, 3)
+    capture = Capture(
+        slug="hex-other", name="other", kind=CaptureKind.VIDEO, metadata_={"liveScan": str(scan.id)}
+    )
+    db.add(capture)
+    db.commit()
+    assert not live_build.is_live(capture)
+    assert live_build.scan_of(db, capture.id) is None
+
+
+def test_a_round_that_ends_with_the_whole_build_does_not_replace_it(
+    db: Session, sessions: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """The whole build holds the place while it publishes; the round must look after that."""
+    head, scan = recording(db)
+    round_ = live_build.consider(db, ON, scan.id, photos(db, scan, 0, 30))
+    assert round_ is not None
+    capture = mesh_place(db)[2]
+    db.execute(update(SceneScan).where(SceneScan.capture_id == capture.id).values(capture_id=None))
+    scan.capture_id = capture.id
+    whole = Job(id=uuid.uuid4(), capture_id=capture.id, recipe="photo-mesh", recipe_version="1")
+    db.add(whole)
+    db.commit()
+    asked = (round_.capture_id, round_.id, levels(tmp_path / "round", [0]))
+    mesh_publish.publish(db, capture.id, whole.id, levels(tmp_path / "whole", [0]))
+    shown: list[object] = []
+
+    def late() -> None:
+        with sessions() as other:
+            shown.append(mesh_publish.publish_quick(other, *asked))
+            other.commit()
+
+    thread = threading.Thread(target=late)
+    thread.start()
+    time.sleep(1)
+    assert not shown, "it waits for the place"
+    db.commit()
+    thread.join(timeout=30)
+    assert shown == [None]
+    (final,) = meshes(db, head).values()
+    assert str(whole.id) in final.evidence_refs

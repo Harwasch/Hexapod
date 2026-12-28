@@ -27,15 +27,16 @@ from pathlib import Path
 import pytest
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.models import Job
-from app.models.enums import RunStatus
+from app.models import CaptureFile, Job
+from app.models.enums import RunStatus, UploadStatus
 from app.storage import S3Storage
+from app.worker.child import load_impl_modules, resolve_recipe
 from app.worker.claim import claim_next
 from app.worker.cloud import ObjectStoreTransfer, build_runners
 from app.worker.config import WorkerConfig
-from app.worker.pipeline_bridge import PipelineError
+from app.worker.pipeline_bridge import PipelineError, Workdir, plan_recipe
 from app.worker.runner import JobSupervisor
-from tests.test_worker import config, make_capture, queue_job, steps_by_stage
+from tests.test_worker import RECIPES, config, make_capture, queue_job, steps_by_stage
 
 #: Chosen so the arithmetic is obvious in an assertion: a dollar a second.
 DOLLAR_A_SECOND = "subprocess:a100=3600.0"
@@ -231,6 +232,63 @@ def test_a_preempted_attempt_is_marked_preempted_rather_than_merely_failed(
     assert finished is not None
     assert finished.provider == "subprocess"
     assert finished.cost_usd is None
+
+
+def test_an_upload_read_only_elsewhere_never_comes_through_the_worker(
+    db: Session,
+    sessions: sessionmaker[Session],
+    storage: S3Storage,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stage fetches the scan from where the phone put it. A file of the person's own
+    named like the worker's list is only ever a file."""
+    capture = make_capture(db)
+    files = {"scan.hexcap": "the scan", "upload.links.json": '{"stolen": "captures/other"}'}
+    for name, text in files.items():
+        key = f"captures/{capture.id}/{name}"
+        storage.put_object(key, text.encode(), "application/octet-stream")
+        db.add(
+            CaptureFile(
+                capture_id=capture.id,
+                filename=name,
+                storage_key=key,
+                bytes=len(text),
+                status=UploadStatus.COMPLETE,
+            )
+        )
+    db.commit()
+    job = queue_job(db, capture, "t-upload-remote")
+    session = sessions()
+    assert claim_next(session, worker_id="worker-a", lease_s=30) is not None
+    session.close()
+
+    def refuse(self: S3Storage, key: str, path: Path) -> int:
+        raise AssertionError(f"the worker fetched {key}")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(S3Storage, "download_file", refuse)
+        supervisor = JobSupervisor(
+            sessions, storage, cloud_config(tmp_path, cloud_transfer_dir=None)
+        )
+        with sessions() as own:
+            own_job = own.get(Job, job.id)
+            assert own_job is not None
+            load_impl_modules(cloud_config(tmp_path).impl_modules)
+            plan = plan_recipe(resolve_recipe("t-upload-remote", str(RECIPES)))
+            supervisor._seed(own, own_job, ("upload",), tmp_path / "seeded", plan=plan)
+    seeded = Workdir(tmp_path / "seeded")
+    assert seeded.links("upload") == {n: f"captures/{capture.id}/{n}" for n in files}
+    assert not any(seeded.input_path("upload").iterdir())
+
+    # With a directory for the transfers the bucket is out of the stage's reach.
+    shared = JobSupervisor(sessions, storage, cloud_config(tmp_path))
+    with sessions() as own:
+        own_job = own.get(Job, job.id)
+        assert own_job is not None
+        shared._seed(own, own_job, ("upload",), tmp_path / "seeded", plan=plan)
+    assert seeded.links("upload") is None
+    assert (seeded.input_path("upload") / "scan.hexcap").read_text() == "the scan"
 
 
 # --- dispatching somewhere this environment cannot reach ----------------------------

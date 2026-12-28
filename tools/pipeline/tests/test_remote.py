@@ -16,6 +16,7 @@ import json
 import os
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -90,6 +91,39 @@ def test_inputs_are_fetched_by_artifact_name(tmp_path: Path) -> None:
     )
     assert outcome.fetched_bytes == len("from the bucket")
     assert outcome.metrics["chars"] == len("from the bucket")
+
+
+def test_a_linked_input_is_fetched_from_where_its_files_are(tmp_path: Path) -> None:
+    transfer = LocalTransfer(tmp_path / "bucket")
+    for key in ("captures/a/scan.hexcap", "captures/b/live/1.hexseg"):
+        (tmp_path / "bucket" / key).parent.mkdir(parents=True)
+        (tmp_path / "bucket" / key).write_text(key, encoding="utf-8")
+    request = replace(
+        request_for("t_remote_reads", produces=(READS,), inputs={"upload": "runs/none"}),
+        linked={
+            "upload": {
+                "scan.hexcap": "captures/a/scan.hexcap",
+                "live/1.hexseg": "captures/b/live/1.hexseg",
+                "live/lost.hexseg": "captures/b/live/lost.hexseg",
+            }
+        },
+    )
+    assert StageRequest.from_dict(json.loads(json.dumps(request.to_dict()))) == request
+    moved = remote._fetch(request, transfer, tmp_path / "box")
+    upload = tmp_path / "box/inputs/upload"
+    found = sorted(p.relative_to(upload).as_posix() for p in upload.rglob("*") if p.is_file())
+    assert found == ["live/1.hexseg", "scan.hexcap"]
+    assert moved == len("captures/a/scan.hexcap") + len("captures/b/live/1.hexseg")
+
+
+@pytest.mark.parametrize("name", ["../out/model.glb", "/etc/passwd", ""])
+def test_a_linked_file_stays_inside_its_input(tmp_path: Path, name: str) -> None:
+    request = replace(
+        request_for("t_remote_reads", produces=(READS,), inputs={"upload": "k"}),
+        linked={"upload": {name: "k"}},
+    )
+    with pytest.raises(ValueError, match="unsafe"):
+        remote._fetch(request, LocalTransfer(tmp_path / "bucket"), tmp_path / "box")
 
 
 def test_a_checkpoint_left_by_an_earlier_attempt_comes_back(tmp_path: Path) -> None:

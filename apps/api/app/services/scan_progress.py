@@ -58,6 +58,19 @@ def _latest(*times: datetime | None) -> datetime:
     return max(known) if known else utcnow()
 
 
+def _unfinished(steps: list[JobStep]) -> JobStep | None:
+    """The stage to show. The first model is made beside the others: while the photos are
+    still aligned that is what is said, and without it the final one goes on."""
+    final = any(step.impl in MESH_IMPLS - {QUICK_IMPL} for step in steps)
+    for step in steps:
+        if step.status == RunStatus.COMPLETE:
+            continue
+        if step.impl == QUICK_IMPL and final and step.status != RunStatus.IN_PROGRESS:
+            continue
+        return step
+    return None
+
+
 def _fraction(done: Any, total: Any) -> float | None:
     if isinstance(done, int | float) and isinstance(total, int | float) and total > 0:
         return float(min(max(done / total, 0.0), 1.0))
@@ -164,7 +177,8 @@ def job_progress(db: Session, job: Job) -> s.StepProgress:
         return s.StepProgress(step="ready", fraction=1.0, updated_at=updated)
     if job.status in (RunStatus.ERROR, RunStatus.CANCELLED):
         # The step it stopped in: an error, a cancel, or the one running when it ended.
-        failing = next((step for step in steps if step.status != RunStatus.COMPLETE), None)
+        failing = _unfinished([step for step in steps if step.impl != QUICK_IMPL])
+        failing = failing or _unfinished(steps)
         if failing is None:
             # Every stage finished: publishing the result was refused.
             failing = steps[-1] if steps else None
@@ -175,7 +189,7 @@ def job_progress(db: Session, job: Job) -> s.StepProgress:
             error=FAILED_WORDS[where],
             updated_at=updated,
         )
-    current = next((step for step in steps if step.status != RunStatus.COMPLETE), None)
+    current = _unfinished(steps)
     return _running(db, job, steps, current, _step_progress(steps, current, updated))
 
 

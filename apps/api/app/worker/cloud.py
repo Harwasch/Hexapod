@@ -150,6 +150,13 @@ class ObjectStoreTransfer:
             )
         )
 
+    def get_file(self, key: str, target: Path) -> bool:
+        root = self._key(key)
+        if self.storage.head_object(root) is None:
+            return False
+        self.storage.download_file(root, target)
+        return True
+
     def exists(self, key: str) -> bool:
         root = self._key(key)
         if self.storage.head_object(root) is not None:

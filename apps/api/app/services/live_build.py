@@ -38,11 +38,16 @@ VIDEO_PIECE = "rgb.mov.part_"
 
 
 def is_live(capture: Capture | None) -> bool:
-    return capture is not None and SCAN in (capture.metadata_ or {})
+    return capture is not None and capture.slug == slug_of((capture.metadata_ or {}).get(SCAN))
+
+
+def slug_of(scan_id: UUID | str | None) -> str:
+    return f"live-{scan_id}"
 
 
 def capture_of(db: Session, scan_id: UUID) -> Capture | None:
-    return db.scalar(select(Capture).where(Capture.slug == f"live-{scan_id}"))
+    capture = db.scalar(select(Capture).where(Capture.slug == slug_of(scan_id)))
+    return capture if is_live(capture) else None
 
 
 def scan_of(db: Session, capture_id: UUID) -> SceneScan | None:
@@ -117,7 +122,7 @@ def consider(db: Session, settings: Settings, scan_id: UUID, segment_id: UUID) -
 def _queue(db: Session, scan: SceneScan, place: Scene, capture: Capture | None, key: UUID) -> Job:
     if capture is None:
         capture = Capture(
-            slug=f"live-{scan.id}",
+            slug=slug_of(scan.id),
             name=f"{place.name} (live)",
             kind=CaptureKind.VIDEO,
             status=CaptureStatus.NOT_STARTED,

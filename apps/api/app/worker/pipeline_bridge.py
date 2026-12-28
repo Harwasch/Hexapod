@@ -93,7 +93,7 @@ from errors import (  # noqa: E402
     StopRequested,
     parse_quality_gate,
 )
-from executor import RunResult, execute  # noqa: E402
+from executor import BESIDE_ATTEMPTS, RunResult, execute  # noqa: E402
 from focus_region import photos as focus_photos  # noqa: E402
 from harmonics import check_degree as check_sh_degree  # noqa: E402
 from live import MESH_IMPLS, MODEL_PHASES  # noqa: E402
@@ -104,7 +104,7 @@ from live_payload import checkpoint_keys as live_checkpoint_keys  # noqa: E402
 from live_payload import read as read_live_payload  # noqa: E402
 from modal_adapter import ModalAdapter  # noqa: E402
 from paint_gaps import paint as paint_gaps  # noqa: E402
-from plan import Plan, PlannedStage, plan_recipe  # noqa: E402
+from plan import Plan, PlannedStage, plan_recipe, remote_only  # noqa: E402
 from progress import latest as latest_progress  # noqa: E402
 from progress import tail as tail_of  # noqa: E402
 from providers import PROVIDERS, Provider, Rate, rates_from_env, with_rates  # noqa: E402
@@ -115,6 +115,7 @@ from workdir import Workdir  # noqa: E402
 
 __all__ = [
     "BAD_INPUT_ERRORS",
+    "BESIDE_ATTEMPTS",
     "CALL_BOOK",
     "DEFAULT_ALIGN_MAX_FRAMES",
     "LIVE_PAYLOAD_NAME",
@@ -176,6 +177,7 @@ __all__ = [
     "rates_from_env",
     "read_live_payload",
     "recipe_dir",
+    "remote_only",
     "run_cost",
     "sample_evenly",
     "tail_of",

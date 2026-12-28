@@ -47,7 +47,7 @@ from typing import Any
 
 import host
 import run_stage
-from cloud import StageRequest, Transfer
+from cloud import StageRequest, Transfer, fetch_input
 from phases import flat
 
 __all__ = ["RemoteOutcome", "SyncStats", "execute", "stage_sandbox"]
@@ -273,8 +273,8 @@ def _fetch(request: StageRequest, transfer: Transfer, root: Path) -> int:
     `StageContext.has_checkpoint` answers it for the stage by looking at the directory.
     """
     moved = 0
-    for artifact, key in request.inputs.items():
-        moved += transfer.get(key, root / "inputs" / artifact)
+    for artifact in request.inputs:
+        moved += fetch_input(request, artifact, transfer, root / "inputs" / artifact)
     moved += transfer.get(request.checkpoint_key, root / "checkpoint")
     return moved
 

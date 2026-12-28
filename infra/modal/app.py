@@ -312,6 +312,7 @@ app = modal.App("twin-pipeline")
 # to import the build definition, including when the worker loads this module.
 if modal.is_local():
     from mesh_image import base as mesh_base
+    from mesh_image import without_gpu
 
     mesh_image = (
         mesh_base.pip_install(*IMAGE_PACKAGES)
@@ -321,8 +322,9 @@ if modal.is_local():
         .add_local_dir(LOCAL_PIPELINE, PIPELINE_DIR, ignore=_IGNORE, copy=True)
         .add_local_dir(REPO_ROOT / "tools/scan-to-scene", "/opt/scan-to-scene", ignore=_IGNORE, copy=True)
     )
+    mesh_cpu_image = without_gpu(mesh_image)
 else:
-    mesh_image = image
+    mesh_image = mesh_cpu_image = image
 
 #: When this module was imported (epoch seconds): in a container, when the container had
 #: its image and its Python up -- the end of its cold start. With `remoteStartedAt` and the
@@ -435,6 +437,19 @@ class S3Transfer:
             return signature[0]
 
         return sum(_parallel(one, self._listing(f"{key}/")))
+
+    def get_file(self, key: str, target: Path) -> bool:
+        try:
+            self._client.head_object(Bucket=self._bucket, Key=key)
+        except Exception as error:
+            # botocore's `ClientError`, by what it carries.
+            answer = getattr(error, "response", None) or {}
+            if answer.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+                return False
+            raise
+        target.parent.mkdir(parents=True, exist_ok=True)
+        self._download(key, target)
+        return True
 
     def _download(self, key: str, destination: Path) -> None:
         import os
@@ -681,7 +696,7 @@ run_stage_mesh_l4 = app.function(
 # The quick build only paints: no GPU, a third of the price (`modal_adapter.QUICK_MESH`).
 MESH_CPU_CORES, MESH_CPU_MEMORY_MIB = 8.0, 16384
 run_stage_mesh_cpu8 = app.function(
-    image=mesh_image,
+    image=mesh_cpu_image,
     cpu=MESH_CPU_CORES,
     memory=MESH_CPU_MEMORY_MIB,
     timeout=TIMEOUT_S,

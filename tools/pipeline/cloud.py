@@ -71,15 +71,19 @@ checkpoint or outputs.
 from __future__ import annotations
 
 import contextlib
+import copy
 import json
 import os
 import re
 import shutil
+import sys
+import threading
 import time
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Protocol, cast, runtime_checkable
 
 import live
@@ -106,7 +110,7 @@ from errors import (
 from phases import flat, parse_flat
 from plan import PlannedStage
 from providers import Rate
-from runners import BaseRunner, per_attempt
+from runners import BaseRunner, StopFlag, per_attempt
 from workdir import Workdir
 
 __all__ = [
@@ -129,6 +133,7 @@ __all__ = [
     "billed_from",
     "call_phases",
     "container_billing",
+    "fetch_input",
     "run_cost",
 ]
 
@@ -243,6 +248,9 @@ class StageRequest:
     outputs_key: str
     #: How often the remote should sync `checkpoint/` while it runs.
     checkpoint_every_s: float = 60.0
+    #: Artifact name -> (file name -> transfer key) for an input that was never collected
+    #: under one key: its files are fetched from wherever they are (`Workdir.link_input`).
+    linked: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -259,6 +267,7 @@ class StageRequest:
             "checkpointKey": self.checkpoint_key,
             "outputsKey": self.outputs_key,
             "checkpointEveryS": self.checkpoint_every_s,
+            "linked": {name: dict(files) for name, files in self.linked.items()},
         }
 
     @staticmethod
@@ -279,6 +288,10 @@ class StageRequest:
             checkpoint_key=str(document["checkpointKey"]),
             outputs_key=str(document["outputsKey"]),
             checkpoint_every_s=float(document.get("checkpointEveryS", 60.0)),
+            linked={
+                str(name): {str(k): str(v) for k, v in files.items()}
+                for name, files in dict(document.get("linked") or {}).items()
+            },
         )
 
 
@@ -320,6 +333,9 @@ class Poll:
     #: rather than failing at something. `CloudRunner` raises `RemoteTimeoutError` for it,
     #: which the worker does not retry: the next attempt would outrun the same limit.
     timed_out: bool = False
+    #: True when `running` is only the benefit of the doubt: the log that would show the
+    #: stage's start has not been read. It is no evidence that the stage ever started.
+    assumed: bool = False
     #: Set by the runner only when it cancels a call that never started.
     pending_timed_out: bool = False
 
@@ -404,9 +420,48 @@ class Transfer(Protocol):
         checkpoint to resume from."""
         ...
 
+    def get_file(self, key: str, target: Path) -> bool:
+        """The one object at `key`, or False when it is not there. Never guesses: a
+        storage that could not say raises, where `get` may read it as nothing there."""
+        ...
+
     def exists(self, key: str) -> bool: ...
 
     def delete(self, key: str) -> None: ...
+
+
+#: How many of a linked input's files are fetched at once, as a directory's members are.
+LINKED_WORKERS = 8
+
+
+def fetch_input(request: StageRequest, name: str, transfer: Transfer, target: Path) -> int:
+    """One input of a stage, on the machine that runs it; the bytes moved.
+
+    A linked input's files come from their own keys. One that is not there is left out:
+    the stage knows which of its files it can do without. One that cannot be fetched ends
+    the attempt, but for a photo: with too few of those the stage cuts the movie instead."""
+    files = request.linked.get(name)
+    if files is None:
+        return transfer.get(request.inputs[name], target)
+    target.mkdir(parents=True, exist_ok=True)
+
+    def one(item: tuple[str, str]) -> int:
+        member, key = item
+        relative = PurePosixPath(member)
+        if relative.is_absolute() or not relative.parts or ".." in relative.parts:
+            raise ValueError(f"unsafe input file name {member!r}")
+        path = target / relative
+        try:
+            return path.stat().st_size if transfer.get_file(key, path) else 0
+        except Exception as error:
+            if relative.suffix != ".hexphoto":
+                raise
+            path.unlink(missing_ok=True)
+            sys.stdout.write(f"remote: skipping a photo that did not arrive: {error!r}\n")
+            return 0
+
+    with ThreadPoolExecutor(LINKED_WORKERS) as pool:
+        return sum(pool.map(one, sorted(files.items())))
 
 
 # --- the attempt ledger ------------------------------------------------------------
@@ -519,7 +574,9 @@ class AttemptLedger:
 
     def write(self, path: Path) -> None:
         document = {"attempts": [entry.to_dict() for entry in self.entries]}
-        path.write_text(json.dumps(document, indent=1, sort_keys=True) + "\n", "utf-8")
+        partial = path.with_name(f"{path.name}.{os.getpid()}.partial")
+        partial.write_text(json.dumps(document, indent=1, sort_keys=True) + "\n", "utf-8")
+        partial.replace(path)
 
     @property
     def preemptions(self) -> int:
@@ -645,6 +702,11 @@ class CallRecord:
         )
 
 
+#: The slot of a call that should be over and whose cancel failed, before its id: `reap`
+#: tries it again, and no stage re-attaches to it.
+UNCANCELLED = "uncancelled:"
+
+
 @dataclass
 class CallBook:
     """`stages/<id>/calls.json`: every remote call of one stage that is out there now.
@@ -700,6 +762,11 @@ class CallBook:
             )
         except (OSError, ValueError, KeyError, TypeError):
             return CallBook(path)
+
+    @property
+    def idle(self) -> bool:
+        """Nothing in it to pick up: a call that would not be cancelled is not that."""
+        return self.fan_out is None and all(s.startswith(UNCANCELLED) for s in self.calls)
 
     @property
     def empty(self) -> bool:
@@ -897,6 +964,24 @@ class CloudRunner(BaseRunner):
         #: The ledger entries of the attempt being run: every call it made or re-attached
         #: to, in order. Reset by `_invoke`; `_record` adds to it.
         self._made: list[Attempt] = []
+        #: Shared with the runner of a stage beside this one (`beside`). What each stage's
+        #: running call has cost so far, so the cap holds for both together; and a lock for
+        #: each input's key, since both send the photos and neither may delete them
+        #: (`_stage_in` replaces what is there) under the other's call.
+        self._running_usd: dict[str, float] = {}
+        #: Held while a call's cost moves from there to its ledger, and while both are
+        #: added up: read in between, a call would count twice or not at all.
+        self._money = threading.RLock()
+        self._input_locks: dict[str, threading.Lock] = {}
+
+    def beside(self, stop: StopFlag) -> CloudRunner:
+        """This runner on a second thread. Signals only reach the main one, so what a call
+        is shielded from while it starts is `stop`, which is seen at the next poll."""
+        runner = copy.copy(self)
+        runner._made = []
+        runner._sleep = stop.sleep
+        runner._shield = stop.submitting
+        return runner
 
     def _context(self, stage: PlannedStage, workdir: Workdir, attempt: int) -> StageContext:
         return self._admission(super()._context(stage, workdir, attempt))
@@ -997,7 +1082,7 @@ class CloudRunner(BaseRunner):
         """The attempt proper: stage in, the head call, any fan-out and its join, the
         outputs home -- picking up wherever a previous process left `book`."""
         staged_s = 0.0
-        if book.empty:
+        if book.idle:
             # Before the inputs go up, not only before the submit: a run already at its
             # cap should not spend minutes uploading for a call it will not make. A call
             # picked up from the book is not refused here -- it is already running and
@@ -1069,8 +1154,10 @@ class CloudRunner(BaseRunner):
             f"cloud: {moved} byte(s) of output(s) came back from {called.adapter.name!r} "
             f"in {back_s:.1f} s"
         )
-        # Home, verified by `BaseRunner` next, and paid for: nothing is out there now.
-        book.calls.clear()
+        # Home, verified by `BaseRunner` next, and paid for: nothing is out there now but
+        # what an earlier process could not cancel.
+        for slot in [s for s in book.calls if not s.startswith(UNCANCELLED)]:
+            del book.calls[slot]
         book.end_fan_out()
         ledger = AttemptLedger.read(context.attempts_path)
         metrics = self._metrics(self._made, ledger, called.poll)
@@ -1119,7 +1206,19 @@ class CloudRunner(BaseRunner):
             checkpoint_key=checkpoint_key,
             outputs_key=outputs_key,
             checkpoint_every_s=self._checkpoint_every_s,
+            linked={
+                name: files
+                for name, path in stage.inputs.items()
+                if (files := self._links(context, name, path)) is not None
+            },
         )
+
+    @staticmethod
+    def _links(context: StageContext, name: str, relative: str) -> dict[str, str] | None:
+        """The stored files of a recipe input nobody downloaded, or None."""
+        if relative != f"inputs/{name}":
+            return None
+        return Workdir(context.input(name).parent.parent).links(name)
 
     def _call(
         self,
@@ -1177,8 +1276,12 @@ class CloudRunner(BaseRunner):
             started = self._clock()
         else:
             adapter, handle, request, submitted = adopted
+            tier = request.tier  # an earlier attempt's may have gone to another one
             started = self._clock() - max(0.0, self._wall() - submitted)
-        poll = self._watch(adapter, handle, context, book, part, tier, started)
+        limit = stage.gpu.max_minutes if stage.gpu is not None else None
+        poll = self._watch(
+            adapter, handle, context, book, part, tier, started, limit and limit * 60.0
+        )
         # Whatever the remote last synced comes home before anything else is decided, so
         # the next attempt resumes from it. Disable this and a preempted stage restarts.
         self._restore_checkpoint(context, request.checkpoint_key)
@@ -1332,27 +1435,39 @@ class CloudRunner(BaseRunner):
             )
         return outcome
 
-    def reap(self, workdir: Workdir, *, keep: str | None) -> list[str]:
+    def reap(self, workdir: Workdir, *, keep: str | Collection[str] | None) -> list[str]:
         """Cancel every recorded call no stage of this run is about to pick up.
 
         Called by the worker's recipe process before it runs anything. `keep` is the first
         stage the run will execute -- the only one whose calls can be resumed, because
         every stage before it is skipped as done and every stage after it will be run
-        again on new inputs, which makes any call of theirs work on stale ones. A book
+        again on new inputs, which makes any call of theirs work on stale ones -- and, with
+        it, any stage beside the others whose inputs are done (`child.reap_calls`). A book
         marked `orphaned` (its calls known only from the database) is cancelled even for
         `keep`: the workdir it belonged to is gone, and with it the run's inputs. Returns
         the ids cancelled, and says so in each stage's log.
         """
         cancelled: list[str] = []
+        kept = {keep} if isinstance(keep, str) else set(keep or ())
         if not workdir.stages_dir.is_dir():
             return cancelled
         for path in sorted(workdir.stages_dir.glob(f"*/{CALL_BOOK}")):
             book = CallBook.read(path)
-            if path.parent.name == keep and not book.orphaned:
+            resumed = path.parent.name in kept and not book.orphaned
+            over = {
+                slot: record
+                for slot, record in book.calls.items()
+                if not resumed or slot.startswith(UNCANCELLED)
+            }
+            if resumed and not over:
                 continue
-            outcome = self.cancel_recorded(list(book.calls.values()))
-            for record in list(book.calls.values()):
+            outcome = self.cancel_recorded(list(over.values()))
+            for slot, record in over.items():
                 done = outcome.get(record.handle.id, False)
+                del book.calls[slot]
+                if not done:
+                    # Still out there: kept, where no stage picks it up, for the next try.
+                    book.calls[UNCANCELLED + record.handle.id] = record
                 if done:
                     cancelled.append(record.handle.id)
                 _append_log(
@@ -1361,8 +1476,11 @@ class CloudRunner(BaseRunner):
                     f"{record.handle.id} on {record.handle.provider!r}, left by an earlier "
                     f"process for a stage this run is not resuming",
                 )
-            book.calls.clear()
-            book.end_fan_out()
+            if resumed:
+                book.save()
+            else:
+                book.orphaned = False
+                book.end_fan_out()
         return cancelled
 
     # --- fanning out -----------------------------------------------------------------
@@ -1752,6 +1870,12 @@ class CloudRunner(BaseRunner):
         for name, relative in sorted(stage.inputs.items()):
             key = keys.input(relative)
             source = context.input(name)
+            if (files := self._links(context, name, relative)) is not None:
+                # The remote stage fetches these itself. Whatever an earlier use left
+                # under the input's own key is not part of them.
+                self._transfer.delete(key)
+                context.log(f"cloud: input {name!r} is {len(files)} file(s) already in storage")
+                continue
             if name in optional and not source.exists():
                 # Planned but not on disk: a job resumed across a deploy whose producer
                 # finished before it wrote this artifact. The remote stage runs without it
@@ -1768,11 +1892,12 @@ class CloudRunner(BaseRunner):
             # quietly read the previous run's `trained.ply`. The checksum rides beside
             # the input as a small object of its own.
             digest = checksum_of(source)
-            if self._transfer.exists(key) and self._remote_digest(key, context) == digest:
-                continue
-            self._transfer.delete(key)
-            sent = self._transfer.put(key, source)
-            self._put_digest(key, digest, context)
+            with self._input_locks.setdefault(key, threading.Lock()):
+                if self._transfer.exists(key) and self._remote_digest(key, context) == digest:
+                    continue
+                self._transfer.delete(key)
+                sent = self._transfer.put(key, source)
+                self._put_digest(key, digest, context)
             context.log(f"cloud: sent input {name!r} ({sent} bytes) to {key}")
         # Cleared either way, not only when there is nothing to send: the worker's bucket
         # transfer adds members and never removes one, and a key can be used twice -- a
@@ -1851,6 +1976,7 @@ class CloudRunner(BaseRunner):
         slot: str,
         tier: str,
         started: float,
+        max_wait_s: float | None = None,
     ) -> Poll:
         """Poll until it ends, tailing the log.
 
@@ -1870,7 +1996,7 @@ class CloudRunner(BaseRunner):
         try:
             while True:
                 poll = adapter.poll(handle)
-                if poll.state == "running" and not ever_running:
+                if poll.state == "running" and not poll.assumed and not ever_running:
                     ever_running = True
                     if record is not None:
                         record = replace(record, started=True)
@@ -1907,6 +2033,7 @@ class CloudRunner(BaseRunner):
                     if self._can_replan(context, slot, handle.tier)
                     else None,
                     ever_running=ever_running,
+                    max_wait_s=max_wait_s,
                 )
                 if poll.state in TERMINAL:
                     return poll
@@ -2001,6 +2128,7 @@ class CloudRunner(BaseRunner):
         *,
         pending_s: float | None = None,
         ever_running: bool = False,
+        max_wait_s: float | None = None,
     ) -> Poll:
         """`poll`, or a cancelled failure when the call has pended or run too long."""
         limit = self._max_pending_s if pending_s is None else pending_s
@@ -2018,14 +2146,15 @@ class CloudRunner(BaseRunner):
                     f"logs for this app) or no {handle.tier} capacity"
                 ),
             )
-        if waited >= self._max_wait_s:
+        longest = min(self._max_wait_s, max_wait_s or self._max_wait_s)
+        if waited >= longest:
             adapter.cancel(handle)
             return replace(
                 poll,
                 state="failed",
                 timed_out=True,
                 detail=(
-                    f"the stage was still {poll.state} after {self._max_wait_s:.0f}s "
+                    f"the stage was still {poll.state} after {longest:.0f}s "
                     f"on {adapter.name!r} and was cancelled"
                 ),
             )
@@ -2055,10 +2184,14 @@ class CloudRunner(BaseRunner):
     # --- the cost cap ----------------------------------------------------------------
 
     def _spent(self, context: StageContext) -> float:
-        """What the whole run has been billed so far, by its ledgers: every stage's, every
-        attempt's. A call still running is not in it yet."""
+        """What the whole run has been billed so far: every stage's ledger, every attempt's,
+        and the running call of a stage beside this one. This one's own is not in it."""
         root = context.attempts_path.parent.parent.parent
-        return run_cost(Workdir(root)).usd or 0.0
+        with self._money:
+            others = sum(
+                usd for stage, usd in self._running_usd.items() if stage != context.stage_id
+            )
+            return (run_cost(Workdir(root)).usd or 0.0) + others
 
     def _within_cap(self, context: StageContext, what: str) -> None:
         """Refuse to start `what` once the run's spend has reached the cap."""
@@ -2091,7 +2224,9 @@ class CloudRunner(BaseRunner):
         if rate is None:
             return  # unpriced: nothing to hold it to
         running = rate.usd_for(poll.billed_s)
-        spent = self._spent(context)
+        with self._money:
+            self._running_usd[context.stage_id] = running
+            spent = self._spent(context)
         if spent + running <= self._cost_cap_usd:
             return
         self._cancel(adapter, handle, context, tier, poll, book, slot, "the run's cost cap")
@@ -2159,7 +2294,9 @@ class CloudRunner(BaseRunner):
             call=call,
             capacity_unavailable=capacity_unavailable,
         )
-        ledger.append(entry).write(context.attempts_path)
+        with self._money:
+            self._running_usd.pop(context.stage_id, None)
+            ledger.append(entry).write(context.attempts_path)
         self._made.append(entry)
         which = f" (part {part})" if part else ""
         how = f" ({poll.billing})" if poll.billing else ""
