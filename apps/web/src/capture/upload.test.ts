@@ -4,8 +4,9 @@ import { matrix, recordingName, SEED_FORMAT, seedFile, uploadRecording } from ".
 
 const { sent } = vi.hoisted(() => ({ sent: [] as Blob[] }));
 vi.mock("@/api/putPart", () => ({
-  putPart: (_url: string, blob: Blob) => {
+  putPart: (_url: string, blob: Blob, options: { onProgress: (n: number) => void }) => {
     sent.push(blob);
+    options.onProgress(blob.size);
     return Promise.resolve("etag" + String(sent.length));
   },
 }));
@@ -36,12 +37,18 @@ describe("seed poses", () => {
 
 describe("a recording's upload", () => {
   const calls: { path: string; auth: string | null; body: Record<string, unknown> }[] = [];
+  const reports: Record<string, unknown>[] = [];
   beforeEach(() => {
+    reports.length = 0;
     sent.length = 0;
     calls.length = 0;
     vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
       const path = url.slice(url.indexOf("/api/v1") + 7);
       const body = JSON.parse(init.body as string) as Record<string, unknown>;
+      if (path === "/captures/capture/upload-progress") {
+        reports.push(body);
+        return Promise.reject(new Error("offline"));
+      }
       calls.push({ path, auth: new Headers(init.headers).get("authorization"), body });
       const part = (n: number, next: number | null) => ({
         partSize: 4,
@@ -92,5 +99,7 @@ describe("a recording's upload", () => {
     expect(last?.path).toBe("/captures/capture/files/file/complete");
     expect(last?.body.parts).toHaveLength(2);
     expect(progress.at(-1)).toBe(1);
+    // One report within 2 s, of the recording alone.
+    expect(reports).toEqual([{ confirmedBytes: 4, bytesPerSecond: null, fraction: 4 / 5 }]);
   });
 });

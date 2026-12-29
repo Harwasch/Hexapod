@@ -52,6 +52,7 @@ from app.services import (
     alerts,
     blob_store,
     browser_pairing,
+    browser_scan,
     held_split,
     keyframes,
     live_builders,
@@ -331,7 +332,11 @@ def scenes(
     provisional = (
         select(SceneScan.scene_id)
         .group_by(SceneScan.scene_id)
-        .having(func.bool_and(SceneScan.result == "pending"))
+        .having(
+            func.bool_and(
+                (SceneScan.result == "pending") & (SceneScan.method != browser_scan.UPLOADING)
+            )
+        )
     )
     elements = (
         heads.where(

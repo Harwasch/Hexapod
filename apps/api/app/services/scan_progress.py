@@ -34,6 +34,7 @@ from app.models.enums import RunStatus, UploadStatus
 from app.models.job import JobStep
 from app.models.scene import SceneScan
 from app.schemas import scene as s
+from app.services import browser_scan
 from app.services.build_estimate import Forecast, Reading, forecast
 from app.services.scan_build import MESH_RECIPE
 
@@ -235,14 +236,18 @@ def upload_progress(db: Session, scan: SceneScan) -> s.StepProgress:
         return s.StepProgress(
             step="preparing", updated_at=_latest(scan.stopped_at, scan.started_at)
         )
-    file = files[0]
+    browser = (capture.metadata_ or {}).get("origin") == browser_scan.ORIGIN if capture else False
+    # A browser's poses are a small file beside its recording.
+    file = max(files, key=lambda f: f.bytes or 0) if browser else files[0]
     updated = _latest(file.updated_at, scan.upload_reported_at)
     if file.status == UploadStatus.COMPLETE:
-        if scan.quality is None:
-            # Uploaded; the phone has not asked for a build (build 57 waits for a choice).
+        if scan.quality is None or browser:
+            # Uploaded; the phone has not asked for a build (build 57 waits for a choice). A
+            # visitor's waits for them to sign up.
             return s.StepProgress(step="uploading", fraction=1.0, updated_at=updated)
         return s.StepProgress(step="aligning", fraction=0.0, updated_at=updated)
-    if file.status in (UploadStatus.ABORTED, UploadStatus.ERROR):
+    silent = browser and utcnow() - updated > browser_scan.SILENT
+    if silent or file.status in (UploadStatus.ABORTED, UploadStatus.ERROR):
         return s.StepProgress(
             step="failed",
             failed_step="uploading",

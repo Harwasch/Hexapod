@@ -212,3 +212,87 @@ def test_the_finished_mesh_is_published_into_the_place(db: Session, tmp_path: Pa
     now = utcnow()
     shown = visible_elements(db, UUID(str(place.id)), now, now, layer="real")
     assert [e.id for e in shown] == summary["levels"] and shown[0].url
+
+
+def started(db: Session, capture: Capture) -> SceneScan | None:
+    return browser_scan.recording_started(db, get_settings(), capture.id)
+
+
+def uploading(db: Session, place: Scene, sensor: Sensor) -> tuple[Capture, CaptureFile, SceneScan]:
+    capture, file = recording(db, place, sensor)
+    file.status, file.bytes = UploadStatus.IN_PROGRESS, 1000
+    db.commit()
+    scan = started(db, capture)
+    assert scan is not None
+    return capture, file, scan
+
+
+def test_the_place_shows_a_recording_while_it_uploads(client: TestClient, db: Session) -> None:
+    place, sensor = camera(db)
+    capture, file, scan = uploading(db, place, sensor)
+    # A small file beside it is not what is waited for.
+    db.add(
+        CaptureFile(
+            capture_id=capture.id,
+            filename="seed-poses.json",
+            content_type="application/json",
+            storage_key="captures/seed",
+            status=UploadStatus.COMPLETE,
+            bytes=5,
+        )
+    )
+    db.commit()
+    root = f"/api/v1/scenes/{place.id}"
+    listed = next(p for p in client.get("/api/v1/scenes").json() if p["id"] == str(place.id))
+    assert listed["scanId"] == str(scan.id) and listed["stoppedAt"]
+    report = f"/api/v1/captures/{capture.id}/upload-progress"
+    for stored in (420, 100):  # the second arrives late
+        body = {"confirmedBytes": stored, "bytesPerSecond": 50, "fraction": stored / 1000}
+        assert client.post(report, json=body).status_code == 204
+    db.expire_all()
+    shown = client.get(f"{root}/scans/{scan.id}/progress").json()
+    assert (shown["step"], shown["fraction"]) == ("uploading", 0.42)
+    assert (shown["confirmedBytes"], shown["totalBytes"], shown["bytesPerSecond"]) == (
+        420,
+        1000,
+        50,
+    )
+    # The same scan goes on to its build.
+    file.status = UploadStatus.COMPLETE
+    db.commit()
+    done = ready(db, capture)
+    assert done is not None and done.id == scan.id
+    assert (done.result, done.sensor_id, done.quality) == ("new", sensor.id, "auto")
+    assert client.get(f"{root}/scans/{scan.id}/progress").json()["step"] == "aligning"
+
+
+def test_an_upload_tried_again_is_the_same_scan(db: Session) -> None:
+    place, sensor = camera(db)
+    _, _, scan = uploading(db, place, sensor)
+    scan.upload_confirmed_bytes, scan.upload_fraction = 900, 0.9
+    db.commit()
+    again, _, same = uploading(db, place, sensor)
+    assert same.id == scan.id and same.capture_id == again.id
+    assert same.upload_confirmed_bytes is None and same.upload_fraction is None
+    assert started(db, again) is None  # its second file
+    assert len(db.scalars(select(SceneScan)).all()) == 1
+
+
+def test_an_unfinished_upload_builds_nothing_and_ends_when_its_page_is_gone(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import scan_progress
+
+    place, sensor = camera(db)
+    capture, file, scan = uploading(db, place, sensor)
+    assert scan_progress.progress(db, scan).step == "uploading"
+    monkeypatch.setattr(scan_progress, "utcnow", lambda: utcnow() + timedelta(minutes=6))
+    gone = scan_progress.progress(db, scan)
+    assert (gone.step, gone.failed_step) == ("failed", "uploading")
+    # The next scan is still the place's first.
+    second = ready(db, recording(db, place, sensor, STARTED + timedelta(minutes=5))[0])
+    assert second is not None and second.placement == "locked" and second.result == "new"
+    # Deleted while it uploaded: it stays deleted.
+    scan.deleted_at, file.status = utcnow(), UploadStatus.COMPLETE
+    db.commit()
+    assert ready(db, capture) is None and scan.build_job_id is None
