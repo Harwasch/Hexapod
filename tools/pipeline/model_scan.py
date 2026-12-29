@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,7 @@ import focus_region
 import lidar_surface
 import live
 import live_payload
+import surface_areas
 from contracts import StageContext, StageOutcome
 
 #: What TextureMesh paints where no photo looked, instead of its bright orange: 0x808080.
@@ -129,7 +132,9 @@ def openmvs(
     - `point_spacing`: pixels between the points ReconstructMesh keeps (OpenMVS keeps 2.5).
       Its time grows with their number, and a surface of `surface_triangles` cannot show
       them all;
-    - `refine: false`: skip RefineMesh, the slowest step for the least visible gain.
+    - `refine: false`: skip RefineMesh, the slowest step for the least visible gain;
+    - `areas`: a power of two; ReconstructMesh that many times side by side, each on its own
+      part of the scan (`surface_areas.py`). Not with a focus or RefineMesh.
 
     `surface: lidar` is the quick build: no photo depth and no GPU, the surface comes from
     the phone's LiDAR (`lidar_surface.py`) and only the texture is made here.
@@ -186,17 +191,17 @@ def openmvs(
         # Saved depth maps are loaded, not estimated again, and must not be filtered a
         # second time: the filter would compare filled pixels with their own neighbours.
         mesh.append([*densify, "--geometric-iters", "0", "--postprocess-dmaps", "0"])
+    surface = [
+        "ReconstructMesh",
+        "dense.mvs",
+        "-o",
+        "surface.mvs",
+        *(["--target-face-num", str(ceiling)] if ceiling else []),
+        *(["--min-point-distance", str(float(spacing))] if spacing else []),
+    ]
+    areas = 1 if near or refine else int(ctx.param("areas", 1))
     if not quick:
-        mesh.append(
-            [
-                "ReconstructMesh",
-                "dense.mvs",
-                "-o",
-                "surface.mvs",
-                *(["--target-face-num", str(ceiling)] if ceiling else []),
-                *(["--min-point-distance", str(float(spacing))] if spacing else []),
-            ]
-        )
+        mesh.append(surface)
     if refine and not quick:
         mesh.append(
             [
@@ -215,12 +220,16 @@ def openmvs(
         )
     for index, command in enumerate(mesh):
         _progress(ctx, "mesh", index, len(mesh))
+        if command is surface and areas > 1 and _in_areas(ctx, areas, ceiling, spacing):
+            continue
         ctx.run(command if index == 0 else [*command, "--max-threads", threads])
         if index == 0:
             _say_no_points(dense / "sparse")
         if fill and index == estimated:
             with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
-                report = fill_depth.fill(dense, ctx.input("poses"), lidar, measured)
+                report = fill_depth.fill(
+                    dense, ctx.input("poses"), lidar, measured, threads=int(threads)
+                )
             ctx.log(f"lidar fill: {json.dumps(report)}")
     if quick:
         built = lidar_surface.build(
@@ -256,6 +265,52 @@ def openmvs(
         ]
     )
     return ctx.work_dir / "atlas.obj"
+
+
+def _in_areas(ctx: StageContext, count: int, ceiling: int, spacing: Any) -> bool:
+    """`surface.ply` built in `count` areas at once; False when it has to be built whole."""
+    dense = ctx.work_dir
+    cloud = dense / "dense.ply"
+    count = surface_areas.affordable(count, cloud) if cloud.exists() else 1
+    if count == 1:
+        ctx.log("areas: a point cloud too big to read more than once, building in one piece")
+        return False
+    threads = max(1, int(ctx.param("threads", 4)) // count)
+
+    def one(number: int) -> None:
+        ctx.run(
+            [
+                "ReconstructMesh",
+                "dense.mvs",
+                "-o",
+                f"area{number}.mvs",
+                *(["--target-face-num", str(ceiling // count)] if ceiling else []),
+                *(["--min-point-distance", str(float(spacing))] if spacing else []),
+                "--import-roi-file",
+                f"area{number}.txt",
+                "--integrate-only-roi",
+                "1",
+                "--max-threads",
+                str(threads),
+            ]
+        )
+
+    try:
+        points = surface_areas.sample(dense)
+        boxes = surface_areas.areas(points, count)
+        for number, box in enumerate(boxes):
+            (dense / f"area{number}.txt").write_text(surface_areas.region(box, points))
+        with ThreadPoolExecutor(count) as pool:
+            list(pool.map(one, range(count)))
+        pieces = [(dense / f"area{number}.ply", box) for number, box in enumerate(boxes)]
+        surface_areas.join(pieces, dense / "surface.ply")
+        faces = surface_areas.tidy(dense / "surface.ply")
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        # An area with next to nothing in it, for one. The depth is paid for: build it whole.
+        ctx.log(f"areas: not possible here, building in one piece: {error!r}"[:500])
+        return False
+    ctx.log(f"areas: {faces} triangles from {count}")
+    return True
 
 
 def _say_no_points(sparse: Path) -> None:

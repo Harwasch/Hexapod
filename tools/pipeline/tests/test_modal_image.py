@@ -162,10 +162,18 @@ def test_gpu_functions_reserve_cpu_and_size_their_thread_pools_to_it() -> None:
     source = APP.read_text(encoding="utf-8")
     assert source.count("cpu=GPU_CPU_CORES") == 2
     assert source.count("cpu=(GPU_CPU_CORES, 8)") == 1
-    assert source.count("memory=GPU_MEMORY_MIB") == 3
+    assert source.count("memory=GPU_MEMORY_MIB") == 2
+    assert source.count("memory=MESH_MEMORY_MIB") == 1
     assert "**THREAD_ENV" in source
     for variable in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         assert f'"{variable}": "{int(2 * cores)}"' in source
+
+
+def test_the_mesh_machine_holds_what_the_areas_may_use() -> None:
+    import surface_areas
+
+    reserved = int(str(_constants("MESH_MEMORY_MIB")["MESH_MEMORY_MIB"])) * 2**20
+    assert 0.8 * reserved >= surface_areas.MEMORY_BYTES
 
 
 def test_the_reservation_that_is_priced_is_the_one_that_is_deployed() -> None:

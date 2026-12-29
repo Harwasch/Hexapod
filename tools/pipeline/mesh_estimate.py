@@ -5,7 +5,7 @@ seconds were timed on two real scans on 2026-12-27 (`infra/modal/mesh_bench.py`,
 80 photos took 650 s and 315 photos 2,437 s. Every estimate stays a range [lo, hi].
 
 Assumptions (OpenMVS 2.3 on Modal's L4 function, which reserves
-2 cores + 16 GiB and may burst to 8 cores, `infra/modal/app.py` `run_stage_mesh_l4`):
+2 cores + 32 GiB and may burst to 8 cores, `infra/modal/app.py` `run_stage_mesh_l4`):
 
 - frames kept: 1.5-3.0 per scan second after the 5 cm / 5 deg motion gate, capped by the
   option's `max_frames`, never fewer than 40;
