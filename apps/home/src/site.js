@@ -1,5 +1,6 @@
 import { checkout } from "./checkout.js";
 import { file } from "./files.js";
+import { hint, known } from "./hint.js";
 import { fetchMesh } from "./mesh.js";
 import { reel } from "./reel.js";
 
@@ -283,7 +284,8 @@ const cover = (key, state, size) => {
 // Turn with a drag, pinch or ctrl+wheel to zoom. The page still scrolls with a finger or wheel.
 function control(v, orbit, on) {
   const P = new Map();
-  let gap = 0;
+  let gap = 0,
+    far = 0; // how far this drag has gone: a tap or a shaky finger turns nothing worth counting
   const el = v.el;
   v.orbit = orbit;
   const nd = (e) => {
@@ -292,6 +294,7 @@ function control(v, orbit, on) {
   };
   el.addEventListener("pointerdown", (e) => {
     P.set(e.pointerId, [e.clientX, e.clientY]);
+    far = 0;
     try {
       el.setPointerCapture(e.pointerId);
     } catch (_) {
@@ -321,6 +324,8 @@ function control(v, orbit, on) {
       return;
     }
     orbit.turn(dx * 0.006, dy * 0.005);
+    far += Math.abs(dx) + Math.abs(dy);
+    if (far > 12) known();
     if (on && on.hover) on.hover(nd(e));
   });
   const up = (e) => {
@@ -367,6 +372,7 @@ function control(v, orbit, on) {
     if (k) {
       e.preventDefault();
       orbit.turn(k[0] * 0.006, k[1] * 0.005);
+      known();
     }
   });
 }
@@ -2202,6 +2208,7 @@ function frame(now) {
     E.wind = W.wind ? { parts: W.wind, amount: 0.05, t: calm ? 0 : now / 1000 } : null;
     E.open = v.open || (v.open = [0, 0]);
     E.begin(w, h);
+    if (v.hint && !chooser.open) v.hint(dt);
     v.draw(v, w, h, dt, now / 1000);
     E.flush();
     if (E.cam)
@@ -2228,6 +2235,12 @@ function frame(now) {
       frame.slow = 0;
     }
   } else if (frame.slow) frame.slow -= 0.5;
+}
+// The first picture hints twice, the two big ones further down once each. Not where motion is unwelcome.
+if (!calm) {
+  hero.hint = hint(hero.el, hero.orbit, [3, 20]);
+  lv.hint = hint(lv.el, lv.orbit, [2.5]);
+  time.hint = hint(time.el, time.orbit, [2.5]);
 }
 function boot() {
   glc = document.createElement("canvas");
