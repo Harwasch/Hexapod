@@ -62,3 +62,26 @@ had fixed-lens support with minimum covariance eigenvalues around
 limit is 6.67 mm. Large 2D extent can coincide with a nearly planar desk.
 Better matches must include different depths as well as more of the image.
 There is no change to the 4% coverage, spread or uncertainty tests.
+
+## Rejected plant poses
+
+The offline SIFT probe `python -m sim.plant_probe` observes each failed
+iterate before the solver discards it, then converts camera extrinsics
+to the place convention and compares against the motion-capture pose.
+The lost calibration's identity placeholder has no role. This diagnostic
+uses no learned matcher. The nominal pose target is 2 cm and 0.5°.
+
+| Plant | Shipping SIFT, cm / degrees | Stop                               | Experimental SIFT, cm / degrees | Stop                                     |
+| ----- | --------------------------- | ---------------------------------- | ------------------------------- | ---------------------------------------- |
+| 113   | 26.92 / 3.72                | 51 of 112 final patches, below 60% | 4.55 / 1.53                     | 43-inlier joint refinement failed spread |
+| 324   | 19.98 / 2.25                | 9.76 mm position sigma             | 43.39 / 4.91                    | 8.52 mm position sigma                   |
+| 530   | 20.37 / 5.55                | 10.79 mm position sigma            | 20.37 / 5.55                    | 10.79 mm position sigma                  |
+
+The experimental 113 run had no winning trial. Besides its only
+jointly refined trial, the two pooled fixed-lens candidates stopped at
+44.04 cm / 2.22° (68 inliers) and 81.22 cm / 2.00° (65 inliers).
+Every measured candidate missed the target. The 4% coverage and all
+other checks remain in force. No substitute confirmation is justified.
+In the preceding SIFT regression both wrong-room and both wrong-place
+pairs stayed uncertain with and without the prior. Those results give
+no evidence about any corrected learned combination.
