@@ -77,3 +77,15 @@ def test_held_wall_does_not_turn_clipping_into_a_false_placement() -> None:
             assert result["pool"][0][2] < 0.0025
         if mode == "band":
             assert 287 * 0.97 <= result["fx"] <= 287 * 1.03
+
+
+def test_nominal_control_changes_pose_without_changing_local_points() -> None:
+    from register.automatic import View
+    from sim.tum_audit import calibrated
+
+    old = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])
+    pose = np.array([1.0, 2.0, 3.0, 1.0, 0.0, 0.0, 0.0])
+    xyz = np.array([[0.1, 0.0, 3.0]])
+    view = View(xyz, np.empty((1, 0)))
+    updated = calibrated(view, old, pose, nominal=True)
+    np.testing.assert_allclose(updated.xyz, xyz + pose[:3])

@@ -58,8 +58,12 @@ def source(world: np.ndarray, pose: np.ndarray) -> tuple[np.ndarray, np.ndarray]
     return local[:, :2] / local[:, 2:] * 525 + [319.5, 239.5], local[:, 2]
 
 
-def calibrated(view: auto.View, old: np.ndarray, pose: np.ndarray) -> auto.View:
+def calibrated(
+    view: auto.View, old: np.ndarray, pose: np.ndarray, *, nominal: bool = False
+) -> auto.View:
     def update(world: np.ndarray) -> np.ndarray:
+        if nominal:
+            return ((world - old[:3]) @ axes(old)) @ axes(pose).T + pose[:3]
         return lift_registered(*source(world, old), pose).reshape(world.shape)
 
     patches = view.patches
@@ -138,7 +142,7 @@ def residuals(
 
 
 def prepare(
-    name: str, model: WideXFeat | None = None, audit: bool = False
+    name: str, model: WideXFeat | None = None, audit: bool = False, *, nominal: bool = False
 ) -> tuple[list[auto.View], np.ndarray, np.ndarray]:
     if name not in REAL or (model and name.startswith("plant")):
         raise ValueError("Only the named public controls")
@@ -175,7 +179,7 @@ def prepare(
         view = auto.reference(frame, robust_depth=True, learned=model)
         if not view:
             continue
-        views.append(calibrated(view, frame.pose, pose))
+        views.append(calibrated(view, frame.pose, pose, nominal=nominal))
         if audit:
             idx, uv = matches(view, observations[:1] if model else observations, bool(model))
             if idx:

@@ -308,17 +308,46 @@ def run(group: str) -> None:
             for mode in ("fixed", "band", "free"):
                 emit(name, mode, measure(*data, Optics(CROP, D, mode), model))
         return
+    if group == "baseline":
+        for name in REAL:
+            emit(name, "original", measure(*original(name), Optics(CROP, D, "free")))
+            k = auto.lens(525, 525, (640, 360))
+            emit(
+                name,
+                "nominal",
+                measure(*prepare(name, nominal=True), Optics(k, np.zeros(5), "fixed")),
+            )
+        return
     rooms = [
         f"{room}!{ROOMS[i - 1]}-{side}-{mode}"
         for i, room in enumerate(ROOMS)
         for side, mode in [(0, "day"), (2, "ir")]
     ]
     places = [f"{ROOMS[i % len(ROOMS)]}!{name}" for i, name in enumerate(REAL[:6])]
+    if group in ("rooms", "places"):
+        for name in rooms if group == "rooms" else places:
+            data = original(name)
+            if group == "rooms":
+                f = 247 if "-0-" in name else 287
+                k = auto.lens(f, f, (640, 360))
+                k[:2, 2] += [4, -3]
+                dist = np.array([-0.135, 0.025, 0.0006, -0.0004, 0])
+            else:
+                k, dist = CROP, D
+            for mode in ("fixed", "band", "range"):
+                emit(
+                    name,
+                    mode,
+                    measure(*data, Optics(k, np.zeros(5) if mode == "range" else dist, mode)),
+                )
+        return
     for name in cases() + DEVELOPMENT[:8] + rooms + places:
         emit(name, "free", measure(*original(name), Optics(CROP, D, "free")))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("group", choices=("wall", "public", "dense", "fallback"))
+    parser.add_argument(
+        "group", choices=("wall", "public", "dense", "fallback", "baseline", "rooms", "places")
+    )
     run(parser.parse_args().group)
