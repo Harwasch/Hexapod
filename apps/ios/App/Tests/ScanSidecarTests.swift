@@ -30,7 +30,7 @@ import Testing
   invalid[bytes.count-2] = 255
   #expect(throws: LiveSplatError.self) { try ScanMesh(data: invalid) }
   let row = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: files.logURL)) as? [String: Any])
-  #expect(row["cleared"] as? Double == 0.4)
+  #expect(row["cleared"] as? Double == 0.3)
   #expect(row["key"] as? [Int] == [0,0,0])
   try files.remove()
   #expect(!FileManager.default.fileExists(atPath: files.directory.path))

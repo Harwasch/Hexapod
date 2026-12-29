@@ -16,7 +16,7 @@ import Testing
   #expect(rows.allSatisfy { $0.inRange.seen == $0.all.seen && $0.inRange.new == $0.all.new })
   let end = try #require(rows.last).all
   #expect(end.old > 0 && end.old < end.seen / 10)
-  #expect(end.phaseTwo > end.seen * 4 / 5 && end.phaseTwo == end.new && end.new < end.seen)
+  #expect(end.phaseTwo > end.seen * 4 / 5 && end.phaseTwo < end.new && end.new < end.seen)
   #expect(zip(rows, rows.dropFirst()).allSatisfy {
     $0.all.seen <= $1.all.seen && $0.all.new <= $1.all.new
   })

@@ -175,3 +175,19 @@ private func edgeWidth(_ ramp: Int) -> Double? {
   #expect(map.seenCount > 0)
   #expect(map.clearedCount == 0)
 }
+
+@Test func shortWallVisitsAccumulateAcrossTrackingLoss() {
+  var map = ScanCoverage()
+  for start in [0.0, 60] {
+    let first = MeshCameraSample(pose: MeshPose(), time: start)
+    let second = MeshCameraSample(pose: MeshPose(), time: start + 0.125)
+    // No pose for reprojection on the first tracked frame of either visit.
+    observation(camera: first, previous: nil).accumulate(into: &map,
+      depth: { _, _ in 2 }, confidence: { _, _ in 2 })
+    #expect(map.clearedCount == 0)
+    observation(camera: second, previous: first).accumulate(into: &map,
+      depth: { _, _ in 2 }, confidence: { _, _ in 2 })
+  }
+  #expect(map.opacity(at: [0,0,-2], time: 60.25) == 0.5)
+  #expect(map.opacity(at: [0,0,-2], time: 60.375) == 0)
+}

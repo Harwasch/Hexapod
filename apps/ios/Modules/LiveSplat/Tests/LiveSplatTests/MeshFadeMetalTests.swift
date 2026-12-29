@@ -28,7 +28,7 @@
       map.observe(point: point, normal: [0,0,1], camera: .zero, time: Double(i)/10, blurPixels: 0)
     }
     let cells = try #require(ScanCellBuffer(map, device: device))
-    for t in [0.4, 0.525, 0.7] {
+    for t in [0.3, 0.425, 0.55] {
       let command = try #require(queue.makeCommandBuffer())
       let mask = try #require(pass.encode(command, depth: depth, world: matrix_identity_float4x4,
         intrinsics: [1,1,0.5,0.5], cells: cells, time: t))

@@ -1,25 +1,26 @@
-import Capture
 import Foundation
 
 /// A recording owns one map. Only the shutter's separate JPEG evidence follows mesh anchors.
 public struct ScanCoverage: Sendable {
   public static let cellMetres: Float = 0.10
   public static let rangeMetres: Float = 4.5
-  public static let incidenceDegrees: Float = 75
+  public static let incidenceDegrees: Float = 80
   public static let minimumCosine = cos(incidenceDegrees * .pi / 180)
-  public static let blurLimitPixels = Float(MotionBlurMeter.tooFastPixels)
-  public static let dwellSeconds = 1.0 / 3
-  // A 15 Hz recording offers depth at 7.5 Hz after admission. Bridge one missed
-  // sample (2/7.5 s), but never let two isolated hits span the entire dwell.
-  public static let maximumGap = 0.28
+  public static let blurLimitPixels: Float = 4
+  public static let dwellSeconds = 0.25
+  // The 12 Hz worker can sample alternate frames of a 15 Hz stream. Credit
+  // at most one such frame, even across a stall or a tracking interruption.
+  private static let frameLimit = 2.0 / 15
 
   public typealias Key = SIMD3<Int32>
   static let hashFactors = Key(73856093, 19349663, 83492791)
   private struct Look: Sendable {
-    var start: Double
-    var last: Double
+    var dwell = 0.0
+    var last = -Double.infinity
     var cleared: Double?
   }
+  private var frameTime: Double?
+  private var frameSeconds = 0.0
   private var seen: [Key: Look] = [:]
   public var seenCount: Int { seen.count }
   public private(set) var clearedCount = 0
@@ -40,9 +41,17 @@ public struct ScanCoverage: Sendable {
     let ray = camera - point
     let d2 = meshDot(ray, ray)
     guard time.isFinite, meshDot(point, point) < 1e12, d2 > 0, d2.isFinite else { return }
+    // All pixels share the depth frame's duration. Time since the last
+    // visit to this particular cell includes time looking elsewhere.
+    if let previous = frameTime {
+      guard time >= previous else { return }
+      if time > previous { frameSeconds = min(time - previous, Self.frameLimit) }
+    } else {
+      origin = time
+    }
+    frameTime = time
     let key = Self.key(point)
-    if origin == nil { origin = time }
-    var look = seen[key] ?? Look(start: time, last: -.infinity)
+    var look = seen[key] ?? Look()
     guard look.cleared == nil, time > look.last else { return }
     let n2 = meshDot(normal, normal)
     guard interior, d2 <= Self.rangeMetres * Self.rangeMetres, n2 > 0, n2.isFinite,
@@ -54,9 +63,9 @@ public struct ScanCoverage: Sendable {
       if seen[key] == nil { seen[key] = look }
       return
     }
-    if time - look.last > Self.maximumGap { look.start = time }
+    look.dwell += frameSeconds
     look.last = time
-    if time - look.start >= Self.dwellSeconds {
+    if look.dwell >= Self.dwellSeconds {
       look.cleared = time
       clearedCount += 1
       if clearedCount * 2 > slots.count {
