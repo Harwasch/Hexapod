@@ -24,7 +24,8 @@ also point inside that temporary directory.
   Swift-to-Metal uniform layout and compare the shader source with the portable rule.
 - `ScanGuidanceTests` checks all three motion levels. Only severe blur gets a hint.
 - AppSupport runs synthetic wall sweeps with real admission timing at 30 and 60 fps.
-  It checks ordinary walking, fast movement, occlusion and low-confidence samples.
+  It checks ordinary walking, fast movement, occlusion, low-confidence samples
+  and two short visits separated by tracking loss.
 - Preference and App wiring tests: independent Preview/colour choices, default on,
   persisted off, stale keys ignored, shared active renderer and scan continuity.
 - Existing tests: voxel hashing/fusion/eviction, radii, coverage/replay, Gaussian
@@ -52,18 +53,21 @@ planes, or a parent containing `bundle/`. No video decoding is needed. The app c
 supports raw half and single precision depth as well as HXDP. The nominal shutter for
 missing exposure metadata is 1/250 s.
 
-Both rules see the same depth-derived samples. Each row gives the cumulative share of
-distinct observed 5 cm world voxels fully clear, including far, oblique and blurred
-observations in the denominator. The new rule uses the 10 cm cell at the first point
-in each 5 cm voxel and includes the fade time. The old rule uses the original angular
-bins and distance weighting. The comparison approximates surface area. It cannot
-recover the old ARKit mesh tessellation, scheduling or motion between stored poses.
+All three rules see the same depth-derived samples. Each row reports two counts
+of distinct 5 cm world voxels and the fully clear shares for each count. The first
+includes every voxel seen so far. The second includes a voxel once its 10 cm
+overlay cell has any observation within 4.5 m, even at the border, at a poor angle
+or during blur. The first point in each voxel determines its overlay cell.
 
-The in-range column counts voxels whose 10 cm cell was ever in range. The next
-two columns count voxels with sustained sharp observations in range (before
-border and incidence checks), then how many of those fully cleared. Keep the
-all-seen percentages when comparing walks. A range limit can exclude much of
-a walk even when a steady look almost always succeeds.
+- Old uses the original angular bins and distance weighting.
+- Phase 2 preserves the 75° and 3 px gates, a third of a second of dwell and
+  the 280 ms maximum gap.
+- New runs the live Swift rule. Both overlay rules count fully faded cells.
+  Replay also checks every earned clear, including pending fades, for at least
+  one sharp interior sample within range.
+
+The comparison approximates surface area. It cannot recover the old ARKit mesh
+tessellation, scheduling or motion between stored poses.
 
 With `--check-mesh`, replay also needs the original `session.jsonl` and `session.bin`.
 It aligns mesh time to frame zero, decodes each committed PLY and checks previously

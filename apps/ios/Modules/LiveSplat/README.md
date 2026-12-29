@@ -2,10 +2,11 @@
 
 ## Camera overlay
 
-The scan starts with an even grey veil. A good look at a surface for a third of a second
-starts a 250 ms fade back to the camera. Only severe motion on Capture's smoothed blur
-meter shows **Slow down**. The percentage counts 10 cm world cells that have earned a
-clear out of all cells seen so far. Discovering more surfaces can lower the percentage.
+The scan starts with an even grey veil. Once a surface has accumulated 250 ms of
+usable views, the veil fades back to the camera over 250 ms. Short visits add up
+throughout the recording. Only severe motion on Capture's smoothed blur meter shows
+**Slow down**. The percentage counts 10 cm world cells that have earned a clear out
+of all cells seen so far. Discovering more surfaces can lower the percentage.
 
 - `ScanDepth` unprojects every second LiDAR pixel in each axis using the sensor
   intrinsics and ARKit pose. Medium and high confidence count. Neighbouring samples
@@ -13,10 +14,13 @@ clear out of all cells seen so far. Discovering more surfaces can lower the perc
   local smear during the exposure, including motion cancelled by following a subject.
   Both projections use the current frame's intrinsics. Samples in the outer 2% of
   each sensor edge count as seen but cannot contribute to dwell.
-- `ScanCoverage` accepts a distance up to 4.5 m, incidence up to 75° and smear below
-  Capture's 3-pixel limit. It credits each cell once per frame. A gap over 280 ms
-  restarts an unfinished look. Cleared cells persist for the recording, independently
-  of mesh anchors, shutter decisions and preview geometry.
+- `ScanCoverage` requires distance up to 4.5 m, incidence up to 80° and local smear
+  below 4 image pixels in the same interior sample. Distant surfaces stay grey
+  until viewed up close. Each cell gets at most one credit per depth frame.
+  The first frame sets the clock. Subsequent frames contribute the interval since
+  the preceding sampled frame, capped at 2/15 s (alternate frames at 15 Hz).
+  A pause cannot supply a whole look or erase earlier credit. Cleared cells
+  persist independently of mesh anchors, shutter decisions and preview geometry.
 - The serial worker samples at most 12 times per second and publishes an immutable
   hash table only when more cells clear. Memory grows with distinct cells. The table
   uses 16 bytes per slot and at most half its slots are occupied. Metal looks up the
