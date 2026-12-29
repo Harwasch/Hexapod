@@ -366,9 +366,15 @@ class Vision:
                             break
                 if anchor is None:
                     return
-        placed = b.track.add(
-            stamps, cameras, list(depth), up=keys[0].up, metres=metres, anchor=anchor
-        )
+        # Transform each observation out of its own moving camera before taking
+        # the median. One bad accelerometer sample cannot flip the whole scan.
+        ups = [
+            c[:3, :3] @ k.up
+            for c, k in zip(cameras, keys, strict=True)
+            if k.up is not None and np.isfinite(k.up).all()
+        ]
+        up = cameras[0][:3, :3].T @ np.median(ups, axis=0) if ups else None
+        placed = b.track.add(stamps, cameras, list(depth), up=up, metres=metres, anchor=anchor)
         if not placed:
             return
         # Remember the final view only, keeping memory bounded across a long walk.

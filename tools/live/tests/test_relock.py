@@ -94,3 +94,18 @@ async def test_guide_counts_only_published_depth_and_reports_holds_and_recovery(
             (2 * STEP, "good"),
         )
     ]
+
+
+def test_each_window_removes_roll_without_moving_its_pivot() -> None:
+    from vision.track import Track
+
+    track = Track()
+    d = np.ones((5, 5))
+    a = np.eye(4)
+    b = np.eye(4)
+    b[:3, 3] = [1, 0, 0]
+    b[:2, :2] = [[0, -1], [1, 0]]
+    track.add([0, 1], [a, b], [d, d], up=np.array([0.0, 1.0, 0.0]), metres=1.0)
+    [(_, placed, _)] = track.add([1, 2], [a, a], [d, d], up=np.array([0.0, 1.0, 0.0]), metres=1.0)
+    assert np.allclose(placed[:3, 3], [1, 0, 0])
+    assert np.allclose(placed[:3, 1], [0, 1, 0])
