@@ -28,14 +28,24 @@ class Mesh:
         self, pose: np.ndarray, k: np.ndarray, size: tuple[int, int]
     ) -> tuple[np.ndarray, np.ndarray]:
         width, height = size
-        inv_z = np.zeros((height, width), np.float32)
-        tex = np.full((height, width, 2), -1, np.float32)
         cam = (self.triangles - pose[:3]) @ axes(pose)
         projection = cam @ k.T
         pixels = projection[:, :, :2] / np.maximum(0.001, projection[:, :, 2:])
-        possible = ((pixels.max(1) >= 0) & (pixels.min(1) < size)).all(1) & (
-            cam[:, :, 2].max(1) > 0.05
-        )
+        lo = np.maximum(0, np.ceil(pixels.min(1))).astype(int)
+        hi = np.minimum(size, np.floor(pixels.max(1)) + 1).astype(int)
+        span = hi - lo
+        possible = (span > 0).all(1) & (cam[:, :, 2].max(1) > 0.05)
+        # The coarse photo mesh has many subpixel faces in coverage views.
+        # Use the scan rasterizer for small boxes and clip near or large faces
+        # individually, keeping the batch's temporary rays bounded.
+        small = possible & (cam[:, :, 2].min(1) >= 0.05) & (span.prod(1) <= 64)
+        small &= abs(np.linalg.det(projection)) >= 1e-9
+        if span[small].prod(1).sum() > 1_000_000:
+            small[:] = False
+        z, coords = raster_batch(projection, self.uv, size, lo, span, small)
+        inv_z = z.reshape(height, width).astype(np.float32)
+        tex = coords.reshape(height, width, 2)
+        possible &= ~small
         for index in np.flatnonzero(possible):
             vertices = np.column_stack((cam[index], self.uv[index]))
             if np.min(vertices[:, 2]) < 0.05:
@@ -51,6 +61,39 @@ class Mesh:
                 raster(vertices[[0, i - 1, i]], k, inv_z, tex)
         depth = np.divide(1, inv_z, out=np.zeros_like(inv_z), where=inv_z > 0)
         return cv2.remap(self.texture, tex, None, cv2.INTER_LINEAR, borderValue=(32, 42, 58)), depth
+
+
+def raster_batch(
+    p: np.ndarray,
+    uv: np.ndarray,
+    size: tuple[int, int],
+    lo: np.ndarray,
+    span: np.ndarray,
+    valid: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Perspective-correct rasterization over the selected triangle bounding boxes."""
+    w, h = size
+    width, height = span[valid].T
+    count = width * height
+    ids = np.repeat(np.flatnonzero(valid), count)
+    offset = np.arange(len(ids)) - np.repeat(count.cumsum() - count, count)
+    x = lo[ids, 0] + offset % span[ids, 0]
+    y = lo[ids, 1] + offset // span[ids, 0]
+    coeff = np.linalg.inv(p[valid])
+    rays = np.column_stack([x, y, np.ones(len(x))])
+    weights = np.einsum("ij,ijk->ik", rays, np.repeat(coeff, count, axis=0))
+    mask = (weights >= 0).all(1)
+    weights = weights[mask]
+    ix = y[mask] * w + x[mask]
+    inv = weights.sum(1)
+    z = np.zeros(w * h)
+    np.maximum.at(z, ix, inv)
+    front = inv == z[ix]
+    tex = np.full((w * h, 2), -1, np.float32)
+    tex[ix[front]] = (
+        np.einsum("ij,ijk->ik", weights[front], uv[ids[mask][front]]) / inv[front, None]
+    )
+    return z, tex
 
 
 def raster(v: np.ndarray, k: np.ndarray, inv_z: np.ndarray, tex: np.ndarray) -> None:

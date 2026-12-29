@@ -162,6 +162,7 @@ _DRAW_OWNER = [
     ("GET", _DRAW + "/jobs"),
     ("GET", _DRAW_JOB),
     ("PUT", _DRAW_JOB + "/score"),
+    ("POST", _DRAW_JOB + "/cancel"),
     ("GET", _DRAW_JOB + "/picture"),
     ("GET", _DRAW_JOB + "/real-photo"),
 ]

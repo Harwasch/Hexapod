@@ -314,3 +314,113 @@ def test_lost_worker_and_failed_charge(ready: str, locked: TestClient, db: Sessi
         assert result["costUsd"] == (0 if billed is False else 0.5)
         assert locked.post(url + "/fail", headers=WORKER, json=fail).status_code == 409
     assert locked.post(ready, headers=OPERATOR, json=payload()).status_code == 409
+
+
+def test_hidden_phone_uses_tracked_pose_and_exact_lens_version() -> None:
+    db = MagicMock(spec=Session)
+    db.scalar.return_value = Calibration(data=CAL, version=3)
+    camera = Sensor(id=uuid4(), kind="phone")
+    settings = Settings()
+    row = DrawView(stage="collecting", created_at=utcnow() - timedelta(seconds=1))
+    prep = s.DrawProgress(
+        lease=uuid4(),
+        stage="preparing",
+        real_photo_offset_ms=0,
+        calibration_version=3,
+        tracked_pose=CAMERA["pose"],
+    )
+    with pytest.raises(ConflictError):
+        draw.progress(db, settings, row, prep.model_copy(update={"calibration_version": 2}), camera)
+    with pytest.raises(InvalidInputError):
+        draw.progress(db, settings, row, prep.model_copy(update={"tracked_pose": None}), camera)
+    draw.progress(db, settings, row, prep, camera)
+    assert row.camera["pose"] == CAMERA["pose"] and row.camera["fx"] == 1000
+    assert draw.pinhole(Calibration(data=CAL | {"registration": None})) is None
+    with pytest.raises(ValidationError):
+        s.DrawProgress(lease=uuid4(), stage="preparing", tracked_pose=CAMERA["pose"])
+
+
+def test_discovery_reclaim_and_cancel(
+    ready: str, locked: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.api.v1.scenes import room_sensors
+    from app.services import live_wake
+
+    wake = MagicMock()
+    monkeypatch.setattr(live_wake.WAKER, "nudge", wake)
+    locked.app.dependency_overrides[room_sensors] = lambda: []  # type: ignore[attr-defined]
+    scene_id = ready.split("/")[-2]
+    for authorize in (False, True):
+        job = locked.post(ready, headers=OPERATOR, json=payload()).json()
+        url = ready + "/jobs/" + job["id"]
+        active = locked.get("/api/v1/scenes/active", headers=WORKER)
+        assert active.json() == [scene_id]
+        assert active.headers["X-Live-Draw"] == active.headers["X-Live-Draw-Only"] == scene_id
+        assert locked.get("/api/v1/scenes/active", headers=OPERATOR).json() == []
+        claim = locked.post(ready + "/claim", headers=WORKER).json()
+        lease = {"lease": claim["lease"]}
+        assert locked.post(url + "/heartbeat", headers=WORKER, json=lease).status_code == 200
+        assert (
+            locked.post(
+                url + "/progress", headers=WORKER, json=lease | {"stage": "preparing"}
+            ).status_code
+            == 200
+        )
+        if authorize:
+            assert (
+                locked.post(
+                    url + "/progress",
+                    headers=WORKER,
+                    json=lease | {"stage": "drawing", "estimateUsd": 0.1},
+                ).status_code
+                == 200
+            )
+        row = db.get(DrawView, UUID(job["id"]))
+        assert row
+        row.heartbeat = utcnow() - timedelta(seconds=31)
+        db.commit()
+        reclaimed = locked.post(ready + "/claim", headers=WORKER).json()
+        if authorize:
+            assert reclaimed is None
+        else:
+            assert reclaimed["lease"] != lease["lease"]
+            assert locked.post(url + "/heartbeat", headers=WORKER, json=lease).status_code == 409
+            lease["lease"] = reclaimed["lease"]
+        assert locked.post(url + "/cancel", headers=WORKER).status_code == 403
+        done = locked.post(url + "/cancel", headers=OPERATOR).json()
+        assert done["errorCode"] == "cancelled" and done["costUsd"] == (0.5 if authorize else 0)
+        assert locked.post(url + "/heartbeat", headers=WORKER, json=lease).status_code == 409
+        assert locked.get("/api/v1/scenes/active", headers=WORKER).json() == []
+    assert wake.call_count == 2
+
+
+def test_heartbeat_and_cancellation_without_postgres() -> None:
+    from app.api.v1.draw import cancel_draw, claim_draw, draw_heartbeat
+
+    db = MagicMock(spec=Session)
+    now = utcnow()
+    row = DrawView(
+        id=uuid4(),
+        scene_id=uuid4(),
+        request=s.DrawRequest.model_validate(payload()).model_dump(mode="json"),
+        camera=CAMERA,
+        reserved_micros=500_000,
+        stage="queued",
+        status="queued",
+        skipped=[],
+        created_at=now,
+        deadline=now + timedelta(minutes=5),
+    )
+    db.scalar.return_value = row
+    claim = claim_draw(row.scene_id, db)
+    assert claim and row.heartbeat
+    lease = s.DrawLease(lease=claim.lease)
+    with pytest.raises(ConflictError):
+        draw_heartbeat(row.scene_id, row.id, s.DrawLease(lease=uuid4()), db)
+    draw_heartbeat(row.scene_id, row.id, lease, db)
+    result = cancel_draw(row.scene_id, row.id, db)
+    assert result.error_code == "cancelled" and result.cost_usd == 0
+    with pytest.raises(ConflictError):
+        draw_heartbeat(row.scene_id, row.id, lease, db)
+    row.stage = row.status = "drawing"
+    assert cancel_draw(row.scene_id, row.id, db).cost_usd == 0.5

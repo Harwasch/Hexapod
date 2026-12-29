@@ -10,7 +10,9 @@ from app.schemas.base import CamelModel
 
 DrawModel = Literal["atlas", "worldverse"]
 DrawState = Literal["queued", "collecting", "drawing", "done", "failed"]
-DrawReason = Literal["unplaced", "stale", "no_frame", "blurry", "hidden", "over_limit"]
+DrawReason = Literal[
+    "unplaced", "stale", "no_frame", "blurry", "hidden", "over_limit", "no_pose", "aspect_mismatch"
+]
 # Keep in sync with tools/live/draw/contract.py. Never relay provider messages.
 DrawCode = Literal[
     "no_context",
@@ -24,6 +26,7 @@ DrawCode = Literal[
     "provider_error",
     "invalid_output",
     "timeout",
+    "cancelled",
     "internal",
 ]
 Number = Annotated[FiniteFloat, Field(strict=True)]
@@ -112,10 +115,16 @@ class DrawClaim(CamelModel):
     job: DrawJob
 
 
+class DrawLease(CamelModel):
+    lease: UUID
+
+
 class DrawProgress(CamelModel):
     lease: UUID
     stage: Literal["preparing", "drawing", "saving"]
     real_photo_offset_ms: StrictInt | None = None
+    calibration_version: StrictInt | None = None
+    tracked_pose: Annotated[list[Number], Field(min_length=7, max_length=7)] | None = None
     estimate_usd: Amount | None = None
     skipped: list[DrawSkipped] = Field(default_factory=list)
 
@@ -125,6 +134,14 @@ class DrawProgress(CamelModel):
             raise ValueError("Supply an estimate only when entering drawing")
         if self.stage != "preparing" and self.real_photo_offset_ms is not None:
             raise ValueError("Supply capture offset when preparing")
+        if self.real_photo_offset_ms is None and (
+            self.calibration_version is not None or self.tracked_pose is not None
+        ):
+            raise ValueError("Expected a held camera")
+        if self.tracked_pose and not math.isclose(
+            math.hypot(*self.tracked_pose[3:]), 1, abs_tol=32 * 2**-23
+        ):
+            raise ValueError("Expected a unit quaternion")
         if self.stage != "drawing" and self.skipped:
             raise ValueError("Report skipped sensors when entering drawing")
         if len({s.sensor_id for s in self.skipped}) != len(self.skipped):

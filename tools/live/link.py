@@ -222,9 +222,7 @@ class Publisher:
             simulcast=False,
             video_codec=rtc.VideoCodec.VP8,
             video_encoding=video,
-            frame_metadata_features=[rtc.FrameMetadataFeature.FMF_USER_TIMESTAMP]
-            if self.intrinsics
-            else [],
+            frame_metadata_features=[rtc.FrameMetadataFeature.FMF_USER_TIMESTAMP],
         )
         await self.room.local_participant.publish_track(self.track, opts)
 
@@ -237,7 +235,7 @@ class Publisher:
             rgb = cv2.resize(rgb, (w, h))
         self.source.capture_frame(
             rtc.VideoFrame(w, h, rtc.VideoBufferType.RGB24, rgb.tobytes()),
-            metadata=rtc.FrameMetadata(user_timestamp=stamp) if self.intrinsics else None,
+            metadata=rtc.FrameMetadata(user_timestamp=stamp),
         )
         if self.intrinsics:
             await self.signal("frame", ms=stamp, k=self.intrinsics)

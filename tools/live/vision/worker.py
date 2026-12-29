@@ -466,7 +466,7 @@ async def run(scene: str, remote: Remote) -> None:
     await stopped.wait()
 
 
-def modal_remote(scene: str) -> Callable[[], Awaitable[Remote]]:
+def modal_remote(scene: str, *, dense: bool = False) -> Callable[[], Awaitable[Remote]]:
     """The deployed L4 class (`modal deploy infra/modal/live_vision.py`), metered
     against the live GPU budget. Without the budget's yes no call is made."""
 
@@ -487,7 +487,10 @@ def modal_remote(scene: str) -> Callable[[], Awaitable[Remote]]:
             async with turn, lease:
                 began = time.monotonic()
                 try:
-                    result: bytes = await vision.window.remote.aio(jpegs, metric, False)
+                    if dense:
+                        result: bytes = await vision.window.remote.aio(jpegs, metric, False, True)
+                    else:
+                        result = await vision.window.remote.aio(jpegs, metric, False)
                 except Exception as error:
                     raise RuntimeError("Vision accelerator unavailable") from error
                 finally:

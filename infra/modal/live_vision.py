@@ -72,13 +72,16 @@ class Vision:
             self.metric.inference(blank)
 
     @modal.method()
-    def window(self, jpegs: list[bytes], metric: bool, ray: bool = False) -> bytes:
+    def window(
+        self, jpegs: list[bytes], metric: bool, ray: bool = False, dense: bool = False
+    ) -> bytes:
         """npz: depth [N,h,w], extrinsics [N,3,4] OpenCV w2c, intrinsics [N,3,3] at that
         resolution, and with `metric` every frame's metres [N,h',w'] and the metric
         model's unscaled output (`metric_raw`, metres x 300 / focal). Depth is every
         KEEP-th pixel in f16: the worker's grid is 80 x 60, and full maps made each reply
         about 24 MB. `seconds` is [decode, cameras and depth, metric]. No frames only starts
-        the GPU, and gets nothing back."""
+        the GPU, and gets nothing back. With dense=True, return just metric_raw at the
+        native metric resolution for a placed camera."""
         if not jpegs:
             return b""
         import time
@@ -90,6 +93,12 @@ class Vision:
         frames = [np.asarray(Image.open(io.BytesIO(b)).convert("RGB")) for b in jpegs]
         clock.append(time.monotonic())
         with self.torch.inference_mode():
+            if dense:
+                # Draw has a placed lens. Keep native metric samples, skip pose inference.
+                raw = self.metric.inference(frames).depth
+                data = io.BytesIO()
+                np.savez(data, metric_raw=np.asarray(raw, np.float32))
+                return data.getvalue()
             # Cameras from the camera decoder. The README calls the ray head (`ray`) more
             # accurate, but on a real 5.9 m office walk at live speed it was worse (12-14 cm
             # of position error, against 10-12 cm, three runs each) and slower.

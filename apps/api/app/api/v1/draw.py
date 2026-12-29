@@ -1,10 +1,11 @@
 """Founder draw requests and the room worker's single-use lease."""
 
+from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Request, Response
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
 from app.api.deps import DbSession, RequireWriteToken, SettingsDep, Storage
 from app.api.gate import caller_of
@@ -14,7 +15,7 @@ from app.models.base import utcnow
 from app.models.draw import DrawView
 from app.models.scene import Calibration, Sensor
 from app.schemas import draw as s
-from app.services import alert_spend, draw
+from app.services import alert_spend, draw, live_wake
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError
 
 
@@ -98,6 +99,21 @@ def request_draw(
 ) -> s.DrawJob:
     row = draw.reserve(db, settings, scene_id, value)
     db.commit()
+    if row.status == "queued":
+        live_wake.WAKER.nudge(settings)
+    return draw.job(row)
+
+
+@router.post(one + "/cancel", dependencies=owner)
+def cancel_draw(scene_id: UUID, draw_id: UUID, db: DbSession) -> s.DrawJob:
+    draw.expire(db, utcnow(), scene_id)
+    row = find(db, scene_id, draw_id, lock=True)
+    if row.status in draw.ACTIVE:
+        row.cost_micros = row.reserved_micros if row.status == "drawing" else 0
+        row.status = row.stage = "failed"
+        row.error_code = "cancelled"
+        row.finished_at = utcnow()
+    db.commit()
     return draw.job(row)
 
 
@@ -165,7 +181,16 @@ def claim_draw(scene_id: UUID, db: DbSession) -> s.DrawClaim | None:
     draw.expire(db, now, scene_id)
     row = db.scalar(
         select(DrawView)
-        .where(DrawView.scene_id == scene_id, DrawView.status == "queued")
+        .where(
+            DrawView.scene_id == scene_id,
+            or_(
+                DrawView.status == "queued",
+                and_(
+                    DrawView.status == "collecting",
+                    DrawView.heartbeat < now - timedelta(seconds=30),
+                ),
+            ),
+        )
         .order_by(DrawView.created_at)
         .limit(1)
         .with_for_update(skip_locked=True)
@@ -175,9 +200,17 @@ def claim_draw(scene_id: UUID, db: DbSession) -> s.DrawClaim | None:
         return None
     row.lease = uuid4()
     row.status = row.stage = "collecting"
-    row.started_at = now
+    row.started_at = row.heartbeat = now
+    row.real_photo_offset_ms = None
     db.commit()
     return s.DrawClaim(lease=row.lease, job=draw.job(row))
+
+
+@router.post(one + "/heartbeat", dependencies=worker)
+def draw_heartbeat(scene_id: UUID, draw_id: UUID, value: s.DrawLease, db: DbSession) -> None:
+    row = leased(db, scene_id, draw_id, value.lease)
+    row.heartbeat = utcnow()
+    db.commit()
 
 
 @router.post(one + "/progress", dependencies=worker)

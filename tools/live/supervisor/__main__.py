@@ -44,6 +44,8 @@ class Active(list[str]):
     """Active scene ids, plus seconds since the API last saw a wake (None: never)."""
 
     wanted_age: float | None = None
+    draw: frozenset[str] = frozenset()
+    draw_only: frozenset[str] = frozenset()
 
 
 def wanted_age(value: object) -> float | None:
@@ -70,6 +72,8 @@ def discover(
     request.add_unredirected_header("Authorization", "Bearer " + os.environ["API_WRITE_TOKEN"])
     with urlopen(request, timeout=9) as response:
         ids = json.load(response)
+        draw = response.headers.get("X-Live-Draw")
+        draw_only = response.headers.get("X-Live-Draw-Only")
         age = wanted_age(response.headers.get("X-Live-Wanted-Age"))
         if builder and response.headers.get("X-Live-Builder") != builder:
             raise NotAssigned
@@ -77,6 +81,10 @@ def discover(
         raise ValueError("Invalid scene list")
     active = Active(str(UUID(i)) for i in ids)
     active.wanted_age = age
+    if isinstance(draw, str):
+        active.draw = frozenset(draw.split(","))
+    if isinstance(draw_only, str):
+        active.draw_only = frozenset(draw_only.split(","))
     return active
 
 
@@ -314,11 +322,26 @@ class Supervisor:
                         self.stop(scene)
                     path.unlink(missing_ok=True)
             for scene in active:
-                if len(self.groups) >= self.limit:
-                    break
                 if scene not in self.groups:
-                    self.groups[scene] = Group()
+                    if len(self.groups) >= self.limit:
+                        continue
+                    self.groups[scene] = Group(children={})
                     log("scene_start", scene=scene)
+                children = self.groups[scene].children
+                if scene not in getattr(active, "draw_only", ()):
+                    for name in WORKERS:
+                        children.setdefault(name, Child())
+                if scene in getattr(active, "draw", ()):
+                    children.setdefault("draw", Child())
+                elif "draw" in children:
+                    process = children.pop("draw").process
+                    if process is not None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=12)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait()
         for scene, group in self.groups.items():
             for name, child in group.children.items():
                 if child.process is not None:

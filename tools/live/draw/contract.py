@@ -18,7 +18,9 @@ from register.mesh import Mesh
 
 Axes = Literal["rub", "rdf"]
 Model = Literal["atlas", "worldverse"]
-SkipReason = Literal["unplaced", "stale", "no_frame", "blurry", "hidden", "over_limit"]
+SkipReason = Literal[
+    "unplaced", "stale", "no_frame", "blurry", "hidden", "over_limit", "no_pose", "aspect_mismatch"
+]
 ErrorCode = Literal[
     "no_context",
     "no_guide",
@@ -31,6 +33,7 @@ ErrorCode = Literal[
     "provider_error",
     "invalid_output",
     "timeout",
+    "cancelled",
     "internal",
 ]
 TARGET = (1280, 720)
@@ -217,7 +220,7 @@ class DrawBundle:
         _check(self.target.size == TARGET, "target must be 1280x720")
         _check(type(self.instant) is int and self.instant >= 0, "invalid instant")
         _check(len(self.photos) > 0, "empty context")
-        excluded = {s.sensor_id for s in self.skipped}
+        excluded = {s.sensor_id: s.reason for s in self.skipped}
         _check(
             len(excluded) == len(self.skipped)
             and sum(s.reason == "hidden" for s in self.skipped) <= 1,
@@ -236,7 +239,10 @@ class DrawBundle:
             _check(
                 isinstance(p.sensor_id, str)
                 and p.sensor_id.strip()
-                and p.sensor_id not in excluded,
+                and (
+                    p.sensor_id not in excluded
+                    or (p.source == "scan" and excluded[p.sensor_id] != "hidden")
+                ),
                 "invalid or excluded sensor",
             )
             _check(
@@ -274,11 +280,7 @@ class DrawBundle:
     def render(self, camera: Camera) -> Render:
         if self.mesh is None:
             raise DrawError("no_guide", billed=False)
-        k = np.array([[camera.fx, 0, camera.cx - 0.5], [0, camera.fy, camera.cy - 0.5], [0, 0, 1]])
-        rgb, depth = self.mesh.render(np.array(camera.to_pose7()), k, camera.size)
-        result = Render(rgb, depth, (depth > 0).astype(np.float32))
-        result.validate(camera)
-        return result
+        return render(self.mesh, camera)
 
     def save(self, folder: Path) -> None:
         """JSON for metadata and NPY arrays in one archive, with no executable objects."""
@@ -384,3 +386,11 @@ class Adapter(Protocol):
 
     def estimate_usd(self, bundle: DrawBundle) -> float: ...
     async def draw(self, bundle: DrawBundle) -> Picture: ...
+
+
+def render(mesh: Mesh, camera: Camera) -> Render:
+    k = np.array([[camera.fx, 0, camera.cx - 0.5], [0, camera.fy, camera.cy - 0.5], [0, 0, 1]])
+    rgb, depth = mesh.render(np.array(camera.to_pose7()), k, camera.size)
+    result = Render(rgb, depth, (depth > 0).astype(np.float32))
+    result.validate(camera)
+    return result

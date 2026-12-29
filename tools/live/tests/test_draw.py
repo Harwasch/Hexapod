@@ -177,3 +177,13 @@ async def test_adapter(tmp_path: Path) -> None:
     with pytest.raises(DrawError) as error:
         await adapter.draw(replace(b, photos=[PHOTO, replace(PHOTO, sensor_id="b")]))
     assert error.value.code == "over_limit" and not error.value.billed
+
+
+def test_skipped_live_sensor_can_have_scan_history_except_hidden() -> None:
+    scan = replace(PHOTO, source="scan")
+    stale = [SkippedSensor("a", "stale")]
+    DrawBundle(TARGET_CAMERA, [scan], 123, stale)
+    with pytest.raises(ValueError):
+        DrawBundle(TARGET_CAMERA, [PHOTO], 123, stale)
+    with pytest.raises(ValueError):
+        DrawBundle(TARGET_CAMERA, [scan], 123, [SkippedSensor("a", "hidden")])

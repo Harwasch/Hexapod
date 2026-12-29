@@ -29,7 +29,7 @@ def pinhole(calibration: Calibration) -> s.DrawCamera | None:
     """Same rays as liveLens.ts. Rectify the held frame onto this grid."""
     try:
         cal = CalibrationCreate.model_validate(calibration.data)
-        if cal.registration not in (None, "registered") or not cal.resolution:
+        if cal.registration != "registered" or not cal.resolution:
             return None
         w, h = cal.resolution
         if min(w, h) <= 0:
@@ -48,7 +48,9 @@ def pinhole(calibration: Calibration) -> s.DrawCamera | None:
         return None
 
 
-def target(db: Session, sensor: Sensor, captured: datetime) -> s.DrawCamera:
+def target(
+    db: Session, sensor: Sensor, captured: datetime, version: int | None = None
+) -> s.DrawCamera:
     cal = db.scalar(
         select(Calibration)
         .where(Calibration.sensor_id == sensor.id, Calibration.created_at <= captured)
@@ -56,7 +58,7 @@ def target(db: Session, sensor: Sensor, captured: datetime) -> s.DrawCamera:
         .limit(1)
     )
     camera = pinhole(cal) if cal else None
-    if camera is None:
+    if camera is None or (version is not None and (cal is None or cal.version != version)):
         raise ConflictError("No placed camera at capture", code="unplaced")
     return camera
 
@@ -183,7 +185,14 @@ def progress(
             captured = row.created_at.replace(
                 microsecond=row.created_at.microsecond // 1000 * 1000 + 999
             )
-            row.camera = target(db, hidden, captured + timedelta(milliseconds=offset)).model_dump()
+            camera = target(
+                db, hidden, captured + timedelta(milliseconds=offset), value.calibration_version
+            )
+            if hidden.kind == "phone" and value.tracked_pose is None:
+                raise InvalidInputError("Missing tracked camera pose")
+            if value.tracked_pose:
+                camera.pose = value.tracked_pose
+            row.camera = camera.model_dump()
             row.real_photo_offset_ms = offset
     elif value.stage == "drawing":
         assert value.estimate_usd is not None

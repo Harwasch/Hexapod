@@ -4119,6 +4119,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/draw/jobs/{draw_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Draw */
+        post: operations["cancel_draw_api_v1_scenes__scene_id__draw_jobs__draw_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/draw/jobs/{draw_id}/fail": {
         parameters: {
             query?: never;
@@ -4147,6 +4164,23 @@ export interface paths {
         put?: never;
         /** Finish Draw */
         post: operations["finish_draw_api_v1_scenes__scene_id__draw_jobs__draw_id__finish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scenes/{scene_id}/draw/jobs/{draw_id}/heartbeat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Draw Heartbeat */
+        post: operations["draw_heartbeat_api_v1_scenes__scene_id__draw_jobs__draw_id__heartbeat_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -9231,7 +9265,7 @@ export interface components {
              * Errorcode
              * @enum {string}
              */
-            errorCode: "no_context" | "no_guide" | "no_frame" | "unplaced" | "invalid_bundle" | "over_limit" | "unavailable" | "rejected" | "provider_error" | "invalid_output" | "timeout" | "internal";
+            errorCode: "no_context" | "no_guide" | "no_frame" | "unplaced" | "invalid_bundle" | "over_limit" | "unavailable" | "rejected" | "provider_error" | "invalid_output" | "timeout" | "cancelled" | "internal";
             /**
              * Lease
              * Format: uuid
@@ -9275,7 +9309,7 @@ export interface components {
              */
             deadline: string;
             /** Errorcode */
-            errorCode: ("no_context" | "no_guide" | "no_frame" | "unplaced" | "invalid_bundle" | "over_limit" | "unavailable" | "rejected" | "provider_error" | "invalid_output" | "timeout" | "internal") | null;
+            errorCode: ("no_context" | "no_guide" | "no_frame" | "unplaced" | "invalid_bundle" | "over_limit" | "unavailable" | "rejected" | "provider_error" | "invalid_output" | "timeout" | "cancelled" | "internal") | null;
             /** Finishedat */
             finishedAt: string | null;
             /** Hiddensensorid */
@@ -9324,8 +9358,18 @@ export interface components {
              */
             status: "queued" | "collecting" | "drawing" | "done" | "failed";
         };
+        /** DrawLease */
+        DrawLease: {
+            /**
+             * Lease
+             * Format: uuid
+             */
+            lease: string;
+        };
         /** DrawProgress */
         DrawProgress: {
+            /** Calibrationversion */
+            calibrationVersion?: number | null;
             /** Estimateusd */
             estimateUsd?: number | null;
             /**
@@ -9342,6 +9386,8 @@ export interface components {
              * @enum {string}
              */
             stage: "preparing" | "drawing" | "saving";
+            /** Trackedpose */
+            trackedPose?: number[] | null;
         };
         /** DrawRequest */
         DrawRequest: {
@@ -9382,7 +9428,7 @@ export interface components {
              * Reason
              * @enum {string}
              */
-            reason: "unplaced" | "stale" | "no_frame" | "blurry" | "hidden" | "over_limit";
+            reason: "unplaced" | "stale" | "no_frame" | "blurry" | "hidden" | "over_limit" | "no_pose" | "aspect_mismatch";
             /**
              * Sensorid
              * Format: uuid
@@ -18886,6 +18932,7 @@ export type SchemaDrawClaim = components['schemas']['DrawClaim'];
 export type SchemaDrawFail = components['schemas']['DrawFail'];
 export type SchemaDrawFinish = components['schemas']['DrawFinish'];
 export type SchemaDrawJob = components['schemas']['DrawJob'];
+export type SchemaDrawLease = components['schemas']['DrawLease'];
 export type SchemaDrawProgress = components['schemas']['DrawProgress'];
 export type SchemaDrawRequest = components['schemas']['DrawRequest'];
 export type SchemaDrawScore = components['schemas']['DrawScore'];
@@ -36327,6 +36374,65 @@ export interface operations {
             };
         };
     };
+    cancel_draw_api_v1_scenes__scene_id__draw_jobs__draw_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draw_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DrawJob"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     fail_draw_api_v1_scenes__scene_id__draw_jobs__draw_id__fail_post: {
         parameters: {
             query?: never;
@@ -36413,6 +36519,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DrawJob"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    draw_heartbeat_api_v1_scenes__scene_id__draw_jobs__draw_id__heartbeat_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draw_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DrawLease"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Missing or wrong write token */

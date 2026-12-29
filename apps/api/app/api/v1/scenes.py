@@ -36,6 +36,7 @@ from app.config import Settings
 from app.models import Capture
 from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import utcnow
+from app.models.draw import DrawView
 from app.models.scene import (
     Calibration,
     Element,
@@ -527,9 +528,11 @@ def active_scenes(
     settings: SettingsDep,
     builder: Annotated[LiveBuilder | None, Depends(live_builder)],
 ) -> list[UUID]:
-    if not present:
+    draws = settings.draw_view == "owner" and gate.caller_of(request).service == "live"
+    if not present and not draws:
         return assigned(builder, [], response, settings)
-    presence.CAMERAS.saw(db, [sensor for _, sensor in present])
+    if present:
+        presence.CAMERAS.saw(db, [sensor for _, sensor in present])
     # stopped_at ends recording only. A parked phone or fixed camera may still observe.
     stmt = (
         select(Sensor.scene_id)
@@ -547,7 +550,35 @@ def active_scenes(
     stmt = owned(stmt, request, db)
     if device:
         stmt = stmt.where(Scene.id.in_(browser_pairing.places(device)))
-    return assigned(builder, list(db.scalars(stmt)), response, settings)
+    rooms = list(db.scalars(stmt)) if present else []
+    if not draws:
+        return assigned(builder, rooms, response, settings)
+    # Only the room service needs these flags. A queued scan-only draw has no presence.
+    pending = list(
+        db.scalars(
+            select(DrawView.scene_id)
+            .join(Scene)
+            .where(
+                Scene.owner_id == FOUNDER_ACCOUNT_ID,
+                Scene.deleted_at.is_(None),
+                DrawView.status.in_(("queued", "collecting", "drawing")),
+                DrawView.deadline > utcnow(),
+            )
+            .distinct()
+            .order_by(DrawView.scene_id)
+        )
+    )
+    mine = assigned(builder, list(dict.fromkeys([*rooms, *pending])), response, settings)
+    enabled = set(pending)
+    if settings.draw_models and settings.draw_request_cap_cents and settings.draw_daily_cap_cents:
+        enabled.update(
+            db.scalars(
+                select(Scene.id).where(Scene.id.in_(mine), Scene.owner_id == FOUNDER_ACCOUNT_ID)
+            )
+        )
+    response.headers["X-Live-Draw"] = ",".join(str(i) for i in mine if i in enabled)
+    response.headers["X-Live-Draw-Only"] = ",".join(str(i) for i in mine if i not in rooms)
+    return mine
 
 
 def assigned(

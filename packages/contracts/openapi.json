@@ -8350,6 +8350,7 @@
               "provider_error",
               "invalid_output",
               "timeout",
+              "cancelled",
               "internal"
             ],
             "title": "Errorcode",
@@ -8468,6 +8469,7 @@
                   "provider_error",
                   "invalid_output",
                   "timeout",
+                  "cancelled",
                   "internal"
                 ],
                 "type": "string"
@@ -8666,9 +8668,35 @@
         "title": "DrawJob",
         "type": "object"
       },
+      "DrawLease": {
+        "additionalProperties": false,
+        "properties": {
+          "lease": {
+            "format": "uuid",
+            "title": "Lease",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease"
+        ],
+        "title": "DrawLease",
+        "type": "object"
+      },
       "DrawProgress": {
         "additionalProperties": false,
         "properties": {
+          "calibrationVersion": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calibrationversion"
+          },
           "estimateUsd": {
             "anyOf": [
               {
@@ -8712,6 +8740,22 @@
             ],
             "title": "Stage",
             "type": "string"
+          },
+          "trackedPose": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 7,
+                "minItems": 7,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trackedpose"
           }
         },
         "required": [
@@ -8821,7 +8865,9 @@
               "no_frame",
               "blurry",
               "hidden",
-              "over_limit"
+              "over_limit",
+              "no_pose",
+              "aspect_mismatch"
             ],
             "title": "Reason",
             "type": "string"
@@ -62729,6 +62775,94 @@
         ]
       }
     },
+    "/api/v1/scenes/{scene_id}/draw/jobs/{draw_id}/cancel": {
+      "post": {
+        "operationId": "cancel_draw_api_v1_scenes__scene_id__draw_jobs__draw_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draw_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Draw Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DrawJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Cancel Draw",
+        "tags": [
+          "draw"
+        ]
+      }
+    },
     "/api/v1/scenes/{scene_id}/draw/jobs/{draw_id}/fail": {
       "post": {
         "operationId": "fail_draw_api_v1_scenes__scene_id__draw_jobs__draw_id__fail_post",
@@ -62920,6 +63054,102 @@
           }
         ],
         "summary": "Finish Draw",
+        "tags": [
+          "draw"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/draw/jobs/{draw_id}/heartbeat": {
+      "post": {
+        "operationId": "draw_heartbeat_api_v1_scenes__scene_id__draw_jobs__draw_id__heartbeat_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draw_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Draw Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DrawLease"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Draw Heartbeat",
         "tags": [
           "draw"
         ]
