@@ -2,12 +2,14 @@
 
 import asyncio
 import json
+import struct
+import zlib
 
 import numpy as np
 import pytest
 
 from buildup.mesh import MeshArchive
-from buildup.shape import BLOCKS, ESTIMATED, Shapes, anchor
+from buildup.shape import BLOCKS, ESTIMATED, HEAD, Shapes, anchor, fine, unpacked
 from buildup.worker import Camera
 from protocol import Packet
 
@@ -196,3 +198,68 @@ async def test_one_bad_scan_does_not_stop_the_others(monkeypatch: pytest.MonkeyP
     job.cancel()
     assert sent
     assert s.fuses("good") and not s.fuses("bad")
+
+
+# The same bytes come out of LiveLink FineDepth.swift (FineDepthTests.swift).
+VECTOR = bytes.fromhex(
+    "01e803000000000000040003000000803f0000004000004040000000000000000000000000000080"
+    "3f0000003f0000403f0000003f0000003fe903000600010101000000000300000000000000000000"
+    "00"
+)
+GRID = [[1000, 1002, 0, 996], [0, 1000, 1000, 1000], [0, 0, 0, 0]]
+
+
+def message(depth: np.ndarray, stamp: int = 2000, x: float = 0, size: int | None = None) -> bytes:
+    """FineDepth.encode in Python."""
+    h, w = depth.shape
+    codes, start = np.zeros((h, w), int), 0
+    for y in range(h):
+        last, first = start, True
+        for i in range(w):
+            if value := int(depth[y, i]) // 2:
+                step = value - last
+                codes[y, i] = (2 * step if step >= 0 else -2 * step - 1) + 1
+                start, last, first = (value if first else start), value, False
+    body = np.stack([codes & 255, codes >> 8]).astype(np.uint8).tobytes()
+    squeeze = zlib.compressobj(wbits=-15)
+    head = struct.pack(HEAD, 1, stamp, w, size or h, x, 0, 0, 0, 0, 0, 1, 0.7, 0.9, 0.5, 0.5)
+    return head + squeeze.compress(body) + squeeze.flush()
+
+
+def test_finer_depth_reads_what_the_phone_writes() -> None:
+    head = struct.calcsize(HEAD)
+    assert unpacked(VECTOR[head:], 4, 3).tolist() == GRID
+    depth = np.random.default_rng(2).integers(150, 3500, (96, 128)).astype(np.uint16) // 2 * 2
+    depth[::7, 3:60] = 0
+    depth[40] = 0
+    look = fine(message(depth, x=2))
+    assert look is not None and look.pose is not None
+    assert look.pose[0] == 2 and look.ms == 2000
+    assert np.array_equal(look.depth, depth)
+
+
+def test_finer_depth_refuses_nonsense() -> None:
+    depth = np.full((60, 80), 900, np.uint16)
+    good = message(depth)
+    assert fine(good) is not None
+    for bad in (b"", good[:40], good[:-20], b"\2" + good[1:], message(depth, size=61)):
+        assert fine(bad) is None
+    assert fine(message(depth, x=float("nan"))) is None
+    bomb = zlib.compressobj(wbits=-15)
+    head = good[: struct.calcsize(HEAD)]
+    assert fine(head + bomb.compress(bytes(50_000_000)) + bomb.flush()) is None
+
+
+async def test_finer_depth_needs_no_pose_packet_and_silences_the_preview() -> None:
+    s, volume, _ = shapes()
+    cam = camera()
+    s.fine("phone", cam, message(np.full((96, 128), 900, np.uint16), 2000, 3))
+    pose(cam, 2100, 0)
+    s.depth("phone", cam, depth(2100))
+    await s.step("phone", cam)
+    assert [(f[0][0], f[2].shape) for f in volume.frames] == [(3, (96, 128))]
+    s.subjects["phone"].fine -= 3000  # It stopped coming: back to the preview.
+    pose(cam, 2200, 1)
+    s.depth("phone", cam, depth(2200))
+    await s.step("phone", cam)
+    assert volume.frames[-1][2].shape == (60, 80)

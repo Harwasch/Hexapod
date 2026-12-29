@@ -42,7 +42,7 @@ from buildup.geometry import (
 )
 from buildup.mesh import MeshArchive
 from buildup.pairing import COLUMNS, ROWS, TIE_MS, best, decode_print, luma_print
-from buildup.shape import TOPIC, Shapes
+from buildup.shape import FINE, TOPIC, Shapes
 from link import join, ms, post, scene_headers
 from protocol import Packet
 
@@ -807,6 +807,9 @@ async def run(
                 archive.offer(sid, p.data, scanning=camera.mesh_scanning)
                 if camera.scanning:
                     shapes.raw(sid, Packet.decode(p.data).anchor)
+                return
+            if p.topic == FINE:
+                shapes.fine(sid, camera, p.data)
                 return
             if p.topic == "still":
                 still = camera.still(sid, p.data)

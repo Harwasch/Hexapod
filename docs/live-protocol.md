@@ -566,7 +566,16 @@ what changed as whole blocks of space. The anchor is the block's place: 11 bits 
 a phone's own batch numbers. A newer block replaces all of the older one, and a remove means the
 block is empty now. The same bytes are stored as `mesh:<sensor>:<anchor>`. While these come, a
 viewer ignores that sensor's `mesh` and `mesh.preview.v1`, and goes back to them after 20 s
-without one. Low-confidence depths should be sent as 0.
+without one.
+
+**Finer depth.** Topic `depth.fine.v1`, reliable, five a second while a scan records, from the
+phone for the fused surface: `<BQHH11f` (version 1, exposure ms, width, height, pose, lens as
+fractions of the picture), then a raw deflate stream. It holds two planes, all low bytes and then
+all high bytes, of one 16-bit code per depth. 0 is unknown. Otherwise code - 1 is the signed step
+in units of 2 mm from the last known depth in the row, folded (0, -1, 1, -2, 2 ...); a row starts
+from the first known depth of the last row that had one. Send only high-confidence depths, 128 x 96
+or the largest smaller size that keeps the message below 15 KiB. The pose is in place coordinates.
+While these come the builder does not fuse the 80 x 60 `depth`, which stays for the pictures.
 
 **Estimated geometry.** Topic `geometry.v1` carries one UTF-8 JSON object
 below 15 KiB. For example, a producer can construct the envelope with

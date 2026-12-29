@@ -12,7 +12,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import struct
 import time
+import zlib
 from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -30,6 +32,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 TOPIC = "shape.v1"
+#: Finer depth with its own pose and lens, trusted returns only (LiveLink FineDepth.swift).
+FINE = "depth.fine.v1"
+#: While these come, the 80 x 60 preview depths of the same phone are not needed, ms.
+FRESH = 2000
 #: Between two looks at what changed, seconds.
 TICK = 0.15
 #: A block on screen may change again after this long, seconds, and each time after a longer
@@ -54,6 +60,9 @@ ESTIMATED = 0.3
 #: would send half-seen blocks over whole ones.
 RETURN = 120.0
 
+#: Version, exposure ms, width, height, pose, lens.
+HEAD = "<BQHH11f"
+
 Coords = tuple[int, int, int]
 Mesh = tuple[np.ndarray, np.ndarray]
 
@@ -75,6 +84,50 @@ def anchor(block: Coords) -> int:
     if not (0 <= x < 2048 and 0 <= y < 1024 and 0 <= z < 2048):
         raise ValueError("Outside the place")
     return x << 21 | y << 11 | z
+
+
+def fine(data: bytes) -> Look | None:
+    """A `depth.fine.v1` message, or None for one that makes no sense."""
+    head = struct.calcsize(HEAD)
+    if len(data) <= head:
+        return None
+    version, stamp, width, height, *values = struct.unpack_from(HEAD, data)
+    pose, k = np.array(values[:7]), np.array(values[7:])
+    norm = np.linalg.norm(pose[3:])
+    if (
+        version != 1
+        or not (64 <= width <= 256 and 48 <= height <= 192)
+        or not np.isfinite(values).all()
+        or not 0.9 < norm < 1.1
+        or not (np.all((k[:2] >= 0.1) & (k[:2] <= 10)) and np.all((k[2:] >= 0) & (k[2:] <= 1)))
+    ):
+        return None
+    size = 2 * width * height
+    try:
+        body = zlib.decompressobj(-15).decompress(data[head:], size + 1)
+    except zlib.error:
+        return None
+    if len(body) != size:
+        return None
+    pose[3:] /= norm
+    return Look(stamp, k, unpacked(body, width, height), 1.0, ms(), pose)
+
+
+def unpacked(body: bytes, width: int, height: int) -> np.ndarray:
+    """2 mm steps from the last known depth in the row, 0 for unknown, low bytes then high."""
+    planes = np.frombuffer(body, np.uint8).reshape(2, height, width).astype(np.int64)
+    code = planes[0] + (planes[1] << 8)
+    known = code > 0
+    folded = np.maximum(code - 1, 0)
+    step = np.where(folded & 1, -(folded + 1) // 2, folded // 2)
+    value = np.cumsum(np.where(known, step, 0), axis=1)
+    # A row starts from the first known depth of the last row that had one.
+    start = 0
+    for y in range(height):
+        value[y] += start
+        if known[y].any():
+            start = int(value[y, known[y].argmax()])
+    return np.where(known & (value > 0) & (value < 1 << 15), 2 * value, 0).astype(np.uint16)
 
 
 def joined(meshes: list[Mesh]) -> Mesh:
@@ -102,11 +155,23 @@ def envelope(sensor: str, data: bytes) -> bytes:
 
 
 @dataclass
+class Look:
+    """One depth picture, with its pose if that is known yet."""
+
+    ms: int
+    k: np.ndarray
+    depth: np.ndarray
+    weight: float
+    came: int
+    pose: np.ndarray | None = None
+
+
+@dataclass
 class Subject:
     volume: Volume
-    waiting: deque[tuple[Packet, np.ndarray, int]] = field(
-        default_factory=lambda: deque(maxlen=WAITING)
-    )
+    waiting: deque[Look] = field(default_factory=lambda: deque(maxlen=WAITING))
+    # Worker ms of the last finer depth.
+    fine: int = -FRESH
     last: int = 0
     # What the volume holds now, by sent block and then by its own block.
     parts: dict[Coords, dict[Coords, Mesh]] = field(default_factory=dict)
@@ -147,29 +212,48 @@ class Shapes:
         """A depth of a scan that is recording. Its pose may still be on the way."""
         if not camera.scanning or camera.fixed or camera.k is None or not packet.width:
             return
+        subject = self.subject(sensor)
+        if ms() - subject.fine < FRESH:
+            return
+        k = next((n[1] for n in reversed(camera.notices) if n[0] == packet.ms), camera.k)
+        grid = np.array(packet.indices, dtype=np.uint16).reshape(packet.height, packet.width)
+        weight = ESTIMATED if packet.estimated else 1.0
+        self.take(subject, Look(packet.ms, k, grid, weight, ms()))
+
+    def fine(self, sensor: str, camera: Camera, data: bytes) -> None:
+        look = fine(data)
+        if look is None or not camera.scanning or camera.fixed:
+            return
+        subject = self.subject(sensor)
+        subject.fine = ms()
+        self.take(subject, look)
+
+    def subject(self, sensor: str) -> Subject:
         subject = self.subjects.get(sensor)
         if subject is None:
             subject = self.subjects[sensor] = Subject(self.make())
             self.replace(sensor)
-        if packet.ms <= subject.last and subject.last - packet.ms < 10_000:
+        return subject
+
+    def take(self, subject: Subject, look: Look) -> None:
+        if look.ms <= subject.last and subject.last - look.ms < 10_000:
             return  # The same exposure on a second topic.
-        subject.last = packet.ms
-        k = next((n[1] for n in reversed(camera.notices) if n[0] == packet.ms), camera.k)
-        subject.waiting.append((packet, k, ms()))
+        subject.last = look.ms
+        subject.waiting.append(look)
         self.offered.set()
 
     def ready(self, subject: Subject, camera: Camera | None) -> list[tuple]:
         """Depths whose moment is known, out of the queue."""
         frames = []
         for _ in range(len(subject.waiting)):
-            packet, k, came = subject.waiting.popleft()
-            pose = self.pose(camera, packet.ms) if camera else None
+            look = subject.waiting.popleft()
+            pose = look.pose
+            if pose is None and camera:
+                pose = self.pose(camera, look.ms)
             if pose is not None:
-                grid = np.array(packet.indices, dtype=np.uint16)
-                weight = ESTIMATED if packet.estimated else 1.0
-                frames.append((pose, k, grid.reshape(packet.height, packet.width), weight))
-            elif camera and ms() - came < PATIENCE:
-                subject.waiting.append((packet, k, came))
+                frames.append((pose, look.k, look.depth, look.weight))
+            elif camera and ms() - look.came < PATIENCE:
+                subject.waiting.append(look)
         return frames
 
     @staticmethod

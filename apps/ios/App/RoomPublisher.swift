@@ -407,6 +407,17 @@
           current = level
           report = 0
         }
+        if geometry, level == .scan, !frame.fine.isEmpty {
+          let at = transform.columns.3
+          let q = simd_quatf(transform).vector
+          let pose = [at.x, at.y, at.z, q.x, q.y, q.z, q.w]
+          for grid in frame.fine {
+            guard let data = grid.encode(ms: ms, pose: pose, k: frame.timing.k, deflate: deflated) else { continue }
+            try await controls.reliable(data, room: room,
+              options: DataPublishOptions(topic: FineDepth.topic, reliable: true))
+            break
+          }
+        }
         // One exposure, one depth send. Do this before awaiting track publication.
         if geometry, let packet = frame.depth {
           if level == .scan, frame.image != nil,
