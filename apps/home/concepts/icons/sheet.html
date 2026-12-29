@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Earthling</title>
+    <style>
+      @font-face {
+        font-family: "Instrument Sans";
+        src: url("../../public/fonts/instrument-sans-v4-latin.woff2") format("woff2");
+        font-weight: 400 700;
+      }
+      body {
+        margin: 0;
+        background: #0e0f0f;
+        color: #f5f4f0;
+        font:
+          17px/1.45 "Instrument Sans",
+          system-ui,
+          sans-serif;
+      }
+      main {
+        display: grid;
+        width: max-content;
+        grid-template-columns: repeat(2, 492px);
+        gap: 1px;
+        background: #2d3030;
+        margin-inline: auto;
+      }
+      article {
+        height: 268px;
+        background: #0e0f0f;
+        display: grid;
+        grid-template-columns: 160px 128px;
+        align-items: center;
+        justify-content: center;
+        gap: 72px;
+        position: relative;
+      }
+      b {
+        position: absolute;
+        top: 22px;
+        left: 26px;
+        font-size: 16px;
+        font-weight: 500;
+        color: #a7aca8;
+      }
+      aside {
+        display: grid;
+        gap: 22px;
+      }
+      .sizes {
+        display: flex;
+        gap: 28px;
+        align-items: center;
+      }
+      /* Header logo from home.css */
+      .logo {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        font-size: 20px;
+        letter-spacing: -0.02em;
+        text-decoration: none;
+        min-height: 44px;
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <main></main>
+    <script>
+      for (let number = 1; number <= 6; number++) {
+        const panel = document.createElement("article");
+        panel.innerHTML = `
+          <b>${number}</b>
+          <img src="${number}.svg" width="160" height="160" alt="" />
+          <aside>
+            <div class="sizes">
+              <img src="${number}.svg" width="32" height="32" alt="" />
+              <img src="${number}.svg" width="16" height="16" alt="" />
+            </div>
+            <header>
+              <nav>
+                <a class="logo" href="#home"
+                  ><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+                    <image href="${number}.svg" width="24" height="24" /></svg
+                  ><span data-name>Earthling</span></a
+                >
+              </nav>
+            </header>
+          </aside>`;
+        document.querySelector("main").append(panel);
+      }
+    </script>
+  </body>
+</html>
