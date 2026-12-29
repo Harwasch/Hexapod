@@ -158,7 +158,7 @@
         vImageScale_CbCr8(&uv, &outUV, nil, flags) == kvImageNoError else { return nil }
       return PreviewImage(buffer)
     }
-    /// Only what the LiDAR is sure of: the rest is what floated around in the live 3D.
+    /// Nothing the LiDAR has low confidence in: that is what floated around in the live 3D.
     private func fine(_ frame: ARFrame) -> [FineDepth] {
       guard case .normal = frame.camera.trackingState,
         let scene = frame.sceneDepth, let trust = scene.confidenceMap else { return [] }
@@ -173,20 +173,23 @@
       guard let depths = CVPixelBufferGetBaseAddress(image),
         let levels = CVPixelBufferGetBaseAddress(trust) else { return [] }
       let depthRow = CVPixelBufferGetBytesPerRow(image), levelRow = CVPixelBufferGetBytesPerRow(trust)
-      let sure = UInt8(ARConfidenceLevel.high.rawValue)
+      let high = UInt8(ARConfidenceLevel.high.rawValue), medium = UInt8(ARConfidenceLevel.medium.rawValue)
       return FineDepth.sizes.map { size in
         var grid = [UInt16]()
+        var sure = [Bool]()
         grid.reserveCapacity(size.w * size.h)
+        sure.reserveCapacity(size.w * size.h)
         for y in 0..<size.h {
           let v = (2 * y + 1) * h / (2 * size.h)
           for x in 0..<size.w {
             let u = (2 * x + 1) * w / (2 * size.w)
             let z = depths.load(fromByteOffset: v * depthRow + u * 4, as: Float.self)
-            let trusted = levels.load(fromByteOffset: v * levelRow + u, as: UInt8.self) >= sure
-            grid.append(trusted && z > 0 && z < 65.535 ? UInt16(z * 1000) : 0)
+            let level = levels.load(fromByteOffset: v * levelRow + u, as: UInt8.self)
+            grid.append(level >= medium && z > 0 && z < 65.535 ? UInt16(z * 1000) : 0)
+            sure.append(level >= high)
           }
         }
-        return FineDepth(width: size.w, height: size.h, depth: grid)
+        return FineDepth(width: size.w, height: size.h, depth: grid, sure: sure)
       }
     }
 

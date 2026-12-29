@@ -1,8 +1,8 @@
 import Foundation
 
 /// The depth the server builds the live surface from, on topic `depth.fine.v1`: finer than the
-/// 80 x 60 preview, trusted returns only, with its own pose and lens so that no lost pose packet
-/// can waste it. The preview `depth` stays as it is, for the pictures.
+/// 80 x 60 preview, saying which returns the LiDAR is sure of, with its own pose and lens so that
+/// no lost pose packet can waste it. The preview `depth` stays as it is, for the pictures.
 public struct FineDepth: Sendable {
   public static let topic = "depth.fine.v1"
   /// Pictures a second. More add little surface and more noise (measured on real scans).
@@ -15,16 +15,19 @@ public struct FineDepth: Sendable {
   public let width, height: Int
   /// Millimetres, 0 where unknown. Row by row from the top, like the preview.
   public let depth: [UInt16]
+  /// High confidence. The others count for little, until a better look replaces them.
+  public let sure: [Bool]
 
-  public init(width: Int, height: Int, depth: [UInt16]) {
-    precondition(depth.count == width * height)
+  public init(width: Int, height: Int, depth: [UInt16], sure: [Bool]) {
+    precondition(depth.count == width * height && sure.count == depth.count)
     self.width = width
     self.height = height
     self.depth = depth
+    self.sure = sure
   }
 
   /// 2 mm steps from the last known depth in the row, folded to small positive numbers with 0 for
-  /// unknown. All low bytes, then all high bytes: runs that deflate well.
+  /// unknown. All low bytes, then all high bytes, then one bit each for `sure`, lowest bit first.
   func packed() -> Data {
     var low = Data(capacity: 2 * depth.count)
     var high = Data(capacity: depth.count)
@@ -47,6 +50,11 @@ public struct FineDepth: Sendable {
       }
     }
     low.append(high)
+    for from in stride(from: 0, to: sure.count, by: 8) {
+      var bits: UInt8 = 0
+      for i in from..<min(from + 8, sure.count) where sure[i] { bits |= 1 << UInt8(i - from) }
+      low.append(bits)
+    }
     return low
   }
 

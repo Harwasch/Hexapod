@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 TOPIC = "shape.v1"
-#: Finer depth with its own pose and lens, trusted returns only (LiveLink FineDepth.swift).
+#: Finer depth with its own pose and lens, and what the LiDAR is sure of (LiveLink FineDepth.swift).
 FINE = "depth.fine.v1"
 #: While these come, the 80 x 60 preview depths of the same phone are not needed, ms.
 FRESH = 2000
@@ -69,7 +69,12 @@ Mesh = tuple[np.ndarray, np.ndarray]
 
 class Volume(Protocol):
     def integrate(
-        self, pose: np.ndarray, k: np.ndarray, depth_mm: np.ndarray, weight: float = 1.0
+        self,
+        pose: np.ndarray,
+        k: np.ndarray,
+        depth_mm: np.ndarray,
+        weight: float = 1.0,
+        sure: np.ndarray | None = None,
     ) -> None: ...
 
     def dirty(self, limit: int) -> Sequence[tuple[Coords, np.ndarray, np.ndarray]]: ...
@@ -102,7 +107,7 @@ def fine(data: bytes) -> Look | None:
         or not (np.all((k[:2] >= 0.1) & (k[:2] <= 10)) and np.all((k[2:] >= 0) & (k[2:] <= 1)))
     ):
         return None
-    size = 2 * width * height
+    size = 2 * width * height + (width * height + 7) // 8
     try:
         body = zlib.decompressobj(-15).decompress(data[head:], size + 1)
     except zlib.error:
@@ -110,12 +115,19 @@ def fine(data: bytes) -> Look | None:
     if len(body) != size:
         return None
     pose[3:] /= norm
-    return Look(stamp, k, unpacked(body, width, height), 1.0, ms(), pose)
+    depth, sure = unpacked(body, width, height)
+    return Look(stamp, k, depth, 1.0, ms(), pose, sure)
 
 
-def unpacked(body: bytes, width: int, height: int) -> np.ndarray:
-    """2 mm steps from the last known depth in the row, 0 for unknown, low bytes then high."""
-    planes = np.frombuffer(body, np.uint8).reshape(2, height, width).astype(np.int64)
+def unpacked(body: bytes, width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
+    """2 mm steps from the last known depth in the row, 0 for unknown, low bytes then high.
+
+    Then one bit for each depth: whether the LiDAR is sure of it.
+    """
+    count = width * height
+    raw = np.frombuffer(body, np.uint8)
+    planes = raw[: 2 * count].reshape(2, height, width).astype(np.int64)
+    sure = np.unpackbits(raw[2 * count :], count=count, bitorder="little")
     code = planes[0] + (planes[1] << 8)
     known = code > 0
     folded = np.maximum(code - 1, 0)
@@ -127,7 +139,8 @@ def unpacked(body: bytes, width: int, height: int) -> np.ndarray:
         value[y] += start
         if known[y].any():
             start = int(value[y, known[y].argmax()])
-    return np.where(known & (value > 0) & (value < 1 << 15), 2 * value, 0).astype(np.uint16)
+    depth = np.where(known & (value > 0) & (value < 1 << 15), 2 * value, 0).astype(np.uint16)
+    return depth, sure.reshape(height, width).astype(bool)
 
 
 def joined(meshes: list[Mesh]) -> Mesh:
@@ -164,6 +177,8 @@ class Look:
     weight: float
     came: int
     pose: np.ndarray | None = None
+    # Where the LiDAR is sure of itself. None: it did not say.
+    sure: np.ndarray | None = None
 
 
 @dataclass
@@ -251,7 +266,7 @@ class Shapes:
             if pose is None and camera:
                 pose = self.pose(camera, look.ms)
             if pose is not None:
-                frames.append((pose, look.k, look.depth, look.weight))
+                frames.append((pose, look.k, look.depth, look.weight, look.sure))
             elif camera and ms() - look.came < PATIENCE:
                 subject.waiting.append(look)
         return frames

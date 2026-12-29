@@ -573,8 +573,9 @@ phone for the fused surface: `<BQHH11f` (version 1, exposure ms, width, height, 
 fractions of the picture), then a raw deflate stream. It holds two planes, all low bytes and then
 all high bytes, of one 16-bit code per depth. 0 is unknown. Otherwise code - 1 is the signed step
 in units of 2 mm from the last known depth in the row, folded (0, -1, 1, -2, 2 ...); a row starts
-from the first known depth of the last row that had one. Send only high-confidence depths, 128 x 96
-or the largest smaller size that keeps the message below 15 KiB. The pose is in place coordinates.
+from the first known depth of the last row that had one. After the planes comes one bit per depth,
+lowest bit first: 1 where the confidence is high. Send medium ones with 0 and leave low ones out.
+Use 128 x 96, or the largest smaller size that keeps the message below 15 KiB. The pose is in place coordinates.
 While these come the builder does not fuse the 80 x 60 `depth`, which stays for the pictures.
 
 **Estimated geometry.** Topic `geometry.v1` carries one UTF-8 JSON object

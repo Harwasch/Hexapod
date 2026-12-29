@@ -22,8 +22,8 @@ class Volume:
         self.frames: list[tuple] = []
         self.changes: dict = {}
 
-    def integrate(self, pose, k, depth_mm, weight=1.0) -> None:
-        self.frames.append((pose, k, depth_mm, weight))
+    def integrate(self, pose, k, depth_mm, weight=1.0, sure=None) -> None:
+        self.frames.append((pose, k, depth_mm, weight, sure))
 
     def dirty(self, limit):
         out = [(block, *self.changes.pop(block)) for block in list(self.changes)[:limit]]
@@ -204,8 +204,9 @@ async def test_one_bad_scan_does_not_stop_the_others(monkeypatch: pytest.MonkeyP
 VECTOR = bytes.fromhex(
     "01e803000000000000040003000000803f0000004000004040000000000000000000000000000080"
     "3f0000003f0000403f0000003f0000003fe903000600010101000000000300000000000000000000"
-    "00"
+    "00a300"
 )
+SURE = [[1, 1, 0, 0], [0, 1, 0, 1], [0, 0, 0, 0]]
 GRID = [[1000, 1002, 0, 996], [0, 1000, 1000, 1000], [0, 0, 0, 0]]
 
 
@@ -221,6 +222,7 @@ def message(depth: np.ndarray, stamp: int = 2000, x: float = 0, size: int | None
                 codes[y, i] = (2 * step if step >= 0 else -2 * step - 1) + 1
                 start, last, first = (value if first else start), value, False
     body = np.stack([codes & 255, codes >> 8]).astype(np.uint8).tobytes()
+    body += np.packbits(depth.ravel() < 2000, bitorder="little").tobytes()
     squeeze = zlib.compressobj(wbits=-15)
     head = struct.pack(HEAD, 1, stamp, w, size or h, x, 0, 0, 0, 0, 0, 1, 0.7, 0.9, 0.5, 0.5)
     return head + squeeze.compress(body) + squeeze.flush()
@@ -228,7 +230,8 @@ def message(depth: np.ndarray, stamp: int = 2000, x: float = 0, size: int | None
 
 def test_finer_depth_reads_what_the_phone_writes() -> None:
     head = struct.calcsize(HEAD)
-    assert unpacked(VECTOR[head:], 4, 3).tolist() == GRID
+    grid, sure = unpacked(VECTOR[head:], 4, 3)
+    assert grid.tolist() == GRID and sure.astype(int).tolist() == SURE
     depth = np.random.default_rng(2).integers(150, 3500, (96, 128)).astype(np.uint16) // 2 * 2
     depth[::7, 3:60] = 0
     depth[40] = 0
@@ -236,6 +239,7 @@ def test_finer_depth_reads_what_the_phone_writes() -> None:
     assert look is not None and look.pose is not None
     assert look.pose[0] == 2 and look.ms == 2000
     assert np.array_equal(look.depth, depth)
+    assert np.array_equal(look.sure, depth < 2000)
 
 
 def test_finer_depth_refuses_nonsense() -> None:
