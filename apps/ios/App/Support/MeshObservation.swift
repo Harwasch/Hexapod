@@ -49,9 +49,9 @@ struct MeshObservation {
     }
     let current = view(camera)
     current.samples(width: Int(depthSize.x), height: Int(depthSize.y), previous: previous.map(view),
-      depth: depth, confidence: confidence) { point, normal, blur in
+      depth: depth, confidence: confidence) { point, normal, blur, interior in
         coverage.observe(point: point, normal: normal, camera: current.origin,
-          time: current.time, blurPixels: blur)
+          time: current.time, blurPixels: blur, interior: interior)
       }
   }
 

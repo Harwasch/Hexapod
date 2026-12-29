@@ -3,6 +3,7 @@ import Foundation
 
 /// Sensor axes, before display rotation or crop. Pose columns are ARKit camera-to-world.
 public struct ScanDepth: Sendable {
+  public static let edgeFraction: Float = 0.02
   static let maximumDepth: Float = 8
   public let x, y, z, origin: SIMD3<Float>
   public let time: Double
@@ -37,12 +38,16 @@ public struct ScanDepth: Sendable {
 
   /// One sample per 2×2 depth pixels (12,288 at 256×192). Central differences span
   /// four pixels to reduce noise. Don't infer a tangent across a foreground edge.
+  /// Keep border observations for the denominator and legacy replay. Only
+  /// samples inside the inset (the last argument) can earn a new clear.
   public func samples(width: Int, height: Int, previous: Self?,
     depth: (Int, Int) -> Float, confidence: (Int, Int) -> UInt8,
-    visit: (SIMD3<Float>, SIMD3<Float>, Float) -> Void)
+    visit: (SIMD3<Float>, SIMD3<Float>, Float, Bool) -> Void)
   {
     guard width > 4, height > 4 else { return }
-    let scale = imageSize / SIMD2(Float(width), Float(height))
+    let size = SIMD2(Float(width), Float(height))
+    let scale = imageSize / size
+    let inset = size * Self.edgeFraction
     func uv(_ i: Int, _ j: Int) -> SIMD2<Float> {
       (SIMD2(Float(i), Float(j)) + 0.5) * scale
     }
@@ -67,7 +72,9 @@ public struct ScanDepth: Sendable {
         let across = (neighbour(i + 2, j) ?? centre) - (neighbour(i - 2, j) ?? centre)
         let up = (neighbour(i, j - 2) ?? centre) - (neighbour(i, j + 2) ?? centre)
         let normal = meshCross(across, up)
-        visit(point, normal, blur(point, uv: uv(i, j), previous: previous))
+        let pixel = SIMD2(Float(i), Float(j)) + 0.5
+        let interior = (pixel - inset).min() >= 0 && (size - pixel - inset).min() >= 0
+        visit(point, normal, blur(point, uv: pixel * scale, previous: previous), interior)
       }
     }
   }

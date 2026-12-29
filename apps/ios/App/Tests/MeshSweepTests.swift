@@ -162,3 +162,16 @@ private func edgeWidth(_ ramp: Int) -> Double? {
     StillGate.edgeWidth(luma: $0, width: 512, height: 512, pitch: 512)
   } == nil)
 }
+
+@Test func lingeringAtSensorBorderIsSeenButDoesNotEarnALook() {
+  var map = ScanCoverage()
+  var previous: MeshCameraSample?
+  for i in 0...10 {
+    let camera = MeshCameraSample(pose: MeshPose(), time: Double(i) / 10)
+    observation(camera: camera, previous: previous).accumulate(into: &map,
+      depth: { _, _ in 3 }, confidence: { x, _ in x < 6 ? 2 : 0 })
+    previous = camera
+  }
+  #expect(map.seenCount > 0)
+  #expect(map.clearedCount == 0)
+}

@@ -83,12 +83,12 @@ func replay(_ folder: URL, report: (Result) -> Void) throws {
     let mask = try DepthCodec.mask(read(plane.confidence), width: w, height: h, name: plane.confidence)
     guard mask.allSatisfy({ $0 <= 2 }) else { throw CaptureError.invalidFrame }
     view.samples(width: w, height: h, previous: previous, depth: { depth[$1*w+$0] },
-      confidence: { mask[$1*w+$0] }) { point, normal, blur in
+      confidence: { mask[$1*w+$0] }) { point, normal, blur, interior in
         guard dot(point, point) < 1e12 else { return }
         let p = point / 0.05
         let key = ScanCoverage.Key(Int32(floor(p.x)), Int32(floor(p.y)), Int32(floor(p.z)))
         seen[key, default: Legacy(point: point)].observe(point, normal, view, blur)
-        map.observe(point: point, normal: normal, camera: view.origin, time: last, blurPixels: blur)
+        map.observe(point: point, normal: normal, camera: view.origin, time: last, blurPixels: blur, interior: interior)
       }
     if last - printed >= 1 { sample() }
   }

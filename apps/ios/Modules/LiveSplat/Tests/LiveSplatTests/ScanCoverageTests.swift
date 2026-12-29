@@ -37,9 +37,9 @@ private let front = SIMD3<Float>(0, 0, 1)
     #expect(map.seenCount == 1)
     return map.fraction
   }
-  #expect(result(distance: 4, degrees: 69, blur: 2.99) == 1)
-  #expect(result(distance: 4.01) == 0)
-  #expect(result(degrees: 71) == 0)
+  #expect(result(distance: 4.5, degrees: 74, blur: 2.99) == 1)
+  #expect(result(distance: 4.51) == 0)
+  #expect(result(degrees: 76) == 0)
   #expect(result(blur: 3) == 0)
   #expect(result(blur: .nan) == 0)
   var map = ScanCoverage()
@@ -75,14 +75,14 @@ private let front = SIMD3<Float>(0, 0, 1)
     time: 1, focal: [10,10], principal: [4,4], imageSize: [8,8], shutter: 0)
   var count = 0
   view.samples(width: 8, height: 8, previous: nil, depth: { x, _ in x < 4 ? 1 : 3 },
-    confidence: { _, _ in 1 }) { _, normal, blur in
+    confidence: { _, _ in 1 }) { _, normal, blur, _ in
       count += 1
       #expect(normal.x == 0 && normal.y == 0 && normal.z > 0)
       #expect(blur == .infinity)
     }
   #expect(count == 16)
   view.samples(width: 8, height: 8, previous: nil, depth: { _, _ in 2 },
-    confidence: { x, y in x == 4 && y == 4 ? 2 : 0 }) { _, normal, _ in
+    confidence: { x, y in x == 4 && y == 4 ? 2 : 0 }) { _, normal, _, _ in
       #expect(normal == .zero)
     }
 }
@@ -98,4 +98,22 @@ private let front = SIMD3<Float>(0, 0, 1)
   #expect(camera(0.125, 0, focal: 1000).blur(p, uv: [750,500], previous: previous) == 0)
   // 125 pixels in 1/8 second is four pixels during this exposure.
   #expect(camera(0.125, 0.25, focal: 1000).blur(p, uv: [625,500], previous: previous) == 4)
+}
+
+@Test func aSkippedDepthUpdateCanBridgeALookButIsolatedGlimpsesCannot() {
+  var map = ScanCoverage()
+  for t in [0, 0.3, 0.6] {
+    map.observe(point: .zero, normal: front, camera: front, time: t, blurPixels: 0)
+  }
+  #expect(map.clearedCount == 0)
+  for i in 0...5 {
+    let t = 2 + Double(i) * 2 / 15
+    map.observe(point: .zero, normal: front, camera: front, time: t, blurPixels: 0, interior: false)
+    map.observe(point: .zero, normal: front, camera: front, time: t, blurPixels: 5)
+    if i == 0 || i == 2 || i == 3 {
+      map.observe(point: .zero, normal: front, camera: front, time: t, blurPixels: 1)
+    }
+    #expect(map.clearedCount == (i >= 3 ? 1 : 0))
+  }
+  #expect(map.seenCount == 1)
 }

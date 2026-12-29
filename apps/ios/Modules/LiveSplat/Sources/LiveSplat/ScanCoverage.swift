@@ -4,13 +4,14 @@ import Foundation
 /// A recording owns one map. Only the shutter's separate JPEG evidence follows mesh anchors.
 public struct ScanCoverage: Sendable {
   public static let cellMetres: Float = 0.10
-  public static let rangeMetres: Float = 4
-  public static let incidenceDegrees: Float = 70
+  public static let rangeMetres: Float = 4.5
+  public static let incidenceDegrees: Float = 75
   public static let minimumCosine = cos(incidenceDegrees * .pi / 180)
   public static let blurLimitPixels = Float(MotionBlurMeter.tooFastPixels)
   public static let dwellSeconds = 1.0 / 3
-  // MeshAdmission normally runs at 10–12 Hz. Allow one skipped update, never a long absence.
-  public static let maximumGap = 0.21
+  // A 15 Hz recording offers depth at 7.5 Hz after admission. Bridge one missed
+  // sample (2/7.5 s), but never let two isolated hits span the entire dwell.
+  public static let maximumGap = 0.28
 
   public typealias Key = SIMD3<Int32>
   static let hashFactors = Key(73856093, 19349663, 83492791)
@@ -34,7 +35,7 @@ public struct ScanCoverage: Sendable {
 
   /// Depth establishes visibility. The normal's winding is immaterial.
   public mutating func observe(point: SIMD3<Float>, normal: SIMD3<Float>, camera: SIMD3<Float>,
-    time: Double, blurPixels: Float)
+    time: Double, blurPixels: Float, interior: Bool = true)
   {
     let ray = camera - point
     let d2 = meshDot(ray, ray)
@@ -44,7 +45,7 @@ public struct ScanCoverage: Sendable {
     var look = seen[key] ?? Look(start: time, last: -.infinity)
     guard look.cleared == nil, time > look.last else { return }
     let n2 = meshDot(normal, normal)
-    guard d2 <= Self.rangeMetres * Self.rangeMetres, n2 > 0, n2.isFinite,
+    guard interior, d2 <= Self.rangeMetres * Self.rangeMetres, n2 > 0, n2.isFinite,
       abs(meshDot(ray, normal)) >= Self.minimumCosine * sqrt(d2 * n2),
       blurPixels >= 0, blurPixels < Self.blurLimitPixels
     else {
