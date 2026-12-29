@@ -76,7 +76,9 @@ try {
   const stored = phone
     .getByRole("progressbar")
     .waitFor({ state: "detached", timeout: 120_000 })
-    .then(async () => (await phone.getByLabel("Upload stopped. Try again").count()) === 0);
+    .then(
+      async () => (await phone.getByRole("button", { name: "Try upload again" }).count()) === 0,
+    );
   say(
     await shown.then(
       () => true,
