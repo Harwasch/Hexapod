@@ -186,3 +186,31 @@ def test_saved_lidar_round_trips_by_frame_name(tmp_path: Path) -> None:
         assert sorted(saved.files) == ["frame_00000000.confidence", "frame_00000000.depth"]
         assert saved["frame_00000000.depth"].tolist() == [[1.5, 0.0]]
     assert phone_depth.metres(tmp_path / "d.f16", 2, 1).shape == (1, 2)
+
+
+def test_filling_side_by_side_from_the_file_gives_the_same_maps(
+    scene: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = [f"frame_{i:08d}.jpg" for i in range(6)]
+    images = tuple(sfm.Image(i, n, (1, 0, 0, 0), (0, 0, 0), 1, 0, 0) for i, n in enumerate(names))
+    monkeypatch.setattr(sfm, "_read_images", lambda _: images)
+    planes: dict[str, Any] = {}
+    for i, name in enumerate(names):
+        stem = Path(name).stem
+        planes[f"{stem}.depth"] = lidar_plane() * (1 + 0.004 * i)
+        planes[f"{stem}.confidence"] = np.full((192, 256), 2, np.uint8)
+    np.savez_compressed(scene / "lidar.npz", **planes)
+    results = []
+    for threads in (1, 4):
+        for i, name in enumerate(names):
+            photo = truth()
+            photo[20 : 30 + i, 30:60] = 0
+            one = dmap(photo)
+            one.image = f"images/{name}".encode()
+            fill_depth.write_dmap(scene / f"depth{i:04d}.dmap", one)
+        with np.load(scene / "lidar.npz") as lidar:
+            report = fill_depth.fill(scene, scene, lidar, threads=threads)
+        results.append((report, [p.read_bytes() for p in sorted(scene.glob("*.dmap"))]))
+    assert results[0] == results[1]
+    assert results[0][0]["lidarFrames"] == 6
+    assert not list(scene.glob("*.npy"))

@@ -1,6 +1,8 @@
+import { checkout } from "./checkout.js";
 import { file } from "./files.js";
 import { fetchMesh } from "./mesh.js";
 import { qr } from "./qr.js";
+import { reel } from "./reel.js";
 
 // Every other place's own movement, loaded when someone picks it.
 const CODE = import.meta.glob(["./places/*.js", "!./places/factory.js"]);
@@ -68,10 +70,11 @@ all("#reel .row")[0].innerHTML = LIST.map(
 const rows = all(".row").map((g) => {
   const i = document.createElement("i");
   g.append(i);
-  return { g, i };
+  return { g, i, own: g.parentNode.id === "reel" }; // the places move themselves (reel.js)
 });
 const slide = () =>
-  rows.forEach(({ g, i }) => {
+  rows.forEach(({ g, i, own }) => {
+    if (own) return;
     const a = g.querySelector("[aria-pressed=true]");
     if (!a || !a.offsetWidth) return;
     const c = getComputedStyle(a),
@@ -113,7 +116,7 @@ function route() {
   show(page.startsWith("help") ? "living" : chosen);
   document.body.classList.toggle("full", page === "scan");
   document.body.classList.toggle("buying", page === "drone-scan");
-  if (page === "drone-scan" && was !== page) goto_(0);
+  if (page === "drone-scan" && was !== page) openCheckout();
   if ($("pick").open) $("pick").close();
   if (page === "scan" && was !== page) rescan();
   if (page !== was || (h === page && !first)) scrollTo({ top: 0, behavior: "instant" });
@@ -694,174 +697,48 @@ show1("weather", 0.92, 0.14, -0.8, (cam, t) =>
 );
 show1("scale", 0.92, 0.24, -0.6, (cam, t) => sens.draw(cam, [["scale", SK(1)]]));
 
-// every sensor feeds one living picture; the wires are drawn wherever the layout puts them
-const draw1 = (P, i, dash, speed, r) => {
-  const f = (x) => x.toFixed(1),
-    d = "M" + P.map((z) => z.map(f).join(",")).join("L"),
-    len = P.reduce(
-      (m, z, j) => (j ? m + Math.hypot(z[0] - P[j - 1][0], z[1] - P[j - 1][1]) : 0),
-      0,
-    ),
-    e = P[P.length - 1];
-  return `<path d="${d}"/><path class="pulse" d="${d}" style="--l:${(len + dash).toFixed(0)}px;stroke-dasharray:${dash}px ${len.toFixed(0)}px;animation-duration:${(len / speed + 1.4).toFixed(2)}s;animation-delay:-${((i * 1.37) % 4).toFixed(2)}s"/><circle class="pin" cx="${f(e[0])}" cy="${f(e[1])}" r="${r}"/>`;
-};
-// on a wide screen: six above, six below, three on each side
-const tracks = (list, n, foot) => {
-  const cx = (n.l + n.r) / 2,
-    H = n.b - n.t,
-    b = H * 0.4,
-    a = Math.min(H * 0.74, (n.r - n.l) * 0.46),
-    cy = n.t + H * 0.54,
-    g = 7,
-    gap = Math.min(30, a / 8);
-  return list
-    .map((q, i) => {
-      const x = (q.pic.l + q.pic.r) / 2,
-        y = (q.pic.t + q.pic.b) / 2,
-        s = x < cx ? 1 : -1;
-      let P;
-      if (i > 5 && i < 12) {
-        // straight in, then a slant onto the edge
-        const sx = s > 0 ? q.pic.r + 2 : q.pic.l - 2,
-          Y = y - cy,
-          e = clamp(Y, -0.4 * b, 0.4 * b),
-          px = cx - s * a * Math.sqrt(1 - (e / b) ** 2),
-          m = Math.abs(Y - e);
-        P = [
-          [sx, y],
-          [px - s * m, y],
-        ];
-        if (m > 1) P.push([px, cy + e]);
-      } else {
-        // down between its neighbours, along its own lane, then into the twin
-        const low = i > 11,
-          v = low ? -1 : 1,
-          k = Math.abs((low ? i - 12 : i) - 2.5) - 0.5,
-          px = cx - s * (k + 0.5) * gap,
-          py = low ? foot : cy - b,
-          edge = low ? q.pic.t : q.pic.b,
-          ly = edge + v * (low ? clamp((edge - foot - 8) / 3, 4, 8) * (k + 1) : 9 + 8 * k),
-          out = k > 1,
-          sx = s > 0 ? q.pic.r + 2 : q.pic.l - 2,
-          vx = out ? x + (s * (q.box.r - q.box.l)) / 2 : x;
-        P = [
-          ...(out
-            ? [
-                [sx, y],
-                [vx - s * g, y],
-                [vx, y + v * g],
-              ]
-            : [[x, edge + v * 2]]),
-          [vx, ly - v * g],
-          [vx + s * g, ly],
-          [px - s * g, ly],
-          [px, ly + v * g],
-          [px, py],
-        ];
-      }
-      return draw1(P, i, 14, 150, 2.8);
-    })
-    .join("");
-};
-// on a phone the sensors stand all the way round the twin: five above, five below, four on each side
+// every sensor feeds one living picture. A thread leaves each one, drifts in and goes on behind the 3D
+// place, which is drawn over it. The lower ones part around the name under the place
 const tight = matchMedia("(max-width:820px)");
-const around = (list, n, foot) => {
+const thread = (q, n, name, lane) => {
   const cx = (n.l + n.r) / 2,
     w = n.r - n.l,
-    a = w * 0.47,
-    b = a * 0.8,
-    cy = (n.t + n.b) / 2 + w * 0.02,
-    f = (x) => x.toFixed(1);
-  let H = "",
-    D = "";
-  list.forEach((q, i) => {
-    const x = (q.pic.l + q.pic.r) / 2,
-      y = (q.pic.t + q.pic.b) / 2,
-      side = i > 4 && i < 13;
-    let P;
-    if (side) {
-      const s = x < cx ? 1 : -1,
-        sx = s > 0 ? q.pic.r + 2 : q.pic.l - 2,
-        X = Math.abs(sx - cx),
-        Y = y - cy;
-      if (Y > -0.05 * w) {
-        // the lower two: onto the slope of the near side, the fourth above the fifth
-        const at = (h) => 0.43 * w - 1.03 * h;
-        if (i % 4) {
-          const m = clamp(Math.min(0.1 * w, X - at(Y - 0.1 * w) - 4), 0, 0.1 * w);
-          P = [
-            [sx, y],
-            [cx - s * (at(Y - m) + m), y],
-            [cx - s * at(Y - m), y - m],
-          ];
-        } else {
-          const y4 = (list[i - 1].pic.t + list[i - 1].pic.b) / 2,
-            t = clamp((X - 4 - 0.43 * w + 1.03 * Y) / 2.03, 8, y - y4 - 0.03 * w),
-            e = at(Y - t);
-          P = [
-            [sx, y],
-            [sx + s * 4, y],
-            [sx + s * (4 + t), y - t],
-          ];
-          if (X - 4 - t > e + 2) P.push([cx - s * e, y - t]);
-        }
-      } else {
-        const py = cy + Math.max(Y, -0.86 * b),
-          px = cx - s * a * Math.sqrt(1 - (((py - cy) / b) * 0.86) ** 2) - s * 3,
-          m = Math.min(py - y, Math.abs(px - sx) - 3);
-        P = [
-          [sx, y],
-          [px - s * m, y],
-          [px, y + m],
-        ];
-        if (m < py - y) P.push([px, py]);
-      }
-    } else {
-      const low = i > 12,
-        v = low ? -1 : 1,
-        c = (low ? i - 13 : i) - 2,
-        s = Math.sign(-c),
-        k = Math.abs(c),
-        px = cx + c * 13,
-        py = low ? foot : cy - b - 8,
-        y0 = low ? q.pic.t - 2 : q.pic.b + 2;
-      if (!k)
-        P = [
-          [x, y0],
-          [x, py],
-        ];
-      else {
-        const out = k > 1,
-          sx = out ? x + s * ((q.pic.r - q.pic.l) / 2 + 2) : x,
-          vx = out ? sx + s * 9 : x,
-          ly = (low ? q.pic.t : q.pic.b) + v * (k > 1 ? 15 : 8),
-          g = 5;
-        P = [
-          ...(out
-            ? [
-                [sx, y],
-                [vx - s * g, y],
-                [vx, y + v * g],
-              ]
-            : [[x, y0]]),
-          [vx, ly - v * g],
-          [vx + s * g, ly],
-          [px - s * g, ly],
-          [px, ly + v * g],
-          [px, py],
-        ];
-      }
-    }
-    const d = "M" + P.map((z) => z.map(f).join(",")).join("L"),
-      len = P.reduce(
-        (m, z, j) => (j ? m + Math.hypot(z[0] - P[j - 1][0], z[1] - P[j - 1][1]) : 0),
-        0,
-      ),
-      e = P[P.length - 1];
-    H += `<path d="${d}"/>`;
-    D += `<path class="pulse" d="${d}" style="--l:${(len + 10).toFixed(0)}px;stroke-dasharray:10px ${len.toFixed(0)}px;animation-duration:${(len / 90 + 1.4).toFixed(2)}s;animation-delay:-${((i * 1.37) % 4).toFixed(2)}s"/><circle class="pin" cx="${f(e[0])}" cy="${f(e[1])}" r="2.4"/>`;
-  });
-  return H + D;
+    cy = (n.t + n.b) / 2 + (n.b - n.t) * 0.04,
+    x = (q.pic.l + q.pic.r) / 2,
+    y = (q.pic.t + q.pic.b) / 2,
+    s = x < cx ? 1 : -1,
+    // each to its own spot well inside the place, so it stays covered however the place is turned
+    ex = cx + clamp((x - cx) * 0.16, -0.09 * w, 0.09 * w),
+    ey = cy + clamp((y - cy) * 0.12, -0.04 * w, 0.04 * w),
+    f = (...a) => a.map((v) => v.toFixed(1)).join(" ");
+  if (q.row === "side") {
+    const sx = s > 0 ? q.pic.r + 2 : q.pic.l - 2,
+      dx = ex - sx;
+    return `M${f(sx, y)}C${f(sx + dx * 0.42, y, sx + dx * 0.55, y + (ey - y) * 0.75, ex, ey)}`;
+  }
+  const v = q.row === "low" ? -1 : 1;
+  if (q.edge && (v > 0 || !tight.matches)) {
+    // under the neighbour above, or over the one below, and in outside its thread
+    const sx = s > 0 ? q.pic.r + 2 : q.pic.l - 2,
+      dx = ex - sx,
+      dy = ey - y;
+    return v > 0
+      ? `M${f(sx, y)}C${f(sx + dx * 0.2, y + dy * 0.1, ex - dx * 0.45, y + dy * 0.65, ex, ey)}`
+      : `M${f(sx, y)}C${f(sx + dx * 0.25, y, sx + dx * 0.45, y + dy * 0.9, ex, ey)}`;
+  }
+  const sy = (v > 0 ? q.pic.b : q.pic.t) + v * 3;
+  if (v > 0) {
+    const dy = ey - sy;
+    return `M${f(x, sy)}C${f(x, sy + dy * 0.25, ex - (ex - x) * 0.3, sy + dy * 0.3, ex, ey)}`;
+  }
+  // past the name, then up
+  let px = lane < 0 ? name.l + lane * 11 - 3 : name.r + lane * 11 + 3;
+  if (q.edge) px = s > 0 ? Math.min(px, q.beside - 4) : Math.max(px, q.beside + 4);
+  const py = (name.t + name.b) / 2,
+    rise = sy - py;
+  const out = s > 0 ? q.pic.r + 2 : q.pic.l - 2,
+    from = q.edge ? [out, y, out + (px - out) * 0.55, y] : [x, sy, x, sy - rise * 0.6];
+  return `M${f(...from.slice(0, 2))}C${f(...from.slice(2), px, py + rise * 0.55, px, py)}S${f(ex, py + (ey - py) * 0.6, ex, ey)}`;
 };
 let hub = null;
 const node = view("s-twin", ["dec", "bots", "eve"], (v, w, h, dt) => {
@@ -891,19 +768,43 @@ anew.push(() => {
 });
 const net = $("net"),
   wires = $("wires");
-// like tracks on a circuit board: out of each sensor, down the gap beside it, into the twin
 const weave = () => {
   const o = net.getBoundingClientRect();
   if (!o.width) return;
   const rel = (e) => {
-    const q = e.getBoundingClientRect();
-    return { l: q.left - o.left, r: q.right - o.left, t: q.top - o.top, b: q.bottom - o.top };
-  };
-  wires.innerHTML = (tight.matches ? around : tracks)(
-    all("#net li:not(.node)").map((li) => ({ box: rel(li), pic: rel(li.firstElementChild) })),
-    rel($("s-twin")),
-    rel(all(".node b")[0]).b + (tight.matches ? 8 : 5),
-  );
+      const q = e.getBoundingClientRect();
+      return { l: q.left - o.left, r: q.right - o.left, t: q.top - o.top, b: q.bottom - o.top };
+    },
+    text = document.createRange(),
+    n = rel($("s-twin")),
+    // how many stand above the place, and where the ones below begin
+    [top, low] = tight.matches ? [5, 13] : [6, 12];
+  text.selectNodeContents(all(".node b")[0]);
+  const list = all("#net li:not(.node)").map((li, i) => ({
+      pic: rel(li.firstElementChild),
+      row: i < top ? "top" : i < low ? "side" : "low",
+    })),
+    name = rel(text);
+  // the outermost of a row leave sideways: there is another sensor under or over them
+  ["top", "low"].forEach((r) => {
+    const row = list.filter((q) => q.row === r).sort((a, b) => a.pic.l - b.pic.l);
+    row[0].edge = row[row.length - 1].edge = true;
+    row[0].beside = row[1].pic.l;
+    row[row.length - 1].beside = row[row.length - 2].pic.r;
+    const half = Math.ceil(row.length / 2);
+    row.forEach((q, i) => {
+      q.lane = i < half ? i - half : i - half + 1;
+    });
+  });
+  const D = list.map((q) => thread(q, n, name, q.lane));
+  wires.innerHTML =
+    D.map((d) => `<path d="${d}"/>`).join("") +
+    D.map((d) => `<path class="pulse" d="${d}"/>`).join("");
+  const dash = tight.matches ? 12 : 18;
+  all("#wires .pulse").forEach((p, i) => {
+    const len = p.getTotalLength();
+    p.style.cssText = `--l:${(len + dash).toFixed(0)}px;stroke-dasharray:${dash}px ${len.toFixed(0)}px;animation-duration:${(len / (tight.matches ? 80 : 140) + 1.4).toFixed(2)}s;animation-delay:-${((i * 1.37) % 4).toFixed(2)}s`;
+  });
 };
 if (window.ResizeObserver) new ResizeObserver(weave).observe(net);
 else addEventListener("resize", weave);
@@ -1767,10 +1668,13 @@ $("del").onclick = (e) => {
 };
 del(0);
 
-// ---------- scan your space: phone or drone. SCAN is the page that scans, and the QR code opens it on the address this page is on
-// on a phone the scanning page opens at once, anywhere else a QR code takes it to the phone
-$("qr").outerHTML = qr(new URL("#scan", location.href).href);
-const SCAN = "#scan",
+// ---------- scan your space: phone or drone.
+// SCANNER is the web app's scanning page, https://twin-web-f57.pages.dev/scan. It isn't live yet; once it is,
+// put its address here and every device opens it in this tab. That page starts scanning on a phone and shows
+// the one QR code anywhere else. Until then a phone opens the preview below, and a computer shows a code to it.
+const SCANNER = "";
+if (!SCANNER) $("qr").outerHTML = qr(new URL("#scan", location.href).href);
+const SCAN = SCANNER || "#scan",
   chooser = $("pick"),
   handheld =
     /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
@@ -1787,13 +1691,13 @@ const face = (code) => {
   chooser.classList.toggle("asked", code);
   $("code").hidden = $("again").hidden = !code;
 };
-const leave = (i, hash) => {
+const leave = (i, to) => {
   if (going) return;
   both2[i].classList.add("on");
   both2[1 - i].classList.add("off");
   going = setTimeout(
     () => {
-      location.hash = hash;
+      location.assign(to);
     },
     calm ? 0 : 380,
   );
@@ -1805,25 +1709,20 @@ all("[data-scan]").forEach((b) => {
   };
 });
 chooser.addEventListener("close", () => face(false));
+addEventListener("pageshow", (e) => e.persisted && chooser.close());
 $("shut").onclick = () => chooser.close();
 $("again").onclick = () => {
   face(false);
   both2[0].focus();
 };
 both2[0].onclick = () => {
-  if (handheld) leave(0, SCAN);
+  if (SCANNER || handheld) leave(0, SCAN);
   else if (!chooser.classList.contains("asked")) {
     face(true);
     $("again").focus();
   }
 };
 both2[1].onclick = () => leave(1, "#drone-scan");
-new IntersectionObserver((es) =>
-  es.forEach((e) => {
-    all(".top")[0].classList.toggle("away", e.isIntersecting);
-  }),
-).observe(all(".hero .big")[0]);
-
 // copies what was just drawn into the canvas on the page
 const stamp = (v, w, h) => v.ctx.drawImage(glc, 0, glc.height - h, w, h, 0, 0, w, h);
 const frameOf = (c, x, y, w, h, r) => {
@@ -2039,251 +1938,13 @@ anew.push(() => {
   peek = null;
 });
 
-// ---------- ordering a drone scan: a design only, nothing leaves the page and nothing is charged
-// one screen, and the picture follows along. Pick a space: it films it. Fill in the address: it lands, its case closes and the label fills in. All filled in: it opens again
-const typed = (i) => $(i).value.trim(),
-  SHIP = ["o-name", "o-street", "o-city", "o-state", "o-zip"],
-  buy = $("drone-scan"),
-  what = $("o-what");
-let at_ = 0,
-  other = false,
-  calmly = 0;
-const TILE = [
-  ...LIST.map(([k, n], i) => [
-    k,
-    k === "recovery" ? "Recovery" : n,
-    `<i style="background-position:${((i % 4) * 100) / 3}% ${(i >> 2) * 50}%"></i>`,
-  ]),
-  [
-    "other",
-    "Other",
-    '<svg viewBox="0 0 80 60" fill="none" stroke="#f5f4f0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M40 8 74 28 40 52 6 28z" stroke-dasharray=".1 5"/><path d="M40 22v14M31.5 29h17" stroke-width="2.6"/></svg>',
-  ],
-];
-$("what").innerHTML = TILE.map(
-  ([k, n, pic]) =>
-    `<button type="button" data-w="${k}" aria-pressed="false"${k === "recovery" ? ' aria-label="Resource Recovery Center"' : ""}>${pic}${n}</button>`,
-).join("");
-const kinds = all("#what button"),
-  space = () => (other ? typed("o-what") || "Your space" : NAMES[chosen]);
-const told = () => {
-  kinds.forEach((b) => b.setAttribute("aria-pressed", b.dataset.w === (other ? "other" : chosen)));
-  what.hidden = !other;
-  $("ask").firstElementChild.hidden = other;
-};
-kinds.forEach((b) => {
-  b.onclick = () => {
-    clearTimeout(calmly);
-    buy.classList.remove("typing");
-    at_ = 0;
-    other = b.dataset.w === "other";
-    if (!other) {
-      chosen = b.dataset.w;
-      show(chosen);
-    }
-    told();
-    if (other) what.focus({ preventScroll: true });
-  };
+// ---------- reserving a drone scan (checkout.js). The picture films the place; once it is paid, the drone lands and takes off
+let at_ = 0;
+const openCheckout = checkout((n) => {
+  at_ = n;
 });
-const goto_ = (n) => {
-    at_ = n;
-    told();
-  },
-  full = () => SHIP.every(typed);
-what.addEventListener("focus", () => {
-  at_ = 0;
-});
-$("ship").addEventListener("focusin", () => {
-  clearTimeout(calmly);
-  at_ = 1;
-  buy.classList.add("typing");
-});
-$("ship").addEventListener("focusout", () => {
-  clearTimeout(calmly);
-  calmly = setTimeout(() => {
-    buy.classList.remove("typing");
-    at_ = full() ? 2 : SHIP.some(typed) ? 1 : 0;
-  }, 160);
-});
-$("order").onsubmit = (e) => e.preventDefault(); // nothing is sent
-$("order").addEventListener("keydown", (e) => {
-  if (e.key !== "Enter" || e.target.tagName !== "INPUT") return;
-  e.preventDefault();
-  const L = all("#order input").filter((x) => !x.hidden),
-    n = L[L.indexOf(e.target) + 1];
-  if (n) n.focus();
-  else e.target.blur();
-});
-
-// a space we have no picture of: its name lies on the ground, and lights up where the drone has filmed
-const DOTS = [];
-for (let r = 1; r < 9; r++)
-  for (let i = 0; i < r * 6; i++) {
-    const a = (i / (r * 6)) * TAU + r * 0.31;
-    DOTS.push([2.4 + r * 0.335 * Math.cos(a), 2.35 + r * 0.335 * Math.sin(a), 0]);
-  }
-const ground = (c, cam, w, h, k, S, v, az, dt) => {
-  const lit = (v.lit = v.lit || {}),
-    f = S.f,
-    g =
-      f[2] < -0.05
-        ? [S.eye[0] - (f[0] * S.eye[2]) / f[2], S.eye[1] - (f[1] * S.eye[2]) / f[2]]
-        : [S.p[0], S.p[1]],
-    see = (id, p) => {
-      const near = calm ? 1 : clamp(1.7 - Math.hypot(p[0] - g[0], p[1] - g[1]) / 0.62, 0, 1);
-      return (lit[id] = Math.max(lit[id] || 0, Math.min(near, (lit[id] || 0) + dt * 2.6)));
-    };
-  const px = (p) => {
-    const q = spot(cam, p);
-    return [q[0] * w, q[1] * h];
-  };
-  c.save();
-  c.fillStyle = "#f5f4f0";
-  DOTS.forEach((p, i) => {
-    const l = see("d" + i, p),
-      q = px(p),
-      r = Math.max(1, h * 0.0032) * (1 + 0.5 * l);
-    c.globalAlpha = k * (0.16 + 0.5 * l);
-    c.beginPath();
-    c.arc(q[0], q[1], r, 0, TAU);
-    c.fill();
-  });
-  const F = '600 100px "Instrument Sans",system-ui,sans-serif',
-    words = space().split(/\s+/);
-  c.font = F;
-  let best = null;
-  for (let n = 1; n <= Math.min(3, words.length); n++) {
-    const L = [];
-    let i = 0;
-    const goal = words.join(" ").length / n;
-    for (let l = 0; l < n; l++) {
-      let t = words[i++] || "";
-      while (i < words.length && (l === n - 1 || (t.length < goal && words.length - i > n - l - 1)))
-        t += " " + words[i++];
-      if (t) L.push(t);
-    }
-    const wide = Math.max(...L.map((t) => c.measureText(t).width)) / 100,
-      size = Math.min(1.25, 4.5 / wide, 2.6 / L.length);
-    if (!best || size > best.size * 1.08) best = { L, size };
-  }
-  const u = [Math.cos(az), Math.sin(az), 0],
-    up = [-Math.sin(az) * 1.65, Math.cos(az) * 1.65, 0],
-    z = best.size,
-    on = (x, y) => [2.4 + u[0] * x + up[0] * y, 2.35 + u[1] * x + up[1] * y, 0.004];
-  let id = 0;
-  best.L.forEach((t, l) => {
-    const all_ = c.measureText(t).width;
-    for (let i = 0; i < t.length; i++) {
-      id++;
-      if (t[i] === " ") continue;
-      const x =
-          ((c.measureText(t.slice(0, i + 1)).width - c.measureText(t[i]).width - all_ / 2) / 100) *
-          z,
-        y = ((best.L.length - 1) / 2 - l) * z * 1.02 - z * 0.34,
-        e = (c.measureText(t[i]).width / 100) * z,
-        a = px(on(x, y)),
-        b = px(on(x + e, y)),
-        d = px(on(x, y + z)),
-        m = (e / z) * 100,
-        n = see("t" + id, on(x + e / 2, y + z * 0.35));
-      c.globalAlpha = k * (0.2 + 0.8 * n);
-      c.setTransform(
-        (b[0] - a[0]) / m,
-        (b[1] - a[1]) / m,
-        (a[0] - d[0]) / 100,
-        (a[1] - d[1]) / 100,
-        a[0],
-        a[1],
-      );
-      c.fillText(t[i], 0, 0);
-    }
-  });
-  c.restore();
-};
 
 const ease = (v, to, dt, s) => v + clamp(to - v, -dt / s, dt / s);
-const label = (c, cam, w, h, M, k) => {
-  // the address, written onto the plate on the lid
-  const P = [
-      [0.314, -0.22, 0.31],
-      [0.314, 0.22, 0.31],
-      [0.314, -0.22, 0.12],
-    ].map((p) => {
-      const q = spot(cam, at(M, p));
-      return [q[0] * w, q[1] * h];
-    }),
-    [a, b, d] = P;
-  c.save();
-  c.globalAlpha = k;
-  c.setTransform(
-    (b[0] - a[0]) / 440,
-    (b[1] - a[1]) / 440,
-    (d[0] - a[0]) / 190,
-    (d[1] - a[1]) / 190,
-    a[0],
-    a[1],
-  );
-  const L = [
-    [typed("o-name"), 600, 34, 66, 250],
-    [typed("o-street"), 500, 25, 106, 300],
-    [
-      [typed("o-city"), [typed("o-state"), typed("o-zip")].filter(Boolean).join(" ")]
-        .filter(Boolean)
-        .join(", "),
-      500,
-      25,
-      141,
-      210,
-    ],
-  ];
-  c.textBaseline = "alphabetic";
-  c.fillStyle = "#efeee8";
-  frameOf(c, 3, 3, 434, 184, 5);
-  c.fill();
-  c.fillStyle = "#15191a";
-  L.forEach(([t, b2, s, y, bar]) => {
-    if (!t) {
-      c.fillStyle = "#c9cac5";
-      frameOf(c, 24, y - s * 0.62, bar, s * 0.5, s * 0.25);
-      c.fill();
-      c.fillStyle = "#15191a";
-      return;
-    }
-    c.font = `${b2} ${s}px "Instrument Sans",system-ui,sans-serif`;
-    let u = t;
-    while (u.length > 3 && c.measureText(u).width > 300) u = u.slice(0, -2).trimEnd() + "…";
-    c.fillText(u, 24, y);
-  });
-  c.font = '600 17px "Instrument Sans",system-ui,sans-serif';
-  c.fillStyle = "#6b716e";
-  c.fillText(space(), 24, 174, 270);
-  c.textAlign = "right";
-  c.fillStyle = "#15191a";
-  c.fillText(NAME, 418, 174);
-  c.textAlign = "left";
-  c.translate(352, 30);
-  c.scale(2.5, 2.5);
-  c.lineWidth = 2.3;
-  c.lineJoin = "round";
-  c.strokeStyle = c.fillStyle = "#15191a";
-  c.beginPath();
-  c.moveTo(13, 2);
-  c.lineTo(23, 7.5);
-  c.lineTo(23, 18.5);
-  c.lineTo(13, 24);
-  c.lineTo(3, 18.5);
-  c.lineTo(3, 7.5);
-  c.closePath();
-  c.stroke();
-  c.beginPath();
-  c.moveTo(13, 13);
-  c.lineTo(23, 7.5);
-  c.lineTo(23, 18.5);
-  c.lineTo(13, 24);
-  c.closePath();
-  c.fill();
-  c.restore();
-};
 control(
   view(
     "k-ship",
@@ -2291,14 +1952,13 @@ control(
     (v, w, h, dt, now) => {
       if (!v.need.every(ready)) return;
       const o = v.orbit,
-        st = (v.st = v.st || { own: 0, land: 0, shut: 0, rise: 0, near: 0, fade: 0 });
+        st = (v.st = v.st || { land: 0, rise: 0, near: 0, fade: 0 });
       if (!v.S) {
         v.S = new Drone.Scan(E, W, "drone", air, null, { name: "cship", size: 1024 });
         if (calm) {
           v.S.skip(5);
         }
         st.fade = 0;
-        v.lit = null;
       }
       const S = v.S,
         M = S.M,
@@ -2309,25 +1969,13 @@ control(
         n = at_;
       o.step(dt);
       st.fade = clamp(st.fade + dt * 1.6, 0, 1);
-      st.own = ease(st.own, other ? 1 : 0, dt * q, 0.5);
-      if (st.own < 0.01 && !other) v.lit = null;
-      const own = smooth(st.own);
       st.near = ease(st.near, n ? 1 : 0, dt * q, 1.5);
-      if (n === 1) {
-        st.rise = ease(st.rise, 0, dt * q, 0.9);
+      if (n) {
         st.land = ease(st.land, 1, dt * q, 1.3);
-        if (st.land > 0.98 && st.rise < 0.02) st.shut = ease(st.shut, 1, dt * q, 1.1);
+        if (st.land > 0.98) st.rise = ease(st.rise, 1, dt * q, 1.8);
       } else {
-        st.shut = ease(st.shut, 0, dt * q, 0.9);
-        if (st.shut < 0.35) {
-          if (n === 2) {
-            st.land = 1;
-            st.rise = ease(st.rise, 1, dt * q, 1.8);
-          } else {
-            st.land = ease(st.land, 0, dt * q, 1.4);
-            st.rise = ease(st.rise, 0, dt * q, 1);
-          }
-        }
+        st.land = ease(st.land, 0, dt * q, 1.4);
+        st.rise = ease(st.rise, 0, dt * q, 1);
       }
       if (n === 0 && !calm) {
         if (st.land < 0.02) {
@@ -2341,22 +1989,17 @@ control(
       const m = smooth(st.near),
         land = smooth(st.land),
         rise = smooth(st.rise),
-        shut = smooth(st.shut),
         air_ = 0.5 * m,
         rim = [hx, hy, air_ + (0.2 + 0.14 * rise) * k],
         tall = h > w * 1.05,
-        az = o.az + m * (n === 1 || st.shut > 0.3 ? 0.52 : 0.2),
+        az = o.az + m * 0.2,
         el = o.el + (0.27 - 0.56) * m,
         far = 8.4 * fit(w, h, 1.45),
-        close =
-          (n === 2 && st.shut < 0.3 ? 2.25 : 1.62) *
-          k *
-          Math.max(1, 1.05 / (w / h)) *
-          (n === 1 ? clamp(1.25 / (w / h), 0.8, 1) : 1);
+        close = 2.25 * k * Math.max(1, 1.05 / (w / h));
       v.close = v.close == null ? close : v.close + (close - v.close) * (1 - Math.exp(-dt * 2.4));
       v.az = v.az == null ? az : v.az + (az - v.az) * (1 - Math.exp(-dt * 3));
       const d = Math.exp(Math.log(far) * (1 - m) + Math.log(v.close) * m),
-        to = V.mix([2.4, 2.35, 0.85 - 0.6 * own], rim, m),
+        to = V.mix([2.4, 2.35, 0.85], rim, m),
         c0 = Math.cos(el),
         eye = [
           to[0] + d * c0 * Math.sin(v.az),
@@ -2369,17 +2012,14 @@ control(
       // the place, fading away as the drone comes close
       c.clearRect(0, 0, w, h);
       if (m < 0.99) {
-        if (own < 0.99) {
-          E.draw("dec", cam, { cov: "cship", dim: 0.3 });
-          E.flush();
-          c.globalAlpha = (1 - m) * K * (1 - own);
-          stamp(v, w, h);
-          c.globalAlpha = 1;
-        }
-        if (own > 0.01) ground(c, cam, w, h, (1 - m) * own, S, v, v.az, dt);
+        E.draw("dec", cam, { cov: "cship", dim: 0.3 });
+        E.flush();
+        c.globalAlpha = (1 - m) * K;
+        stamp(v, w, h);
+        c.globalAlpha = 1;
         E.begin(w, h);
         if (m < 0.02) E.gl.colorMask(false, false, false, false);
-        if (m < 0.5 && own < 0.5) E.draw("dec", cam, { cov: "cship", dim: 0.3 });
+        if (m < 0.5) E.draw("dec", cam, { cov: "cship", dim: 0.3 });
         E.gl.colorMask(true, true, true, true);
       }
       if (m > 0.02) {
@@ -2399,8 +2039,7 @@ control(
       const sit = [hx, hy, air_ + M.sit + rise * (0.34 + 0.02 * Math.sin(now * 1.4)) * k],
         p = V.mix([S.p[0], S.p[1], S.p[2] + air_], sit, land),
         spin = land > 0.97 ? smooth(clamp(st.rise * 3, 0, 1)) : 1,
-        turn =
-          (n === 2 ? 0.35 * Math.sin(now * 0.35) * rise : 0) + S.h + (Math.PI * 0.16 - S.h) * land,
+        turn = 0.35 * Math.sin(now * 0.35) * rise + S.h + (Math.PI * 0.16 - S.h) * land,
         low = 1 - land,
         B = Drone.body(
           p,
@@ -2412,16 +2051,11 @@ control(
           now,
           spin,
         ),
-        D = chain(T(hx, hy, 0.012 + air_), SK(k)),
-        up = (1 - shut) * 0.5,
-        Q = chain(T(hx, hy, 0.012 + air_ + up * k), SK(k)),
-        lid = clamp(shut * 3.2 - 0.35, 0, 1);
-      if (m < 0.5 && own < 0.5)
-        air.shade(cam, [["dock", D], ...B.L], 0.3 * (1 - m * 2) * K, W.sun, W.room);
+        D = chain(T(hx, hy, 0.012 + air_), SK(k));
+      if (m < 0.5) air.shade(cam, [["dock", D], ...B.L], 0.3 * (1 - m * 2) * K, W.sun, W.room);
       air.draw(cam, [["dock", D]], { k: K });
-      if (shut < 0.995) Drone.show(air, cam, B, K);
+      Drone.show(air, cam, B, K);
       if (low > 0.05) Drone.view(air, cam, S.eye, S.f, S.fov, S.asp, 0.62 * k, S.beam * low * K);
-      if (lid > 0.01) air.draw(cam, [["lid", Q]], { k: lid });
       E.flush();
       stamp(v, w, h);
       if (m > 0.05) {
@@ -2431,7 +2065,6 @@ control(
         c.globalAlpha = 1;
         c.globalCompositeOperation = "source-over";
       }
-      if (lid > 0.4) label(c, cam, w, h, Q, clamp(lid * 2 - 0.9, 0, 1));
     },
     { solo: true },
   ),
@@ -2444,7 +2077,6 @@ control(
     lim: { el: [0.12, 1.3], d: [3.5, 13], az: [-1e9, 1e9] },
   }),
 );
-goto_(0);
 
 // ---------- the scanning page, for now a drawn preview: a slow sweep over the chosen place, in colour where the phone has looked
 let me = null,
@@ -2514,43 +2146,20 @@ anew.push(rescan);
 
 // ---------- another place: the old one stays until the new one is here, then everything starts again in it
 const picks = all("#reel button"),
-  reel = $("reel"),
-  gos = all(".go");
+  ring = reel(picks[0].parentNode, calm, (b) => b.onclick());
 let asked = FIRST;
 const script = (n) => (PLACES[n] ? Promise.resolve() : CODE[`./places/${n}.js`]());
-// the chosen place slides to the middle of the line
-const centre = (soft) => {
-  const b = picks.find((x) => x.dataset.p === asked);
-  if (reel.scrollTo)
-    reel.scrollTo({
-      left: b.offsetLeft + b.offsetWidth / 2 - reel.clientWidth / 2,
-      behavior: soft && !calm ? "smooth" : "instant",
-    });
-  const i = picks.indexOf(b);
-  gos[0].disabled = !i;
-  gos[1].disabled = i === picks.length - 1;
-};
-gos.forEach((g) => {
-  g.onclick = () => {
-    const b = picks[picks.findIndex((x) => x.dataset.p === asked) + +g.dataset.go];
-    if (b) b.onclick();
-  };
+all(".go").forEach((g) => {
+  g.onclick = () => ring.next(+g.dataset.go).onclick();
 });
-addEventListener("resize", () => centre());
-if (document.fonts && document.fonts.ready)
-  document.fonts.ready.then(() => {
-    slide();
-    centre();
-  });
-centre();
 const mark = () => {
-  centre(true);
+  ring.go(picks.find((b) => b.dataset.p === asked));
   picks.forEach((b) => {
     b.setAttribute("aria-pressed", b.dataset.p === asked);
     b.setAttribute("aria-busy", b.dataset.p === asked && asked !== W.name);
   });
   rows.forEach((q) => {
-    if (q.g.parentNode.id === "reel") q.i.className = asked !== W.name ? "busy" : "";
+    if (q.own) q.i.className = asked !== W.name ? "busy" : "";
   });
   slide();
 };

@@ -124,6 +124,13 @@ header {
   height: 68px;
   background: linear-gradient(#0e0f0f 62%, #0e0f0f00);
 }
+nav .pill svg {
+  width: 20px;
+  margin-right: 8px;
+}
+.buying nav .pill {
+  visibility: hidden;
+}
 nav {
   display: flex;
   align-items: center;
@@ -191,18 +198,24 @@ nav {
 #reel {
   flex: 1;
   min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
+  overflow: hidden;
+  overflow: clip;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
   -webkit-mask-image: linear-gradient(90deg, #0000, #000 22%, #000 78%, #0000);
   mask-image: linear-gradient(90deg, #0000, #000 22%, #000 78%, #0000);
 }
-#reel::-webkit-scrollbar {
-  display: none;
-}
 #reel .row {
-  flex-wrap: nowrap;
-  width: max-content;
-  padding: 0 50%;
+  height: 44px;
+}
+#reel button {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+#reel i {
+  transition: none;
 }
 .go {
   flex: none;
@@ -226,10 +239,6 @@ nav {
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-.go:disabled {
-  opacity: 0.25;
-  color: var(--mute);
 }
 .hero {
   display: flex;
@@ -282,7 +291,8 @@ nav {
 }
 #acts button:hover,
 #acts .ch[aria-pressed="true"],
-#acts .ch[aria-pressed="true"] + #how [aria-pressed="true"] {
+#how button:hover,
+#how [aria-pressed="true"] {
   color: var(--ink);
 }
 #acts .ch {
@@ -294,7 +304,15 @@ nav {
 }
 #how {
   display: flex;
-  gap: 16px;
+  gap: 18px;
+  width: min(720px, 100% - 40px);
+  margin: 0 auto;
+}
+#how button {
+  min-height: 44px;
+  font-weight: 500;
+  color: var(--mute);
+  transition: color 0.3s;
 }
 #acts .ch::before,
 #acts i {
@@ -632,14 +650,9 @@ h2 .soon {
 }
 #wires path {
   fill: none;
-  stroke: #234a48;
+  stroke: #2b5855;
   stroke-width: 1.5;
-}
-#wires circle {
-  fill: #3a7a76;
-}
-#wires .pin {
-  fill: var(--live);
+  stroke-linecap: round;
 }
 #wires .pulse {
   stroke: var(--live);
@@ -668,6 +681,7 @@ h2 .soon {
   display: block;
 }
 .kinds .node canvas {
+  position: relative; /* over the threads */
   pointer-events: auto;
 }
 .node b {
@@ -698,22 +712,6 @@ h2 .soon {
 }
 #made {
   padding: 0 34px;
-}
-.hero .big {
-  align-self: center;
-  flex: none;
-  margin: clamp(6px, 1.4vh, 16px) 0 0;
-  position: relative;
-  z-index: 1;
-}
-.top.pill {
-  transition:
-    opacity 0.3s,
-    visibility 0.3s;
-}
-.top.away {
-  opacity: 0;
-  visibility: hidden;
 }
 .join {
   text-align: center;
@@ -959,9 +957,6 @@ dialog {
 .full footer {
   display: none;
 }
-.buying .top {
-  visibility: hidden;
-}
 .buying footer {
   display: none;
 }
@@ -986,146 +981,109 @@ dialog {
   align-self: center;
   padding-bottom: 14px;
 }
-#ask {
-  height: clamp(36px, 6svh, 54px);
-  margin-bottom: clamp(8px, 1.8svh, 20px);
-  display: flex;
-  align-items: center;
-}
-#ask h2 {
-  white-space: nowrap;
-  font-size: clamp(28px, 2.7vw, 38px);
+#order h1 {
+  font-size: clamp(42px, 4.4vw, 66px);
   line-height: 1;
-  margin: 0;
+  margin: 12px 0;
 }
-#order input {
-  display: block;
-  width: 100%;
-  min-width: 0;
-  border: 0;
-  border-radius: 0;
-  background: none;
-  padding: 0;
-  color: var(--ink);
+#order h1:focus {
   outline: 0;
 }
-#order input::placeholder {
-  color: #7d837f;
-  opacity: 1;
-}
-#o-what {
-  height: 100%;
-  font-size: clamp(26px, 2.6vw, 36px);
+.trial {
+  color: #ffc765;
+  font-size: 15px;
   font-weight: 600;
-  letter-spacing: -0.025em;
-  caret-color: var(--live);
-  border-bottom: 2px solid var(--live) !important;
 }
-#what {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: clamp(6px, 1.3svh, 16px) 8px;
+#cost {
+  margin: 0;
+  font-size: 34px;
+  font-weight: 600;
 }
-#what button {
-  min-width: 0;
-  white-space: nowrap;
-  font-size: 14px;
-  line-height: 1.25;
-  font-weight: 500;
+.terms {
+  margin: 4px 0 28px;
+  font-size: 17px;
+  line-height: 1.4;
   color: var(--mute);
-  transition: color 0.25s;
 }
-#what i,
-#what svg {
-  display: block;
-  height: clamp(44px, 8.2svh, 84px);
-  aspect-ratio: 4/3;
-  margin: 0 auto 4px;
-  transition:
-    filter 0.35s,
-    opacity 0.35s,
-    transform 0.45s cubic-bezier(0.3, 0.8, 0.2, 1);
+#trouble {
+  min-height: 1.4em;
+  margin: 14px 0 0;
+  color: #ff8a80;
 }
-#what i {
-  background: url("../models/places.webp") 0 0/400% 300%;
-  filter: grayscale(1);
+.wallet {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 58px;
+  margin-top: 12px;
+  border-radius: 14px;
+  background: #fff;
+  color: #1f1f1f;
+  font-size: 22px;
+  font-weight: 500;
+}
+.wallet svg {
+  width: 23px;
+}
+#apple {
+  appearance: none;
+  -webkit-appearance: -apple-pay-button;
+  -apple-pay-button-type: plain;
+  -apple-pay-button-style: white;
+}
+.wallet:disabled {
   opacity: 0.5;
 }
-#what svg {
-  opacity: 0.55;
-}
-#what button:hover i,
-#what button:hover svg {
-  opacity: 0.95;
-}
-#what button:hover,
-#what [aria-pressed="true"] {
+#by-card {
+  background: #262a29;
   color: var(--ink);
-}
-#what [aria-pressed="true"] i,
-#what [aria-pressed="true"] svg {
-  filter: none;
-  opacity: 1;
-  transform: scale(1.16);
-}
-#ship {
-  margin-top: clamp(10px, 2.4svh, 26px);
-}
-#ship label {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  height: clamp(38px, 6.4svh, 52px);
-  border-bottom: 1.5px solid #3a3f3d;
-  font-size: 15px;
-  color: var(--mute);
-  transition: border-color 0.2s;
-}
-#ship label:focus-within {
-  border-color: var(--live);
-}
-#ship input {
-  flex: 1;
-  height: 100%;
   font-size: 18px;
 }
-#ship > label {
+#card {
   display: grid;
-  grid-template-columns: 58px minmax(0, 1fr);
+  gap: 10px;
+  margin-top: 28px;
 }
-.tri {
+#card label,
+#o-card {
   display: grid;
-  grid-template-columns: minmax(0, 1.9fr) minmax(0, 0.95fr) minmax(0, 1.1fr);
-  gap: 16px;
-}
-.tri label:first-child {
-  display: grid;
-  grid-template-columns: 58px minmax(0, 1fr);
-}
-#pay {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  margin-top: clamp(12px, 2.6svh, 28px);
-}
-#pay p {
+  align-content: center;
+  min-width: 0;
+  height: 60px;
   margin: 0;
-  font-size: 15px;
-  line-height: 1.3;
+  padding: 0 14px;
+  border-radius: 14px;
+  background: #1b1f1e;
+  box-shadow: inset 0 0 0 1px #ffffff1f;
   color: var(--mute);
+  font-size: 13px;
+  line-height: 1.3;
 }
-#pay b {
-  display: block;
-  font-size: 19px;
-  font-weight: 600;
+#card label:focus-within {
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+#card input {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
   color: var(--ink);
-  white-space: nowrap;
+  font-size: 17px;
+  outline: 0;
+}
+#o-card {
+  font-size: 17px;
+}
+#o-card span {
+  font-size: 13px;
 }
 #next {
-  min-height: 54px;
-  padding: 0 28px;
+  min-height: 58px;
+  margin-top: 6px;
+  border-radius: 14px;
   font-size: 18px;
 }
 footer {
@@ -1674,9 +1632,6 @@ footer a:hover {
   #acts .ch {
     flex: 1 0 auto;
   }
-  #how {
-    gap: 10px;
-  }
 }
 @media (min-width: 821px) {
   .also {
@@ -1843,10 +1798,6 @@ footer a:hover {
     padding: 70px 22px 20px;
     font-size: 38px;
   }
-  .hero .big {
-    min-height: 54px;
-    font-size: 18px;
-  }
   #code {
     width: auto;
     left: 0;
@@ -1855,6 +1806,8 @@ footer a:hover {
   #qr {
     width: min(280px, 64vw);
   }
+}
+@media (max-width: 820px) {
   .buying header {
     position: relative;
     top: 0;
@@ -1870,68 +1823,22 @@ footer a:hover {
   .show {
     flex: none;
     margin-top: -60px;
-    height: max(190px, 100svh - 494px);
+    height: max(240px, 100svh - 380px);
     transition: height 0.3s;
   }
   #order {
-    padding: 0 16px 14px;
+    align-self: stretch;
+    padding: 0 20px 24px;
   }
-  #ask {
-    height: 34px;
-    margin-bottom: 6px;
+  #order h1 {
+    margin: 6px 0;
   }
-  #ask h2 {
-    font-size: 23px;
+  .terms {
+    margin-bottom: 18px;
   }
-  #o-what {
-    font-size: 22px;
-  }
-  #what {
-    gap: 6px 4px;
-  }
-  #what button {
-    font-size: 12.5px;
-  }
-  #what i,
-  #what svg {
-    height: 48px;
-    margin-bottom: 2px;
-  }
-  #ship {
-    margin-top: 8px;
-  }
-  #ship label {
-    height: 42px;
-    gap: 9px;
-    font-size: 14px;
-  }
-  #ship input {
-    font-size: 17px;
-  }
-  #ship > label,
-  .tri label:first-child {
-    grid-template-columns: 52px minmax(0, 1fr);
-  }
-  .tri {
-    gap: 10px;
-  }
-  #pay {
-    margin-top: 12px;
-  }
-  #pay b {
-    font-size: 16.5px;
-  }
-  #next {
-    min-height: 50px;
-    padding: 0 20px;
-    font-size: 16.5px;
-  }
-  .typing #ask,
-  .typing #what {
-    display: none;
-  }
-  .typing .show {
-    height: 210px;
+  .show:has(+ .filling) {
+    height: 60px;
+    opacity: 0;
   }
 }
 @media (max-width: 560px) {

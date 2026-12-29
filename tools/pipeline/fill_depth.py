@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import struct
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -292,10 +293,12 @@ def fill(
     poses: Path,
     lidar: Mapping[str, npt.NDArray[Any]],
     measured: float | None = None,
+    threads: int = 1,
 ) -> dict[str, float]:
     """Fill every `depth*.dmap` in `directory` in place; what was done, as metrics.
 
     `measured`: the scan's own size over the LiDAR's, where `true_scale` could tell.
+    `threads`: frames worked on at once. One at a time took minutes of a build.
     """
     cameras = {c.id: c for c in sfm._read_cameras(poses / "cameras.bin")}
     owner = {i.name: cameras[i.camera_id] for i in sfm._read_images(poses / "images.bin")}
@@ -309,43 +312,61 @@ def fill(
         depth = lidar[f"{stem}.depth"].astype(np.float32)
         return dmap, *sample(dmap, owner[dmap.name], depth, lidar[f"{stem}.confidence"])
 
-    ratios: dict[Path, float] = {}
-    for path in paths:
-        seen = frame(path)
-        ratio = None if seen is None else _ratio(seen[0].depth, seen[1])
-        if ratio is not None:
-            ratios[path] = ratio
-    common = float(np.median(list(ratios.values()))) if ratios else None
-    holes = filled = frames = replaced = 0
-    expected = 1.0 if measured is None else measured
-    for path in paths:
-        scale = ratios.get(path, common if measured is None else measured)
+    # `lidar` may be a zip file read in place, which two threads cannot share.
+    if isinstance(lidar, np.lib.npyio.NpzFile):
+        lidar = {key: lidar[key] for key in lidar if not key.startswith("~")}
+
+    def ratio(path: Path) -> float | None:
         seen = frame(path)
         if seen is None:
-            continue
+            return None
         dmap, depth, normal = seen
+        # Sampling is the slow part, and too big to keep in memory for a long scan.
+        np.save(path.with_suffix(".npy"), np.dstack([depth, normal]))
+        return _ratio(dmap.depth, depth)
+
+    def patch(path: Path, scale: float | None) -> tuple[int, int, int, int]:
+        """(holes, filled, frames filled, frames replaced) of one depth map."""
+        saved = path.with_suffix(".npy")
+        if not saved.exists():
+            return 0, 0, 0, 0
+        planes = np.load(saved)
+        saved.unlink()
+        dmap, depth, normal = read_dmap(path), planes[..., 0], planes[..., 1:]
         hole = dmap.depth <= 0
-        holes += int(hole.sum())
+        holes = int(hole.sum())
         if scale is None:
-            continue
+            return holes, 0, 0, 0
         take = hole & (depth > 0)
+        replaced = 0
         if abs(scale / expected - 1) > MAX_SCALE:
             if measured is None:
-                continue
+                return holes, 0, 0, 0
             take = depth > 0
             dmap.depth *= measured / scale
             scale = measured
-            replaced += 1
+            replaced = 1
         if not take.any():
-            continue
+            return holes, 0, 0, replaced
         dmap.depth[take] = depth[take] * scale
         if dmap.normal is not None:
             dmap.normal[take] = normal[take]
         if dmap.confidence is not None:
             dmap.confidence[take] = CONFIDENCE
         write_dmap(path, dmap)
-        filled += int((take & hole).sum())
-        frames += 1
+        return holes, int((take & hole).sum()), 1, replaced
+
+    expected = 1.0 if measured is None else measured
+    with ThreadPoolExecutor(max(1, threads)) as pool:
+        found = dict(zip(paths, pool.map(ratio, paths), strict=True))
+        ratios = [value for value in found.values() if value is not None]
+        common = float(np.median(ratios)) if ratios else None
+        fallback = common if measured is None else measured
+        scales = [fallback if found[path] is None else found[path] for path in paths]
+        done = list(pool.map(patch, paths, scales))
+    holes, filled, frames, replaced = (
+        sum(column) for column in zip((0, 0, 0, 0), *done, strict=True)
+    )
     return {
         "lidarFrames": frames,
         "lidarReplacedFrames": replaced,
