@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.config import Settings
 from app.models import Artifact, Capture, CaptureDevice, CaptureFile, Job, JobStep, Site
-from app.models.account import FOUNDER_ACCOUNT_ID
+from app.models.account import FOUNDER_ACCOUNT_ID, GUEST_ACCOUNT_ID
 from app.models.enums import ArtifactKind, CaptureStatus, RunStatus, UploadStatus
 from app.models.scene import SceneScan
 from app.schemas.capture import (
@@ -434,6 +434,13 @@ def complete_file(
         MultipartPart(part_number=part.part_number, etag=part.etag) for part in payload.parts
     ]
     stored = storage.complete_multipart(file.storage_key, file.upload_id, parts)
+    if file.capture.owner_id == GUEST_ACCOUNT_ID and stored.size > (file.bytes or 0):
+        # What a visitor's place may store was counted from the promised size.
+        storage.delete_object(file.storage_key)
+        file.status, file.upload_id = UploadStatus.ABORTED, None
+        _refresh_capture_status(file.capture)
+        db.commit()
+        raise InvalidInputError("The file is larger than it said it would be")
     file.status = UploadStatus.COMPLETE
     file.bytes = stored.size
     # S3's ETag unless the client computed something better: for a multipart object it

@@ -45,6 +45,7 @@ from app.services import (
     browser_scan,
     bundle_segments,
     capture_bundles,
+    guest_scans,
     live_photos,
     phone_access,
     scan_build,
@@ -114,6 +115,7 @@ def get_capture(capture_id: uuid.UUID, db: DbSession) -> CaptureDetail:
 def register_file(
     capture_id: uuid.UUID, payload: CaptureFileCreate, db: DbSession, storage: Storage
 ) -> CaptureFileUpload:
+    guest_scans.admit_file(db, capture_id, payload.bytes)
     return capture_service.register_file(db, storage, capture_id, payload)
 
 
