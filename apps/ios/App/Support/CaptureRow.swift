@@ -54,7 +54,11 @@ struct CaptureRow: Identifiable, Sendable {
     let restoring = local.quarantined && FileManager.default.fileExists(atPath: scan.original.path)
       ? try? ScanMetadata.manifest(local.directory).recovered : nil
     let unfinished = local.quarantined && (restoring != nil || (try? scan.candidate()) == true)
-    saving = unfinished && !scan.failed()
+    let base = local.directory.deletingLastPathComponent().deletingLastPathComponent()
+    let target = base.deletingLastPathComponent().appendingPathComponent("Captures/" + local.id)
+    let occupied = unfinished && base.lastPathComponent == "Quarantine"
+      && (RecordingDirectories.shared.contains(target) || FileManager.default.fileExists(atPath: target.path))
+    saving = unfinished && !occupied && !scan.failed()
     isModel = local.isModel || (local.interrupted && !unfinished)
     visit = ScanVisit.read(local.directory)
     manifest = local.summary ?? local.manifest.map(CaptureSummary.init)

@@ -18,6 +18,13 @@ IOS = Path(__file__).resolve().parents[1]
 ROOT = IOS.parents[1]
 
 
+class UploadRefreshTests(unittest.TestCase):
+    def test_locked_phone_still_resumes_uploads(self):
+        queue = (IOS / "App/Support/CaptureUploadQueue.swift").read_text()
+        resume = queue.split("func resumeQueued(", 1)[1].split("\n  }", 1)[0]
+        self.assertNotIn("isProtectedDataAvailable", resume)
+
+
 class ScanLinkTests(unittest.TestCase):
     def test_scan_link_matches_the_signed_app_and_site(self):
         project = yaml.safe_load((IOS / "project.yml").read_text())

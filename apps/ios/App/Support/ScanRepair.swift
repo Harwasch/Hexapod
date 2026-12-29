@@ -5,16 +5,34 @@ extension VideoRecovery {
   static var version: String { Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "development" }
   private var failure: URL { evidence.appendingPathComponent("failure.json") }
 
-  func failed(version: String = Self.version) -> Bool {
-    guard let data = try? ScanMetadata.read(failure, limit: 4096),
-      let record = try? JSONDecoder().decode([String: String].self, from: data) else { return false }
-    return record["version"] == version
+  private struct Record: Codable {
+    let version: String
+    let reason: String
+    // Earlier builds wrote only permanent failures.
+    let attempts: Int?
+    var failed: Bool { attempts.map { $0 >= 3 } ?? true }
   }
 
-  func remember(_ error: Failure, version: String) throws {
+  private func record(version: String) throws -> Record? {
+    guard try Self.attributes(failure) != nil else { return nil }
+    let data = try ScanMetadata.read(failure, limit: 4096)
+    guard let record = try? JSONDecoder().decode(Record.self, from: data),
+      record.version == version else { return nil }
+    return record
+  }
+
+  func failed(version: String = Self.version) -> Bool {
+    (try? record(version: version)?.failed) == true
+  }
+
+  func remember(_ reason: String, version: String, permanent: Bool) throws -> Bool {
+    let attempts = permanent ? nil : (try record(version: version)?.attempts ?? 0) + 1
+    let record = Record(version: version, reason: reason, attempts: attempts)
     try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
-    try JSONEncoder().encode(["version": version, "reason": error.rawValue]).write(to: failure, options: .atomic)
-    SessionJournal.note(.error(stage: "recovery", code: error.rawValue), in: directory)
+    try JSONEncoder().encode(record).write(to: failure, options: .atomic)
+    guard record.failed else { return false }
+    SessionJournal.note(.error(stage: "recovery", code: reason), in: directory)
+    return true
   }
 
   /// The old multipart offsets and even its completion receipt describe different
@@ -27,7 +45,7 @@ extension VideoRecovery {
     let stale = evidence.appendingPathComponent("archive-" + UUID().uuidString)
     for name in try fm.contentsOfDirectory(atPath: uploads.path)
     where ["upload.json", "archive.plist", "capture.hexcap", "capture.hexcap.partial",
-      FullArchive.marker, UploadRetryBook.file].contains(name)
+      "refine-intent.json", FullArchive.marker, UploadRetryBook.file].contains(name)
       || (name.hasPrefix("part") && name.hasSuffix(".body")) {
       try fm.createDirectory(at: stale, withIntermediateDirectories: true)
       try fm.moveItem(at: uploads.appendingPathComponent(name), to: stale.appendingPathComponent(name))
@@ -64,17 +82,46 @@ actor ScanRepair {
     do {
       if scan.failed(version: version) { return .failed }
       return try await scan.repair(using: reader) ? .saved : .failed
-    } catch let failure as VideoRecovery.Failure {
-      try? scan.remember(failure, version: version)
-      return .failed
     } catch {
-      // Protected data, out of space or an interrupted read: try on the next pass.
-      NSLog("Scan repair deferred: %@", ModelDiagnostics.reason(error))
+      let failure = error as? VideoRecovery.Failure
+      let reason = failure?.rawValue ?? ModelDiagnostics.reason(error)
+      let permanent = failure == .missingFrameZero || failure == .invalidLog || failure == .oversizedMovie
+      if !Task.isCancelled, !Self.unavailable(error),
+        (try? scan.remember(reason, version: version, permanent: permanent)) == true {
+        return .failed
+      }
+      NSLog("Scan repair deferred: %@", reason)
       return .deferred
     }
   }
 
-  func restore(at root: URL, reader: any MovieSamples, version: String = VideoRecovery.version) async {
+  // AVFoundation can wrap a filesystem error several layers down.
+  private static func unavailable(_ error: any Error) -> Bool {
+    if error is CancellationError { return true }
+    var cause: NSError? = error as NSError
+    while let current = cause {
+      switch current.domain {
+      case NSCocoaErrorDomain:
+        switch CocoaError.Code(rawValue: current.code) {
+        case .fileNoSuchFile, .fileReadNoSuchFile, .fileReadUnknown, .fileReadNoPermission,
+          .fileWriteNoPermission, .fileWriteVolumeReadOnly, .fileWriteOutOfSpace, .fileWriteUnknown,
+          .userCancelled: return true
+        default: break
+        }
+      case NSPOSIXErrorDomain where [EACCES, EPERM, ENOENT, EIO, ENOSPC, EDQUOT, EROFS, ECANCELED,
+        EMFILE, ENFILE, EBUSY, EINTR].contains(Int32(clamping: current.code)): return true
+      case NSURLErrorDomain where [NSURLErrorNoPermissionsToReadFile, NSURLErrorCannotOpenFile,
+        NSURLErrorFileDoesNotExist, NSURLErrorCancelled].contains(current.code): return true
+      default: break
+      }
+      cause = current.userInfo[NSUnderlyingErrorKey] as? NSError
+    }
+    return false
+  }
+
+  @discardableResult
+  func restore(at root: URL, reader: any MovieSamples, version: String = VideoRecovery.version) async -> [LocalCapture] {
+    var restored: [LocalCapture] = []
     let shelf = root.deletingLastPathComponent().appendingPathComponent("Quarantine/Captures")
     for parent in [root, shelf] {
       guard let directories = try? CaptureInventory.folders(parent) else { continue }
@@ -82,6 +129,7 @@ actor ScanRepair {
         await acquire()
         defer { release() }
         let target = root.appendingPathComponent(directory.lastPathComponent)
+        if Task.isCancelled { return restored }
         guard !RecordingDirectories.shared.contains(directory), !RecordingDirectories.shared.contains(target)
         else { continue }
         do {
@@ -94,9 +142,11 @@ actor ScanRepair {
             guard parent == shelf, try VideoRecovery.attributes(scan.original) != nil,
               try ScanMetadata.manifest(directory).recovered != nil else { continue }
           }
-          if parent == shelf { try CaptureInventory.restore(directory, to: target) }
+          if parent == shelf, try !CaptureInventory.restore(directory, to: target) { continue }
+          if let row = try CaptureInventory.repaired(at: target) { restored.append(row) }
         } catch { NSLog("Scan restore deferred: %@", ModelDiagnostics.reason(error)) }
       }
     }
+    return restored
   }
 }

@@ -419,12 +419,20 @@ import Upload
         Task { await resumeQueued(root: root, models: models) }
       }
     }
-    #if os(iOS)
-      guard UIApplication.shared.isProtectedDataAvailable else { return }
-    #endif
-    if let recoveryReader { await ScanRepair.shared.restore(at: root, reader: recoveryReader) }
+    // Inventory excludes unfinished videos. Start the ready uploads while the
+    // reader works, including on locked-phone background refreshes.
     let captures = await models.restore(root: root)
     uploadRevision += 1
+    // Places must also see a failed repair, which has no upload events.
+    defer { uploadRevision += 1 }
+    guard let recoveryReader else { return await resume(captures) }
+    async let ready: Void = resume(captures)
+    let restored = await ScanRepair.shared.restore(at: root, reader: recoveryReader)
+    await ready
+    if !restored.isEmpty { await resume(restored) }
+  }
+
+  private func resume(_ captures: [LocalCapture]) async {
     if fixtureAPI == nil && !LaunchMode.current.isUITest {
       let configuration = ServiceConfiguration(defaults: .standard)
       for capture in captures where !capture.interrupted && capture.summary?.recovered != nil && !capture.isSimulated {
@@ -456,7 +464,6 @@ import Upload
     } onCancel: {
       for worker in workers { worker.cancel() }
     }
-    uploadRevision += 1
   }
 
   /// Called only after the product's cost confirmation. Upload completion may be

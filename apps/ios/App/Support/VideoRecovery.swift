@@ -128,7 +128,6 @@ struct VideoRecovery: Sendable {
 
   private func match(_ rows: [CaptureFrame], times: [Double]) throws -> ([CaptureFrame], Int) {
     let tolerance = 0.001
-    guard !times.isEmpty else { throw Failure.unreadableMovie }
     guard times.count <= 1_000_000, times.allSatisfy(\.isFinite) else { throw Failure.invalidTimes }
     let sorted = times.sorted()
     // Never rebase the first surviving sample: that can shift every pose by a frame.
@@ -238,6 +237,7 @@ struct VideoRecovery: Sendable {
   @discardableResult
   func repair(using reader: any MovieSamples, afterLog: () throws -> Void = {}) async throws -> Bool {
     guard try candidate() else { return false }
+    try SessionJournal.preserveLifecycle(in: directory, evidence: evidence)
     var files: [String: Int] = [:]
     let source = try Self.attributes(original) == nil ? log : original
     guard let bytes = try size(source), bytes > 0, bytes <= 64 << 20 else { throw Failure.invalidLog }
@@ -246,7 +246,16 @@ struct VideoRecovery: Sendable {
     guard rows.first?.timestamp == 0 else { throw Failure.missingFrameZero }
     guard let length = try size(movie), length > 0 else { throw CaptureError.invalidFile }
     guard length < 8_589_934_592 else { throw Failure.oversizedMovie }
-    let times = try await reader.times(in: movie)
+    // A lock during the read can look like a missing track or an empty movie.
+    try FileHandle(forReadingFrom: movie).close()
+    let times: [Double]
+    do {
+      times = try await reader.times(in: movie)
+      guard !times.isEmpty else { throw Failure.unreadableMovie }
+    } catch {
+      try FileHandle(forReadingFrom: movie).close()
+      throw error
+    }
     var (frames, missing) = try match(rows, times: times)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
@@ -283,7 +292,15 @@ struct VideoRecovery: Sendable {
       files: inventory, location: fix, recovered: report))
     guard metadata.count <= 64 << 20 else { throw Failure.invalidLog }
     try fm.createDirectory(at: evidence, withIntermediateDirectories: true)
-    if source == log { try data.write(to: original, options: .atomic) }
+    if source == log {
+      try data.write(to: original, options: .atomic)
+    } else {
+      let current = try Data(contentsOf: log, options: .mappedIfSafe)
+      if current != data && current != rebuilt {
+        let copy = evidence.appendingPathComponent("frames-" + UUID().uuidString + ".jsonl")
+        try current.write(to: copy, options: .atomic)
+      }
+    }
     try rebuilt.write(to: log, options: .atomic)
     try afterLog()
     try retireArchive()

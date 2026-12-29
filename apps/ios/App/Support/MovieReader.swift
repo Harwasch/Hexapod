@@ -5,15 +5,9 @@
 
   struct MovieReader: MovieSamples {
     func times(in movie: URL) async throws -> [Double] {
-      // A protected file can look like an empty asset to the media reader.
-      let handle = try FileHandle(forReadingFrom: movie)
-      try handle.close()
       do { return try await Self.read(movie) }
-      catch let error as AVError where [AVError.Code.fileFormatNotRecognized, .fileFailedToParse,
-        .invalidSourceMedia].contains(error.code) {
-        // Check again in case the phone locked during the read.
-        try FileHandle(forReadingFrom: movie).close()
-        throw VideoRecovery.Failure.unreadableMovie
+      catch let error as AVError where error.code == .diskFull {
+        throw CocoaError(.fileWriteOutOfSpace)
       }
     }
 

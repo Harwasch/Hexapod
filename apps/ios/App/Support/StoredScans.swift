@@ -33,14 +33,15 @@ enum StoredScans {
       let upload = capture.upload, upload.uploadComplete, upload.lastError == nil,
       upload.archiveIncomplete != true, upload.apiBase == api.absoluteString,
       !CloudRefineIntent.pending(for: capture) else { return nil }
-    if let summary = capture.summary, summary.recovered != nil,
-      !RecoveredBuild.confirmed(capture.directory, start: summary.startedAt) { return nil }
+    // Recovery may have left the only copy of omitted recording data here.
+    guard let summary = capture.summary ?? capture.manifest.map(CaptureSummary.init),
+      summary.recovered == nil else { return nil }
     return upload.captureID.flatMap(UUID.init(uuidString:))
   }
 
   /// Raw recording, staged upload bytes and unfinished phone work. Idempotent.
   static func clear(_ capture: LocalCapture) {
-    guard capture.freed, let manifest = capture.manifest else { return }
+    guard capture.freed, let manifest = capture.manifest, manifest.recovered == nil else { return }
     let fm = FileManager.default
     func remove(_ url: URL) {
       guard fm.fileExists(atPath: url.path) else { return }

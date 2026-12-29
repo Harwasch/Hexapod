@@ -46,6 +46,11 @@ struct ScanVisit: Codable, Sendable {
   var quality: ScanQuality?
 
   private static let lock = NSLock()
+
+  static func restoring(_ body: () throws -> Void) rethrows {
+    try lock.withLock(body)
+  }
+
   private static func url(_ directory: URL) -> URL {
     ScanSidecars(capture: directory).directory.appendingPathComponent("place.json")
   }

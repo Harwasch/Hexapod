@@ -182,32 +182,79 @@ enum CaptureInventory {
     return try row(capture, manifest: manifest)
   }
 
-  /// Quarantine moved the bundle first. Return it last: a companion already
-  /// home is valid on either interrupted path, two copies are a conflict.
-  static func restore(_ directory: URL, to target: URL) throws {
+  /// Validate only the newly published video. Other uploads may already be running.
+  static func repaired(at directory: URL) throws -> LocalCapture? {
+    let capture = LocalCapture(directory: directory, upload: nil)
+    guard let row = try lock.withLock({
+      RecordingDirectories.shared.contains(directory) ? nil : try inspect(capture)
+    }), row.summary?.recovered != nil else { return nil }
+    var journals = JournalChecks()
+    try journals.check(row)
+    return row
+  }
+
+  /// Return the bundle last. A late visit or poster may have recreated a
+  /// companion at home, even after quarantine moved the entire original.
+  static func restore(_ directory: URL, to target: URL) throws -> Bool {
     try lock.withLock {
       let fm = FileManager.default
       guard !RecordingDirectories.shared.contains(directory), !RecordingDirectories.shared.contains(target),
-        try VideoRecovery.attributes(target) == nil else { return }
-      let from = LocalCapture(directory: directory, upload: nil)
-      let to = LocalCapture(directory: target, upload: nil)
-      let pairs = [(ScanSidecars(capture: directory).directory, ScanSidecars(capture: target).directory),
-        (from.uploadDirectory, to.uploadDirectory)]
-      for (source, destination) in pairs {
-        let old = try VideoRecovery.attributes(source), current = try VideoRecovery.attributes(destination)
-        guard old == nil || current == nil else { throw CaptureError.invalidFile }
-        if let info = old ?? current, info[.type] as? FileAttributeType != .typeDirectory {
-          throw CaptureError.invalidFile
-        }
+        try VideoRecovery.attributes(target) == nil else { return false }
+      let evidence = VideoRecovery(directory: directory).evidence
+        .appendingPathComponent("companions-" + UUID().uuidString)
+      try ScanVisit.restoring {
+        try merge(ScanSidecars(capture: directory).directory, into: ScanSidecars(capture: target).directory,
+          evidence: evidence.appendingPathComponent("ScanData"), visits: true)
       }
-      for (source, destination) in pairs where try VideoRecovery.attributes(source) != nil {
-        try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try fm.moveItem(at: source, to: destination)
-      }
+      try merge(LocalCapture(directory: directory, upload: nil).uploadDirectory,
+        into: LocalCapture(directory: target, upload: nil).uploadDirectory,
+        evidence: evidence.appendingPathComponent("Uploads"))
       try VideoRecovery(directory: target).retireArchive()
       try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
       try fm.moveItem(at: directory, to: target)
+      return true
     }
+  }
+
+  private static func merge(_ source: URL, into home: URL, evidence: URL, visits: Bool = false) throws {
+    let fm = FileManager.default
+    let original = try VideoRecovery.attributes(source), current = try VideoRecovery.attributes(home)
+    for info in [original, current].compactMap({ $0 }) {
+      guard info[.type] as? FileAttributeType == .typeDirectory else { throw CaptureError.invalidFile }
+    }
+    guard original != nil else { return }
+    guard current != nil else {
+      try fm.createDirectory(at: home.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try fm.moveItem(at: source, to: home)
+      return
+    }
+    for name in try fm.contentsOfDirectory(atPath: source.path) {
+      let from = source.appendingPathComponent(name), to = home.appendingPathComponent(name)
+      let saved = evidence.appendingPathComponent(name)
+      if let prior = try VideoRecovery.attributes(from), let local = try VideoRecovery.attributes(to) {
+        if prior[.type] as? FileAttributeType == .typeDirectory,
+          local[.type] as? FileAttributeType == .typeDirectory {
+          try merge(from, into: to, evidence: saved)
+          continue
+        }
+        // Move the loser first. After either rename, a retry sees only the winner.
+        try fm.createDirectory(at: evidence, withIntermediateDirectories: true)
+        if visits, name == "place.json", let old = prior[.modificationDate] as? Date,
+          let new = local[.modificationDate] as? Date, new > old, try validVisit(to) {
+          try fm.moveItem(at: from, to: saved)
+          continue
+        }
+        try fm.moveItem(at: to, to: saved)
+      }
+      try fm.moveItem(at: from, to: to)
+    }
+  }
+
+  private static func validVisit(_ file: URL) throws -> Bool {
+    do {
+      let data = try ScanMetadata.read(file, limit: 64 << 10)
+      return (try? JSONDecoder().decode(ScanVisit.self, from: data)) != nil
+    } catch is CaptureError { return false }
   }
 
   private static func isolate(_ capture: LocalCapture, in quarantine: URL, error: any Error) -> LocalCapture {
@@ -250,8 +297,7 @@ enum CaptureInventory {
         !CloudRefineIntent.pending(for: capture), !RecordingDirectories.shared.contains(capture.directory)
       else { throw UploadError.changedArchive }
       let manifest = try ScanMetadata.manifest(capture.directory)
-      guard manifest.recovered == nil || RecoveredBuild.confirmed(capture.directory, start: manifest.startedAt)
-      else { throw UploadError.changedArchive }
+      guard manifest.recovered == nil else { throw UploadError.changedArchive }
       try JSONEncoder().encode(stored).write(
         to: capture.directory.appendingPathComponent(StoredScan.file), options: .atomic)
     }
