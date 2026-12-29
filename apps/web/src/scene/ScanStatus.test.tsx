@@ -67,6 +67,14 @@ test("an old Ready stays quiet; a Make it better job takes over the bar", () => 
   expect(screen.getByRole("status", { name: "Final model" })).toBeVisible();
 });
 
+test("a stored upload with no build yet is Uploaded, with a check and nothing turning", () => {
+  const { container } = render(
+    <ScanStatus {...base} progress={at("uploading", { fraction: 1 })} />,
+  );
+  expect(screen.getByRole("status", { name: "Uploaded" })).toBeVisible();
+  expect(container.querySelector(".spin, .scan-meter")).toBeNull();
+});
+
 test("labels and prices", () => {
   expect(label({ step: "uploading", fraction: 0.424, failedStep: null })).toBe("Uploading 42%");
   expect(label({ step: "uploading", fraction: null, failedStep: null })).toBe("Uploading");

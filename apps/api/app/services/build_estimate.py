@@ -5,8 +5,12 @@ stages, options), scaled by the photos (or, before they are counted, the archive
 Those builds also say how long each tool of the stage took (`metrics.phases`,
 `app.worker.tool_progress`), so the fraction advances with the tools' own counters where
 there are any, and with the clock only inside a tool that prints none -- where it stops
-short of that tool's end until the tool really ends. Without a comparable build there is
-no forecast, and none is made up.
+short of that tool's end until the tool really ends.
+
+Without a comparable build (the first of a recipe, or of an option) the nearest builds stand
+in: the recipe's other ones, else the phone scan's stages of the same name. They say roughly
+how far a stage is, never how long it has left. With no finished build at all there is no
+forecast, and none is made up.
 """
 
 from __future__ import annotations
@@ -18,12 +22,13 @@ from statistics import median
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.orm import Session
 
 from app.models import CaptureFile, Job
 from app.models.enums import RunStatus
 from app.models.job import JobStep
+from app.services.scan_build import MESH_RECIPE
 
 #: Finished builds a forecast is made from: few, so a faster recipe shows soon.
 BUILDS = 3
@@ -55,6 +60,8 @@ class Forecast:
     past: dict[str, list[Past]]
     photos: int | None
     bytes: int | None
+    #: From builds that are not comparable: a fraction, but no time left and no "slow".
+    rough: bool = False
 
     def _scale(self, stage: str, build: Past) -> float:
         # Frames are cut from the whole video; everything after works on the kept photos.
@@ -89,13 +96,13 @@ class Forecast:
         if whole is None or whole <= 0 or step.started_at is None:
             return Reading(None, None)
         elapsed = max(0.0, (now - step.started_at).total_seconds())
-        slow = elapsed > 2 * whole + 60
+        slow = not self.rough and elapsed > 2 * whole + 60
         found = self._by_tool(step, now, whole)
         if found is None:
             left = whole - elapsed
             found = (min(CLOCK_LIMIT, elapsed / whole), left if left > 0 else None)
         fraction, remaining = found
-        return Reading(fraction, None if slow else remaining, slow)
+        return Reading(fraction, None if slow or self.rough else remaining, slow)
 
     def _by_tool(
         self, step: JobStep, now: datetime, whole: float
@@ -132,14 +139,20 @@ class Forecast:
         return (before + this * part) / whole, left + after
 
 
+#: Options that are one scan's own data: where the focus is, and the camera's live track.
+OWN_DATA = {"focus", "track"}
+
+
 def _shape(job: Job) -> tuple[Any, ...]:
-    """What makes two builds comparable: which stages have which options, not where the
-    focus is."""
-    return tuple(
-        (stage, tuple(sorted((k, str(v)) for k, v in options.items() if k != "focus")))
-        for stage, options in sorted((job.params or {}).items())
-        if isinstance(options, dict)
-    )
+    """What makes two builds comparable: which stages have which options, not the scan's
+    own data in them."""
+    shape = []
+    for stage, options in sorted((job.params or {}).items()):
+        if isinstance(options, dict):
+            kept = tuple(sorted((k, str(v)) for k, v in options.items() if k not in OWN_DATA))
+            if kept:
+                shape.append((stage, kept))
+    return tuple(shape)
 
 
 def _photos(steps: Sequence[JobStep]) -> int | None:
@@ -176,34 +189,37 @@ def _past(steps: Sequence[JobStep], size: int | None) -> dict[str, Past]:
     return found
 
 
-def forecast(db: Session, job: Job, steps: Sequence[JobStep]) -> Forecast:
-    """Read-only. Only builds that ended before this one was queued count, so the forecast
-    does not change under a running build."""
-    earlier = db.scalars(
+def _finished(db: Session, job: Job, *where: ColumnElement[bool]) -> Sequence[Job]:
+    """Newest first. Only builds that ended before this one was queued count, so the
+    forecast does not change under a running build."""
+    return db.scalars(
         select(Job)
         .where(
-            Job.recipe == job.recipe,
-            Job.recipe_version == job.recipe_version,
             Job.status == RunStatus.COMPLETE,
             Job.finished_at.is_not(None),
             Job.finished_at < job.created_at,
+            *where,
         )
         .order_by(Job.finished_at.desc())
         .limit(LOOKED_AT)
     ).all()
-    shape = _shape(job)
-    alike = [row for row in earlier if _shape(row) == shape]
+
+
+def _read(
+    db: Session, job: Job, builds: Sequence[Job]
+) -> tuple[dict[str, list[Past]], dict[UUID, int]]:
+    """The stage times of the newest `builds` that ran the same stages."""
     by_job: dict[UUID, list[JobStep]] = {}
     for step in db.scalars(
         select(JobStep)
-        .where(JobStep.job_id.in_([row.id for row in alike]))
+        .where(JobStep.job_id.in_([row.id for row in builds]))
         .order_by(JobStep.ordinal)
     ):
         by_job.setdefault(step.job_id, []).append(step)
-    sizes = _bytes(db, {job.capture_id, *(row.capture_id for row in alike)})
+    sizes = _bytes(db, {job.capture_id, *(row.capture_id for row in builds)})
     past: dict[str, list[Past]] = {}
     stages: set[str] | None = None
-    for used, row in enumerate(alike):
+    for used, row in enumerate(builds):
         ran = by_job.get(row.id, [])
         names = {step.stage_id for step in ran}
         # The recipe gained or lost a stage since: the older builds divide the work differently.
@@ -211,4 +227,17 @@ def forecast(db: Session, job: Job, steps: Sequence[JobStep]) -> Forecast:
             break
         for stage, build in _past(ran, sizes.get(row.capture_id)).items():
             past.setdefault(stage, []).append(build)
-    return Forecast(past=past, photos=_photos(steps), bytes=sizes.get(job.capture_id))
+    return past, sizes
+
+
+def forecast(db: Session, job: Job, steps: Sequence[JobStep]) -> Forecast:
+    """Read-only."""
+    shape = _shape(job)
+    same = _finished(db, job, Job.recipe == job.recipe, Job.recipe_version == job.recipe_version)
+    past, sizes = _read(db, job, [row for row in same if _shape(row) == shape])
+    rough = not past
+    if rough:
+        past, sizes = _read(db, job, _finished(db, job, Job.recipe == job.recipe))
+    if not past:
+        past, sizes = _read(db, job, _finished(db, job, Job.recipe == MESH_RECIPE))
+    return Forecast(past=past, photos=_photos(steps), bytes=sizes.get(job.capture_id), rough=rough)

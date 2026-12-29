@@ -364,3 +364,20 @@ def test_an_unclaimed_scan_is_erased_after_a_day_files_included(
     assert len(keys) == 2 and all(buckets[0].head_object(key) is None for key in keys)
     assert db.get(Scene, uuid.UUID(fresh)) is not None
     assert db.get(Scene, uuid.UUID(world.place)) is not None
+
+
+def test_a_visitor_follows_their_upload_and_it_ends_there_until_they_sign_up(
+    stored: TestClient, db: Session
+) -> None:
+    place, guest, _ = begin(stored)
+    capture = record(stored, db, place, guest)
+    scan = stored.get(f"{ROOT}/{place}/snapshot", headers=guest).json()["scene"]["scanId"]
+    url = f"{ROOT}/{place}/scans/{scan}/progress"
+    assert stored.get(url, headers=guest).json()["step"] == "uploading"
+    # The place's key is not the upload's.
+    report = f"/api/v1/captures/{capture}/upload-progress"
+    body = {"confirmedBytes": 5, "fraction": 0.5}
+    assert stored.post(report, headers=guest, json=body).status_code == 403
+    finish(db, capture)
+    done = stored.get(url, headers=guest).json()
+    assert (done["step"], done["fraction"], done["pace"]) == ("uploading", 1.0, None)

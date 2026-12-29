@@ -62,6 +62,9 @@ export interface Upload {
   signal?: AbortSignal;
 }
 
+/** Between two reports of how far a recording's upload is. */
+const REPORT_MS = 2000;
+
 type Registered = components["schemas"]["CaptureFileUpload"];
 type PartWindow = components["schemas"]["UploadWindow"];
 type Recording = components["schemas"]["BrowserRecordingUpload"];
@@ -99,6 +102,16 @@ class Uploader {
       });
     }
     await this.post(`/files/${row.id}/complete`, { parts });
+  }
+
+  /** For the place's step bar on other screens. An upload never waits for it or fails by it. */
+  report(confirmedBytes: number, bytesPerSecond: number | null, fraction: number) {
+    void fetch(`${apiBase}/captures/${this.captureId}/upload-progress`, {
+      method: "POST",
+      signal: this.signal ?? null,
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + this.token },
+      body: JSON.stringify({ confirmedBytes, bytesPerSecond, fraction }),
+    }).catch(() => undefined);
   }
 
   private async post<T>(path: string, body: unknown): Promise<T> {
@@ -139,7 +152,17 @@ export async function uploadRecording(u: Upload): Promise<void> {
   const uploader = new Uploader(token, captureId, u.signal);
   let done = 0;
   for (const file of files) {
-    await uploader.file(file, (n) => u.onProgress(Math.min(1, (done + n) / total)));
+    const began = performance.now();
+    let last = began - REPORT_MS;
+    await uploader.file(file, (n) => {
+      u.onProgress(Math.min(1, (done + n) / total));
+      const now = performance.now();
+      // The poses are a moment; the recording is what a person waits for.
+      if (file !== files.at(-1) || now - last < REPORT_MS) return;
+      last = now;
+      const seconds = (now - began) / 1000;
+      uploader.report(n, seconds >= 1 ? n / seconds : null, Math.min(1, n / (file.size || 1)));
+    });
     done += file.size;
   }
   u.onProgress(1);

@@ -298,12 +298,66 @@ def test_unpromised_segments_are_swept_but_diff_dependencies_survive(
     assert diff(api, mine, scan_id) == DEPTH[:1]
     unused = upload(api, mine, scan_id, DEPTH[1:2])
     unfinished = upload(api, mine, scan_id, DEPTH[2:3], finish=False)
+    # Its archive is known, so what the diff never offered is not needed.
+    admitted = api.put(
+        f"/api/v1/captures/bundles/{scan_id}", json={"name": "Room", "kind": "video"}, headers=mine
+    )
+    assert admitted.is_success
     assert bundle_segments.expire_unused(db, storage, utcnow() + 2 * captures.STALE_UPLOAD) == 2
     assert db.get(BundleSegment, uuid.UUID(unused["id"])) is None
     assert db.get(BundleSegment, uuid.UUID(unfinished["segment"]["id"])) is None
     retained = db.get(BundleSegment, uuid.UUID(held["id"]))
     assert retained and reconcile.collect_claims(db).claims(retained.storage_key)
     assert diff(api, mine, scan_id) == DEPTH[:1]
+
+
+@pytest.mark.parametrize("gone", ["scan", "place"])
+def test_segments_of_a_scan_the_phone_failed_to_save_wait_for_its_repair(
+    api: TestClient, db: Session, storage: S3Storage, gone: str
+) -> None:
+    from app.models import BundleSegment
+    from app.models.base import utcnow
+    from app.models.scene import Scene, SceneScan
+    from app.services import captures
+
+    mine = phone()
+    scan_id = scan(api, mine)
+    kept = uuid.UUID(upload(api, mine, scan_id, DEPTH[:2])["id"])
+    unfinished = uuid.UUID(upload(api, mine, scan_id, DEPTH[2:3], finish=False)["segment"]["id"])
+    tomorrow = utcnow() + 2 * captures.STALE_UPLOAD
+    # Nothing vouches for a segment that never finished; the finished one is the only copy.
+    assert bundle_segments.expire_unused(db, storage, tomorrow) == 1
+    assert db.get(BundleSegment, unfinished) is None
+    assert db.get(BundleSegment, kept) is not None
+    # The repaired scan still sends only the rest, days later.
+    assert diff(api, mine, scan_id) == DEPTH[:2]
+    segment = db.get(BundleSegment, kept)
+    assert segment is not None
+    segment.promised = False
+    row = db.get(SceneScan, uuid.UUID(scan_id))
+    assert row is not None
+    owner = row if gone == "scan" else db.get(Scene, row.scene_id)
+    assert owner is not None
+    owner.deleted_at = utcnow()
+    db.commit()
+    assert bundle_segments.expire_unused(db, storage, tomorrow) == 1
+    assert db.get(BundleSegment, kept) is None
+
+
+def test_segments_of_a_scan_never_repaired_are_swept_in_the_end(
+    api: TestClient, db: Session, storage: S3Storage
+) -> None:
+    from datetime import timedelta
+
+    from app.models import BundleSegment
+    from app.models.base import utcnow
+
+    mine = phone()
+    kept = uuid.UUID(upload(api, mine, scan(api, mine), DEPTH[:1])["id"])
+    limit = utcnow() + bundle_segments.KEEP_WITHOUT_CAPTURE
+    assert bundle_segments.expire_unused(db, storage, limit - timedelta(hours=1)) == 0
+    assert bundle_segments.expire_unused(db, storage, limit + timedelta(hours=1)) == 1
+    assert db.get(BundleSegment, kept) is None
 
 
 def test_worker_ignores_segments_never_offered_by_diff() -> None:
