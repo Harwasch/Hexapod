@@ -56,6 +56,9 @@ class PushToMain(unittest.TestCase):
     def test_deployment_doc_runs_the_workflows_and_format_checks(self) -> None:
         self.assertEqual(push("docs/DEPLOYMENT.md"), {"workflows", "format"})
 
+    def test_the_home_page_runs_web_without_the_apps_playwright(self) -> None:
+        self.assertEqual(push("apps/home/models/dec.mesh", "infra/home/_headers"), {"web"})
+
     def test_web_file_runs_web_and_all_six_playwright_shards(self) -> None:
         needed, _ = decide("push", [PAGE_ONLY], before=BEFORE)
         self.assertEqual(ran(needed), NODE)

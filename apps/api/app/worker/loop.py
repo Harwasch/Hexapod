@@ -283,12 +283,19 @@ class Worker:
         """Cancel the remote calls of runs that are over (`app.worker.reaper`): what the
         worker does when it starts and every `reap_every_s`. Never raises -- a provider
         that cannot be reached is the next pass's to try again, not a reason to stop
-        claiming -- and returns the ids of the calls it cancelled."""
+        claiming -- and returns the ids of the calls it cancelled. Then the files of
+        deleted runs go: after the calls, whose records are among them."""
         try:
-            return self._reaper.reap()
+            cancelled = self._reaper.reap()
         except Exception:
             log.exception("worker %s: the pass over abandoned remote calls failed", self.worker_id)
             return []
+        try:
+            if forgotten := self._disk.forget():
+                log.info("worker %s: removed %d deleted run(s)", self.worker_id, len(forgotten))
+        except Exception:
+            log.exception("worker %s: could not remove deleted runs", self.worker_id)
+        return cancelled
 
     def run_one(
         self, stop: threading.Event | None = None, *, config: WorkerConfig | None = None

@@ -341,7 +341,8 @@ def build(ctx: StageContext, target: str = "real") -> StageOutcome:
                 scale=known_scale,
             )
             surface, reduce = "coarse.ply", []
-        ctx.run(
+        model_scan.texture(
+            ctx,
             [
                 "TextureMesh",
                 "dense.mvs",
@@ -361,7 +362,7 @@ def build(ctx: StageContext, target: str = "real") -> StageOutcome:
                 *model_scan.no_gpu(ctx),
                 "--max-threads",
                 str(int(ctx.param("threads", 4))),
-            ]
+            ],
         )
         if size is not None and size["factor"] != 1:
             true_scale.scale_obj(work / "coarse.obj", size["factor"], size["centre"])

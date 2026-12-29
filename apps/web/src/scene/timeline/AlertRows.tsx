@@ -2,6 +2,7 @@ import { Bell, BellOff, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { askToNotify, tidy, type Alerts } from "./alerts";
 import type { Mark } from "./marks";
+import { clock } from "./times";
 
 /** Alerts in the owner's own words: write one, reword it, silence it or hide its marks. */
 export function AlertRows({
@@ -69,6 +70,9 @@ export function AlertRows({
             </button>
           )}
         </form>
+      )}
+      {alerts.pausedUntil !== null && alerts.list.length > 0 && (
+        <p>Alerts paused until {clock(alerts.pausedUntil)}</p>
       )}
       {error && <p role="alert">{error}</p>}
       {alerts.list.map((a) => {

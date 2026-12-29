@@ -72,6 +72,29 @@ jobs:
           echo
           echo "== beach jobs 0bb8dd45 and ecbcdda1 =="
           find /data -maxdepth 4 \( -name '*0bb8dd45*' -o -name '*ecbcdda1*' \) -exec du -sh {} \; 2>/dev/null
+          echo
+          echo "== run directories whose job is gone (counts only) =="
+          cd /app && /app/.venv/bin/python - <<'PY'
+          import datetime, pathlib, uuid
+          from sqlalchemy import select
+          from app.db import get_session_factory
+          from app.models import Job
+
+          found = {}
+          for entry in pathlib.Path("/data/worker").iterdir():
+              try:
+                  found.setdefault(uuid.UUID(entry.name.removesuffix(".sandbox")), []).append(entry)
+              except ValueError:
+                  continue
+          with get_session_factory()() as db:
+              known = set(db.scalars(select(Job.id).where(Job.id.in_(list(found)))))
+          gone = [path for job, paths in found.items() if job not in known for path in paths]
+          files = [f.stat() for path in gone for f in path.rglob("*") if f.is_file() and not f.is_symlink()]
+          newest = max((f.st_mtime for f in files), default=0)
+          print(f"{len(found)} runs, {len(known)} with a job, {len(gone)} folders without one")
+          print(f"{sum(f.st_size for f in files) / 1e9:.2f} GB in {len(files)} files")
+          print("newest", datetime.datetime.fromtimestamp(newest, datetime.UTC).date() if files else "-")
+          PY
           SH
           # Sent base64-encoded so no quoting survives a second shell.
           encoded=$(base64 -w0 report.sh)

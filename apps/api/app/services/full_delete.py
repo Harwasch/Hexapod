@@ -2,9 +2,14 @@
 
 place_retention.purge removes a place's rows once its restore window has passed. This
 is the part that reaches the files: the raw uploads of its scans, their bundle segments,
-every build's outputs, published tiles and anything under places/<scene_id>/, in the
-private bucket and the public one. Each object is deleted, then every prefix is listed
-again, and a DeletionReceipt records what went and what (must be nothing) remained.
+every build's outputs, published tiles and anything under places/<scene_id>/ and
+scenes/<scene_id>/, in the private bucket and the public one. Each object is deleted, then
+every prefix is listed again, and a DeletionReceipt records what went and what (must be
+nothing) remained.
+
+A build writes files until it stops, so nothing is swept while one runs (`quiet`): it is
+cancelled, and the next pass deletes. What builds left on the worker's own volume goes when
+the worker finds no job for it (app/worker/disk.py `forget`).
 
 The receipt also says when the last database backup holding the rows ages out, since a
 backup can't be edited: BACKUPS_KEEP after the purge.
@@ -12,51 +17,107 @@ backup can't be edited: BACKUPS_KEEP after the purge.
 
 from __future__ import annotations
 
+import logging
+import re
 import uuid
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, select, update
+from botocore.exceptions import ClientError
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.models import Artifact, BundleSegment, Capture, CaptureFile, Job, JobStep
 from app.models.account import Account, DeletionReceipt, PlaceKey, SupportGrant
+from app.models.agent_run import AgentRun
 from app.models.base import utcnow
-from app.models.scene import Scene, SceneScan
-from app.services import live_build
+from app.models.enums import RunStatus
+from app.models.scene import Scene, ScenePreview, SceneScan
+from app.models.scene_library import LibraryEntry
+from app.services import jobs, live_build
 from app.services.bundle_segments import bundle_of
 from app.services.db_backup import KEEP_DAILY, KEEP_WEEKLY
 from app.storage import ObjectStorage
 
+log = logging.getLogger(__name__)
+
 #: How old the oldest backup copy gets (db_backup.to_prune): the daily copies, then the
 #: newest of each earlier week. Longer than Neon's own restore window. A day to spare.
 BACKUPS_KEEP = timedelta(days=KEEP_DAILY + 7 * (KEEP_WEEKLY - 1) + 1)
+#: How long after a stopped build let go its last write may still land.
+SETTLE = timedelta(hours=1)
+#: No remote call runs this long, so one still written down is over (worker/reaper.py).
+CALL_OVER = timedelta(days=1)
 
 
-def place_captures(db: Session, scene_ids: Sequence[uuid.UUID]) -> list[Capture]:
-    """Uploads that belong to these places' scans and to no scan of another place."""
-    if not scene_ids:
+def place_scans(db: Session, scene_id: uuid.UUID) -> list[SceneScan]:
+    return list(db.scalars(select(SceneScan).where(SceneScan.scene_id == scene_id)))
+
+
+def scan_captures(db: Session, scans: Sequence[SceneScan]) -> list[Capture]:
+    """Uploads of these scans and of no other: the archive, linked or only begun, and the
+    one the builds during the scan ran on."""
+    ids = [scan.id for scan in scans]
+    if not ids:
         return []
-    linked = select(SceneScan.capture_id).where(
-        SceneScan.scene_id.in_(scene_ids), SceneScan.capture_id.is_not(None)
-    )
+    linked = [scan.capture_id for scan in scans if scan.capture_id is not None]
     elsewhere = select(SceneScan.capture_id).where(
-        SceneScan.scene_id.not_in(scene_ids), SceneScan.capture_id.is_not(None)
+        SceneScan.id.not_in(ids), SceneScan.capture_id.is_not(None)
     )
-    found = list(
-        db.scalars(select(Capture).where(Capture.id.in_(linked), Capture.id.not_in(elsewhere)))
+    slugs = [f"{kind}-{scan_id}" for scan_id in ids for kind in ("hex", "live")]
+    return list(
+        db.scalars(
+            select(Capture).where(
+                or_(Capture.id.in_(linked), Capture.slug.in_(slugs)),
+                Capture.id.not_in(elsewhere),
+            )
+        )
     )
-    for scan_id in db.scalars(select(SceneScan.id).where(SceneScan.scene_id.in_(scene_ids))):
-        if (rounds := live_build.capture_of(db, scan_id)) is not None:
-            found.append(rounds)
-    return found
 
 
-def object_keys(db: Session, captures: Iterable[Capture]) -> tuple[set[str], set[str]]:
-    """(exact keys, prefixes) holding these uploads and their builds."""
+def builds(db: Session, captures: Sequence[Capture]) -> list[Job]:
+    return list(db.scalars(select(Job).where(Job.capture_id.in_([c.id for c in captures]))))
+
+
+def quiet(db: Session, captures: Sequence[Capture], now: datetime) -> bool:
+    """Whether every build of these uploads has stopped writing; cancels those that have
+    not. The uploads stay locked, so no build of them starts before the caller commits."""
+    from app.worker.steps import REMOTE_CALLS
+
+    db.scalars(
+        select(Capture.id).where(Capture.id.in_([c.id for c in captures])).with_for_update()
+    ).all()
+    still = False
+    for job in builds(db, captures):
+        db.refresh(job, with_for_update=True)
+        if job.status in jobs.ACTIVE_STATUSES:
+            jobs.mark_cancelled(job, now)
+        if job.claimed_at is None:
+            continue  # no worker ever had it
+        lease, ended = job.lease_expires_at, job.finished_at or job.updated_at
+        held = lease is not None and lease > now - SETTLE
+        just_stopped = job.status is RunStatus.CANCELLED and ended > now - SETTLE
+        called = ended > now - CALL_OVER and any(
+            (step.metrics or {}).get(REMOTE_CALLS) for step in job.steps
+        )
+        still |= held or just_stopped or called
+    db.flush()
+    return not still
+
+
+def object_keys(
+    db: Session, captures: Iterable[Capture], scan_ids: Iterable[uuid.UUID] = ()
+) -> tuple[set[str], set[str]]:
+    """(exact keys, prefixes) holding these uploads and their builds, and what these scans
+    sent while they were recorded, whether or not an archive followed."""
     keys: set[str] = set()
     prefixes: set[str] = set()
+    for scan_id in scan_ids:  # a scan's bundle has the scan's id
+        prefixes.add(f"captures/bundles/{scan_id}/")
+        keys.update(
+            db.scalars(select(BundleSegment.storage_key).where(BundleSegment.bundle_id == scan_id))
+        )
     for capture in captures:
         prefixes.add(f"captures/{capture.id}/")
         keys.update(
@@ -80,6 +141,93 @@ def object_keys(db: Session, captures: Iterable[Capture]) -> tuple[set[str], set
                 )
             )
     return keys, prefixes
+
+
+def _drop_uploads(
+    db: Session,
+    captures: Sequence[Capture],
+    scan_ids: Collection[uuid.UUID],
+    stores: Sequence[ObjectStorage],
+) -> None:
+    """End unfinished uploads, whose parts no listing shows, and delete the live segments'
+    rows, which hang on no upload row."""
+    bundles = {*scan_ids, *(b for c in captures if (b := bundle_of(c)) is not None)}
+    unfinished = [
+        *db.execute(
+            select(CaptureFile.storage_key, CaptureFile.upload_id).where(
+                CaptureFile.capture_id.in_([c.id for c in captures]),
+                CaptureFile.upload_id.is_not(None),
+            )
+        ).tuples(),
+        *db.execute(
+            select(BundleSegment.storage_key, BundleSegment.upload_id).where(
+                BundleSegment.bundle_id.in_(bundles), BundleSegment.upload_id.is_not(None)
+            )
+        ).tuples(),
+    ]
+    for key, upload in unfinished:
+        assert upload is not None
+        for store in stores:
+            try:
+                store.abort_multipart(key, upload)
+            except ClientError as error:
+                if error.response["Error"]["Code"] != "NoSuchUpload":
+                    log.warning("could not end an unfinished upload: %s", type(error).__name__)
+    db.execute(delete(BundleSegment).where(BundleSegment.bundle_id.in_(bundles)))
+
+
+def scan_copies(
+    db: Session,
+    scan: SceneScan,
+    versions: Collection[int],
+    stores: Sequence[ObjectStorage],
+) -> set[str]:
+    """Keys holding a scan's photos and models in a place that stays: its previews, and what
+    was copied out for the modeling agent. Judge runs lose their pairs of this scan."""
+    place = scan.scene_id
+    keys = {
+        key
+        for key in db.scalars(
+            select(ScenePreview.object_key).where(
+                ScenePreview.scene_id == place, ScenePreview.version.in_(versions)
+            )
+        )
+        if key
+    }
+    wanted = {str(version) for version in versions}
+    root = re.escape(f"scenes/{place}/mcp/")
+    for store in stores:
+        for key in _list(store, f"scenes/{place}/mcp/"):
+            copy = re.match(root + r"(?:frames|mesh)/([0-9]+)[./]", key)
+            if copy and copy[1] in wanted:
+                keys.add(key)
+    for entry in db.scalars(
+        select(LibraryEntry).where(
+            LibraryEntry.scene_id == place,
+            LibraryEntry.kind == "agent",
+            LibraryEntry.key.startswith("judge/"),
+        )
+    ):
+        pairs = entry.data.get("renders", [])
+        ours = [row for row in pairs if row["ref"].startswith(f"kf:{scan.sensor_id}:")]
+        if ours:
+            keys.update(row[side] for row in ours for side in ("photo", "render"))
+            # An error map is drawn over all of a run's photos.
+            keys.update(entry.data.get("overlays", []))
+            kept = [row for row in pairs if row not in ours]
+            entry.data = {**entry.data, "renders": kept, "overlays": []}
+    if scan.deleted_at is not None:
+        # An agent's saved workspace holds the photos it could see.
+        keys.update(
+            key
+            for key in db.scalars(
+                select(AgentRun.save_key).where(
+                    AgentRun.scene_id == place, AgentRun.created_at < scan.deleted_at
+                )
+            )
+            if key
+        )
+    return keys
 
 
 def _sweep(store: ObjectStorage, keys: set[str], prefixes: set[str]) -> tuple[int, int]:
@@ -115,16 +263,19 @@ def purge_places(
     now = now or utcnow()
     receipts = []
     for place in places:
-        captures = place_captures(db, [place.id])
-        keys, prefixes = object_keys(db, captures)
-        prefixes.add(f"places/{place.id}/")
+        scans = place_scans(db, place.id)
+        scan_ids = [scan.id for scan in scans]
+        captures = scan_captures(db, scans)
+        keys, prefixes = object_keys(db, captures, scan_ids)
+        prefixes.update((f"places/{place.id}/", f"scenes/{place.id}/"))
         counts: Counter[str] = Counter(uploads=len(captures))
         for store in stores:
             gone, left = _sweep(store, keys, prefixes)
             counts["objects"] += gone
             counts["objectsRemaining"] += left
+        _drop_uploads(db, captures, scan_ids, stores)
         for capture in captures:
-            # Jobs, files, segments rows go with it (ON DELETE CASCADE).
+            # Job and file rows go with it (ON DELETE CASCADE).
             db.execute(
                 update(SceneScan).where(SceneScan.capture_id == capture.id).values(capture_id=None)
             )
@@ -152,24 +303,21 @@ def purge_scan_upload(
     stores: Sequence[ObjectStorage],
     owner_id: uuid.UUID,
     now: datetime | None = None,
-) -> DeletionReceipt | None:
-    """A single deleted scan: its raw upload and builds go too, with a receipt."""
-    capture = db.get(Capture, scan.capture_id) if scan.capture_id else None
-    if capture is not None and db.scalar(
-        select(SceneScan.id).where(SceneScan.capture_id == capture.id, SceneScan.id != scan.id)
-    ):
-        capture = None
-    captures = [c for c in (capture, live_build.capture_of(db, scan.id)) if c is not None]
-    if not captures:
-        return None
+    copies: Iterable[str] = (),
+) -> DeletionReceipt:
+    """A single deleted scan: its uploads and builds go too, with a receipt. `copies`: its
+    files under the place's own prefixes (`scan_copies`)."""
+    captures = scan_captures(db, [scan])
     now = now or utcnow()
-    keys, prefixes = object_keys(db, captures)
+    keys, prefixes = object_keys(db, captures, [scan.id])
+    keys.update(copies)
     counts: Counter[str] = Counter(uploads=len(captures))
     for store in stores:
         gone, left = _sweep(store, keys, prefixes)
         counts["objects"] += gone
         counts["objectsRemaining"] += left
-    if capture is not None:
+    _drop_uploads(db, captures, [scan.id], stores)
+    if scan.capture_id is not None:
         scan.capture_id = None
         db.flush()
     for row in captures:
@@ -194,14 +342,16 @@ KEEP_ROUNDS = timedelta(days=2)
 
 def purge_rounds(db: Session, stores: Sequence[ObjectStorage], now: datetime | None = None) -> int:
     """Delete what the builds during a scan left behind. The scan's own upload is not here."""
-    old = (now or utcnow()) - KEEP_ROUNDS
-    rows = list(
+    now = now or utcnow()
+    old = now - KEEP_ROUNDS
+    found = list(
         db.scalars(
             select(Capture)
             .where(Capture.metadata_.has_key(live_build.SCAN), Capture.updated_at < old)
             .limit(50)
         )
     )
+    rows = [row for row in found if quiet(db, [row], now)]
     keys, prefixes = object_keys(db, rows)
     for store in stores:
         _sweep(store, keys, prefixes)

@@ -223,9 +223,11 @@ QUICK_MESH = ("cpu8", "quick_mesh_lods")
 #: of a core. Here because the reservation is billed, and `rate` prices it.
 GPU_RESERVATION: tuple[float, int] = (2.0, 16384)
 
-#: What `run_stage_mesh_split`'s own container is priced as: the same reservation as a GPU
-#: function's, without the GPU. Not in `CPU_TIERS`, which is what a recipe can ask for.
+#: What `run_stage_mesh_split`'s own container is priced as: a GPU function's cores without
+#: the GPU, and the memory to build a surface in areas (`MESH_MEMORY_MIB` in
+#: `infra/modal/app.py`). Not in `CPU_TIERS`, which is what a recipe can ask for.
 MESH_CPU_TIER = "mesh-cpu"
+MESH_CPU_RESERVATION: tuple[float, int] = (2.0, 32768)
 
 
 def reservation_rate(tier: str) -> Rate | None:
@@ -379,7 +381,7 @@ class ModalAdapter:
         Modal bills beside the GPU. Unpriced stays unpriced: a GPU with no rate is not
         given one made of its reservation alone."""
         if tier == MESH_CPU_TIER:
-            cores, memory_mib = GPU_RESERVATION
+            cores, memory_mib = MESH_CPU_RESERVATION
             usd = cores * MODAL_CORE_HOUR_USD + memory_mib / 1024 * MODAL_GIB_HOUR_USD
             return Rate(
                 usd, f"{cores:g} cores + {memory_mib / 1024:g} GiB, {MODAL_RESERVATION_LIST}"

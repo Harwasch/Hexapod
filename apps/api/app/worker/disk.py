@@ -19,6 +19,9 @@ So before a claim, `DiskGuard.room_to_claim` looks at the free space. Below
    first, until there is room. A retry of one of those starts over from the upload,
    which is the honest answer for a run nobody has touched in two days.
 
+Room or not, `forget` removes a workdir whose job was deleted, so a scan somebody deleted
+for good does not stay on the volume until it runs short.
+
 If that is still not enough it does not claim, and says so at error level -- once a
 minute, not once a poll -- so the job stays queued (and `QUEUE_CHECK_URL`, if set,
 alerts) instead of failing on a full disk. A run that is not over is never touched: only
@@ -166,6 +169,31 @@ class DiskGuard:
             if self.free_bytes() >= self._min_free:
                 break
         return removed
+
+    def forget(self) -> list[str]:
+        """Remove the workdirs and sandboxes of runs whose job row is gone. The directories
+        are listed first: a run's row exists before its directory does."""
+        found: dict[uuid.UUID, list[Path]] = {}
+        for entry in self._root.iterdir() if self._root.is_dir() else ():
+            try:
+                found.setdefault(uuid.UUID(entry.name.removesuffix(".sandbox")), []).append(entry)
+            except ValueError:
+                continue
+        if not found:
+            return []
+        db = self._sessions()
+        try:
+            known = set(db.scalars(select(Job.id).where(Job.id.in_(list(found)))))
+            db.commit()
+        finally:
+            db.close()
+        return [
+            path.name
+            for job_id, paths in found.items()
+            if job_id not in known
+            for path in paths
+            if _remove(path)
+        ]
 
     def _finished_runs(self) -> dict[uuid.UUID, datetime]:
         """Every workdir on the volume whose run is over, with when it ended.

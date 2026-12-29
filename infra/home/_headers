@@ -1,0 +1,16 @@
+# Cloudflare Pages response headers for the home page (apps/home), copied into its dist at deploy
+# time as infra/pages/_headers is for the app.
+
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY
+  # Kept out of search until the page is ready to promote; apps/home/index.html says it too.
+  X-Robots-Tag: noindex
+
+# Named after their contents by the build: the script, the styles, the 3D files and pictures.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable

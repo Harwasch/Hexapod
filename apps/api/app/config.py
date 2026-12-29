@@ -131,6 +131,8 @@ class Settings(BaseSettings):
     live_alerts: Literal["off", "owner", "on"] = "off"
     alerts_model: str = "claude-haiku-5-5"
     alerts_daily_checks: int = Field(default=2000, ge=0)
+    # The most all places' checks together may cost in a UTC day.
+    alerts_daily_cap_cents: int = Field(default=500, ge=0)
 
     @field_validator("live_people", "live_alerts", "agent_customers", mode="before")
     @classmethod

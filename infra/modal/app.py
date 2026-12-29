@@ -681,12 +681,15 @@ TIERS = _tiers()
 FUNCTIONS = _register()
 
 # A stage-specific toolchain, independent of the generic compute tiers.
+#: Four surface steps at once each read the whole point cloud (`surface_areas.MEMORY_BYTES`).
+#: The second 16 GiB are about two cents of a build, and not in its recorded cost.
+MESH_MEMORY_MIB = 32768
 run_stage_mesh_l4 = app.function(
     image=mesh_image,
     gpu="L4",
     # Reconstruction and texturing are CPU work: the recipe asks for 8 threads.
     cpu=(GPU_CPU_CORES, 8),
-    memory=GPU_MEMORY_MIB,
+    memory=MESH_MEMORY_MIB,
     timeout=TIMEOUT_S,
     retries=RETRIES,
     name="run_stage_mesh_l4",
@@ -718,7 +721,7 @@ run_stage_mesh_depth_l4 = app.function(
 run_stage_mesh_split = app.function(
     image=mesh_cpu_image,
     cpu=(GPU_CPU_CORES, 8),
-    memory=GPU_MEMORY_MIB,
+    memory=MESH_MEMORY_MIB,
     timeout=TIMEOUT_S,
     retries=RETRIES,
     name="run_stage_mesh_split",

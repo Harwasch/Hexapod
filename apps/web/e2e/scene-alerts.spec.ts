@@ -15,9 +15,15 @@ const menu = (page: Page) => page.getByRole("group", { name: "What the line show
 const news = (page: Page) => page.locator(".line-news");
 const hits = (page: Page) => page.getByRole("button", { name: "Jump to Back door opened" });
 
-async function open(page: Page, width: number, tall: number, alerts: true | "off" = true) {
+async function open(
+  page: Page,
+  width: number,
+  tall: number,
+  alerts: true | "off" = true,
+  pausedUntil?: string,
+) {
   await page.setViewportSize({ width, height: tall });
-  const made = await days(page, { alerts });
+  const made = await days(page, { alerts, pausedUntil });
   await page.goto("/scene.html#" + made.scene.id);
   await expect(page.locator(".track")).toHaveAttribute("data-lanes", "3");
   return made;
@@ -118,3 +124,17 @@ test("where the cameras are not checked there is nothing to type into", async ({
   await expect(page.getByRole("switch", { name: "Changes" })).toBeVisible();
   await expect(page.getByRole("textbox")).toHaveCount(0);
 });
+
+for (const [name, width] of [
+  ["desktop", 1440],
+  ["phone", 390],
+] as const)
+  test(name + ": a used up daily limit says until when alerts are paused", async ({ page }) => {
+    const until = new Date(Date.now() + 3 * 3_600_000);
+    await open(page, width, 850, true, until.toISOString());
+    const words = /^Alerts paused until \d+:\d\d/;
+    await expect(page.getByRole("img", { name: words })).toBeVisible();
+    await show(page);
+    await expect(menu(page).getByText(words)).toBeVisible();
+    await shot(page, "alerts-paused-" + name);
+  });

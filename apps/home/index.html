@@ -1,0 +1,722 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Earthling Atlas</title>
+    <meta name="description" content="Earthling Atlas is a living digital twin." />
+    <meta name="theme-color" content="#0e0f0f" />
+    <meta name="color-scheme" content="dark" />
+    <!-- Kept out of search until Harrison says the page is ready to promote. infra/home/_headers says it too. -->
+    <meta name="robots" content="noindex" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link
+      rel="preload"
+      href="/fonts/instrument-sans-v4-latin.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link rel="stylesheet" href="/src/home.css" />
+  </head>
+  <body>
+    <header>
+      <nav>
+        <a class="logo" href="#home"
+          ><svg width="24" height="24" viewBox="0 0 26 26" aria-hidden="true">
+            <path
+              d="M13 2 23 7.5v11L13 24 3 18.5v-11z"
+              fill="none"
+              stroke="#fff"
+              stroke-width="2.4"
+              stroke-linejoin="round"
+            />
+            <path d="M13 13 23 7.5v11L13 24z" fill="#fff" /></svg
+          ><span data-name>Earthling</span></a
+        >
+        <button class="pill top" data-scan>Scan your space</button>
+      </nav>
+      <div id="places">
+        <button class="go" data-go="-1" aria-label="Previous place">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5" /></svg>
+        </button>
+        <div id="reel"><div class="row" role="group" aria-label="Place"></div></div>
+        <button class="go" data-go="1" aria-label="Next place">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5 16 12l-6.5 6.5" /></svg>
+        </button>
+      </div>
+    </header>
+
+    <main id="home">
+      <div class="hero">
+        <h1><span data-app>Earthling Atlas</span> is a living digital twin</h1>
+        <button class="pill big" data-scan>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M4 8.5V6a2 2 0 0 1 2-2h2.5M15.5 4H18a2 2 0 0 1 2 2v2.5M20 15.5V18a2 2 0 0 1-2 2h-2.5M8.5 20H6a2 2 0 0 1-2-2v-2.5M12 7.8l3.7 2.1v4.2L12 16.2l-3.7-2.1V9.9zM8.3 9.9l3.7 2.1 3.7-2.1M12 12v4.2"
+            /></svg
+          >Scan your space
+        </button>
+        <div class="scene">
+          <picture style="display: contents"
+            ><source media="(max-width:860px)" srcset="/models/poster-s.webp" />
+            <img
+              class="poster"
+              id="poster"
+              src="/models/poster.webp"
+              alt="A factory, partly scanned: grey where the drone hasn't looked yet, full colour where it has"
+          /></picture>
+          <canvas
+            id="c-hero"
+            role="img"
+            aria-label="A 3D factory. A drone or a person with a phone scans it, then cameras show it live, then robots work in it. Drag to turn it"
+          ></canvas>
+        </div>
+        <div id="acts">
+          <div>
+            <button class="ch" aria-pressed="true"><i></i><b>Scan</b></button
+            ><span id="how" role="group" aria-label="Scan with"
+              ><button data-h="drone" aria-pressed="true">Drone</button
+              ><button data-h="hand" aria-pressed="false">Manual</button></span
+            >
+          </div>
+          <div>
+            <button class="ch" aria-pressed="false"><i></i><b>4D digital twin</b></button>
+          </div>
+          <div>
+            <button class="ch" aria-pressed="false"><i></i><b>Simulate</b></button>
+          </div>
+        </div>
+      </div>
+
+      <section>
+        <div class="in">
+          <h2>Scan manually or with autonomous drone</h2>
+          <div class="vs">
+            <div>
+              <div class="pic">
+                <canvas
+                  id="w-hand"
+                  role="img"
+                  aria-label="A person walks through the place with a phone. Grey turns to colour as they film"
+                ></canvas>
+              </div>
+              <h3>Manual</h3>
+              <ol class="ways">
+                <li>
+                  <svg
+                    viewBox="0 0 48 48"
+                    fill="none"
+                    stroke="#f5f4f0"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="14" y="5" width="20" height="38" rx="4.5" />
+                    <circle cx="20.5" cy="12.5" r="2.6" />
+                    <circle cx="27.5" cy="12.5" r="2.6" />
+                    <path d="M21 37.5h6" /></svg
+                  >Your smartphone
+                </li>
+                <li>
+                  <svg
+                    viewBox="0 0 48 48"
+                    fill="none"
+                    stroke="#f5f4f0"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="11" cy="37" r="4" />
+                    <circle cx="37" cy="11" r="4" />
+                    <path d="M15 37h15a6.5 6.5 0 0 0 0-13H18a6.5 6.5 0 0 1 0-13h15" /></svg
+                  >Walk the space
+                </li>
+                <li>
+                  <svg
+                    viewBox="0 0 48 48"
+                    fill="none"
+                    stroke="#f5f4f0"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M39.5 20A16.5 16.5 0 0 0 9.5 16M8.5 28a16.5 16.5 0 0 0 30 4M9 7.5V16h8.5M39 40.5V32h-8.5"
+                    /></svg
+                  >Rescan anytime
+                </li>
+              </ol>
+            </div>
+            <div>
+              <div class="pic">
+                <canvas
+                  id="w-drone"
+                  role="img"
+                  aria-label="A drone takes off from its case, flies round the place filming and lands. Grey turns to colour as it films"
+                ></canvas>
+              </div>
+              <h3>Autonomous drone</h3>
+              <ol class="ways">
+                <li>
+                  <svg
+                    viewBox="0 0 48 48"
+                    fill="none"
+                    stroke="#f5f4f0"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M24 5 41 14v20l-17 9-17-9V14zM7 14l17 9 17-9M24 23v20M15.5 9.5l17 9v7"
+                    /></svg
+                  >Drone shipped to you
+                </li>
+                <li>
+                  <svg
+                    viewBox="0 0 48 48"
+                    fill="none"
+                    stroke="#f5f4f0"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="11.5" cy="13" r="6.5" />
+                    <circle cx="36.5" cy="13" r="6.5" />
+                    <circle cx="11.5" cy="35" r="6.5" />
+                    <circle cx="36.5" cy="35" r="6.5" />
+                    <rect x="18.5" y="17" width="11" height="14" rx="4" />
+                    <path d="m12 13.5 7 6M36 13.5l-7 6M12 34.5l7-6M36 34.5l-7-6" /></svg
+                  >Flies itself
+                </li>
+                <li>
+                  <svg
+                    viewBox="0 0 48 48"
+                    fill="none"
+                    stroke="#f5f4f0"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="7" y="9" width="34" height="32" rx="5" />
+                    <path
+                      d="M7 18.5h34M16 5v8M32 5v8M30.5 26a7 7 0 1 0 .5 5M31 22.5V27h-4.5"
+                    /></svg
+                  >Rescans on schedule
+                </li>
+              </ol>
+            </div>
+          </div>
+          <h3 class="also">Supported live sensors</h3>
+          <div id="net">
+            <svg id="wires" aria-hidden="true"></svg>
+            <ul class="kinds">
+              <li><canvas id="s-cam" aria-hidden="true"></canvas><span>Security cameras</span></li>
+              <li><canvas id="s-phone" aria-hidden="true"></canvas><span>Smartphones</span></li>
+              <li><canvas id="s-robot" aria-hidden="true"></canvas><span>Robot cameras</span></li>
+              <li><canvas id="s-any" aria-hidden="true"></canvas><span>Any camera</span></li>
+              <li>
+                <canvas id="s-thermal" aria-hidden="true"></canvas><span>Thermal cameras</span>
+              </li>
+              <li><canvas id="s-lidar" aria-hidden="true"></canvas><span>LiDAR</span></li>
+              <li><canvas id="s-state" aria-hidden="true"></canvas><span>Robot state</span></li>
+              <li><canvas id="s-tag" aria-hidden="true"></canvas><span>Location sensors</span></li>
+              <li>
+                <canvas id="s-plc" aria-hidden="true"></canvas><span>Machine controllers</span>
+              </li>
+              <li><canvas id="s-power" aria-hidden="true"></canvas><span>Power</span></li>
+              <li><canvas id="s-vib" aria-hidden="true"></canvas><span>Vibration</span></li>
+              <li>
+                <canvas id="s-gauge" aria-hidden="true"></canvas><span>Pressure and flow</span>
+              </li>
+              <li>
+                <canvas id="s-puck" aria-hidden="true"></canvas
+                ><span>Temperature and humidity</span>
+              </li>
+              <li><canvas id="s-air" aria-hidden="true"></canvas><span>Air quality</span></li>
+              <li>
+                <canvas id="s-motion" aria-hidden="true"></canvas><span>Motion and doors</span>
+              </li>
+              <li><canvas id="s-leak" aria-hidden="true"></canvas><span>Water leaks</span></li>
+              <li>
+                <canvas id="s-weather" aria-hidden="true"></canvas><span>Weather and soil</span>
+              </li>
+              <li><canvas id="s-scale" aria-hidden="true"></canvas><span>Weight</span></li>
+              <li class="node">
+                <canvas
+                  id="s-twin"
+                  role="img"
+                  aria-label="The live 3D place that every sensor feeds"
+                ></canvas
+                ><b>Digital Twin</b>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <div class="in"><h2>See your live data in 3D</h2></div>
+        <div class="stage tall">
+          <canvas
+            id="c-live"
+            role="img"
+            aria-label="The place live in 3D. Two cameras light up what they can see, from day into evening"
+          ></canvas>
+          <div class="tags" id="tags">
+            <span><b></b></span><span><b></b></span><span><b></b></span>
+          </div>
+          <div class="eyes" id="eyes">
+            <button aria-pressed="true"><canvas id="c-eye1"></canvas><b>Window camera</b></button
+            ><button aria-pressed="true"><canvas id="c-eye2"></canvas><b>Sofa camera</b></button>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <div class="in"><h2>Simulate robots before deployment</h2></div>
+        <div class="stage">
+          <canvas
+            id="c-sim"
+            role="img"
+            aria-label="A clean 3D copy of the place with a robot working in it. Move something and the robot finds a new way"
+          ></canvas>
+          <div class="tags">
+            <span class="say"><b id="said"></b></span>
+          </div>
+        </div>
+        <div class="in">
+          <div class="row" id="jobs">
+            <button data-j="clean" aria-pressed="false">Clean the floor</button
+            ><button data-j="tidy" aria-pressed="true">Tidy up</button
+            ><button data-j="look" aria-pressed="false">Check the room</button
+            ><button data-j="carry" aria-pressed="false">Carry a box</button>
+          </div>
+          <div class="tools">
+            <span id="hint"
+              ><svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path
+                  d="M12 3v18M3 12h18M12 3 9 6M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"
+                /></svg
+              >Move things around</span
+            ><button id="back" hidden>Put it back</button>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <div class="in"><h2>Go back to any day you scanned</h2></div>
+        <div class="stage">
+          <canvas id="c-time" role="img" aria-label="The same place on three dates"></canvas>
+        </div>
+        <div class="dates">
+          <input
+            id="when"
+            type="range"
+            min="0"
+            max="2"
+            step="0.001"
+            value="2"
+            aria-label="Scan date"
+          />
+          <div id="ticks">
+            <button data-v="0">March</button><button data-v="1">July</button
+            ><button data-v="2">Today</button>
+          </div>
+        </div>
+      </section>
+      <section>
+        <div class="in">
+          <h2>How it works</h2>
+          <ol class="proc" id="proc">
+            <li>
+              <p>First, scan in detail</p>
+              <div class="pic">
+                <canvas
+                  id="p-scan"
+                  role="img"
+                  aria-label="Close up on part of the place. A phone sweeps along them and grey turns to sharp colour"
+                ></canvas>
+              </div>
+            </li>
+            <li>
+              <p>Connect cameras and sensors</p>
+              <div class="pic">
+                <canvas
+                  id="p-link"
+                  role="img"
+                  aria-label="Two cameras and the sensors fly into place, switch on and light up what they see"
+                ></canvas>
+                <div class="tags" id="ptags">
+                  <span><b></b></span><span><b></b></span><span><b></b></span>
+                </div>
+              </div>
+            </li>
+            <li>
+              <p>Explore 4D digital twin</p>
+              <div class="pic">
+                <canvas
+                  id="p-four"
+                  role="img"
+                  aria-label="The place live and in 3D, turning slowly, with everything that moves in it"
+                ></canvas>
+              </div>
+            </li>
+            <li>
+              <p>Simulate changes and robotic tasks</p>
+              <div class="pic">
+                <canvas
+                  id="p-sim"
+                  role="img"
+                  aria-label="A robot carries a box. A chair lands in its way and it finds a new path"
+                ></canvas>
+              </div>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="join">
+        <div class="in">
+          <h2>Make your digital twin</h2>
+          <button class="pill big" data-scan>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M4 8.5V6a2 2 0 0 1 2-2h2.5M15.5 4H18a2 2 0 0 1 2 2v2.5M20 15.5V18a2 2 0 0 1-2 2h-2.5M8.5 20H6a2 2 0 0 1-2-2v-2.5M12 7.8l3.7 2.1v4.2L12 16.2l-3.7-2.1V9.9zM8.3 9.9l3.7 2.1 3.7-2.1M12 12v4.2"
+              /></svg
+            >Scan your space
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <main id="scan" hidden aria-label="Scan your space">
+      <canvas
+        id="k-view"
+        role="img"
+        aria-label="What the phone sees while it scans: grey turns to full colour"
+      ></canvas>
+      <a class="ico" href="#home" aria-label="Close"
+        ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></a
+      ><span class="soon">Preview</span>
+      <div id="shoot">
+        <b id="far" role="status">Move slowly</b
+        ><button id="rec" aria-label="Start scanning">
+          <svg viewBox="0 0 88 88" aria-hidden="true">
+            <circle cx="44" cy="44" r="40" />
+            <circle id="ring" cx="44" cy="44" r="40" pathLength="100" /></svg
+          ><i></i></button
+        ><a class="pill big" id="made" href="#home" hidden>Done</a>
+      </div>
+    </main>
+
+    <main id="drone-scan" class="buy" hidden aria-label="Order a drone scan">
+      <div class="show">
+        <canvas
+          id="k-ship"
+          role="img"
+          aria-label="The drone over the place it will scan, then packed in its case with your address on the label"
+        ></canvas>
+      </div>
+      <form id="order" novalidate>
+        <div id="ask">
+          <h2>What should it scan?</h2>
+          <input
+            id="o-what"
+            type="text"
+            aria-label="What should it scan?"
+            placeholder="Name your space"
+            maxlength="40"
+            autocomplete="off"
+            enterkeyhint="next"
+            hidden
+          />
+        </div>
+        <div id="what" role="group" aria-label="What should it scan?"></div>
+        <div id="ship" role="group" aria-label="Where should it go?">
+          <label for="o-name"
+            >Name<input id="o-name" type="text" autocomplete="shipping name" /></label
+          ><label for="o-street"
+            >Address<input id="o-street" type="text" autocomplete="shipping street-address"
+          /></label>
+          <div class="tri">
+            <label for="o-city"
+              >City<input id="o-city" type="text" autocomplete="shipping address-level2" /></label
+            ><label for="o-state"
+              >State<input id="o-state" type="text" autocomplete="shipping address-level1" /></label
+            ><label for="o-zip"
+              >ZIP<input id="o-zip" type="text" autocomplete="shipping postal-code"
+            /></label>
+          </div>
+          <label for="o-mail">Email<input id="o-mail" type="email" autocomplete="email" /></label>
+        </div>
+        <div id="pay">
+          <p>Total<b>Price not set yet</b></p>
+          <button class="pill big" type="submit" id="next" disabled>Continue to payment</button>
+        </div>
+      </form>
+    </main>
+
+    <dialog id="pick" aria-label="Scan your space">
+      <button class="ico" id="shut" aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+      </button>
+      <div id="ways2">
+        <button id="by-phone">
+          <canvas id="k-hand" aria-hidden="true"></canvas
+          ><b
+            >Smartphone
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15M13 6l6 6-6 6" /></svg
+          ></b></button
+        ><button id="by-drone">
+          <canvas id="k-fly" aria-hidden="true"></canvas
+          ><b
+            >Drone
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15M13 6l6 6-6 6" /></svg
+          ></b>
+        </button>
+      </div>
+      <div id="code" hidden>
+        <h2>Scan with your phone</h2>
+        <svg id="qr" role="img" aria-label="QR code that opens the scanning page"></svg>
+      </div>
+      <button class="ico" id="again" aria-label="Back" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5" /></svg>
+      </button>
+    </dialog>
+
+    <main id="help-scan" class="help" hidden>
+      <div class="in">
+        <h1>Scan well</h1>
+        <div class="tabs" data-tabs></div>
+        <div class="tips">
+          <div class="tip">
+            <h3>Stay within 5 feet.</h3>
+            <div class="v">
+              <canvas
+                id="h-dist"
+                role="img"
+                aria-label="A phone at a changing distance from a bookshelf"
+              ></canvas>
+            </div>
+            <div class="c">
+              <input
+                type="range"
+                id="dist"
+                min="0.6"
+                max="3.4"
+                step="0.01"
+                value="1.3"
+                aria-label="Distance from the shelf"
+              /><output id="distout"></output>
+            </div>
+          </div>
+          <div class="tip">
+            <h3>Look straight on, then from three sides.</h3>
+            <div class="v">
+              <canvas
+                id="h-ang"
+                role="img"
+                aria-label="A chair seen from up to four sides"
+              ></canvas>
+            </div>
+            <div class="c"><div class="seg" id="ang"></div></div>
+          </div>
+          <div class="tip">
+            <h3>Move slowly.</h3>
+            <div class="v">
+              <div class="split">
+                <div>
+                  <canvas
+                    id="h-slow"
+                    role="img"
+                    aria-label="A sharp picture from a slow phone"
+                  ></canvas
+                  ><span class="good">Slow</span>
+                </div>
+                <div>
+                  <canvas
+                    id="h-fast"
+                    role="img"
+                    aria-label="A smeared picture from a fast phone"
+                  ></canvas
+                  ><span class="bad">Fast</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="tip">
+            <h3>Keep going until the grey is gone.</h3>
+            <div class="v">
+              <canvas
+                id="h-grey"
+                role="img"
+                aria-label="Grey parts of the place turning to colour as the phone covers them"
+              ></canvas>
+            </div>
+          </div>
+        </div>
+        <section style="padding-bottom: 60px">
+          <h2>Harder to scan</h2>
+          <ul class="hard" id="hard"></ul>
+        </section>
+      </div>
+    </main>
+
+    <main id="help-fix" class="help" hidden>
+      <div class="in">
+        <h1>Fix a scan</h1>
+        <div class="tabs" data-tabs></div>
+        <h2 style="font-size: clamp(28px, 3.4vw, 44px); margin-bottom: 26px">Where did it stop?</h2>
+        <div class="steps" id="steps"></div>
+        <div class="fix">
+          <div class="phone">
+            <div class="scr">
+              <img
+                src="/models/room.webp"
+                alt=""
+                style="width: 100%; height: 100%; object-fit: cover; filter: brightness(0.55)"
+              />
+              <div class="sheet">
+                <span>Living room</span>
+                <div class="bars" id="bars"></div>
+                <span class="st" id="st"></span>
+                <div class="btns" id="btns"></div>
+              </div>
+            </div>
+          </div>
+          <ol class="do" id="do"></ol>
+        </div>
+        <h2 style="font-size: clamp(28px, 3.4vw, 44px); margin-bottom: 26px">
+          Finished, but something’s off?
+        </h2>
+        <div class="look">
+          <div class="tip">
+            <h3>Grey or missing parts</h3>
+            <div class="v">
+              <canvas
+                id="f-hole"
+                role="img"
+                aria-label="A room with a grey unscanned area"
+              ></canvas>
+            </div>
+            <div class="c">Open the place, tap Scan and cover only those parts.</div>
+          </div>
+          <div class="tip">
+            <h3>Blurry</h3>
+            <div class="v">
+              <canvas id="f-blur" role="img" aria-label="A blurry part of the room"></canvas>
+            </div>
+            <div class="c">Scan that part again, closer and slower.</div>
+          </div>
+          <div class="tip">
+            <h3>Says Offline</h3>
+            <div class="v">
+              <svg viewBox="0 0 300 200" style="width: 100%; height: 100%" aria-hidden="true">
+                <rect
+                  x="112"
+                  y="24"
+                  width="76"
+                  height="152"
+                  rx="16"
+                  fill="#0e0f0f"
+                  stroke="#f5f4f0"
+                  stroke-width="4"
+                />
+                <circle cx="150" cy="96" r="20" fill="none" stroke="#f5f4f0" stroke-width="4" />
+                <rect x="142" y="88" width="16" height="16" rx="3" fill="#ff4d4d" />
+                <path
+                  d="M52 74a44 44 0 0 1 40 0M60 92a28 28 0 0 1 24 0M208 74a44 44 0 0 1 40 0M216 92a28 28 0 0 1 24 0"
+                  fill="none"
+                  stroke="#5a5f5d"
+                  stroke-width="6"
+                  stroke-linecap="round"
+                />
+                <path
+                  d="M48 112 96 60M204 112l48-52"
+                  stroke="#ff4d4d"
+                  stroke-width="6"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </div>
+            <div class="c">Keep scanning. It’s saved on your iPhone and uploads later.</div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <main id="help-delete" class="help" hidden>
+      <div class="in">
+        <h1>Delete a scan</h1>
+        <div class="tabs" data-tabs></div>
+        <div class="seg" id="del"></div>
+        <div class="where">
+          <div class="copy" id="onphone">
+            <svg viewBox="0 0 220 170" aria-hidden="true">
+              <rect
+                x="70"
+                y="6"
+                width="80"
+                height="158"
+                rx="16"
+                fill="#0e0f0f"
+                stroke="#f5f4f0"
+                stroke-width="4"
+              />
+              <path
+                d="M110 58 138 73v32l-28 15-28-15V73z"
+                fill="none"
+                stroke="#f5f4f0"
+                stroke-width="4"
+                stroke-linejoin="round"
+              />
+              <path d="M110 89 138 73v32l-28 15z" fill="#f5f4f0" /></svg
+            ><span>On your iPhone</span><em></em>
+          </div>
+          <div class="copy" id="oncloud">
+            <svg viewBox="0 0 220 170" aria-hidden="true">
+              <path
+                d="M58 136a36 36 0 0 1-2-72 54 54 0 0 1 104-10 41 41 0 0 1 4 82z"
+                fill="#0e0f0f"
+                stroke="#f5f4f0"
+                stroke-width="4"
+                stroke-linejoin="round"
+              />
+              <path
+                d="M110 62 134 75v28l-24 13-24-13V75z"
+                fill="none"
+                stroke="#f5f4f0"
+                stroke-width="4"
+                stroke-linejoin="round"
+              />
+              <path d="M110 89 134 75v28l-24 13z" fill="#f5f4f0" /></svg
+            ><span>Online</span><em></em>
+          </div>
+        </div>
+        <ol class="do" id="delsteps"></ol>
+      </div>
+    </main>
+
+    <footer>
+      <div class="in"><a href="#help-scan">Help</a><span data-name>Earthling</span></div>
+    </footer>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

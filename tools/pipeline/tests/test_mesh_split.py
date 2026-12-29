@@ -178,7 +178,7 @@ def test_together_the_two_containers_run_the_commands_one_did(
 
     filled: list[Path] = []
 
-    def fill(dense: Path, *_: object) -> dict[str, int]:
+    def fill(dense: Path, *_: object, **__: object) -> dict[str, int]:
         filled.append(dense)
         return {}
 
@@ -222,6 +222,14 @@ def test_together_the_two_containers_run_the_commands_one_did(
     ]
     done = [step["done"] for step in steps if step["phase"] == "mesh"]
     assert done == sorted(done) and done[0] == 2
+
+
+def test_every_surface_command_knows_when_there_is_no_gpu(tmp_path: Path) -> None:
+    """The areas and the retry in one piece are built from the same command."""
+    maps = context(tmp_path / "cpu", "textured_mesh_lods", {}, dmaps=tmp_path)
+    assert model_scan._surface(maps, "area0.mvs", 9)[-2:] == ["--cuda-device", "-2"]
+    alone = context(tmp_path / "gpu", "textured_mesh_lods", {})
+    assert "--cuda-device" not in model_scan._surface(alone, "area0.mvs", 9)
 
 
 def test_a_whole_split_build_through_the_code_the_containers_run(

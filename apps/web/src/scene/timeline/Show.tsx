@@ -1,10 +1,11 @@
-import { SlidersHorizontal } from "lucide-react";
+import { BellOff, SlidersHorizontal } from "lucide-react";
 import { usePopover } from "../usePopover";
 import { AlertRows } from "./AlertRows";
 import type { Alerts } from "./alerts";
 import { DeviceIcon, MarkIcon } from "./icons";
 import type { Lane } from "./lanes";
 import { rowsOf, type Mark } from "./marks";
+import { clock } from "./times";
 
 /** Choose what the line shows. */
 export function Show({
@@ -21,6 +22,10 @@ export function Show({
   show: (id: string, on: boolean) => void;
 }) {
   const { ref, open, setOpen } = usePopover<HTMLDivElement>();
+  const paused =
+    alerts.pausedUntil !== null && alerts.list.length > 0
+      ? "Alerts paused until " + clock(alerts.pausedUntil)
+      : undefined;
   const items = [
     ...rowsOf(marks, []).map((r) => ({
       id: r.id,
@@ -39,11 +44,16 @@ export function Show({
     <div className="line-show" ref={ref}>
       <button
         aria-label="What the line shows"
-        title="What the line shows"
+        title={paused ?? "What the line shows"}
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
         <SlidersHorizontal />
+        {paused && (
+          <i role="img" aria-label={paused}>
+            <BellOff />
+          </i>
+        )}
       </button>
       {open && (
         <div className="line-menu" role="group" aria-label="What the line shows">

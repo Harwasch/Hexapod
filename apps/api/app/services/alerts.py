@@ -6,7 +6,8 @@ them, and each one that did becomes a scene event of kind `alert`. The stills ar
 stored: they live for the length of one request.
 
 Nothing is sent unless LIVE_ALERTS allows the place and it has an alert. A daily cap per
-place bounds the cost of a camera whose view never rests.
+place bounds the cost of a camera whose view never rests, and app/services/alert_spend.py
+the cost of all places together.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import utcnow
 from app.models.scene import AlertChecks, Scene, SceneAlert, SceneEvent
 from app.schemas import scene as s
+from app.services import alert_spend
 from app.services.errors import InvalidInputError
 
 if TYPE_CHECKING:
@@ -114,13 +116,24 @@ def used(db: Session, scene_id: UUID, now: datetime | None = None) -> int:
     return row.checks if row else 0
 
 
+def paused_until(db: Session, settings: Settings, place: Scene) -> datetime | None:
+    """When checks start again, if the place's or everyone's daily limit is used up."""
+    now = utcnow()
+    if not allowed(settings, place) or (
+        used(db, place.id, now) < settings.alerts_daily_checks
+        and alert_spend.left(db, settings, now)
+    ):
+        return None
+    return alert_spend.renews(now)
+
+
 def watching(db: Session, settings: Settings, place: Scene) -> bool:
     """Whether the cameras should send stills now (the roster's X-Live-Alerts)."""
     return (
         allowed(settings, place)
         and db.scalar(select(SceneAlert.id).where(SceneAlert.scene_id == place.id).limit(1))
         is not None
-        and used(db, place.id) < settings.alerts_daily_checks
+        and paused_until(db, settings, place) is None
     )
 
 
@@ -160,22 +173,28 @@ def jpeg(frame: s.AlertFrame) -> str:
     return frame.jpeg_base64
 
 
+@dataclass(frozen=True)
+class Answer:
+    #: Each alert that happened, with the time of the first still that shows it.
+    hits: list[tuple[Wanted, datetime]]
+    #: What it cost, in millionths of a dollar.
+    micros: int
+
+
 class Checker:
     def __init__(self, settings: Settings, client: anthropic.Anthropic | None = None) -> None:
         self.model = settings.alerts_model
         if client is None:
             import anthropic  # deferred: see the TYPE_CHECKING import at the top
 
-            # A late answer is worth little, and the next change brings new stills.
+            # A late answer is worth little, and the next change brings new stills. No retry
+            # here: it could be billed twice while the day's spending counts one.
             client = anthropic.Anthropic(
-                api_key=settings.anthropic_api_key, timeout=30.0, max_retries=1
+                api_key=settings.anthropic_api_key, timeout=30.0, max_retries=0
             )
         self.client = client
 
-    def check(
-        self, wanted: Sequence[Wanted], frames: Sequence[s.AlertFrame]
-    ) -> list[tuple[Wanted, datetime]]:
-        """Which alerts happened, each with the time of the first still that shows it."""
+    def check(self, wanted: Sequence[Wanted], frames: Sequence[s.AlertFrame]) -> Answer:
         import anthropic  # for its exception types; already loaded once a client exists
 
         start = frames[0].at
@@ -223,4 +242,7 @@ class Checker:
             if 1 <= hit.alert <= len(wanted) and 1 <= hit.still <= len(frames):
                 alert = wanted[hit.alert - 1]
                 found.setdefault(alert.id, (alert, frames[hit.still - 1].at))
-        return list(found.values())
+        spent = alert_spend.cost(
+            self.model, response.usage.input_tokens, response.usage.output_tokens
+        )
+        return Answer(list(found.values()), spent)

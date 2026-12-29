@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -17,10 +19,14 @@ import focus_region
 import lidar_surface
 import live
 import live_payload
+import surface_areas
 from contracts import StageContext, StageOutcome
 
 #: An optional input of the mesh stage: OpenMVS depth maps, already estimated.
 DMAPS = "dmaps"
+#: In the work directory while `high.ply` is a surface joined from areas.
+JOINED = "joined-from-areas"
+
 #: What TextureMesh paints where no photo looked, instead of its bright orange: 0x808080.
 EMPTY_COLOR = "8421504"
 
@@ -190,7 +196,9 @@ def openmvs(
     - `point_spacing`: pixels between the points ReconstructMesh keeps (OpenMVS keeps 2.5).
       Its time grows with their number, and a surface of `surface_triangles` cannot show
       them all;
-    - `refine: false`: skip RefineMesh, the slowest step for the least visible gain.
+    - `refine: false`: skip RefineMesh, the slowest step for the least visible gain;
+    - `areas`: a power of two; ReconstructMesh that many times side by side, each on its own
+      part of the scan (`surface_areas.py`). Not with a focus or RefineMesh.
 
     `surface: lidar` is the quick build: no photo depth and no GPU, the surface comes from
     the phone's LiDAR (`lidar_surface.py`) and only the texture is made here.
@@ -205,7 +213,6 @@ def openmvs(
     threads = str(int(ctx.param("threads", 4)))
     ceiling = int(ctx.param("surface_triangles", 0))
     refine = bool(ctx.param("refine", True))
-    spacing = ctx.param("point_spacing")
     fill = bool(ctx.param("fill_lidar", False)) and ctx.has_input(fill_depth.LIDAR)
     given = ctx.has_input(DMAPS)
     if given and (refine or focus is not None):
@@ -231,18 +238,10 @@ def openmvs(
         # Saved depth maps are loaded, not estimated again, and must not be filtered a
         # second time: the filter would compare filled pixels with their own neighbours.
         mesh.append([*densify, "--geometric-iters", "0", "--postprocess-dmaps", "0"])
+    surface = _surface(ctx, "surface.mvs", ceiling)
+    areas = 1 if near or refine else int(ctx.param("areas", 1))
     if not quick:
-        mesh.append(
-            [
-                "ReconstructMesh",
-                "dense.mvs",
-                "-o",
-                "surface.mvs",
-                *(["--target-face-num", str(ceiling)] if ceiling else []),
-                *(["--min-point-distance", str(float(spacing))] if spacing else []),
-                *no_gpu(ctx),
-            ]
-        )
+        mesh.append(surface)
     if refine and not quick:
         mesh.append(
             [
@@ -269,12 +268,16 @@ def openmvs(
         else:
             # The depth maps came first, so the repeated undistortion is not a step back.
             _progress(ctx, "mesh", max(index, estimated) if given else index, len(mesh))
+            if command is surface and areas > 1 and _in_areas(ctx, areas, ceiling):
+                continue
             ctx.run(command if index == 0 else [*command, "--max-threads", threads])
             if index == 0:
                 _say_no_points(dense / "sparse")
         if fill and index == estimated:
             with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
-                report = fill_depth.fill(dense, ctx.input("poses"), lidar, measured)
+                report = fill_depth.fill(
+                    dense, ctx.input("poses"), lidar, measured, threads=int(threads)
+                )
             ctx.log(f"lidar fill: {json.dumps(report)}")
     if quick:
         built = lidar_surface.build(
@@ -289,7 +292,8 @@ def openmvs(
     elif not refine:
         (dense / "surface.ply").replace(dense / "high.ply")
     _progress(ctx, "texture")
-    ctx.run(
+    texture(
+        ctx,
         [
             "TextureMesh",
             "dense.mvs",
@@ -308,9 +312,74 @@ def openmvs(
             *no_gpu(ctx),
             "--max-threads",
             threads,
-        ]
+        ],
     )
     return ctx.work_dir / "atlas.obj"
+
+
+def _surface(ctx: StageContext, target: str, ceiling: int) -> list[str]:
+    spacing = ctx.param("point_spacing")
+    return [
+        "ReconstructMesh",
+        "dense.mvs",
+        "-o",
+        target,
+        *(["--target-face-num", str(ceiling)] if ceiling else []),
+        *(["--min-point-distance", str(float(spacing))] if spacing else []),
+        *no_gpu(ctx),
+    ]
+
+
+def texture(ctx: StageContext, command: list[str]) -> None:
+    """Run TextureMesh. It aborts on some surfaces: one joined from areas is then built again
+    in one piece, because the photo depth it comes from is the part that was paid for."""
+    joined = ctx.work_dir / JOINED
+    try:
+        ctx.run(command)
+    except subprocess.CalledProcessError as error:
+        if not joined.exists():
+            raise
+        ctx.log(f"areas: TextureMesh refused the joined surface ({error.returncode})")
+        joined.unlink()
+        whole = _surface(ctx, "surface.mvs", int(ctx.param("surface_triangles", 0)))
+        ctx.run([*whole, "--max-threads", str(int(ctx.param("threads", 4)))])
+        (ctx.work_dir / "surface.ply").replace(ctx.work_dir / "high.ply")
+        ctx.run(command)
+
+
+def _in_areas(ctx: StageContext, count: int, ceiling: int) -> bool:
+    """`surface.ply` built in `count` areas at once; False when it has to be built whole."""
+    dense = ctx.work_dir
+
+    def one(number: int, triangles: int, threads: int) -> None:
+        command = _surface(ctx, f"area{number}.mvs", triangles)
+        region = ["--import-roi-file", f"area{number}.txt", "--integrate-only-roi", "1"]
+        ctx.run([*command, *region, "--max-threads", str(threads)])
+
+    try:
+        count = surface_areas.affordable(count, dense / "dense.ply")
+        if count == 1:
+            ctx.log("areas: the point cloud is too big to read more than once")
+            return False
+        points = surface_areas.sample(dense)
+        boxes = surface_areas.areas(points, count)
+        for number, box in enumerate(boxes):
+            (dense / f"area{number}.txt").write_text(surface_areas.region(box, points))
+        triangles = [int(ceiling * share) for share in surface_areas.shares(boxes, points)]
+        threads = max(1, int(ctx.param("threads", 4)) // len(boxes))
+        with ThreadPoolExecutor(len(boxes)) as pool:
+            list(pool.map(one, range(len(boxes)), triangles, [threads] * len(boxes)))
+        pieces = [(dense / f"area{number}.ply", box) for number, box in enumerate(boxes)]
+        surface_areas.join(pieces, dense / "surface.ply")
+        faces = surface_areas.tidy(dense / "surface.ply")
+    except Exception as error:
+        # Whatever it was, an area with nothing in it for one: the depth is paid for, and
+        # the surface in one piece needs none of this.
+        ctx.log(f"areas: not possible here, building in one piece: {error!r}"[:500])
+        return False
+    (dense / JOINED).touch()
+    ctx.log(f"areas: {faces} triangles from {len(boxes)}")
+    return True
 
 
 def _say_no_points(sparse: Path) -> None:

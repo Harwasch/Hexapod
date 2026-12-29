@@ -1,0 +1,22 @@
+{
+  "name": "@twin/home",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The public home page: a static site of its own, separate from the web app.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "uqr": "^0.1.2"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.63.0",
+    "vite": "^8.3.0",
+    "vitest": "^5.0.0"
+  }
+}

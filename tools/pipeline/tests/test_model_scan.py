@@ -118,7 +118,7 @@ def test_fast_surface_is_capped_as_built_and_fills_holes_before_fusing(
             if argv[0] == "ReconstructMesh":
                 (tmp_path / "surface.ply").write_text("surface")
 
-    def fill(*_: Any) -> dict[str, float]:
+    def fill(*_: Any, threads: int = 1) -> dict[str, float]:
         steps.append(["fill"])
         return {}
 
@@ -151,6 +151,112 @@ def test_fast_surface_is_capped_as_built_and_fills_holes_before_fusing(
     assert [step[0] for step in steps].count("DensifyPointCloud") == 1
     refine = steps[4]
     assert refine[0] == "RefineMesh" and refine[refine.index("--max-face-area") + 1] == "0"
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_surface_is_built_in_areas_or_whole_when_an_area_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    import subprocess
+
+    import numpy as np
+
+    import lidar_surface
+    import surface_areas
+
+    square = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], np.float32)
+    points = np.random.default_rng(1).uniform(size=(4000, 3)) * [1, 1, 0.01]
+    monkeypatch.setattr(surface_areas, "sample", lambda _: points)
+    (tmp_path / "dense.ply").write_bytes(b"points")
+    steps: list[list[str]] = []
+    lines: list[str] = []
+    params: dict[str, Any] = {"areas": 4, "surface_triangles": 1000, "refine": False, "threads": 8}
+
+    class Stub:
+        work_dir = tmp_path
+        attempt = 1
+
+        def log(self, message: str) -> None:
+            lines.append(message)
+
+        def has_input(self, _: str) -> bool:
+            return False
+
+        def input(self, name: str) -> Path:
+            return tmp_path / name
+
+        def param(self, name: str, default: Any = None) -> Any:
+            return params.get(name, default)
+
+        def run(self, argv: list[str]) -> None:
+            steps.append(argv)
+            if argv[0] != "ReconstructMesh":
+                return
+            target = (tmp_path / argv[3]).with_suffix(".ply")
+            if fails and target.name == "area2.ply":
+                raise subprocess.CalledProcessError(1, argv)
+            lidar_surface.write_ply(target, square, np.array([[0, 1, 2], [0, 2, 3]], np.int32))
+
+    model_scan.openmvs(cast(StageContext, Stub()))
+    surfaces = [step for step in steps if step[0] == "ReconstructMesh"]
+    given = [int(step[step.index("--target-face-num") + 1]) for step in surfaces]
+    assert 990 < sum(given[:4]) <= 1000
+    parts = [step for step in surfaces if "--integrate-only-roi" in step]
+    assert sorted(step[3] for step in parts) == [f"area{n}.mvs" for n in range(4)]
+    for step in parts:
+        assert step[step.index("--max-threads") + 1] == "2"
+        assert (tmp_path / step[step.index("--import-roi-file") + 1]).exists()
+    assert len(surfaces) == 4 + fails
+    assert any("one piece" in line for line in lines) == fails
+    assert steps[-1][0] == "TextureMesh"
+    assert (tmp_path / "high.ply").exists()
+
+    # Nor when every area would read a cloud that fills the machine.
+    monkeypatch.setattr(surface_areas, "MEMORY_BYTES", 6)
+    steps.clear()
+    model_scan.openmvs(cast(StageContext, Stub()))
+    assert not [step for step in steps if "--integrate-only-roi" in step]
+    monkeypatch.undo()
+
+    # RefineMesh wants the whole surface.
+    params["refine"] = True
+    steps.clear()
+    model_scan.openmvs(cast(StageContext, Stub()))
+    assert not [step for step in steps if "--integrate-only-roi" in step]
+
+
+def test_a_joined_surface_the_texture_step_refuses_is_built_whole(tmp_path: Path) -> None:
+    import subprocess
+
+    steps: list[str] = []
+
+    class Stub:
+        work_dir = tmp_path
+
+        def log(self, _: str) -> None:
+            pass
+
+        def has_input(self, _: str) -> bool:
+            return False
+
+        def param(self, _: str, default: Any = None) -> Any:
+            return default
+
+        def run(self, argv: list[str]) -> None:
+            steps.append(argv[0])
+            if argv[0] == "ReconstructMesh":
+                (tmp_path / "surface.ply").write_text("whole")
+            elif (tmp_path / "high.ply").read_text() != "whole":
+                raise subprocess.CalledProcessError(134, argv)
+
+    ctx = cast(StageContext, Stub())
+    (tmp_path / "high.ply").write_text("joined")
+    with pytest.raises(subprocess.CalledProcessError):
+        model_scan.texture(ctx, ["TextureMesh"])
+    (tmp_path / model_scan.JOINED).touch()
+    model_scan.texture(ctx, ["TextureMesh"])
+    assert steps == ["TextureMesh", "TextureMesh", "ReconstructMesh", "TextureMesh"]
+    assert not (tmp_path / model_scan.JOINED).exists()
 
 
 def test_mesh_reports_real_commands_and_publishes_native_glb(

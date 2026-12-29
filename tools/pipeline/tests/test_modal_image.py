@@ -156,16 +156,28 @@ def test_gpu_functions_reserve_cpu_and_size_their_thread_pools_to_it() -> None:
     """A GPU function with no `cpu=` is reserved 0.125 of a core, and the trainer is fed
     by CPU: every GPU function (the fallback lists too) reserves cores and memory, and
     the image caps the thread pools that would otherwise size themselves to the host."""
+    from modal_adapter import MESH_CPU_RESERVATION
+
     values = _constants("GPU_CPU_CORES", "GPU_MEMORY_MIB")
     cores, memory = float(str(values["GPU_CPU_CORES"])), int(str(values["GPU_MEMORY_MIB"]))
     assert cores >= 2.0 and memory >= 4096
     source = APP.read_text(encoding="utf-8")
     assert source.count("cpu=GPU_CPU_CORES") == 2
     assert source.count("cpu=(GPU_CPU_CORES, 8)") == 3
-    assert source.count("memory=GPU_MEMORY_MIB") == 5
+    # The depth function alone; the two that build surfaces read the point cloud four times.
+    assert source.count("memory=GPU_MEMORY_MIB") == 3
+    assert source.count("memory=MESH_MEMORY_MIB") == 2
+    assert (cores, _constants("MESH_MEMORY_MIB")["MESH_MEMORY_MIB"]) == MESH_CPU_RESERVATION
     assert "**THREAD_ENV" in source
     for variable in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         assert f'"{variable}": "{int(2 * cores)}"' in source
+
+
+def test_the_mesh_machine_holds_what_the_areas_may_use() -> None:
+    import surface_areas
+
+    reserved = int(str(_constants("MESH_MEMORY_MIB")["MESH_MEMORY_MIB"])) * 2**20
+    assert 0.8 * reserved >= surface_areas.MEMORY_BYTES
 
 
 def test_the_reservation_that_is_priced_is_the_one_that_is_deployed() -> None:

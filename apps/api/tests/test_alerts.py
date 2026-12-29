@@ -18,9 +18,9 @@ from sqlalchemy.orm import Session
 from app.api.v1.alerts import checker
 from app.config import Settings, get_settings
 from app.models.account import Account
-from app.models.scene import AlertChecks, Scene, SceneAlert, SceneEvent, Sensor
+from app.models.scene import AlertChecks, AlertSpend, Scene, SceneAlert, SceneEvent, Sensor
 from app.schemas import scene as s
-from app.services import alerts
+from app.services import alert_spend, alerts
 
 T0 = datetime(2026, 12, 28, 12, tzinfo=UTC)
 STILL = base64.b64encode(b"\xff\xd8\xff\xe0still").decode()
@@ -43,11 +43,11 @@ class Fake:
 
     def check(
         self, wanted: Sequence[alerts.Wanted], frames: Sequence[s.AlertFrame]
-    ) -> list[tuple[alerts.Wanted, datetime]]:
+    ) -> alerts.Answer:
         self.asked.append(list(wanted))
         if self.meanwhile:
             self.meanwhile()
-        return [(a, frames[1].at) for a in wanted if a.text in self.happens]
+        return alerts.Answer([(a, frames[1].at) for a in wanted if a.text in self.happens], 600)
 
 
 @pytest.fixture
@@ -232,6 +232,62 @@ def test_the_daily_cap_stops_checks_and_the_cameras(
     assert client.get(place + "/sensors").headers["X-Live-Alerts"] == "off"
 
 
+def test_one_spending_limit_for_all_places_together(
+    client: TestClient,
+    db: Session,
+    room: tuple[str, str],
+    on: None,
+    ask: Fake,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    place, camera = room
+    other = Scene(name="Garage")
+    db.add(other)
+    db.flush()
+    garage = Sensor(scene_id=other.id, name="Garage", kind="tapo", simulated=False)
+    db.add(garage)
+    db.commit()
+    second = f"/api/v1/scenes/{other.id}"
+    for path in (place, second):
+        client.post(path + "/alerts", json={"text": "The door opened"})
+    # Room for one check to set aside its most while the first one's real cost stands.
+    monkeypatch.setattr(alert_spend, "cap", lambda _: alert_spend.RESERVE + 600)
+    assert client.get(second + "/alerts").json()["pausedUntil"] is None
+    body = {"sensorId": camera, "frames": stills()}
+    assert client.post(place + "/alerts/check", json=body).status_code == 200
+    assert db.scalars(select(AlertSpend.micros)).all() == [600]
+    body["sensorId"] = str(garage.id)
+    assert client.post(second + "/alerts/check", json=body).status_code == 200
+    # The two cost 1,200: a third could pass the limit, in either place.
+    assert client.post(second + "/alerts/check", json=body).status_code == 429
+    assert len(ask.asked) == 2
+    for path in (place, second):
+        assert client.get(path + "/sensors").headers["X-Live-Alerts"] == "off"
+        until = datetime.fromisoformat(client.get(path + "/alerts").json()["pausedUntil"])
+        assert until == alert_spend.renews(datetime.now(UTC))
+    # A refused check is not one of the place's day either.
+    assert sorted(db.scalars(select(AlertChecks.checks))) == [1, 1]
+
+
+def test_a_failed_check_counts_as_the_most_it_could_have_cost(
+    client: TestClient, db: Session, room: tuple[str, str], on: None, ask: Fake
+) -> None:
+    place, camera = room
+    client.post(place + "/alerts", json={"text": "The door opened"})
+
+    def fail() -> None:
+        raise alerts.CheckError
+
+    ask.meanwhile = fail
+    body = {"sensorId": camera, "frames": stills()}
+    assert client.post(place + "/alerts/check", json=body).status_code == 503
+    assert db.scalars(select(AlertSpend.micros)).all() == [alert_spend.RESERVE]
+
+
+def test_a_model_without_a_price_is_never_free() -> None:
+    assert alert_spend.cost("claude-next", 1000, 0) == 10_000
+
+
 def test_only_the_check_can_mark_an_alert(client: TestClient, room: tuple[str, str]) -> None:
     place, _ = room
     event = {"kind": "alert", "elementRefs": [], "payload": {}, "time": T0.isoformat()}
@@ -246,14 +302,20 @@ WANTED = [alerts.Wanted(uuid.uuid4(), "The door opened", 12.4), alerts.Wanted(uu
 def asked(**answer: Any) -> tuple[alerts.Checker, Mock]:
     client = Mock()
     client.messages.parse.return_value = SimpleNamespace(
-        **{"stop_reason": "end_turn", "parsed_output": alerts.ModelHits(hits=[]), **answer}
+        **{
+            "stop_reason": "end_turn",
+            "parsed_output": alerts.ModelHits(hits=[]),
+            "usage": SimpleNamespace(input_tokens=5000, output_tokens=200),
+            **answer,
+        }
     )
     return alerts.Checker(get_settings(), client), client.messages.parse
 
 
 def test_the_question_has_the_stills_in_order_and_every_alert() -> None:
     check, parse = asked()
-    assert check.check(WANTED, FRAMES) == []
+    # 5,000 tokens in at $0.10 and 200 out at $0.50 per million: $0.0006.
+    assert check.check(WANTED, FRAMES) == alerts.Answer([], 600)
     call = parse.call_args.kwargs
     assert call["model"] == "claude-haiku-5-5"
     parts = call["messages"][0]["content"]
@@ -273,7 +335,7 @@ def test_made_up_numbers_and_repeats_are_not_hits() -> None:
     pairs = [(2, 3), (2, 1), (0, 1), (3, 1), (1, 9)]
     hits = alerts.ModelHits(hits=[alerts.ModelHit(alert=a, still=f) for a, f in pairs])
     check, _ = asked(parsed_output=hits)
-    assert check.check(WANTED, FRAMES) == [(WANTED[1], FRAMES[2].at)]
+    assert check.check(WANTED, FRAMES).hits == [(WANTED[1], FRAMES[2].at)]
 
 
 @pytest.mark.parametrize("reason", ["refusal", "max_tokens"])

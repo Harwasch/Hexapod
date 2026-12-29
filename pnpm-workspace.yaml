@@ -1,5 +1,6 @@
 packages:
   - apps/web
+  - apps/home
   - packages/*
 patchedDependencies:
   "@cesium/engine@26.3.0": patches/@cesium__engine@26.3.0.patch
