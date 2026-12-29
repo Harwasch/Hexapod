@@ -1,9 +1,11 @@
 import asyncio
+import base64
 import io
 import json
 import traceback
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -61,6 +63,16 @@ class Server:
         self.upload_status = 200
         self.download_status = 200
         self.delete_status = 204
+        self.mutations: list[tuple[str, float]] = []
+        self.now = 0.0
+        self.refuse_once: set[str] = set()
+        self.inline_count = 0
+        self.hold_asset = ""
+        self.first_ready = False
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.bad_asset = ""
+        self.first_id = "asset_0"
         self.polls = 0
         self.cancelled = False
         self.pending = False
@@ -105,6 +117,8 @@ class Server:
                 with Image.open(io.BytesIO(raw), formats=["PNG"]) as image:
                     assert not image.info
                     image.load()
+                if "put" in self.refuse_once:
+                    return self.rate_limit("put")
                 self.inputs[key] = raw
                 return web.Response(status=self.upload_status)
             assert req.method == "GET" and req.path == "/result" and not raw
@@ -120,6 +134,8 @@ class Server:
         path = req.path.removeprefix("/api/v2/")
         if req.method == "DELETE":
             assert not raw and path.startswith("assets/")
+            if "delete" in self.refuse_once and path == "assets/asset_0":
+                return self.rate_limit("delete")
             self.deleted.append(path.split("/")[1])
             return web.Response(status=self.delete_status)
         if req.method == "GET":
@@ -136,11 +152,31 @@ class Server:
             "atlasGenerate": "AtlasGenerateRequest",
         }[path.split(":")[-1]]
         Draft202012Validator({**SCHEMA, "$ref": "#/$defs/" + name}).validate(body)
+        if name in self.refuse_once:
+            return self.rate_limit(name)
         if path == "assets":
             assert body["asset"]["displayName"] in ("image.png", "depth.png")
-            key = f"asset_{len(self.created)}"
+            key = f"asset_{len(self.created)}" if self.created else self.first_id
+            state = "CREATED"
+            if "base64" in body["asset"]:
+                assert self.first_ready
+                if "inline" in self.refuse_once:
+                    return self.rate_limit("inline")
+                data = base64.b64decode(body["asset"]["base64"], validate=True)
+                assert len(data) < 10 * 1024**2
+                with Image.open(io.BytesIO(data), formats=["PNG"]) as image:
+                    assert not image.info
+                    image.load()
+                self.inputs[key] = data
+                self.inline_count += 1
+                state = "READY"
             self.created.append(key)
-            return web.json_response({"id": key, "state": "CREATED", "transient": self.transient})
+            if key == self.hold_asset:
+                self.started.set()
+                await self.release.wait()
+            return web.json_response(
+                {"id": key, "state": state, "transient": self.transient and key != self.bad_asset}
+            )
         if path.startswith("assets/"):
             key, action = path.split("/")[1].split(":")
             assert key in self.created
@@ -154,6 +190,8 @@ class Server:
                     }
                 )
             assert action == "completeUpload" and key in self.inputs
+            if key == self.first_id:
+                self.first_ready = True
             return web.json_response({"id": key, "state": "READY", "transient": self.transient})
         if path == "operations/op_1:cancel":
             self.cancelled = True
@@ -183,12 +221,32 @@ class Server:
         op = {"id": "op_1", "done": False} if self.pending else self.terminal()
         return web.json_response(op, status=201)
 
+    def rate_limit(self, action):
+        self.refuse_once.remove(action)
+        return web.json_response(
+            {"code": "RATE_LIMIT_EXCEEDED"}, status=429, headers={"Retry-After": "2"}
+        )
+
 
 @pytest.fixture
 async def server(monkeypatch):
     monkeypatch.setenv("WORLDLABS_API_KEY", SECRET)
     monkeypatch.setenv("ATLAS_USD_PER_PICTURE", "0.012")
     fake = Server()
+    request = aiohttp.ClientSession.request
+
+    def observe(session, method, url, **kwargs):
+        if method != "GET":
+            fake.mutations.append((method + " " + str(url).split("/")[-1], fake.now))
+        return request(session, method, url, **kwargs)
+
+    async def advance(seconds):
+        fake.now += seconds
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(aiohttp.ClientSession, "request", observe)
+    monkeypatch.setattr(atlas, "monotonic", lambda: fake.now)
+    monkeypatch.setattr(atlas, "sleep", advance)
     # Exercise aiohttp's HTTP parser and serializer without opening a socket.
     loop = asyncio.get_running_loop()
     server = web.Server(fake.handle, access_log=None, tcp_keepalive=False)
@@ -381,6 +439,7 @@ async def test_library_refused_before_sending_bytes(server):
         await adapter().draw(scene())
     assert exc.value.reason == "purge_precondition_failed"
     assert not server.inputs and not server.submits and server.deleted == server.created
+    assert [name for name, _ in server.mutations] == ["POST assets", "DELETE asset_0"]
 
 
 async def test_partial_upload_failure(server, caplog):
@@ -394,12 +453,11 @@ async def test_partial_upload_failure(server, caplog):
 
 
 @pytest.mark.parametrize("status", [429, 500, 503, 504])
-async def test_same_key_same_bytes_and_retry_after(server, monkeypatch, status):
+async def test_same_key_same_bytes_and_retry_after(server, status):
     server.statuses = [status]
-    sleep = AsyncMock()
-    monkeypatch.setattr(atlas.asyncio, "sleep", sleep)
     await adapter().draw(scene())
-    assert sleep.await_args_list[0].args[0] >= 7
+    attempts = [t for path, t in server.mutations if "atlasGenerate" in path]
+    assert attempts[1] - attempts[0] >= 7
     assert len(server.submits) == 2 and server.submits[0] == server.submits[1]
     assert server.polls == 0 and sorted(server.deleted) == [*server.created, "asset_result"]
 
@@ -506,3 +564,132 @@ async def test_deadline_before_work(server):
     with pytest.raises(DrawError, match="timeout") as exc:
         await adapter(-1).draw(scene())
     assert not exc.value.billed and not server.created
+
+
+async def test_full_context_pacing_and_order(server):
+    bundle = scene()
+    photo = bundle.photos[0]
+    photos = [replace(photo, rgb=photo.rgb + i, depth=photo.depth * (i + 1)) for i in range(16)]
+    await adapter().draw(replace(bundle, photos=photos))
+    assert server.inline_count == 31 and list(server.sizes) == ["asset_0"]
+    # 34 asset API calls, one signed PUT, one submission, 33 deletes.
+    assert len(server.mutations) == 69
+    times = [t for _, t in server.mutations]
+    assert all(b - a > 0.1 for a, b in pairwise(times))
+    frames = json.loads(server.submits[0][1])["contextFrames"]
+    for frame, photo in zip(frames, photos, strict=True):
+        rgb = server.inputs[frame["imageAsset"]["assetId"]]
+        np.testing.assert_array_equal(np.asarray(Image.open(io.BytesIO(rgb))), photo.rgb)
+        assert frame["depth"]["zMax"] == float(photo.depth.max())
+    assert sorted(server.deleted) == sorted([*server.created, "asset_result"])
+
+
+@pytest.mark.parametrize(
+    ("action", "mutation"),
+    [
+        ("Create", "POST assets"),
+        ("CreateUploadUrl", "POST asset_0:createUploadUrl"),
+        ("put", "PUT asset_0?sig=a%2Fb"),
+        ("CompleteUpload", "POST asset_0:completeUpload"),
+        ("inline", "POST assets"),
+        ("delete", "DELETE asset_0"),
+    ],
+)
+async def test_refused_mutations_retry_after(server, action, mutation):
+    server.refuse_once.add(action)
+    await adapter().draw(scene())
+    assert not server.refuse_once
+    assert len(server.created) == 2
+    assert sorted(server.deleted) == [*server.created, "asset_result"]
+    attempts = [t for path, t in server.mutations if path == mutation]
+    if action == "inline":
+        attempts = attempts[1:]
+    assert attempts[1] - attempts[0] >= 2
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "count"),
+    [
+        (429, "RATE_LIMIT_EXCEEDED", 3),
+        (429, "CONCURRENCY_CONFLICT", 1),
+        (503, "", 1),
+    ],
+)
+async def test_inline_retry_budget(server, monkeypatch, status, code, count):
+    route = server.route
+
+    async def fail_inline(req):
+        if req.path == "/api/v2/assets" and server.first_ready:
+            Draft202012Validator({**SCHEMA, "$ref": "#/$defs/Create"}).validate(await req.json())
+            return web.json_response({"code": code}, status=status)
+        return await route(req)
+
+    monkeypatch.setattr(server, "route", fail_inline)
+    with pytest.raises(AtlasError, match="unavailable"):
+        await adapter().draw(scene())
+    assert sum(path == "POST assets" for path, _ in server.mutations) == 1 + count
+    assert not server.submits and server.deleted == server.created
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_parallel_upload_drains_before_cleanup(server, cancel):
+    bundle = scene()
+    server.hold_asset = "asset_1"
+    if not cancel:
+        server.bad_asset = "asset_2"
+    task = asyncio.create_task(adapter().draw(replace(bundle, photos=list(bundle.photos) * 8)))
+    try:
+        async with asyncio.timeout(2):
+            await server.started.wait()
+            while "asset_2" not in server.created:
+                await asyncio.sleep(0)
+            if cancel:
+                task.cancel()
+            assert not server.deleted
+    finally:
+        server.release.set()
+        with pytest.raises(asyncio.CancelledError if cancel else AtlasError):
+            await task
+    assert not server.submits
+    assert sorted(server.deleted) == sorted(server.created)
+
+
+async def test_first_id_recorded_before_validation(server):
+    server.first_id = "asset.unexpected"
+    with pytest.raises(AtlasError):
+        await adapter().draw(scene())
+    assert server.deleted == [server.first_id] and not server.inputs
+
+
+async def test_inline_limit_is_exclusive(server, monkeypatch):
+    depth, _, _ = encode_depth(scene().photos[0].depth)
+    monkeypatch.setattr(atlas, "_INLINE_LIMIT", len(depth))
+    await adapter().draw(scene())
+    assert list(server.sizes) == ["asset_0", "asset_1"] and not server.inline_count
+
+
+async def test_cancel_during_first_create(server):
+    server.hold_asset = server.first_id
+    task = asyncio.create_task(adapter().draw(scene()))
+    async with asyncio.timeout(2):
+        await server.started.wait()
+        task.cancel()
+        server.release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert server.deleted == [server.first_id] and not server.inputs
+
+
+async def test_cleanup_does_not_retry_beyond_deadline(server, monkeypatch, caplog):
+    server.refuse_once.add("delete")
+    model = adapter()
+
+    async def expire(attempt, retry_after):
+        assert retry_after == "2"
+        model._deadline = datetime.now(UTC) - timedelta(seconds=1)
+
+    monkeypatch.setattr(atlas, "_backoff", expire)
+    await model.draw(scene())
+    assert sum(path == "DELETE asset_0" for path, _ in server.mutations) == 1
+    assert sorted(server.deleted) == ["asset_1", "asset_result"]
+    assert "deletion unconfirmed" in caplog.text

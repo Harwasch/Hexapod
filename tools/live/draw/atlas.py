@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -12,21 +13,27 @@ import os
 import random
 import re
 import time
+from asyncio import sleep
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from time import monotonic
+from urllib.parse import quote
 from uuid import UUID
+from weakref import WeakKeyDictionary
 
 import aiohttp
 import numpy as np
 from PIL import Image
 from yarl import URL
 
-from .contract import TARGET, Camera, DrawBundle, DrawError, ErrorCode, Model, Picture
+from .contract import TARGET, Camera, ContextPhoto, DrawBundle, DrawError, ErrorCode, Model, Picture
 
 _API = "https://api.atlas.worldlabs.ai/api/v2"
 _SUBMIT = "/tasks:atlasGenerate?wait=true"
 # Atlas wants content only. Keeping this wording unchanged permits completion at submission.
 _PROMPT = "A photographic scene with natural colors and realistic textures."
+_INLINE_LIMIT = 10 * 1024**2  # Strictly smaller, measured before base64 encoding.
+_NEXT_MUTATION: WeakKeyDictionary[asyncio.AbstractEventLoop, float] = WeakKeyDictionary()
 _RETRY = {429, 500, 503, 504}
 _RESPONSE_ERRORS = (
     aiohttp.ClientError,
@@ -98,6 +105,8 @@ def _http_error(
     # conflicts, unlike admission limits, may themselves have had side effects.
     if submit and (not 400 <= status < 500 or status == 409 or reason == "CONCURRENCY_CONFLICT"):
         billing = None
+    if status == 429 and reason == "RATE_LIMIT_EXCEEDED":
+        return AtlasError("unavailable", billing, "rate_limit_exceeded")
     if status == 403 and reason == "CONTENT_POLICY":
         return AtlasError("rejected", billing, "content_policy")
     if status == 412:
@@ -139,7 +148,16 @@ async def _backoff(attempt: int, retry_after: str = "") -> None:
             except (TypeError, ValueError, OverflowError):
                 seconds = 0
         delay = max(delay, seconds)
-    await asyncio.sleep(delay)
+    await sleep(delay)
+
+
+async def _pace() -> None:
+    # Draws on this worker share eight starts per second. Recheck after every
+    # wakeup, then reserve the next slot without yielding to another upload.
+    loop = asyncio.get_running_loop()
+    while (wait := _NEXT_MUTATION.get(loop, 0) - monotonic()) > 0:
+        await sleep(wait)
+    _NEXT_MUTATION[loop] = monotonic() + 1 / 8
 
 
 def _resource(value: str) -> str:
@@ -181,38 +199,84 @@ class Atlas:
             raise AtlasError("over_limit", False, "context_limit")
         return self._cost
 
-    async def _api(self, method: str, path: str, body: dict | None = None) -> dict:
+    async def _request(
+        self,
+        method: str,
+        url: str | URL,
+        headers: dict | None,
+        *,
+        path: str = "",
+        body: dict | None = None,
+        data: bytes | None = None,
+    ) -> bytes:
         submit = path == _SUBMIT
-        headers = {"WLT-Api-Key": os.environ["WORLDLABS_API_KEY"]}
-        if submit:
-            headers["Idempotency-Key"] = self._key
-        # Never replay an upload mutation. Only keyed submission/cancel and reads are safe.
-        retry = submit or method == "GET" or path.endswith(":cancel")
-        for attempt in range(3):
-            previous = self._billing
+        started = False
+
+        async def send() -> tuple[int, bytes, str]:
+            nonlocal started
+            if method != "GET":
+                await _pace()
+            # Cleanup can outlive the job. Still attempt cancellation and
+            # deletion once, but don't start retries past the deadline.
+            if attempt and datetime.now(UTC) >= self._deadline:
+                raise AtlasError("timeout", self._billing, "deadline")
+            started = True
             if submit:
                 self._billing = None
+            async with self._http.request(
+                method, url, headers=headers, json=body, data=data, allow_redirects=False
+            ) as response:
+                raw = await response.read()
+                if path == "/assets" and 200 <= response.status < 300:
+                    # Even a malformed or non-transient asset needs deletion.
+                    self._assets.append(json.loads(raw)["id"])
+                return response.status, raw, response.headers.get("Retry-After", "")
+
+        replayable = submit or (method == "GET" and bool(path)) or path.endswith(":cancel")
+        for attempt in range(3):
+            started = False
+            previous = self._billing
             after = ""
             try:
-                async with self._http.request(
-                    method, _API + path, headers=headers, json=body, allow_redirects=False
-                ) as response:
-                    status = response.status
-                    data = await response.read()
-                    after = response.headers.get("Retry-After", "")
+                if path == "/assets":
+                    # A cancelled create may already have stored the bytes. Give
+                    # just this response time to supply its ID, never a retry.
+                    pending = asyncio.create_task(send())
+                    try:
+                        status, raw, after = await asyncio.shield(pending)
+                    except asyncio.CancelledError:
+                        if started:
+                            await asyncio.wait([pending], timeout=5)
+                            if not pending.done():
+                                _LOG.warning("Atlas asset creation unconfirmed")
+                        if not pending.done():
+                            pending.cancel()
+                        await asyncio.gather(pending, return_exceptions=True)
+                        raise
+                else:
+                    status, raw, after = await send()
             except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, TimeoutError):
                 failure = AtlasError("provider_error", self._billing, "transport")
             else:
                 if 200 <= status < 300:
-                    return json.loads(data) if data and method != "DELETE" else {}
-                failure = _http_error(status, data, previous, submit=submit)
-                self._billing = failure.billing
+                    return raw
+                failure = _http_error(status, raw, previous, submit=submit)
+                if submit:
+                    self._billing = failure.billing
                 if status not in _RETRY:
                     raise failure
-            if not retry or attempt == 2:
+            # A rate refusal didn't run. Other upload failures can be ambiguous.
+            if attempt == 2 or (not replayable and failure.reason != "rate_limit_exceeded"):
                 raise failure
             await _backoff(attempt, after)
         raise AssertionError("unreachable")
+
+    async def _api(self, method: str, path: str, body: dict | None = None) -> dict:
+        headers = {"WLT-Api-Key": os.environ["WORLDLABS_API_KEY"]}
+        if path == _SUBMIT:
+            headers["Idempotency-Key"] = self._key
+        raw = await self._request(method, _API + path, headers, path=path, body=body)
+        return json.loads(raw) if raw and method != "DELETE" else {}
 
     async def _signed(
         self, method: str, url: str, data: bytes | None = None, headers: dict | None = None
@@ -227,48 +291,62 @@ class Atlas:
             or os.environ["WORLDLABS_API_KEY"] in url + str(headers)
         ):
             raise AtlasError("provider_error", self._billing, "invalid_signed_url")
-        async with self._http.request(
-            method, target, data=data, headers=headers, allow_redirects=False
-        ) as response:
-            result = await response.read()
-            if not 200 <= response.status < 300:
-                raise _http_error(response.status, result, self._billing)
-            return result
+        return await self._request(method, target, headers, data=data)
 
-    async def _upload(self, name: str, data: bytes) -> dict:
-        asset = await self._api("POST", "/assets", {"asset": {"displayName": name}})
+    async def _upload(self, name: str, data: bytes, *, first: bool = False) -> dict:
+        fields = {"displayName": name}
+        if not first and len(data) < _INLINE_LIMIT:
+            fields["base64"] = base64.b64encode(data).decode("ascii")
+        asset = await self._api("POST", "/assets", {"asset": fields})
         asset_id = _resource(asset["id"])
-        self._assets.append(asset_id)
-        # Operation purge never covers library assets. Check account retention BEFORE the PUT.
         if asset.get("transient") is not True:
             raise AtlasError("unavailable", False, "purge_precondition_failed")
-        path = "/assets/" + asset_id
-        upload = await self._api(
-            "POST",
-            path + ":createUploadUrl",
-            {"contentType": "image/png", "contentLength": len(data)},
-        )
-        await self._signed(upload["method"], upload["uploadUrl"], data, upload["headers"])
-        ready = await self._api("POST", path + ":completeUpload", {})
-        if ready.get("transient") is not True:
-            raise AtlasError("unavailable", False, "purge_precondition_failed")
-        if ready["state"] != "READY" or ready["id"] != asset_id:
+        if "base64" not in fields:
+            path = "/assets/" + asset_id
+            upload = await self._api(
+                "POST",
+                path + ":createUploadUrl",
+                {"contentType": "image/png", "contentLength": len(data)},
+            )
+            await self._signed(upload["method"], upload["uploadUrl"], data, upload["headers"])
+            asset = await self._api("POST", path + ":completeUpload", {})
+            if asset.get("transient") is not True:
+                raise AtlasError("unavailable", False, "purge_precondition_failed")
+        if asset["state"] != "READY" or asset["id"] != asset_id:
             raise AtlasError("provider_error", False, "upload_failed")
         return {"assetId": asset_id}
 
-    async def _generate(self, bundle: DrawBundle) -> bytes:
-        frames = []
-        for photo in bundle.photos:
-            image = await self._upload("image.png", await asyncio.to_thread(_png, photo.rgb))
-            data, near, far = await asyncio.to_thread(encode_depth, photo.depth)
-            depth = await self._upload("depth.png", data)
-            frames.append(
-                {
+    async def _frames(self, bundle: DrawBundle) -> list[dict]:
+        # Complete the first signed upload before allowing any inline bytes.
+        rgb = await asyncio.to_thread(_png, bundle.photos[0].rgb)
+        first = await self._upload("image.png", rgb, first=True)
+        limit = asyncio.Semaphore(4)
+
+        async def frame(index: int, photo: ContextPhoto) -> dict:
+            async with limit:
+                image = first
+                if index:
+                    image = await self._upload(
+                        "image.png", await asyncio.to_thread(_png, photo.rgb)
+                    )
+                data, near, far = await asyncio.to_thread(encode_depth, photo.depth)
+                depth = await self._upload("depth.png", data)
+                return {
                     "imageAsset": image,
                     "depth": {"logDepthAsset": depth, "zMin": near, "zMax": far},
                     "camera": _camera(photo.camera),
                 }
-            )
+
+        try:
+            async with asyncio.TaskGroup() as group:
+                tasks = [group.create_task(frame(i, p)) for i, p in enumerate(bundle.photos)]
+        except ExceptionGroup as errors:
+            # Siblings have stopped and all in-flight creates have been drained.
+            raise errors.exceptions[0] from None
+        return [task.result() for task in tasks]
+
+    async def _generate(self, bundle: DrawBundle) -> bytes:
+        frames = await self._frames(bundle)
         op = await self._api(
             "POST",
             _SUBMIT,
@@ -301,7 +379,9 @@ class Atlas:
 
     def _record_outputs(self, frames: list[dict]) -> None:
         for frame in frames:
-            self._assets.append(_resource(frame["imageAsset"]["assetId"]))
+            asset_id = frame["imageAsset"]["assetId"]
+            self._assets.append(asset_id)
+            _resource(asset_id)
 
     async def _cleanup(self) -> None:
         if self._pending:
@@ -326,8 +406,14 @@ class Atlas:
 
         async def delete(asset: str) -> None:
             try:
-                async with limit, asyncio.timeout(3):
-                    await self._api("DELETE", "/assets/" + asset)
+                # Allow Retry-After while the job has time. Even after expiry
+                # give each asset a bounded chance to be removed.
+                async with limit:
+                    remaining = (self._deadline - datetime.now(UTC)).total_seconds()
+                    async with asyncio.timeout(max(3, min(15, remaining))):
+                        if not asset or asset in (".", ".."):
+                            raise ValueError("invalid asset id")
+                        await self._api("DELETE", "/assets/" + quote(asset, safe=""))
             except (AtlasError, *_RESPONSE_ERRORS):
                 _LOG.warning("Atlas asset deletion unconfirmed")
 
