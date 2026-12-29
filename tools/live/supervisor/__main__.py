@@ -256,7 +256,7 @@ class Supervisor:
         return self.idle_exit > 0 and now - self.busy >= self.idle_exit
 
     def measured(self, seconds: float) -> None:
-        """API round trips, logged every 60 polls (~2 min): the region choice's evidence."""
+        """API round trips, logged every 60 polls (2 to 4 min): the region choice's evidence."""
         self.latencies.append(seconds * 1000)
         self.polls += 1
         if self.polls % 60 == 0:
@@ -390,7 +390,8 @@ def main() -> None:
                     # stopped until the API starts it again.
                     log("services_idle_exit", idle_seconds=round(now - supervisor.busy))
                     break
-                stopped.wait(2)
+                # A machine that already builds a scan is seldom the one a new scan needs.
+                stopped.wait(4 if supervisor.groups else 2)
         finally:
             for scene in list(supervisor.groups):
                 supervisor.stop(scene)

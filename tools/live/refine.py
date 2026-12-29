@@ -176,10 +176,15 @@ async def publish_change(room: rtc.Room, change: Signal) -> bool:
         room.off("data_received", receipt)
 
 
+#: Seconds between reads of the place's "Keep improving" switch.
+ASK_S = 15.0
+
+
 async def listen(scene_url: str, path: Path) -> None:
     """Optional separate scheduler process. T4 can also submit in process."""
     queue = Scheduler(path)
     room = rtc.Room()
+    loop = asyncio.get_running_loop()
     receipts: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue(maxsize=256)
 
     def receive(packet: rtc.DataPacket) -> None:
@@ -192,6 +197,7 @@ async def listen(scene_url: str, path: Path) -> None:
             headers=scene_headers(), timeout=aiohttp.ClientTimeout(total=5)
         ) as client:
             await queue.refresh(client, scene_url)
+            asked = loop.time()
             room.on("data_received", receive)
             await join(room, grant, "refine", rtc.RoomOptions(auto_subscribe=False))
             while room.isconnected():
@@ -206,7 +212,9 @@ async def listen(scene_url: str, path: Path) -> None:
                                 destination_identities=[sender],
                             )
                 except (TimeoutError, PublishDataError):
-                    await queue.refresh(client, scene_url)
+                    if loop.time() - asked >= ASK_S:
+                        await queue.refresh(client, scene_url)
+                        asked = loop.time()
     finally:
         await room.disconnect()
         queue.db.close()

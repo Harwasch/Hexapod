@@ -38,7 +38,7 @@
       let image = pixels(target)
       #expect(image.allSatisfy { $0 == image[0] })
       let rgb = CoverageAppearance.colour([1,0,0], opacity: map.opacity(at: point, time: t))
-      #expect(image[0] == SIMD4<UInt16>((SIMD4(rgb, 1) * 255).rounded()))
+      #expect(image[0] == SIMD4<UInt16>((SIMD4(rgb, 1) * 255).rounded(.toNearestOrAwayFromZero)))
     }
   }
 

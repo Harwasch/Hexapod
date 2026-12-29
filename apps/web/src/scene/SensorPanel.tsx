@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { Aperture, Pin, SlidersHorizontal, Smartphone, Video, Wifi } from "lucide-react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { Maximize2, Aperture, Pin, SlidersHorizontal, Smartphone, Video, Wifi } from "lucide-react";
 import { presets, type Level } from "@twin/live";
 import type { join, Sensor } from "./room";
 import { display } from "./orientation";
@@ -11,6 +11,7 @@ import { Registration } from "./Observe";
 import { Busy } from "./Status";
 type Session = ReturnType<typeof join>;
 export function SensorPanel({
+  picture,
   editing,
   edit,
   sensor: s,
@@ -20,6 +21,7 @@ export function SensorPanel({
   hidden,
   tint,
 }: {
+  picture?: (button: HTMLButtonElement) => void;
   editing: boolean;
   edit: (active: boolean) => void;
   sensor: Sensor;
@@ -31,30 +33,36 @@ export function SensorPanel({
   tint: string;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
-  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [frame, setFrame] = useState<{ track: Sensor["track"]; width: number; height: number }>();
+  const size = frame && s.track && frame.track === s.track ? frame : { width: 0, height: 0 };
+  const rotation = display(s.rotation, size.width, size.height);
+  const sideways = rotation === 90 || rotation === 270;
+  const aspect =
+    size.width && size.height && cursor === null
+      ? sideways
+        ? size.height / size.width
+        : size.width / size.height
+      : undefined;
   useEffect(() => {
     const v = ref.current;
-    if (!v) return;
-    const measure = () => setSize({ width: v.videoWidth, height: v.videoHeight });
+    const track = s.track;
+    if (!v || !track) return;
+    const measure = () => setFrame({ track, width: v.videoWidth, height: v.videoHeight });
     v.addEventListener("resize", measure);
     v.addEventListener("loadedmetadata", measure);
+    track.attach(v);
+    // Muted autoplay may wait for visibility. The stage needs hidden streams too.
+    if (v.srcObject && v.paused) void v.play().catch(() => undefined);
+    session.view.video(s.id, v);
     return () => {
       v.removeEventListener("resize", measure);
       v.removeEventListener("loadedmetadata", measure);
+      session.view.video(s.id, undefined);
+      track.detach(v);
+      // A detached player can retain its last decoded frame.
+      v.srcObject = null;
+      setFrame(undefined);
     };
-  }, []);
-  const rotation = display(s.rotation, size.width, size.height);
-  useEffect(() => {
-    const v = ref.current;
-    if (v && s.track) {
-      const t = s.track;
-      t.attach(v);
-      session.view.video(s.id, v);
-      return () => {
-        session.view.video(s.id, undefined);
-        t.detach(v);
-      };
-    }
   }, [s.id, s.track, session]);
   const replay = useRef<HTMLCanvasElement>(null);
   const frames = useRef<{ ms: number; image: HTMLCanvasElement }[]>([]);
@@ -107,6 +115,7 @@ export function SensorPanel({
     <article
       ref={panel}
       className={offline ? "offline-device" : undefined}
+      data-picture={picture ? true : undefined}
       hidden={hidden}
       data-level={s.level}
       data-sensor={s.name}
@@ -133,6 +142,7 @@ export function SensorPanel({
         className="preview"
         hidden={offline || (cursor === null && !size.width)}
         data-rotation={rotation}
+        style={aspect ? ({ "--aspect": aspect } as CSSProperties) : undefined}
         data-portrait={size.height > size.width || rotation === 90 || rotation === 270}
       >
         <video
@@ -145,6 +155,17 @@ export function SensorPanel({
         {cursor !== null && <canvas ref={replay} width="240" height="135" />}
         {cursor !== null && <span>{s.bridge ? "Live only" : "Replay"}</span>}
       </div>
+      {picture && !!size.width && (
+        <button
+          className="camera-open"
+          aria-label={"Enlarge " + s.name}
+          aria-haspopup="dialog"
+          onClick={(event) => picture(event.currentTarget)}
+        >
+          {s.simulated && <small>Simulated</small>}
+          <Maximize2 />
+        </button>
+      )}
       {/* The track is here, its first frame not yet: hold the preview's place. */}
       {!offline && cursor === null && !!s.track && !size.width && (
         <Busy label="Waiting for video" className="preview-wait" />

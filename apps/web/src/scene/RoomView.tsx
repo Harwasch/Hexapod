@@ -10,7 +10,7 @@ import { devices } from "./devices";
 import { trash, UNDO_KEY } from "./trash";
 import { Confirm, Undo } from "./Confirm";
 import { LiveDot } from "./LiveDot";
-import { AddDevice } from "./AddDevice";
+import { AddDevice, FirstDevice } from "./AddDevice";
 import { AgentCard } from "./AgentCard";
 import { AfterStop } from "./AfterStop";
 import { ScanStatus } from "./ScanStatus";
@@ -19,6 +19,9 @@ import { ScaleBar } from "./ScaleBar";
 import { useSettings } from "@/state/settings";
 import { NavigationChoice } from "./NavigationChoice";
 import { PlaceMenu } from "./PlaceMenu";
+import { useRoomFraming } from "./useRoomFraming";
+import { useDeviceSheet } from "./useDeviceSheet";
+import { DeviceSheet, DeviceButton } from "./DeviceSheet";
 import { SensorPanel } from "./SensorPanel";
 import { defaults, show } from "./views";
 import { ViewSwitch } from "./ViewSwitch";
@@ -56,12 +59,9 @@ function afterPaint(run: () => void) {
 }
 export default function RoomView({
   initial,
-  scan = false,
   onFailure,
 }: {
   initial: Snapshot;
-  /** Open with the phone's code showing. */
-  scan?: boolean;
   onFailure: (failure: Failure) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -130,9 +130,20 @@ export default function RoomView({
   const count = past ? devices(past).length : groups.length;
   const arriving = model.sensors.some((s) => s.fresh);
   const recording = !!model.scene.scanId && !model.scene.stoppedAt;
+  const empty = !model.sensors.length && !model.scene.version;
+  // Known only once connected: until then a place full of sensors also counts none.
+  const first = online && !history && empty && !isBrowserSession();
+  const simulator = on.includes("Agent model");
+  const sheet = useDeviceSheet(first, simulator);
+  const reset = useRoomFraming(host, session, sheet.mobile);
+  const picture =
+    !history && !simulator && groups.find(({ primary }) => primary.fresh && primary.track)?.primary;
+  const live = history ? undefined : groups.filter(({ primary }) => primary.fresh).length;
+  const starting = first && sheet.mobile;
+  const switcher = <ViewSwitch session={session} on={on} setOn={setOn} />;
   return (
     <>
-      <header>
+      <header className="room-head">
         <a aria-label="Places" href="scene.html" onClick={toPlaces}>
           <ArrowLeft />
         </a>
@@ -145,9 +156,9 @@ export default function RoomView({
           {!history && improvement.control}
           <NavigationChoice />
         </PlaceMenu>
-        <ViewSwitch session={session} on={on} setOn={setOn} />
+        {!sheet.mobile && switcher}
       </header>
-      <main>
+      <main className="room-stage">
         <div className="stage" ref={host} />
         {session && !history && on.includes("Photo") && (
           <DrawView key={model.scene.id} place={model.scene.id} view={session.view.draw} />
@@ -157,7 +168,7 @@ export default function RoomView({
           history={history}
           recording={recording}
           arriving={arriving}
-          empty={!model.sensors.length && !model.scene.version}
+          empty={empty}
           progress={progress}
         />
         {model.status === "Offline" ? (
@@ -165,7 +176,7 @@ export default function RoomView({
         ) : (
           !online && <Busy label="Connecting" />
         )}
-        <button aria-label="Reset camera" className="reset" onClick={() => session?.view.reset()}>
+        <button aria-label="Reset camera" className="reset" onClick={reset}>
           <Focus />
           Reset
         </button>
@@ -208,23 +219,34 @@ export default function RoomView({
             onStarted={refresh}
           />
         )}
+        {sheet.mobile && !starting && (
+          <div className="room-controls">
+            {switcher}
+            <DeviceButton sheet={sheet} count={count} live={live} simulator={simulator} />
+          </div>
+        )}
       </main>
-      <aside data-count={count}>
-        {on.includes("Agent model") && !isBrowserSession() && <AgentCard id={model.scene.id} />}
+      <DeviceSheet sheet={sheet} count={count} first={starting}>
+        {simulator && !isBrowserSession() && <AgentCard id={model.scene.id} />}
         {!history && !isBrowserSession() && (
           <AddDevice
             id={model.scene.id}
             paired={model.sensors.some((s) => s.bridge)}
             arriving={arriving}
-            scan={scan}
+            coded={first}
           />
         )}
         <h2>
-          Sensors <b>{count}</b>
+          {sheet.mobile ? "Devices" : "Sensors"} <b>{count}</b>
+          {sheet.mobile && count > 1 && live !== undefined && (
+            <span className="live-count">{live} live</span>
+          )}
         </h2>
+        {first && <FirstDevice id={model.scene.id} />}
         {session &&
           groups.map(({ primary: s, members }) => (
             <SensorPanel
+              picture={sheet.mobile && picture === s ? sheet.show : undefined}
               editing={placing === s.id}
               edit={(on) => setPlacing(on ? s.id : undefined)}
               members={members}
@@ -239,8 +261,8 @@ export default function RoomView({
               tint={colours.get(s.id) ?? "#5898ff"}
             />
           ))}
-      </aside>
-      {session && online && model.scene && (
+      </DeviceSheet>
+      {session && online && !starting && model.scene && (
         <Timeline
           key={model.scene.scanId}
           session={session}

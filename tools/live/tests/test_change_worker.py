@@ -1,4 +1,5 @@
 import asyncio
+import struct
 from unittest.mock import AsyncMock, MagicMock, call
 
 import aiohttp
@@ -94,11 +95,14 @@ async def test_wait_for_measured_floor_and_stop_before_observing(tmp_path, monke
     chunk["pose"] = [10, 1, 3, 0, 1, 0, 0]
     previews = []
 
-    def preview(url):
-        previews.append(url)
+    def preview(url, params):
+        previews.append((url, params))
+        data = room.encode()
         ctx = MagicMock()
         ctx.__aenter__.return_value.raise_for_status = MagicMock()
-        ctx.__aenter__.return_value.read = AsyncMock(return_value=room.encode())
+        ctx.__aenter__.return_value.read = AsyncMock(
+            return_value=struct.pack("<II", 7, len(data)) + data
+        )
         return ctx
 
     monkeypatch.setattr(writer, "request", AsyncMock(return_value=snapshot))
@@ -112,7 +116,7 @@ async def test_wait_for_measured_floor_and_stop_before_observing(tmp_path, monke
         (tile,) = (await writer.load()).tiles.active.values()
         assert tile.name == "floor" and tile.key.startswith("support:")
         assert tile.bounds[[0, 2, 3, 4, 5]] == pytest.approx([6, -1, 10, 1, 3])
-        assert previews == [writer.scene + "/previews/7"]
+        assert previews == [(writer.scene + "/chunks", [("versions", "7")])]
         snapshot.pop("scans")
         snapshot["scene"]["stoppedAt"] = "2026-12-20T00:00:00Z"
         await writer.load()
@@ -189,27 +193,40 @@ def test_registered_bridge_is_placed_but_never_used_as_change_evidence():
     assert set(receiver.cameras) == {"other"}
 
 
-async def test_mesh_uses_available_previews_and_evicts_old_versions(monkeypatch):
+async def test_mesh_reads_bundles_once_and_evicts_old_versions(monkeypatch):
     from protocol import Packet
 
     writer = Writer("http://localhost/scene")
     chunk = {"class": "chunk", "layer": "mesh", "pose": [0, 0, 0, 0, 0, 0, 1]}
     good = Packet("add", 0, (0, 0, 0, 0, 0, 1, 1, 0, 1), 1, 0, (0, 1, 2))
-    replies = {1: None, 2: b"bad", 3: Packet("pose", 0, (0,) * 7).encode(), 4: good.encode()}
+    replies = {v: good.encode() for v in range(4, 304)}
+    replies |= {2: b"bad", 3: Packet("pose", 0, (0,) * 7).encode()}
+    asked = []
 
-    def preview(url):
-        data = replies[int(url.rsplit("/", 1)[1])]
+    def bundle(url, params):
+        assert url == writer.scene + "/chunks"
+        versions = [int(v) for _, v in params]
+        assert len(versions) <= 128
+        asked.append(versions)
+        # The server stops at a size limit: 100 pieces here.
+        held = [v for v in sorted(versions) if v in replies][:100]
         ctx = MagicMock()
         response = ctx.__aenter__.return_value
-        response.status = 404 if data is None else 200
-        response.raise_for_status = MagicMock(side_effect=response_error(404) if not data else None)
-        response.read = AsyncMock(return_value=data)
+        response.raise_for_status = MagicMock()
+        response.read = AsyncMock(
+            return_value=b"".join(struct.pack("<II", v, len(replies[v])) + replies[v] for v in held)
+        )
         return ctx
 
-    monkeypatch.setattr(writer.http, "get", preview)
+    monkeypatch.setattr(writer.http, "get", bundle)
     try:
-        rows = [dict(chunk, version=v) for v in replies]
-        assert await writer.mesh({"elements": rows}) == [good]
+        rows = [dict(chunk, version=v) for v in range(1, 304)]
+        assert await writer.mesh({"elements": rows}) == [good] * 300
+        assert len(asked) == 4
+        # Unreadable pieces are not asked for again, only the one the server left out.
+        asked.clear()
+        assert await writer.mesh({"elements": rows}) == [good] * 300
+        assert asked == [[1]]
         assert await writer.mesh({"elements": []}) == []
         assert not writer.chunks
     finally:
@@ -311,3 +328,33 @@ def test_keep_feature_removal_and_lost_event_in_one_batch():
     groups = list(worker.batches([{"op": "version"}] * 127 + pair))
     assert len(groups[0]) == 127
     assert groups[1] == pair
+
+
+async def test_everyone_shares_one_read_of_the_cameras_until_something_changes(monkeypatch):
+    writer = Writer("http://localhost/scene")
+    asked = []
+
+    def request(method, url, json=None):
+        asked.append(method)
+        ctx = MagicMock()
+        response = ctx.__aenter__.return_value
+        response.raise_for_status = MagicMock()
+        response.json = AsyncMock(return_value=[{"id": str(len(asked))}])
+        response.headers = {"X-Live-People": "on"}
+        return ctx
+
+    monkeypatch.setattr(writer.http, "request", request)
+    try:
+        roster, people = await writer.roster()
+        assert people and roster == [{"id": "1"}]
+        both = await asyncio.gather(writer.sensors(), writer.sensors())
+        assert [rows for rows, _ in both] == [roster, roster] and asked == ["GET"]
+        await writer.request("/sensors/a/calibration", {}, "PUT")
+        assert (await writer.sensors())[0] == [{"id": "3"}]
+        assert asked == ["GET", "PUT", "GET"]
+        assert writer.known
+        writer.known = (writer.known[0] - 3, *writer.known[1:])
+        await writer.sensors()
+        assert len(asked) == 4
+    finally:
+        await writer.close()

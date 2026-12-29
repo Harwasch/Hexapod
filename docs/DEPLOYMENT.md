@@ -635,7 +635,7 @@ Independent archived captures and their R2 objects survive scene deletion.
   **Deploy the API before the services, and roll the services back before the
   API**: a builder refuses an API that does not assign scans and logs
   `discovery_failed` with `NotAssigned`.
-  The supervisor polls `GET /api/v1/scenes/active` every two seconds. Only
+  The supervisor polls `GET /api/v1/scenes/active` every two seconds (four while it builds a scan). Only
   connected, non-retired sensors count. Stop ends recording while observation
   may continue. Empty scenes retain a slot for 30 seconds. `MAX_SCENES` defaults
   to 2. Check JSON `scene_start`, `worker_start`, `worker_exit`, `scene_stop`

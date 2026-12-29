@@ -5,7 +5,7 @@ import json
 import os
 import struct
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -150,8 +150,27 @@ def predates(item: Message, event: Message) -> bool:
     return True
 
 
+def unbundle(data: bytes) -> dict[int, bytes]:
+    """A `/chunks` answer: u32 version, u32 length, then the bytes, in version order."""
+    out: dict[int, bytes] = {}
+    at = 0
+    while at + 8 <= len(data):
+        version, size = struct.unpack_from("<II", data, at)
+        if at + 8 + size > len(data):
+            break
+        out[version] = data[at + 8 : at + 8 + size]
+        at += 8 + size
+    return out
+
+
 class BaselinePending(ValueError):
     """A new scan has no measured floor yet."""
+
+
+#: Surface pieces per request: the server's limit (scenes.py CHUNKS_MAX).
+BUNDLE = 128
+#: How long one read of the cameras serves everyone in this process.
+ROSTER_S = 2.5
 
 
 class Writer:
@@ -164,17 +183,33 @@ class Writer:
             headers={"Authorization": "Bearer " + token} if token else {}
         )
         self.room = rtc.Room()
-        self.chunks: dict[int, Packet] = {}
+        self.chunks: dict[int, Packet | None] = {}
+        self.reading = asyncio.Lock()
+        self.known: tuple[float, list[Message], Mapping[str, str]] | None = None
 
     async def request(self, path: str, body: Any = None, method: str = "POST") -> Any:
+        if path.partition("?")[0].endswith("/calibration"):
+            self.known = None  # What we change must show in the next read.
         async with self.http.request(method, self.scene + path, json=body) as response:
             response.raise_for_status()
             return await response.json()
 
+    async def sensors(self) -> tuple[list[Message], Mapping[str, str]]:
+        """The place's cameras and the answer's headers. Observation, placement and alerts
+        each ask every few seconds: they share one request, at most ROSTER_S old."""
+        async with self.reading:
+            clock = asyncio.get_running_loop().time
+            if self.known is None or clock() - self.known[0] >= ROSTER_S:
+                self.known = None
+                began = clock()
+                async with self.http.request("GET", self.scene + "/sensors") as response:
+                    response.raise_for_status()
+                    self.known = (began, await response.json(), response.headers)
+            return self.known[1], self.known[2]
+
     async def roster(self) -> tuple[list[Message], bool]:
-        async with self.http.request("GET", self.scene + "/sensors") as response:
-            response.raise_for_status()
-            return await response.json(), response.headers.get("X-Live-People") == "on"
+        roster, headers = await self.sensors()
+        return roster, headers.get("X-Live-People") == "on"
 
     async def connect(self, subscribe: bool = False) -> None:
         grant = await self.request("/token", {"role": "worker"})
@@ -188,26 +223,24 @@ class Writer:
             if e["layer"] == "mesh" and e["class"] == "chunk"
         }
         self.chunks = {v: p for v, p in self.chunks.items() if v in rows}
-
-        async def read(version: int) -> None:
-            async with self.http.get(self.scene + "/previews/" + str(version)) as r:
-                if r.status == 404:
-                    return  # Missing preview or a concurrent scan removal.
+        missing = sorted(v for v in rows if v not in self.chunks)
+        while missing:
+            query = [("versions", str(v)) for v in missing[:BUNDLE]]
+            async with self.http.get(self.scene + "/chunks", params=query) as r:
                 r.raise_for_status()
+                found = unbundle(await r.read())
+            for version, data in found.items():
+                if version not in rows:
+                    continue
                 try:
-                    self.chunks[version] = placed_chunk(await r.read(), rows[version]["pose"])
+                    self.chunks[version] = placed_chunk(data, rows[version]["pose"])
                 except (ValueError, struct.error):
-                    return
-
-        missing = [v for v in rows if v not in self.chunks]
-        for i in range(0, len(missing), 4):
-            results = await asyncio.gather(
-                *(read(v) for v in missing[i : i + 4]), return_exceptions=True
-            )
-            for result in results:
-                if isinstance(result, BaseException):
-                    raise result
-        return [self.chunks[v] for v in rows if v in self.chunks]
+                    self.chunks[version] = None  # Unreadable: asking again gives the same bytes.
+            # Answers are in version order and stop at a size limit, so what follows the last
+            # one is still to come. An absent earlier one is gone or its scan is hidden.
+            last = max(found, default=missing[:BUNDLE][-1])
+            missing = [v for v in missing if v > last]
+        return [p for v in rows if (p := self.chunks.get(v))]
 
     async def load(self) -> Reality:
         snapshot = await self.request("/snapshot", method="GET")

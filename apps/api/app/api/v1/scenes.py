@@ -40,6 +40,7 @@ from app.models.draw import DrawView
 from app.models.scene import (
     Calibration,
     Element,
+    PlacementAttempts,
     Revision,
     Scene,
     SceneEvent,
@@ -701,6 +702,37 @@ def calibrate(
     db.add(cal)
     db.commit()
     return calibration_read(cal)
+
+
+@router.post("/{scene_id}/sensors/{sensor_id}/placement-attempts", dependencies=operator)
+def record_attempt(
+    request: Request, scene_id: UUID, sensor_id: UUID, value: s.PlacementAttempt, db: DbSession
+) -> bool:
+    caller = gate.caller_of(request)
+    if caller.kind != "operator" and not (caller.kind == "service" and caller.service == "live"):
+        raise ForbiddenError("Worker only")
+    # Serialize concurrent writers, including the first insert. Never bump calibration.
+    sensor(db, scene_id, sensor_id, lock=True)
+    row = db.get(PlacementAttempts, sensor_id)
+    if row is None:
+        row = PlacementAttempts(sensor_id=sensor_id, attempts=[])
+        db.add(row)
+    row.attempts = [*row.attempts[-3:], value.model_dump()]
+    db.commit()
+    return True
+
+
+@router.get("/{scene_id}/sensors/{sensor_id}/placement-attempts", dependencies=operator)
+def placement_attempts(
+    request: Request, scene_id: UUID, sensor_id: UUID, db: DbSession, response: Response
+) -> list[s.PlacementAttempt]:
+    # Also deny anonymous requests on development servers with the token unset.
+    if gate.caller_of(request).kind not in ("operator", "customer"):
+        raise ForbiddenError("Owner only")
+    sensor(db, scene_id, sensor_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    row = db.get(PlacementAttempts, sensor_id)
+    return [s.PlacementAttempt.model_validate(v) for v in row.attempts] if row else []
 
 
 @router.get("/{scene_id}/sensors/{sensor_id}/calibration", dependencies=viewer)

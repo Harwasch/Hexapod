@@ -45,13 +45,6 @@ function Route({ id, retry, requestId }: { id: string; retry: () => void; reques
     setPlaceKey(kept?.key ?? "");
     return kept;
   });
-  const [scan] = useState(() => {
-    const url = new URL(location.href);
-    if (!url.searchParams.has("scan")) return false;
-    url.searchParams.delete("scan");
-    history.replaceState(history.state, "", url);
-    return true;
-  });
   const [error, setError] = useState<Failure | null>(() =>
     // Back from Google with a question still open, or no credential at all.
     ageNeeded() || linkOffered()
@@ -115,7 +108,7 @@ function Route({ id, retry, requestId }: { id: string; retry: () => void; reques
           {guest ? (
             <GuestView initial={snapshot} guest={guest} onFailure={lost} />
           ) : (
-            <RoomView initial={snapshot} scan={scan} onFailure={setError} />
+            <RoomView initial={snapshot} onFailure={setError} />
           )}
         </Suspense>
       </ViewBoundary>
