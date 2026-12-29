@@ -16,6 +16,8 @@ heavy uv run --group vision python -m vision.bench "$F" --pause --diagnose \
   --save "$R/cache-land" --views "$R/land"
 heavy uv run --group vision python -m vision.bench "$F" --pause --diagnose \
   --portrait --save "$R/cache-port" --views "$R/port"
+heavy uv run --group vision python -m vision.bench "$F" --pause --diagnose \
+  --upright-portrait --save "$R/cache-upright" --views "$R/upright-gpu"
 # Free replays, also try without --gap
 heavy uv run --group vision python -m vision.bench "$F" --pause --diagnose \
   --replay "$R/cache-land" --gap 8 16 --views "$R/land-gap"
@@ -31,6 +33,12 @@ heavy uv run --group vision python -m vision.bench "$F" --pause --diagnose \
 - Portrait rotates RGB, depth, poses and calibration clockwise. Gravity is world up
   expressed in the rotated camera. The browser starts with its ordinary 66° lens.
   The measured lens and poses are reserved for scoring, diagnosis and gravity.
+- `--upright-portrait` keeps the original poses and gravity. It takes the centred
+  9:16 crop of each frame, RGB columns [328, 632) and LiDAR columns [87, 169)
+  on the office scan. Both boundary LiDAR pixel centres are inside the RGB crop.
+  At each resolution the crop shifts the principal point and preserves focal
+  lengths in pixels. LiDAR samples stay on their original rays without interpolation.
+  The narrower field of view changes which surfaces count towards coverage.
 - `ate_rmse_cm` uses a similarity fit of camera centres. `scale_error_pct` is the
   signed percentage by which the live track is too large. `tilt_deg` is the median
   angle between estimated and true up before alignment.
@@ -100,32 +108,42 @@ confidence plane. Every retained value comes from the current frame.
 Only the release buildup worker integrates surfaces.
 
 Run the same benchmark driver with the original and current workers from
-`tools/live`, using the environment variables above. This uses the two saved
+`tools/live`, using the environment variables above. This uses the three saved
 reply directories, a local C++17 compiler and the named Git revisions.
 
 ```bash
 release="$R/shape-5938d7f12"
-before="$R/before-36eed8ace"
-mkdir -p "$release" "$before/vision"
+mkdir -p "$release"
 for f in fusion.py fusion.cpp; do
   git show "5938d7f12:tools/live/buildup/$f" > "$release/$f"
 done
-for f in worker.py track.py __init__.py; do
-  git show "36eed8ace:tools/live/vision/$f" > "$before/vision/$f"
-done
-cp vision/{bench,surface,tsdf}.py "$before/vision/"
-for rev in base final; do
-  modules="$PWD"
-  if [ "$rev" = base ]; then modules="$before:$PWD"; fi
-  for ori in land port; do
-    flags=()
-    if [ "$ori" = port ]; then flags+=(--portrait); fi
+for ori in land port upright; do
+  baseline=36eed8ace
+  flags=()
+  if [ "$ori" = port ]; then flags+=(--portrait); fi
+  if [ "$ori" = upright ]; then
+    baseline=4adcdf39c
+    flags+=(--upright-portrait --diagnose)
+  fi
+  before="$R/before-$baseline"
+  mkdir -p "$before/vision"
+  for f in worker.py track.py __init__.py; do
+    git show "$baseline:tools/live/vision/$f" > "$before/vision/$f"
+  done
+  cp vision/{bench,surface,tsdf}.py "$before/vision/"
+  for rev in base final; do
+    modules="$PWD"
+    if [ "$rev" = base ]; then modules="$before:$PWD"; fi
     for mode in full gap; do
-      if [ "$mode" = gap ]; then flags+=(--gap 8 16); fi
-      dest="$R/tsdf-$rev-$ori-$mode"
-      PYTHONPATH="$modules" heavy uv run --group vision python -P -m vision.bench "$F" \
-        --pause --replay "$R/cache-$ori" --tsdf "$release/fusion.py" \
-        --views "$dest" --track "$dest.json" "${flags[@]}" > "$dest.out"
+      opts=("${flags[@]}")
+      if [ "$mode" = gap ]; then opts+=(--gap 8 16); fi
+      for surface in photo tsdf; do
+        if [ "$surface" = tsdf ]; then opts+=(--tsdf "$release/fusion.py"); fi
+        dest="$R/$surface-$rev-$ori-$mode"
+        PYTHONPATH="$modules" heavy uv run --group vision python -P -m vision.bench "$F" \
+          --pause --replay "$R/cache-$ori" --views "$dest" --track "$dest.json" \
+          "${opts[@]}" > "$dest.out"
+      done
     done
   done
 done
@@ -156,3 +174,27 @@ The page hears `lost` with an unchanged count while waiting and `good` on
 resumption. The worker placed 103 landscape and 113 portrait poses after the
 gap. Full-walk median tilt fell from 4.24° to 0.29° and 5.83° to 0.27°.
 Portrait scale and incomplete coverage remain weak. The only scene is the office.
+
+### Upright portrait measurement
+
+This comparison uses the `4adcdf39c` worker and track as the baseline. It
+replays the same 39 cropped windows for both workers. TSDF scores use the
+same `5938d7f12` portrait adapter described above. Both surface paths use
+identical trajectories and the entire walk's cropped LiDAR reference.
+
+| Before → after | Position RMSE cm |      Scale error |   Median tilt | TSDF median cm |   TSDF p90 cm |        Covered |
+| -------------- | ---------------: | ---------------: | ------------: | -------------: | ------------: | -------------: |
+| Full           |      24.5 → 24.8 |   +44.8 → +46.7% | 3.94° → 0.39° |  14.14 → 13.57 | 59.64 → 55.53 | 15.67 → 15.74% |
+| Gap            |       39.2 → 8.6 | +134.4 → +126.0% | 8.38° → 0.96° |  34.24 → 51.27 | 59.93 → 67.46 |   3.05 → 0.84% |
+
+**No relock after the gap.** The updated worker placed only the first 40 poses
+(1.55 m) and held all later windows. The baseline placed 153 poses including
+113 after the gap in a new coordinate system. The smaller gap RMSE describes
+a much shorter track. Both full runs placed 195 poses. Full-walk scale is still
+far off at +46.7%. The upright crop also narrows the field of view, so this
+comparison cannot isolate a rotation effect or predict LR5's scale.
+
+| Before → after | Photo median cm |  Photo p90 cm |        Covered |
+| -------------- | --------------: | ------------: | -------------: |
+| Full           |   15.54 → 14.65 | 52.21 → 49.49 | 47.67 → 49.18% |
+| Gap            |   24.24 → 22.72 | 53.27 → 58.19 |  26.35 → 9.81% |

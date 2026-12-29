@@ -34,7 +34,14 @@ import numpy as np
 from buildup.geometry import Frame
 from buildup.worker import Camera, estimated_geometry
 from protocol import Packet
-from vision.surface import browser_lens, clockwise, rotated_lens, surface
+from vision.surface import (
+    browser_lens,
+    clockwise,
+    cropped_lens,
+    rotated_lens,
+    surface,
+    upright_crop,
+)
 from vision.track import Track, camera_up, gl_from_w2c, metric_scale, umeyama
 from vision.tsdf import integrate, load_volume, mesh_vertices
 from vision.worker import KEY_MS, MODEL_SIDE, OVERLAP, Browser, Key, Remote, Vision, jpeg
@@ -56,6 +63,7 @@ class Sink:
         self.depths: dict[int, np.ndarray] = {}
         self.folder: Path | None = None
         self.portrait = False
+        self.upright = False
         self.first: float | None = None
 
     def keep(self, ms: int) -> None:
@@ -66,6 +74,8 @@ class Sink:
             raise ValueError(f"Missing RGB at {ms}")
         if self.portrait:
             image = np.rot90(image, -1)
+        elif self.upright:
+            image = upright_crop(image)
         h, w = image.shape[:2]
         self.camera.keep(
             ms,
@@ -123,6 +133,7 @@ def diagnosis(
     truth_k: list[float],
     truth: dict[int, np.ndarray] | None = None,
     portrait: bool = False,
+    upright: bool = False,
 ) -> list[float]:
     """[focal ratio, metric ratio, depth-vs-pose ratio] for one window: the guessed lens
     over the true one, the network's metres (true lens) over LiDAR, and the metres per
@@ -151,6 +162,8 @@ def diagnosis(
                 continue
             if portrait:
                 lidar = np.rot90(lidar, -1)
+            elif upright:
+                lidar = upright_crop(lidar)
             full_h, full_w = r.shape if size is None else size
             true_focal = (truth_k[0] * full_w + truth_k[1] * full_h) / 2
             metres = cv2.resize(
@@ -181,6 +194,7 @@ async def bench(
     gap: tuple[int, int] | None = None,
     replay: bool = False,
     tsdf: Path | None = None,
+    upright: bool = False,
 ) -> dict[str, object]:
     frames = sorted(folder.glob("*.jpg"), key=lambda p: int(p.stem))
     truth_file = folder / "truth.json"
@@ -198,7 +212,7 @@ async def bench(
     if tsdf is not None:
         sink.collect_depth = True
     elif views is not None:
-        sink.folder, sink.portrait = folder, portrait
+        sink.folder, sink.portrait, sink.upright = folder, portrait, upright
     waits: list[float] = []
 
     b = Browser()
@@ -208,6 +222,11 @@ async def bench(
     truth_k = json.loads(lens_file.read_text())["k"] if diagnose and lens_file.exists() else None
     if portrait and truth_k:
         truth_k = rotated_lens(truth_k)
+    elif upright and truth_k and frames:
+        first = cv2.imread(str(frames[0]))
+        if first is None:
+            raise ValueError("Missing first frame for crop calibration")
+        truth_k = cropped_lens(truth_k, first.shape[1], first.shape[0])
     found: list[list[float]] = []
     replies: list[tuple[list[Key], bytes]] = []
 
@@ -221,7 +240,9 @@ async def bench(
             waits.append(time.monotonic() - began)
         replies.append((list(sent), result))
         if truth_k is not None:
-            found.append(diagnosis(result, [k.ms for k in sent], folder, truth_k, truth, portrait))
+            found.append(
+                diagnosis(result, [k.ms for k in sent], folder, truth_k, truth, portrait, upright)
+            )
         return result
 
     vision = Vision(sink, timed)  # type: ignore[arg-type]
@@ -242,6 +263,8 @@ async def bench(
             continue
         if portrait:
             image = np.rot90(image, -1)
+        elif upright:
+            image = upright_crop(image)
         b.camera.k = browser_lens(image.shape[1], image.shape[0])
         rgb = image[:, :, ::-1]
         up = gravity_up(truth[ms]) if ms in truth else None
@@ -286,7 +309,7 @@ async def bench(
             break
     out: dict[str, object] = {
         "first_3d_s": first_s,
-        "portrait": portrait,
+        "portrait": portrait or upright,
         "keyframes": len(sink.poses),
         "windows": len(waits),
         "start_s": round(start_s, 1),
@@ -295,6 +318,8 @@ async def bench(
         "wait_p50_s": round(float(np.percentile(waits, 50)), 2) if waits else None,
         "wait_p95_s": round(float(np.percentile(waits, 95)), 2) if waits else None,
     }
+    if upright:
+        out["upright_portrait"] = True
     stages = [np.load(io.BytesIO(r), allow_pickle=False).get("seconds", None) for _, r in replies]
     if stages and all(s is not None for s in stages):
         # Inside the GPU function: decode, cameras and depth, metric depth. The rest of
@@ -323,7 +348,7 @@ async def bench(
             count, turned = integrate(volume, cameras, sink.depths, b.camera.k)
             out.update(tsdf_frames=count, rotated_grids=turned)
             xyz = mesh_vertices(volume)
-        out |= surface(folder, truth, cameras, sink.frames, portrait, views, xyz)
+        out |= surface(folder, truth, cameras, sink.frames, portrait, views, xyz, upright)
     if replay:
         out.update(gpu_s=0, dollars=0, start_s=None, wait_p50_s=None, wait_p95_s=None)
     if track is not None:
@@ -393,7 +418,15 @@ def main() -> None:
     parser.add_argument("--save", type=Path, help="keep the GPU's replies here")
     parser.add_argument("--replay", type=Path, help="use replies kept by --save, no GPU")
     parser.add_argument("--track", type=Path, help="write the live track here, as JSON")
-    parser.add_argument("--portrait", action="store_true")
+    orientation = parser.add_mutually_exclusive_group()
+    orientation.add_argument(
+        "--portrait", action="store_true", help="rotate the whole frame clockwise"
+    )
+    orientation.add_argument(
+        "--upright-portrait",
+        action="store_true",
+        help="centred 9:16 crop without rotating the camera",
+    )
     parser.add_argument("--views", type=Path, help="score live patches and write two fixed views")
     parser.add_argument(
         "--gap", nargs=2, type=int, metavar=("START", "END"), help="drop windows [start,end)"
@@ -445,6 +478,7 @@ def main() -> None:
                     tuple(args.gap) if args.gap else None,
                     args.replay is not None,
                     args.tsdf,
+                    args.upright_portrait,
                 )
             )
         )
