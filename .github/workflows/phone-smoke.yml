@@ -46,6 +46,7 @@ jobs:
         if: inputs.check == 'guest'
         run: |
           set -euo pipefail
+          sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg >/dev/null
           # A slow pan over a picture of a workshop: 60 s, 30 frames a second.
           ffmpeg -v error -loop 1 -i apps/home/models/poster.webp -t 60 -r 30 -vf \
