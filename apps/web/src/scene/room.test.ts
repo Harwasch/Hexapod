@@ -55,6 +55,7 @@ const { join } = await import("./room");
 const { forgetPrefetched, prefetchLod } = await import("./prefetch");
 
 const scene = { id: "one", name: "Studio", createdAt: "2026-12-19T13:00:00Z", version: 7 };
+const recording = { ...scene, scanId: "scan" };
 const snapshot = { scene, sensors: [], elements: [], events: [] } as unknown as Snapshot;
 
 function serve(
@@ -374,6 +375,28 @@ test("a hidden page stops reading the place, and catches up when it shows", asyn
   }
 });
 
+test.each([
+  ["at rest", {}, 5],
+  ["recording", { scanId: "scan" }, 15],
+  ["just stopped", { scanId: "scan", stoppedAt: "2026-12-29T12:00:00Z" }, 15],
+  ["stopped yesterday", { scanId: "scan", stoppedAt: "2026-12-28T12:00:00Z" }, 5],
+])("a place %s is read as often as it needs", async (_, state, times) => {
+  vi.useFakeTimers({ now: Date.parse("2026-12-29T12:01:00Z") });
+  const now = { ...scene, ...state };
+  const request = serve(now, [browser]);
+  const start = { ...snapshot, scene: now };
+  const session = join(document.createElement("div"), start, vi.fn(), vi.fn());
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    const before = reads(request, "/sensors");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reads(request, "/sensors") - before).toBe(times);
+  } finally {
+    session.dispose();
+    vi.useRealTimers();
+  }
+});
+
 test("browser access is checked once per minute across roster polls, including denials and errors", async () => {
   vi.useFakeTimers();
   const offer = vi
@@ -381,8 +404,13 @@ test("browser access is checked once per minute across roster polls, including d
     .mockResolvedValueOnce(Response.json({ test: false }))
     .mockResolvedValueOnce(new Response(null, { status: 404 }))
     .mockRejectedValueOnce(new Error("offline"));
-  const request = serve(scene, [browser], offer);
-  const session = join(document.createElement("div"), snapshot, vi.fn(), vi.fn());
+  const request = serve(recording, [browser], offer);
+  const session = join(
+    document.createElement("div"),
+    { ...snapshot, scene: recording },
+    vi.fn(),
+    vi.fn(),
+  );
   try {
     await vi.advanceTimersByTimeAsync(0);
     const source = (session.view as unknown as Context).cameraSource!;
@@ -413,13 +441,18 @@ test("browser membership changes supersede pending checks, and closing cancels t
   vi.useFakeTimers();
   const sensors = [browser, { ...browser, id: "c" }];
   const signals: (AbortSignal | null | undefined)[] = [];
-  serve(scene, sensors, (signal) => {
+  serve(recording, sensors, (signal) => {
     signals.push(signal);
     return new Promise<Response>((_, reject) => {
       signal?.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
     });
   });
-  const session = join(document.createElement("div"), snapshot, vi.fn(), vi.fn());
+  const session = join(
+    document.createElement("div"),
+    { ...snapshot, scene: recording },
+    vi.fn(),
+    vi.fn(),
+  );
   try {
     await vi.advanceTimersByTimeAsync(0);
     sensors.reverse();

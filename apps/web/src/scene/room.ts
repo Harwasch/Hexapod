@@ -426,6 +426,7 @@ export function join(
     pending.set(id, { level, expires: Date.now() + 10000 });
     return signal("pin", { sensorId: id, level }, "sensor:" + id);
   }
+  let ticks = 0;
   room.on(RoomEvent.TrackSubscribed, (track, _, person) => {
     if (!closed && person.identity.startsWith("sensor:") && track.kind === Track.Kind.Video) {
       if (retired.has(person.identity.slice(7))) return;
@@ -514,6 +515,7 @@ export function join(
     for (const person of room.remoteParticipants.values()) admit(person);
   }
   room.on(RoomEvent.ParticipantConnected, (person) => {
+    ticks = 0; // Whoever joined may be starting a scan.
     if (closed) return;
     admit(person);
     void snapshot().catch(() => undefined);
@@ -692,6 +694,11 @@ export function join(
   const refresh = setInterval(async () => {
     // A page nobody looks at catches up on the first tick after it shows again.
     if (polling || closed || document.hidden) return;
+    // A place at rest needs a third of the reads. A scan, and the build right after it, need all.
+    const busy =
+      !!scene.scanId &&
+      (!scene.stoppedAt || Date.now() - Date.parse(scene.stoppedAt) < 30 * 60_000);
+    if (!busy && ticks++ % 3) return;
     polling = true;
     const before = generation;
     try {

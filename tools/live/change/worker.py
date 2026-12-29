@@ -188,7 +188,7 @@ class Writer:
         self.known: tuple[float, list[Message], Mapping[str, str]] | None = None
 
     async def request(self, path: str, body: Any = None, method: str = "POST") -> Any:
-        if method != "GET":
+        if path.partition("?")[0].endswith("/calibration"):
             self.known = None  # What we change must show in the next read.
         async with self.http.request(method, self.scene + path, json=body) as response:
             response.raise_for_status()

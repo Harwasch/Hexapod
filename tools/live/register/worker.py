@@ -16,6 +16,8 @@ from register.burst import WINDOW, Burst
 from register.diagnostics import Trace, record
 
 FIXED_KINDS = {"camera", "rtsp", "onvif", "tapo"}
+#: Seconds between two reports of one camera's placement checks.
+REPORT_S = 60.0
 
 
 def moved(before: np.ndarray, after: np.ndarray, pan_only: bool = False) -> bool:
@@ -50,6 +52,7 @@ def moved(before: np.ndarray, after: np.ndarray, pan_only: bool = False) -> bool
 class Placement:
     def __init__(self) -> None:
         self.attempts: asyncio.Queue[tuple[str, dict]] = asyncio.Queue(maxsize=16)
+        self.reported: dict[str, float] = {}
         self.active: set[str] = set()
         self.latest: dict[str, Burst] = {}
         self.refs: dict[int, View | None] = {}
@@ -263,8 +266,13 @@ class Placement:
             elif not mono:
                 self.daylight.pop(sid, None)
 
-    async def send_attempt(self, writer: Writer) -> None:
+    async def send_attempt(self, writer: Writer, every: float = 0) -> None:
         sid, body = await self.attempts.get()
+        # A camera that cannot be placed is tried again every few seconds, with the same answer.
+        clock = asyncio.get_running_loop().time()
+        if clock - self.reported.get(sid, -every) < every:
+            return
+        self.reported[sid] = clock
         try:
             async with asyncio.timeout(3):
                 await writer.request(f"/sensors/{sid}/placement-attempts", body)
@@ -274,7 +282,7 @@ class Placement:
 
     async def report(self, writer: Writer) -> None:
         while True:
-            await self.send_attempt(writer)
+            await self.send_attempt(writer, REPORT_S)
 
     async def follow(self, writer: Writer) -> None:
         async with asyncio.TaskGroup() as tasks:

@@ -51,6 +51,11 @@ async def test_worker_records_suppressed_repeats_without_changing_writes():
         assert path == "/sensors/camera/placement-attempts"
         assert body["decision"] == "scan"
         assert body["steps"][-1]["values"]["usable"] == 0
+    writer.request.reset_mock()
+    for sid in ("camera", "camera", "other"):
+        worker.attempts.put_nowait((sid, {}))
+        await worker.send_attempt(writer, 60)
+    assert [c.args[0].split("/")[2] for c in writer.request.call_args_list] == ["other"]
 
 
 def test_all_gate_names_and_measurements_fit_the_api_contract():
