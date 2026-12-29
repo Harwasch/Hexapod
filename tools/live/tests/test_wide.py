@@ -22,3 +22,16 @@ def test_tapo_mask_covers_both_graphics_at_preview_and_native_size():
         assert not mask[: height // 10, : width // 3].any()
         assert not mask[-height // 10 :, : width // 7].any()
         assert mask[height // 2, width // 2] == 255
+
+
+def test_retrieval_can_find_a_photo_between_the_uniform_samples():
+    from register.retrieval import describe, shortlist
+
+    rng = np.random.default_rng(48)
+    photos = {i: describe(rng.integers(0, 255, (360, 640), np.uint8)) for i in range(24)}
+    query = rng.integers(0, 255, (360, 640), np.uint8)
+    photos[7] = describe(query)
+    assert 7 not in np.linspace(0, 23, 12, dtype=int)
+    chosen = shortlist(photos, query)
+    assert len(chosen) == 12 and chosen[0] == 7
+    assert shortlist({}, query) == []
