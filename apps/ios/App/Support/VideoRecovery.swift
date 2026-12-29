@@ -16,7 +16,7 @@ struct VideoRecovery: Sendable {
   }
 
   let directory: URL
-  private let fm = FileManager.default
+  private var fm: FileManager { .default }
   private let decoder = JSONDecoder()
   private var log: URL { directory.appendingPathComponent("frames.jsonl") }
   private var movie: URL { directory.appendingPathComponent("rgb.mov") }
