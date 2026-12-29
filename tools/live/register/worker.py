@@ -13,6 +13,7 @@ from change.worker import Writer
 from link import ms
 from register.automatic import View, features, locate, reference
 from register.burst import WINDOW, Burst
+from register.diagnostics import Trace, record
 
 FIXED_KINDS = {"camera", "rtsp", "onvif", "tapo"}
 
@@ -48,6 +49,7 @@ def moved(before: np.ndarray, after: np.ndarray, pan_only: bool = False) -> bool
 
 class Placement:
     def __init__(self) -> None:
+        self.attempts: asyncio.Queue[tuple[str, dict]] = asyncio.Queue(maxsize=16)
         self.active: set[str] = set()
         self.latest: dict[str, Burst] = {}
         self.refs: dict[int, View | None] = {}
@@ -205,16 +207,32 @@ class Placement:
                     if before is not None and await asyncio.to_thread(moved, before, image, True):
                         # Independently detected pan. Re-localize without an anchor.
                         day = None
-            result = await asyncio.to_thread(
-                locate, refs, image, prior, self.lenses.get(sid), burst.endpoints(), True, day
-            )
-            if (
-                sid not in self.active
-                or sid in self.forced
-                or self.latest.get(sid) is not burst
-                or burst.anchor is not anchor_frame
-            ):
-                continue
+            with Trace(count) as trace:
+                record("scan", photos=len(self.refs), version=version, timeMs=ms())
+                result = {}
+                try:
+                    result = await asyncio.to_thread(
+                        locate,
+                        refs,
+                        image,
+                        prior,
+                        self.lenses.get(sid),
+                        burst.endpoints(),
+                        True,
+                        day,
+                    )
+                    if (
+                        sid not in self.active
+                        or sid in self.forced
+                        or self.latest.get(sid) is not burst
+                        or burst.anchor is not anchor_frame
+                    ):
+                        record("stale")
+                        continue
+                finally:
+                    if self.attempts.full():
+                        self.attempts.get_nowait()
+                    self.attempts.put_nowait((sid, trace.payload(result)))
             # Publish a full-window refinement once, even if the early pose
             # was already close enough to pass the drift check.
             full = count == WINDOW and result["registration"] == "registered"
@@ -245,7 +263,25 @@ class Placement:
             elif not mono:
                 self.daylight.pop(sid, None)
 
+    async def send_attempt(self, writer: Writer) -> None:
+        sid, body = await self.attempts.get()
+        try:
+            async with asyncio.timeout(3):
+                await writer.request(f"/sensors/{sid}/placement-attempts", body)
+        except (aiohttp.ClientError, OSError, TimeoutError, ValueError):
+            # Diagnostics are best effort, including during a rolling API upgrade.
+            pass
+
+    async def report(self, writer: Writer) -> None:
+        while True:
+            await self.send_attempt(writer)
+
     async def follow(self, writer: Writer) -> None:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(self.report(writer))
+            await self.watch(writer)
+
+    async def watch(self, writer: Writer) -> None:
         while True:
             try:
                 async with asyncio.timeout(30):
