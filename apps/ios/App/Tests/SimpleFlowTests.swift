@@ -151,3 +151,88 @@ private func defaults() -> UserDefaults {
   #expect(request.value(forHTTPHeaderField: PhoneHistory.header) != nil)
   #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer key")
 }
+
+@Test func pairingScannerKeepsReadingAfterAnUnknownCode() {
+  #expect(PairingLink.Scan("other") == .rejected)
+  #expect(PairingLink.Scan(nil) == .rejected)
+  let link = "https://example.invalid/scan#\(UUID())/wo_pk_test/ABCD-2345"
+  #expect(PairingLink.Scan(link) == .accepted(.pair("ABCD2345")))
+}
+
+@Test func pairingRefusesBusyCameraButCanDismissFinishedScan() {
+  for phase: CapturePhase in [.starting, .recording(Date()), .paused(Date()), .stopping] {
+    #expect(PairingLink.action(phase, requested: false, training: false, saved: false) == .failed)
+  }
+  let saved = CapturePhase.saved(URL(fileURLWithPath: "/scan"))
+  #expect(PairingLink.action(saved, requested: false, training: true, saved: true) == .failed)
+  #expect(PairingLink.action(.idle, requested: true, training: false, saved: false) == .failed)
+  #expect(PairingLink.action(.idle, requested: false, training: false, saved: false, hasWriter: true) == .failed)
+  #expect(PairingLink.action(saved, requested: false, training: false, saved: true) == .dismissAndPair)
+  #expect(PairingLink.action(.idle, requested: false, training: false, saved: false) == .pair)
+}
+
+@Test(arguments: [false, true], [false, true])
+func cameraLinkReachesItsPlaceOnce(cold: Bool, activityFirst: Bool) async throws {
+  let place = UUID()
+  let fragment = "\(place.uuidString.lowercased())/wo_pk_a-b_c/ABCD2345"
+  let url = try #require(URL(string: "https://example.invalid/scan#" + fragment))
+  #expect(url.fragment == fragment)
+  let direct = PairingLink.Delivery.openURL(url)
+  let activity = PairingLink.Delivery.browsingWeb(url)
+  let first = activityFirst ? activity : direct
+  let second = activityFirst ? direct : activity
+  var inbox = PairingLink.Inbox()
+  inbox.receive(first)
+  if cold {
+    #expect(inbox.take(active: false, ready: false) == nil)
+    #expect(inbox.take(active: true, ready: false) == nil)
+    inbox.receive(second)
+    #expect(inbox.take(active: false, ready: true) == nil)
+  }
+  let next = inbox.take(active: true, ready: true)
+  let destination = try #require(next)
+  guard case .pair(let code) = destination else {
+    Issue.record("The link did not open place pairing")
+    return
+  }
+  let server = Laptop(status: 200, body: #"{"placeId":"\#(place)","name":"Kitchen"}"#)
+  let config = ServiceConfiguration(baseURL: URL(string: "https://api.example.invalid"))
+  let paired = try await PairingHTTP.redeem(code, configuration: config,
+    phone: PhoneInstance(store: MemoryInstances()), transport: server)
+  #expect(paired.target.sceneID == place && paired.target.name == "Kitchen" && !paired.target.model)
+  let requests = await server.requests
+  #expect(requests.count == 1)
+  let body = try #require(requests.first?.httpBody)
+  #expect(try JSONSerialization.jsonObject(with: body) as? [String: String] == ["code": "ABCD2345"])
+  inbox.receive(second)
+  #expect(inbox.take(active: true, ready: true) == nil)
+  inbox.redeemed(code)
+  inbox.dismissed()
+  // The second callback can also arrive after redemption has finished.
+  inbox.receive(second)
+  #expect(inbox.take(active: true, ready: true) == nil)
+  inbox.receive(.openURL(URL(string: "https://example.invalid/scan#\(UUID())/wo_pk_other/ABCD5678")!))
+  #expect(inbox.take(active: true, ready: true) == .pair("ABCD5678"))
+}
+
+@Test func refusedLinkCanBeScannedAgainAfterDismissal() {
+  var inbox = PairingLink.Inbox()
+  let url = URL(string: "https://example.invalid/scan#\(UUID())/wo_pk_other/ABCD5678")!
+  inbox.receive(.browsingWeb(url))
+  #expect(inbox.take(active: true, ready: true) == .pair("ABCD5678"))
+  inbox.dismissed()
+  inbox.receive(.openURL(url))
+  #expect(inbox.take(active: true, ready: true) == .pair("ABCD5678"))
+}
+
+@Test func browsingWebNeedsTheWholeScanFragment() {
+  var inbox = PairingLink.Inbox()
+  inbox.receive(.browsingWeb(nil))
+  inbox.receive(.browsingWeb(URL(string: "https://example.invalid/scan")))
+  inbox.receive(.browsingWeb(URL(string: "https://example.invalid/scan#\(UUID())/wo_pk_key")))
+  let approval = URL(string: "hex://authorize?code=ABCD2345")!
+  inbox.receive(.browsingWeb(approval))
+  #expect(inbox.take(active: true, ready: true) == nil)
+  inbox.receive(.openURL(approval))
+  #expect(inbox.take(active: true, ready: true) == .authorize("ABCD2345"))
+}

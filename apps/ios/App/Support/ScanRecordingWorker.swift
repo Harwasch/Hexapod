@@ -201,13 +201,14 @@ enum ModelStillEncoding {
   }
 
   /// All codec, conversion and disk work is serialized here, away from MainActor.
-  /// Any partial I/O/codec failure prevents manifest publication. Backpressure drops before work.
+  /// Backpressure drops before work. Recovery sees only drained, closed streams.
   actor ScanRecordingWorker {
     nonisolated let journal: SessionJournal
     private let bundle: CaptureBundleWriter
     private var stillError: (any Error)?
     private let directory: URL
     private var video: AVAssetWriter?
+    private var finalizedTimes: [Double]?
     private var input: AVAssetWriterInput?
     private var pixels: AVAssetWriterInputPixelBufferAdaptor?
     private var origin: Double?
@@ -467,28 +468,29 @@ enum ModelStillEncoding {
         video.finishWriting { c.resume() }
       }
       guard video.status == .completed else { throw video.error ?? ModelDiagnostics.VideoFailure.finishWriting }
-      // Count finalized samples without decoding/copying pixels. A codec-side drop must
-      // never publish a bundle that normalize would reject. The simulator test also decodes.
-      let asset = AVURLAsset(url: directory.appendingPathComponent("rgb.mov"))
-      guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-        throw CaptureError.incomplete
-      }
-      let reader = try AVAssetReader(asset: asset)
-      let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-      output.alwaysCopiesSampleData = false
-      guard reader.canAdd(output) else { throw reader.error ?? ModelDiagnostics.VideoFailure.addOutput }
-      reader.add(output)
-      guard reader.startReading() else { throw reader.error ?? ModelDiagnostics.VideoFailure.startReading }
-      var samples = 0
-      while let count = autoreleasepool(invoking: {
-        output.copyNextSampleBuffer().map { CMSampleBufferGetNumSamples($0) }
-      }) {
-        samples += count
-      }
-      guard reader.status == .completed, samples == index else {
-        throw reader.error ?? ModelDiagnostics.VideoFailure.sampleCount
-      }
+      let times = try await MovieReader.read(directory.appendingPathComponent("rgb.mov"))
+      finalizedTimes = times
+      guard times.count == index else { throw ModelDiagnostics.VideoFailure.sampleCount }
     }
+
+    private struct Finalized: MovieSamples {
+      let samples: [Double]
+      func times(in movie: URL) async throws -> [Double] { samples }
+    }
+
+    func recover(details: CaptureDetails?) async -> ScanRepair.Outcome {
+      await preservePartialVideo()
+      guard recordVideo, !model else { return .failed }
+      if let details, !FileManager.default.fileExists(atPath: directory.appendingPathComponent("capture-info.json").path) {
+        journal.saveDetails(details, bundle: bundle)
+      }
+      try? journal.seal()
+      if let finalizedTimes {
+        return await ScanRepair.shared.stopped(directory, reader: Finalized(samples: finalizedTimes))
+      }
+      return await ScanRepair.shared.stopped(directory, reader: MovieReader())
+    }
+
     func preservePartialVideo() async {
       // cancelWriting can remove the output file. Keep any finalized fragments.
       if video?.status == .writing { try? await finishVideo() }

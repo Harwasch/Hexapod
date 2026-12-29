@@ -6,9 +6,10 @@ import VisionKit
 /// Only Hex URLs leave this scanner. Approval always requires another tap.
 @MainActor struct PairScanner: UIViewControllerRepresentable {
   let onScan: (PairingLink.Destination) -> Void
+  let rejected: () -> Void
   let unavailable: () -> Void
 
-  func makeCoordinator() -> Coordinator { Coordinator(onScan) }
+  func makeCoordinator() -> Coordinator { Coordinator(onScan, rejected: rejected) }
 
   func makeUIViewController(context: Context) -> DataScannerViewController {
     let scanner = DataScannerViewController(
@@ -35,14 +36,20 @@ import VisionKit
   @MainActor final class Coordinator: NSObject, DataScannerViewControllerDelegate {
     var start: Task<Void, Never>?
     private var receive: ((PairingLink.Destination) -> Void)?
-    init(_ receive: @escaping (PairingLink.Destination) -> Void) { self.receive = receive }
+    private let rejected: () -> Void
+    init(_ receive: @escaping (PairingLink.Destination) -> Void, rejected: @escaping () -> Void) {
+      self.receive = receive
+      self.rejected = rejected
+    }
 
     func dataScanner(_ dataScanner: DataScannerViewController, didAdd addedItems: [RecognizedItem],
       allItems: [RecognizedItem]) {
       for item in addedItems {
-        guard case .barcode(let barcode) = item, let raw = barcode.payloadStringValue,
-          let url = URL(string: raw), let destination = PairingLink.destination(url),
-          let receive else { continue }
+        guard case .barcode(let barcode) = item, let receive else { continue }
+        guard case .accepted(let destination) = PairingLink.Scan(barcode.payloadStringValue) else {
+          rejected()
+          continue
+        }
         self.receive = nil
         dataScanner.stopScanning()
         receive(destination)

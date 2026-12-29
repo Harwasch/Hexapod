@@ -258,8 +258,17 @@ import Testing
       }
       if copies.count >= 16 { break }
     }
+    // A killed recording has only the fragments already on disk. Probe a
+    // snapshot before finishing, so the writer cannot patch its header.
+    let partial = directory.appendingPathComponent("unfinished.mov")
+    try FileManager.default.copyItem(at: url, to: partial)
     input.markAsFinished()
     await writer.finishWriting()
+    let times = try await MovieReader().times(in: partial).sorted()
+    #expect(!times.isEmpty)
+    for (index, time) in times.enumerated() {
+      #expect(abs(time - Double(index) / 15) <= 0.001)
+    }
     guard writer.status == .completed else { throw writer.error ?? CaptureError.recordingFailed }
     try #require(copies.count > 2, "Too few flushed pieces observed while writing")
     let movie = try FileHandle(forReadingFrom: url)

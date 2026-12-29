@@ -46,6 +46,11 @@ struct ScanVisit: Codable, Sendable {
   var quality: ScanQuality?
 
   private static let lock = NSLock()
+
+  static func restoring(_ body: () throws -> Void) rethrows {
+    try lock.withLock(body)
+  }
+
   private static func url(_ directory: URL) -> URL {
     ScanSidecars(capture: directory).directory.appendingPathComponent("place.json")
   }
@@ -217,9 +222,10 @@ enum LivePriority {
 }
 
 enum BuildState: Equatable, Sendable {
-  case pending, running(Double), ready, failed
+  case saving, pending, running(Double), ready, failed
 
   init(capture: CaptureRow, job: ModelJob?) {
+    if capture.saving { self = .saving; return }
     if capture.local.interrupted { self = .failed; return }
     if let job, job.phase == .running || job.phase == .queued {
       self = .running(job.progress)
@@ -249,7 +255,7 @@ enum ScanStorage {
   static func bytes(at root: URL) -> Int64 {
     var total: Int64 = 0
     let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey]
-    for name in ["Captures", "ScanData", "PhoneResults", "Uploads", "Quarantine", "DiscardedScans"] {
+    for name in ["Captures", "ScanData", "PhoneResults", "Uploads", "Quarantine", "DiscardedScans", "ScanRecovery"] {
       guard let files = FileManager.default.enumerator(at: root.appendingPathComponent(name),
         includingPropertiesForKeys: Array(keys)) else { continue }
       for case let file as URL in files {

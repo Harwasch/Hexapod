@@ -29,7 +29,7 @@ enum CaptureInventory {
   private static let lock = NSLock()
   private static let check = NSLock()
 
-  private static func folders(_ parent: URL) throws -> [URL] {
+  static func folders(_ parent: URL) throws -> [URL] {
     let fm = FileManager.default
     guard fm.fileExists(atPath: parent.path) else { return [] }
     let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
@@ -49,8 +49,9 @@ enum CaptureInventory {
         let capture = LocalCapture(directory: directory, upload: nil)
         let file = capture.uploadDirectory.appendingPathComponent("upload.json")
         guard let state = try? UploadState.load(from: file),
-          identifier == "hex.bundle." + state.bundleID.uuidString.lowercased(),
-          !state.uploadComplete, let row = try? inspect(capture), !row.interrupted
+          identifier == state.sessionIdentifier,
+          !state.uploadComplete, let row = try? inspect(capture), !row.interrupted,
+          row.upload?.sessionIdentifier == identifier
         else { continue }
         return row
       }
@@ -83,7 +84,7 @@ enum CaptureInventory {
       }
       do {
         guard let row = try lock.withLock({ present() ? try inspect(capture) : nil }) else { continue }
-        try journals.check(row)
+        if !row.quarantined { try journals.check(row) }
         if let upload = row.upload, !upload.uploadComplete, !sessions.insert(upload.bundleID).inserted {
           throw UploadError.invalidState
         }
@@ -107,7 +108,7 @@ enum CaptureInventory {
     let base = root.deletingLastPathComponent()
     let captures = try folders(root).filter { !RecordingDirectories.shared.contains($0) }
     var rows = captures.map(glimpse)
-    // These are read-only evidence. Never feed them to recovery, upload or training.
+    // Only the repair pass may restore a quarantined recording.
     for shelf in ["Quarantine/Captures", "DiscardedScans"] {
       for folder in (try? folders(base.appendingPathComponent(shelf))) ?? [] {
         rows.append(LocalCapture(directory: folder, upload: nil, quarantined: true))
@@ -163,6 +164,11 @@ enum CaptureInventory {
     if names.contains("manifest.json") {
       manifest = capture.freed ? try ScanMetadata.manifest(directory) : try validate(directory)
     } else {
+      // The sweep and the background delegate may arrive before or during repair.
+      if names.contains("frames.jsonl"), names.contains("rgb.mov"), !capture.isModel,
+        !names.contains("shutters.bin"), !(try VideoRecovery(directory: directory).isModelSession()) {
+        return LocalCapture(directory: directory, upload: nil, quarantined: true)
+      }
       // Only a frozen area can be a legitimate local-only job.
       guard capture.frozenArea, names.contains("frames.jsonl") else { throw CaptureError.incomplete }
       manifest = nil
@@ -174,6 +180,81 @@ enum CaptureInventory {
     }
     if capture.frozenArea, !capture.freed { _ = try AreaInventory.load(directory) }
     return try row(capture, manifest: manifest)
+  }
+
+  /// Validate only the newly published video. Other uploads may already be running.
+  static func repaired(at directory: URL) throws -> LocalCapture? {
+    let capture = LocalCapture(directory: directory, upload: nil)
+    guard let row = try lock.withLock({
+      RecordingDirectories.shared.contains(directory) ? nil : try inspect(capture)
+    }), row.summary?.recovered != nil else { return nil }
+    var journals = JournalChecks()
+    try journals.check(row)
+    return row
+  }
+
+  /// Return the bundle last. A late visit or poster may have recreated a
+  /// companion at home, even after quarantine moved the entire original.
+  static func restore(_ directory: URL, to target: URL) throws -> Bool {
+    try lock.withLock {
+      let fm = FileManager.default
+      guard !RecordingDirectories.shared.contains(directory), !RecordingDirectories.shared.contains(target),
+        try VideoRecovery.attributes(target) == nil else { return false }
+      let evidence = VideoRecovery(directory: directory).evidence
+        .appendingPathComponent("companions-" + UUID().uuidString)
+      try ScanVisit.restoring {
+        try merge(ScanSidecars(capture: directory).directory, into: ScanSidecars(capture: target).directory,
+          evidence: evidence.appendingPathComponent("ScanData"), visits: true)
+      }
+      try merge(LocalCapture(directory: directory, upload: nil).uploadDirectory,
+        into: LocalCapture(directory: target, upload: nil).uploadDirectory,
+        evidence: evidence.appendingPathComponent("Uploads"))
+      try VideoRecovery(directory: target).retireArchive()
+      try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try fm.moveItem(at: directory, to: target)
+      return true
+    }
+  }
+
+  private static func merge(_ source: URL, into home: URL, evidence: URL, visits: Bool = false) throws {
+    let fm = FileManager.default
+    let original = try VideoRecovery.attributes(source), current = try VideoRecovery.attributes(home)
+    for info in [original, current].compactMap({ $0 }) {
+      guard info[.type] as? FileAttributeType == .typeDirectory else { throw CaptureError.invalidFile }
+    }
+    guard original != nil else { return }
+    guard current != nil else {
+      try fm.createDirectory(at: home.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try fm.moveItem(at: source, to: home)
+      return
+    }
+    for name in try fm.contentsOfDirectory(atPath: source.path) {
+      let from = source.appendingPathComponent(name), to = home.appendingPathComponent(name)
+      let saved = evidence.appendingPathComponent(name)
+      if let prior = try VideoRecovery.attributes(from), let local = try VideoRecovery.attributes(to) {
+        if prior[.type] as? FileAttributeType == .typeDirectory,
+          local[.type] as? FileAttributeType == .typeDirectory {
+          try merge(from, into: to, evidence: saved)
+          continue
+        }
+        // Move the loser first. After either rename, a retry sees only the winner.
+        try fm.createDirectory(at: evidence, withIntermediateDirectories: true)
+        if visits, name == "place.json", let old = prior[.modificationDate] as? Date,
+          let new = local[.modificationDate] as? Date, new > old, try validVisit(to) {
+          try fm.moveItem(at: from, to: saved)
+          continue
+        }
+        try fm.moveItem(at: to, to: saved)
+      }
+      try fm.moveItem(at: from, to: to)
+    }
+  }
+
+  private static func validVisit(_ file: URL) throws -> Bool {
+    do {
+      let data = try ScanMetadata.read(file, limit: 64 << 10)
+      return (try? JSONDecoder().decode(ScanVisit.self, from: data)) != nil
+    } catch is CaptureError { return false }
   }
 
   private static func isolate(_ capture: LocalCapture, in quarantine: URL, error: any Error) -> LocalCapture {
@@ -215,7 +296,8 @@ enum CaptureInventory {
         upload.captureID.flatMap(UUID.init(uuidString:)) == stored.captureID,
         !CloudRefineIntent.pending(for: capture), !RecordingDirectories.shared.contains(capture.directory)
       else { throw UploadError.changedArchive }
-      _ = try ScanMetadata.manifest(capture.directory)
+      let manifest = try ScanMetadata.manifest(capture.directory)
+      guard manifest.recovered == nil else { throw UploadError.changedArchive }
       try JSONEncoder().encode(stored).write(
         to: capture.directory.appendingPathComponent(StoredScan.file), options: .atomic)
     }
@@ -285,8 +367,9 @@ struct JournalChecks {
       (info[.modificationDate] as? Date).map { Stamp(bytes: size.intValue, changed: $0) }
     }
     if let stamp, proved[capture.id] == stamp { return }
-    guard capture.manifest?.files.contains(where: { $0.path == "session.jsonl" }) == true
-      || !SessionJournal.replayOmitted(in: directory) else { return }
+    let manifest = capture.manifest
+    if manifest?.files.contains(where: { $0.path == "session.jsonl" }) != true,
+      manifest?.recovered != nil || SessionJournal.replayOmitted(in: directory) { return }
     try SessionJournal.read(in: directory) { _ in }
     // An area scan without a manifest may still be written to.
     guard let stamp, capture.manifest != nil else { return }

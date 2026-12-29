@@ -20,12 +20,77 @@ enum CameraExtras {
   }
 }
 
-/// `hex://pair?code=ABCDEFGH`, the laptop's pairing QR code (live-protocol v1.8).
+/// The website's scan link and the original hex:// links.
 enum PairingLink {
   static let scheme = "hex"
   enum Destination: Equatable {
     case pair(String)
     case authorize(String)
+  }
+
+  enum Delivery {
+    case openURL(URL)
+    case browsingWeb(URL?)
+  }
+
+  /// iOS can deliver one link twice, including before the camera model exists.
+  /// Keep only the normalized code. The browser key never enters view state.
+  struct Inbox {
+    private var pending: Destination?
+    private var presenting: String?
+    private var spent: [String: ContinuousClock.Instant] = [:]
+
+    mutating func receive(_ delivery: Delivery) {
+      let value: Destination
+      switch delivery {
+      case .openURL(let url):
+        guard let destination = PairingLink.destination(url) else { return }
+        value = destination
+      case .browsingWeb(let url):
+        guard let url, let code = PairingLink.scanCode(from: url) else { return }
+        value = .pair(code)
+      }
+      if case .pair(let code) = value {
+        spent = spent.filter { $0.value > .now }
+        guard code != presenting, spent[code] == nil else { return }
+      }
+      pending = value
+    }
+
+    mutating func take(active: Bool, ready: Bool) -> Destination? {
+      guard active, ready, let pending else { return nil }
+      self.pending = nil
+      if case .pair(let code) = pending { presenting = code }
+      return pending
+    }
+
+    mutating func redeemed(_ code: String) {
+      // Pairing codes are single use and expire after ten minutes.
+      guard let value = PairingLink.normalize(code) else { return }
+      spent[value] = .now + .seconds(600)
+      if pending == .pair(value) { pending = nil }
+    }
+
+    mutating func dismissed() { presenting = nil }
+  }
+
+  enum Scan: Equatable {
+    case rejected, accepted(Destination)
+
+    init(_ raw: String?) {
+      if let raw, let url = URL(string: raw), let result = PairingLink.destination(url) {
+        self = .accepted(result)
+      } else { self = .rejected }
+    }
+  }
+
+  enum Action { case pair, dismissAndPair, failed }
+
+  static func action(_ phase: CapturePhase, requested: Bool, training: Bool, saved: Bool,
+    hasWriter: Bool = false) -> Action {
+    // Area capture owns the camera through export without changing CapturePhase.
+    guard !phase.isBusy, !requested, !training, !hasWriter else { return .failed }
+    return saved ? .dismissAndPair : .pair
   }
 
   static func destination(_ url: URL) -> Destination? {

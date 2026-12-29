@@ -11,9 +11,11 @@ struct CaptureSummary: Sendable {
   let frameCount: Int
   let engine, mode, video: String?
   let enoughViews, simulated: Bool
+  let recovered: CaptureManifest.Recovery?
 
   init(_ manifest: CaptureManifest) {
     version = manifest.version
+    recovered = manifest.recovered
     frameCount = manifest.frameCount
     startedAt = manifest.startedAt
     engine = manifest.engine
@@ -27,6 +29,7 @@ struct CaptureSummary: Sendable {
 struct CaptureRow: Identifiable, Sendable {
   var local: LocalCapture
   let isModel: Bool
+  let saving: Bool
   let manifest: CaptureSummary?
   let details: CaptureDetails?
   let date: Date
@@ -46,10 +49,25 @@ struct CaptureRow: Identifiable, Sendable {
   }
   init(_ local: LocalCapture) {
     self.local = local
-    isModel = local.isModel || local.interrupted
-    details = local.details
+    let scan = VideoRecovery(directory: local.directory)
+    // A kill can leave a committed bundle waiting for its final move home.
+    let restoring = local.quarantined && FileManager.default.fileExists(atPath: scan.original.path)
+      ? try? ScanMetadata.manifest(local.directory).recovered : nil
+    let unfinished = local.quarantined && (restoring != nil || (try? scan.candidate()) == true)
+    let base = local.directory.deletingLastPathComponent().deletingLastPathComponent()
+    let target = base.deletingLastPathComponent().appendingPathComponent("Captures/" + local.id)
+    let occupied = unfinished && base.lastPathComponent == "Quarantine"
+      && (RecordingDirectories.shared.contains(target) || FileManager.default.fileExists(atPath: target.path))
+    saving = unfinished && !occupied && !scan.failed()
+    isModel = local.isModel || (local.interrupted && !unfinished)
     visit = ScanVisit.read(local.directory)
     manifest = local.summary ?? local.manifest.map(CaptureSummary.init)
+    var info = local.details
+    if let duration = manifest?.recovered?.duration ?? restoring?.duration ?? (unfinished ? scan.lastTimestamp() : nil) {
+      if info == nil { info = CaptureDetails(duration: duration) }
+      info?.duration = duration
+    }
+    details = info
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     date =
@@ -68,7 +86,7 @@ struct CaptureRow: Identifiable, Sendable {
     guard isModel else { return "circle.hexagongrid.fill" }
     return local.frozenArea || manifest?.engine == "area" ? ModelEngine.area.symbol : ModelEngine.triangles.symbol
   }
-  var video: URL { local.directory.appendingPathComponent(manifest?.video ?? "still_00000000.jpg") }
+  var video: URL { local.directory.appendingPathComponent(manifest?.video ?? (local.hasVideo ? "rgb.mov" : "still_00000000.jpg")) }
   var modelProgress: CatalogCaptureState.ModelProgress? {
     isModel ? remote?.modelProgress : nil
   }
