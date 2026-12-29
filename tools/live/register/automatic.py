@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 from scipy.optimize import least_squares  # type: ignore[import-untyped]
+from scipy.special import bdtrc  # type: ignore[import-untyped]
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 from buildup.geometry import Frame
@@ -44,15 +45,54 @@ def allowed_pixels(luma: np.ndarray) -> np.ndarray | None:
     return cv2.erode(mask, np.ones((21, 21), np.uint8))
 
 
+def camera_mask(luma: np.ndarray, tapo: bool) -> np.ndarray | None:
+    allowed = allowed_pixels(luma)
+    if not tapo:
+        return allowed
+    if allowed is None:
+        allowed = np.full_like(luma, 255)
+    # The timestamp changes even on a stationary scene. Include a margin for patch search.
+    h, w = luma.shape
+    band = round(h * 0.12)
+    allowed[:band, : round(w * 0.38)] = 0
+    allowed[-band:, : round(w * 0.16)] = 0
+    return allowed
+
+
+def significant(xyz: np.ndarray, xy: np.ndarray, mask: np.ndarray, area: int) -> bool:
+    """Screen accidental support under an independent uniform clutter model.
+
+    Count a location only once in either domain. Charge six matches to fitting
+    11 parameters, allow clutter concentrated in the minimum 4% hull, then
+    correct for up to a million hypotheses. This screen alone cannot rule out
+    repeated structure. Keep the independent patch and geometry checks.
+    """
+    if mask.sum() < 16:
+        return False
+    cells = len(np.unique(np.floor(xy[mask] / 8), axis=0))
+    landmarks = len(np.unique(np.floor(xyz[mask] / 0.04), axis=0))
+    independent = min(cells, landmarks)
+    probability = min(1.0, np.pi * 2**2 / (0.04 * area))
+    return independent >= 16 and bool(
+        bdtrc(independent - 7, len(mask) - 6, probability) * 1e6 < 1e-6
+    )
+
+
+@dataclass(frozen=True)
+class Strategy:
+    tapo: bool = False
+    chance: bool = False
+
+
 def sift(luma: np.ndarray, mask: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
     detector = cv2.SIFT.create(nfeatures=1800, contrastThreshold=0.018)
     keys, desc = detector.detectAndCompute(luma, mask)
     return np.array([p.pt for p in keys]), desc
 
 
-def features(rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def features(rgb: np.ndarray, tapo: bool = False) -> tuple[np.ndarray, np.ndarray]:
     luma = gray(rgb) if rgb.ndim == 3 else rgb
-    return sift(luma, allowed_pixels(luma))
+    return sift(luma, camera_mask(luma, tapo))
 
 
 @dataclass
@@ -268,6 +308,7 @@ def locate(
     temporal: tuple[np.ndarray, ...] = (),
     check_patches: bool = False,
     day_prior: dict | None = None,
+    strategy: Strategy = Strategy(),
 ) -> dict:
     """Solve at a common analysis resolution. Frame notices use normalized K."""
     image = preview(image)
@@ -296,14 +337,14 @@ def locate(
     if not views:
         return result
     luma = gray(image) if image.ndim == 3 else image
-    allowed = allowed_pixels(luma)
+    allowed = camera_mask(luma, strategy.tapo)
     current, desc = sift(luma, allowed)
     result["reason"] = "Too little texture"
     record("texture", features=len(current))
     if len(current) < 16:
         return result
     result["reason"] = "Too few scan matches"
-    observations = [(current, desc)] + [features(frame) for frame in temporal]
+    observations = [(current, desc)] + [features(frame, strategy.tapo) for frame in temporal]
     candidates = []
     for index, view in enumerate(views):
         world, descriptors = view.xyz, view.descriptors
@@ -375,7 +416,11 @@ def locate(
             mask = dist < 2
             count = int(mask.sum())
             record_support(
-                "count" if count < 16 else "ratio" if count < 0.4 * len(xy) else "refined",
+                "count"
+                if count < 16
+                else "ratio"
+                if not strategy.chance and count < 0.4 * len(xy)
+                else "refined",
                 xyz,
                 xy,
                 mask,
@@ -385,7 +430,10 @@ def locate(
                 view=index,
                 rms=float(np.sqrt(np.mean(dist[mask] ** 2))) if count else 0,
             )
-            if count < 16 or count < 0.4 * len(xy):
+            if strategy.chance:
+                if not significant(xyz, xy, mask, w * h):
+                    continue
+            elif count < 16 or count < 0.4 * len(xy):
                 continue
             rms = float(np.sqrt(np.mean(dist[mask] ** 2)))
             rotation = cv2.Rodrigues(p[:3])[0].T

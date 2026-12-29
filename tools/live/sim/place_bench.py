@@ -1,0 +1,57 @@
+"""Measure a fixed worker solve in a fresh process per method, CPU only."""
+
+import argparse
+import json
+import resource
+import time
+
+import cv2
+import numpy as np
+
+from register.automatic import Strategy, locate, reference
+from register.solve import errors
+from sim.placement import cases, load
+
+
+def run(mode: str, names: list[str]) -> None:
+    cv2.setNumThreads(1)
+    for name in names:
+        frames, truth, samples = load(name)
+        start = time.perf_counter()
+        selected = [frames[i] for i in np.linspace(0, len(frames) - 1, 12, dtype=int)]
+        refs = [v for f in selected if (v := reference(f))]
+        ready = time.perf_counter()
+        strategy = Strategy(tapo=mode != "base", chance="c" in mode)
+        result = locate(
+            refs, samples[0], temporal=tuple(samples[1:]), check_patches=True, strategy=strategy
+        )
+        stop = time.perf_counter()
+        cm = deg = None
+        state = "lost"
+        if result["registration"] == "registered":
+            cm, deg = errors(np.asarray(result["pose"]), truth)
+            state = "correct" if cm <= 2 and deg <= 0.5 else "wrong"
+        print(
+            json.dumps(
+                dict(
+                    mode=mode,
+                    case=name,
+                    state=state,
+                    reason=result["reason"],
+                    cm=cm,
+                    deg=deg,
+                    seconds=stop - start,
+                    solve=stop - ready,
+                    mib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
+                )
+            ),
+            flush=True,
+        )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode")
+    parser.add_argument("cases", nargs="*")
+    args = parser.parse_args()
+    run(args.mode, args.cases or cases(False))
