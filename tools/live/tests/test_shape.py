@@ -1,0 +1,178 @@
+"""The fused surface: what is sent, when, and what stays stored."""
+
+import asyncio
+import json
+
+import numpy as np
+import pytest
+
+from buildup.mesh import MeshArchive
+from buildup.shape import BLOCKS, ESTIMATED, Shapes, anchor
+from buildup.worker import Camera
+from protocol import Packet
+
+TRIANGLE = (np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], np.float32), np.array([[0, 1, 2]]))
+EMPTY = (np.zeros((0, 3), np.float32), np.zeros((0, 3), np.uint16))
+
+
+class Volume:
+    def __init__(self) -> None:
+        self.frames: list[tuple] = []
+        self.changes: dict = {}
+
+    def integrate(self, pose, k, depth_mm, weight=1.0) -> None:
+        self.frames.append((pose, k, depth_mm, weight))
+
+    def dirty(self, limit):
+        out = [(block, *self.changes.pop(block)) for block in list(self.changes)[:limit]]
+        return out
+
+
+def camera(scanning: bool = True) -> Camera:
+    cam = Camera()
+    cam.update("budget", json.dumps({"level": "Scan" if scanning else "Watch"}).encode())
+    cam.k = np.array([1, 1, 0.5, 0.5])
+    return cam
+
+
+def pose(cam: Camera, stamp: int, x: float = 0) -> None:
+    cam.update("pose", Packet("pose", stamp, (x, 0, 0, 0, 0, 0, 1)).encode())
+
+
+def depth(stamp: int, estimated: bool = False) -> Packet:
+    packet = Packet("depth", stamp, width=80, height=60, indices=(900,) * 4800)
+    packet.estimated = estimated
+    return packet
+
+
+def shapes() -> tuple[Shapes, Volume, list[tuple[str, Packet]]]:
+    volume = Volume()
+    sent: list[tuple[str, Packet]] = []
+
+    async def send(data: bytes) -> None:
+        size = data[0]
+        sent.append((data[1 : 1 + size].decode(), Packet.decode(data[1 + size :])))
+
+    return Shapes(lambda: volume, MeshArchive(None), send), volume, sent
+
+
+def test_a_block_keeps_its_name() -> None:
+    names = {anchor((x, y, z)) for x in (-3, 0, 5) for y in (-2, 0, 9) for z in (-1, 0, 7)}
+    assert len(names) == 27
+    assert min(names) >= 1 << 21  # The web tells them from a phone's own batches by this.
+    assert max(names) < 1 << 32
+    with pytest.raises(ValueError):
+        anchor((5000, 0, 0))
+
+
+async def test_a_depth_waits_for_its_pose() -> None:
+    s, volume, _ = shapes()
+    cam = camera()
+    s.depth("phone", cam, depth(1000))
+    await s.step("phone", cam)
+    assert not volume.frames
+    pose(cam, 1000, 2)
+    await s.step("phone", cam)
+    assert volume.frames[0][0][0] == 2
+    assert volume.frames[0][2].shape == (60, 80)
+    s.depth("phone", cam, depth(1000))  # The same exposure on a second topic.
+    pose(cam, 1100, 3)
+    s.depth("phone", cam, depth(1100, estimated=True))
+    await s.step("phone", cam)
+    assert [f[3] for f in volume.frames] == [1.0, ESTIMATED]
+
+
+async def test_a_lost_pose_comes_from_its_neighbours_only() -> None:
+    s, volume, _ = shapes()
+    cam = camera()
+    pose(cam, 1000, 0)
+    s.depth("phone", cam, depth(1033))
+    await s.step("phone", cam)
+    assert not volume.frames
+    pose(cam, 1066, 1)
+    await s.step("phone", cam)
+    assert volume.frames[0][0][0] == pytest.approx(0.5, abs=0.01)
+    pose(cam, 9000, 9)  # A long gap says nothing about the middle of it.
+    s.depth("phone", cam, depth(5000))
+    await s.step("phone", cam)
+    assert len(volume.frames) == 1
+
+
+async def test_a_block_is_replaced_whole_stored_and_cleared() -> None:
+    s, volume, sent = shapes()
+    cam = camera()
+    s.depth("phone", cam, depth(1000))
+    volume.changes[(0, 0, 0)] = TRIANGLE
+    volume.changes[(1, 0, 0)] = EMPTY  # Never shown: nothing to say.
+    await s.step("phone", cam)
+    assert [(who, p.kind, p.anchor) for who, p in sent] == [("phone", "add", anchor((0, 0, 0)))]
+    key = f"mesh:phone:{anchor((0, 0, 0))}"
+    assert Packet.decode(s.archive.pending[key].data) == sent[0][1]
+    volume.changes[(0, 0, 0)] = EMPTY
+    await s.step("phone", cam)
+    assert len(sent) == 1  # Too soon after the last look.
+    await s.step("phone", cam, final=True)
+    assert sent[1][1].kind == "remove"
+    assert s.archive.pending[key].item is None
+
+
+async def test_new_surface_goes_before_changes_and_a_look_is_bounded() -> None:
+    s, volume, sent = shapes()
+    cam = camera()
+    s.depth("phone", cam, depth(1000))
+    volume.changes = {(x, 0, 0): TRIANGLE for x in range(BLOCKS + 5)}
+    await s.step("phone", cam)
+    assert len(sent) == BLOCKS
+    await s.step("phone", cam)
+    assert len(sent) == BLOCKS + 5
+
+
+async def test_stop_sends_everything_and_a_dropped_phone_goes_on_with_its_volume() -> None:
+    s, volume, sent = shapes()
+    cam = camera()
+    s.depth("phone", cam, depth(1000))
+    volume.changes = {(x, 0, 0): TRIANGLE for x in range(500)}
+    await s.finish("phone", None)
+    assert len(sent) == 500
+    assert s.fuses("phone")
+    await s.finish("phone", camera(scanning=False))
+    assert not s.fuses("phone")
+
+
+async def test_the_phones_early_batches_leave_the_store() -> None:
+    s, _, _ = shapes()
+    face = Packet("add", 1, values=(0, 0, 0, 1, 0, 0, 0, 1, 0), anchor=7, indices=(0, 1, 2))
+    s.archive.offer("phone", face.encode())
+    s.raw("phone", 7)
+    s.depth("phone", camera(), depth(1000))
+    assert s.archive.pending["mesh:phone:7"].item is None
+
+
+async def test_no_fusion_without_a_recording_scan() -> None:
+    s, _, _ = shapes()
+    s.depth("phone", camera(scanning=False), depth(1000))
+    fixed = camera()
+    fixed.fixed = True
+    s.depth("phone", fixed, depth(1000))
+    assert not s.fuses("phone")
+
+
+async def test_one_bad_scan_does_not_stop_the_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    s, volume, sent = shapes()
+    good, bad = camera(), camera()
+    s.depth("good", good, depth(1000))
+    s.depth("bad", bad, depth(1000))
+    step = s.step
+
+    async def flaky(sensor, *args, **kwargs):
+        if sensor == "bad":
+            raise RuntimeError
+        await step(sensor, *args, **kwargs)
+
+    monkeypatch.setattr(s, "step", flaky)
+    volume.changes[(0, 0, 0)] = TRIANGLE
+    job = asyncio.create_task(s.run({"good": good, "bad": bad}))
+    await asyncio.sleep(0.4)
+    job.cancel()
+    assert sent
+    assert s.fuses("good") and not s.fuses("bad")

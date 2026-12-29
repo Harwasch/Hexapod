@@ -558,6 +558,16 @@ layer per frame and keep the last drawn surface until its replacement draws.
 A preview cannot overwrite a full part. Real keeps depth behind overlapping
 mesh and promotes projected thumbnails to full images per cell.
 
+**Fused surface.** Topic `shape.v1`, reliable, from a `worker:` participant to viewers only: one
+byte with the length of the sensor id, the id in UTF-8, then one v1 mesh packet (`add`, `update`
+or `remove`). The live builder fuses all of a recording phone's depth into one surface and sends
+what changed as whole blocks of space. The anchor is the block's place: 11 bits x, 10 bits y,
+11 bits z, each counted from the middle of its range. It is never below 2^21, so it never meets
+a phone's own batch numbers. A newer block replaces all of the older one, and a remove means the
+block is empty now. The same bytes are stored as `mesh:<sensor>:<anchor>`. While these come, a
+viewer ignores that sensor's `mesh` and `mesh.preview.v1`, and goes back to them after 20 s
+without one. Low-confidence depths should be sent as 0.
+
 **Estimated geometry.** Topic `geometry.v1` carries one UTF-8 JSON object
 below 15 KiB. For example, a producer can construct the envelope with
 `JSON.stringify({sensorId, estimated: true, packet: btoa(binaryString)})`.

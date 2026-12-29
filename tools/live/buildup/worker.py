@@ -26,6 +26,7 @@ from livekit.rtc.participant import PublishDataError
 from PIL import Image
 from scipy.spatial.transform import Rotation, Slerp  # type: ignore[import-untyped]
 
+from buildup.fusion import Fusion
 from buildup.geometry import (
     COLORS,
     Cloud,
@@ -41,6 +42,7 @@ from buildup.geometry import (
 )
 from buildup.mesh import MeshArchive
 from buildup.pairing import COLUMNS, ROWS, TIE_MS, best, decode_print, luma_print
+from buildup.shape import TOPIC, Shapes
 from link import join, ms, post, scene_headers
 from protocol import Packet
 
@@ -734,6 +736,18 @@ async def run(
     builder = Builder(Writer(scene, room), refine)
     archive = MeshArchive(builder.writer)
     cameras: dict[str, Camera] = {}
+
+    async def show(data: bytes) -> None:
+        viewers = [i for i in room.remote_participants if i.startswith("viewer:")]
+        if not viewers:
+            return
+        # Who joins later reads the stored blocks.
+        with contextlib.suppress(PublishDataError, TimeoutError):
+            await room.local_participant.publish_data(
+                data, topic=TOPIC, reliable=True, destination_identities=viewers
+            )
+
+    shapes = Shapes(Fusion, archive, show)
     tasks: set[asyncio.Future[None]] = set()
 
     async def add(frame: Frame) -> None:
@@ -770,6 +784,8 @@ async def run(
                     cameras[sid] = Camera()
                 camera = cameras[sid]
                 camera.geometry(geometry)
+                if geometry.kind == "depth":
+                    shapes.depth(sid, camera, geometry)
                 if camera.awaits_estimates:
                     frame = camera.late(sid, geometry.ms)
                     if frame and camera.selector.accept(frame):
@@ -785,8 +801,12 @@ async def run(
                 cameras[sid] = Camera()
             camera = cameras[sid]
             if p.topic == "mesh":
+                if shapes.fuses(sid):
+                    return  # Its own mesh is the same room in another cut.
                 # Only a recording scan's removes are ARKit merges (buildup/mesh.py).
                 archive.offer(sid, p.data, scanning=camera.mesh_scanning)
+                if camera.scanning:
+                    shapes.raw(sid, Packet.decode(p.data).anchor)
                 return
             if p.topic == "still":
                 still = camera.still(sid, p.data)
@@ -796,6 +816,8 @@ async def run(
                         schedule(add(still))
             else:
                 camera.update(p.topic, p.data)
+                if p.topic == "depth" and camera.depths:
+                    shapes.depth(sid, camera, camera.depths[-1])
                 # Fixed RGB-only feeds cannot contribute to RGB-D fusion.
                 if p.topic in ("frame", "budget"):
                     for pub in p.participant.track_publications.values():
@@ -875,7 +897,10 @@ async def run(
             asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, main.cancel)
     try:
         await serve(
-            room, archive, [builder.publish(), builder.improve(), follow(builder.writer)], tasks
+            room,
+            archive,
+            [builder.publish(), builder.improve(), follow(builder.writer), shapes.run(cameras)],
+            tasks,
         )
     finally:
         await builder.writer.close()

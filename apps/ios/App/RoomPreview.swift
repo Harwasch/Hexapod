@@ -103,7 +103,7 @@
         timestamp: frame.timestamp, recording: recording,
         transform: alignment * frame.camera.transform, timing: timing,
         image: holding != nil || plan?.video == true ? copyImage(frame.capturedImage, width: limits.width) : nil,
-        depth: holding != nil || plan?.depth == true ? frame.sceneDepth.flatMap { depth($0.depthMap, ms: ms) } : nil,
+        depth: holding != nil || plan?.depth == true ? frame.sceneDepth.flatMap { depth($0.depthMap, trust: $0.confidenceMap, ms: ms) } : nil,
         mesh: plan?.mesh == true ? anchors.next(frame, alignment: alignment, scanning: recording) : nil)
       if plan != nil { pipe.continuation.yield(copy) }
       holding?.yield(copy)
@@ -151,7 +151,8 @@
         vImageScale_CbCr8(&uv, &outUV, nil, flags) == kvImageNoError else { return nil }
       return PreviewImage(buffer)
     }
-    private func depth(_ image: CVPixelBuffer, ms: UInt64) -> Packet? {
+    /// Low-confidence depths go as 0, unknown: edges and far guesses would float in the live 3D.
+    private func depth(_ image: CVPixelBuffer, trust: CVPixelBuffer?, ms: UInt64) -> Packet? {
       guard CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_DepthFloat32,
         CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess
       else { return nil }
@@ -160,15 +161,25 @@
       let w = CVPixelBufferGetWidth(image)
       let h = CVPixelBufferGetHeight(image)
       let stride = CVPixelBufferGetBytesPerRow(image)
+      let map = trust.flatMap { map in
+        CVPixelBufferGetWidth(map) == w && CVPixelBufferGetHeight(map) == h
+          && CVPixelBufferLockBaseAddress(map, .readOnly) == kCVReturnSuccess ? map : nil
+      }
+      defer { if let map { CVPixelBufferUnlockBaseAddress(map, .readOnly) } }
+      let levels = map.flatMap { CVPixelBufferGetBaseAddress($0) }
+      let levelStride = map.map { CVPixelBufferGetBytesPerRow($0) } ?? 0
+      let low = UInt8(ARConfidenceLevel.low.rawValue)
       var result = Packet(.depth, ms: ms)
       result.width = 80
       result.height = 60
       result.indices.reserveCapacity(80 * 60)
       for y in 0..<60 {
-        let row = ((2 * y + 1) * h / 120) * stride
+        let v = (2 * y + 1) * h / 120
         for x in 0..<80 {
-          let z = base.load(fromByteOffset: row + ((2 * x + 1) * w / 160) * 4, as: Float.self)
-          result.indices.append(z > 0 && z < 65.535 ? UInt16(z * 1000) : 0)
+          let u = (2 * x + 1) * w / 160
+          let z = base.load(fromByteOffset: v * stride + u * 4, as: Float.self)
+          let sure = levels.map { $0.load(fromByteOffset: v * levelStride + u, as: UInt8.self) > low } ?? true
+          result.indices.append(sure && z > 0 && z < 65.535 ? UInt16(z * 1000) : 0)
         }
       }
       return result

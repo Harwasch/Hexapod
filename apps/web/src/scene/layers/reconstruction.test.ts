@@ -14,7 +14,7 @@ import { encode, type Packet } from "@twin/live";
 import { memory, type Element } from "../store";
 import { reportMesh } from "../stage";
 import { cameras, trail } from "./cameras";
-import { grey, mesh, meshWith } from "./mesh";
+import { FUSED, grey, mesh, meshWith } from "./mesh";
 import { live } from "./live";
 
 function fixture() {
@@ -701,4 +701,82 @@ test("while a scan runs, a batch that comes back as another piece leaves no hole
   draw();
   expect(triangles()).toBe(4);
   void layer.dispose?.();
+});
+
+const render = (node: { traverse: (visit: (node: unknown) => void) => void }) =>
+  node.traverse((child) => {
+    const surface = child as Mesh;
+    if ((child as { isMesh?: boolean }).isMesh)
+      surface.onAfterRender(...([] as unknown as Parameters<typeof surface.onAfterRender>));
+  });
+
+test("a fused block is replaced whole and leaves no piece of the old one behind", () => {
+  const { context, state } = fixture();
+  state.store.setState({
+    scans: [
+      { id: "scan", sensorId: "phone", pose: [0, 0, 0, 0, 0, 0, 1], stoppedAt: null },
+    ] as never,
+  });
+  const layer = mesh(context);
+  const far = { ...liveChunk(FUSED), values: [9, 0, 0, 10, 0, 0, 9, 1, 0] };
+  layer.packet?.("phone", liveChunk(FUSED), 0);
+  layer.frame?.(Infinity);
+  render(layer.group);
+  layer.frame?.(Infinity);
+  layer.packet?.("phone", far, 0);
+  layer.frame?.(Infinity);
+  // The old one stays until the new one has drawn.
+  expect(layer.group.children).toHaveLength(2);
+  render(layer.group);
+  layer.frame?.(Infinity);
+  expect(layer.group.children).toHaveLength(1);
+  void layer.dispose?.();
+});
+
+test("a fused block found empty goes at once, its stored copy too", async () => {
+  const { context, push, state } = fixture();
+  const layer = mesh(context);
+  const id = "mesh:phone:" + String(FUSED);
+  push(1, id, "mesh");
+  layer.packet?.("phone", liveChunk(FUSED), 0);
+  layer.frame?.(Infinity);
+  expect(layer.group.children).toHaveLength(1);
+  layer.packet?.("phone", { kind: "remove", anchor: FUSED, ms: 3 }, 0);
+  expect(layer.group.children).toHaveLength(0);
+  // The store catches up a moment later: nothing may flash back meanwhile.
+  layer.frame?.(Infinity);
+  await Promise.resolve();
+  layer.frame?.(Infinity);
+  expect(context.preview).not.toHaveBeenCalled();
+  expect(layer.group.children).toHaveLength(0);
+  state.apply({ op: "remove", id, version: 2, ms: 2 });
+  layer.frame?.(Infinity);
+  push(3, id, "mesh");
+  layer.frame?.(Infinity);
+  await vi.waitFor(() => expect(layer.group.children).toHaveLength(1));
+  void layer.dispose?.();
+});
+
+test("a fused surface clears away the phone's own batches from before it", () => {
+  vi.useFakeTimers();
+  try {
+    const { context, push } = fixture();
+    const layer = mesh(context);
+    const batch = { ...liveChunk(1), values: [50, 0, 0, 51, 0, 0, 50, 1, 0] };
+    push(1, "mesh:phone:1", "mesh");
+    layer.packet?.("phone", batch, 0);
+    layer.packet?.("phone", liveChunk(FUSED), 0);
+    layer.packet?.("phone", { kind: "remove", anchor: 1, ms: 3 }, 0);
+    layer.frame?.(Infinity);
+    render(layer.group);
+    layer.frame?.(Infinity);
+    expect(layer.group.children).toHaveLength(2);
+    vi.advanceTimersByTime(3001);
+    layer.frame?.(Infinity);
+    const live = layer.group.children.filter((child) => child.position.x === 0);
+    expect(live).toHaveLength(1);
+    void layer.dispose?.();
+  } finally {
+    vi.useRealTimers();
+  }
 });
