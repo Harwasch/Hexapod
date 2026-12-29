@@ -564,3 +564,82 @@ def test_provisional_replay_preserves_medium_and_splits_reach(tmp_path, capsys):
     )
     bench.run(tmp_path)
     assert "0/6 over" in capsys.readouterr().out
+
+
+def test_rough_reference_needs_three_separated_high_looks_even_on_ridges():
+    from bench.rough import confirmed
+
+    class Look:
+        k = np.array([1, 1, 0.5, 0.5])
+
+        def __init__(self, i, x, quality=2):
+            self.pose = np.array([x, 0, 0, 0, 0, 0, 1])
+            self.time = i * 0.6
+            self.quality = quality
+
+        def planes(self):
+            # No smooth 3x3 anywhere. Both ridges are real.
+            z = np.full((48, 64), 1.8, "f")
+            z[::2] = 4.2
+            return z, np.full(z.shape, self.quality, "u1")
+
+    a, b, c = Look(0, 0), Look(1, 0.06), Look(2, 0.12)
+    assert not len(confirmed([a, b, Look(2, 0)])[0])
+    assert not len(confirmed([a, b, Look(2, 0.12, 1)])[0])
+    points, near = confirmed([a, b, c])
+    assert near.any() and (~near).any()
+    assert np.allclose(points[near, 2], -1.8)
+    assert np.allclose(points[~near, 2], -4.2)
+
+
+def test_rough_reference_keeps_anchors_without_enough_depth_looks(tmp_path):
+    from bench import room, scan
+    from bench.rough import reference
+
+    room.bundle(tmp_path)
+    log = scan.frames(tmp_path)[:2]
+    points, near = reference(log)
+    assert len(points) and len(points) == len(near)
+    assert len(np.unique(points, axis=0)) == len(points)
+
+
+def test_medium_sweep_restores_the_shipping_policy(tmp_path, capsys):
+    from bench import medium_bench, room, scan
+    from buildup import fusion
+
+    room.bundle(tmp_path)
+    shipping = fusion._medium_gain
+    z = np.array([0.2, 1.5, 2.4])
+    for n in (1, 2, 4):
+        with medium_bench.gain(n):
+            gain = fusion._medium_gain(z)
+            assert np.all(gain < 1)
+            assert gain[1] == pytest.approx(n * 0.16 / 1.4)
+    medium_bench.run(scan.frames(tmp_path))
+    output = capsys.readouterr().out
+    assert output.count("smooth") == output.count("rough") == 4
+    assert output.count("loose count") == 4
+    assert fusion._medium_gain is shipping
+
+
+async def test_builder_bench_counts_envelopes_and_includes_stop(tmp_path):
+    from bench import room, scan, shape_bench
+    from bench.provisional_bench import message
+    from buildup.shape import fine
+
+    room.bundle(tmp_path, frames=10)
+    log = scan.frames(tmp_path)
+    for frame in log:
+        look = fine(shape_bench.encode(frame, frame.time))
+        mm, sure, *_ = message(frame)
+        assert look is not None
+        assert np.array_equal(look.depth, mm)
+        assert np.array_equal(look.sure, sure)
+    result = await shape_bench.measure(log, Fusion)
+    assert result.buckets.total() > 0
+    tally = shape_bench.Traffic(1.2)
+    tally.record(0.99, 50)
+    tally.record(1, 100)
+    tally.record(1.25, 200)
+    assert tally.buckets == {0: 50, 1: 300}
+    assert tally.live == {0: 50, 1: 100}

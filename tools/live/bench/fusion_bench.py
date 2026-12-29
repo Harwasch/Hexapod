@@ -76,19 +76,30 @@ def fuse_depth(
     for item in frames:
         frame, mm = item[:2]
         sure = item[2] if len(item) == 3 else None
-        start = perf_counter()
-        volume.integrate(frame.pose, frame.k, mm, weight, sure)
-        while changes := volume.dirty(256):
-            for key, v, f in changes:
-                # Exactly Packet.encode's add/update and remove sizes, before transport.
-                replay.replace(
-                    frame.time,
-                    key,
-                    (v, f) if len(f) else None,
-                    22 + v.nbytes + f.nbytes if len(f) else 14,
-                )
-        replay.finish(frame.time, (perf_counter() - start) * 1000)
+        integrate_frame(replay, volume, frame, mm, sure, weight)
     return replay
+
+
+def integrate_frame(
+    replay: Replay,
+    volume: Fusion,
+    frame: scan.Frame,
+    mm: np.ndarray,
+    sure: np.ndarray | None,
+    weight: float = 1.0,
+) -> None:
+    start = perf_counter()
+    volume.integrate(frame.pose, frame.k, mm, weight, sure)
+    while changes := volume.dirty(256):
+        for key, v, f in changes:
+            # Exactly Packet.encode's add/update and remove sizes, before transport.
+            replay.replace(
+                frame.time,
+                key,
+                (v, f) if len(f) else None,
+                22 + v.nbytes + f.nbytes if len(f) else 14,
+            )
+    replay.finish(frame.time, (perf_counter() - start) * 1000)
 
 
 def archive(events: Iterable[scan.Change]) -> Replay:
