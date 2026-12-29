@@ -13,7 +13,7 @@ from register.retrieval import describe, shortlist
 from register.solve import errors
 from register.wall import renders
 from register.xfeat import XFeat
-from sim.placement import DATA, cases, load
+from sim.placement import DATA, cases, final_cases, load
 
 
 def run(mode: str, names: list[str]) -> None:
@@ -51,7 +51,7 @@ def run(mode: str, names: list[str]) -> None:
         state = "lost"
         if result["registration"] == "registered":
             cm, deg = errors(np.asarray(result["pose"]), truth)
-            state = "correct" if cm <= 2 and deg <= 0.5 else "wrong"
+            state = "correct" if "!" not in name and cm <= 2 and deg <= 0.5 else "wrong"
         print(
             json.dumps(
                 {
@@ -72,7 +72,12 @@ def run(mode: str, names: list[str]) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode")
+    parser.add_argument(
+        "mode", choices=("base", "m", "c", "a", "d", "b", "e", "f", "cadbef", "cade")
+    )
+    parser.add_argument("--final", action="store_true")
     parser.add_argument("cases", nargs="*")
     args = parser.parse_args()
-    run(args.mode, args.cases or cases(False))
+    if args.final and args.cases:
+        parser.error("Use the complete final split")
+    run(args.mode, final_cases() if args.final else args.cases or cases())

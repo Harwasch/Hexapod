@@ -1,6 +1,7 @@
 """Offline T2 and H.264 placement fixtures. Only synthetic and public inputs."""
 
 import argparse
+import tarfile
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
@@ -21,8 +22,10 @@ from sim.room import Box, look
 from sim.tapo import baseline
 
 DATA = Path.home() / ".cache/tapo-bridge-tools/place-data"
-HELD = (7583, 9019, 9726, 6152)
-DEV = (4123, 4854)
+DEVELOPMENT = (7583, 9019, 9726, 6152)
+FINAL = (3417, 2604)
+PUBLIC = ("room", "plant")
+TEST_VIEWS = (113, 324, 530)
 REAL = (146, 358, 477)
 
 
@@ -64,6 +67,21 @@ def room(seed: int, after: bool) -> Mesh:
                 0.15 * i,
             )
         )
+    if seed in FINAL:
+        # Different furniture arrangement and decorative landmarks in both visits.
+        offset = {
+            "tree": (0.35, 0, 0.6),
+            "seat": (0.23, 0, 0.52),
+            "fire": (-0.38, 0, 0.09),
+            "lamp": (0.67, 0.12, 0),
+            "mask": (-0.43, -0.27, 0),
+            "sofa": (0.35, 0, 0),
+            "cushion": (0.35, 0, 0),
+        }
+        boxes = [
+            replace(b, center=tuple(np.add(b.center, offset.get(b.name, 0)).tolist()))
+            for b in boxes
+        ]
     mesh = baseline(seed, boxes=boxes)
     rng = np.random.default_rng(seed)
     for b, t in zip(boxes, mesh.texture.reshape(-1, 256, 256, 3), strict=True):
@@ -142,11 +160,12 @@ def wide(mesh: Mesh, pose: np.ndarray, side: int, high: bool) -> np.ndarray:
     return cv2.remap(rgb, uv.reshape(h, w, 2), None, cv2.INTER_LINEAR)
 
 
-def video(image: np.ndarray, seed: int, mode: str) -> tuple[np.ndarray, ...]:
+def video(image: np.ndarray, seed: int, mode: str, *, wind: bool = False) -> tuple[np.ndarray, ...]:
     rng = np.random.default_rng(seed)
     high = mode == "main"
     w, h = (2304, 1296) if high else (640, 360)
     rgb = cv2.resize(image, (w, h), interpolation=cv2.INTER_AREA)
+    moving = (rgb[:, :, 1] > 180) & (rgb[:, :, 0] < 180) & (rgb[:, :, 2] < 160)
     night = mode == "ir"
     if night:
         y, x = np.ogrid[:h, :w]
@@ -173,6 +192,12 @@ def video(image: np.ndarray, seed: int, mode: str) -> tuple[np.ndarray, ...]:
     for n in range(30):
         noise = rng.normal(0, 7 if night else 3, (h, w)).astype(np.int16)
         pixels = np.clip(rgb + noise[:, :, None], 0, 255).astype(np.uint8)
+        if wind:
+            # Bright outdoor foliage changes under the fixed blinds.
+            shift = round(0.006 * w * np.sin(n / 5))
+            pixels[moving] = 245
+            dest = np.roll(moving, shift, axis=1)
+            pixels[dest] = rgb[moving]
         overlay(pixels, n)
         frame = av.VideoFrame.from_ndarray(pixels, format="rgb24")
         frame.pts = n
@@ -201,8 +226,34 @@ def overlay(image: np.ndarray, n: int) -> None:
             )
 
 
-def tum() -> None:
-    folder = DATA / "rgbd_dataset_freiburg1_desk"
+def public_files(scene: str, folder: Path, names: set[str]) -> None:
+    # Stream only selected public files. Do not extract arbitrary tar paths.
+    with tarfile.open(DATA / f"{scene}.tgz", "r|gz") as archive:
+        for member in archive:
+            name = member.name.removeprefix(folder.name + "/")
+            if name not in names or not member.isfile():
+                continue
+            if not name.endswith(".txt") and (
+                Path(name).parent.as_posix() not in ("rgb", "depth") or not name.endswith(".png")
+            ):
+                raise ValueError("Unexpected public frame")
+            target = folder / name
+            if target.resolve().parent not in (folder, folder / "depth", folder / "rgb"):
+                raise ValueError("Unexpected public path")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source = archive.extractfile(member)
+            assert source and member.size < 4_000_000
+            target.write_bytes(source.read())
+            names.remove(name)
+            if not names:
+                return
+    raise ValueError("Missing public sample")
+
+
+def tum(scene: str = "desk") -> None:
+    folder = DATA / f"rgbd_dataset_freiburg1_{scene}"
+    if scene in PUBLIC:
+        public_files(scene, folder, {"groundtruth.txt", "rgb.txt", "depth.txt"})
     gt = np.loadtxt(folder / "groundtruth.txt")
     rgb = np.loadtxt(folder / "rgb.txt", dtype=str)
     depth = np.loadtxt(folder / "depth.txt", dtype=str)
@@ -223,11 +274,23 @@ def tum() -> None:
             "scan", i, pose, np.array([525 / 640, 525 / 480, 0.5, 0.5]), mm.astype(np.uint16), color
         )
 
-    frames = [read(i) for i in range(30, 600, 23) if min(abs(i - j) for j in REAL) > 22]
-    save("desk", frames)
-    for i in REAL:
+    held = REAL if scene == "desk" else TEST_VIEWS
+    indices = [i for i in range(30, 600, 23) if min(abs(i - j) for j in held) > 22]
+    if scene in PUBLIC:
+        files = set()
+        for i in [*indices, *held]:
+            files.add(str(rgb[i, 1]))
+            j = np.argmin(abs(depth[:, 0].astype(float) - float(rgb[i, 0])))
+            files.add(str(depth[j, 1]))
+        public_files(scene, folder, files)
+    save(scene, [read(i) for i in indices])
+    for i in held:
         fixed = read(i)
-        capture(f"desk-{i}", fixed.pose, video(fixed.rgb[60:420], i, "desk"))
+        capture(
+            f"{scene}-{i}",
+            fixed.pose,
+            video(fixed.rgb[60:420], i if scene == "desk" else i + 8100, "desk"),
+        )
 
 
 def save(name: str, frames: list[Frame]) -> None:
@@ -244,7 +307,9 @@ def capture(name: str, truth: np.ndarray, samples: tuple[np.ndarray, ...]) -> No
 
 
 def load(name: str) -> tuple[list[Frame], np.ndarray, np.ndarray]:
-    with np.load(DATA / f"{name.split('-')[0]}.npz") as scan:
+    scan_name = name.split("!")[0].split("-")[0]
+    name = name.split("!")[-1]
+    with np.load(DATA / f"{scan_name}.npz") as scan:
         frames = [
             unpack({"pose": pose, "evidenceRefs": ["scan"]}, scan[str(i)].tobytes())
             for i, pose in enumerate(scan["poses"])
@@ -253,15 +318,24 @@ def load(name: str) -> tuple[list[Frame], np.ndarray, np.ndarray]:
         return frames, query["truth"], query["samples"]
 
 
-def cases(dev: bool) -> list[str]:
+def cases() -> list[str]:
     names: list[str] = []
-    for seed in DEV if dev else HELD:
+    for seed in DEVELOPMENT:
         for side in (-1, 1):
             names.extend(f"{seed}-{side + 1}-{mode}" for mode in ("day", "main", "ir"))
         names.append(f"reverse{seed}-sofa")
-    if not dev:
-        names.extend(f"desk-{i}" for i in REAL)
+    names.extend(f"desk-{i}" for i in REAL)
     return names
+
+
+def final_cases() -> list[str]:
+    names: list[str] = []
+    for seed in FINAL:
+        names.extend(f"{seed}-{side}-{mode}" for side in (0, 2) for mode in ("day", "main", "ir"))
+        names.append(f"reverse{seed}-sofa")
+    names.extend(f"{scene}-{index}" for scene in PUBLIC for index in TEST_VIEWS)
+    # Scan ! foreign query. Similar layout and repeated decor, then unrelated scenes.
+    return names + ["3417!2604-0-day", "2604!3417-2-ir", "3417!plant-324", "room!2604-2-main"]
 
 
 def generate(seed: int) -> None:
@@ -274,20 +348,38 @@ def generate(seed: int) -> None:
                 (side * (1.2 + seed % 8 * 0.16), 2.64 + seed % 4 * 0.06, 2.53), (0.05, 0.91, -1.16)
             )
         )
+        if seed in FINAL:
+            pose = np.array(
+                look(
+                    (side * (1.85 + 0.14 * (seed % 5)), 2.57 + 0.11 * (seed % 4), 2.63),
+                    (-0.34, 0.84, -0.73),
+                )
+            )
         day = wide(mesh, pose, side, False)
         for mode in ("day", "ir", "main"):
             image = wide(mesh, pose, side, True) if mode == "main" else day
-            capture(f"{seed}-{side + 1}-{mode}", pose, video(image, seed + side, mode))
+            capture(
+                f"{seed}-{side + 1}-{mode}",
+                pose,
+                video(image, seed + side, mode, wind=seed in FINAL),
+            )
     front = np.array(look((-1.6, 2.76, 2.49), (-1.05, 0.6, -1.48)))
+    if seed in FINAL:
+        front = np.array(look((-1.2, 2.53 + 0.09 * (seed % 5), 2.61), (-0.75, 0.71, -1.34)))
     capture(f"reverse{seed}-sofa", front, video(wide(mesh, front, -1, False), seed, "day"))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("set", choices=["dev", "held", "desk"])
+    parser.add_argument("set", choices=["development", "desk", "final"])
     args = parser.parse_args()
-    if args.set == "desk":
+    if args.set == "final":
+        for public in PUBLIC:
+            tum(public)
+        for room_id in FINAL:
+            generate(room_id)
+    elif args.set == "desk":
         tum()
     else:
-        for room_id in DEV if args.set == "dev" else HELD:
+        for room_id in DEVELOPMENT:
             generate(room_id)
