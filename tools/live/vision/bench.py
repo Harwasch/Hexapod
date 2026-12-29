@@ -230,6 +230,7 @@ async def bench(
             continue
         if portrait:
             image = np.rot90(image, -1)
+        b.camera.k = browser_lens(image.shape[1], image.shape[0])
         rgb = image[:, :, ::-1]
         up = gravity_up(truth[ms]) if ms in truth else None
         b.pending.append(Key(ms, jpeg(rgb, MODEL_SIDE), rgb.shape[0] > rgb.shape[1], up))
