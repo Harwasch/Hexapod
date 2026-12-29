@@ -157,3 +157,16 @@ async def test_turn_in_middle_of_window_cannot_carry_unrelated_pictures() -> Non
     np.savez(data, **arrays)
     await vision.place("bench", b, next_keys, data.getvalue())
     assert len(sink.poses) == STEP
+
+
+def test_still_overlap_does_not_divide_by_zero_when_the_new_estimate_jitters() -> None:
+    from vision.track import Track
+
+    track = Track()
+    a = np.eye(4)
+    jitter = a.copy()
+    jitter[0, 3] = 0.001
+    d = np.ones((4, 4))
+    track.add([1, 2], [a, a], [d, d], metres=2.0)
+    [(_, _, z)] = track.add([1, 2, 3], [a, jitter, a], [d, d, d], metres=2.0)
+    assert np.allclose(z, 2.0)

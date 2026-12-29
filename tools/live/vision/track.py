@@ -226,7 +226,8 @@ class Track:
             if self.pull > 0 and metres is not None and metres > 0:
                 # Each window has its own model unit: compare its depth's scale with the
                 # overlap's for this window alone, never across windows.
-                scale = sim.scale * (metres / sim.scale) ** self.pull
+                # A still overlap fixes the turn but gives no baseline for scale.
+                scale = metres if sim.scale <= 0 else sim.scale * (metres / sim.scale) ** self.pull
                 window = np.array([a[:3, 3] for a, _ in shared]).mean(0)
                 track = np.array([b[:3, 3] for _, b in shared]).mean(0)
                 sim = Sim3(scale, sim.rotation, track - scale * sim.rotation @ window)
