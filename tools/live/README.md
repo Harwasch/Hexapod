@@ -67,3 +67,26 @@ I/O contention) and 2.43 s portrait (warm). Measure cold starts independently wi
 `uv run --group vision python -m vision.cold "$F" <test-app-id>`. It waits for zero
 containers between trials, verifies distinct IDs and times a wake plus the first
 five images through an encodable patch. The frames are ready when the test starts.
+
+### GPU cold starts
+
+For a test, choose an unused name starting with `worldops-live-vision-test-` in
+`LIVE_VISION_APP`. With that variable exported, run
+`uv run --group vision modal deploy ../../infra/modal/live_vision.py` from here.
+The test deployment allows one L4. For an unsnapshotted control, remove both snapshot
+options and use `@modal.enter()` in a test copy. Check the app ID before running
+`vision.cold`. Separate snapshot creation from restore using the test app logs.
+
+On the office walk's first five landscape frames, each trial woke a distinct container.
+Times include the round trip from this host. These are cold-start probes with images
+already available, independent of the paced replay and later CPU changes.
+
+| Trial group | Wake + first window (s) | First patch (s) |
+| --- | --- | --- |
+| No snapshot | 22.51, 22.41, 18.57 | 22.53, 22.44, 18.59 |
+| Creating snapshot | 30.04, 18.95 | 30.05, 18.97 |
+| Restoring snapshot | 8.58, 10.85, 49.79 | 8.60, 10.87, 49.80 |
+
+Median first patch fell from 22.44 to 10.87 s on restore. The slow restore exceeded
+the browser worker's 20 s picture retention. Snapshot availability and scheduling
+still matter for short scans. The test deployment is separate from the live service.

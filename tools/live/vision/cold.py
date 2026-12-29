@@ -28,7 +28,7 @@ def containers(app_id: str) -> list[str]:
 async def measure(folder: Path, app_id: str, count: int, portrait: bool) -> None:
     name = os.environ["LIVE_VISION_APP"]
     apps = json.loads(
-        await asyncio.to_thread(subprocess.check_output, ["modal", "app", "list", "--json"])
+        await asyncio.to_thread(lambda: subprocess.check_output(["modal", "app", "list", "--json"]))
     )
     if not name.startswith("worldops-live-vision-test-") or not any(
         a["app_id"] == app_id and a["description"] == name and a["state"] == "deployed"
@@ -70,6 +70,7 @@ async def measure(folder: Path, app_id: str, count: int, portrait: bool) -> None
 
         worker = Vision(sink, remote)  # type: ignore[arg-type]
         b = Browser()
+        b.camera.k = sink.camera.past[-1][1]
         start = time.monotonic()
         await worker.wake()
         ready = time.monotonic()
