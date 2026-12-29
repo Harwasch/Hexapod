@@ -1,5 +1,9 @@
 # Live workers
 
+## Draw this view
+
+[WorldVerse package, model review, cost estimates and test commands](../../docs/WORLDVERSE.md)
+
 ## Browser geometry benchmark
 
 Run from `tools/live`. Use a separate output directory and a test deployment with one
