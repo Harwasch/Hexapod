@@ -104,7 +104,7 @@ async def measure(names: list[str], warm: bool = False) -> None:
         if hasattr(placement, "attempts"):
             while not placement.attempts.empty():
                 sid, tr = placement.attempts.get_nowait()
-                if phase == "cold" and (warm or sid.startswith(("plant-", "room-"))):
+                if phase == "cold":
                     print(
                         json.dumps({"trace": sid, "gates": tr["steps"]}),
                         file=sys.stderr,
@@ -114,10 +114,15 @@ async def measure(names: list[str], warm: bool = False) -> None:
 
 async def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("visits", "regression"))
-    mode = parser.parse_args().mode
+    parser.add_argument("mode", choices=("visits", "regression", "cases"))
+    parser.add_argument("names", nargs="*")
+    args = parser.parse_args()
+    mode = args.mode
     cv2.setNumThreads(1)
-    if mode == "visits":
+    if mode == "cases":
+        for name in args.names:
+            await measure([name])
+    elif mode == "visits":
         await measure([f"visits7093-{i}" for i in range(1, 4)], True)
     else:
         for name in final_cases():

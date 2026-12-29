@@ -250,30 +250,33 @@ def public_files(scene: str, folder: Path, names: set[str]) -> None:
     raise ValueError("Missing public sample")
 
 
-def tum(scene: str = "desk") -> None:
-    folder = DATA / f"rgbd_dataset_freiburg1_{scene}"
-    if scene in PUBLIC:
-        public_files(scene, folder, {"groundtruth.txt", "rgb.txt", "depth.txt"})
+def tum_frame(folder: Path, i: int) -> Frame:
     gt = np.loadtxt(folder / "groundtruth.txt")
     rgb = np.loadtxt(folder / "rgb.txt", dtype=str)
     depth = np.loadtxt(folder / "depth.txt", dtype=str)
 
-    def read(i: int) -> Frame:
-        stamp = float(rgb[i, 0])
-        _, *xyz = gt[np.argmin(abs(gt[:, 0] - stamp))]
-        q = Rotation.from_quat(xyz[3:]).as_matrix() * [1, -1, -1]
-        pose = np.r_[xyz[:3], Rotation.from_matrix(q).as_quat()]
-        bgr = cv2.imread(str(folder / rgb[i, 1]))
-        assert bgr is not None
-        color = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-        index = np.argmin(abs(depth[:, 0].astype(float) - stamp))
-        z = cv2.imread(str(folder / depth[index, 1]), cv2.IMREAD_UNCHANGED)
-        assert z is not None
-        mm = cv2.resize(z, (160, 120), interpolation=cv2.INTER_NEAREST_EXACT) / 5
-        return Frame(
-            "scan", i, pose, np.array([525 / 640, 525 / 480, 0.5, 0.5]), mm.astype(np.uint16), color
-        )
+    stamp = float(rgb[i, 0])
+    _, *xyz = gt[np.argmin(abs(gt[:, 0] - stamp))]
+    q = Rotation.from_quat(xyz[3:]).as_matrix() * [1, -1, -1]
+    pose = np.r_[xyz[:3], Rotation.from_matrix(q).as_quat()]
+    bgr = cv2.imread(str(folder / rgb[i, 1]))
+    assert bgr is not None
+    color = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+    index = np.argmin(abs(depth[:, 0].astype(float) - stamp))
+    z = cv2.imread(str(folder / depth[index, 1]), cv2.IMREAD_UNCHANGED)
+    assert z is not None
+    mm = cv2.resize(z, (160, 120), interpolation=cv2.INTER_NEAREST_EXACT) / 5
+    return Frame(
+        "scan", i, pose, np.array([525 / 640, 525 / 480, 0.5, 0.5]), mm.astype(np.uint16), color
+    )
 
+
+def tum(scene: str = "desk") -> None:
+    folder = DATA / f"rgbd_dataset_freiburg1_{scene}"
+    if scene in PUBLIC:
+        public_files(scene, folder, {"groundtruth.txt", "rgb.txt", "depth.txt"})
+    rgb = np.loadtxt(folder / "rgb.txt", dtype=str)
+    depth = np.loadtxt(folder / "depth.txt", dtype=str)
     held = REAL if scene == "desk" else TEST_VIEWS
     indices = [i for i in range(30, 600, 23) if min(abs(i - j) for j in held) > 22]
     if scene in PUBLIC:
@@ -283,9 +286,9 @@ def tum(scene: str = "desk") -> None:
             j = np.argmin(abs(depth[:, 0].astype(float) - float(rgb[i, 0])))
             files.add(str(depth[j, 1]))
         public_files(scene, folder, files)
-    save(scene, [read(i) for i in indices])
+    save(scene, [tum_frame(folder, i) for i in indices])
     for i in held:
-        fixed = read(i)
+        fixed = tum_frame(folder, i)
         capture(
             f"{scene}-{i}",
             fixed.pose,
