@@ -40,33 +40,66 @@ struct Legacy {
   }
 }
 
-// A second, independent tally for diagnosing the gap between seen and clear.
-// Include every observation in the main comparison, even one-frame outliers.
+// Frozen phase-2 baseline (9d241ed78), replay only. Like the live rule,
+// it uses the shared 10 cm grid, sensor inset and fade.
+struct PhaseTwo {
+  private static let minimumCosine = cos(75 * Float.pi / 180)
+  private var start = 0.0, last = -Double.infinity
+  private var cleared: Double?
+
+  mutating func observe(ray: V, normal: V, blur: Float, interior: Bool, time: Double) {
+    guard cleared == nil, time > last, interior, blur >= 0, blur < 3 else { return }
+    let d2 = dot(ray, ray), n2 = dot(normal, normal)
+    guard d2 > 0, d2 <= 4.5 * 4.5, n2 > 0, n2.isFinite,
+      abs(dot(ray, normal)) >= Self.minimumCosine * sqrt(d2 * n2) else { return }
+    if time - last > 0.28 { start = time }
+    last = time
+    if time - start >= 1.0 / 3 { cleared = time }
+  }
+
+  func clear(at time: Double) -> Bool {
+    guard let cleared else { return false }
+    return CoverageAppearance.opacity(age: Float(time - cleared)) == 0
+  }
+}
+
 struct Visibility {
   let point: V
-  init(point: V) { self.point = point }
+  var phaseTwo = PhaseTwo()
+  var interior = false, sharp = false, inRange = false, sharpInteriorInRange = false
 
-  var interior = false, sharp = false, inRange = false, sustainedSharp = false
-  private var start = 0.0, last = -Double.infinity
-
-  mutating func record(interior: Bool, distanceSquared: Float, blur: Float, time: Double) {
-    self.interior = self.interior || interior
-    let close = distanceSquared <= ScanCoverage.rangeMetres * ScanCoverage.rangeMetres
+  mutating func record(ray: V, normal: V, interior: Bool, blur: Float, time: Double) {
+    phaseTwo.observe(ray: ray, normal: normal, blur: blur, interior: interior, time: time)
+    let close = dot(ray, ray) <= ScanCoverage.rangeMetres * ScanCoverage.rangeMetres
     inRange = inRange || close
+    self.interior = self.interior || interior
     guard blur >= 0, blur < ScanCoverage.blurLimitPixels else { return }
     sharp = true
-    // Deliberately ignore incidence, border and availability of a normal.
-    guard close, time > last else { return }
-    if time - last > ScanCoverage.maximumGap { start = time }
-    last = time
-    if time - start >= ScanCoverage.dwellSeconds { sustainedSharp = true }
+    if close && interior { sharpInteriorInRange = true }
+  }
+}
+
+struct Counts {
+  var seen = 0, old = 0, phaseTwo = 0, new = 0
+
+  mutating func count(old: Bool, phaseTwo: Bool, new: Bool) {
+    seen += 1
+    if old { self.old += 1 }
+    if phaseTwo { self.phaseTwo += 1 }
+    if new { self.new += 1 }
+  }
+
+  var summary: String {
+    guard seen > 0 else { return "       0        —       —       —" }
+    let percent = 100 / Double(seen)
+    return String(format: "%8d %7.3f%% %6.1f%% %6.1f%%", seen, Double(old) * percent,
+      Double(phaseTwo) * percent, Double(new) * percent)
   }
 }
 
 struct Result {
   let time: Double
-  let seen, old, new: Int
-  let inRange, sustainedSharp, clearSharp: Int
+  let all, inRange: Counts
 }
 
 struct Diagnostics {
@@ -93,19 +126,15 @@ func replay(_ folder: URL, checkMesh: Bool = false, report: (Result) -> Void) th
   var epoch = 0.0, last = -Double.infinity, admitted = -Double.infinity
   var next = 0.0, printed = -Double.infinity
   func sample() throws {
-    var old = 0, new = 0, inRange = 0, sustained = 0, clearSharp = 0
+    var all = Counts(), inRange = Counts()
     for cell in seen.values {
       guard let info = visibility[ScanCoverage.key(cell.point)] else { throw CaptureError.incomplete }
-      if cell.clear { old += 1 }
-      if info.inRange { inRange += 1 }
-      if info.sustainedSharp { sustained += 1 }
-      if map.opacity(at: cell.point, time: last) == 0 {
-        new += 1
-        if info.sustainedSharp { clearSharp += 1 }
-      }
+      let phaseTwo = info.phaseTwo.clear(at: last)
+      let new = map.opacity(at: cell.point, time: last) == 0
+      all.count(old: cell.clear, phaseTwo: phaseTwo, new: new)
+      if info.inRange { inRange.count(old: cell.clear, phaseTwo: phaseTwo, new: new) }
     }
-    report(Result(time: last, seen: seen.count, old: old, new: new, inRange: inRange,
-      sustainedSharp: sustained, clearSharp: clearSharp))
+    report(Result(time: last, all: all, inRange: inRange))
     printed = last
     next = floor(last) + 1
   }
@@ -136,9 +165,8 @@ func replay(_ folder: URL, checkMesh: Bool = false, report: (Result) -> Void) th
         let p = point / 0.05
         let key = ScanCoverage.Key(Int32(floor(p.x)), Int32(floor(p.y)), Int32(floor(p.z)))
         seen[key, default: Legacy(point: point)].observe(point, normal, view, blur)
-        let offset = view.origin - point
-        visibility[ScanCoverage.key(point), default: Visibility(point: point)].record(interior: interior,
-          distanceSquared: dot(offset, offset), blur: blur, time: last)
+        visibility[ScanCoverage.key(point), default: Visibility(point: point)].record(
+          ray: view.origin - point, normal: normal, interior: interior, blur: blur, time: last)
         map.observe(point: point, normal: normal, camera: view.origin, time: last, blurPixels: blur, interior: interior)
       }
     if last >= next { try sample() }
@@ -150,7 +178,7 @@ func replay(_ folder: URL, checkMesh: Bool = false, report: (Result) -> Void) th
   // independent of the first representative of a 5 cm comparison voxel.
   var earned = 0
   for cell in visibility.values where map.opacity(at: cell.point, time: .infinity) == 0 {
-    guard cell.interior, cell.sharp, cell.sustainedSharp else { throw CaptureError.invalidFrame }
+    guard cell.sharpInteriorInRange else { throw CaptureError.invalidFrame }
     earned += 1
   }
   guard earned == map.clearedCount else { throw CaptureError.incomplete }
@@ -165,11 +193,9 @@ func run() throws {
     print("Usage: ScanReplay --room | [--check-mesh] folder-containing-frames.jsonl")
     throw CaptureError.invalidFile
   }
-  print(" seconds   seen (5 cm)      old     new   in-range   sustained sharp   of which clear")
+  print(" seconds      all      old  phase2     new  | in range      old  phase2     new")
   func printRow(_ row: Result) {
-    let percent = 100 / Double(max(1, row.seen))
-    print(String(format: "%8.2f %13d %7.3f%% %6.1f%% %10d %17d %16d", row.time, row.seen,
-      Double(row.old) * percent, Double(row.new) * percent, row.inRange, row.sustainedSharp, row.clearSharp))
+    print(String(format: "%8.2f", row.time), row.all.summary, "|", row.inRange.summary)
   }
   if path == "--room" {
     let room = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

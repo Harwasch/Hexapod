@@ -7,6 +7,6 @@ let package = Package(
   dependencies: [.package(path: "../../Modules/Capture"), .package(path: "../../Modules/LiveSplat")],
   targets: [
     .executableTarget(name: "ScanReplay", dependencies: ["Capture", "LiveSplat"], path: "Sources"),
-    .testTarget(name: "ScanReplayTests", dependencies: ["ScanReplay", "LiveSplat"], path: "Tests")
+    .testTarget(name: "ScanReplayTests", dependencies: ["ScanReplay", "LiveSplat", "Capture"], path: "Tests")
   ]
 )
