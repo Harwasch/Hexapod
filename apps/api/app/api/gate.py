@@ -155,7 +155,6 @@ _RUN_OWNER = [
     ("DELETE", _RUN),
     ("POST", _RUN + "/terminal"),
 ]
-<<<<<<< HEAD
 _DRAW = _SCENE + "/draw"
 _DRAW_JOB = _DRAW + "/jobs/{draw_id}"
 _DRAW_OWNER = [
@@ -168,18 +167,12 @@ _DRAW_OWNER = [
     ("GET", _DRAW_JOB + "/picture"),
     ("GET", _DRAW_JOB + "/real-photo"),
 ]
-_OWNER_ONLY = _compile([*_BRIDGE_MANAGEMENT, *_RUN_OWNER, *_DRAW_OWNER])
-_PLACEMENT = _compile([_CALIBRATE])
-
-CUSTOMER_ROUTES = [
-    *_DRAW_OWNER,
-=======
-_OWNER_ONLY = _compile([*_BRIDGE_MANAGEMENT, *_RUN_OWNER, _ATTEMPTS])
+_OWNER_ONLY = _compile([*_BRIDGE_MANAGEMENT, *_RUN_OWNER, _ATTEMPTS, *_DRAW_OWNER])
 _PLACEMENT = _compile([_CALIBRATE])
 
 CUSTOMER_ROUTES = [
     _ATTEMPTS,
->>>>>>> origin/claude/release
+    *_DRAW_OWNER,
     *_RUN_OWNER,
     *_BRIDGE_MANAGEMENT,
     _CALIBRATE,
