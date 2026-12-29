@@ -416,7 +416,7 @@ def modal_remote(scene: str) -> Callable[[], Awaitable[Remote]]:
         app = os.getenv("VISION_MODAL_APP", "worldops-live-vision")
         # On the live services this worker alone has a Modal login (scene_room.py). Without
         # one of its own it uses the machine's.
-        token = os.getenv("VISION_MODAL_TOKEN_ID"), os.getenv("VISION_MODAL_TOKEN_SECRET")
+        token = os.getenv("VISION_MODAL_TOKEN_ID", ""), os.getenv("VISION_MODAL_TOKEN_SECRET", "")
         client = await modal.Client.from_credentials.aio(*token) if all(token) else None
         vision = modal.Cls.from_name(app, "Vision", client=client)()
         budget, meter = Budget(scene), GpuMeter()
