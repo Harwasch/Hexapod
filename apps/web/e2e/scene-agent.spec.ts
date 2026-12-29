@@ -200,12 +200,10 @@ test("the Agent model layer is empty until an agent model commits", async ({ pag
   await page.goto("/scene.html#" + scene.id);
   await expect(stage).toHaveAttribute("data-mesh", /^[1-9]/, { timeout: 60000 });
   await expect(stage).toHaveAttribute("data-agent-empty", "true");
-  // Dimmed while empty, and still a switch.
-  await expect
-    .poll(() => chip.evaluate((b) => Number(getComputedStyle(b).opacity)))
-    .toBeLessThan(1);
+  // Readable while empty, and still a switch.
   await chip.click();
   await expect(chip).toHaveAttribute("aria-pressed", "true");
+  await expect(chip).toHaveCSS("opacity", "1");
   for (const stageName of ["shell", "big", "small"])
     await expect(stage).toHaveAttribute("data-agent-" + stageName, "0");
   await expect(page.locator(".agent-key, .agent-card")).toHaveCount(0);
