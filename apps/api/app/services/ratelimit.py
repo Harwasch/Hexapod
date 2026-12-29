@@ -104,6 +104,9 @@ LIVE_WAKE = Limit(burst=10, per_minute=20)
 #: New customer accounts from one network: sign-up is open, so a script must not mint
 #: thousands. Three at once (a household), then one every 20 minutes.
 NEW_ACCOUNTS = Limit(burst=3, per_minute=1 / 20)
+#: Scans by visitors who have not signed up (`POST /guest-scans`). A person takes one, perhaps
+#: again after a false start; a household or a shop shares an address.
+GUEST_SCANS = Limit(burst=5, per_minute=1 / 5)
 
 #: Clients remembered per bucket before the least recently seen is forgotten. Forgetting
 #: one only ever gives it a full bucket again, so the bound is on memory, not on safety.
@@ -184,6 +187,7 @@ class RateLimits:
         self.reports = TokenBucket(REPORTS, clock=clock)
         self.live_wake = TokenBucket(LIVE_WAKE, clock=clock)
         self.new_accounts = TokenBucket(NEW_ACCOUNTS, clock=clock)
+        self.guest_scans = TokenBucket(GUEST_SCANS, clock=clock)
 
 
 #: The header Fly's proxy sets on every request, which is `API_CLIENT_IP_HEADER`'s default.

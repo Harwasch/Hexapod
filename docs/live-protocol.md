@@ -599,7 +599,8 @@ later. Buildup therefore keeps 8 s of that sensor's frames and pairs on the
 exact `ms`. The GPU behind it sleeps between scans and takes about 20 s to start.
 On `estimate` the worker wakes it and sends that sensor reliable JSON
 `{"ready": bool}` on topic `vision`: once at once, and again when it is up, or with
-`null` when it will not start. The page starts its scan then. WebXR sensors send measured `pose` and `depth` like a phone. The
+`null` when it will not start. On a place someone already has, the page starts its scan then. A
+visit to `/scan` records at once, and the live view begins when the worker is up. WebXR sensors send measured `pose` and `depth` like a phone. The
 vision worker skips fixed cameras.
 
 **Simulated room benchmark.** With Swift on PATH, run

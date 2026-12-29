@@ -582,6 +582,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/guest-scans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Guest Scan
+         * @description An empty place for a visitor who has not signed up. No token. 404 while switched off.
+         */
+        post: operations["start_guest_scan_api_v1_guest_scans_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guest-scans/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Claim Guest Scan
+         * @description Move a visitor's place, named by its key, to the account that signed in.
+         */
+        post: operations["claim_guest_scan_api_v1_guest_scans_claim_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/health": {
         parameters: {
             query?: never;
@@ -6929,6 +6969,11 @@ export interface components {
         BrowserCamera: {
             grant: components["schemas"]["Grant"];
             /**
+             * Guest
+             * @default false
+             */
+            guest?: boolean;
+            /**
              * Sensorid
              * Format: uuid
              */
@@ -6948,11 +6993,18 @@ export interface components {
         };
         /** BrowserCameraLink */
         BrowserCameraLink: {
+            /** Code */
+            code?: string | null;
             /**
              * Expiresat
              * Format: date-time
              */
             expiresAt: string;
+            /**
+             * Guest
+             * @default false
+             */
+            guest?: boolean;
             /** Qrsvg */
             qrSvg: string;
             /** Test */
@@ -6962,6 +7014,11 @@ export interface components {
         };
         /** BrowserCameraOffer */
         BrowserCameraOffer: {
+            /**
+             * Guest
+             * @default false
+             */
+            guest?: boolean;
             /** Test */
             test: boolean;
         };
@@ -8210,6 +8267,14 @@ export interface components {
             scan: string | null;
             /** Task */
             task?: string | null;
+        };
+        /** ClaimedPlace */
+        ClaimedPlace: {
+            /**
+             * Placeid
+             * Format: uuid
+             */
+            placeId: string;
         };
         /**
          * Clarification
@@ -9879,6 +9944,26 @@ export interface components {
             lat: number;
             /** Lon */
             lon: number;
+        };
+        /** GuestClaim */
+        GuestClaim: {
+            /** Key */
+            key: string;
+        };
+        /** GuestScan */
+        GuestScan: {
+            /**
+             * Expiresat
+             * Format: date-time
+             */
+            expiresAt: string;
+            /** Key */
+            key: string;
+            /**
+             * Placeid
+             * Format: uuid
+             */
+            placeId: string;
         };
         /** HealthStatus */
         HealthStatus: {
@@ -18320,6 +18405,7 @@ export type SchemaCheckTargetRead = components['schemas']['CheckTargetRead'];
 export type SchemaCheckTargetRole = components['schemas']['CheckTargetRole'];
 export type SchemaCheckTargetSet = components['schemas']['CheckTargetSet'];
 export type SchemaClaim = components['schemas']['Claim'];
+export type SchemaClaimedPlace = components['schemas']['ClaimedPlace'];
 export type SchemaClarification = components['schemas']['Clarification'];
 export type SchemaClarificationOption = components['schemas']['ClarificationOption'];
 export type SchemaCoarseLocation = components['schemas']['CoarseLocation'];
@@ -18406,6 +18492,8 @@ export type SchemaGooglePhotorealisticSource = components['schemas']['GooglePhot
 export type SchemaGrant = components['schemas']['Grant'];
 export type SchemaGrantRequest = components['schemas']['GrantRequest'];
 export type SchemaGroundSample = components['schemas']['GroundSample'];
+export type SchemaGuestClaim = components['schemas']['GuestClaim'];
+export type SchemaGuestScan = components['schemas']['GuestScan'];
 export type SchemaHealthStatus = components['schemas']['HealthStatus'];
 export type SchemaHeartbeat = components['schemas']['Heartbeat'];
 export type SchemaHeightDatum = components['schemas']['HeightDatum'];
@@ -21256,6 +21344,129 @@ export interface operations {
             };
             /** @description Object storage is not configured */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    start_guest_scan_api_v1_guest_scans_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GuestScan"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many visitor scans, from here or today; see Retry-After */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    claim_guest_scan_api_v1_guest_scans_claim_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GuestClaim"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClaimedPlace"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

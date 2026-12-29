@@ -20,6 +20,10 @@ from app.models.base import Base, UUIDPrimaryKeyMixin, utcnow
 #: Owner of every row that existed before customer sign-in (migration 0057).
 FOUNDER_ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-00000000f001")
 
+#: Holds visitors' scans until they sign up or the scan expires (services/guest_scans.py).
+#: Nobody signs in as it: a guest place opens only with its own place key (migration 0068).
+GUEST_ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-00000000f002")
+
 
 class Account(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "accounts"

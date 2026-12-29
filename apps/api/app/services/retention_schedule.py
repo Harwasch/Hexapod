@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.models.account import FOUNDER_ACCOUNT_ID
-from app.services import captures, full_delete, place_retention, worker_wake
+from app.services import captures, full_delete, guest_scans, place_retention, worker_wake
 from app.storage import ObjectStorage, get_public_storage
 from app.storage.factory import get_storage
 
@@ -54,7 +54,9 @@ def sweep(
     if not db.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": LOCK_KEY}):
         db.rollback()
         return None
+    guests = guest_scans.expire(db, write=write)
     counts = place_retention.purge(db, write=write, stores=buckets, keep_owner=keep_owner)
+    counts["guestPlaces"] = guests
     hours = get_settings().live_people_retention_hours if people_hours is None else people_hours
     counts["peopleRows"] = place_retention.expire_people(db, hours, write=write)
     if not write:

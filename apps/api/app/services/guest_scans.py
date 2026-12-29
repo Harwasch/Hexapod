@@ -1,0 +1,166 @@
+"""A visitor scans first and signs up afterwards.
+
+`POST /guest-scans` makes one empty place owned by the shared guest account
+(GUEST_ACCOUNT_ID) and answers a place key for it: the only way in, held by the visitor's
+browser. With it they join as a camera, watch the quick 3D appear and store the recording.
+Nobody else can list or open the place, and the guest account itself never signs in.
+
+Signing up claims the place: it, its uploads and its unstarted build move to the new
+owner, and every guest key for it stops working. What nobody claims within LIFETIME is
+deleted by the retention pass, files included.
+
+The detailed build starts only on a claim, so a visitor costs us the live GPU and nothing
+more. Brakes: a bucket per network (ratelimit.GUEST_SCANS), GUEST_SCANS_PER_DAY scans that
+reach the GPU, MAX_PLACES_PER_DAY empty places, and the live GPU's own daily budget.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import timedelta
+
+from fastapi import BackgroundTasks
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.config import Settings
+from app.models.account import (
+    FOUNDER_ACCOUNT_ID,
+    GUEST_ACCOUNT_ID,
+    Account,
+    PlaceKey,
+    UsageEvent,
+)
+from app.models.base import utcnow
+from app.models.scene import Scene, SceneScan, Sensor
+from app.services import browser_scan, place_keys, place_retention, usage
+from app.services.errors import NotFoundError
+from app.services.ratelimit import RateLimited
+
+#: How long an unclaimed scan is kept, and its key works.
+LIFETIME = timedelta(hours=24)
+#: A place nobody has scanned yet stops taking a camera after this.
+JOIN_WITHIN = timedelta(hours=2)
+#: How long the page that made a scan can still show it once an account has it.
+WATCH_AFTER = timedelta(hours=1)
+#: Places cost a row each. A script opening the page must not fill the table.
+MAX_PLACES_PER_DAY = 1000
+DAY = timedelta(hours=24)
+
+CAMERA = "sensor:publish"
+VIEW = "place:view"
+LINK = "camera:link"
+
+
+def used_today(db: Session) -> int:
+    return (
+        db.scalar(
+            select(func.count()).where(
+                UsageEvent.owner_id == GUEST_ACCOUNT_ID,
+                UsageEvent.kind == "scan",
+                UsageEvent.at > utcnow() - DAY,
+            )
+        )
+        or 0
+    )
+
+
+def _full(db: Session, settings: Settings) -> bool:
+    return used_today(db) >= settings.guest_scans_per_day
+
+
+def create(db: Session, settings: Settings) -> tuple[Scene, PlaceKey, str]:
+    if not settings.guest_scans:
+        raise NotFoundError("guest scan", "new")
+    made = db.scalar(
+        select(func.count()).where(
+            Scene.owner_id == GUEST_ACCOUNT_ID, Scene.created_at > utcnow() - DAY
+        )
+    )
+    if _full(db, settings) or (made or 0) >= MAX_PLACES_PER_DAY:
+        raise RateLimited(3600)
+    # Phone-owned, so its code can bring in the iPhone app.
+    place = Scene(id=uuid.uuid4(), name="My scan", phone_owned=True, owner_id=GUEST_ACCOUNT_ID)
+    db.add(place)
+    db.flush()
+    row, key = place_keys.issue(
+        db,
+        owner_id=GUEST_ACCOUNT_ID,
+        scene_id=place.id,
+        label="Visitor",
+        scopes=[CAMERA, VIEW, LINK],
+        ttl=LIFETIME,
+    )
+    return place, row, key
+
+
+def admit_camera(db: Session, settings: Settings, place: Scene) -> None:
+    """Count a visitor's scan once, when its first camera joins and the GPU may start."""
+    if place.owner_id != GUEST_ACCOUNT_ID:
+        return
+    if db.scalar(select(Sensor.id).where(Sensor.scene_id == place.id).limit(1)):
+        return
+    if utcnow() - place.created_at > JOIN_WITHIN:
+        raise NotFoundError("guest scan", place.id)
+    # The account row is the queue: two visitors cannot both take the day's last scan.
+    db.get(Account, GUEST_ACCOUNT_ID, with_for_update=True)
+    if _full(db, settings):
+        raise RateLimited(3600)
+    db.add(UsageEvent(owner_id=GUEST_ACCOUNT_ID, kind="scan"))
+
+
+def claim(
+    db: Session,
+    settings: Settings,
+    place: Scene,
+    owner_id: uuid.UUID,
+    background: BackgroundTasks | None = None,
+) -> None:
+    """Give a guest place, locked by the caller, to an account. Its detailed build starts."""
+    if place.owner_id != GUEST_ACCOUNT_ID:
+        raise NotFoundError("guest scan", place.id)
+    if owner_id != FOUNDER_ACCOUNT_ID:
+        usage.admit_new_place(db, settings, owner_id)
+    place.owner_id = owner_id
+    for capture in db.scalars(browser_scan.recordings_of(place.id)):
+        capture.owner_id = owner_id
+    # Every camera key ends. The page that made the place may be the computer showing the scan
+    # while a phone claims it, so its own key goes on watching, and only that, for a while.
+    now = utcnow()
+    for row in db.scalars(
+        select(PlaceKey).where(PlaceKey.scene_id == place.id, PlaceKey.revoked_at.is_(None))
+    ):
+        if LINK in row.scopes:
+            row.scopes, row.owner_id = [VIEW], owner_id
+            row.expires_at = min(row.expires_at, now + WATCH_AFTER)
+        else:
+            row.revoked_at = now
+    db.flush()
+    if background is None:
+        return
+    waiting = select(SceneScan).where(
+        SceneScan.scene_id == place.id,
+        SceneScan.capture_id.is_not(None),
+        SceneScan.build_job_id.is_(None),
+    )
+    for scan in db.scalars(waiting):
+        browser_scan.start_build(db, settings, place, scan, background)
+
+
+def expire(db: Session, *, write: bool) -> int:
+    """Mark what nobody claimed as deleted long enough ago for this same pass to purge it."""
+    now = utcnow()
+    old = select(Scene).where(
+        Scene.owner_id == GUEST_ACCOUNT_ID,
+        Scene.deleted_at.is_(None),
+        Scene.created_at < now - LIFETIME,
+    )
+    # A claim holds its place's lock; that place is no longer a guest's afterwards.
+    places = list(db.scalars(old.with_for_update(skip_locked=True) if write else old))
+    if write:
+        for place in places:
+            place_retention.delete_place(
+                db, place, now - place_retention.RETENTION - timedelta(seconds=1)
+            )
+        db.flush()
+    return len(places)

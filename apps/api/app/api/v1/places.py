@@ -32,13 +32,14 @@ from app.api.v1.scenes import (
 from app.api.v1.scenes import (
     lock_scan as lock_scan,
 )
-from app.models.account import FOUNDER_ACCOUNT_ID
+from app.models.account import FOUNDER_ACCOUNT_ID, GUEST_ACCOUNT_ID
 from app.models.base import utcnow
 from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, Sensor
 from app.schemas import place_scenes as ps
 from app.schemas import scene as s
 from app.services import (
     browser_pairing,
+    guest_scans,
     keyframes,
     live_wake,
     phone_access,
@@ -593,7 +594,9 @@ def pair_place(place_id: UUID, db: DbSession, response: Response) -> s.PairingRe
 
 
 @place_router.post("/pairing/redeem", dependencies=[RequireWriteOrPhoneKey, LimitPairing])
-def redeem_pairing(value: s.PairingRedeem, request: Request, db: DbSession) -> s.PairedPlace:
+def redeem_pairing(
+    value: s.PairingRedeem, request: Request, db: DbSession, settings: SettingsDep
+) -> s.PairedPlace:
     """Spend a code once. The phone then names `placeId` on `POST /places/phone`."""
     device = device_hash(request)
     place_id = place_pairing.redeem(db, value.code, device)
@@ -601,6 +604,9 @@ def redeem_pairing(value: s.PairingRedeem, request: Request, db: DbSession) -> s
     place = db.get(Scene, place_id, populate_existing=True)
     if place is None or place.deleted_at is not None or not place.phone_owned:
         raise NotFoundError("pairing", "code")
+    if place.owner_id == GUEST_ACCOUNT_ID:
+        # A visitor's place, opened in the app from the one QR code: it is theirs from here.
+        guest_scans.claim(db, settings, place, gate.creator(request))
     if place.owner_id != gate.creator(request):
         # Another account's code: nothing is committed, so it stays good for its owner.
         raise NotFoundError("pairing", "code")

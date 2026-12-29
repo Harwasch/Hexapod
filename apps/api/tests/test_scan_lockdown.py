@@ -232,8 +232,14 @@ def test_signed_out_reaches_only_public_routes(locked: TestClient, world: World)
         if path.startswith("/v1/"):
             continue
         status = call(locked, method, fill(path, alices_ids(world)), {})
-        if method == "POST" and path in ("/api/v1/reports", "/api/v1/tapo/device"):
-            continue  # Public submissions. Reading reports or approving a bridge requires sign-in.
+        if method == "POST" and path in (
+            "/api/v1/reports",
+            "/api/v1/tapo/device",
+            "/api/v1/guest-scans",
+        ):
+            # Public submissions. Reading reports or approving a bridge requires sign-in, and a
+            # visitor's scan answers with a key to its own empty place (test_guest_scans.py).
+            continue
         if status != 401 and not path.startswith(
             (
                 "/healthz",
@@ -905,7 +911,7 @@ def test_owner_mode_opens_browser_cameras_on_the_founders_places_only(
     assert locked.get(camera_path(world.founder_place), headers=OPERATOR).status_code == 404
     monkeypatch.setattr(settings, "browser_camera", "owner")
     offer = locked.get(camera_path(world.founder_place), headers=OPERATOR)
-    assert offer.status_code == 200 and offer.json() == {"test": True}
+    assert offer.status_code == 200 and offer.json() == {"test": True, "guest": False}
     joined = locked.post(camera_path(world.founder_place), headers=OPERATOR, json=device)
     assert joined.status_code == 201 and joined.json()["test"] is True
 
@@ -929,7 +935,7 @@ def test_owner_mode_opens_browser_cameras_on_the_founders_places_only(
 
     monkeypatch.setattr(settings, "browser_camera", "on")
     offer = locked.get(camera_path(world.place), headers=world.alice)
-    assert offer.status_code == 200 and offer.json() == {"test": False}
+    assert offer.status_code == 200 and offer.json() == {"test": False, "guest": False}
 
 
 def test_a_camera_link_lets_one_phone_scan_one_place_and_nothing_else(
@@ -948,7 +954,8 @@ def test_a_camera_link_lets_one_phone_scan_one_place_and_nothing_else(
     page, _, fragment = link.json()["url"].partition("#")
     assert page.endswith("/camera.html")
     named, _, key = fragment.partition("/")
-    assert named == place
+    # The iPhone app cannot join an operator's place: no code, and an address it leaves alone.
+    assert named == place and link.json()["code"] is None
     phone = bearer(key)
     device = {"device": "b" * 32}
     # Not signed in anywhere: the key alone joins, and records.

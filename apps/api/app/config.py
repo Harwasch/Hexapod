@@ -122,6 +122,10 @@ class Settings(BaseSettings):
     # off, owner (the founder's places only, marked as a test version) or on for everyone.
     # Not on until its estimated positions are shown accurate on more than one real scan.
     browser_camera: Literal["off", "owner", "on"] = "off"
+    # Lets a visitor scan before signing up (/scan, app/services/guest_scans.py), and how many
+    # such scans may use the live GPU in 24 h: about $0.05 to $0.10 each (estimated).
+    guest_scans: bool = False
+    guest_scans_per_day: int = Field(default=50, ge=0)
     live_people: Literal["off", "owner", "on"] = "off"
     live_people_retention_hours: float = Field(default=24, gt=0, allow_inf_nan=False)
 

@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import re
+import time
 import uuid
 from collections.abc import Callable, Generator, Iterable, Iterator
 from dataclasses import dataclass, field
@@ -41,7 +42,7 @@ from app.models import Asset, Capture, Job, Site
 from app.models.account import FOUNDER_ACCOUNT_ID, AccessLog, SupportGrant
 from app.models.base import utcnow
 from app.models.scene import Scene, SceneScan
-from app.services import customer_auth, identity, phone_key, place_keys, usage
+from app.services import customer_auth, handoff, identity, phone_key, place_keys, usage
 from app.services.errors import ForbiddenError, NotFoundError, UnauthorizedError
 from app.services.ratelimit import client_key, limits_of
 
@@ -93,6 +94,7 @@ PUBLIC = _compile(
         ("POST", V1 + "/public/parcels/near"),
         ("POST", V1 + "/scan-requests"),
         ("POST", V1 + "/reports"),
+        ("POST", V1 + "/guest-scans"),
     ]
 )
 
@@ -163,6 +165,7 @@ CUSTOMER_ROUTES = [
     ("DELETE", V1 + "/me"),
     ("POST", V1 + "/me/age"),
     ("POST", V1 + "/me/founder"),
+    ("POST", V1 + "/guest-scans/claim"),
     ("GET", V1 + "/scenes"),
     ("GET", V1 + "/scenes/active"),
     ("GET", V1 + "/scenes/starts"),
@@ -550,7 +553,16 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
         return Caller("customer", customer.account_id, age_confirmed=customer.age_confirmed)
     if supplied.startswith("hex_browser_"):
         return Caller("browser", FOUNDER_ACCOUNT_ID)
-    # Phone key, capture handoff token, Tapo bridge code: the routes verify these.
+    if supplied.startswith(handoff.FORMAT_VERSION + "."):
+        # Good for one capture's uploads, whoever owns it. The routes verify it again.
+        capture_id = _uuid(request.path_params.get("capture_id"))
+        if capture_id is not None:
+            handoff.verify(
+                handoff.key_for(settings), supplied, capture_id=capture_id, now=int(time.time())
+            )
+            owner = session().scalar(select(Capture.owner_id).where(Capture.id == capture_id))
+            return Caller("device", owner or FOUNDER_ACCOUNT_ID)
+    # Phone key, Tapo bridge code: the routes verify these.
     return Caller("device", FOUNDER_ACCOUNT_ID)
 
 

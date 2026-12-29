@@ -56,6 +56,9 @@ GATING_SCHEMES = {
 PUBLIC_OPERATIONS = {
     # Harrison's bridge flow starts before sign-in. Only the operator can approve.
     "POST /api/v1/tapo/device",
+    # A visitor scans before signing up. The answer is a key to one empty place, and the
+    # number a day is capped (app/services/guest_scans.py).
+    "POST /api/v1/guest-scans",
     "POST /api/v1/places/pairing/browser",
     "POST /api/v1/places/pairing/browser/poll",
     "POST /api/v1/public/parcels/near",

@@ -1196,8 +1196,10 @@ def room_grant(
     if caller.kind == "customer" and value.role != "viewer":
         # Phone scanning as a customer comes with the phone's sign-in.
         raise ForbiddenError("Viewer only")
-    if caller.place_key is not None and value.role != "sensor":
-        raise ForbiddenError("This key can only join as a camera.")
+    if caller.place_key is not None:
+        needs = {"sensor": "sensor:publish", "viewer": "place:view"}.get(value.role)
+        if needs not in caller.place_key.scopes:
+            raise ForbiddenError("This key cannot join as that.")
     live_service = caller.kind == "service" and caller.service == "live"
     if value.worker and (
         value.role != "worker" or not (live_service or operator_token(request, settings))

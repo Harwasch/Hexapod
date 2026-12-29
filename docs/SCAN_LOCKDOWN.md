@@ -25,6 +25,7 @@ all three.
 | -------------------------------------------------- | -------------------------------------- | ------ | ---------------------------------------------------------------------------------------- |
 | `SCAN_LOCKDOWN`                                    | `fly.toml`                             | yes    | The switch above                                                                         |
 | `BROWSER_CAMERA`                                   | `fly.toml`                             | no     | Scanning from a web browser: `off`, `owner` (founder's places only, marked Test) or `on` |
+| `GUEST_SCANS`, `GUEST_SCANS_PER_DAY`               | `fly.toml`                             | no     | Scanning with no account, and how many a day (see "Visitors")                            |
 | `CUSTOMER_AUTH_BASE_URL`                           | `fly.toml`                             | yes    | Neon Auth. `deploy.yml` builds the web app with it too                                   |
 | `API_WRITE_TOKEN`                                  | Fly secret, already set                | yes    | The founder's web key. Production won't start without it                                 |
 | `API_PHONE_KEY_HASH`, `API_PHONE_APP_KEY_HASH`     | `fly.toml` and Fly secret, already set | yes    | The iPhone app's key                                                                     |
@@ -38,6 +39,24 @@ all three.
 `FOUNDER_EMAILS` is optional because the founder can link a sign-in without it: in the browser that
 already has the web key, open Places, **Sign in**, then **Use my existing places** (also on the empty list, after **Start empty**). From then on that
 sign-in opens the same places on any device. Until then the saved key keeps working by itself.
+
+## Visitors
+
+`/scan` lets someone scan before they have an account (`GUEST_SCANS`, code in
+`app/services/guest_scans.py`).
+
+| Step      | What happens                                                                                                      |
+| --------- | ----------------------------------------------------------------------------------------------------------------- |
+| Open      | An empty place owned by the guest account, and one key for it, kept by that browser for 24 hours                  |
+| Scan      | The live room and GPU make the quick 3D; the recording is stored; no detailed build                               |
+| Save      | Signing in moves the place and its recordings to the account, ends its camera keys, and starts the detailed build |
+| Not saved | Erased, files included, by the retention pass after 24 hours                                                      |
+
+A visitor's key opens that one place and nothing else, and nobody else can open or list it.
+Limits: 5 places in a burst from one network and one more each 5 minutes, `GUEST_SCANS_PER_DAY`
+scans that reach the GPU, 1,000 empty places a day, 3 minutes a scan (the page), and the live
+GPU's own `LIVE_GPU_DAILY_SECONDS`, which visitors share with everyone. `GUEST_SCANS=false`
+turns visitors into "Sign in to scan" at once; their stored scans are still erased on time.
 
 ## Turn it on
 

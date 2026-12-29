@@ -22,7 +22,7 @@ from app.api.deps import _db
 from app.config import get_settings
 from app.db import make_engine
 from app.main import create_app
-from app.models.account import FOUNDER_ACCOUNT_ID
+from app.models.account import FOUNDER_ACCOUNT_ID, GUEST_ACCOUNT_ID
 from app.storage import S3Storage
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL") or get_settings().test_database_url
@@ -127,8 +127,9 @@ def db(engine: Engine) -> Iterator[Session]:
         session.close()
         with engine.begin() as connection:
             connection.execute(text(f"TRUNCATE {', '.join(TABLES)} CASCADE"))
-            # The founder row is migration data (0057); customer accounts are not.
-            connection.execute(text(f"DELETE FROM accounts WHERE id <> '{FOUNDER_ACCOUNT_ID}'"))
+            # The founder and guest rows are migration data (0057, 0068); customers are not.
+            keep = f"('{FOUNDER_ACCOUNT_ID}', '{GUEST_ACCOUNT_ID}')"
+            connection.execute(text(f"DELETE FROM accounts WHERE id NOT IN {keep}"))
             connection.execute(text("UPDATE accounts SET principal_id = NULL, email = NULL"))
 
 

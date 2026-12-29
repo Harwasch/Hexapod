@@ -1,9 +1,9 @@
 """Place keys: a bearer for one place and a few scopes, issued by its owner.
 
-Used by the Simulator tool server (place:read, model:propose) and by a browser camera
-join link (sensor:publish). Format: "wo_pk_" + 43 url-safe characters (256 bits). Only
-the SHA-256 is stored. A key never reaches another place, and never a route its
-scopes don't list (app.api.gate).
+Used by the Simulator tool server (place:read, model:propose), by a browser camera join
+link (sensor:publish) and by a visitor's own scan (place:view, camera:link). Format:
+"wo_pk_" + 43 url-safe characters (256 bits). Only the SHA-256 is stored. A key never
+reaches another place, and never a route its scopes don't list (app.api.gate).
 """
 
 from __future__ import annotations
@@ -53,6 +53,15 @@ _READS = (
     "/sensors/{sensor_id}",
     "/sensors/{sensor_id}/calibration",
 )
+_VIEWS = (
+    "/previews/{version}",
+    "/thumbnail/{version}",
+    "/library/{kind}/{version}/{key}",
+    "/chunks",
+    "/history",
+    "/activity",
+    "/scans/{scan_id}/progress",
+)
 SCOPES: dict[str, tuple[tuple[str, str], ...]] = {
     "place:read": (
         *tuple(("GET", _SCENE + tail) for tail in _READS),
@@ -71,6 +80,16 @@ SCOPES: dict[str, tuple[tuple[str, str], ...]] = {
         ("POST", _PLACE + "/browser-camera"),
         ("POST", _PLACE + "/browser-camera/{sensor_id}/recordings"),
     ),
+    # A person looking at one place, photos included: what a visitor sees of their own scan
+    # (services/guest_scans.py). Joins the room as a viewer. Changes nothing.
+    "place:view": (
+        *tuple(("GET", _SCENE + tail) for tail in (*_READS, *_VIEWS)),
+        ("GET", _PLACE + "/scenes"),
+        ("GET", _PLACE + "/lod"),
+        ("GET", _PLACE + "/browser-camera"),
+        ("POST", _SCENE + "/token"),
+    ),
+    "camera:link": (("POST", _PLACE + "/browser-camera/link"),),
 }
 _PATTERNS = {
     scope: tuple((m, compile_path(p)[0]) for m, p in routes) for scope, routes in SCOPES.items()

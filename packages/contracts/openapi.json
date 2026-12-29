@@ -3101,6 +3101,11 @@
           "grant": {
             "$ref": "#/components/schemas/Grant"
           },
+          "guest": {
+            "default": false,
+            "title": "Guest",
+            "type": "boolean"
+          },
           "sensorId": {
             "format": "uuid",
             "title": "Sensorid",
@@ -3146,10 +3151,26 @@
       "BrowserCameraLink": {
         "additionalProperties": false,
         "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
           "expiresAt": {
             "format": "date-time",
             "title": "Expiresat",
             "type": "string"
+          },
+          "guest": {
+            "default": false,
+            "title": "Guest",
+            "type": "boolean"
           },
           "qrSvg": {
             "title": "Qrsvg",
@@ -3176,6 +3197,11 @@
       "BrowserCameraOffer": {
         "additionalProperties": false,
         "properties": {
+          "guest": {
+            "default": false,
+            "title": "Guest",
+            "type": "boolean"
+          },
           "test": {
             "title": "Test",
             "type": "boolean"
@@ -6352,6 +6378,21 @@
           "scan"
         ],
         "title": "Claim",
+        "type": "object"
+      },
+      "ClaimedPlace": {
+        "additionalProperties": false,
+        "properties": {
+          "placeId": {
+            "format": "uuid",
+            "title": "Placeid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "placeId"
+        ],
+        "title": "ClaimedPlace",
         "type": "object"
       },
       "Clarification": {
@@ -10993,6 +11034,48 @@
           "height"
         ],
         "title": "GroundSample",
+        "type": "object"
+      },
+      "GuestClaim": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "maxLength": 128,
+            "minLength": 20,
+            "title": "Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "GuestClaim",
+        "type": "object"
+      },
+      "GuestScan": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "format": "date-time",
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "placeId": {
+            "format": "uuid",
+            "title": "Placeid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "placeId",
+          "key",
+          "expiresAt"
+        ],
+        "title": "GuestScan",
         "type": "object"
       },
       "HealthStatus": {
@@ -38970,6 +39053,148 @@
         "summary": "Download the capture's finished splat as a .ply",
         "tags": [
           "captures"
+        ]
+      }
+    },
+    "/api/v1/guest-scans": {
+      "post": {
+        "description": "An empty place for a visitor who has not signed up. No token. 404 while switched off.",
+        "operationId": "start_guest_scan_api_v1_guest_scans_post",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuestScan"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          },
+          "429": {
+            "description": "Too many visitor scans, from here or today; see Retry-After"
+          }
+        },
+        "summary": "Start Guest Scan",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/guest-scans/claim": {
+      "post": {
+        "description": "Move a visitor's place, named by its key, to the account that signed in.",
+        "operationId": "claim_guest_scan_api_v1_guest_scans_claim_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuestClaim"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaimedPlace"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Claim Guest Scan",
+        "tags": [
+          "places"
         ]
       }
     },

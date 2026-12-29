@@ -35,7 +35,7 @@ from app.models.base import utcnow
 from app.models.enums import RunStatus
 from app.models.scene import Scene, ScenePreview, SceneScan
 from app.models.scene_library import LibraryEntry
-from app.services import jobs, live_build
+from app.services import browser_scan, jobs, live_build
 from app.services.bundle_segments import bundle_of
 from app.services.db_backup import KEEP_DAILY, KEEP_WEEKLY
 from app.storage import ObjectStorage
@@ -74,6 +74,15 @@ def scan_captures(db: Session, scans: Sequence[SceneScan]) -> list[Capture]:
             )
         )
     )
+
+
+def place_captures(db: Session, scene_id: uuid.UUID, scans: Sequence[SceneScan]) -> list[Capture]:
+    """`scan_captures`, and browser recordings that never became a scan: begun, not finished."""
+    found = scan_captures(db, scans)
+    known = {capture.id for capture in found}
+    return found + [
+        row for row in db.scalars(browser_scan.recordings_of(scene_id)) if row.id not in known
+    ]
 
 
 def builds(db: Session, captures: Sequence[Capture]) -> list[Job]:
@@ -265,7 +274,7 @@ def purge_places(
     for place in places:
         scans = place_scans(db, place.id)
         scan_ids = [scan.id for scan in scans]
-        captures = scan_captures(db, scans)
+        captures = place_captures(db, place.id, scans)
         keys, prefixes = object_keys(db, captures, scan_ids)
         prefixes.update((f"places/{place.id}/", f"scenes/{place.id}/"))
         counts: Counter[str] = Counter(uploads=len(captures))

@@ -18,18 +18,19 @@ from typing import Any
 from uuid import UUID, uuid5
 
 from fastapi import BackgroundTasks
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models import Capture
-from app.models.account import FOUNDER_ACCOUNT_ID
+from app.models.account import FOUNDER_ACCOUNT_ID, GUEST_ACCOUNT_ID
 from app.models.base import utcnow
 from app.models.enums import UploadStatus
-from app.models.scene import SceneScan, Sensor
+from app.models.scene import Scene, SceneScan, Sensor
 from app.schemas.job import JobCreate
-from app.services import jobs, place_graph, worker_wake
+from app.services import jobs, place_graph, usage, worker_wake
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
+from app.services.ratelimit import RateLimited
 from app.services.relocalize import matrix
 from app.services.scene_history import publisher, visible_elements
 
@@ -84,26 +85,42 @@ def track(db: Session, scene_id: UUID, sensor_id: UUID, start: datetime) -> list
     return rows
 
 
+def recordings_of(scene_id: UUID) -> Select[tuple[Capture]]:
+    """Every browser recording made for a place, whether or not it was finished."""
+    return select(Capture).where(
+        Capture.metadata_["origin"].astext == ORIGIN,
+        Capture.metadata_["sceneId"].astext == str(scene_id),
+    )
+
+
+def allowed(settings: Settings, owner_id: UUID) -> bool:
+    """Whether a browser may be a camera of this account's places."""
+    if owner_id == GUEST_ACCOUNT_ID:
+        return settings.guest_scans
+    return settings.browser_camera == "on" or (
+        settings.browser_camera == "owner" and owner_id == FOUNDER_ACCOUNT_ID
+    )
+
+
 def recording_ready(
     db: Session, settings: Settings, capture_id: UUID, background: BackgroundTasks
 ) -> SceneScan | None:
-    """Start the build once every file of a browser recording is stored. At most once."""
+    """Make the scan once every file of a browser recording is stored, and start its build.
+    At most once. A visitor's scan waits for them to sign up (guest_scans.claim)."""
     from app.api.v1.scenes import scene
 
-    if settings.browser_camera == "off":
-        return None
     capture = db.get(Capture, capture_id)
     if capture is None:
         return None
-    if settings.browser_camera == "owner" and capture.owner_id != FOUNDER_ACCOUNT_ID:
-        return None
     metadata = capture.metadata_ or {}
     place = scene(db, _id(metadata, "sceneId"), lock=True)
+    # The place's lock serializes two completions of one capture, and a visitor's sign-up.
+    db.refresh(capture)
     # The page named the place in the capture's metadata, which any signed-in uploader can write.
     if capture.owner_id != place.owner_id:
         raise NotFoundError("scene", place.id)
-    # The place's lock serializes two completions of one capture.
-    db.refresh(capture)
+    if not allowed(settings, place.owner_id):
+        return None
     if db.scalar(select(SceneScan.id).where(SceneScan.capture_id == capture_id)):
         return None
     done = [f.filename for f in capture.files if f.status is UploadStatus.COMPLETE]
@@ -116,7 +133,6 @@ def recording_ready(
     if sensor is None or sensor.scene_id != place.id or sensor.kind != KIND or sensor.retired:
         raise NotFoundError("browser camera", metadata.get("sensorId"))
     start, end = recorded(capture)
-    poses = track(db, place.id, sensor.id, start)
     if db.scalar(select(SceneScan.id).where(SceneScan.sensor_id == sensor.id)):
         # One scan per sensor, and a sensor's mesh replaces its last one. A second
         # recording by the same browser is another scan, so it publishes as its own.
@@ -137,16 +153,38 @@ def recording_ready(
         uncertainty_deg=None if founding else UNCERTAINTY_DEG,
         quality="auto",
         capture_id=capture_id,
-        build_job_id=uuid5(capture_id, RECIPE),
     )
     db.add(scan)
     db.flush()
     scan.scene_group = scan.id
+    if place.owner_id == GUEST_ACCOUNT_ID:
+        db.commit()
+    else:
+        start_build(db, settings, place, scan, background)
+    return scan
+
+
+def start_build(
+    db: Session, settings: Settings, place: Scene, scan: SceneScan, background: BackgroundTasks
+) -> None:
+    """Queue a stored recording's one build. Commits. A customer past their daily builds
+    keeps the scan without it."""
+    capture = db.get_one(Capture, scan.capture_id)
+    if place.owner_id != FOUNDER_ACCOUNT_ID:
+        try:
+            usage.spend(db, settings, place.owner_id, "build")
+        except RateLimited:
+            logger.info("Browser recording %s kept unbuilt: daily builds used", capture.id)
+            db.commit()
+            return
+    # The sensor it streamed as: a second recording's scan has a sensor of its own.
+    poses = track(db, place.id, _id(capture.metadata_ or {}, "sensorId"), scan.started_at)
+    scan.build_job_id = uuid5(capture.id, RECIPE)
     try:
         # The job's FK is deferred, so the scan and its run commit together.
         jobs.create_job(
             db,
-            capture_id,
+            capture.id,
             JobCreate(recipe=RECIPE, params={"pose": {"track": poses}}),
             job_id=scan.build_job_id,
         )
@@ -154,5 +192,4 @@ def recording_ready(
         db.rollback()
         raise
     worker_wake.schedule(background)
-    logger.info("Browser recording %s queued with %d live poses", capture_id, len(poses))
-    return scan
+    logger.info("Browser recording %s queued with %d live poses", capture.id, len(poses))
