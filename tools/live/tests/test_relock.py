@@ -116,3 +116,15 @@ def test_featureless_or_blurred_return_provides_no_anchor() -> None:
 
     jpeg = cv2.imencode(".jpg", np.zeros((288, 518), np.uint8))[1].tobytes()
     assert Features.read(jpeg, np.ones((70, 126)), np.eye(3)) is None
+
+
+async def test_a_return_can_match_the_start_before_a_turn() -> None:
+    sink, b = Sink(), Browser()
+    vision = Vision(sink, None)  # type: ignore[arg-type]
+    first = keys(0, 11)
+    first[0] = keys(0, 77)[0]
+    await vision.place("bench", b, first, reply())
+    resumed = keys(100_000, 12)
+    resumed[0] = keys(100_000, 77)[0]
+    await vision.place("bench", b, resumed, reply())
+    assert np.allclose(sink.poses[100_000], sink.poses[0], atol=0.01)

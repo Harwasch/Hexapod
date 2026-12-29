@@ -381,11 +381,15 @@ class Vision:
         placed = b.track.add(stamps, cameras, list(depth), up=up, metres=metres, anchor=anchor)
         if not placed:
             return
-        # Remember the final view only, keeping memory bounded across a long walk.
-        _, last_pose, last = placed[-1]
-        features = await asyncio.to_thread(Features.read, keys[-1].jpeg, last, lens[-1])
-        if features is not None:
-            b.anchors.append(Anchor.make(features, last_pose))
+        # Both ends of a turn can be useful on the way back. Thin older
+        # views in place rather than forgetting the start on a long walk.
+        for stamp, prior, z in (placed[0], placed[-1]):
+            i = stamps.index(stamp)
+            features = await asyncio.to_thread(Features.read, keys[i].jpeg, z, lens[i])
+            if features is not None:
+                if len(b.anchors) == b.anchors.maxlen:
+                    b.anchors = deque(list(b.anchors)[::2], maxlen=b.anchors.maxlen)
+                b.anchors.append(Anchor.make(features, prior))
         for stamp, c2w, d in placed:
             portrait = next(k.portrait for k in keys if k.ms == stamp)
             if b.camera.k is not None:
