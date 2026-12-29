@@ -30,6 +30,7 @@ import { type Access, handheld, openPlace, takeAccess } from "./access";
 import { connect, FPS, type Joined, joinPlace, type Session } from "./session";
 import { startXr, xrAvailable, type XrScan } from "./xr";
 import { Recorder } from "./record";
+import { MotionLog } from "./motionlog";
 import { matrix, type SeedRow, type Upload, uploadRecording } from "./upload";
 
 const loadAfter = () => import("./AfterScan");
@@ -192,6 +193,7 @@ export function Capture() {
   const stream = useRef<MediaStream | null>(null);
   const xrScan = useRef<XrScan | null>(null);
   const recorder = useRef<Recorder | null>(null);
+  const felt = useRef<MotionLog | null>(null);
   const seeds = useRef<SeedRow[]>([]);
   const unsent = useRef<Upload | null>(null);
   const size = useRef<[number, number]>([0, 0]);
@@ -427,6 +429,12 @@ export function Capture() {
     const media = s && xrScan.current ? s.canvas.captureStream(FPS) : stream.current;
     seeds.current = [];
     if (media) recorder.current = Recorder.start(media);
+    if (recorder.current && video.current)
+      felt.current = new MotionLog(
+        recorder.current.startedAt,
+        video.current,
+        stream.current?.getVideoTracks()[0],
+      );
     // Not `s`: the room may have opened while this waited.
     session.current?.setLevel("Scan");
     // The page after Stop, so it is there at once.
@@ -450,6 +458,8 @@ export function Capture() {
     const r = recorder.current;
     recorder.current = null;
     const duration = r?.elapsed() ?? 0;
+    const motion = felt.current?.stop() ?? null;
+    felt.current = null;
     const blob = await r?.stop();
     if (r && blob?.size)
       unsent.current = {
@@ -459,6 +469,7 @@ export function Capture() {
         startedAt: r.startedAt,
         duration,
         seeds: seeds.current,
+        motion,
         width: size.current[0],
         height: size.current[1],
         onProgress: setSent,
