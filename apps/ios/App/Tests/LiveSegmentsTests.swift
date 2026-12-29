@@ -159,10 +159,17 @@ private func members(_ archive: URL) throws -> [String] {
   return names
 }
 
-private func uploader(_ folder: URL, _ server: SegmentServer, maxBytes: UInt64 = 4 << 20) -> LiveSegments {
+/// A budget whose clock stands still never adds a second upload, however slow the machine is.
+private func oneLane() -> ScanUplink {
+  let start = ContinuousClock.now
+  return ScanUplink(now: { start })
+}
+
+private func uploader(_ folder: URL, _ server: SegmentServer, maxBytes: UInt64 = 4 << 20,
+  uplink: ScanUplink? = nil) -> LiveSegments {
   LiveSegments(bundle: folder, bundleID: UUID(uuidString: folder.lastPathComponent)!, api: api,
     token: { "k" }, transport: server, phone: PhoneInstance(store: MemoryInstances()),
-    policy: .init(maxBytes: maxBytes), sleep: { _ in await Task.yield() })
+    policy: .init(maxBytes: maxBytes), uplink: uplink, sleep: { _ in await Task.yield() })
 }
 
 private func drain(_ live: LiveSegments, until count: Int) async throws {
@@ -175,7 +182,7 @@ private func drain(_ live: LiveSegments, until count: Int) async throws {
   let (folder, _, names) = try recording(root, frames: 12)
   let server = SegmentServer()
   // Small segments: many uploads, each three requests, offered from many threads at once.
-  let live = uploader(folder, server, maxBytes: 4096)
+  let live = uploader(folder, server, maxBytes: 4096, uplink: oneLane())
   await withTaskGroup(of: Void.self) { group in
     for pair in stride(from: 0, to: names.count, by: 2) {
       group.addTask { live.closed(Array(names[pair..<pair + 2]) + ["rgb.mov", "frames.jsonl"]) }
@@ -290,7 +297,7 @@ func livePhotoRequiresServerSupport(server: Bool) async throws {
   let service = SegmentServer(advertise: server)
   let live = LiveSegments(bundle: folder, bundleID: UUID(uuidString: folder.lastPathComponent)!,
     api: api, token: { "k" }, transport: service, phone: PhoneInstance(store: MemoryInstances()),
-    sleep: { _ in await Task.yield() })
+    uplink: oneLane(), sleep: { _ in await Task.yield() })
   #expect(!live.acceptsPhotos)
   await live.enqueue(names)
   try await drain(live, until: 2)
@@ -360,7 +367,7 @@ func livePhotoRequiresServerSupport(server: Bool) async throws {
   let service = SegmentServer(advertise: true)
   let live = LiveSegments(bundle: folder, bundleID: UUID(uuidString: folder.lastPathComponent)!,
     api: api, token: { "k" }, transport: service, phone: PhoneInstance(store: MemoryInstances()),
-    sleep: { _ in await Task.yield() })
+    uplink: oneLane(), sleep: { _ in await Task.yield() })
   await live.enqueue(Array(names.prefix(2)))
   try await drain(live, until: 2)
   await service.blockNextPhoto()
