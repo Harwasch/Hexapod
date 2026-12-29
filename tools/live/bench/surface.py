@@ -64,17 +64,23 @@ def samples(mesh: Geometry) -> np.ndarray:
 
 
 def compare(reference: cKDTree, mesh: Geometry) -> tuple[float, float, float]:
+    return compare_with_p90(reference, mesh)[:3]
+
+
+def compare_with_p90(reference: cKDTree, mesh: Geometry) -> tuple[float, float, float, float]:
     shown = samples(mesh)
     if len(shown) == 0:
-        return 0.0, np.nan, np.nan
+        return 0.0, np.nan, np.nan, np.nan
     covered = cKDTree(shown).query(reference.data, distance_upper_bound=np.nextafter(0.05, np.inf))[
         0
     ]
     errors = reference.query(shown)[0]
+    median, p90 = np.percentile(errors * 1000, [50, 90])
     return (
         float(np.mean(covered <= 0.05)),
         float(np.mean(errors > 0.05)),
-        float(np.median(errors) * 1000),
+        float(median),
+        float(p90),
     )
 
 
@@ -104,3 +110,18 @@ def render(mesh: Geometry, frame: Frame, path: Path) -> None:
     ):
         draw.polygon(coords, tuple(color))
     canvas.save(path)
+
+
+def render_points(points: np.ndarray, frame: Frame, path: Path) -> None:
+    """Range-shaded reference points with a 3×3 pixel footprint, nearest first."""
+    import cv2
+
+    from bench.agreement import project
+
+    z: np.ndarray = np.full((360, 480), np.inf, np.float32)
+    _, v, u, d = project(points, frame, z.shape)
+    np.minimum.at(z, (v, u), d)
+    z = cv2.erode(z, np.ones((3, 3), np.uint8))
+    color = (1 / (1 + z[:, :, None] * 0.24) * [192, 225, 245]).astype("u1")
+    color[~np.isfinite(z)] = [24, 30, 38]
+    Image.fromarray(color).save(path)

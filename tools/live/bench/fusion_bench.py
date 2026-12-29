@@ -4,6 +4,7 @@ CAPTURE is an unpacked pipeline bundle. Optionally add snapshot.json or
 elements.json plus previews/<version>, or pass --elements PATH to an exported
 snapshot or JSONL MeshArchive write stream with previewBase64. Use --sensor
 when a place includes multiple phones and --capture-to-scene for aligned visits.
+For metadata alone use --rebuild SNAPSHOT to estimate batches from the journal.
 Use --synthetic instead of CAPTURE to exercise the sweep without any scan.
 """
 
@@ -23,7 +24,7 @@ from time import perf_counter
 import numpy as np
 from scipy.spatial import cKDTree  # type: ignore[import-untyped]
 
-from bench import room, scan, surface
+from bench import agreement, rebuild, room, scan, surface
 from buildup.fusion import Fusion
 
 
@@ -62,10 +63,15 @@ class Replay:
 def fuse(
     log: Iterable[scan.Frame], width: int | None, confident: bool, voxel: float, weight: float = 1.0
 ) -> Replay:
+    return fuse_depth(((f, f.read(width, confident)) for f in log), voxel, weight)
+
+
+def fuse_depth(
+    frames: Iterable[tuple[scan.Frame, np.ndarray]], voxel: float, weight: float = 1.0
+) -> Replay:
     replay = Replay()
     volume = Fusion(voxel)
-    for frame in log:
-        mm = frame.read(width, confident)
+    for frame, mm in frames:
         start = perf_counter()
         volume.integrate(frame.pose, frame.k, mm, weight)
         while changes := volume.dirty(256):
@@ -120,6 +126,7 @@ def run(
     sensor: str | None = None,
     alignment: tuple[float, ...] = room.POSE,
     *,
+    metadata: Path | None = None,
     widths=(80, 128, 256),
     rates=(3, 5, 10, 15),
     sizes=(2, 3, 4),
@@ -129,38 +136,32 @@ def run(
         raise ValueError("choose an output directory outside the repository")
     out.mkdir(parents=True, exist_ok=True)
     log = scan.frames(root)
-    scan.repeatability(log, out / "range.csv")
+    points = agreement.measure(log, out / "range.csv")
     period = float(np.median(np.diff([f.time for f in log])))
     duration = log[-1].time + period
-    views = [log[0], log[len(log) // 2], log[-1]]
-    # Finer offline grid, all native pixels, high confidence only. Three
-    # independent frames must support each sample (two for a two-frame log).
-    reference = fuse(log, None, True, 0.015, 0.75 if len(log) > 2 else 1.0)
-    mesh = surface.join(reference.parts.values())
-    del reference
-    points = surface.samples(mesh)
+    views = [log[int(len(log) * q)] for q in (0.2, 0.5, 0.85)]
     if not len(points):
         raise ValueError("empty offline reference, check confidence and pose overlap")
     tree = cKDTree(points)
     for i, view in enumerate(views):
-        surface.render(mesh, view, out / f"reference-{i}.png")
-    del mesh
+        surface.render_points(points, view, out / f"reference-{i}.png")
     table = out / "results.md"
     table.write_text(f"""# Depth replay
 
 {len(log)} tracked depth frames over {duration:.2f} s. Reference uses every native grid,
-confidence 2, multi-frame support and a 15 mm TSDF. This shares the fusion algorithm
-and is a proxy for geometry. Coverage and junk use a 50 mm cutoff and deterministic
-area samples at 10,000/m² capped at two million per surface. Median is shown to
-reference. Loose pieces exclude the largest component after welding at 0.1 mm.
+confidence 2 and two other translated high-confidence views agreeing within 30 mm.
+One point per occupied 15 mm cell. Shared sensor errors can survive and thin features
+may lack support. Coverage uses reference points. Junk and median distance use
+deterministic area samples at 10,000/m² capped at two million. Cutoff 50 mm.
+Loose pieces exclude the largest component after welding at 0.1 mm.
 
 Times include integration, full drain and replacement, excluding capture I/O,
 networking and scoring. CSV files give per-second growth. B/s counts v1 payloads.
-Stored heads show one replay of available bytes from the earliest device time.
-Whole anchors show hypothetical unfragmented payload sizes. Neither records CPU
-time or true live traffic. Camera views use first, middle and last tracked frames.
-Range CSV compares raw depth against a later frame (at least 250 ms) before any
-range cut. Paired counts include occlusion, phone motion and pose error.
+Whole anchors assume unfragmented packets. Rebuilt heads use scene bounds and
+device times to estimate journal slots and replay their revisions with viewer
+leftovers. Neither records CPU time or true live traffic. Camera views use
+20%, 50% and 85% of the log. Range CSV compares a translated pair at least
+250 ms apart before any range cut. Pairs include occlusions and pose error.
 
 | Variant | Covered | Junk | Loose | Loose m² | Median mm | Triangles | Frames | Mean ms | p95 ms | B/s |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -190,7 +191,16 @@ range cut. Paired counts include occlusion, phone motion and pose error.
                 flush=True,
             )
 
-    if elements is None:
+    if metadata is not None:
+        events, pose, residual = rebuild.match(root, metadata, sensor)
+        report("heads", archive(events))
+        report("rebuilt", archive(rebuild.leftovers(events, pose, log)))
+        print(
+            "Rebuilt heads, median/p90 box RMS (m)",
+            len(residual),
+            np.percentile(residual, [50, 90]),
+        )
+    elif elements is None:
         elements = next(
             (
                 root / n
@@ -223,7 +233,9 @@ def main() -> None:
     inputs.add_argument("capture", type=Path, nargs="?")
     inputs.add_argument("--synthetic", action="store_true")
     parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--elements", type=Path)
+    exports = parser.add_mutually_exclusive_group()
+    exports.add_argument("--elements", type=Path)
+    exports.add_argument("--rebuild", type=Path)
     parser.add_argument("--sensor")
     parser.add_argument("--capture-to-scene", type=float, nargs=7, default=room.POSE)
     args = parser.parse_args()
@@ -231,7 +243,9 @@ def main() -> None:
         root = args.capture or Path(tmp)
         if args.synthetic:
             room.bundle(root)
-        run(root, args.out, args.elements, args.sensor, args.capture_to_scene)
+        run(
+            root, args.out, args.elements, args.sensor, args.capture_to_scene, metadata=args.rebuild
+        )
 
 
 if __name__ == "__main__":

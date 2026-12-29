@@ -23,8 +23,11 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
-# PROVISIONAL until phase 2 measures repeatability vs distance on real scans.
-MAX_DEPTH_M = 4.0
+# Send confidence 2 only. Across two captures, 3–3.5 m smooth-patch repeats
+# within 5 cm were 78/91% (confidence 1: 44/47%). Including edges, high
+# fell from 77/89% to 70/82% at 3.5–4 m and 56/71% at 4–4.5 m.
+# 3.5 m trades some repeatability for reach. Prefer observations under 2.5 m.
+MAX_DEPTH_M = 3.5
 MIN_DEPTH_M = 0.15
 MIN_PIXELS = 12  # reject isolated returns before they can accumulate weight
 MIN_COSINE = 0.30
@@ -69,8 +72,17 @@ def _trusted(depth: np.ndarray, pixels: np.ndarray) -> np.ndarray:
     fx, fy, cx, cy = pixels
     z = depth.astype(np.float32, order="C") / 1000
     kernel = np.ones((3, 3), np.uint8)
-    low, high = cv2.erode(z, kernel), cv2.dilate(z, kernel)
-    # Invalidate both sides of a jump and the rim of every missing region.
+    # One rejected confidence pixel otherwise erases its eight neighbours
+    # too. Interpolate only a fully enclosed pinhole on a consistent patch,
+    # in a single pass so an opening or a depth edge cannot grow shut.
+    ring = kernel.copy()
+    ring[1, 1] = 0
+    near = cv2.erode(z, ring, borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    high = cv2.dilate(z, kernel)
+    holes = (z == 0) & (near >= MIN_DEPTH_M) & (high - near <= 0.03)
+    z[holes] = cv2.blur(z, (3, 3))[holes] * (9 / 8)
+    low = cv2.erode(z, kernel)
+    # Invalidate both sides of a jump and the rim of remaining missing regions.
     good = (low >= MIN_DEPTH_M) & (high <= MAX_DEPTH_M) & (high - low <= 0.08 * z)
     # A single step can pass the relative spread check at long range.
     # Reject abrupt slope changes while retaining smooth tilted planes.
@@ -86,6 +98,21 @@ def _trusted(depth: np.ndarray, pixels: np.ndarray) -> np.ndarray:
     good &= z * z >= MIN_COSINE**2 * norm2 * (1 + x * x + y * y)
     _, labels, stats, _ = cv2.connectedComponentsWithStats(good.astype(np.uint8), connectivity=4)
     good &= np.asarray(stats)[np.asarray(labels, dtype=np.int32), cv2.CC_STAT_AREA] >= MIN_PIXELS
+    if w >= 128 and h >= 96:
+        # Recover one measured rim pixel from a supported interior. At low
+        # resolution a single tap covers too much of the silhouette. Never
+        # grow into a hole or restore the far side of a jump: the native
+        # bilinear sampler needs an invalid tap between the two surfaces.
+        cross = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+        support = cv2.dilate(np.where(good, z, 0), cross)
+        nearest = cv2.erode(np.where(z > 0, z, np.inf), kernel)
+        good |= (
+            (z >= MIN_DEPTH_M)
+            & ((low == 0) | (high - z > 0.05))
+            & (z <= MAX_DEPTH_M)
+            & (np.abs(z - support) <= 0.03)
+            & (z - nearest <= 0.03)
+        )
     z[~good] = 0
     return z
 

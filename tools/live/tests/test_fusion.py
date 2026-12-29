@@ -199,10 +199,11 @@ def test_benchmark(tmp_path):
     assert list(scan.anchors(root))[-1][2] is None
 
 
-def test_reject_small_discontinuity_and_keep_static_plane():
+@pytest.mark.parametrize("width", [80, 128, 192])
+def test_reject_small_discontinuity_and_keep_static_plane(width):
     v = Fusion()
-    z = np.full((60, 80), 2500, np.uint16)
-    z[:, 40:] = 2650
+    z = np.full((width * 3 // 4, width), 2500, np.uint16)
+    z[:, width // 2 :] = 2650
     for _ in range(2):
         v.integrate(POSE, K, z)
     scene = {}
@@ -211,3 +212,172 @@ def test_reject_small_discontinuity_and_keep_static_plane():
     assert not ((xyz[:, 2] < -2.52) & (xyz[:, 2] > -2.63)).any()
     v.integrate(POSE, K, z)
     assert not v.dirty(1)
+
+
+def test_confidence_pinholes_do_not_erase_wall_or_bridge_edges():
+    from buildup.fusion import _trusted
+
+    depth = np.full((60, 80), 1800, np.uint16)
+    depth[10:50:4, 10:70:4] = 0
+    depth[20:30, 20:30] = 0
+    depth[:, 60:] = 2200
+    depth[10, 59] = 0
+    z = _trusted(depth, np.array(K) * [80, 60, 80, 60])
+    assert z[10, 10] > 0 and z[10, 11] > 0
+    assert not z[20:30, 20:30].any()
+    assert not z[10, 59] and not z[10, 60]
+
+
+def test_distant_sheet_does_not_publish():
+    v = Fusion()
+    for _ in range(4):
+        v.integrate(POSE, K, np.full((60, 80), 3800, np.uint16))
+    assert not v.dirty(1)
+
+
+def test_first_use_batches_and_visible_leftovers():
+    from bench import rebuild
+    from bench.fusion_bench import archive
+
+    v = np.array([[-0.1, -0.1, -2], [0.1, -0.1, -2], [0, 0.1, -2]], dtype="f")
+    f = np.array([[2, 0, 1]], dtype=int)
+    first, last = rebuild.cut((v, np.tile(f, (301, 1))))
+    assert len(first[1]) == 300 and len(last[1]) == 1
+    assert np.array_equal(first[0], v[[2, 0, 1]])
+    assert last[1].tolist() == [[0, 1, 2]]
+
+    events = [(0.0, "a", (v, f), 64), (1.0, "a", (v + [1.0, 0, 0], f), 64)]
+    pose = np.asarray(POSE)
+    view = archive(rebuild.leftovers(events, pose, []))
+    assert len(view.parts) == 2
+    assert sum(s.sent for s in view.seconds.values()) == 128
+    events.append((2.0, "b", (v + [0, 0, 0.05], f), 64))
+    view = archive(rebuild.leftovers(events, pose, []))
+    # Normal drift alone does not trigger a revisit if the boxes miss.
+    assert len(view.parts) == 3
+    events.append((3.0, "b", (v, f), 64))
+    view = archive(rebuild.leftovers(events, pose, []))
+    assert set(view.parts) == {"a", "b"}
+
+    class Look:
+        time = 1.5
+        k = K
+        pose = np.array(POSE)
+
+        def read(self, width, confident):
+            return np.full((60, 80), 3000, np.uint16)
+
+    view = archive(rebuild.leftovers(events[:2], pose, [Look()]))
+    assert set(view.parts) == {"a"}
+
+
+def test_snapshot_rebuild_uses_scene_bounds_and_one_visit(tmp_path):
+    import json
+
+    from bench import rebuild, room, scan
+
+    room.bundle(tmp_path)
+    when = "2000-01-01T00:00:00Z"
+    (tmp_path / "manifest.json").write_text(json.dumps({"startedAt": when}))
+    v, f = next(scan.anchors(tmp_path))[2]
+    data = {
+        "scans": [{"startedAt": when, "sensorId": "fake", "pose": [1, 2, 3, 0, 0, 0, 1]}],
+        "elements": [
+            {
+                "id": f"mesh:{name}:1",
+                "class": "chunk",
+                "bounds": rebuild.bounds(v + [1, 2, 3]).tolist(),
+                "deviceMs": 946684801000,
+            }
+            for name in ["ignore", "fake"]
+        ],
+    }
+    snapshot = tmp_path / "snapshot.json"
+    snapshot.write_text(json.dumps(data))
+    events, pose, residual = rebuild.match(tmp_path, snapshot, None)
+    assert len(events) == 1 and events[0][0] == 1
+    assert events[0][-1] == 22 + 12 * len(v) + 6 * len(f)
+    assert residual[0] < 1e-6 and pose[0] == 1
+
+
+def test_agreement_needs_two_translated_views_and_high_confidence(tmp_path):
+    from bench import agreement, room, scan
+
+    room.bundle(tmp_path)
+    frames = scan.frames(tmp_path)
+    report = tmp_path / "range.csv"
+    assert len(agreement.measure(frames, report)) > 0
+    assert not len(agreement.measure(frames[:2], report))
+    for frame in frames:
+        frame.pose = frames[0].pose
+    assert not len(agreement.measure(frames, report))
+    for frame in scan.frames(tmp_path):
+        np.ones((192, 256), "u1").tofile(tmp_path / frame.depth["confidence"])
+    assert not len(agreement.measure(scan.frames(tmp_path), report))
+
+
+def test_depth_payload_row_reset_signed_deltas_and_quantization():
+    import struct
+    import zlib
+
+    from bench.depth import decode, encode
+
+    mm = np.array([[0, 65535, 0, 101], [100, 103, 100, 0]], np.uint16)
+    payload = encode(mm)
+    assert zlib.decompress(payload) == struct.pack("<8h", 0, 32767, -32767, 50, 50, 1, -1, -50)
+    assert np.array_equal(decode(payload, mm.shape), mm & 65534)
+    with pytest.raises(ValueError):
+        encode(mm.astype(float))
+
+
+@pytest.mark.parametrize("width", [80, 128, 192])
+def test_silhouette_support_stops_on_the_near_side(width):
+    from buildup.fusion import _trusted
+
+    h, mid = width * 3 // 4, width // 2
+    mm = np.full((h, width), 2500, np.uint16)
+    mm[:, mid:] = 2650
+    mm[: h // 2, mid:] = 0
+    pixels = np.array(K) * [width, h, width, h]
+    z = _trusted(mm, pixels)
+    rows = [h // 4, 3 * h // 4]
+    assert np.all(z[rows, mid - 1] == (0 if width == 80 else 2.5))
+    assert not z[:, mid].any()
+    assert not z[: h // 2, mid:].any()
+    # A one-pixel ledge at a third depth has no supporting interior.
+    mm[:, mid - 1] = 2000
+    assert not _trusted(mm, pixels)[:, mid - 1].any()
+
+
+def test_rims_count_only_consecutive_missing_pixels():
+    from bench.depth import rims
+
+    # One foreground edge, one gap. At 2 m and fx = 100, each pixel is 2 cm.
+    mm = np.array([[2200, 2000, 2000, 2000, 2000, 0]], np.uint16)
+    trusted = np.array([[0, 0, 0, 2, 0, 0]])
+    jumps, gaps = rims(mm, trusted, np.array([100, 100, 3, 0]))
+    assert jumps.tolist() == [4]
+    assert gaps.tolist() == [2]
+
+
+def test_compressed_replay(tmp_path, capsys):
+    from bench import depth, depth_bench, room, scan
+
+    room.bundle(tmp_path)
+    frame = scan.frames(tmp_path)[0]
+    y, x = np.mgrid[:96, :128]
+    assert np.array_equal(depth.sample(frame, 128), frame.read(None, True)[2 * y + 1, 2 * x + 1])
+    depth_bench.run(tmp_path, widths=(128,), rates=(15,), sizes=(3,))
+    output = capsys.readouterr().out
+    assert "128 15 3" in output and "0/16" in output and "jump rim cm" in output
+
+
+def test_sampling_repeated_rows_keeps_the_requested_intermediate_grid():
+    from bench.scan import nearest
+
+    rows = np.arange(144, dtype=np.uint16)[:, None]
+    intermediate = nearest(rows, 256)
+    assert intermediate.shape == (192, 256)
+    assert intermediate[:4, 0].tolist() == [0, 1, 1, 2]
+    assert nearest(intermediate, 128)[:2, 0].tolist() == [1, 2]
+    assert nearest(rows, 128)[:2, 0].tolist() == [0, 2]

@@ -29,7 +29,7 @@ class Frame:
     root: Path
     depth: dict
 
-    def read(self, width: int | None, confident: bool) -> np.ndarray:
+    def planes(self) -> tuple[np.ndarray, np.ndarray]:
         ref = self.depth
         w, h = ref["width"], ref["height"]
         for field in ("file", "confidence"):
@@ -37,18 +37,26 @@ class Frame:
             if Path(name).name != name or (self.root / name).is_symlink():
                 raise ValueError("expected local raster")
         z = phone_depth.metres(self.root / ref["file"], w, h)
-        valid = (z > 0) & (z < 65.535)
-        if confident:
-            raw = phone_depth.plane(self.root / ref["confidence"], w, h, confidence=True)
-            valid &= np.frombuffer(raw, np.uint8).reshape(h, w) == 2
+        raw = phone_depth.plane(self.root / ref["confidence"], w, h, confidence=True)
+        return np.where((z > 0) & (z < 65.535), z, 0), np.frombuffer(raw, np.uint8).reshape(h, w)
+
+    def read(self, width: int | None, confident: bool) -> np.ndarray:
+        z, conf = self.planes()
+        valid = conf == 2 if confident else z > 0
         # RoomPreview.swift uses pixel centres and truncates mm toward zero.
         mm = (np.where(valid, z, 0) * 1000).astype(np.uint16)
         if width is None:
             return mm
-        height = width * 3 // 4
-        y = (2 * np.arange(height) + 1) * h // (2 * height)
-        x = (2 * np.arange(width) + 1) * w // (2 * width)
-        return mm[np.ix_(y, x)]
+        return nearest(mm, width)
+
+
+def nearest(mm: np.ndarray, width: int) -> np.ndarray:
+    """Nearest pixel centres, with ties going to the larger index."""
+    h, w = mm.shape
+    height = width * 3 // 4
+    y = (2 * np.arange(height) + 1) * h // (2 * height)
+    x = (2 * np.arange(width) + 1) * w // (2 * width)
+    return mm[np.ix_(y, x)]
 
 
 def frames(root: Path) -> list[Frame]:
@@ -183,54 +191,3 @@ def anchors(root: Path) -> Iterator[Change]:
                         p = poses[key]
                         xyz = (v @ np.array([p["x"], p["y"], p["z"]]) + p["origin"]).astype("f")
                         yield t, key, (xyz, f), 22 + 12 * len(v) + 6 * len(f)
-
-
-def repeatability(log: list[Frame], path: Path) -> None:
-    """Measure before the range cut, independently of fusion.
-
-    For every valid return, project into the first tracked frame >=250 ms
-    later. Keep occlusions and tracking error in the statistics. These are
-    repeat observations, not absolute sensor errors.
-    """
-    import csv
-
-    counts = np.zeros((132, 4), np.int64)
-    j = 0
-    for frame in log:
-        while j < len(log) and log[j].time < frame.time + 0.25:
-            j += 1
-        if j == len(log):
-            break
-        other = log[j]
-        raw = frame.read(None, False)
-        high = frame.read(None, True)
-        target = other.read(None, False)
-        y, x = np.nonzero(raw)
-        z = raw[y, x] / 1000.0
-        fx, fy, cx, cy = frame.k
-        h, w = raw.shape
-        xyz = np.column_stack([((x + 0.5) / w - cx) * z / fx, (cy - (y + 0.5) / h) * z / fy, -z])
-        world = xyz @ Rotation.from_quat(frame.pose[3:]).as_matrix().T + frame.pose[:3]
-        q = (world - other.pose[:3]) @ Rotation.from_quat(other.pose[3:]).as_matrix()
-        fx, fy, cx, cy = other.k
-        h, w = target.shape
-        d = -q[:, 2]
-        u = (cx + fx * q[:, 0] / np.maximum(0.01, d)) * w
-        v = (cy - fy * q[:, 1] / np.maximum(0.01, d)) * h
-        inside = (d > 0) & (u >= 0) & (u < w) & (v >= 0) & (v < h)
-        hit = target[v[inside].astype(int), u[inside].astype(int)]
-        bins = raw[y, x] // 500
-        valid = hit > 0
-        agrees = valid & (abs(hit - d[inside] * 1000) <= 50)
-        for n, values in enumerate(
-            (bins, bins[high[y, x] > 0], bins[inside][valid], bins[inside][agrees])
-        ):
-            counts[:, n] += np.bincount(values, minlength=len(counts))
-    with path.open("w") as stream:
-        writer = csv.writer(stream)
-        writer.writerow(
-            ["near_m", "far_m_exclusive", "returns", "confidence_2", "paired", "paired_within_50mm"]
-        )
-        for i, row in enumerate(counts):
-            if row[0]:
-                writer.writerow([i / 2, (i + 1) / 2, *row])
