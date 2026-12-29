@@ -13,7 +13,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -23,6 +22,7 @@ import lidar_surface
 
 F32 = npt.NDArray[np.float32]
 F64 = npt.NDArray[np.float64]
+I64 = npt.NDArray[np.int64]
 Faces = npt.NDArray[np.int32]
 
 #: Photo depth past this is mostly guesses through windows.
@@ -31,8 +31,15 @@ FAR_M = 8.0
 #: between two things.
 OFF_PLANE = 0.005
 #: How far each area also reads past its own box, in metres, so both sides of a border are
-#: built from the same points, and how far its triangles may reach over the border.
-MARGIN_M, LAP_M = 0.3, 0.004
+#: built from the same points, and how far its surface reaches over the border: two sheets
+#: that differ by a millimetre then show no hairline between them.
+MARGIN_M, LAP_M = 0.3, 0.002
+#: Where a box has no neighbour it ends this far from the scan, past anything a photo sees.
+BEYOND_M = 1000.0
+#: Side of the cells that measure how much surface an area has.
+CELL_M = 0.05
+#: A corner this close to a cut is on it, so a cut leaves no slivers.
+SNAP_M = 1e-4
 
 #: What the areas may use together, and what one takes for each byte of the point cloud: it
 #: reads all of it before it looks at its box (measured: 0.82 GB for a file of 0.34 GB).
@@ -100,6 +107,8 @@ def read_ply(path: Path) -> tuple[F32, Faces]:
     rows = np.frombuffer(data[end + size :], [("n", count), ("v", "<i4", (3,))], counts["face"])
     if len(rows) and (rows["n"] != 3).any():
         raise ValueError(f"{path.name} has faces that are not triangles")
+    if len(rows) and (rows["v"].min() < 0 or rows["v"].max() >= len(points)):
+        raise ValueError(f"{path.name} has faces of corners it does not have")
     return points[:, :3].copy(), rows["v"].copy()
 
 
@@ -141,22 +150,78 @@ def areas(points: F64, count: int) -> list[F64]:
 
 
 def region(box: F64, points: F64) -> str:
-    """OpenMVS's `--import-roi-file` for one box and its margin: rotation, centre, half sizes."""
-    low = np.maximum(box[0] - MARGIN_M, points.min(0) - 1)
-    high = np.minimum(box[1] + MARGIN_M, points.max(0) + 1)
+    """OpenMVS's `--import-roi-file` for one box and its margin: rotation, centre, half sizes.
+    Nothing lies outside all of them, however far: `points` leave far things out."""
+    low = np.maximum(box[0] - MARGIN_M, points.min(0) - BEYOND_M)
+    high = np.minimum(box[1] + MARGIN_M, points.max(0) + BEYOND_M)
     rows = [*np.eye(3), (low + high) / 2, (high - low) / 2]
     return "".join(" ".join(f"{v:.9g}" for v in row) + "\n" for row in rows)
 
 
+def shares(boxes: Sequence[F64], points: F64) -> list[float]:
+    """The part of all triangles each area gets: by the surface it holds, margin included."""
+    cells = np.unique(np.floor(points / CELL_M), axis=0) * CELL_M
+    held = [
+        1 + int(((cells >= box[0] - MARGIN_M) & (cells < box[1] + MARGIN_M)).all(1).sum())
+        for box in boxes
+    ]
+    return [count / sum(held) for count in held]
+
+
+def cut(points: F64, faces: I64, axis: int, at: float, side: int) -> tuple[F64, I64]:
+    """The surface on one side (1 above, -1 below) of a plane across `axis`. A triangle the
+    plane crosses is cut along it, and neighbours share the corners the cut makes."""
+    gap = side * (points[:, axis] - at)
+    gap[np.abs(gap) < SNAP_M] = 0
+    signs = np.sign(gap)[faces]
+    whole = (signs >= 0).all(1) & (signs > 0).any(1)
+    crossed = faces[(signs > 0).any(1) & (signs < 0).any(1)]
+    if not len(crossed):
+        return points, faces[whole]
+    # Every edge that passes the plane between its ends gets one new corner.
+    edges = np.sort(np.concatenate([crossed[:, [0, 1]], crossed[:, [1, 2]], crossed[:, [2, 0]]]), 1)
+    edges = np.unique(edges[gap[edges[:, 0]] * gap[edges[:, 1]] < 0], axis=0)
+    one, two = edges.T
+    part = (gap[one] / (gap[one] - gap[two]))[:, None]
+    made = points[one] + part * (points[two] - points[one])
+    keys = one * len(points) + two
+
+    def between(a: I64, b: I64) -> I64:
+        """The new corner of each edge a-b, or b where b itself is on the plane."""
+        wanted = np.minimum(a, b) * len(points) + np.maximum(a, b)
+        found = np.minimum(np.searchsorted(keys, wanted), len(keys) - 1)
+        return np.where(gap[b] == 0, b, len(points) + found)
+
+    parts = [faces[whole]]
+    signs = np.sign(gap)[crossed]
+    # One corner on the kept side: what is left is a triangle. Two: a four-sided piece.
+    for first in range(3):
+        a, b, c = (crossed[:, (first + turn) % 3] for turn in range(3))
+        above = [signs[:, (first + turn) % 3] > 0 for turn in range(3)]
+        lone = above[0] & ~above[1] & ~above[2]
+        a1, b1, c1 = a[lone], b[lone], c[lone]
+        parts.append(np.stack([a1, between(a1, b1), between(a1, c1)], 1))
+        pair = above[0] & above[1] & ~above[2]
+        a2, b2, c2 = a[pair], b[pair], c[pair]
+        far, near = between(b2, c2), between(a2, c2)
+        parts += [np.stack([a2, b2, far], 1), np.stack([a2, far, near], 1)]
+    return np.concatenate([points, made]), np.concatenate(parts)
+
+
 def join(pieces: Sequence[tuple[Path, F64]], target: Path) -> int:
-    """One surface from the areas: each gives the triangles whose middle lies in its box."""
-    vertices: list[F32] = []
-    faces: list[Any] = []
+    """One surface from the areas, each cut off at the sides of its box."""
+    vertices: list[F64] = []
+    faces: list[I64] = []
     start = 0
     for path, box in pieces:
-        points, triangles = read_ply(path)
-        middle = points[triangles].mean(1)
-        kept = triangles[((middle >= box[0] - LAP_M) & (middle < box[1] + LAP_M)).all(1)]
+        read, triangles = read_ply(path)
+        points, kept = read.astype(np.float64), triangles.astype(np.int64)
+        for bound, side in ((0, 1), (1, -1)):
+            for axis in range(3):
+                if np.isfinite(box[bound, axis]):
+                    points, kept = cut(points, kept, axis, box[bound, axis] - side * LAP_M, side)
+        if not len(kept):
+            raise lidar_surface.NoSurfaceError(f"{path.name} has no surface in its own box")
         used, compact = np.unique(kept, return_inverse=True)
         vertices.append(points[used])
         faces.append(compact.reshape(-1, 3) + start)

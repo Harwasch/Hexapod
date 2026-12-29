@@ -196,10 +196,11 @@ def test_the_surface_is_built_in_areas_or_whole_when_an_area_fails(
 
     model_scan.openmvs(cast(StageContext, Stub()))
     surfaces = [step for step in steps if step[0] == "ReconstructMesh"]
+    given = [int(step[step.index("--target-face-num") + 1]) for step in surfaces]
+    assert 990 < sum(given[:4]) <= 1000
     parts = [step for step in surfaces if "--integrate-only-roi" in step]
     assert sorted(step[3] for step in parts) == [f"area{n}.mvs" for n in range(4)]
     for step in parts:
-        assert step[step.index("--target-face-num") + 1] == "250"
         assert step[step.index("--max-threads") + 1] == "2"
         assert (tmp_path / step[step.index("--import-roi-file") + 1]).exists()
     assert len(surfaces) == 4 + fails
@@ -219,6 +220,37 @@ def test_the_surface_is_built_in_areas_or_whole_when_an_area_fails(
     steps.clear()
     model_scan.openmvs(cast(StageContext, Stub()))
     assert not [step for step in steps if "--integrate-only-roi" in step]
+
+
+def test_a_joined_surface_the_texture_step_refuses_is_built_whole(tmp_path: Path) -> None:
+    import subprocess
+
+    steps: list[str] = []
+
+    class Stub:
+        work_dir = tmp_path
+
+        def log(self, _: str) -> None:
+            pass
+
+        def param(self, _: str, default: Any = None) -> Any:
+            return default
+
+        def run(self, argv: list[str]) -> None:
+            steps.append(argv[0])
+            if argv[0] == "ReconstructMesh":
+                (tmp_path / "surface.ply").write_text("whole")
+            elif (tmp_path / "high.ply").read_text() != "whole":
+                raise subprocess.CalledProcessError(134, argv)
+
+    ctx = cast(StageContext, Stub())
+    (tmp_path / "high.ply").write_text("joined")
+    with pytest.raises(subprocess.CalledProcessError):
+        model_scan.texture(ctx, ["TextureMesh"])
+    (tmp_path / model_scan.JOINED).touch()
+    model_scan.texture(ctx, ["TextureMesh"])
+    assert steps == ["TextureMesh", "TextureMesh", "ReconstructMesh", "TextureMesh"]
+    assert not (tmp_path / model_scan.JOINED).exists()
 
 
 def test_mesh_reports_real_commands_and_publishes_native_glb(
