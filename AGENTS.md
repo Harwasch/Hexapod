@@ -12,6 +12,7 @@ Start with `README.md`, then `docs/HANDOFF.md` and `docs/DEPLOYMENT.md`.
   PostGIS + MinIO: `docker compose -f infra/docker-compose.yml up -d`.
 - Test (the command briefs name in DONE WHEN): `pnpm format:check && pnpm lint && pnpm typecheck && pnpm test`
   - plus `pnpm e2e` when `apps/web` changed (Playwright; `pnpm --filter @twin/web exec playwright install chromium`)
+  - plus `pnpm --filter @twin/home e2e` when `apps/home` changed
   - plus `uv run ruff check . && uv run ruff format --check . && uv run mypy . && uv run pytest -q` in each Python
     project touched: `apps/api` (needs `TEST_DATABASE_URL`, run `uv run alembic upgrade head` first),
     `tools/pipeline`, `tools/captures`.
@@ -28,7 +29,7 @@ Start with `README.md`, then `docs/HANDOFF.md` and `docs/DEPLOYMENT.md`.
 
 ## Conventions
 
-- Layout: `apps/web` (React + Vite + CesiumJS), `apps/api` (FastAPI + PostGIS), `packages/{contracts,geo,world,ui,config}`,
+- Layout: `apps/web` (React + Vite + CesiumJS), `apps/home` (public home page, plain JS + WebGL, its own site), `apps/api` (FastAPI + PostGIS), `packages/{contracts,geo,world,ui,config}`,
   `tools/{captures,pipeline}` (Python capture and splat pipeline), `workers/worlds`, `infra/`, `docs/` (ADRs in
   `docs/DECISIONS/`).
 - One step per commit; the message explains the decision, not the diff.
