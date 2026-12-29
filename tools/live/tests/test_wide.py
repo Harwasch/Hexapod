@@ -35,3 +35,14 @@ def test_retrieval_can_find_a_photo_between_the_uniform_samples():
     chosen = shortlist(photos, query)
     assert len(chosen) == 12 and chosen[0] == 7
     assert shortlist({}, query) == []
+
+
+def test_pool_requires_distinct_camera_points_and_multiple_photos():
+    from register.automatic import pooled
+
+    rng = np.random.default_rng(1)
+    group = (rng.normal(size=(10, 3)), rng.uniform([0, 0], [640, 360], (10, 2)))
+    assert pooled([group, group]) is None
+    more = (rng.normal(size=(11, 3)), rng.uniform([0, 0], [640, 360], (11, 2)))
+    merged = pooled([group, more, more])
+    assert merged and len(merged[0]) == 21

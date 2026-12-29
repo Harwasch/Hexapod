@@ -27,7 +27,7 @@ def run(mode: str, names: list[str]) -> None:
         selected = [frames[i] for i in indices]
         refs = [v for f in selected if (v := reference(f))]
         ready = time.perf_counter()
-        strategy = Strategy(tapo=mode != "base", chance="c" in mode)
+        strategy = Strategy(tapo=mode != "base", chance="c" in mode, pool="d" in mode)
         result = locate(
             refs, samples[0], temporal=tuple(samples[1:]), check_patches=True, strategy=strategy
         )

@@ -82,6 +82,18 @@ def significant(xyz: np.ndarray, xy: np.ndarray, mask: np.ndarray, area: int) ->
 class Strategy:
     tapo: bool = False
     chance: bool = False
+    pool: bool = False
+
+
+def pooled(groups: list[tuple[np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.ndarray] | None:
+    """Additional joint RANSAC seed. Do not double-count repeated burst points."""
+    if len(groups) < 2:
+        return None
+    xyz, xy = (np.concatenate(items) for items in zip(*groups, strict=True))
+    _, indices = np.unique(np.floor(xy / 3), axis=0, return_index=True)
+    if len(indices) < 16 or np.all(indices < len(groups[0][0])):
+        return None
+    return xyz[indices], xy[indices]
 
 
 def sift(luma: np.ndarray, mask: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
@@ -364,7 +376,7 @@ def locate(
             matches=len(points),
             groups=sum(len(v) > 1 for v in points.values()),
         )
-        if len(points) >= 16:
+        if len(points) >= (6 if strategy.pool else 16):
             matched = np.array(
                 [row[0] if len(row) == 1 else np.median(row, axis=0) for row in points.values()]
             )
@@ -378,7 +390,14 @@ def locate(
     # This gives the joint solve depth and edge coverage beyond the winning frame.
     cloud = np.concatenate([c[0] for c in candidates])
     pixels = np.concatenate([c[1] for c in candidates])
-    for xyz, xy, index in sorted(candidates, key=lambda pair: -len(pair[0]))[:3]:
+    ordered = sorted(candidates, key=lambda pair: -len(pair[0]))
+    initial = [item for item in ordered[:3] if len(item[0]) >= 16]
+    if (
+        strategy.pool
+        and (combined := pooled([(world, uv) for world, uv, _ in ordered])) is not None
+    ):
+        initial.append((*combined, -1))
+    for xyz, xy, index in initial:
         # A loose gate only for initialization. Never publish a coarse trial.
         trials = []
         for k in seeds:
