@@ -145,18 +145,6 @@ test("keeps the scan button in the header, in line with the name", async ({ page
   expect((await pill.boundingBox()).width).toBeLessThan(200);
 });
 
-test("has Drone / Manual above the steps, at their left edge", async ({ page }) => {
-  await page.goto("/");
-  const how = await page.locator("#how").boundingBox();
-  const acts = await page.locator("#acts").boundingBox();
-  expect(how.y + how.height).toBeLessThanOrEqual(acts.y + 1);
-  expect(Math.abs(how.x - acts.x)).toBeLessThan(2);
-  await expect(page.locator("#how [data-h=drone]")).toHaveAttribute("aria-pressed", "true");
-  await page.locator("#how [data-h=hand]").click();
-  await expect(page.locator("#how [data-h=hand]")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator("#how [data-h=drone]")).toHaveAttribute("aria-pressed", "false");
-});
-
 test("keeps the chosen place in the middle, with another on either side", async ({ page }) => {
   await page.goto("/");
   /** How far the chosen name is from the middle of the page's place line, and what is beside it. */
@@ -449,7 +437,28 @@ test("shows every section whole on one screen, under the header", async ({ page 
 
 test("says in one sentence what it is", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".hero h1")).toHaveText("Ontogram is your living digital twin");
-  await expect(page).toHaveTitle("Ontogram");
+  await expect(page.locator(".hero h1")).toHaveText("Teloverse is your living digital twin");
+  await expect(page).toHaveTitle("Teloverse");
   await expect(page.locator(".hero em svg")).toBeVisible();
+});
+
+test("the first scan is a drone's and a person's together, with nothing to choose", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await drawn(page, "c-hero");
+  await expect(page.locator(".hero button")).toHaveText(["Scan", "4D digital twin", "Simulate"]);
+  // Two at work, one coverage: the place is in full colour only once both are done.
+  const both = await page.evaluate(() => {
+    const { Pair } = window.Place.Drone;
+    const calls = [];
+    const pair = Object.create(Pair.prototype);
+    pair.all = [
+      { part: 1, over: 3, step: () => calls.push("drone") },
+      { part: 0.4, over: 0, step: () => calls.push("hand") },
+    ];
+    pair.step(0.1);
+    return { calls, part: pair.part, over: pair.over };
+  });
+  expect(both).toEqual({ calls: ["drone", "hand"], part: 0.4, over: 0 });
 });
