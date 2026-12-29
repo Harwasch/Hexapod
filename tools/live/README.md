@@ -55,12 +55,12 @@ These are the original worker's scores with the commands above. Full runs placed
 195 poses in 39 windows and produced 53 accepted photos in either orientation.
 After the gap the old worker published 113 poses in a new coordinate system.
 
-| Input | ATE cm | Scale error | Surface p50 / p90 cm | Covered | Tilt |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Landscape | 7.9 | +9.3% | 6.84 / 27.85 | 59.89% | 4.24° |
-| Portrait | 15.5 | +25.5% | 7.48 / 20.57 | 66.88% | 5.83° |
-| Landscape gap | 27.4 | +40.4% | 20.97 / 61.45 | 30.94% | 1.79° |
-| Portrait gap | 36.9 | +73.2% | 10.73 / 29.70 | 44.70% | 2.00° |
+| Input         | ATE cm | Scale error | Surface p50 / p90 cm | Covered |  Tilt |
+| ------------- | -----: | ----------: | -------------------: | ------: | ----: |
+| Landscape     |    7.9 |       +9.3% |         6.84 / 27.85 |  59.89% | 4.24° |
+| Portrait      |   15.5 |      +25.5% |         7.48 / 20.57 |  66.88% | 5.83° |
+| Landscape gap |   27.4 |      +40.4% |        20.97 / 61.45 |  30.94% | 1.79° |
+| Portrait gap  |   36.9 |      +73.2% |        10.73 / 29.70 |  44.70% | 2.00° |
 
 The original quality runs reached a patch in 36.91 s landscape (severe shared-host
 I/O contention) and 2.43 s portrait (warm). Measure cold starts independently with
@@ -81,12 +81,34 @@ On the office walk's first five landscape frames, each trial woke a distinct con
 Times include the round trip from this host. These are cold-start probes with images
 already available, independent of the paced replay and later CPU changes.
 
-| Trial group | Wake + first window (s) | First patch (s) |
-| --- | --- | --- |
-| No snapshot | 22.51, 22.41, 18.57 | 22.53, 22.44, 18.59 |
-| Creating snapshot | 30.04, 18.95 | 30.05, 18.97 |
-| Restoring snapshot | 8.58, 10.85, 49.79 | 8.60, 10.87, 49.80 |
+| Trial group        | Wake + first window (s) | First patch (s)     |
+| ------------------ | ----------------------- | ------------------- |
+| No snapshot        | 22.51, 22.41, 18.57     | 22.53, 22.44, 18.59 |
+| Creating snapshot  | 30.04, 18.95            | 30.05, 18.97        |
+| Restoring snapshot | 8.58, 10.85, 49.79      | 8.60, 10.87, 49.80  |
 
 Median first patch fell from 22.44 to 10.87 s on restore. The slow restore exceeded
 the browser worker's 20 s picture retention. Snapshot availability and scheduling
 still matter for short scans. The test deployment is separate from the live service.
+
+### Browser replay after the changes
+
+| Input         | ATE cm | Scale error | Surface p50 / p90 cm | Covered |  Tilt |
+| ------------- | -----: | ----------: | -------------------: | ------: | ----: |
+| Landscape     |    7.9 |       +8.5% |         6.11 / 27.06 |  64.08% | 0.29° |
+| Portrait      |   15.3 |      +26.0% |         6.56 / 19.02 |  74.30% | 0.27° |
+| Landscape gap |    8.8 |      +11.3% |         6.53 / 27.34 |  56.69% | 0.36° |
+| Portrait gap  |   12.8 |      +27.4% |         7.73 / 25.79 |  57.34% | 0.31° |
+
+After a gap, the worker now waits for visual matches to stored 3D points, checks
+their pose, gravity and relative depth, then resumes in the original world.
+Checking absolute depth alone placed 73 and 58 post-gap cameras. Fitting a common
+scale to check their shape recovered 103 and 113, respectively. While waiting,
+the page hears `lost` with an unchanged count. The geometry packets remain v1.
+The level correction assumes the sender has normalized the accelerometer sign.
+
+Dense 100 × 56 packets gave mixed coverage. Five shared frames raised full-walk
+ATE to 21.2 and 23.5 cm. Both experiments were dropped. The worker still sends
+80 × 60 (transposed for portrait), using up to six prior depth maps to average
+agreeing rays and reject unsupported foreground before transmission. Portrait
+scale is still weak. These are estimated surfaces on one real scene.
