@@ -68,3 +68,22 @@ def mutual(reference: np.ndarray, query: np.ndarray) -> dict[int, int]:
     return {
         int(i): j for j, i in enumerate(nearest) if reverse[i] == j and similarity[j, i] >= 0.82
     }
+
+
+def to_native(xy: np.ndarray, native: tuple[int, int], reduced: tuple[int, int]) -> np.ndarray:
+    """Transfer pixel centres back to the native depth projection."""
+    return (xy + 0.5) * (np.asarray(native) / reduced) - 0.5
+
+
+class WideXFeat(XFeat):
+    """Experimental. Only rescale the higher-resolution phone input."""
+
+    def phone(self, luma: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        h, w = luma.shape
+        if max(w, h) <= 640:
+            return self(luma, mask)
+        scale = 480 / max(w, h)
+        size = (max(1, round(w * scale)), max(1, round(h * scale)))
+        small = cv2.resize(luma, size, interpolation=cv2.INTER_AREA)
+        xy, desc = self(small, cv2.resize(mask, size, interpolation=cv2.INTER_NEAREST_EXACT))
+        return to_native(xy, (w, h), size), desc

@@ -16,7 +16,7 @@ from register.markers import CODES
 from register.mesh import axes
 from register.solve import errors, gray, interior, lift
 from register.surface import Patches, reliable, tangents
-from register.xfeat import XFeat, mutual
+from register.xfeat import WideXFeat, XFeat, mutual
 
 # Rectified C210 prior shared with sim/tapo. Also try square-pixel lenses.
 SIZE = (640, 360)
@@ -213,7 +213,10 @@ def reference(
     allowed = allowed_pixels(luma)
     if allowed is not None:
         mask &= allowed
-    xy, desc = cached.select(luma, mask) if cached else (learned or sift)(luma, mask)
+    if isinstance(learned, WideXFeat):
+        xy, desc = learned.phone(luma, mask)
+    else:
+        xy, desc = cached.select(luma, mask) if cached else (learned or sift)(luma, mask)
     if len(xy) < 12:
         return None
     patches = Patches.prepare(frame, luma, mask, allowed) if fixed else None
