@@ -2,7 +2,9 @@
 // One writer, including drain. All coordinates, including negative ones, use floor.
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cmath>
+#include <memory>
 #include <cstdint>
 #include <deque>
 #include <unordered_map>
@@ -37,10 +39,11 @@ void each(Key lo, Key hi, F f) {
 
 struct Sample {
     float sdf = 0, weight = 0;
-    // Zero means unknown. Show two observations and keep the display
+    // Zero means unknown. Show two units of evidence and keep the display
     // value until the accumulated field moves by 1/8 voxel. This prevents
     // sub-pixel jitter from retransmitting every packet on a flat wall.
-    int display = 0;
+    int16_t display = 0;
+    bool trusted = false;
 
     bool refresh() {
         if (weight < 2) {
@@ -59,7 +62,16 @@ struct Brick {
     std::vector<Sample> samples;
 };
 
+// Edge identity is independent of vertex motion. Store topology only for
+// occupied packets. Each bit names one of the three outgoing edges at q.
+using Mask = std::bitset<3*side*side*side>;
+int slot(Key q, int d) { return 3*(q[0]+side*(q[1]+side*q[2]))+d; }
+struct Topology {
+    Mask active, visible, check;
+};
+
 struct State {
+    std::unique_ptr<Topology> net;
     uint64_t signature = 0;
     bool dirty = false;
 };
@@ -98,7 +110,7 @@ struct Net {
         return id = ++nv;
     }
 
-    void mesh(Key origin, float scale) {
+    void mesh(Key origin, float scale, Mask &active, const Mask *visible = nullptr) {
         each({0, 0, 0}, {side-1, side-1, side-1}, [&](Key q) {
             int p = q[0]+1 + halo*(q[1]+1 + halo*(q[2]+1));
             int a = field[p];
@@ -106,6 +118,8 @@ struct Net {
             for (int d = 0; d < 3; ++d) {
                 int b = field[p+stride[d]];
                 if (!b || (a < 0) == (b < 0)) continue;
+                int id = slot(q, d);
+                if (visible && !visible->test(id)) continue;
                 int u = (d+1)%3, v = (d+2)%3;
                 if (a > 0) std::swap(u, v);
                 int ids4[4];
@@ -118,6 +132,7 @@ struct Net {
                 cell[u]++;
                 ids4[3] = vertex(p-stride[v], cell, scale);
                 if (*std::min_element(ids4, ids4+4) < 0) continue;
+                active.set(id);
                 for (int i : {0, 1, 2, 0, 2, 3}) faces[nt++] = ids4[i]-1;
             }
         });
@@ -137,6 +152,7 @@ struct Volume {
     std::unordered_map<Key, Brick, Hash> bricks;
     std::unordered_map<Key, State, Hash> packets;
     std::deque<Key> pending;
+    bool needs_filter = false;
 
     Volume(float s, int b) : voxel(s), block(b) {
         // 1 GiB samples; also cap the conservative number of packet records
@@ -145,21 +161,24 @@ struct Volume {
         capacity = std::min((1UL<<30)/(sizeof(Sample)*b*b*b), 2000000UL/(span*span*span));
     }
 
+    void enqueue(Key key, State &s) {
+        if (!s.dirty) {
+            pending.push_back(key);
+            s.dirty = true;
+        }
+    }
+
     void changed(Key lo, Key hi) {
+        needs_filter = true;
         for (int d = 0; d < 3; ++d) {
             lo[d] = divide(lo[d]-1, side);
             hi[d] = divide(hi[d]+1, side);
         }
-        each(lo, hi, [&](Key key) {
-            State &s = packets[key];
-            if (!s.dirty) {
-                pending.push_back(key);
-                s.dirty = true;
-            }
-        });
+        each(lo, hi, [&](Key key) { enqueue(key, packets[key]); });
     }
 
-    void integrate(const float *camera, const float *depth, int w, int h, float weight) {
+    void integrate(const float *camera, const float *depth, const float *strength,
+                   int w, int h, float weight) {
         // camera contains scene origin, then scene directions right, down,
         // forward and pixel intrinsics. TSDF units are voxels along optical Z.
         const float *r = camera + 3;
@@ -225,23 +244,35 @@ struct Volume {
                     v -= c;
                     // Keep the last half-pixel of valid support on thin objects.
                     // Never interpolate across an invalid/missing tap.
-                    float hit = p[(u >= .5f) + w*(v >= .5f)];
+                    int nearest = (u >= .5f) + w*(v >= .5f);
+                    float hit = p[nearest];
                     if (!hit) continue;
-                    if (p[0] && p[1] && p[w] && p[w+1]) {
+                    const float *gains = strength+c*w+a;
+                    float gain = gains[nearest];
+                    bool trusted = gain == 1;
+                    if (p[0] && p[1] && p[w] && p[w+1] &&
+                        (gains[0] == 1) == trusted && (gains[1] == 1) == trusted &&
+                        (gains[w] == 1) == trusted && (gains[w+1] == 1) == trusted) {
                         hit = (1-v)*(p[0]+u*(p[1]-p[0])) + v*(p[w]+u*(p[w+1]-p[w]));
                     }
                     float sdf = (hit-z)/voxel;
                     if (sdf < -band) continue;
                     Sample &s = data[(k*b+j)*b+i];
+                    if (s.trusted && !trusted) continue;
+                    float vote = trusted ? weight : std::min(.49f, weight*gain);
                     if (sdf > band) {
-                        // Erase evidence instead of averaging a far return
-                        // through the old surface, which would move it.
                         if (!s.weight) continue;
-                        s.weight = std::max(0.f, s.weight - 2*weight);
+                        float carve = trusted ? 2*weight : .5f*vote;
+                        s.weight = trusted && !s.trusted ? 0 : std::max(0.f, s.weight-carve);
+                    } else if (!trusted && s.weight && std::abs(sdf-s.sdf) * voxel > .05f) {
+                        // Inconsistent looks cancel instead of building a midpoint.
+                        s.weight = std::max(0.f, s.weight-vote);
                     } else {
-                        s.sdf += (sdf-s.sdf)*(weight/(s.weight+weight));
-                        s.weight = std::min(8.f, s.weight+weight);
+                        if (trusted && !s.trusted) s.weight = 0;
+                        s.sdf += (sdf-s.sdf)*(vote/(s.weight+vote));
+                        s.weight = std::min(8.f, s.weight+vote);
                     }
+                    s.trusted = trusted && s.weight > 0;
                     if (!s.refresh()) continue;
                     Key q{origin[0]+i, origin[1]+j, origin[2]+k};
                     for (int d = 0; d < 3; ++d) {
@@ -254,40 +285,164 @@ struct Volume {
         }
     }
 
+    Mask mesh(Key key, Net &net, const Mask *visible = nullptr) {
+        Key lo, hi, origin;
+        for (int d = 0; d < 3; ++d) {
+            origin[d] = key[d]*side;
+            lo[d] = divide(origin[d]-1, block);
+            hi[d] = divide(origin[d]+side, block);
+        }
+        bool pos = false, neg = false;
+        each(lo, hi, [&](Key brick) {
+            auto it = bricks.find(brick);
+            if (it == bricks.end() || it->second.samples.empty()) return;
+            Key offset, begin, end;
+            for (int d = 0; d < 3; ++d) {
+                offset[d] = origin[d]-1-brick[d]*block;
+                begin[d] = std::max(0, -offset[d]);
+                end[d] = std::min(halo-1, block-1-offset[d]);
+            }
+            each(begin, end, [&](Key q) {
+                int i = q[0]+offset[0]+block*(q[1]+offset[1]+block*(q[2]+offset[2]));
+                int value = it->second.samples[i].display;
+                net.field[q[0]+halo*(q[1]+halo*q[2])] = value;
+                pos |= value > 0;
+                neg |= value < 0;
+            });
+        });
+        Mask active;
+        if (pos && neg) net.mesh(origin, voxel, active, visible);
+        return active;
+    }
+
+    struct Edge {
+        Key key;
+        int id;
+        State *state;
+        bool operator==(const Edge &e) const { return state == e.state && id == e.id; }
+    };
+
+    // Quads meet iff they share a surface-net cell. Visit the twelve edges
+    // of each of our four cells, using the owner even across negative seams.
+    template<class F>
+    void neighbors(Edge e, F visit) {
+        int d = e.id%3, i = e.id/3;
+        Key q{i%side, i/side%side, i/(side*side)};
+        for (int c = 0; c < 4; ++c) {
+            Key cell = q;
+            cell[(d+1)%3] -= c&1;
+            cell[(d+2)%3] -= c>>1;
+            for (int axis = 0; axis < 3; ++axis) for (int k = 0; k < 4; ++k) {
+                Key point = cell, owner = e.key;
+                point[(axis+1)%3] += k&1;
+                point[(axis+2)%3] += k>>1;
+                for (int j = 0; j < 3; ++j) {
+                    if (point[j] < 0) { point[j] += side; --owner[j]; }
+                    if (point[j] >= side) { point[j] -= side; ++owner[j]; }
+                }
+                State *s = e.state;
+                if (owner != e.key) {
+                    auto it = packets.find(owner);
+                    if (it == packets.end()) continue;
+                    s = &it->second;
+                }
+                int id = slot(point, axis);
+                if (s->net && s->net->active[id] && !visit(Edge{owner, id, s})) return;
+            }
+        }
+    }
+
+    void filter(float *vertices, uint16_t *faces) {
+        // Freeze topology before the first packet, even on a one-key drain.
+        // Only additions and neighbors of removals can join or split pieces.
+        std::vector<Key> seeds;
+        auto schedule = [&](Edge e) {
+            Mask &check = e.state->net->check;
+            if (check.none()) seeds.push_back(e.key);
+            check.set(e.id);
+        };
+        std::vector<std::pair<Key, Mask>> removed;
+        for (Key key : pending) {
+            State &s = packets.at(key);
+            Net net{};
+            net.vertices = vertices;
+            net.faces = faces;
+            Mask active = mesh(key, net);
+            if (!s.net && active.none()) continue;
+            if (!s.net) s.net = std::make_unique<Topology>();
+            Mask diff = active ^ s.net->active;
+            if (diff.none()) continue;
+            if ((diff & ~active).any()) removed.emplace_back(key, diff & ~active);
+            s.net->active = active;
+            s.net->visible &= active;
+            s.net->check = diff & active;
+            if (s.net->check.any()) seeds.push_back(key);
+            if (active.none()) s.net.reset();
+        }
+        for (auto &[key, gone] : removed) {
+            State &s = packets.at(key);
+            for (int i = 0; i < int(gone.size()); ++i) {
+                if (!gone[i]) continue;
+                neighbors({key, i, &s}, [&](Edge n) {
+                    schedule(n);
+                    return true;
+                });
+            }
+        }
+
+        // Stop searching at admission size. A previously shown piece can
+        // shrink to half that size before it disappears. When a piece grows,
+        // propagate admission to hidden tails beyond the bounded search too.
+        constexpr int admit = 12, retain = 6;
+        while (!seeds.empty()) {
+            Key key = seeds.back();
+            State &s = packets.at(key);
+            Mask &check = s.net->check;
+            if (check.none()) {
+                seeds.pop_back();
+                continue;
+            }
+            int id = 0;
+            while (!check[id]) ++id;
+            std::array<Edge, admit> group;
+            group[0] = {key, id, &s};
+            int size = 1;
+            for (int i = 0; i < size && size < admit; ++i) {
+                neighbors(group[i], [&](Edge n) {
+                    if (std::find(group.begin(), group.begin()+size, n) == group.begin()+size)
+                        group[size++] = n;
+                    return size < admit;
+                });
+            }
+            bool show = size >= admit || (size >= retain &&
+                std::any_of(group.begin(), group.begin()+size,
+                            [](Edge e) { return e.state->net->visible[e.id]; }));
+            for (int i = 0; i < size; ++i) {
+                Edge e = group[i];
+                e.state->net->check.reset(e.id);
+                if (e.state->net->visible[e.id] == show) continue;
+                e.state->net->visible[e.id] = show;
+                enqueue(e.key, *e.state);
+                if (show && size == admit) neighbors(e, [&](Edge n) {
+                    if (!n.state->net->visible[n.id]) schedule(n);
+                    return true;
+                });
+            }
+        }
+        needs_filter = false;
+    }
+
     bool next(int *info, float *vertices, uint16_t *faces) {
+        if (needs_filter) filter(vertices, faces);
         while (!pending.empty()) {
             Key key = pending.front();
             pending.pop_front();
             State &state = packets.at(key);
             state.dirty = false;
-            Key lo, hi, origin;
-            for (int d = 0; d < 3; ++d) {
-                origin[d] = key[d]*side;
-                lo[d] = divide(origin[d]-1, block);
-                hi[d] = divide(origin[d]+side, block);
-            }
             Net net{};
             net.vertices = vertices;
             net.faces = faces;
-            bool pos = false, neg = false;
-            each(lo, hi, [&](Key brick) {
-                auto it = bricks.find(brick);
-                if (it == bricks.end() || it->second.samples.empty()) return;
-                Key offset, begin, end;
-                for (int d = 0; d < 3; ++d) {
-                    offset[d] = origin[d]-1-brick[d]*block;
-                    begin[d] = std::max(0, -offset[d]);
-                    end[d] = std::min(halo-1, block-1-offset[d]);
-                }
-                each(begin, end, [&](Key q) {
-                    int i = q[0]+offset[0]+block*(q[1]+offset[1]+block*(q[2]+offset[2]));
-                    int value = it->second.samples[i].display;
-                    net.field[q[0]+halo*(q[1]+halo*q[2])] = value;
-                    pos |= value > 0;
-                    neg |= value < 0;
-                });
-            });
-            if (pos && neg) net.mesh(origin, voxel);
+            if (state.net && state.net->visible.any()) mesh(key, net, &state.net->visible);
             uint64_t sig = 0;
             if (net.nt) {
                 sig = fingerprint((unsigned char*)vertices, 12*net.nv, 14695981039346656037ULL);
@@ -310,9 +465,10 @@ Volume *create_volume(float s, int b) noexcept {
     try { return new Volume(s, b); } catch (...) { return nullptr; }
 }
 void destroy_volume(Volume *v) { delete v; }
-int integrate_volume(Volume *v, float *camera, float *depth, int w, int h, float weight) noexcept {
+int integrate_volume(Volume *v, float *camera, float *depth, float *strength,
+                     int w, int h, float weight) noexcept {
     try {
-        v->integrate(camera, depth, w, h, weight);
+        v->integrate(camera, depth, strength, w, h, weight);
         return v->bricks.size() == v->capacity;
     } catch (...) { return -1; }
 }

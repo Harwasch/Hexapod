@@ -24,6 +24,11 @@ def project(points: np.ndarray, frame: Frame, shape: tuple[int, int]):
 
 
 def measure(log: list[Frame], path: Path) -> np.ndarray:
+    return reference(log, path)[0]
+
+
+def reference(log: list[Frame], path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """Return reference centres and whether each has a qualifying source within 3.5 m."""
     # Keep raw float depths at native resolution, including beyond the live cutoff.
     planes = [f.planes() for f in log]
     kernel = np.ones((3, 3), np.uint8)
@@ -32,7 +37,7 @@ def measure(log: list[Frame], path: Path) -> np.ndarray:
         for z, _ in planes
     ]
     counts = np.zeros((132 * 3, 5), np.int64)
-    cells = []
+    cells, reach = [], []
     times = np.array([f.time for f in log])
     for i, frame in enumerate(log):
         depth, conf = planes[i]
@@ -75,6 +80,7 @@ def measure(log: list[Frame], path: Path) -> np.ndarray:
                 votes[ids[clear & (quality[v, u] == 2) & (error <= 0.03)]] += 1
         keep = (conf[y, x] == 2) & (votes >= 2)
         # One representative per 15 mm cell regardless of dwell time.
+        reach.append(z[keep] <= 3.5)
         cells.append(np.floor(points[keep] / 0.015).astype("i4"))
     with path.open("w") as stream:
         writer = csv.writer(stream)
@@ -94,4 +100,6 @@ def measure(log: list[Frame], path: Path) -> np.ndarray:
             if row[0]:
                 writer.writerow([i // 3 / 2, (i // 3 + 1) / 2, i % 3, *row])
     raw = np.concatenate(cells)
-    return (np.unique(raw.view("V12")).view("i4").reshape(-1, 3) + 0.5) * 0.015
+    keys, ids = np.unique(raw.view("V12"), return_inverse=True)
+    near = np.bincount(ids.ravel(), weights=np.concatenate(reach)) > 0
+    return (keys.view("i4").reshape(-1, 3) + 0.5) * 0.015, near

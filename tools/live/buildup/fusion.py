@@ -23,11 +23,11 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
-# Send confidence 2 only. Across two captures, 3–3.5 m smooth-patch repeats
-# within 5 cm were 78/91% (confidence 1: 44/47%). Including edges, high
-# fell from 77/89% to 70/82% at 3.5–4 m and 56/71% at 4–4.5 m.
-# 3.5 m trades some repeatability for reach. Prefer observations under 2.5 m.
+# Only near, high-confidence returns are allowed to change trusted voxels.
+# Smooth medium-confidence repeatability drops to about half past 2.5 m.
 MAX_DEPTH_M = 3.5
+FAR_DEPTH_M = 6.0
+MEDIUM_DEPTH_M = 2.5
 MIN_DEPTH_M = 0.15
 MIN_PIXELS = 12  # reject isolated returns before they can accumulate weight
 MIN_COSINE = 0.30
@@ -63,12 +63,12 @@ def _native() -> ct.CDLL:
     lib.create_volume.restype = ptr
     lib.destroy_volume.argtypes = [ptr]
     lib.destroy_volume.restype = None
-    lib.integrate_volume.argtypes = [ptr, ptr, ptr, ct.c_int, ct.c_int, ct.c_float]
+    lib.integrate_volume.argtypes = [ptr, ptr, ptr, ptr, ct.c_int, ct.c_int, ct.c_float]
     lib.next_mesh.argtypes = [ptr, ptr, ptr, ptr]
     return lib
 
 
-def _trusted(depth: np.ndarray, pixels: np.ndarray) -> np.ndarray:
+def _trusted(depth: np.ndarray, pixels: np.ndarray, maximum: float = MAX_DEPTH_M) -> np.ndarray:
     fx, fy, cx, cy = pixels
     z = depth.astype(np.float32, order="C") / 1000
     kernel = np.ones((3, 3), np.uint8)
@@ -83,7 +83,7 @@ def _trusted(depth: np.ndarray, pixels: np.ndarray) -> np.ndarray:
     z[holes] = cv2.blur(z, (3, 3))[holes] * (9 / 8)
     low = cv2.erode(z, kernel)
     # Invalidate both sides of a jump and the rim of remaining missing regions.
-    good = (low >= MIN_DEPTH_M) & (high <= MAX_DEPTH_M) & (high - low <= 0.08 * z)
+    good = (low >= MIN_DEPTH_M) & (high <= maximum) & (high - low <= 0.08 * z)
     # A single step can pass the relative spread check at long range.
     # Reject abrupt slope changes while retaining smooth tilted planes.
     good[1:-1, :] &= np.abs(np.diff(z, n=2, axis=0)) <= 0.05
@@ -109,12 +109,34 @@ def _trusted(depth: np.ndarray, pixels: np.ndarray) -> np.ndarray:
         good |= (
             (z >= MIN_DEPTH_M)
             & ((low == 0) | (high - z > 0.05))
-            & (z <= MAX_DEPTH_M)
+            & (z <= maximum)
             & (np.abs(z - support) <= 0.03)
             & (z - nearest <= 0.03)
         )
     z[~good] = 0
     return z
+
+
+def _observations(
+    depth: np.ndarray, pixels: np.ndarray, sure: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    # Filter trusted geometry independently. Otherwise a medium return can
+    # influence a trusted hit via hole repair, edge support or interpolation.
+    trusted = _trusted(np.where(sure, depth, 0), pixels)
+    eligible = sure | (depth <= MEDIUM_DEPTH_M * 1000)
+    extra = _trusted(np.where(eligible, depth, 0), pixels, FAR_DEPTH_M)
+    # Never promote a measured medium pixel via the trusted pinhole repair.
+    trusted[~sure & (depth > 0)] = 0
+    # Preserve the original support requirements for near, sure hits.
+    extra[~eligible | (depth == 0) | (sure & (depth <= MAX_DEPTH_M * 1000))] = 0
+    kernel = np.ones((3, 3), np.uint8)
+    # Require smooth local support for provisional evidence, even after
+    # rim recovery. Relative spread alone admits large jumps at distance.
+    extra[cv2.dilate(depth, kernel) - cv2.erode(depth, kernel) > 100] = 0
+    z = np.where(trusted > 0, trusted, extra)
+    strength = np.where(sure, 0.49 - 0.02 * (z - MAX_DEPTH_M), 0.16 / (0.5 + 0.6 * z))
+    strength[trusted > 0] = 1
+    return z, strength.astype(np.float32)
 
 
 class Fusion:
@@ -136,11 +158,22 @@ class Fusion:
             raise MemoryError
         weakref.finalize(self, self._lib.destroy_volume, self._handle)
 
-    def integrate(self, pose, k, depth_mm, weight: float = 1.0) -> None:
+    def integrate(self, pose, k, depth_mm, weight: float = 1.0, sure=None) -> None:
+        """Fuse axial millimetres. Zero is unknown.
+
+        sure is a matching bool grid (True high, False medium). Omitting
+        it treats every return as high, including provisional far hits.
+        """
         depth = np.asarray(depth_mm)
         h, w = depth.shape
         if depth.dtype != np.uint16 or not (48 <= h <= 192 and 64 <= w <= 256):
             raise ValueError("expected 64x48..256x192 uint16 depth")
+        if sure is None:
+            sure = np.ones_like(depth, dtype=bool)
+        elif (
+            not isinstance(sure, np.ndarray) or sure.dtype != np.bool_ or sure.shape != depth.shape
+        ):
+            raise ValueError("expected a matching boolean confidence grid")
         p = np.asarray(pose, dtype=np.float64)
         lens = np.asarray(k, dtype=np.float64)
         if (
@@ -158,12 +191,18 @@ class Fusion:
         axes = Rotation.from_quat(p[3:]).as_matrix().T * np.array([[1], [-1], [-1]])
         pixels = (lens * [w, h, w, h]).astype(np.float32)
         camera = np.concatenate((p[:3], axes.ravel(), pixels)).astype(np.float32)
-        z = _trusted(depth, pixels)
+        z, strength = _observations(depth, pixels, sure)
         if not z.any():
             return
         with self._lock:
             status = self._lib.integrate_volume(
-                self._handle, camera.ctypes.data, z.ctypes.data, w, h, min(weight, 8)
+                self._handle,
+                camera.ctypes.data,
+                z.ctypes.data,
+                strength.ctypes.data,
+                w,
+                h,
+                min(weight, 8),
             )
             if status < 0:
                 raise MemoryError
