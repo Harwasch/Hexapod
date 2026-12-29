@@ -40,7 +40,8 @@ struct Sample {
     // Zero means unknown. Show two observations and keep the display
     // value until the accumulated field moves by 1/8 voxel. This prevents
     // sub-pixel jitter from retransmitting every packet on a flat wall.
-    int display = 0;
+    int16_t display = 0;
+    bool trusted = false;
 
     bool refresh() {
         if (weight < 2) {
@@ -159,7 +160,7 @@ struct Volume {
         });
     }
 
-    void integrate(const float *camera, const float *depth, int w, int h, float weight) {
+    void integrate(const float *camera, const float *depth, const float *strength, int w, int h, float weight) {
         // camera contains scene origin, then scene directions right, down,
         // forward and pixel intrinsics. TSDF units are voxels along optical Z.
         const float *r = camera + 3;
@@ -225,23 +226,35 @@ struct Volume {
                     v -= c;
                     // Keep the last half-pixel of valid support on thin objects.
                     // Never interpolate across an invalid/missing tap.
-                    float hit = p[(u >= .5f) + w*(v >= .5f)];
+                    int nearest = (u >= .5f) + w*(v >= .5f);
+                    float hit = p[nearest];
                     if (!hit) continue;
-                    if (p[0] && p[1] && p[w] && p[w+1]) {
+                    const float *gains = strength+c*w+a;
+                    float gain = gains[nearest];
+                    bool trusted = gain == 1;
+                    if (p[0] && p[1] && p[w] && p[w+1] &&
+                        (gains[0] == 1) == trusted && (gains[1] == 1) == trusted &&
+                        (gains[w] == 1) == trusted && (gains[w+1] == 1) == trusted) {
                         hit = (1-v)*(p[0]+u*(p[1]-p[0])) + v*(p[w]+u*(p[w+1]-p[w]));
                     }
                     float sdf = (hit-z)/voxel;
                     if (sdf < -band) continue;
                     Sample &s = data[(k*b+j)*b+i];
+                    if (s.trusted && !trusted) continue;
+                    float vote = trusted ? weight : std::min(.49f, weight*gain);
                     if (sdf > band) {
-                        // Erase evidence instead of averaging a far return
-                        // through the old surface, which would move it.
                         if (!s.weight) continue;
-                        s.weight = std::max(0.f, s.weight - 2*weight);
+                        float carve = trusted ? 2*weight : .5f*vote;
+                        s.weight = trusted && !s.trusted ? 0 : std::max(0.f, s.weight-carve);
+                    } else if (!trusted && s.weight && std::abs(sdf-s.sdf) * voxel > .05f) {
+                        // Inconsistent looks cancel instead of building a midpoint.
+                        s.weight = std::max(0.f, s.weight-vote);
                     } else {
-                        s.sdf += (sdf-s.sdf)*(weight/(s.weight+weight));
-                        s.weight = std::min(8.f, s.weight+weight);
+                        if (trusted && !s.trusted) s.weight = 0;
+                        s.sdf += (sdf-s.sdf)*(vote/(s.weight+vote));
+                        s.weight = std::min(8.f, s.weight+vote);
                     }
+                    s.trusted = trusted && s.weight > 0;
                     if (!s.refresh()) continue;
                     Key q{origin[0]+i, origin[1]+j, origin[2]+k};
                     for (int d = 0; d < 3; ++d) {
@@ -310,9 +323,9 @@ Volume *create_volume(float s, int b) noexcept {
     try { return new Volume(s, b); } catch (...) { return nullptr; }
 }
 void destroy_volume(Volume *v) { delete v; }
-int integrate_volume(Volume *v, float *camera, float *depth, int w, int h, float weight) noexcept {
+int integrate_volume(Volume *v, float *camera, float *depth, float *strength, int w, int h, float weight) noexcept {
     try {
-        v->integrate(camera, depth, w, h, weight);
+        v->integrate(camera, depth, strength, w, h, weight);
         return v->bricks.size() == v->capacity;
     } catch (...) { return -1; }
 }

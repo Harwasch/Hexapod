@@ -381,3 +381,106 @@ def test_sampling_repeated_rows_keeps_the_requested_intermediate_grid():
     assert intermediate[:4, 0].tolist() == [0, 1, 1, 2]
     assert nearest(intermediate, 128)[:2, 0].tolist() == [1, 2]
     assert nearest(rows, 128)[:2, 0].tolist() == [0, 2]
+
+
+def observe(volume, mm, high, n=1, weight=1.0):
+    # A narrow field keeps the distant-wall tests small.
+    grid = np.full((48, 64), mm, np.uint16)
+    for _ in range(n):
+        volume.integrate(POSE, (3, 4, 0.5, 0.5), grid, weight, np.full_like(grid, high, bool))
+
+
+@pytest.mark.parametrize("mm,high", [(1800, False), (3890, True), (5900, True)])
+def test_provisional_needs_repeated_agreement(mm, high):
+    volume = Fusion()
+    observe(volume, mm, high, 4)
+    assert not volume.dirty(1)
+    observe(volume, mm, high, 20)
+    assert volume.dirty(1)
+
+
+def test_inconsistent_medium_returns_do_not_build_a_midpoint():
+    volume = Fusion()
+    for _ in range(15):
+        for mm in (1700, 1770):
+            observe(volume, mm, False)
+    assert not volume.dirty(1)
+
+
+def test_provisional_range_and_falloff():
+    def delay(mm, high):
+        volume = Fusion()
+        for n in range(1, 41):
+            # Fractional frames distinguish gains that both take five unit looks.
+            observe(volume, mm, high, weight=0.9)
+            if volume.dirty(1):
+                return n
+        return None
+
+    for high, close, far, beyond in [(True, 3600, 5900, 6100), (False, 1200, 2400, 2600)]:
+        assert 4 < delay(close, high) < delay(far, high)
+        assert delay(beyond, high) is None
+
+
+def test_provisional_cannot_move_or_carve_even_minimally_trusted_surface():
+    volume = Fusion()
+    observe(volume, 1700, True, 2)
+    scene = {}
+    assert drain(volume, scene)
+    for mm, high in [(1740, False), (2200, False), (4200, True)]:
+        observe(volume, mm, high, 30)
+        changes = drain(volume, scene)
+        assert all(key[2] * 0.18 < -2 for key in changes)
+
+
+@pytest.mark.parametrize("mm", [1740, 2200])
+def test_trusted_look_displaces_saturated_provisional(mm):
+    volume = Fusion()
+    observe(volume, 1700, False, 100)
+    scene = {}
+    assert drain(volume, scene)
+    observe(volume, mm, True, 2)
+    drain(volume, scene)
+    z = np.concatenate([v[f, 2].ravel() for v, f in scene.values()])
+    assert np.all(abs(z + mm / 1000) < 0.005)
+
+
+def test_provisional_clear_look_is_weak_but_eventually_removes_foreground():
+    volume = Fusion()
+    observe(volume, 1700, False, 22)
+    scene = {}
+    drain(volume, scene)
+    before = set(scene)
+    assert before
+    observe(volume, 2300, False, 4)
+    drain(volume, scene)
+    assert before <= set(scene)
+    observe(volume, 2300, False, 20)
+    drain(volume, scene)
+    assert before.isdisjoint(scene)
+
+
+def test_sure_is_a_matching_bool_grid_and_missing_depth_is_unknown():
+    volume = Fusion()
+    mm = np.zeros((48, 64), np.uint16)
+    for invalid in (mm, np.ones((64, 48), bool)):
+        with pytest.raises(ValueError):
+            volume.integrate(POSE, K, mm, sure=invalid)
+    for _ in range(20):
+        volume.integrate(POSE, K, mm, sure=np.zeros_like(mm, bool))
+    assert not volume.dirty(1)
+
+
+def test_mixed_support_does_not_upgrade_medium_or_leak_into_trusted_hits():
+    from buildup.fusion import _observations
+
+    depth = np.full((96, 128), 1800, np.uint16)
+    sure = np.ones_like(depth, bool)
+    sure[30, 20] = False
+    depth[30, 20] += 20
+    pixels = np.array(K) * [128, 96, 128, 96]
+    z, gain = _observations(depth, pixels, sure)
+    assert 0 < gain[30, 20] < 1 and z[30, 20] > 1.81
+    assert gain[30, 21] == 1 and z[30, 21] == np.float32(1.8)
+    depth[30, 20] = 4000
+    assert not _observations(depth, pixels, sure)[0][30, 20]
