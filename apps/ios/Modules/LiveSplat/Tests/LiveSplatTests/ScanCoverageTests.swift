@@ -86,3 +86,16 @@ private let front = SIMD3<Float>(0, 0, 1)
       #expect(normal == .zero)
     }
 }
+
+@Test func smearUsesPoseMotionAndCurrentCalibrationAsOnThePhone() {
+  func camera(_ time: Double, _ x: Float, focal: Float) -> ScanDepth {
+    ScanDepth(x: [1,0,0], y: [0,1,0], z: front, origin: [x,0,0],
+      time: time, focal: [focal,focal], principal: [500,500],
+      imageSize: [1000,1000], shutter: 1.0 / 250)
+  }
+  let previous = camera(0, 0, focal: 980)
+  let p = SIMD3<Float>(0.5, 0, -2)
+  #expect(camera(0.125, 0, focal: 1000).blur(p, uv: [750,500], previous: previous) == 0)
+  // 125 pixels in 1/8 second is four pixels during this exposure.
+  #expect(camera(0.125, 0.25, focal: 1000).blur(p, uv: [625,500], previous: previous) == 4)
+}

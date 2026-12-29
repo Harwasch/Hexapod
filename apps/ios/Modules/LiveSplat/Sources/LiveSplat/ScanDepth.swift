@@ -30,7 +30,8 @@ public struct ScanDepth: Sendable {
     let depth = -meshDot(offset, previous.z)
     guard depth > 0 else { return .infinity }
     let xy = SIMD2(meshDot(offset, previous.x), -meshDot(offset, previous.y))
-    let delta = uv - (xy / depth * previous.focal + previous.principal)
+    // MeshObservation uses the current sensor calibration for both poses.
+    let delta = uv - (xy / depth * focal + principal)
     return sqrt(delta.x * delta.x + delta.y * delta.y) * Float(shutter / (time - previous.time))
   }
 
