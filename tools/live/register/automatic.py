@@ -123,8 +123,38 @@ class View:
     patches: Patches | None = None
 
 
+def compact(descriptors: np.ndarray) -> np.ndarray:
+    """OpenCV SIFT bins are byte-valued floats. Keep unusual outputs exactly."""
+    packed = descriptors.astype(np.uint8)
+    return packed if np.array_equal(packed, descriptors) else descriptors
+
+
+class ScanSift:
+    """Share one SIFT extraction between standard and native-depth views."""
+
+    def __init__(self) -> None:
+        self.points: tuple[np.ndarray, np.ndarray] | None = None
+
+    def select(self, luma: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        if self.points is None:
+            xy, desc = sift(luma, None)
+            self.points = (xy, compact(desc) if len(xy) else np.empty((0, 128), np.uint8))
+        xy, desc = self.points
+        if not len(xy):
+            return xy, desc
+        # OpenCV filters the detected SIFT keypoints at the nearest mask pixel.
+        x, y = (xy.astype(np.float32) + 0.5).astype(int).T
+        keep = mask[y, x] != 0
+        return xy[keep], desc[keep].astype(np.float32, copy=False)
+
+
 def reference(
-    frame: Frame, *, fixed: bool = True, learned: XFeat | None = None, robust_depth: bool = False
+    frame: Frame,
+    *,
+    fixed: bool = True,
+    learned: XFeat | None = None,
+    robust_depth: bool = False,
+    cached: ScanSift | None = None,
 ) -> View | None:
     h, w = frame.rgb.shape[:2]
     depth = cv2.resize(
@@ -139,7 +169,7 @@ def reference(
     allowed = allowed_pixels(luma)
     if allowed is not None:
         mask &= allowed
-    xy, desc = (learned or sift)(luma, mask)
+    xy, desc = cached.select(luma, mask) if cached else (learned or sift)(luma, mask)
     if len(xy) < 12:
         return None
     patches = Patches.prepare(frame, luma, mask, allowed) if fixed else None

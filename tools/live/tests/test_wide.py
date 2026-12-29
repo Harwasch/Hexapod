@@ -150,11 +150,11 @@ async def test_worker_indexes_all_live_phone_photos_and_drops_removed_versions(m
     await place.tick(writer, roster)
     place.offer("tap", frames[2].rgb, ms())
     await place.tick(writer, roster)
-    assert set(place.index) == set(range(15))
+    assert set(place.photos.index) == set(range(15))
     assert seen[0][0] == 12 and seen[0][1].tapo
     rows.clear()
     await place.tick(writer, roster)
-    assert not place.index and not place.wide
+    assert not place.photos.index and not place.photos.ready
 
 
 def test_temporal_rgb_endpoints_use_same_mask_as_luma():
