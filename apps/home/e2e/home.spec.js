@@ -250,6 +250,18 @@ test("the scan button opens the real scanner in this tab, on every device", asyn
   );
   await page.goto("/");
   await page.locator("nav [data-scan]").click();
+  // Changing one's mind on the way leaves the page as it was, still moving.
+  await page.evaluate(() => {
+    document.getElementById("by-phone").click();
+    document.getElementById("shut").click();
+  });
+  await expect(page.locator("#pick")).toBeHidden();
+  const bar = () => page.locator("#acts i").first().getAttribute("style");
+  await drawn(page, "c-hero");
+  const was = await bar();
+  await expect.poll(bar, { timeout: 30_000 }).not.toBe(was);
+  await expect(page).not.toHaveURL(scanner);
+  await page.locator("nav [data-scan]").click();
   await page.locator("#by-phone").click();
   await expect(page).toHaveURL(scanner, { timeout: 30_000 });
   // Back again, the choice is closed and works a second time.

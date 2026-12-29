@@ -902,6 +902,10 @@ dialog {
 #ways2 > .on {
   flex-grow: 1 !important;
 }
+/* its picture stands still by then */
+#ways2 > .on canvas {
+  object-fit: cover;
+}
 #ways2 > .off {
   flex-grow: 0.0001 !important;
   opacity: 0;

@@ -1702,15 +1702,16 @@ const both2 = [$("by-phone"), $("by-drone")];
 const face = () => {
   clearTimeout(going);
   going = 0;
+  gone = false;
   both2.forEach((b) => b.classList.remove("on", "off"));
 };
 const leave = (i, to) => {
   if (going) return;
+  gone = to === SCANNER;
   both2[i].classList.add("on");
   both2[1 - i].classList.add("off");
   going = setTimeout(
     () => {
-      gone = to === SCANNER;
       location.assign(to);
     },
     calm ? 0 : 380,
