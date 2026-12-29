@@ -39,7 +39,7 @@ from buildup.geometry import COLORS, decoded_rgb
 from buildup.worker import Camera, VideoPairing, yuv_planes
 from link import join, post
 from protocol import Packet
-from vision.fusion import Fusion
+from vision.depth_filter import DepthFilter
 from vision.relock import Anchor, Features, recognize
 from vision.track import Track, camera_up, depth_grid, gl_from_w2c, metric_scale, pose7
 
@@ -100,7 +100,7 @@ class Browser:
     color: str = "bt601-video"
     last_key: int = 0
     track: Track = field(default_factory=Track)
-    fusion: Fusion = field(default_factory=Fusion)
+    depth_filter: DepthFilter = field(default_factory=DepthFilter)
     anchors: deque[Anchor] = field(default_factory=lambda: deque(maxlen=32))
     focals: list[float] = field(default_factory=list)
     busy: bool = False
@@ -396,7 +396,7 @@ class Vision:
         for stamp, c2w, d in placed:
             portrait = next(k.portrait for k in keys if k.ms == stamp)
             if b.camera.k is not None:
-                d = b.fusion.add(c2w, b.camera.k, d)
+                d = b.depth_filter.clean(c2w, b.camera.k, d)
             gw, gh, mm = depth_grid(d, portrait)
             if not np.any((mm >= 150) & (mm <= 10000)):
                 continue

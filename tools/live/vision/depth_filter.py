@@ -1,4 +1,4 @@
-"""Bounded projective fusion for inferred browser depth, in metres."""
+"""Reject unreliable browser depths without changing any retained measurement."""
 
 from __future__ import annotations
 
@@ -10,13 +10,15 @@ import numpy as np
 from vision.track import CV_TO_GL
 
 
-class Fusion:
+class DepthFilter:
     def __init__(self) -> None:
         self.history: deque[tuple[np.ndarray, np.ndarray, np.ndarray]] = deque(maxlen=6)
 
-    def add(self, pose: np.ndarray, k: np.ndarray, depth: np.ndarray) -> np.ndarray:
-        """Reproject each new ray into recent depth maps. Average only compatible
-        surfaces and reject foreground contradicted by two independent views."""
+    def clean(self, pose: np.ndarray, k: np.ndarray, depth: np.ndarray) -> np.ndarray:
+        """Reject foreground contradicted by two recent views and supported by none.
+
+        A closer prior hit can occlude this ray, so it cannot disprove it.
+        Only buildup owns surface fusion. No depth is copied across frames."""
         h, w = depth.shape
         z = np.where(np.isfinite(depth) & (depth >= 0.15) & (depth <= 10), depth, 0).astype(
             np.float32
@@ -31,9 +33,8 @@ class Fusion:
             [((x + 0.5) / w - k[2]) / k[0], ((y + 0.5) / h - k[3]) / k[1], np.ones_like(z)], axis=-1
         )
         camera = pose @ CV_TO_GL
-        total = z.copy()
-        votes = np.zeros_like(z)
-        clear = np.zeros_like(z)
+        supported = np.zeros_like(z, dtype=bool)
+        clear = np.zeros_like(z, dtype=np.uint8)
         for view, lens, prior in self.history:
             relative = view @ camera
             direction = rays @ relative[:3, :3].T
@@ -45,12 +46,9 @@ class Fusion:
             valid = (other > 0) & (z > 0) & (front > 0.15) & (direction[:, :, 2] > 0.5)
             delta = other - front
             gate = np.maximum(0.05, 0.08 * front)
-            agree = valid & (np.abs(delta) < gate)
+            supported |= valid & (np.abs(delta) < gate)
             clear += valid & (delta > gate)
-            # Bring the other view's axial residual back along this ray.
-            total[agree] += z[agree] + delta[agree] / direction[:, :, 2][agree]
-            votes += agree
+        # Keep independent observations so a real change can eventually replace
+        # old evidence even if its first two views were rejected.
         self.history.append((np.linalg.inv(camera), k, z))
-        fused = total / (1 + votes)
-        fused[(clear >= 2) & (votes == 0)] = 0
-        return fused
+        return np.where((clear >= 2) & ~supported, 0, z)
