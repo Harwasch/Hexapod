@@ -401,3 +401,48 @@ for (const id of ["help-scan", "help-fix", "help-delete"])
     await expect(page.locator(`#${id} h1, #${id} h2`).first()).toBeVisible();
     expect(await sideways(page)).toBeLessThanOrEqual(0);
   });
+
+test("shows every section whole on one screen, under the header", async ({ page }, info) => {
+  const sizes = {
+    desktop: [
+      [1450, 775],
+      [1280, 640],
+    ],
+    tablet: [
+      [820, 1100],
+      [1180, 740],
+    ],
+    phone: [
+      [393, 659],
+      [360, 600],
+    ],
+  }[info.project.name];
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  for (const [width, height] of sizes) {
+    await page.setViewportSize({ width, height });
+    const n = await page.locator("#home section").count();
+    expect(n).toBe(7);
+    for (let i = 0; i < n - 1; i++) {
+      const seen = await page.evaluate((i) => {
+        const s = document.querySelectorAll("#home section")[i];
+        s.scrollIntoView({ behavior: "instant" });
+        const all = [...s.querySelectorAll("h2, h3, p, li, button, input, .stage, .pic")]
+          .map((e) => e.getBoundingClientRect())
+          .filter((r) => r.width && r.height);
+        return {
+          top: Math.min(...all.map((r) => r.top)),
+          under: document.querySelector("header").getBoundingClientRect().bottom,
+          end: Math.max(...all.map((r) => r.bottom)),
+          pic: Math.min(
+            ...[...s.querySelectorAll(".stage, .pic, #s-twin")].map((e) => e.clientHeight),
+          ),
+        };
+      }, i);
+      const where = `section ${i + 1} at ${width} x ${height}`;
+      expect(seen.top, where).toBeGreaterThanOrEqual(seen.under);
+      expect(seen.end, where).toBeLessThanOrEqual(height);
+      expect(seen.pic, where).toBeGreaterThan(110);
+    }
+  }
+});
