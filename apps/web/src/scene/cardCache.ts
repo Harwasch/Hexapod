@@ -1,10 +1,11 @@
+import type { CardImage } from "./cardModel";
 import { forgetPlaces, remembered } from "./remembered";
 
 const STORE = "place-cards.v1";
 const address = (id: string) => "/place-cards/" + encodeURIComponent(id);
 const requests = new Map<string, AbortController>();
 
-/** A card owns its photo request, drawing and object URL until replaced or unmounted. */
+/** A revision owns its downloads and draw. The displayed picture can outlive them. */
 export function cardRequest(id: string) {
   requests.get(id)?.abort();
   const controller = new AbortController();
@@ -48,31 +49,43 @@ let drawing: Promise<unknown> = Promise.resolve();
 /** A hit never waits behind another place's draw. Cache Storage is optional. */
 export async function drawOnce(
   { id, signal }: ReturnType<typeof cardRequest>,
-  version: string,
-  render: () => Promise<Blob | null>,
-): Promise<Blob | null> {
+  version: number,
+  turn: boolean,
+  render?: () => Promise<(CardImage & { version: number }) | null>,
+): Promise<CardImage | null> {
   const url = address(id);
+  const format = turn ? "turn-2" : "still-2";
   const hit = await stored(async () => {
     if (signal.aborted) return;
     const cache = await caches.open(STORE);
     const response = await cache.match(url);
-    if (response?.headers.get("x-version") === version) return response.blob();
-    if (response) await cache.delete(url);
+    if (response?.headers.get("x-format") !== format) return;
+    // A snapshot may already be ahead of the poll. During recording use any
+    // previous picture for this place, without starting another draw.
+    if (render && Number(response.headers.get("x-version")) < version) return;
+    return { blob: await response.blob(), weak: response.headers.get("x-weak") === "1" };
   });
   if (signal.aborted) return null;
-  if (hit?.size) return hit;
+  if (hit?.blob.size) return hit;
+  if (!render) return null;
   const job = drawing
     .then(async () => {
       if (signal.aborted) return null;
-      const blob = await render();
-      if (!blob?.size || signal.aborted) return null;
+      const result = await render();
+      if (!result?.blob.size || signal.aborted) return null;
+      const { blob, weak } = result;
       await stored(async () => {
         if (signal.aborted) return;
         const cache = await caches.open(STORE);
-        const headers = { "x-version": version, "Content-Type": blob.type };
+        const headers = {
+          "x-format": format,
+          "x-version": String(result.version),
+          "x-weak": weak ? "1" : "0",
+          "Content-Type": blob.type,
+        };
         if (!signal.aborted) await cache.put(url, new Response(blob, { headers }));
       });
-      return signal.aborted ? null : blob;
+      return signal.aborted ? null : result;
     })
     .catch(() => null);
   drawing = job.then(() => undefined);

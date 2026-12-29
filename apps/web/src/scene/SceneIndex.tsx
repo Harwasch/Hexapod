@@ -5,7 +5,7 @@ import { Confirm, Undo } from "./Confirm";
 import { PlaceMenu } from "./PlaceMenu";
 import { markVisit, watchStarts } from "./follow";
 import { NewPlace } from "./Pairing";
-import { prefetchPlace } from "./prefetch";
+import { loadRoomView, prefetchPlace } from "./prefetch";
 import { CardCover } from "./CardCover";
 import { removeCard } from "./cardCache";
 import { remembered } from "./remembered";
@@ -120,16 +120,19 @@ function useActive(
     let request: AbortController | undefined;
     let starts: AbortController | undefined;
     let timer: number | undefined;
+    let wasLive = false;
     async function poll() {
       const { signal } = (request = new AbortController());
       try {
         const ids = await read<string[]>(apiBase + "/scenes/active", signal);
         if (signal.aborted) return;
-        setActive(ids);
-        if (ids.length) {
+        // Read once more on the falling edge to pick up the last stopped revision.
+        if (ids.length || wasLive) {
+          wasLive = true;
           // A first scan can create the place. A parked phone can start a new visit.
           const rows = await read<Scene[]>(apiBase + "/scenes", signal);
           if (signal.aborted) return;
+          wasLive = ids.length > 0;
           onLive(rows);
           const recording = rows.find(
             (row) => ids.includes(row.id) && row.scanId && !row.stoppedAt && !row.deletedAt,
@@ -137,6 +140,7 @@ function useActive(
           if (recording?.scanId && markVisit(recording.id, recording.scanId))
             location.hash = encodeURIComponent(recording.id);
         }
+        setActive(ids);
       } catch (error) {
         if (signal.aborted) return;
         if (failure(error) === "token") return onFailure("token");
@@ -252,7 +256,20 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
     });
     return () => controller.abort();
   }, [onFailure, generation, updateRows]);
+  const any = !!scenes?.length;
   const intent = useIntent();
+  useEffect(() => {
+    // Opening a place is what this page is for: fetch the place view's code once it is idle.
+    if (!any) return;
+    const warm = () => void loadRoomView().catch(() => undefined);
+    // Safari has no idle callback.
+    if (typeof (window as Partial<Window>).requestIdleCallback !== "function") {
+      const timer = setTimeout(warm, 200);
+      return () => clearTimeout(timer);
+    }
+    const handle = window.requestIdleCallback(warm);
+    return () => window.cancelIdleCallback(handle);
+  }, [any]);
   // Keep roster reads independent of incoming frames of a recording.
   const roster = JSON.stringify(
     scenes?.map(({ id, captureId, thumbnailVersion }) => ({
@@ -377,7 +394,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
               >
                 <div className="scene-thumbnail">
                   <CardCover
-                    key={String(scene.version) + ":" + String(scene.thumbnailVersion)}
+                    live={active.includes(scene.id)}
                     scene={scene}
                     fallback={scene.captureId ? images.get(scene.captureId) : undefined}
                   />

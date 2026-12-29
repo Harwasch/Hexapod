@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ScanLine } from "lucide-react";
 import { sceneBase, sceneHeaders } from "./api";
 import { cardRequest, discardPicture, drawOnce } from "./cardCache";
@@ -52,56 +52,100 @@ function Turn({ src, failed }: { src: string; failed: () => void }) {
   return <img className="scene-turn" ref={image} src={src} alt="" onError={failed} />;
 }
 
-interface Picture {
-  src: string;
-  kind: "turn" | "still" | "photo";
+interface CoverProps {
+  scene: Snapshot["scene"];
+  fallback?: string;
+  live?: boolean;
 }
 
-export function CardCover({ scene, fallback }: { scene: Snapshot["scene"]; fallback?: string }) {
-  const { id, version, thumbnailVersion } = scene;
+interface Picture {
+  model?: string;
+  turn?: boolean;
+  weak?: boolean;
+  photo?: string;
+}
+
+export function CardCover(props: CoverProps) {
+  // The picture belongs to a place across revisions, never across places.
+  return <Cover key={props.scene.id} {...props} />;
+}
+
+function Cover({ scene, fallback, live }: CoverProps) {
+  const { id } = scene;
+  const recording = (!!scene.scanId || !!live) && !scene.stoppedAt;
+  const [firstThumbnail] = useState(scene.thumbnailVersion);
+  const thumbnailVersion = recording ? firstThumbnail : scene.thumbnailVersion;
+  const version = recording ? 0 : scene.version;
   const key = thumbnailVersion ? id + ":" + String(thumbnailVersion) : "";
   const host = useRef<HTMLSpanElement>(null);
-  const [picture, setPicture] = useState<Picture | null | undefined>(() => {
-    if (version) return;
-    const src = remembered.covers.get(key);
-    return src ? { src, kind: "photo" } : key ? undefined : null;
+  const [picture, setPicture] = useState<Picture | undefined>(() => {
+    if (version || recording) return;
+    const photo = remembered.covers.get(key);
+    if (photo || !key) return { photo };
   });
-  const [modelFailed, setModelFailed] = useState(false);
-  const [broken, setBroken] = useState(false);
+  const [broken, setBroken] = useState<string>();
+  const [failedVersion, setFailedVersion] = useState<number>();
+  const displayed = useRef<Picture | undefined>(undefined);
+  useLayoutEffect(() => {
+    displayed.current = picture;
+    const url = picture?.model;
+    if (url) return () => URL.revokeObjectURL(url);
+  }, [picture]);
 
   useEffect(() => {
+    const replacing = !!(displayed.current?.model ?? displayed.current?.photo);
+    if (recording && replacing && failedVersion !== version) return;
     const request = cardRequest(id);
     const { signal } = request;
+    async function photo() {
+      const cached = remembered.covers.get(key);
+      if (!key || cached) return cached;
+      const response = await fetch(sceneBase(id) + "/thumbnail/" + String(thumbnailVersion), {
+        signal,
+        headers: sceneHeaders(),
+      });
+      const data = response.ok ? await response.blob() : null;
+      if (data && !signal.aborted) return rememberCover(key, data);
+    }
     async function load() {
-      if (version && !modelFailed) {
-        const turn = matchMedia(motion).matches;
-        const revision = String(version) + (turn ? "-turn" : "-still");
-        const blob = await drawOnce(request, revision, () => renderCard(id, version, turn, signal));
-        if (signal.aborted) return;
-        if (blob) {
-          const src = URL.createObjectURL(blob);
-          signal.addEventListener("abort", () => URL.revokeObjectURL(src), { once: true });
-          setPicture({ src, kind: turn ? "turn" : "still" });
-          return;
-        }
+      const turn = matchMedia(motion).matches;
+      const image =
+        (version || recording) && version !== failedVersion
+          ? await drawOnce(
+              request,
+              version,
+              turn,
+              recording ? undefined : () => renderCard(id, turn, signal),
+            )
+          : null;
+      if (signal.aborted) return;
+      const src = !image || image.weak ? await photo().catch(() => undefined) : undefined;
+      if (signal.aborted) return;
+      const model = image ? URL.createObjectURL(image.blob) : undefined;
+      // The pending URL belongs to the request until React commits it. Then
+      // the picture owns it across polls, including a new recording.
+      if (model)
+        signal.addEventListener(
+          "abort",
+          () => {
+            if (displayed.current?.model !== model) URL.revokeObjectURL(model);
+          },
+          { once: true },
+        );
+      const next = src ?? model;
+      if (replacing && next) {
+        const img = new Image();
+        img.src = next;
+        await img.decode?.().catch(() => undefined);
       }
-      let src = remembered.covers.get(key);
-      if (key && !src) {
-        const response = await fetch(sceneBase(id) + "/thumbnail/" + String(thumbnailVersion), {
-          signal,
-          headers: sceneHeaders(),
-        });
-        const photo = response.ok ? await response.blob() : null;
-        if (photo && !signal.aborted) src = rememberCover(key, photo);
-      }
-      if (!signal.aborted) setPicture(src ? { src, kind: "photo" } : null);
+      if (!signal.aborted) setPicture({ model, turn, weak: image?.weak, photo: src });
     }
     const start = () => {
       void load().catch(() => {
-        if (!signal.aborted) setPicture(null);
+        if (!signal.aborted) setPicture({});
       });
     };
-    if (!version || modelFailed || !host.current || typeof IntersectionObserver === "undefined") {
+    if (!version || !host.current || typeof IntersectionObserver === "undefined") {
       start();
       return request.abort;
     }
@@ -118,29 +162,23 @@ export function CardCover({ scene, fallback }: { scene: Snapshot["scene"]; fallb
       observer.disconnect();
       request.abort();
     };
-  }, [id, version, key, thumbnailVersion, modelFailed]);
+  }, [id, version, key, thumbnailVersion, recording, failedVersion]);
 
-  const failed = () => {
-    if (picture && picture.kind !== "photo") {
-      // A cache hit can still fail to decode. Give the photo its turn.
+  if (!picture) return <span ref={host} className="scene-cover loading" />;
+  const photo = picture.photo ?? fallback;
+  if (photo && broken !== photo && (!picture.model || picture.weak))
+    return <img src={photo} alt="" loading="lazy" onError={() => setBroken(photo)} />;
+  if (picture.model && failedVersion !== version) {
+    const failed = () => {
       void discardPicture(id);
-      setPicture(undefined);
-      setModelFailed(true);
-    } else setBroken(true);
-  };
-  if (!broken && picture?.kind === "turn") return <Turn src={picture.src} failed={failed} />;
-  const src = picture === null ? fallback : picture?.src;
-  if (!broken && src)
-    return (
-      <img
-        className={picture?.kind === "still" ? "scene-still" : undefined}
-        src={src}
-        alt=""
-        loading="lazy"
-        onError={failed}
-      />
+      setFailedVersion(version);
+    };
+    return picture.turn ? (
+      <Turn src={picture.model} failed={failed} />
+    ) : (
+      <img className="scene-still" src={picture.model} alt="" onError={failed} />
     );
-  if (picture === undefined) return <span ref={host} className="scene-cover loading" />;
+  }
   return (
     <span className="scene-cover">
       <ScanLine aria-hidden />

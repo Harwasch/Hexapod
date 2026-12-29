@@ -1,5 +1,5 @@
 import * as T from "three";
-import { hidden, type Room, type Surface } from "./cutaway";
+import { CEILING_BAND, hidden, type Room, type Surface } from "./cutaway";
 
 /** How far the camera looks down, radians: the classic isometric angle. */
 const TILT = Math.atan(Math.SQRT1_2);
@@ -21,21 +21,56 @@ export function sample(surfaces: readonly Surface[]) {
   return points;
 }
 
+/** A camera below the topmost downward plane is useful evidence when the
+ * floor is missing. Keep more wall on these short scans, cutting just 12 cm
+ * below the roof rather than losing a full ceiling band of detail. */
+export function openRoof(room: Room, box: T.Box3, cameraHeights: number[]) {
+  const roof = room.ceiling;
+  if (roof === null) return false;
+  if (roof >= box.max.y - CEILING_BAND && roof - room.floor >= 1.8) return false;
+  const partial =
+    roof >= box.max.y - 0.15 && roof - box.min.y > 0.8 && cameraHeights.some((y) => y < roof - 0.3);
+  room.ceiling = partial ? roof + CEILING_BAND - 0.12 : null;
+  return partial;
+}
+
+/** Without a floor most detail is on vertical surfaces. Look more squarely
+ * at the wider wall, keeping enough of the return wall to show depth. */
+function partialView(points: readonly T.Vector3[], turn: number) {
+  const axis = new T.Vector3(Math.sin(turn), 0, Math.cos(turn));
+  const across = new T.Vector3(axis.z, 0, -axis.x);
+  function span(direction: T.Vector3) {
+    let min = Infinity,
+      max = -Infinity;
+    for (const p of points) {
+      const d = p.dot(direction);
+      min = Math.min(min, d);
+      max = Math.max(max, d);
+    }
+    return max - min;
+  }
+  const width = span(across),
+    depth = span(axis);
+  return T.MathUtils.degToRad(width > depth * 1.3 ? 26 : depth > width * 1.3 ? 64 : 45);
+}
+
 /**
  * Which corner to look from: the one that shows the most of the room once the walls facing
  * the camera are cut, in line with those walls.
  */
-export function corner(points: readonly T.Vector3[], room: Room) {
+export function corner(points: readonly T.Vector3[], room: Room, partial = false) {
   const centre = new T.Box3().setFromPoints([...points]).getCenter(new T.Vector3());
   const wall = room.walls[0]?.n ?? [0, 1];
-  const turn = Math.atan2(wall[0], wall[1]) + Math.PI / 4;
+  const turn = Math.atan2(wall[0], wall[1]);
+  const yaw = partial ? partialView(points, turn) : Math.PI / 4;
+  const tilt = partial ? T.MathUtils.degToRad(20) : TILT;
   let best = { direction: new T.Vector3(1, 1, 1).normalize(), shown: [] as T.Vector3[] };
   for (let quarter = 0; quarter < 4; quarter++) {
-    const angle = turn + (quarter * Math.PI) / 2;
+    const angle = turn + Math.ceil(quarter / 2) * Math.PI + (quarter % 2 ? -yaw : yaw);
     const direction = new T.Vector3(
-      Math.sin(angle) * Math.cos(TILT),
-      Math.sin(TILT),
-      Math.cos(angle) * Math.cos(TILT),
+      Math.sin(angle) * Math.cos(tilt),
+      Math.sin(tilt),
+      Math.cos(angle) * Math.cos(tilt),
     );
     const eye = direction.clone().multiplyScalar(100).add(centre);
     const shown = points.filter((p) => !hidden(p, eye, room));

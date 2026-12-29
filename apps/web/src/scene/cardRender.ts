@@ -1,7 +1,8 @@
 import * as T from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { paint, createCanvas, context2D } from "./cardPaint";
 import type { CardJob } from "./cardModel";
-import { corner, pieces, sample, solid, type Solid } from "./cardFrame";
+import { openRoof, corner, pieces, sample, solid, type Solid } from "./cardFrame";
 import { CEILING_BAND, cutaway, fit } from "./cutaway";
 import { agentPhoto } from "./layers/agentPhoto";
 import { lodRows, release, unlit } from "./layers/meshLod";
@@ -40,12 +41,15 @@ async function load(root: T.Group, { source, base, headers }: CardJob, signal?: 
     if (!response.ok) throw Error("Surface unavailable");
     return response.arrayBuffer();
   }
+  const chunks: T.Mesh[] = [];
   if (source.kind === "mesh") {
     for (const chunk of meshBundle(await bytes(source.path))) {
       const geometry = new T.BufferGeometry();
       geometry.setAttribute("position", new T.Float32BufferAttribute(chunk.values, 3));
       geometry.setIndex(chunk.indices);
-      root.add(new T.Mesh(geometry, clay(0xe4e2da)));
+      const mesh = new T.Mesh(geometry, clay(0xbabbbd));
+      root.add(mesh);
+      chunks.push(mesh);
     }
   } else if (source.kind === "scan") {
     const rows = lodRows(source.rows);
@@ -78,6 +82,7 @@ async function load(root: T.Group, { source, base, headers }: CardJob, signal?: 
       }
     }
   }
+  return { chunks, bytes };
 }
 
 function clay(color: number) {
@@ -90,7 +95,7 @@ function clay(color: number) {
 }
 
 /** Filter before both plane fitting and framing so a floating shard cannot become a wall. */
-function prepare(root: T.Group, cut: ReturnType<typeof cutaway>, agent: boolean) {
+function prepare(root: T.Group, cut: ReturnType<typeof cutaway>, source: CardJob["source"]) {
   root.updateMatrixWorld(true);
   const solids: Solid[] = [];
   root.traverse((node) => {
@@ -98,7 +103,7 @@ function prepare(root: T.Group, cut: ReturnType<typeof cutaway>, agent: boolean)
     solids.push(solid(node as T.Mesh));
     cut.apply(node.material as T.Material);
   });
-  const keep = agent ? null : pieces(solids);
+  const keep = source.kind === "agent" ? null : pieces(solids);
   const box = new T.Box3();
   const v = new T.Vector3();
   const surfaces = solids.map(({ corners, geometry }, s) => {
@@ -116,19 +121,21 @@ function prepare(root: T.Group, cut: ReturnType<typeof cutaway>, agent: boolean)
   });
   if (box.isEmpty()) throw Error("Empty place");
   const room = fit(surfaces, box);
-  // Downward faces on shelves and the underside of the floor are not roofs.
-  if (
-    room.ceiling !== null &&
-    (room.ceiling - room.floor < 1.8 || room.ceiling < box.max.y - CEILING_BAND)
-  )
-    room.ceiling = null;
+  const heights =
+    source.kind === "mesh"
+      ? source.photos
+          .map((row) => row.pose)
+          .filter(valid)
+          .map((pose) => pose[1])
+      : [];
+  const partial = openRoof(room, box, heights);
   // The shader slices through tall triangles. Include the new top edges even when
   // both original upper corners will be discarded.
   const points = sample(surfaces);
   if (room.ceiling !== null) {
     for (const p of points) p.y = Math.min(p.y, room.ceiling - CEILING_BAND);
   }
-  const { direction, shown } = corner(points, room);
+  const { direction, shown } = corner(points, room, partial);
   if (!shown.length) throw Error("Hidden place");
   const centre = box.getCenter(v);
   // Only the furnishings cast shadows. A hidden ceiling or front wall would
@@ -173,14 +180,6 @@ function cameras(model: ReturnType<typeof prepare>, frames: number) {
   });
 }
 
-function createCanvas(w: number, h: number) {
-  if (typeof document === "undefined") return new OffscreenCanvas(w, h);
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  return canvas;
-}
-
 /** Set the viewport before the worker first requests a context. */
 export function frameCanvas(turn: boolean) {
   const width = turn ? 512 : 768;
@@ -193,19 +192,23 @@ export async function draw(
   signal?: AbortSignal,
 ) {
   const root = new T.Group();
+  const textures: T.Texture[] = [];
   const sun = new T.DirectionalLight(0xfff6e4, 2.3);
   let renderer: T.WebGLRenderer | undefined;
   try {
-    await load(root, job, signal);
+    const { chunks, bytes } = await load(root, job, signal);
     signal?.throwIfAborted();
     const cut = cutaway();
-    const model = prepare(root, cut, job.source.kind === "agent");
+    const model = prepare(root, cut, job.source);
+    const weak =
+      job.source.kind === "mesh" &&
+      !(await paint(chunks, cut, textures, job.source, model.shown, bytes, signal));
     const cols = job.turn ? 5 : 1;
     const rows = job.turn ? 3 : 1;
     const views = cameras(model, cols * rows);
     const { width: w, height: h } = canvas;
     const sheet = createCanvas(w * cols, h * rows);
-    const ctx = sheet.getContext("2d");
+    const ctx = context2D(sheet);
     if (!ctx) return null;
     renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: true });
     const scene = new T.Scene();
@@ -247,11 +250,14 @@ export async function draw(
     let opaque = 0;
     for (let i = 3; i < pixels.length; i += 4) if ((pixels[i] ?? 0) > 128) opaque++;
     if (opaque < w * h * 0.01) return null;
-    if ("convertToBlob" in sheet)
-      return await sheet.convertToBlob({ type: "image/webp", quality: 0.92 });
-    return await new Promise<Blob | null>((resolve) => sheet.toBlob(resolve, "image/webp", 0.92));
+    const blob =
+      "convertToBlob" in sheet
+        ? await sheet.convertToBlob({ type: "image/webp", quality: 0.92 })
+        : await new Promise<Blob | null>((resolve) => sheet.toBlob(resolve, "image/webp", 0.92));
+    return blob ? { blob, weak } : null;
   } finally {
     sun.shadow.dispose();
+    for (const texture of textures) texture.dispose();
     release(root);
     renderer?.dispose();
     renderer?.forceContextLoss();

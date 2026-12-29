@@ -3,7 +3,18 @@ import { isManifest } from "./lod";
 import { modelPrefix, type Element, type Snapshot } from "./store";
 
 export type SurfaceSource =
-  { kind: "agent" | "scan"; rows: Element[] } | { kind: "mesh"; path: string };
+  | { kind: "agent" | "scan"; rows: Element[] }
+  | {
+      kind: "mesh";
+      path: string;
+      photos: Pick<Element, "id" | "pose" | "version">[];
+      max?: number | null;
+    };
+
+export interface CardImage {
+  blob: Blob;
+  weak?: boolean;
+}
 
 export interface CardJob {
   source: SurfaceSource;
@@ -30,13 +41,13 @@ function committed(e: Element) {
  * still have a good textured scan, and an older scan can have just a mesh bundle. */
 export async function cardModel(
   id: string,
-  version: number,
   signal: AbortSignal,
-  draw: (source: SurfaceSource) => Promise<Blob | null>,
+  draw: (source: SurfaceSource) => Promise<CardImage | null>,
 ) {
   const base = sceneBase(id);
   const snapshot = await read<Snapshot>(base + "/snapshot", signal);
-  if (snapshot.scene.id !== id || snapshot.scene.version !== version) return null;
+  if (snapshot.scene.id !== id) return null;
+  const { version } = snapshot.scene;
   const active = snapshot.elements.filter((e) => !e.supersededAt);
   const candidates = [
     { kind: "agent", rows: active.filter(committed) },
@@ -46,24 +57,29 @@ export async function cardModel(
     if (!source.rows.length) continue;
     signal.throwIfAborted();
     const picture = await draw(source).catch(() => null);
-    if (picture?.size) return picture;
+    if (picture?.blob.size) return { ...picture, version };
   }
   signal.throwIfAborted();
   const manifest = await read<unknown>(base + "/lod", signal);
   if (!isManifest(manifest) || manifest.version !== version) return null;
   const level = manifest.mesh.toSorted((a, b) => a.level - b.level)[0];
-  return level ? draw({ kind: "mesh", path: level.path }) : null;
+  if (!level) return null;
+  const photos = active
+    .filter((e) => e.layer === "photo" && e.class === "keyframe")
+    .map(({ id, pose, version }) => ({ id, pose, version }));
+  const picture = await draw({ kind: "mesh", path: level.path, photos, max: manifest.photoMax });
+  return picture ? { ...picture, version } : null;
 }
 
 /** Termination stops any pending downloads and drops textures on cancellation. */
 async function offscreen(job: CardJob, signal: AbortSignal) {
   const worker = new Worker(new URL("./card.worker.ts", import.meta.url), { type: "module" });
   try {
-    return await new Promise<Blob | null | "page">((resolve) => {
+    return await new Promise<CardImage | null | "page">((resolve) => {
       const stop = () => resolve(null);
       signal.addEventListener("abort", stop, { once: true });
       worker.onerror = worker.onmessageerror = () => resolve("page");
-      worker.onmessage = (event: MessageEvent<Blob | null | "page">) => {
+      worker.onmessage = (event: MessageEvent<CardImage | null | "page">) => {
         signal.removeEventListener("abort", stop);
         resolve(event.data);
       };
@@ -76,10 +92,10 @@ async function offscreen(job: CardJob, signal: AbortSignal) {
 
 let useWorker = typeof OffscreenCanvas !== "undefined" && typeof Worker !== "undefined";
 
-export async function renderCard(id: string, version: number, turn: boolean, signal: AbortSignal) {
+export async function renderCard(id: string, turn: boolean, signal: AbortSignal) {
   // An unresponsive endpoint must not hold up every later card.
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
-  return cardModel(id, version, deadline, async (source) => {
+  return cardModel(id, deadline, async (source) => {
     deadline.throwIfAborted();
     const job = { source, base: sceneBase(id), headers: sceneHeaders(), turn };
     if (useWorker) {

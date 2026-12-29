@@ -1,6 +1,6 @@
 import * as T from "three";
 import { expect, test } from "vitest";
-import { pieces, corner } from "./cardFrame";
+import { pieces, corner, openRoof } from "./cardFrame";
 import type { Room } from "./cutaway";
 
 /** A flat square of side `size` metres at `x`, as triangles. */
@@ -53,4 +53,15 @@ test("a detached patch big enough to look like furniture cannot shrink the room"
   const [room, island] = pieces([square(6, 21, 5), square(2, -5, 14)]);
   expect(room!.every(Boolean)).toBe(true);
   expect(island!.some(Boolean)).toBe(false);
+});
+
+test("a short partial room loses the overhead slab even without a floor or walls, but keeps a desk", () => {
+  const box = new T.Box3(new T.Vector3(-2, 0, -1), new T.Vector3(2, 1.4, 1));
+  const scan = { floor: 0, ceiling: 1.39, walls: [] };
+  expect(openRoof(scan, box, [0.2])).toBe(true);
+  const desk = { floor: 0, ceiling: 1.39, walls: [] };
+  expect(openRoof(desk, box, [1.6])).toBe(false);
+  expect(desk.ceiling).toBeNull();
+  const direction = corner([box.min, box.max], scan, true).direction;
+  expect(Math.abs(direction.z)).toBeGreaterThan(Math.abs(direction.x));
 });

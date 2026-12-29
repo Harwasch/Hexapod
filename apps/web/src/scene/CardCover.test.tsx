@@ -33,11 +33,12 @@ test.each([true, false])(
     const draw = ({ kind }: SurfaceSource) => {
       tried.push(kind);
       if (!ok && kind === "agent") return Promise.reject(Error("Missing preview"));
-      return Promise.resolve(picture);
+      return Promise.resolve({ blob: picture });
     };
-    expect(await cardModel(scene.id, scene.version, new AbortController().signal, draw)).toBe(
-      picture,
-    );
+    expect(await cardModel(scene.id, new AbortController().signal, draw)).toEqual({
+      blob: picture,
+      version: 8,
+    });
     expect(tried).toEqual(ok ? ["agent"] : ["agent", "scan"]);
   },
 );
@@ -50,8 +51,8 @@ test("hidden, historical and unpublished objects leave the scan in front", async
     { ...agent, id: "old" },
     { ...agent, provenance: "predicted" },
   ]);
-  const draw = vi.fn(() => Promise.resolve(new Blob(["scan"])));
-  await cardModel(scene.id, 8, new AbortController().signal, draw);
+  const draw = vi.fn(() => Promise.resolve({ blob: new Blob(["scan"]) }));
+  await cardModel(scene.id, new AbortController().signal, draw);
   expect(draw).toHaveBeenCalledWith({ kind: "scan", rows: [scan] });
   expect(draw).toHaveBeenCalledTimes(1);
 });
@@ -69,11 +70,55 @@ test.each([true, false])(
   },
 );
 
-test("a snapshot that advanced past the list version cannot populate the older cache entry", async () => {
-  mockSnapshot([agent, scan]);
-  const draw = vi.fn();
-  expect(await cardModel(scene.id, 7, new AbortController().signal, draw)).toBeNull();
-  expect(draw).not.toHaveBeenCalled();
+test("a newer snapshot is drawn and saved at its own revision", async () => {
+  mockSnapshot([agent]);
+  const draw = vi.fn(() => Promise.resolve({ blob: new Blob(["model"]) }));
+  expect(await cardModel(scene.id, new AbortController().signal, draw)).toMatchObject({
+    version: 8,
+  });
+  expect(draw).toHaveBeenCalledOnce();
+  expect(await cardModel("other", new AbortController().signal, draw)).toBeNull();
+  expect(draw).toHaveBeenCalledOnce();
+});
+
+test("recording freezes the picture through polls and until the stopped version is ready", async () => {
+  let finish!: (response: Response) => void;
+  const fetcher = vi.fn((url: string) => {
+    if (url.endsWith("/snapshot"))
+      return new Promise<Response>((resolve) => {
+        finish = resolve;
+      });
+    return Promise.resolve(
+      url.endsWith("/lod") ? Response.json({ version: 12, mesh: [] }) : new Response("photo"),
+    );
+  });
+  vi.stubGlobal("fetch", fetcher);
+  let n = 0;
+  vi.stubGlobal("URL", { createObjectURL: () => "blob:" + String(++n), revokeObjectURL: vi.fn() });
+  const cover = (version: number, recording: boolean) => (
+    <CardCover
+      scene={{
+        ...scene,
+        version,
+        thumbnailVersion: version + 1,
+        scanId: "scan",
+        stoppedAt: recording ? null : scene.createdAt,
+      }}
+    />
+  );
+  const { container, rerender } = render(cover(0, false));
+  const photo = () => container.querySelector("img");
+  await waitFor(() => expect(photo()).toHaveAttribute("src", "blob:1"));
+  for (const v of [1, 4, 9, 11]) rerender(cover(v, true));
+  expect(fetcher).toHaveBeenCalledOnce();
+  rerender(cover(12, false));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+  expect(photo()).toHaveAttribute("src", "blob:1");
+  expect(container.querySelector(".loading")).toBeNull();
+  finish(Response.json({ scene: { ...scene, version: 12 }, elements: [] }));
+  await waitFor(() => expect(photo()).toHaveAttribute("src", "blob:2"));
+  rerender(<CardCover scene={{ ...scene, id: "other", version: 0 }} />);
+  expect(photo()).toBeNull();
 });
 
 test("an undecodable cached model falls through to the photo and then the icon", async () => {
@@ -82,7 +127,9 @@ test("an undecodable cached model falls through to the photo and then the icon",
     open: () =>
       Promise.resolve({
         match: () =>
-          Promise.resolve(new Response("broken", { headers: { "x-version": "8-still" } })),
+          Promise.resolve(
+            new Response("broken", { headers: { "x-version": "8", "x-format": "still-2" } }),
+          ),
         delete: discard,
       }),
     delete: () => Promise.resolve(true),
@@ -97,4 +144,90 @@ test("an undecodable cached model falls through to the photo and then the icon",
   expect(revoke).toHaveBeenCalledWith("blob:broken");
   fireEvent.error(container.querySelector("img")!);
   expect(container.querySelector(".scene-cover svg")).not.toBeNull();
+});
+test("a poorly coloured scan yields to the photo and survives an unavailable photo", async () => {
+  vi.stubGlobal("caches", {
+    open: () =>
+      Promise.resolve({
+        match: () =>
+          Promise.resolve(
+            new Response("mesh", {
+              headers: { "x-version": "8", "x-format": "still-2", "x-weak": "1" },
+            }),
+          ),
+      }),
+    delete: () => Promise.resolve(true),
+  });
+  vi.stubGlobal("URL", { createObjectURL: () => "blob:mesh", revokeObjectURL: vi.fn() });
+  const { container } = render(<CardCover scene={scene} fallback="/loft.jpg" />);
+  await waitFor(() => expect(container.querySelector("img")).toHaveAttribute("src", "/loft.jpg"));
+  fireEvent.error(container.querySelector("img")!);
+  expect(container.querySelector("img")).toHaveAttribute("src", "blob:mesh");
+});
+
+test("opening a recording skips snapshots across polls and draws once on stop", async () => {
+  mockSnapshot([]);
+  const cover = (version: number, recording = true) => (
+    <CardCover
+      scene={{ ...scene, version, scanId: "visit", stoppedAt: recording ? null : scene.createdAt }}
+    />
+  );
+  const { container, rerender } = render(cover(1));
+  await waitFor(() => expect(container.querySelector(".loading")).toBeNull());
+  for (const version of [2, 3, 4, 7]) rerender(cover(version));
+  expect(fetch).not.toHaveBeenCalled();
+  rerender(cover(8, false));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  expect(
+    vi
+      .mocked(fetch)
+      .mock.calls.filter(([url]) => typeof url === "string" && url.endsWith("/snapshot")),
+  ).toHaveLength(1);
+});
+
+test("an old model stays visible through recording and decoding its replacement", async () => {
+  let revision = 8;
+  const match = vi.fn(() =>
+    Promise.resolve(
+      new Response("model", { headers: { "x-version": String(revision), "x-format": "still-2" } }),
+    ),
+  );
+  vi.stubGlobal("caches", {
+    open: () => Promise.resolve({ match }),
+    delete: () => Promise.resolve(true),
+  });
+  const revoke = vi.fn();
+  vi.stubGlobal("URL", {
+    createObjectURL: () => "blob:" + String(revision),
+    revokeObjectURL: revoke,
+  });
+  let finish!: () => void;
+  const decode = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  vi.stubGlobal(
+    "Image",
+    class {
+      decode = decode;
+    },
+  );
+  const { container, rerender, unmount } = render(<CardCover scene={scene} />);
+  const img = () => container.querySelector("img");
+  await waitFor(() => expect(img()).toHaveAttribute("src", "blob:8"));
+  for (const version of [9, 12, 14])
+    rerender(<CardCover scene={{ ...scene, version, scanId: "live", stoppedAt: null }} />);
+  expect(match).toHaveBeenCalledOnce();
+  revision = 15;
+  rerender(<CardCover scene={{ ...scene, version: revision }} />);
+  await waitFor(() => expect(decode).toHaveBeenCalledOnce());
+  expect(img()).toHaveAttribute("src", "blob:8");
+  expect(revoke).not.toHaveBeenCalled();
+  finish();
+  await waitFor(() => expect(img()).toHaveAttribute("src", "blob:15"));
+  expect(revoke).toHaveBeenCalledWith("blob:8");
+  unmount();
+  expect(revoke).toHaveBeenCalledWith("blob:15");
 });
