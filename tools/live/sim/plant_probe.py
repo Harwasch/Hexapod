@@ -18,7 +18,7 @@ def probe(index: int, prior: bool) -> dict:
     frames, truth, samples = load(f"plant-{index}")
     selection = shortlist({i: describe(f.rgb) for i, f in enumerate(frames)}, samples[0])
     views = [v for i in selection if (v := automatic.reference(frames[i], robust_depth=True))]
-    trials = []
+    trials: list[tuple[str, np.ndarray, float]] = []
 
     def observe(gate: str, **values: float) -> None:
         record(gate, **values)

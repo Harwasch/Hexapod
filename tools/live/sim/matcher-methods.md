@@ -81,3 +81,25 @@ and strict model state validation.
 | [aliked-n16.pth](https://raw.githubusercontent.com/Shiaoming/ALIKED/683d7c65197395c0b3f01ebe76e1084a27e73a65/models/aliked-n16.pth) | 5be8704840ed662d9d8c561bf7279c222092674e7eb05fd0feab94899e9d82f2 |
 | [sift_lightglue.pth](https://github.com/cvg/LightGlue/releases/download/v0.1_arxiv/sift_lightglue.pth)                              | 5b52b8d9982d43532dc042606b346bb9594c9f5a4bd6f64362c63866287b4ac0 |
 | [aliked_lightglue.pth](https://github.com/cvg/LightGlue/releases/download/v0.1_arxiv/aliked_lightglue.pth)                          | d975e965b105311a6143194852297dff4f02aea5cc2e10cecfed966ca0e22503 |
+
+## XFeat controls
+
+Use uncompressed xyz images 15, 34 and 53. Extract from the central 360
+rows in grayscale with no overlays or mask. Each self-match returned
+1,800/1,800 identical indices. Use an affine translation by (7, 5) with
+zero border. Within two pixels of this translation, the reciprocal
+matches at cosine 0.82 gave 1,026/1,316, 1,002/1,306 and 1,052/1,335.
+Then use the native-depth reference from the full image and the same
+crop as query. Counts within five pixels of the pose projection were
+822/854, 820/863 and 903/945. Advancing the query 19 frames gave
+275/733, 457/727 and 331/562. These controls exercise network output
+order, pixel sampling, lifting and reciprocal matching. The scale issue
+appears on the larger change of focal length between phone and wall camera.
+
+For other fixed cameras the worker would need device-specific overlay
+handling, field of view and crop information, a supported distortion
+model and tests covering optical zoom, night optics and stationary-view
+detection. Wide and narrow inputs can need different feature scales.
+Any model still needs calibrated metric references, overlap at several
+depths and independent confirmation. This experiment does not change
+which cameras get Tapo handling.
