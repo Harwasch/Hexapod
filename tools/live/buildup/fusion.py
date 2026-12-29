@@ -12,6 +12,7 @@ from __future__ import annotations
 import ctypes as ct
 import functools
 import math
+import struct
 import subprocess
 import tempfile
 import threading
@@ -22,6 +23,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
+
+from protocol import Packet
 
 # Only near, high-confidence returns are allowed to change trusted voxels.
 # Smooth medium-confidence repeatability drops to about half past 2.5 m.
@@ -64,6 +67,7 @@ def _native() -> ct.CDLL:
     lib.destroy_volume.argtypes = [ptr]
     lib.destroy_volume.restype = None
     lib.integrate_volume.argtypes = [ptr, ptr, ptr, ptr, ct.c_int, ct.c_int, ct.c_float]
+    lib.fill_volume.argtypes = [ptr, ct.c_uint64, ptr, ct.c_int]
     lib.next_mesh.argtypes = [ptr, ptr, ptr, ptr]
     return lib
 
@@ -143,7 +147,8 @@ class Fusion:
     """Keep one instance per scene. Stop allocating new bricks at the memory cap.
 
     The volume holds at most 1 GiB of samples and two million packet records,
-    including pending keys. See Volume::capacity. Returned arrays belong to
+    including pending keys, plus at most 96 MiB for mesh candidates.
+    See Volume::capacity. Returned arrays belong to
     the caller. Drain in batches to bound caller memory.
     """
 
@@ -213,6 +218,27 @@ class Fusion:
                     RuntimeWarning,
                     stacklevel=2,
                 )
+
+    def fill(self, data: bytes) -> None:
+        """A full v1 phone batch. A serial identifies a slot, never a surface."""
+        if len(data) >= 15 * 1024:
+            return
+        try:
+            packet = Packet.decode(data)
+        except (ValueError, struct.error):
+            return
+        if packet.kind not in ("add", "update") or not 0 < len(packet.indices) <= 900:
+            return
+        xyz = np.asarray(packet.values, dtype=np.float32).reshape(-1, 3)
+        if not np.all(np.abs(xyz) <= 2000):
+            return
+        triangles = xyz[np.asarray(packet.indices)]
+        with self._lock:
+            status = self._lib.fill_volume(
+                self._handle, packet.ms, triangles.ctypes.data, len(triangles) // 3
+            )
+            if status < 0:
+                raise MemoryError
 
     def dirty(self, limit: int) -> list[Mesh]:
         info = (ct.c_int * 5)()

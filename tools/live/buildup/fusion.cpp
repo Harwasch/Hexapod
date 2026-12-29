@@ -37,28 +37,75 @@ void each(Key lo, Key hi, F f) {
             for (int x = lo[0]; x <= hi[0]; ++x) f(Key{x, y, z});
 }
 
+constexpr int8_t cleared = -128;
 struct Sample {
     float sdf = 0, weight = 0;
     // Zero means unknown. Show two units of evidence and keep the display
     // value until the accumulated field moves by 1/8 voxel. This prevents
     // sub-pixel jitter from retransmitting every packet on a flat wall.
     int16_t display = 0;
-    bool trusted = false;
+    bool trusted : 1;
+    bool through : 1;
+    // Spare byte. A confirmed hole gets a fallback, in 1/32 voxels. Its
+    // first depth hit replaces the phone distance immediately, even before
+    // normal publication weight. Never feed this back into sdf or weight.
+    int8_t fill = 0;
 
-    bool refresh() {
+    Sample() : trusted(false), through(false) {}
+
+    bool assisted() const { return fill && fill != cleared; }
+
+    void use_depth() {
+        int level = int(std::round(sdf * 32));
+        fill = int8_t(level ? level : 1);
+    }
+
+    int value() const {
+        return display ? display : (assisted() ? 8*fill : 0);
+    }
+
+    void refresh() {
         if (weight < 2) {
-            bool changed = display != 0;
             display = 0;
-            return changed;
+            return;
         }
-        if (display && std::abs(sdf * 256 - display) < 32) return false;
+        if (display && std::abs(sdf * 256 - display) < 32) return;
         int level = int(std::round(sdf * 16)) * 16;
         display = level ? level : 1;
-        return true;
+    }
+};
+
+static_assert(sizeof(Sample) == 12); // keep the depth-only volume capacity
+
+struct Probe {
+    uint32_t stamp;
+    int8_t level;
+    uint8_t distance;
+
+    bool repeat(uint32_t now, float offset, float dist) {
+        // Only differences within a scan matter. Keep the nearest face
+        // from one send interval, never count an old or duplicate packet.
+        uint32_t age = now - stamp;
+        if (level && age > UINT32_MAX/2) return false;
+        int value = int(std::round(offset*32));
+        if (!value) value = 1;
+        uint8_t range = uint8_t(dist*255);
+        if (level && age < 100) {
+            if (range < distance) {
+                distance = range;
+                level = int8_t(value);
+            }
+            return false;
+        }
+        // Many seconds can pass before a busy phone revisits this column.
+        bool match = level && age <= 120000 && std::abs(value-level) <= 24;
+        *this = {now, int8_t(value), range};
+        return match;
     }
 };
 
 struct Brick {
+    std::vector<Probe> probes;
     std::vector<Sample> samples;
 };
 
@@ -148,7 +195,7 @@ uint64_t fingerprint(const unsigned char *p, size_t n, uint64_t h) {
 struct Volume {
     float voxel;
     int block;
-    size_t capacity;
+    size_t capacity, patch_limit, patches = 0;
     std::unordered_map<Key, Brick, Hash> bricks;
     std::unordered_map<Key, State, Hash> packets;
     std::deque<Key> pending;
@@ -158,6 +205,9 @@ struct Volume {
         // 1 GiB samples; also cap the conservative number of packet records
         // (including the halo touched by each brick) at two million.
         size_t span = (b + 2 + 2*(side-1)) / side;
+        // Lazy candidate storage, capped separately. Mesh cannot consume
+        // a brick allocation or displace depth, even at capacity.
+        patch_limit = (96UL<<20)/(sizeof(Probe)*b*b*b);
         capacity = std::min((1UL<<30)/(sizeof(Sample)*b*b*b), 2000000UL/(span*span*span));
     }
 
@@ -175,6 +225,122 @@ struct Volume {
             hi[d] = divide(hi[d]+1, side);
         }
         each(lo, hi, [&](Key key) { enqueue(key, packets[key]); });
+    }
+
+    Brick *lookup(Key p, int &index) {
+        int b = block;
+        Key key{divide(p[0], b), divide(p[1], b), divide(p[2], b)};
+        auto it = bricks.find(key);
+        if (it == bricks.end() || it->second.samples.empty()) return nullptr;
+        index = p[0]-key[0]*b + b*(p[1]-key[1]*b + b*(p[2]-key[2]*b));
+        return &it->second;
+    }
+
+    Sample *at(Key p) {
+        int index;
+        Brick *brick = lookup(p, index);
+        return brick ? &brick->samples[index] : nullptr;
+    }
+
+    // ARKit is Y-up. Look for the upward slope of the measured distance
+    // field at this height. Only depth votes count, never earlier fill.
+    // Accept a one-cell rim, or a gap bounded on six of eight sides with
+    // high confidence on at least two. Search out to one sent block.
+    bool supported(Key q, float &offset) {
+        int sides = 0, trusted = 0, nearest = 3;
+        float sum = 0;
+        int count = 0;
+        for (int z = -1; z <= 1; ++z) for (int x = -1; x <= 1; ++x) {
+            if (!x && !z) continue;
+            bool found = false;
+            for (int i = 1; i <= 2*side; ++i) {
+                Key p{q[0]+x*i, q[1], q[2]+z*i};
+                const Sample *s = at(p);
+                if (!s || s->weight < .125f) continue;
+                int step = s->sdf > 0 ? -1 : 1;
+                p[1] += step;
+                const Sample *r = at(p);
+                if (!r || !r->weight) continue;
+                float slope = (r->sdf-s->sdf)*step;
+                if (slope < .65f) continue;
+                if (!found) ++sides;
+                found = true;
+                if (!s->trusted) continue;
+                ++trusted;
+                if (i <= 2 && i <= nearest && s->display && r->display && r->trusted) {
+                    if (nearest > i) {
+                        nearest = i;
+                        count = 0;
+                        sum = 0;
+                    }
+                    sum += std::clamp(s->sdf/slope, -2.f, 2.f);
+                    ++count;
+                }
+                break;
+            }
+        }
+        // Ease the last two columns into the rim. Depth vertices are fixed.
+        if (count) offset += (sum/count-offset)*((3-nearest)/3.f);
+        return nearest == 1 || (sides >= 6 && trusted >= 2);
+    }
+
+    void column(Key q, uint32_t stamp, float offset, float dist) {
+        int j;
+        Brick *brick = lookup(q, j);
+        if (!brick || brick->samples[j].fill || brick->samples[j].display) return;
+        if (brick->probes.empty()) {
+            if (patches >= patch_limit) return;
+            brick->probes.resize(block*block*block);
+            ++patches;
+        }
+        if (!brick->probes[j].repeat(stamp, offset, dist) || !supported(q, offset)) return;
+        // Give the crossing the same three-voxel band as depth, so a
+        // first hit can take over in an adjacent cell without a blank
+        // frame. Existing samples keep their own distances, even weak ones.
+        for (int dy = -3; dy <= 3; ++dy) {
+            Key p{q[0], q[1]+dy, q[2]};
+            Sample *s = at(p);
+            if (!s || s->fill || s->display) continue;
+            if (s->weight) {
+                s->use_depth();
+            } else {
+                int value = int(std::round((offset+dy)*32));
+                s->fill = int8_t(std::clamp(value ? value : 1, -127, 127));
+            }
+            changed(p, p);
+        }
+    }
+
+    // Only upward faces (floor and seating). Project each small face
+    // onto nearby grid columns. A one-voxel footprint keeps work bounded
+    // regardless of the coordinates sent. Never store triangles or ids.
+    void fill(uint64_t ms, const float *faces, int count) {
+        for (int i = 0; i < count; ++i, faces += 9) {
+            Point center, a, c, normal;
+            for (int d = 0; d < 3; ++d) {
+                center[d] = (faces[d]+faces[3+d]+faces[6+d])/(3*voxel);
+                a[d] = (faces[3+d]-faces[d])/voxel;
+                c[d] = (faces[6+d]-faces[d])/voxel;
+            }
+            float length2 = 0, size = 0;
+            for (int d = 0; d < 3; ++d) {
+                int u = (d+1)%3, v = (d+2)%3;
+                normal[d] = a[u]*c[v]-a[v]*c[u];
+                length2 += normal[d]*normal[d];
+                size += a[d]*a[d]+c[d]*c[d];
+            }
+            if (length2 < 1e-8f || size > 16 || normal[1] < .5f*std::sqrt(length2)) continue;
+            Key lo{int(std::ceil(center[0]-1)), 0, int(std::ceil(center[2]-1))};
+            Key hi{int(std::floor(center[0]+1)), 0, int(std::floor(center[2]+1))};
+            each(lo, hi, [&](Key q) {
+                float x = q[0]-center[0], z = q[2]-center[2];
+                float dist = x*x + z*z;
+                if (dist > 1) return;
+                float height = center[1] - (x*normal[0] + z*normal[2])/normal[1];
+                q[1] = int(std::round(height));
+                column(q, uint32_t(ms), q[1]-height, dist);
+            });
+        }
     }
 
     void integrate(const float *camera, const float *depth, const float *strength,
@@ -260,8 +426,18 @@ struct Volume {
                     Sample &s = data[(k*b+j)*b+i];
                     if (s.trusted && !trusted) continue;
                     float vote = trusted ? weight : std::min(.49f, weight*gain);
+                    bool replacing = s.assisted();
+                    int before = s.value();
                     if (sdf > band) {
-                        if (!s.weight) continue;
+                        // Require the viewer's clear line of sight for phone
+                        // evidence (bench/rebuild.py). Remember it even when
+                        // a delayed batch is on its way. Provisional rays
+                        // must see through twice without an intervening hit.
+                        bool past = sdf*voxel > std::max(.15f, .08f*z);
+                        bool clear = past && (trusted || s.through);
+                        s.through = past;
+                        if (clear) s.fill = cleared;
+                        if (!s.weight && !(replacing && clear)) continue;
                         float carve = trusted ? 2*weight : .5f*vote;
                         s.weight = trusted && !s.trusted ? 0 : std::max(0.f, s.weight-carve);
                     } else if (!trusted && s.weight && std::abs(sdf-s.sdf) * voxel > .05f) {
@@ -272,8 +448,18 @@ struct Volume {
                         s.sdf += (sdf-s.sdf)*(vote/(s.weight+vote));
                         s.weight = std::min(8.f, s.weight+vote);
                     }
+                    if (sdf <= band) {
+                        s.through = false;
+                        // A real hit after free space has its own distance.
+                        if (s.weight && s.fill == cleared) s.fill = 0;
+                        if (replacing && s.weight) s.use_depth();
+                    }
+                    // Cancellation must not let the phone overwrite a
+                    // previous hit. Keep its last measured fallback if any.
+                    if (!s.weight && !replacing) s.fill = cleared;
                     s.trusted = trusted && s.weight > 0;
-                    if (!s.refresh()) continue;
+                    s.refresh();
+                    if (before == s.value()) continue;
                     Key q{origin[0]+i, origin[1]+j, origin[2]+k};
                     for (int d = 0; d < 3; ++d) {
                         low[d] = std::min(low[d], q[d]);
@@ -304,7 +490,7 @@ struct Volume {
             }
             each(begin, end, [&](Key q) {
                 int i = q[0]+offset[0]+block*(q[1]+offset[1]+block*(q[2]+offset[2]));
-                int value = it->second.samples[i].display;
+                int value = it->second.samples[i].value();
                 net.field[q[0]+halo*(q[1]+halo*q[2])] = value;
                 pos |= value > 0;
                 neg |= value < 0;
@@ -471,6 +657,9 @@ int integrate_volume(Volume *v, float *camera, float *depth, float *strength,
         v->integrate(camera, depth, strength, w, h, weight);
         return v->bricks.size() == v->capacity;
     } catch (...) { return -1; }
+}
+int fill_volume(Volume *v, uint64_t stamp, const float *faces, int count) noexcept {
+    try { v->fill(stamp, faces, count); return 0; } catch (...) { return -1; }
 }
 int next_mesh(Volume *v, int *info, float *vertices, uint16_t *faces) noexcept {
     try { return v->next(info, vertices, faces); } catch (...) { return -1; }

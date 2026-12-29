@@ -532,3 +532,213 @@ def test_provisional_replay_preserves_medium_and_splits_reach(tmp_path, capsys):
     )
     bench.run(tmp_path)
     assert "0/6 over" in capsys.readouterr().out
+
+
+# A horizontal panel cut from a single face list, observed looking straight down.
+DOWN = (-np.sqrt(0.5), 0, 0, np.sqrt(0.5))
+
+
+def panel(stamp, y=-1.8, x=0.0, key=1):
+    v = [(x + i * 0.03, y, -j * 0.03) for j in range(-5, 6) for i in range(-6, 7)]
+    faces = []
+    for j in range(10):
+        for i in range(12):
+            a = i + 13 * j
+            faces.extend([a, a + 1, a + 14, a, a + 14, a + 13])
+    return Packet("update", stamp, tuple(np.ravel(v)), key, indices=tuple(faces)).encode()
+
+
+def floor_look(volume, mm=1800, *, hole=False, x=0.0, high=True):
+    grid = np.full((96, 128), mm, np.uint16)
+    if hole:
+        grid[36:60, 50:78] = 0
+    volume.integrate(
+        (x, 0, 0, *DOWN), (2, 8 / 3, 0.5, 0.5), grid, sure=np.full_like(grid, high, bool)
+    )
+
+
+def points(scene, x=0.0):
+    xyz = np.concatenate([v[f].reshape(-1, 3) for v, f in scene.values()])
+    return xyz[(abs(xyz[:, 0] - x) < 0.045) & (abs(xyz[:, 2]) < 0.03)]
+
+
+def test_fill_needs_repeat_in_space_not_a_batch_number():
+    volume = Fusion()
+    scene = {}
+    for _ in range(2):
+        floor_look(volume, hole=True)
+        floor_look(volume, hole=True, x=1)
+    drain(volume, scene)
+    assert not len(points(scene)) and not len(points(scene, 1))
+    volume.fill(panel(100))
+    volume.fill(panel(100, key=2))  # Same observation, overlapping cut.
+    volume.fill(panel(500, x=1))
+    assert not volume.dirty(1)
+    volume.fill(panel(900, x=1, key=3))
+    drain(volume, scene)
+    assert not len(points(scene)) and len(points(scene, 1))
+    volume.fill(panel(1200, x=2, key=3))
+    volume.fill(Packet("remove", 1400, anchor=3).encode())
+    assert not drain(volume, scene)  # A recut or merge cannot reopen the hole.
+
+
+@pytest.mark.parametrize("high", [True, False])
+def test_first_depth_replaces_fill_without_a_hole_and_carving_sticks(high):
+    volume = Fusion()
+    scene = {}
+    for _ in range(2):
+        floor_look(volume, hole=True)
+    drain(volume, scene)
+    assert not len(points(scene))
+    for stamp in (100, 500):
+        volume.fill(panel(stamp))
+    drain(volume, scene)
+    assert len(points(scene))
+    floor_look(volume, 1770, high=high)
+    drain(volume, scene)
+    centre = points(scene)
+    assert len(centre) and np.all(abs(centre[:, 1] + 1.77) < 0.003)
+    for stamp in (1000, 1500):
+        volume.fill(panel(stamp))
+    assert not drain(volume, scene)
+    for _ in range(3):
+        floor_look(volume, 2400)
+    drain(volume, scene)
+    for stamp in (2000, 2500):
+        volume.fill(panel(stamp))
+    drain(volume, scene)
+    assert np.all(points(scene)[:, 1] < -2.3)
+
+
+@pytest.mark.parametrize("height", [-1.805, -1.835])
+def test_fill_extends_depth_with_a_single_welded_surface(height):
+    from bench.surface import join, loose
+
+    volume = Fusion(block=11)
+    for _ in range(3):
+        floor_look(volume, 1785, hole=True)
+    scene = {}
+    drain(volume, scene)
+    assert not len(points(scene))
+    original = {tuple(p) for v, f in scene.values() for p in v[f].reshape(-1, 3)}
+    for stamp in (100, 500):
+        volume.fill(panel(stamp, y=height))
+    drain(volume, scene)
+    xyz, faces = join(scene.values())
+    assert original <= set(map(tuple, xyz[faces].reshape(-1, 3)))
+    assert len(points(scene))
+    assert loose((xyz, faces))[0] == 0
+    # Exactly one layer. No vertical step or coincident second sheet at the join.
+    a, b, c = xyz[faces].transpose(1, 0, 2)
+    # The transition must ramp over adjacent cells, not form a cliff.
+    normals = np.cross(b - a, c - a)
+    assert (normals[:, 1] > np.linalg.norm(normals[:, [0, 2]], axis=1)).all()
+
+
+def test_mesh_cannot_change_an_existing_depth_surface_or_the_no_mesh_path():
+    baseline, candidate = Fusion(), Fusion()
+    for volume in (baseline, candidate):
+        for _ in range(2):
+            floor_look(volume)
+    for stamp in (100, 500):
+        candidate.fill(panel(stamp, y=-1.84))
+    expected, actual = {}, {}
+    drain(baseline, expected)
+    drain(candidate, actual)
+    assert actual.keys() == expected.keys()
+    for key, mesh in actual.items():
+        for a, b in zip(mesh, expected[key], strict=True):
+            assert np.array_equal(a, b)
+
+
+def test_only_repeated_mesh_inside_a_depth_gap_can_add_geometry():
+    volume = Fusion()
+    # No measured surroundings. Neither an unsupported island nor an old
+    # retransmission is a gap in the observed surface.
+    for stamp in (100, 500):
+        volume.fill(panel(stamp))
+    assert not volume.dirty(1)
+    for _ in range(2):
+        floor_look(volume, hole=True)
+    scene = {}
+    drain(volume, scene)
+    volume.fill(panel(1000))
+    volume.fill(panel(900))
+    assert not drain(volume, scene)
+    assert not len(points(scene))
+
+
+@pytest.mark.parametrize("depth", [1740, 1860])
+def test_first_look_keeps_a_filled_gap_when_the_crossing_changes_cells(depth):
+    volume = Fusion()
+    for _ in range(2):
+        floor_look(volume, hole=True)
+    scene = {}
+    for stamp in (100, 500):
+        volume.fill(panel(stamp))
+    drain(volume, scene)
+    assert len(points(scene))
+    floor_look(volume, depth)
+    drain(volume, scene)
+    centre = points(scene)
+    assert len(centre) and np.all(abs(centre[:, 1] + depth * 0.001) < 0.003)
+
+
+def test_provisional_free_space_can_also_carve_phone_only_fill():
+    volume = Fusion()
+    for _ in range(2):
+        floor_look(volume, hole=True)
+    scene = {}
+    for stamp in (100, 500):
+        volume.fill(panel(stamp))
+    drain(volume, scene)
+    assert len(points(scene))
+    for _ in range(30):
+        floor_look(volume, 2400, high=False)
+    drain(volume, scene)
+    assert len(points(scene)) and np.all(points(scene)[:, 1] < -2.3)
+
+
+def test_late_batch_cannot_turn_a_retransmission_into_a_second_vote():
+    volume = Fusion()
+    for _ in range(2):
+        floor_look(volume, hole=True)
+    drain(volume, {})
+    for stamp in (1000, 300, 1000):
+        volume.fill(panel(stamp))
+    assert not volume.dirty(1)
+
+
+def test_bad_batches_and_unconfirmed_cuts_cannot_seed_fill():
+    volume = Fusion()
+    for _ in range(2):
+        floor_look(volume, hole=True)
+    scene = {}
+    drain(volume, scene)
+    for data in (
+        b"",
+        panel(100)[:-1],
+        panel(100, y=np.nan),
+        panel(100, x=np.inf),
+        panel(100) + bytes(15000),
+        Packet("pose", 100, POSE).encode(),
+        Packet("remove", 100, anchor=1).encode(),
+    ):
+        volume.fill(data)
+    volume.fill(panel(500))
+    assert not drain(volume, scene)
+
+
+def test_a_single_depth_before_repeat_keeps_its_distance():
+    volume = Fusion()
+    for _ in range(2):
+        floor_look(volume, hole=True)
+    floor_look(volume, 1770, high=False)
+    scene = {}
+    drain(volume, scene)
+    assert not len(points(scene))
+    volume.fill(panel(100))
+    volume.fill(panel(500))
+    drain(volume, scene)
+    centre = points(scene)
+    assert len(centre) and np.all(abs(centre[:, 1] + 1.77) < 0.003)
