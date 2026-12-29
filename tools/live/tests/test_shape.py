@@ -336,3 +336,32 @@ async def test_no_phone_batches_keeps_depth_only_work() -> None:
     s.depth("phone", cam, depth(123))
     await s.finish("phone", cam)
     assert len(volume.frames) == 1 and not volume.batches
+
+
+async def test_fill_bench_replays_fine_depth_and_mesh_together(tmp_path) -> None:
+    from bench import fill_bench, rough, scan, shape_bench, surface
+    from bench.provisional_bench import message as sampled
+    from bench.room import bundle
+
+    bundle(tmp_path)
+    log = scan.frames(tmp_path)
+    batch = (tmp_path / "previews" / "1").read_bytes()
+    stream = [(0.1, batch)]
+    replay = fill_bench.replay(log, stream)
+    mesh = surface.join(replay.parts.values())
+    scores = fill_bench.score(mesh, *rough.reference(log))
+    assert len(replay.times) == 6 and 0 < scores[0] <= 1 and 0 <= scores[3] < 1
+    mm, sure, *_ = sampled(log[0])
+    look = fine(shape_bench.encode(log[0], 0))
+    assert look and look.sure is not None
+    assert np.array_equal(look.depth, mm) and np.array_equal(look.sure, sure)
+
+    class Measured(Fusion):
+        def fill(self, data: bytes) -> None:
+            received.append(data)
+            super().fill(data)
+
+    received: list[bytes] = []
+    traffic = await shape_bench.measure(log, Measured, stream)
+    assert received == [batch]
+    assert traffic.buckets.total() >= traffic.live.total() > 0

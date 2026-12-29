@@ -299,6 +299,14 @@ def test_snapshot_rebuild_uses_scene_bounds_and_one_visit(tmp_path):
     assert events[0][-1] == 22 + 12 * len(v) + 6 * len(f)
     assert residual[0] < 1e-6 and pose[0] == 1
 
+    from bench.fill_bench import batches
+
+    ((elapsed, data),) = batches(tmp_path, snapshot)
+    packet = Packet.decode(data)
+    assert elapsed == 1 and packet.kind == "add"
+    assert np.array_equal(np.reshape(packet.values, (-1, 3)), v)
+    assert np.array_equal(np.reshape(packet.indices, (-1, 3)), f)
+
 
 def test_agreement_needs_two_translated_views_and_high_confidence(tmp_path):
     from bench import agreement, room, scan
