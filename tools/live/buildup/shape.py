@@ -37,7 +37,12 @@ TICK = 0.15
 AGAIN = 0.4
 SLOWER = 1.6
 LONGEST = 4.0
-#: Blocks sent at once: about 200 KB, well inside a second of a slow link.
+#: The volume's own blocks per side of one sent block: 36 cm at 3 cm voxels. Fewer things to
+#: draw and to store. One with too much in it goes as its parts.
+SIDE = 2
+#: LiveKit's reliable lane carries 15 KiB, envelope included.
+MOST = 15 * 1024 - 256
+#: Blocks sent at once: about 100 KB, well inside a second of a slow link.
 BLOCKS = 24
 #: A pose travels on the lossy lane: how long its depth waits for it, ms.
 PATIENCE = 250
@@ -72,6 +77,24 @@ def anchor(block: Coords) -> int:
     return x << 21 | y << 11 | z
 
 
+def joined(meshes: list[Mesh]) -> Mesh:
+    """One mesh of several that share the vertices along their seams."""
+    if not meshes:
+        return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.int64)
+    vertices = np.concatenate([v for v, _ in meshes])
+    starts = np.cumsum([0, *(len(v) for v, _ in meshes[:-1])])
+    triangles = np.concatenate(
+        [
+            np.asarray(t, dtype=np.int64) + start
+            for (_, t), start in zip(meshes, starts, strict=True)
+        ]
+    )
+    _, first, back = np.unique(
+        np.round(vertices * 1e4).astype(np.int64), axis=0, return_index=True, return_inverse=True
+    )
+    return vertices[first], back.reshape(-1)[triangles]
+
+
 def envelope(sensor: str, data: bytes) -> bytes:
     """Viewers take it from a worker only, for the sensor it names."""
     name = sensor.encode()
@@ -85,11 +108,13 @@ class Subject:
         default_factory=lambda: deque(maxlen=WAITING)
     )
     last: int = 0
-    # Changed blocks not sent yet, oldest change first, and when and how often each was sent.
-    changed: OrderedDict[Coords, Mesh] = field(default_factory=OrderedDict)
+    # What the volume holds now, by sent block and then by its own block.
+    parts: dict[Coords, dict[Coords, Mesh]] = field(default_factory=dict)
+    # Sent blocks with changes, oldest first, and when and how often each was sent.
+    changed: OrderedDict[Coords, None] = field(default_factory=OrderedDict)
     sent: dict[Coords, tuple[float, int]] = field(default_factory=dict)
-    # Blocks that hold surface on screen now.
-    shown: set[Coords] = field(default_factory=set)
+    # The anchors on screen now, by sent block.
+    shown: dict[Coords, set[int]] = field(default_factory=dict)
     frames: int = 0
     spent: float = 0.0
     # When its phone dropped out, monotonic.
@@ -183,19 +208,26 @@ class Shapes:
         subject = self.subjects[sensor]
         frames = self.ready(subject, camera)
         for block, mesh in await asyncio.to_thread(self.work, subject, frames, final):
-            subject.changed[block] = mesh  # Keeps its turn when it changed before.
+            whole = (block[0] // SIDE, block[1] // SIDE, block[2] // SIDE)
+            parts = subject.parts.setdefault(whole, {})
+            if len(mesh[1]):
+                parts[block] = mesh
+            else:
+                parts.pop(block, None)
+            subject.changed.setdefault(whole)  # Keeps its turn when it changed before.
         now = time.monotonic()
         due = [block for block in subject.changed if final or self.rested(subject, block, now)]
         # What is not on screen yet comes first.
         due.sort(key=lambda block: block in subject.shown)
         for block in due if final else due[:BLOCKS]:
-            vertices, triangles = subject.changed.pop(block)
-            data = self.packet(subject, block, vertices, triangles)
-            if data is None:
-                continue
-            subject.sent[block] = (now, subject.sent.get(block, (now, 0))[1] + 1)
-            self.archive.offer(sensor, data)
-            await self.send(envelope(sensor, data))
+            subject.changed.pop(block)
+            packets = self.packets(subject, block)
+            if packets:
+                subject.sent[block] = (now, subject.sent.get(block, (now, 0))[1] + 1)
+            for packet in packets:
+                data = packet.encode()
+                self.archive.offer(sensor, data)
+                await self.send(envelope(sensor, data))
 
     @staticmethod
     def rested(subject: Subject, block: Coords, now: float) -> bool:
@@ -205,23 +237,35 @@ class Shapes:
         return now - last >= min(LONGEST, AGAIN * SLOWER ** (times - 1))
 
     @staticmethod
-    def packet(
-        subject: Subject, block: Coords, vertices: np.ndarray, triangles: np.ndarray
-    ) -> bytes | None:
+    def packets(subject: Subject, block: Coords) -> list[Packet]:
+        """The block as it is now, whole or in parts, and what it no longer holds."""
+        parts = subject.parts.get(block, {})
         try:
-            key = anchor(block)
+            first = anchor((block[0] * SIDE, block[1] * SIDE, block[2] * SIDE))
+            own = {anchor(part): mesh for part, mesh in parts.items()}
         except ValueError:
-            return None
-        if not len(triangles):
-            if block not in subject.shown:
-                return None
-            subject.shown.discard(block)
-            return Packet("remove", ms(), anchor=key).encode()
-        kind = "update" if block in subject.shown else "add"
-        subject.shown.add(block)
-        values = tuple(np.asarray(vertices, dtype=np.float32).ravel().tolist())
-        indices = tuple(np.asarray(triangles).ravel().tolist())
-        return Packet(kind, ms(), values=values, anchor=key, indices=indices).encode()
+            return []
+        before = subject.shown.get(block, set())
+        vertices, triangles = joined(list(parts.values()))
+        if 22 + 12 * len(vertices) + 6 * len(triangles) <= MOST:
+            own = {first: (vertices, triangles)} if parts else {}
+        out = [
+            Packet(
+                "update" if key in before else "add",
+                ms(),
+                values=tuple(np.asarray(v, dtype=np.float32).ravel().tolist()),
+                anchor=key,
+                indices=tuple(np.asarray(t).ravel().tolist()),
+            )
+            for key, (v, t) in own.items()
+        ]
+        out += [Packet("remove", ms(), anchor=key) for key in sorted(before - own.keys())]
+        if own:
+            subject.shown[block] = set(own)
+        else:
+            subject.shown.pop(block, None)
+            subject.parts.pop(block, None)
+        return out
 
     async def finish(self, sensor: str, camera: Camera | None) -> None:
         """Send what still waits. A stopped scan lets its volume go, a lost phone's stays a while."""
@@ -240,7 +284,7 @@ class Shapes:
             "event": "shape",
             "sensor": sensor,
             "frames": subject.frames,
-            "blocks": len(subject.shown),
+            "blocks": sum(map(len, subject.shown.values())),
             "msPerFrame": round(1000 * subject.spent / max(1, subject.frames), 1),
         }
         print(json.dumps(line), flush=True)

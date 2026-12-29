@@ -103,7 +103,7 @@ async def test_a_block_is_replaced_whole_stored_and_cleared() -> None:
     cam = camera()
     s.depth("phone", cam, depth(1000))
     volume.changes[(0, 0, 0)] = TRIANGLE
-    volume.changes[(1, 0, 0)] = EMPTY  # Never shown: nothing to say.
+    volume.changes[(4, 0, 0)] = EMPTY  # Never shown: nothing to say.
     await s.step("phone", cam)
     assert [(who, p.kind, p.anchor) for who, p in sent] == [("phone", "add", anchor((0, 0, 0)))]
     key = f"mesh:phone:{anchor((0, 0, 0))}"
@@ -116,11 +116,31 @@ async def test_a_block_is_replaced_whole_stored_and_cleared() -> None:
     assert s.archive.pending[key].item is None
 
 
+async def test_neighbours_go_together_and_apart_when_too_big() -> None:
+    s, volume, sent = shapes()
+    cam = camera()
+    s.depth("phone", cam, depth(1000))
+    volume.changes = {(0, 0, 0): TRIANGLE, (1, 0, 0): (TRIANGLE[0] + [1, 0, 0], TRIANGLE[1])}
+    await s.step("phone", cam)
+    # One packet, and the corner they share is one vertex.
+    assert [(p.kind, len(p.values) // 3, len(p.indices)) for _, p in sent] == [("add", 5, 6)]
+    points = np.random.default_rng(1).random((343, 3)).astype(np.float32)
+    many = np.tile(np.arange(342).reshape(-1, 3), (11, 1))
+    volume.changes = {(0, 0, 0): (points, many), (1, 0, 0): (points + 1, many)}
+    await s.step("phone", cam, final=True)
+    first, second = anchor((0, 0, 0)), anchor((1, 0, 0))
+    assert [(p.kind, p.anchor) for _, p in sent[1:]] == [("update", first), ("add", second)]
+    assert all(len(p.encode()) < 15 * 1024 for _, p in sent)
+    volume.changes = {(0, 0, 0): TRIANGLE, (1, 0, 0): EMPTY}
+    await s.step("phone", cam, final=True)
+    assert [(p.kind, p.anchor) for _, p in sent[3:]] == [("update", first), ("remove", second)]
+
+
 async def test_new_surface_goes_before_changes_and_a_look_is_bounded() -> None:
     s, volume, sent = shapes()
     cam = camera()
     s.depth("phone", cam, depth(1000))
-    volume.changes = {(x, 0, 0): TRIANGLE for x in range(BLOCKS + 5)}
+    volume.changes = {(2 * x, 0, 0): TRIANGLE for x in range(BLOCKS + 5)}
     await s.step("phone", cam)
     assert len(sent) == BLOCKS
     await s.step("phone", cam)
@@ -131,7 +151,7 @@ async def test_stop_sends_everything_and_a_dropped_phone_goes_on_with_its_volume
     s, volume, sent = shapes()
     cam = camera()
     s.depth("phone", cam, depth(1000))
-    volume.changes = {(x, 0, 0): TRIANGLE for x in range(500)}
+    volume.changes = {(2 * x, 0, 0): TRIANGLE for x in range(500)}
     await s.finish("phone", None)
     assert len(sent) == 500
     assert s.fuses("phone")
