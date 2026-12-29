@@ -222,8 +222,8 @@ async def test_success(remote: MagicMock) -> None:
     assert len(spawn.call_args.args) == 1 and not spawn.call_args.kwargs
     assert json.loads(spawn.call_args.args[0]["meta.json"])["prompt"] == ""
     assert result.seconds == 12.5 and result.model_version == "ar"
-    assert result.cost_usd == 12.5 * wv.USD_PER_SECOND < adapter.estimate_usd(b)
-    assert adapter.estimate_usd(b) == wv.TIMEOUT * wv.USD_PER_SECOND
+    assert result.cost_usd == (12.5 + 5 + 10) * wv.USD_PER_SECOND < adapter.estimate_usd(b)
+    assert adapter.estimate_usd(b) == (wv.TIMEOUT + 5 + 10) * wv.USD_PER_SECOND
     spawn.return_value.cancel.aio.assert_not_awaited()
 
 

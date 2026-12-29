@@ -14,7 +14,7 @@ from draw.atlas import Atlas
 from draw.build import Estimate, build
 from draw.contract import TARGET, Adapter, Camera, DrawBundle, DrawError, ErrorCode, Model, Picture
 from draw.depth import metric
-from draw.frames import TOLERANCE_MS, Evidence, Row, collect, millis
+from draw.frames import TOLERANCE_MS, Evidence, Ring, Row, collect, millis
 from draw.room import Room
 from draw.scene import read_scene
 from draw.worldverse import WorldVerse
@@ -84,17 +84,26 @@ class Client:
         return roster
 
     async def evidence(self, instant: int, hidden: str | None) -> Evidence:
-        await self.room.boost()
-        # Wait until both sides of the capture interval have had a chance to arrive.
-        await asyncio.sleep(max(0, (instant + TOLERANCE_MS - ms()) / 1000))
-        roster = await self.refresh()
+        self.room.until = instant + TOLERANCE_MS
         ring = self.room.ring
+        try:
+            await self.room.boost()
+            await asyncio.sleep(max(0, (self.room.until - ms()) / 1000))
+        finally:
+            self.room.until = 0
+            self.room.ring = Ring()
+        roster = await self.refresh()
+        phones = [r for r in roster if r.get("kind") == "phone"]
+        if phones:
+            async with self.http.get(self.scene + "/draw/phones") as response:
+                response.raise_for_status()
+                placed = set(await response.json())
+            for phone in phones:
+                phone["placed"] = phone["id"] in placed
         for sensor in roster:
             sid = sensor["id"]
             cal = sensor["calibration"]
-            if not cal:
-                ring.calibrate(sid, [])
-            elif sid in ring.frames:
+            if cal and sid in ring.frames:
                 history = [cal]
                 if millis(cal["createdAt"]) > min(ring.frames[sid]) and cal["version"] > 1:
                     history = await self.get(f"/sensors/{sid}/calibration")
@@ -148,7 +157,7 @@ class Job:
         real = None
         if held:
             real = base64.b64encode(png(held.rectify(target)[0])).decode()
-        scans, mesh = await read_scene(
+        scans, mesh, sources = await read_scene(
             await self.client.get("/elements"), self.client.preview, hidden
         )
         bundle = await build(
@@ -164,10 +173,14 @@ class Job:
         estimate = engine.estimate_usd(bundle)
         if not 0 <= estimate <= self.job["reservedUsd"]:
             raise DrawError("over_limit", billed=False)
+        sources.update(p.sensor_id for p in bundle.photos)
+        if held:
+            sources.add(held.sensor)
         allowed = await self.send(
             "progress",
             stage="drawing",
             estimateUsd=estimate,
+            sourceSensorIds=sorted(sources),
             skipped=[{"sensorId": s.sensor_id, "reason": s.reason} for s in bundle.skipped],
         )
         if not allowed or allowed["stage"] != "drawing" or allowed["reservedUsd"] < estimate:
@@ -179,19 +192,38 @@ class Job:
         if picture.cost_usd > allowed["reservedUsd"]:
             raise DrawError("over_limit", billed=True)
         self.cost = picture.cost_usd
-        await self.send(
-            "finish",
-            picture=base64.b64encode(picture.data).decode(),
-            realPhoto=real,
-            seconds=picture.seconds,
-            costUsd=self.cost,
-            modelVersion=picture.model_version,
-        )
+        result = {
+            "picture": base64.b64encode(picture.data).decode(),
+            "realPhoto": real,
+            "seconds": picture.seconds,
+            "costUsd": self.cost,
+            "modelVersion": picture.model_version,
+        }
+
+        # The job timeout bounds both the requests and the backoff. Only replay settlement.
+        delay = 1
+        while True:
+            try:
+                await self.send("finish", **result)
+                return
+            except aiohttp.ClientResponseError as error:
+                if 400 <= error.status < 500 and error.status not in (408, 429):
+                    raise
+            except (aiohttp.ClientError, OSError, ValueError):
+                pass
+            await asyncio.sleep(delay)
+            delay = min(10, delay * 2)
 
     async def watch(self) -> None:
         while True:
             await asyncio.sleep(5)
-            await self.send("heartbeat")
+            try:
+                await self.send("heartbeat")
+            except aiohttp.ClientResponseError as error:
+                if error.status in (404, 409):
+                    raise
+            except (aiohttp.ClientError, OSError, ValueError):
+                continue
 
     async def run(self) -> None:
         remaining = (millis(self.job["deadline"]) - ms()) / 1000
@@ -231,8 +263,11 @@ class Job:
                     and code in ("timeout", "provider_error")
                 ):
                     self.cost = self.job["reservedUsd"]
-                with suppress(aiohttp.ClientError, TimeoutError):
-                    await self.send("fail", errorCode=code, billed=self.billed, costUsd=self.cost)
+                with suppress(aiohttp.ClientError, TimeoutError, ValueError):
+                    async with asyncio.timeout(2 if code == "cancelled" else None):
+                        await self.send(
+                            "fail", errorCode=code, billed=self.billed, costUsd=self.cost
+                        )
 
 
 @scene_job

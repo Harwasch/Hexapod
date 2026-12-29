@@ -14,9 +14,13 @@ republish and the first key frame. It is null before claim. The worker requests
 six seconds of [Watch](live-protocol.md#dial) from each connected sensor,
 including the held one. The browser and Tapo publishers already default to
 Watch. Native iPhone ignores boost and keeps its current mode. A lower-resolution
-frame still works. The five-second, 192 MiB ring picks the nearest sharp frame
+frame still works. The worker drains video continuously, converting to RGB only
+from claim through instant + 1 second. It releases the 192 MiB ring after
+collection. The ring picks the nearest sharp frame
 within ±1 second, earlier on ties. It uses clock-corrected sender timestamps,
 capture-time calibration and, for moving cameras, the matching tracked pose.
+A phone uses that frame’s normalized lens, place-space pose and available depth.
+Only registered or relocalized tracking with measured placement qualifies.
 Each photo records its signed offset. Exclude held evidence before selection,
 geometry and depth inference.
 
@@ -52,23 +56,29 @@ Under `/api/v1/scenes/{scene_id}/draw`, owners use `GET /status`, idempotent
 The job provides protected picture URLs, cancellation and scoring. The live
 service posts `/claim`, then sends its lease with progress, heartbeat and finish
 or fail. In preparation the worker supplies the held `realPhotoCamera`,
-`realPhotoOffsetMs` and `calibrationVersion`. The API checks the calibration at
-capture. Use the returned camera for the held PNG, generation and overlay.
+`realPhotoOffsetMs` and, for cameras with a stored lens, `calibrationVersion`.
+The API checks the calibration at capture or the phone’s place registration.
+Use the returned camera for the held PNG, generation and overlay.
 
 Enqueue reserves the request cap across all places on that UTC day. Only
 the transition to drawing authorizes a call, on the reservation day and
 within the cap. A five-second heartbeat permits reclaim after 30 seconds
 of silence only before authorization. A new claim gets a new instant.
+Before authorization, the worker reports source sensors privately. Purging a
+scan removes related draws and both stored images. A lost finish response can
+be retried on the same lease until the deadline.
 Both adapters take job ID and deadline. Never retry an ambiguous paid job.
 Settlement stays on the original day across midnight. Confirmed unbilled
-failure or early cancellation releases the reservation. Unknown Atlas
-billing, lost jobs, paid WorldVerse timeouts or provider errors and cancellation
-after authorization retain it. A cancelled lease cannot finish.
+failure, early cancellation or expiry before authorization releases the
+reservation. Unknown Atlas billing, lost authorized jobs, paid WorldVerse
+timeouts or provider errors and cancellation after authorization retain it.
+A cancelled lease cannot finish.
 
 ## Turn it on / undo
 
 1. Deploy the API with `DRAW_VIEW=off` and Alembic head `0075_draw_views`
-   (one migration from `0069_live_gpu_calls`, including heartbeat). Keep
+   after re-parenting this unreleased migration onto the newest head at
+   hand-over. Verify that Alembic reports a single head. Keep
    existing room, private storage and wake settings. Verify `LIVE_GPU_DAILY_SECONDS`
    allows dense depth.
 2. Deploy `infra/modal/live_vision.py` for its additive dense option. For
@@ -82,7 +92,7 @@ after authorization retain it. A cancelled lease cannot finish.
 4. Update the Tapo bridge and deploy the web bundle. Neither needs a new
    setting. The LiveKit server and native app need no change.
 5. On the API set `DRAW_REQUEST_CAP_CENTS` to cover the chosen models
-   (WorldVerse needs at least 67), `DRAW_DAILY_CAP_CENTS` to at least one
+   (WorldVerse needs at least 69), `DRAW_DAILY_CAP_CENTS` to at least one
    request, and `DRAW_TIMEOUT_SECONDS` as needed (default 600 from enqueue).
    Set `DRAW_MODELS` to the comma-separated subset of `atlas,worldverse`
    verified on the workers, then `DRAW_VIEW=owner`. This list declares
@@ -92,7 +102,7 @@ To undo, clear `DRAW_MODELS`, drain or cancel jobs, then set `DRAW_VIEW=off`.
 Restore the prior web and bridge builds and scene services image, remove
 draw-only worker settings, restore live vision and stop the new WorldVerse
 app. Keep its weights for rollback. Restore prior API settings and image.
-Leave the additive table in place to retain history. Downgrading to 0069
+Leave the additive table in place to retain history. Downgrading past 0075
 drops it and requires a backup first.
 
 ## Offline proof

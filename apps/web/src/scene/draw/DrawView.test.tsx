@@ -255,3 +255,31 @@ test("the wipe clips the right image, clamps a touch drag and accepts keyboard s
   fireEvent.keyDown(slider, { key: "ArrowRight" });
   expect(slider).toHaveAttribute("aria-valuenow", "1");
 });
+
+test.each([new TypeError(), new Response(null, { status: 503 }), new Response("invalid")])(
+  "a failed first status read leaves no draw UI (%s)",
+  async (failure) => {
+    if (failure instanceof Error) fetcher.mockRejectedValueOnce(failure);
+    else fetcher.mockResolvedValueOnce(failure);
+    const { container } = render(<DrawView place={place} view={view} />);
+    await advance();
+    expect(container).toBeEmptyDOMElement();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  },
+);
+
+test("history errors are visible after an enabled status", async () => {
+  fetcher.mockResolvedValueOnce(Response.json(status)).mockRejectedValueOnce(new TypeError());
+  render(<DrawView place={place} view={view} />);
+  await advance();
+  expect(screen.getByText("Offline")).toBeVisible();
+});
+
+test("a disabled status refresh removes the picture and controls", async () => {
+  await mount([active]);
+  fetcher
+    .mockResolvedValueOnce(Response.json(job))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await advance(1500);
+  expect(screen.queryByLabelText("Draw this view")).toBeNull();
+});

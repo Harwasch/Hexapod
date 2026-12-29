@@ -35,6 +35,7 @@ def upgrade() -> None:
         sa.Column("model_version", sa.String),
         sa.Column("error_code", sa.String),
         sa.Column("skipped", JSONB, nullable=False),
+        sa.Column("source_sensor_ids", sa.ARRAY(sa.UUID), nullable=False),
         sa.Column("score", sa.String),
         sa.Column("real_photo_offset_ms", sa.BigInteger),
         sa.UniqueConstraint("scene_id", "idempotency_key"),

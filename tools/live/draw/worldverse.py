@@ -25,6 +25,7 @@ _cancellations: set[asyncio.Task[None]] = set()
 PATH_FRAMES = 4  # Anchor, two intermediate views and destination in one partial AR chunk.
 MAX_PHOTOS = 4
 TIMEOUT = 420
+OVERHEAD_SECONDS = 5 + 10  # Estimated container startup plus the billed scaledown window.
 USD_PER_SECOND = 0.001386 + 4 * 0.0000131 + 64 * 0.00000222
 
 
@@ -178,7 +179,7 @@ class WorldVerse:
         self._deadline = deadline
 
     def estimate_usd(self, bundle: DrawBundle) -> float:
-        return TIMEOUT * USD_PER_SECOND
+        return (TIMEOUT + OVERHEAD_SECONDS) * USD_PER_SECOND
 
     async def draw(self, bundle: DrawBundle) -> Picture:
         remaining = (self._deadline - datetime.now(UTC)).total_seconds()
@@ -209,7 +210,9 @@ class WorldVerse:
                 or seconds > TIMEOUT
             ):
                 raise ValueError
-            return Picture(data, *TARGET, seconds, seconds * USD_PER_SECOND, version)
+            return Picture(
+                data, *TARGET, seconds, (seconds + OVERHEAD_SECONDS) * USD_PER_SECOND, version
+            )
         except Exception:  # noqa: BLE001 - normalize all decoder errors
             raise DrawError("invalid_output", billed=True) from None
 

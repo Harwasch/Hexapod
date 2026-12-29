@@ -8,6 +8,9 @@ type Task =
   | { type: "poll"; job: Job }
   | { type: "score"; job: Job; score: Job["score"] };
 
+const unavailable = (reason: unknown) =>
+  reason instanceof SceneError && [401, 403, 404].includes(reason.status);
+
 const running = (job: Job) => job.status !== "done" && job.status !== "failed";
 
 export function useDraw(place: string) {
@@ -28,13 +31,16 @@ export function useDraw(place: string) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function run(action: Task) {
       if (action.type === "load") {
-        const info = await api.status();
+        const info = await api.status().catch(() => undefined);
         if (signal.aborted) return;
-        if (!info.enabled || !info.models[0]) {
+        if (!info?.enabled || !info.models?.[0]) {
           setStatus(undefined);
           return;
         }
-        const list = await api.list();
+        const list = await api.list().catch((reason: unknown) => {
+          if (!signal.aborted && !unavailable(reason)) setStatus(info);
+          throw reason;
+        });
         if (signal.aborted) return;
         const active = list.find(running);
         setStatus(info);
@@ -69,11 +75,7 @@ export function useDraw(place: string) {
     const execute = () =>
       void run(task).catch((reason: unknown) => {
         if (signal.aborted) return;
-        if (
-          task.type === "load" &&
-          reason instanceof SceneError &&
-          [401, 403, 404].includes(reason.status)
-        ) {
+        if (unavailable(reason)) {
           setStatus(undefined);
           return;
         }
@@ -106,7 +108,9 @@ export function useDraw(place: string) {
         if (first) setModel((current) => (info.models.includes(current) ? current : first));
         setSensor((current) => (info.sensors.some((s) => s.id === current) ? current : ""));
       })
-      .catch(() => undefined);
+      .catch((reason: unknown) => {
+        if (!signal.aborted && unavailable(reason)) setStatus(undefined);
+      });
     return () => controller.abort();
   }, [place, finished]);
 

@@ -10,7 +10,7 @@ from livekit import rtc
 
 from buildup.geometry import full_range_rgb
 from buildup.worker import Camera, VideoPairing, yuv_planes
-from draw.frames import Capture, Ring, Row, millis
+from draw.frames import Capture, Ring, Row
 from link import join, ms, post
 from protocol import Packet, offset
 from register.streams import FrameColors, follow_video
@@ -20,6 +20,7 @@ class Room:
     def __init__(self) -> None:
         self.connection: rtc.Room | None = None
         self.ring = Ring()
+        self.until = 0
         self.roster: dict[str, Row] = {}
         self.cameras: dict[str, Camera] = {}
         self.colors = FrameColors()
@@ -57,6 +58,10 @@ class Room:
                 notice = json.loads(p.data)
                 if "k" in notice:
                     camera.update("frame", p.data)
+                    stamp = int(notice["ms"])
+                    raw = self.ring.frames.get(sid, {}).get(self.corrected(sid, stamp))
+                    if raw and raw.sender_ms == stamp and raw.phone_orientation:
+                        self.ring.add(sid, self.paired(raw, camera, stamp), now)
                 else:
                     camera.last_frame = int(notice["ms"])
             elif p.topic == "budget":
@@ -84,7 +89,15 @@ class Room:
             if d.ms == stamp:
                 depth = np.asarray(d.indices, np.float32).reshape(d.height, d.width) / 1000
                 break
-        return replace(raw, pose=pose, depth=depth)
+        orientation = raw.phone_orientation
+        if orientation and orientation[0] is None:
+            # Camera.calibration can fall back to the latest lens. A draw needs
+            # the exact notice, even when it arrives after the video.
+            for timestamp, lens, rotation, _ in reversed(camera.notices):
+                if timestamp == stamp:
+                    orientation = lens, 0 if orientation[1] == 0 else rotation
+                    break
+        return replace(raw, pose=pose, depth=depth, phone_orientation=orientation)
 
     async def video(self, sid: str, track: rtc.Track) -> None:
         stream = rtc.VideoStream(track, capacity=1)
@@ -93,7 +106,7 @@ class Room:
         try:
             async for event in stream:
                 sensor = self.roster.get(sid)
-                if not sensor:
+                if not self.until or not sensor or ms() > self.until:
                     continue
                 phone = sensor["kind"] == "phone"
                 moving = phone or self.moving.get(sid, sensor["kind"] == "browser")
@@ -106,20 +119,17 @@ class Room:
                 if not remote:
                     continue
                 stamp = self.corrected(sid, remote)
-                cal = sensor.get("calibration")
-                if cal and millis(cal["createdAt"]) > stamp:
-                    cal = None
                 orientation = None
                 if phone:
-                    if camera.k is not None:
-                        orientation = camera.calibration(remote, bool(event.rotation))
+                    orientation = (None, 0 if event.rotation else None)
                     rgb = full_range_rgb(*(planes or yuv_planes(event.frame)))
                 else:
                     rgb = self.colors.rgb(sid, event.frame)
                 frame = Capture(
-                    stamp, rgb, cal, moving, sender_ms=remote, phone_orientation=orientation
+                    stamp, rgb, None, moving, sender_ms=remote, phone_orientation=orientation
                 )
                 self.ring.add(sid, self.paired(frame, camera, remote), ms())
+                del frame, rgb, planes
         finally:
             await stream.aclose()
 
@@ -153,7 +163,6 @@ class Room:
                 await room.local_participant.publish_data(
                     json.dumps({"sent": ms()}), topic="ping", reliable=False
                 )
-                self.ring.trim(ms())
                 await asyncio.sleep(2)
         finally:
             self.connection = None

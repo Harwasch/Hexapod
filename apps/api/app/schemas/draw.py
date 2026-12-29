@@ -5,6 +5,7 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import AwareDatetime, Field, FiniteFloat, StrictBool, StrictInt, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from app.schemas.base import CamelModel
 
@@ -127,6 +128,10 @@ class DrawProgress(CamelModel):
     real_photo_camera: DrawCamera | None = None
     estimate_usd: Amount | None = None
     skipped: list[DrawSkipped] = Field(default_factory=list)
+    # Worker-to-API provenance only. Never serialize or advertise in OpenAPI.
+    source_sensor_ids: SkipJsonSchema[list[UUID]] = Field(
+        default_factory=list, exclude=True, repr=False
+    )
 
     @model_validator(mode="after")
     def stage_fields(self) -> Self:
@@ -138,11 +143,9 @@ class DrawProgress(CamelModel):
             if self.calibration_version is not None or self.real_photo_camera is not None:
                 raise ValueError("Expected a held camera")
         elif (
-            self.calibration_version is None
-            or self.real_photo_camera is None
-            or self.real_photo_camera.fx != self.real_photo_camera.fy
+            self.real_photo_camera is None or self.real_photo_camera.fx != self.real_photo_camera.fy
         ):
-            raise ValueError("Supply the calibration version and square-pixel held camera")
+            raise ValueError("Supply the square-pixel held camera")
         if self.stage != "drawing" and self.skipped:
             raise ValueError("Report skipped sensors when entering drawing")
         if len({s.sensor_id for s in self.skipped}) != len(self.skipped):

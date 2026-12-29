@@ -149,7 +149,7 @@ def proof(
             "reprojection_px": stats(pixels),
             "depth_error_mm": stats(depths),
             "chair_pixels": observations,
-            "chair_pixels_exact": True,
+            "chair_pixels_exact": True if pixels else None,
         }
     sheet = Image.new("RGB", (960, ((len(images) + 2) // 3) * 206))
     ink = ImageDraw.Draw(sheet)

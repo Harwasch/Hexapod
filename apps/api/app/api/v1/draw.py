@@ -54,8 +54,12 @@ def find(db: DbSession, scene_id: UUID, draw_id: UUID, *, lock: bool = False) ->
     return row
 
 
-def leased(db: DbSession, scene_id: UUID, draw_id: UUID, lease: UUID) -> DrawView:
+def leased(
+    db: DbSession, scene_id: UUID, draw_id: UUID, lease: UUID, *, settling: bool = False
+) -> DrawView:
     row = find(db, scene_id, draw_id, lock=True)
+    if settling and row.lease == lease and row.status == "done":
+        return row
     if (
         row.status not in ("collecting", "drawing")
         or row.lease != lease
@@ -68,9 +72,10 @@ def leased(db: DbSession, scene_id: UUID, draw_id: UUID, lease: UUID) -> DrawVie
 @router.get("/status", dependencies=owner)
 def draw_status(scene_id: UUID, settings: SettingsDep, db: DbSession) -> s.DrawStatus:
     now = utcnow()
+    phones = draw.placed_phones(db, scene_id)
     sensors = db.execute(
         select(Sensor, Calibration)
-        .join(
+        .outerjoin(
             Calibration,
             (Calibration.sensor_id == Sensor.id)
             & (Calibration.version == Sensor.calibration_version),
@@ -89,7 +94,11 @@ def draw_status(scene_id: UUID, settings: SettingsDep, db: DbSession) -> s.DrawS
         daily_limit_usd=settings.draw_daily_cap_cents / 100,
         remaining_usd=draw.remaining(db, settings, now) / draw.USD,
         resets_at=alert_spend.renews(now),
-        sensors=[s.DrawSensor.model_validate(row) for row, cal in sensors if draw.placed(cal)],
+        sensors=[
+            s.DrawSensor.model_validate(row)
+            for row, cal in sensors
+            if (row.id in phones if row.kind == "phone" else cal and draw.placed(cal))
+        ],
     )
 
 
@@ -175,6 +184,11 @@ def draw_real_photo(scene_id: UUID, draw_id: UUID, db: DbSession, storage: Stora
     return pixels(find(db, scene_id, draw_id), storage, "real-photo")
 
 
+@router.get("/phones", dependencies=worker, include_in_schema=False)
+def draw_phones(scene_id: UUID, db: DbSession) -> list[UUID]:
+    return sorted(draw.placed_phones(db, scene_id))
+
+
 @router.post("/claim", dependencies=worker)
 def claim_draw(scene_id: UUID, db: DbSession) -> s.DrawClaim | None:
     now = utcnow()
@@ -237,15 +251,17 @@ def finish_draw(
     scene_id: UUID, draw_id: UUID, value: s.DrawFinish, db: DbSession, storage: Storage
 ) -> s.DrawJob:
     scene(db, scene_id, lock=True)
-    row = leased(db, scene_id, draw_id, value.lease)
-    draw.finish(row, value, storage)
+    row = leased(db, scene_id, draw_id, value.lease, settling=True)
+    if row.status != "done":
+        draw.finish(row, value, storage)
     db.commit()
     return draw.job(row)
 
 
 @router.post(one + "/fail", dependencies=worker)
 def fail_draw(scene_id: UUID, draw_id: UUID, value: s.DrawFail, db: DbSession) -> s.DrawJob:
-    row = leased(db, scene_id, draw_id, value.lease)
-    draw.fail(row, value)
+    row = leased(db, scene_id, draw_id, value.lease, settling=True)
+    if row.status != "done":
+        draw.fail(row, value)
     db.commit()
     return draw.job(row)

@@ -14,17 +14,18 @@ export function DrawView({ place, view }: { place: string; view: DrawCamera }) {
   const [attempt, setAttempt] = useState(0);
   const start = useRef<HTMLButtonElement>(null);
   const id = result?.id;
+  const enabled = !!status;
   useLayoutEffect(() => {
-    if (!camera) return;
+    if (!enabled || !camera) return;
     if (!id) return view.show(camera);
     const release = view.show(camera, back, () => setPainted(id));
     return () => {
       release();
       setPainted(undefined);
     };
-  }, [view, camera, id, back]);
+  }, [view, camera, id, back, enabled]);
 
-  if (!status && !problem) return null;
+  if (!status) return null;
   return (
     <>
       {result && painted === id && (
@@ -35,7 +36,7 @@ export function DrawView({ place, view }: { place: string; view: DrawCamera }) {
         />
       )}
       <section className="draw-bar" aria-label="Draw this view">
-        {status && !progress && !result && (!problem || problem === "Daily limit reached") && (
+        {!progress && !result && (!problem || problem === "Daily limit reached") && (
           <div className="segments" role="group" aria-label="Model">
             {status.models.map((key) => (
               <button key={key} aria-pressed={key === model} onClick={() => draw.choose(key)}>
@@ -48,9 +49,7 @@ export function DrawView({ place, view }: { place: string; view: DrawCamera }) {
           <div role="alert">
             {problem}
             <button onClick={draw.retry}>Retry</button>
-            {status && problem !== "Daily limit reached" && (
-              <button onClick={back}>Back to 3D</button>
-            )}
+            {problem !== "Daily limit reached" && <button onClick={back}>Back to 3D</button>}
           </div>
         ) : progress ? (
           <div role="status">
@@ -88,36 +87,34 @@ export function DrawView({ place, view }: { place: string; view: DrawCamera }) {
             </button>
           </>
         ) : (
-          status && (
-            <>
-              {status.sensors.length > 0 && (
-                <label className="draw-sensor" data-active={!!draw.sensor}>
-                  <CameraOff aria-hidden />
-                  <select
-                    aria-label="Hidden camera"
-                    value={draw.sensor}
-                    onChange={(e) => draw.setSensor(e.target.value)}
-                  >
-                    <option value="">Hidden camera</option>
-                    {status.sensors.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                        {s.simulated ? " · Simulated" : ""}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              <button
-                className="primary"
-                ref={start}
-                disabled={draw.saving}
-                onClick={() => draw.start(view.capture())}
-              >
-                Draw this view
-              </button>
-            </>
-          )
+          <>
+            {status.sensors.length > 0 && (
+              <label className="draw-sensor" data-active={!!draw.sensor}>
+                <CameraOff aria-hidden />
+                <select
+                  aria-label="Hidden camera"
+                  value={draw.sensor}
+                  onChange={(e) => draw.setSensor(e.target.value)}
+                >
+                  <option value="">Hidden camera</option>
+                  {status.sensors.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                      {s.simulated ? " · Simulated" : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <button
+              className="primary"
+              ref={start}
+              disabled={draw.saving}
+              onClick={() => draw.start(view.capture())}
+            >
+              Draw this view
+            </button>
+          </>
         )}
         <History
           jobs={draw.history}

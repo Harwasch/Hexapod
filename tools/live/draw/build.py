@@ -55,7 +55,7 @@ def visibility(
         return seen
     # Live depth (including phone depth) is never an input to coverage.
     z = render(mesh, camera).depth if mesh is not None else None
-    if z is None and frame.version is None:
+    if z is None and not frame.live:
         z = frame.depth
         if z is not None:
             camera = frame.camera
@@ -129,7 +129,7 @@ def choose(
             sharp = sharpness(frame.rgb)
             for window in frame.windows():
                 seen = visibility(frame, window, points, mesh, scans)
-                if frame.version is not None or not len(points) or seen.any():
+                if frame.live or not len(points) or seen.any():
                     result.append(Candidate(frame, window, seen, sharp))
         return result
 
@@ -140,7 +140,7 @@ def choose(
             best = group.pop(max(range(len(group)), key=lambda i: rank(group[i])))
             chosen.append(best)
             covered |= best.seen
-    used = {c.frame.sensor for c in chosen if c.frame.version is not None}
+    used = {c.frame.sensor for c in chosen if c.frame.live}
     return chosen, [SkippedSensor(f.sensor, "over_limit") for f in live if f.sensor not in used]
 
 
@@ -173,7 +173,7 @@ async def build(
     for candidate in chosen:
         frame, camera = candidate.frame, candidate.window
         rgb, depth = await asyncio.to_thread(frame.rectify, camera)
-        source: Literal["live", "scan"] = "live" if frame.version is not None else "scan"
+        source: Literal["live", "scan"] = "live" if frame.live else "scan"
         kind: Literal["sensor", "estimated", "model3d"] = "sensor"
         scale = 1.0
         if source == "live" and depth is None:

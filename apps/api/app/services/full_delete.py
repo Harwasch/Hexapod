@@ -32,10 +32,11 @@ from app.models import Artifact, BundleSegment, Capture, CaptureFile, Job, JobSt
 from app.models.account import Account, DeletionReceipt, PlaceKey, SupportGrant
 from app.models.agent_run import AgentRun
 from app.models.base import utcnow
+from app.models.draw import DrawView
 from app.models.enums import RunStatus
-from app.models.scene import Scene, ScenePreview, SceneScan
+from app.models.scene import Scene, SceneEvent, ScenePreview, SceneScan
 from app.models.scene_library import LibraryEntry
-from app.services import browser_scan, jobs, live_build
+from app.services import browser_scan, draw, jobs, live_build
 from app.services.bundle_segments import bundle_of
 from app.services.db_backup import KEEP_DAILY, KEEP_WEEKLY
 from app.storage import ObjectStorage
@@ -203,6 +204,19 @@ def scan_copies(
         )
         if key
     }
+    # A move creates a new sensor. Its old place can still hold pictures
+    # from the same scan under the previous, globally unique sensor ID.
+    departed = select(SceneEvent.payload["scan"]["sensorId"].astext).where(
+        SceneEvent.kind == "departed", SceneEvent.payload["scan"]["id"].astext == str(scan.id)
+    )
+    sensors = {uuid.UUID(sid) for sid in db.scalars(departed) if sid}
+    if scan.sensor_id:
+        sensors.add(scan.sensor_id)
+    if sensors:
+        affected = select(DrawView).where(DrawView.source_sensor_ids.overlap(sorted(sensors)))
+        for row in db.scalars(affected.with_for_update()):
+            keys.update(draw.key(row, kind) for kind in ("picture", "real-photo"))
+            db.delete(row)
     wanted = {str(version) for version in versions}
     root = re.escape(f"scenes/{place}/mcp/")
     for store in stores:

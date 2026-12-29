@@ -34,7 +34,7 @@ _SUBMIT = "/tasks:atlasGenerate?wait=true"
 _PROMPT = "A photographic scene with natural colors and realistic textures."
 _INLINE_LIMIT = 10 * 1024**2  # Strictly smaller, measured before base64 encoding.
 _NEXT_MUTATION: WeakKeyDictionary[asyncio.AbstractEventLoop, float] = WeakKeyDictionary()
-_RETRY = {429, 500, 503, 504}
+_RETRY = {429, 500, 502, 503, 504}
 _RESPONSE_ERRORS = (
     aiohttp.ClientError,
     ValueError,
@@ -126,7 +126,9 @@ def _operation_error(error: dict) -> AtlasError:
         if detail.get("@type") != "type.googleapis.com/google.rpc.ErrorInfo":
             continue
         reason = detail.get("reason")
-        if reason in ("CONTENT_POLICY", "INVALID_INPUT"):
+        if reason == "CONTENT_POLICY":
+            return AtlasError("rejected", None, "content_policy")
+        if reason == "INVALID_INPUT":
             return AtlasError("rejected", False, reason.lower())
         if reason == "THROTTLED":
             return AtlasError("unavailable", False, "throttled")
@@ -216,42 +218,56 @@ class Atlas:
             nonlocal started
             if method != "GET":
                 await _pace()
-            # Cleanup can outlive the job. Still attempt cancellation and
-            # deletion once, but don't start retries past the deadline.
-            if attempt and datetime.now(UTC) >= self._deadline:
+            # Cleanup has its own bounded window, even if the job just expired.
+            if (
+                attempt
+                and method != "DELETE"
+                and not path.endswith(":cancel")
+                and datetime.now(UTC) >= self._deadline
+            ):
                 raise AtlasError("timeout", self._billing, "deadline")
             started = True
             if submit:
                 self._billing = None
             async with self._http.request(
-                method, url, headers=headers, json=body, data=data, allow_redirects=False
+                method,
+                url,
+                headers=headers,
+                json=body,
+                data=data,
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=1.5)
+                if method == "DELETE"
+                else self._http.timeout,
             ) as response:
                 raw = await response.read()
                 if path == "/assets" and 200 <= response.status < 300:
                     # Even a malformed or non-transient asset needs deletion.
                     self._assets.append(json.loads(raw)["id"])
+                if submit and 200 <= response.status < 300:
+                    self._track(json.loads(raw))
                 return response.status, raw, response.headers.get("Retry-After", "")
 
-        replayable = submit or (method == "GET" and bool(path)) or path.endswith(":cancel")
+        replayable = submit or method in ("GET", "DELETE") or path.endswith(":cancel")
         for attempt in range(3):
             started = False
             previous = self._billing
             after = ""
             try:
-                if path == "/assets":
-                    # A cancelled create may already have stored the bytes. Give
-                    # just this response time to supply its ID, never a retry.
+                if path == "/assets" or submit:
+                    # A cancelled POST may have succeeded. Drain the response for
+                    # its asset or operation ID, without resubmitting.
                     pending = asyncio.create_task(send())
                     try:
                         status, raw, after = await asyncio.shield(pending)
                     except asyncio.CancelledError:
                         if started:
-                            await asyncio.wait([pending], timeout=5)
-                            if not pending.done():
-                                _LOG.warning("Atlas asset creation unconfirmed")
+                            await asyncio.wait([pending], timeout=2)
                         if not pending.done():
                             pending.cancel()
                         await asyncio.gather(pending, return_exceptions=True)
+                        if started and (pending.cancelled() or pending.exception()):
+                            _LOG.warning("Atlas creation unconfirmed")
                         raise
                 else:
                     status, raw, after = await send()
@@ -345,6 +361,14 @@ class Atlas:
             raise errors.exceptions[0] from None
         return [task.result() for task in tasks]
 
+    def _track(self, op: dict) -> None:
+        self._pending = "/operations/" + _resource(op["id"])
+        if op["done"] is True:
+            self._pending = None
+            if op.get("error") is None:
+                self._billing = True
+                self._record_outputs(op["response"]["frames"])
+
     async def _generate(self, bundle: DrawBundle) -> bytes:
         frames = await self._frames(bundle)
         op = await self._api(
@@ -359,20 +383,18 @@ class Atlas:
                 "enhancePrompt": False,
             },
         )
-        self._pending = "/operations/" + _resource(op["id"])
         attempt = 0
         while op["done"] is False:
             await _backoff(attempt)
+            assert self._pending
             op = await self._api("GET", self._pending)
+            self._track(op)
             attempt += 1
         if op["done"] is not True:
             raise AtlasError("provider_error", None, "invalid_operation")
-        self._pending = None
         if op.get("error") is not None:
             raise _operation_error(op["error"])
-        self._billing = True
         frames = op["response"]["frames"]
-        self._record_outputs(frames)
         if len(frames) != 1:
             raise AtlasError("invalid_output", True, "frame_count")
         return await self._signed("GET", frames[0]["imageAsset"]["url"])
@@ -386,7 +408,7 @@ class Atlas:
     async def _cleanup(self) -> None:
         if self._pending:
             try:
-                async with asyncio.timeout(5):
+                async with asyncio.timeout(2):
                     op = await self._api(
                         "POST",
                         self._pending + ":cancel",
@@ -402,22 +424,21 @@ class Atlas:
             except (AtlasError, *_RESPONSE_ERRORS):
                 _LOG.warning("Atlas cancellation unconfirmed")
 
-        limit = asyncio.Semaphore(4)
-
         async def delete(asset: str) -> None:
             try:
-                # Allow Retry-After while the job has time. Even after expiry
-                # give each asset a bounded chance to be removed.
-                async with limit:
-                    remaining = (self._deadline - datetime.now(UTC)).total_seconds()
-                    async with asyncio.timeout(max(3, min(15, remaining))):
-                        if not asset or asset in (".", ".."):
-                            raise ValueError("invalid asset id")
-                        await self._api("DELETE", "/assets/" + quote(asset, safe=""))
+                if not asset or asset in (".", ".."):
+                    raise ValueError("invalid asset id")
+                await self._api("DELETE", "/assets/" + quote(asset, safe=""))
             except (AtlasError, *_RESPONSE_ERRORS):
                 _LOG.warning("Atlas asset deletion unconfirmed")
 
-        await asyncio.gather(*(delete(asset) for asset in self._assets))
+        # One shared budget for all paced deletes, including backoff. The supervisor
+        # allows 12 s: 2 to drain a POST, 2 to cancel, 5 to delete and 2 to report.
+        try:
+            async with asyncio.timeout(5):
+                await asyncio.gather(*(delete(asset) for asset in self._assets))
+        except TimeoutError:
+            _LOG.warning("Atlas asset deletion unconfirmed")
 
     async def draw(self, bundle: DrawBundle) -> Picture:
         cost = self.estimate_usd(bundle)

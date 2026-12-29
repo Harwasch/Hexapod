@@ -99,10 +99,12 @@ attention work by 1 − (18/25.2)² ≈ 49% and estimated backbone work by 37%.
 
 Rate = 0.001386 + 4 × 0.0000131 + 64 × 0.00000222 = **$0.00158048/s**.
 Assume 90 s cold model load (~80 GB at 1 GB/s plus 10 s setup), 5 s container
-startup and 10 s idle. The adapter reserves 420 × rate = **$0.6638016** per method.
-It charges measured method seconds × rate including the first weight load. Startup
-outside the method and billed idle are additional platform overhead. The isolated
-column includes both. Queue and upload time can consume the worker deadline.
+startup and 10 s billed idle. The adapter reserves (420 + 5 + 10) × rate =
+**$0.6875088** per picture, so the API requires a cap of at least 69 cents.
+The recorded cost uses (measured method seconds + 15) × rate, including the first
+weight load in the measured time. The isolated column includes both overheads.
+The 15 s allowance is an estimate even when requests share a warm container.
+Queue and upload time can consume the worker deadline.
 The 420 s timeout may cut off a slow cold call, especially standard. Never retry
 an ambiguous call. Storage, network and image builds have no supplied rates.
 

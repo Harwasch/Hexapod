@@ -448,7 +448,7 @@ async def test_partial_upload_failure(server, caplog):
     with pytest.raises(AtlasError) as exc:
         await adapter().draw(scene())
     assert not exc.value.billed and not server.submits
-    assert server.deleted == server.created == ["asset_0"]
+    assert server.created == ["asset_0"] and server.deleted == ["asset_0"] * 3
     assert "deletion unconfirmed" in caplog.text and SECRET not in caplog.text
 
 
@@ -502,7 +502,7 @@ async def test_lost_reply_does_not_expose_http_exception(server, monkeypatch, ca
 @pytest.mark.parametrize(
     ("reason", "number", "code", "billing"),
     [
-        ("CONTENT_POLICY", 3, "rejected", False),
+        ("CONTENT_POLICY", 3, "rejected", None),
         ("INVALID_INPUT", 3, "rejected", False),
         ("THROTTLED", 8, "unavailable", False),
         ("EXECUTION_FAILED", 13, "provider_error", None),
@@ -680,7 +680,7 @@ async def test_cancel_during_first_create(server):
     assert server.deleted == [server.first_id] and not server.inputs
 
 
-async def test_cleanup_does_not_retry_beyond_deadline(server, monkeypatch, caplog):
+async def test_delete_retries_within_cleanup_budget_after_job_deadline(server, monkeypatch, caplog):
     server.refuse_once.add("delete")
     model = adapter()
 
@@ -690,6 +690,65 @@ async def test_cleanup_does_not_retry_beyond_deadline(server, monkeypatch, caplo
 
     monkeypatch.setattr(atlas, "_backoff", expire)
     await model.draw(scene())
-    assert sum(path == "DELETE asset_0" for path, _ in server.mutations) == 1
-    assert sorted(server.deleted) == ["asset_1", "asset_result"]
-    assert "deletion unconfirmed" in caplog.text
+    assert sum(path == "DELETE asset_0" for path, _ in server.mutations) == 2
+    assert sorted(server.deleted) == [*server.created, "asset_result"]
+    assert "deletion unconfirmed" not in caplog.text
+
+
+async def test_transient_download_and_input_and_output_deletes(server, monkeypatch):
+    route = server.route
+    retried = set()
+
+    async def transient(req):
+        download = req.host == "files.invalid" and req.method == "GET"
+        if (download or req.method == "DELETE") and req.raw_path not in retried:
+            retried.add(req.raw_path)
+            return web.Response(status=503)
+        return await route(req)
+
+    monkeypatch.setattr(server, "route", transient)
+    picture = await adapter().draw(scene())
+    assert len(server.submits) == 1 and picture.data == server.output.getvalue()
+    assert len(retried) == 4 and sorted(server.deleted) == [*server.created, "asset_result"]
+
+
+async def test_stop_during_submission_cancels_returned_operation(server, monkeypatch):
+    server.pending = True
+    route = server.route
+
+    async def pause(req):
+        reply = await route(req)
+        if "atlasGenerate" in req.path:
+            server.started.set()
+            await server.release.wait()
+        return reply
+
+    monkeypatch.setattr(server, "route", pause)
+    task = asyncio.create_task(adapter().draw(scene()))
+    async with asyncio.timeout(2):
+        await server.started.wait()
+        task.cancel()
+        server.release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert server.cancelled and sorted(server.deleted) == [*server.created, "asset_result"]
+
+
+async def test_stalled_delete_leaves_time_for_retry(server, monkeypatch):
+    route = server.route
+    stalled = False
+
+    async def stall(req):
+        nonlocal stalled
+        if req.method == "DELETE" and not stalled:
+            stalled = True
+            await server.release.wait()
+            return web.Response(status=503)
+        return await route(req)
+
+    monkeypatch.setattr(server, "route", stall)
+    try:
+        await adapter().draw(scene())
+        assert sorted(server.deleted) == [*server.created, "asset_result"]
+    finally:
+        server.release.set()

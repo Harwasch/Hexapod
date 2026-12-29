@@ -180,7 +180,7 @@ async def previews(rows: list[Row], read: Read) -> list[tuple[Row, bytes]]:
 
 async def read_scene(
     rows: list[Row], read: Read, hidden: str | None
-) -> tuple[list[Frame], Mesh | None]:
+) -> tuple[list[Frame], Mesh | None, set[str]]:
     visible = [
         e
         for e in rows
@@ -198,13 +198,17 @@ async def read_scene(
     for i in range(0, len(photos), 4):
         for e, data in await previews(photos[i : i + 4], read):
             scans.append(await asyncio.to_thread(keyframe, e, data))
+    # Scan depths can contribute to coverage and the guide even without a selected photo.
+    sources = {f.sensor for f in scans}
     parts = []
     for e in visible:
         if e["layer"] == "real" and e["class"] == "mesh-lod" and not e.get("lod"):
+            sources.add(e["evidenceRefs"][0])
             parts.extend(await asyncio.to_thread(photo_mesh, e, await read(e["version"])))
     if parts:
-        return scans, atlas(parts)
+        return scans, atlas(parts), sources
     chunks = [e for e in visible if e["layer"] == "mesh" and e["class"] == "chunk"]
     if not chunks:
-        return scans, None
-    return scans, await asyncio.to_thread(fused, await previews(chunks, read), scans)
+        return scans, None, sources
+    sources.update(e["evidenceRefs"][0] for e in chunks)
+    return scans, await asyncio.to_thread(fused, await previews(chunks, read), scans), sources

@@ -199,7 +199,8 @@ async def test_keyframes_fused_surface_and_hidden_filtered_before_reads():
         element("hidden", 3),
         element("hidden", 4, "real", "mesh-lod"),
     ]
-    scans, mesh = await read_scene(rows, read, "hidden")
+    scans, mesh, sources = await read_scene(rows, read, "hidden")
+    assert sources == {"a"}
     assert len(scans) == 1 and read.await_count == 2
     assert scans[0].depth.tolist() == [[1.25, 0]] and scans[0].camera.fx == 120
     assert render(mesh, scans[0].camera).rgb[54, 64].tolist() == [18, 52, 86]
@@ -238,7 +239,8 @@ async def test_glb_before_fused_texture_and_pose():
         element("a", 1, "mesh", "chunk"),
         element("b", 2, "real", "mesh-lod") | {"pose": [0, 0, -1, *POSE[3:]]},
     ]
-    _, mesh = await read_scene(rows, read, None)
+    _, mesh, sources = await read_scene(rows, read, None)
+    assert sources == {"b"}
     read.assert_awaited_once_with(2)
     result = render(mesh, placed().camera)
     assert result.depth.max() == 2 and result.rgb.max() == 153
@@ -302,6 +304,7 @@ async def test_hidden_never_enters_ranking_depth_bundle_or_adapter(monkeypatch):
         and first.args[1]["calibrationVersion"] == 1
     )
     assert authorization.args[1]["stage"] == "drawing"
+    assert set(authorization.args[1]["sourceSensorIds"]) == {"other", "s", "held"}
     assert finish.args[0].endswith("/finish") and finish.args[1]["modelVersion"] == "Simulated"
     real = Image.open(io.BytesIO(base64.b64decode(finish.args[1]["realPhoto"])))
     np.testing.assert_array_equal(
@@ -459,6 +462,7 @@ async def test_simulated_chair_and_replay(tmp_path):
 def test_portrait_phone_waits_for_its_own_orientation():
     raw = replace(
         RAW,
+        calibration=None,
         rgb=np.rot90(RGB, -1),
         moving=True,
         phone_orientation=(np.array([0.6, 1.0, 0.5, 0.5]), 90),
@@ -466,6 +470,8 @@ def test_portrait_phone_waits_for_its_own_orientation():
     assert raw.place("phone") == "no_pose"
     frame = placed("phone", replace(raw, pose=tuple(POSE)))
     np.testing.assert_array_equal(frame.rgb, RGB)
+    assert (frame.camera.fx, frame.camera.fy, frame.camera.cx, frame.camera.cy) == (96, 90, 80, 45)
+    assert frame.live and frame.version is None
 
 
 async def test_worker_cancels_pending_work_on_lease_loss():
@@ -559,7 +565,7 @@ async def test_registry_ambiguous_billing_through_fail(monkeypatch, name, code):
     monkeypatch.setenv("ATLAS_USD_PER_PICTURE", "0.1")
     task = job()
     task.job["model"] = name
-    monkeypatch.setattr(worker, "read_scene", AsyncMock(return_value=([], wall())))
+    monkeypatch.setattr(worker, "read_scene", AsyncMock(return_value=([], wall(), set())))
     if name == "atlas":
         transport = AsyncMock(side_effect=AtlasError(code, None, "transport"))
         monkeypatch.setattr(Atlas, "_request", transport)
@@ -589,7 +595,9 @@ async def test_boost_and_resolution_change_in_one_job():
         room.ring.add(sid, replace(RAW, rgb=cv2.resize(RGB, (640, 360)), stamp=2900), 3000)
     room.ring.add("a", replace(RAW, rgb=cv2.resize(RGB, (1280, 720)), stamp=3020), 3050)
     task = job()
-    task.client.evidence = client.evidence
+    snapshot = await client.evidence(3000, None)
+    assert [frame.camera.size for frame in snapshot.live] == [(1280, 720), (640, 360)]
+    task.client.evidence.return_value = snapshot
     task.job["hiddenSensorId"] = None
     task.simulate = True
     await task.run()
@@ -598,15 +606,14 @@ async def test_boost_and_resolution_change_in_one_job():
         {"sensorId": i, "ms": 6000} for i in ("a", "b")
     ]
     assert all(c.kwargs["topic"] == "boost" for c in send.await_args_list)
-    assert room.ring.pick("a", 3000).camera.size == (1280, 720)
-    assert room.ring.pick("b", 3000).camera.size == (640, 360)
+    assert not room.until and not room.ring.frames and room.ring.used == 0
 
 
 async def test_only_selected_scan_decodes_original():
     image = io.BytesIO()
     Image.new("RGB", (1920, 1080), color="white").save(image, "JPEG")
     data = patch_data()[:28] + image.getvalue()
-    frames, _ = await read_scene(
+    frames, _, _ = await read_scene(
         [element(str(i), i) for i in range(128)], AsyncMock(return_value=data), None
     )
     assert max(f.rgb.shape[1] for f in frames) <= 320
@@ -641,3 +648,122 @@ def test_distorted_off_center_all_samples_are_valid(radial):
     raw = replace(raw, radial=radial)
     for win in raw.windows():
         assert raw.rectify(win)[0].min() == 255
+
+
+async def test_no_live_chair_observations(tmp_path):
+    from sim.draw import scenario
+
+    report = await scenario(0, tmp_path)
+    assert report["live"]["chair_pixels_exact"] is None
+    assert report["scan"]["chair_pixels_exact"] is True
+
+
+@pytest.mark.parametrize("status", [404, 409])
+async def test_watch_only_stops_for_lost_lease(monkeypatch, status):
+    import aiohttp
+
+    task = job()
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    task.send = AsyncMock(
+        side_effect=[
+            aiohttp.ServerDisconnectedError(),
+            TimeoutError(),
+            aiohttp.ClientResponseError(MagicMock(), (), status=503),
+            None,
+            aiohttp.ClientResponseError(MagicMock(), (), status=status),
+        ]
+    )
+    with pytest.raises(aiohttp.ClientResponseError) as lost:
+        await task.watch()
+    assert lost.value.status == status and task.send.await_count == 5
+
+
+async def test_finish_retries_the_same_result_without_another_draw(monkeypatch):
+    import aiohttp
+
+    task = job()
+    task.watch = asyncio.Event().wait
+    task.simulate = True
+    prepare, authorize, success = task.client.post.side_effect
+    task.client.post.side_effect = [
+        prepare,
+        authorize,
+        TimeoutError(),
+        aiohttp.ServerDisconnectedError(),
+        aiohttp.ClientResponseError(MagicMock(), (), status=502),
+        success,
+    ]
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    await task.run()
+    attempts = task.client.post.await_args_list[2:]
+    assert len(attempts) == 4 and attempts[0].args[0].endswith("/finish")
+    assert attempts == [attempts[0]] * 4
+    assert [c.args[0] for c in asyncio.sleep.await_args_list] == [1, 2, 4]
+
+
+async def test_idle_stream_drains_and_phone_needs_its_own_notice(monkeypatch):
+    room = Room()
+    room.roster["a"] = {"id": "a", "kind": "phone", "calibration": None}
+    person = MagicMock(identity="sensor:a")
+    monkeypatch.setattr("draw.room.ms", lambda: 3000)
+    convert = MagicMock(return_value=RGB)
+    monkeypatch.setattr("draw.room.full_range_rgb", convert)
+    monkeypatch.setattr("draw.room.yuv_planes", lambda _: (1, 2, 3))
+
+    def notice(topic, data):
+        room.data(MagicMock(participant=person, topic=topic, data=data))
+
+    async def events():
+        notice("frame", b'{"ms":2999,"k":[1,1,0.5,0.5]}')
+        notice("pose", Packet("pose", 3000, tuple(POSE)).encode())
+        for end in (0, 4000, 2999):
+            room.until = end
+            event = MagicMock(rotation=0)
+            event.metadata.user_timestamp = 3000
+            yield event
+
+    stream = MagicMock(aclose=AsyncMock())
+    stream.__aiter__.side_effect = events
+    monkeypatch.setattr("draw.room.rtc.VideoStream", lambda *a, **k: stream)
+    await room.video("a", MagicMock())
+    convert.assert_called_once()
+    assert room.ring.pick("a", 3000) == "no_pose"
+    notice("frame", b'{"ms":3000,"k":[0.6,1,0.5,0.5]}')
+    notice("depth", Packet("depth", 3000, width=1, height=1, indices=(1250,)).encode())
+    sensor = room.roster["a"]
+    assert collect(room.ring, [sensor], 3000, None).skipped[0].reason == "unplaced"
+    frame = collect(room.ring, [sensor | {"placed": True}], 3000, None).live[0]
+    assert frame.camera.fx == 96 and frame.depth.item() == 1.25
+    http = MagicMock()
+    http.get.return_value.__aenter__.return_value = MagicMock(json=AsyncMock(return_value=["a"]))
+    client = worker.Client("local", http, room)
+    client.get = AsyncMock(return_value=[sensor])
+    held = (await client.evidence(3000, "a")).held
+    http.get.assert_called_once_with("local/draw/phones")
+    assert held.camera.fx == 96 and held.depth is None
+
+
+async def test_sigterm_cancels_worker_and_reports_failure(monkeypatch):
+    import signal
+
+    from draw import __main__ as entry
+
+    task = job()
+    began = asyncio.Event()
+
+    async def drawing():
+        began.set()
+        await asyncio.Future()
+
+    task.work = drawing
+    monkeypatch.setattr(entry, "run", lambda *_: task.run())
+    register = MagicMock()
+    monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", register)
+    runner = asyncio.create_task(entry.main("local", True))
+    await began.wait()
+    sig, cancel = register.call_args.args
+    assert sig == signal.SIGTERM
+    cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await runner
+    assert task.client.post.await_args.args[1]["errorCode"] == "cancelled"

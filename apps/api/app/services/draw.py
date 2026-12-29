@@ -7,13 +7,13 @@ from decimal import ROUND_CEILING, Decimal
 from uuid import UUID
 
 from PIL import Image
-from sqlalchemy import func, select, text, update
+from sqlalchemy import case, func, select, text, update
 from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models.base import utcnow
 from app.models.draw import DrawView
-from app.models.scene import Calibration, Sensor
+from app.models.scene import Calibration, SceneScan, Sensor
 from app.schemas import draw as s
 from app.schemas.scene import CalibrationCreate
 from app.services import blob_store
@@ -24,7 +24,7 @@ CENT = 10_000
 USD = 1_000_000
 ACTIVE = ("queued", "collecting", "drawing")
 CAPTURE_LEAD_MS = 4000  # Watch republish plus the first key frame.
-WORLDVERSE_MIN_CENTS = 67  # ceil(100 * TIMEOUT * USD_PER_SECOND) in draw/worldverse.py
+WORLDVERSE_MIN_CENTS = 69  # ceil(100 * (420 + 5 + 10) * USD_PER_SECOND) in draw/worldverse.py
 
 
 def models(settings: Settings) -> list[s.DrawModel]:
@@ -53,9 +53,35 @@ def placed(calibration: Calibration) -> bool:
         return False
 
 
+def placed_phones(db: Session, scene_id: UUID) -> set[UUID]:
+    from app.api.v1.scenes import REGISTERED
+
+    # Only measured registrations and tracked relocalizations. A hand or GPS
+    # placement can be visible without putting tracking in the place frame.
+    return set(
+        db.scalars(
+            select(Sensor.id)
+            .join(SceneScan, SceneScan.sensor_id == Sensor.id)
+            .where(
+                Sensor.scene_id == scene_id,
+                Sensor.kind == "phone",
+                ~Sensor.retired,
+                SceneScan.scene_id == scene_id,
+                SceneScan.deleted_at.is_(None),
+                SceneScan.result.in_((*REGISTERED, "relocalized")),
+                SceneScan.placement.in_(("locked", "relocalized")),
+            )
+        )
+    )
+
+
 def check_camera(
     db: Session, sensor: Sensor, captured: datetime, version: int | None = None
 ) -> None:
+    if sensor.kind == "phone":
+        if version is not None or sensor.id not in placed_phones(db, sensor.scene_id):
+            raise ConflictError("No placed phone at capture", code="unplaced")
+        return
     cal = db.scalar(
         select(Calibration)
         .where(Calibration.sensor_id == sensor.id, Calibration.created_at <= captured)
@@ -68,7 +94,11 @@ def check_camera(
 
 def remaining(db: Session, settings: Settings, now: datetime) -> int:
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    charged = func.coalesce(DrawView.cost_micros, DrawView.reserved_micros)
+    # Status reads and reservations in other places may precede the expiry sweep.
+    charged = case(
+        (DrawView.status.in_(("queued", "collecting")) & (DrawView.deadline <= now), 0),
+        else_=func.coalesce(DrawView.cost_micros, DrawView.reserved_micros),
+    )
     spent = db.scalar(select(func.sum(charged)).where(DrawView.created_at >= start))
     return max(0, settings.draw_daily_cap_cents * CENT - int(spent or 0))
 
@@ -81,7 +111,9 @@ def reserve(db: Session, settings: Settings, scene_id: UUID, value: s.DrawReques
     # Hold through commit. Settlement can only decrease the total.
     db.execute(text("SELECT pg_advisory_xact_lock(5810337223)"))
     now = utcnow()
-    expire(db, now, scene_id)
+    # Wait for any pending authorization before releasing an expired slot,
+    # including one held by another place.
+    expire(db, now)
     existing = db.scalar(
         select(DrawView).where(
             DrawView.scene_id == scene_id, DrawView.idempotency_key == value.idempotency_key
@@ -124,7 +156,7 @@ def expire(db: Session, now: datetime, scene_id: UUID | None = None) -> None:
             status="failed",
             stage="failed",
             error_code="timeout",
-            cost_micros=DrawView.reserved_micros,
+            cost_micros=case((DrawView.status == "drawing", DrawView.reserved_micros), else_=0),
             finished_at=DrawView.deadline,
         )
     )
@@ -189,6 +221,8 @@ def progress(
             captured = datetime.fromtimestamp((stamp + offset) / 1000, UTC) + timedelta(
                 microseconds=999
             )
+            if hidden.kind != "phone" and value.calibration_version is None:
+                raise InvalidInputError("Expected a calibration version")
             check_camera(db, hidden, captured, value.calibration_version)
             # The worker has the exact decoded dimensions and tracked pose for this frame.
             row.camera = value.real_photo_camera.model_dump()
@@ -198,8 +232,10 @@ def progress(
         check_cost(row, value.estimate_usd)
         if row.request["model"] not in models(settings):
             raise ConflictError("Model unavailable", code="unavailable")
+        now = utcnow()
         if (
-            row.created_at.date() != utcnow().date()
+            row.deadline <= now
+            or row.created_at.date() != now.date()
             or row.reserved_micros > settings.draw_request_cap_cents * CENT
         ):
             raise ConflictError("Draw reservation expired", code="over_limit")
@@ -210,6 +246,12 @@ def progress(
                     raise InvalidInputError("Wrong hidden sensor")
             else:
                 skipped.append({"sensor_id": str(item.sensor_id), "reason": item.reason})
+        if not value.source_sensor_ids:
+            raise InvalidInputError("Missing draw sources")
+        sources = set(value.source_sensor_ids)
+        if hidden:
+            sources.add(hidden.id)
+        row.source_sensor_ids = sorted(sources)
         row.skipped = skipped
         row.status = "drawing"
     row.stage = value.stage

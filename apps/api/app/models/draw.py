@@ -3,7 +3,8 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import BigInteger, DateTime, ForeignKey, UniqueConstraint
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, UUIDPrimaryKeyMixin
@@ -31,5 +32,6 @@ class DrawView(UUIDPrimaryKeyMixin, Base):
     model_version: Mapped[str | None]
     error_code: Mapped[str | None]
     skipped: Mapped[list[dict[str, str]]] = mapped_column(JSONB)
+    source_sensor_ids: Mapped[list[UUID]] = mapped_column(ARRAY(PG_UUID), default=list)
     score: Mapped[str | None]
     real_photo_offset_ms: Mapped[int | None] = mapped_column(BigInteger)

@@ -74,10 +74,14 @@ class Frame:
     camera: Camera
     depth: np.ndarray | None = None
     radial: tuple[float, float] = (0, 0)
-    version: int | None = None  # None for a scan keyframe
+    version: int | None = None  # Only cameras with stored calibration have a version.
     moving: bool = False
     jpeg: bytes | None = None  # encoded scan original, decoded only after selection
     turns: int = 0
+
+    @property
+    def live(self) -> bool:
+        return self.moving or self.version is not None
 
     def upright(self) -> "Frame":
         # Each counterclockwise quarter turn makes the old right axis point up.
@@ -116,7 +120,7 @@ class Frame:
         f = float(max((w - 1) / width, (h - 1) / height))
         # Count by full pixel footprints, avoiding an extra sliver for a native 16:9 view.
         count = 1
-        if not single and self.version is not None:
+        if not single and self.live:
             if any(self.radial):
                 count = math.ceil(max((f * width + 1) / w, (f * height + 1) / h))
             else:
@@ -174,7 +178,7 @@ class Capture:
     pose: tuple[float, ...] | None = None
     depth: np.ndarray | None = None
     sender_ms: int | None = None
-    phone_orientation: tuple[np.ndarray, int | None] | None = None
+    phone_orientation: tuple[np.ndarray | None, int | None] | None = None
 
     @property
     def size(self) -> int:
@@ -184,13 +188,24 @@ class Capture:
         cal = self.calibration
         if self.moving and self.pose is None:
             return "no_pose"
+        if self.phone_orientation:
+            lens, turn = self.phone_orientation
+            if lens is None or self.pose is None:
+                return "no_pose"
+            rgb = to_sensor(self.rgb, lens, np.array(self.pose), turn)
+            height, width = rgb.shape[:2]
+            fx, fy, cx, cy = lens * [width, height, width, height]
+            try:
+                camera = Camera.from_pose7(
+                    self.pose, width=width, height=height, fx=fx, fy=fy, cx=cx, cy=cy
+                )
+            except ValueError:
+                return "no_pose"
+            return Frame(sensor, self.stamp, rgb, camera, self.depth, moving=True)
         if not cal or cal.get("registration") != "registered" or not cal.get("resolution"):
             return "unplaced"
         w, h = cal["resolution"]
         rgb = self.rgb
-        if self.phone_orientation and self.pose:
-            lens, turn = self.phone_orientation
-            rgb = to_sensor(rgb, lens, np.array(self.pose), turn)
         height, width = rgb.shape[:2]
         if min(w, h) <= 0 or w * height != h * width:
             return "aspect_mismatch"
@@ -304,7 +319,8 @@ def collect(ring: Ring, roster: list[Row], instant: int, hidden: str | None) -> 
     held = None
     for sensor in roster:
         sid = sensor["id"]
-        item = ring.pick(sid, instant)
+        phone = sensor.get("kind") == "phone"
+        item = "unplaced" if phone and not sensor.get("placed") else ring.pick(sid, instant)
         if sid == hidden:
             if isinstance(item, Frame):
                 held = replace(item, depth=None)
@@ -313,6 +329,7 @@ def collect(ring: Ring, roster: list[Row], instant: int, hidden: str | None) -> 
         else:
             if (
                 item == "no_frame"
+                and not phone
                 and (sensor.get("calibration") or {}).get("registration") != "registered"
             ):
                 item = "unplaced"
