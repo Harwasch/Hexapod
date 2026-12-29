@@ -354,6 +354,26 @@ test("browser thumbnails replay independently of projection access and only brid
   }
 });
 
+test("a hidden page stops reading the place, and catches up when it shows", async () => {
+  vi.useFakeTimers();
+  const request = serve(scene, [browser]);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  const session = join(document.createElement("div"), snapshot, vi.fn(), vi.fn());
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    const before = reads(request, "/sensors");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reads(request, "/sensors")).toBe(before);
+    hidden.mockReturnValue(false);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(reads(request, "/sensors")).toBe(before + 1);
+  } finally {
+    session.dispose();
+    hidden.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
 test("browser access is checked once per minute across roster polls, including denials and errors", async () => {
   vi.useFakeTimers();
   const offer = vi

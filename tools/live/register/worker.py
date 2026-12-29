@@ -249,7 +249,7 @@ class Placement:
         while True:
             try:
                 async with asyncio.timeout(30):
-                    await self.tick(writer, await writer.request("/sensors", method="GET"))
+                    await self.tick(writer, (await writer.sensors())[0])
             except (aiohttp.ClientError, OSError, TimeoutError, ValueError, cv2.error):
                 # The next tick reads a fresh roster, including concurrent deletions.
                 self.latest.clear()

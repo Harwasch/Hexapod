@@ -690,7 +690,8 @@ export function join(
   let polling = false;
   let generation = 0;
   const refresh = setInterval(async () => {
-    if (polling || closed) return;
+    // A page nobody looks at catches up on the first tick after it shows again.
+    if (polling || closed || document.hidden) return;
     polling = true;
     const before = generation;
     try {

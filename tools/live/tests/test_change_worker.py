@@ -328,3 +328,33 @@ def test_keep_feature_removal_and_lost_event_in_one_batch():
     groups = list(worker.batches([{"op": "version"}] * 127 + pair))
     assert len(groups[0]) == 127
     assert groups[1] == pair
+
+
+async def test_everyone_shares_one_read_of_the_cameras_until_something_changes(monkeypatch):
+    writer = Writer("http://localhost/scene")
+    asked = []
+
+    def request(method, url, json=None):
+        asked.append(method)
+        ctx = MagicMock()
+        response = ctx.__aenter__.return_value
+        response.raise_for_status = MagicMock()
+        response.json = AsyncMock(return_value=[{"id": str(len(asked))}])
+        response.headers = {"X-Live-People": "on"}
+        return ctx
+
+    monkeypatch.setattr(writer.http, "request", request)
+    try:
+        roster, people = await writer.roster()
+        assert people and roster == [{"id": "1"}]
+        both = await asyncio.gather(writer.sensors(), writer.sensors())
+        assert [rows for rows, _ in both] == [roster, roster] and asked == ["GET"]
+        await writer.request("/sensors/a/calibration", {}, "PUT")
+        assert (await writer.sensors())[0] == [{"id": "3"}]
+        assert asked == ["GET", "PUT", "GET"]
+        assert writer.known
+        writer.known = (writer.known[0] - 3, *writer.known[1:])
+        await writer.sensors()
+        assert len(asked) == 4
+    finally:
+        await writer.close()

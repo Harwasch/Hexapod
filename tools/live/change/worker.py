@@ -5,7 +5,7 @@ import json
 import os
 import struct
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -169,6 +169,8 @@ class BaselinePending(ValueError):
 
 #: Surface pieces per request: the server's limit (scenes.py CHUNKS_MAX).
 BUNDLE = 128
+#: How long one read of the cameras serves everyone in this process.
+ROSTER_S = 2.5
 
 
 class Writer:
@@ -182,16 +184,32 @@ class Writer:
         )
         self.room = rtc.Room()
         self.chunks: dict[int, Packet | None] = {}
+        self.reading = asyncio.Lock()
+        self.known: tuple[float, list[Message], Mapping[str, str]] | None = None
 
     async def request(self, path: str, body: Any = None, method: str = "POST") -> Any:
+        if method != "GET":
+            self.known = None  # What we change must show in the next read.
         async with self.http.request(method, self.scene + path, json=body) as response:
             response.raise_for_status()
             return await response.json()
 
+    async def sensors(self) -> tuple[list[Message], Mapping[str, str]]:
+        """The place's cameras and the answer's headers. Observation, placement and alerts
+        each ask every few seconds: they share one request, at most ROSTER_S old."""
+        async with self.reading:
+            clock = asyncio.get_running_loop().time
+            if self.known is None or clock() - self.known[0] >= ROSTER_S:
+                self.known = None
+                began = clock()
+                async with self.http.request("GET", self.scene + "/sensors") as response:
+                    response.raise_for_status()
+                    self.known = (began, await response.json(), response.headers)
+            return self.known[1], self.known[2]
+
     async def roster(self) -> tuple[list[Message], bool]:
-        async with self.http.request("GET", self.scene + "/sensors") as response:
-            response.raise_for_status()
-            return await response.json(), response.headers.get("X-Live-People") == "on"
+        roster, headers = await self.sensors()
+        return roster, headers.get("X-Live-People") == "on"
 
     async def connect(self, subscribe: bool = False) -> None:
         grant = await self.request("/token", {"role": "worker"})
