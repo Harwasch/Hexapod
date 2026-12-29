@@ -63,3 +63,18 @@ def test_learned_matching_requires_reciprocal_cosine_support():
     from register.xfeat import mutual
 
     assert mutual(np.eye(3), np.array([[1, 0.0, 0.0], [0.9, 0.4, 0.0], [0, 0, 0.7]])) == {0: 0}
+
+
+def test_depth_support_excludes_thin_islands_warped_borders_and_holes():
+    from register.surface import reliable
+
+    z = np.full((60, 80), 3000, np.uint16)
+    z[:, 28:31] = 0
+    z[:, 29] = 3000
+    z[32, 38] = 0
+    z[:, -4:] = np.linspace(3100, 3900, 4)
+    valid = reliable(z)
+    assert valid[18, 18]
+    assert not valid[:, 29].any()
+    assert not valid[32, 39]
+    assert not valid[:, -4:].any()

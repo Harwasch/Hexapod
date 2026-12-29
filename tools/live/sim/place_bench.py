@@ -27,7 +27,11 @@ def run(mode: str, names: list[str]) -> None:
         )
         selected = [frames[i] for i in indices]
         model = XFeat(DATA) if "b" in mode and mode != "base" else None
-        refs = [v for f in selected if (v := reference(f, learned=model))]
+        refs = [
+            v
+            for f in selected
+            if (v := reference(f, learned=model, robust_depth=mode != "base" and "e" in mode))
+        ]
         ready = time.perf_counter()
         strategy = Strategy(
             tapo=mode != "base", chance="c" in mode, pool="d" in mode, learned=model

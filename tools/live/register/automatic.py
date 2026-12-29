@@ -15,7 +15,7 @@ from register.diagnostics import support as record_support
 from register.markers import CODES
 from register.mesh import axes
 from register.solve import errors, gray, interior, lift
-from register.surface import Patches
+from register.surface import Patches, reliable, tangents
 from register.xfeat import XFeat, mutual
 
 # Rectified C210 prior shared with sim/tapo. Also try square-pixel lenses.
@@ -116,7 +116,9 @@ class View:
     patches: Patches | None = None
 
 
-def reference(frame: Frame, *, fixed: bool = True, learned: XFeat | None = None) -> View | None:
+def reference(
+    frame: Frame, *, fixed: bool = True, learned: XFeat | None = None, robust_depth: bool = False
+) -> View | None:
     h, w = frame.rgb.shape[:2]
     depth = cv2.resize(
         frame.depth.astype(np.float32) * 0.001, (w, h), interpolation=cv2.INTER_NEAREST_EXACT
@@ -125,6 +127,8 @@ def reference(frame: Frame, *, fixed: bool = True, learned: XFeat | None = None)
     k = np.array([[fx, 0, cx - 0.5], [0, fy, cy - 0.5], [0, 0, 1]])
     luma = gray(frame.rgb)
     mask = interior(depth)
+    if robust_depth:
+        mask &= cv2.resize(reliable(frame.depth), (w, h), interpolation=cv2.INTER_NEAREST_EXACT)
     allowed = allowed_pixels(luma)
     if allowed is not None:
         mask &= allowed
@@ -132,7 +136,8 @@ def reference(frame: Frame, *, fixed: bool = True, learned: XFeat | None = None)
     if len(xy) < 12:
         return None
     patches = Patches.prepare(frame, luma, mask, allowed) if fixed else None
-    return View(lift(xy, depth, frame.pose, k), desc, patches)
+    xyz = tangents(frame, xy)[:, 0] if robust_depth else lift(xy, depth, frame.pose, k)
+    return View(xyz, desc, patches)
 
 
 def refine(
