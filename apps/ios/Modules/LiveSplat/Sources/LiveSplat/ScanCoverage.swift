@@ -13,7 +13,8 @@ public struct ScanCoverage: Sendable {
   public static let maximumGap = 0.21
 
   public typealias Key = SIMD3<Int32>
-  private struct Look: Encodable, Sendable {
+  static let hashFactors = Key(73856093, 19349663, 83492791)
+  private struct Look: Sendable {
     var start: Double
     var last: Double
     var cleared: Double?
@@ -70,14 +71,15 @@ public struct ScanCoverage: Sendable {
   }
 
   private mutating func insert(_ entry: SIMD4<Int32>) {
-    let hash = (entry.x &* 73856093) ^ (entry.y &* 19349663) ^ (entry.z &* 83492791)
+    let bits = Key(entry.x, entry.y, entry.z) &* Self.hashFactors
+    let hash = bits.x ^ bits.y ^ bits.z
     var i = Int(hash) & (slots.count - 1)
     while slots[i].w != 0 { i = (i + 1) & (slots.count - 1) }
     slots[i] = entry
   }
 
   public func opacity(at point: SIMD3<Float>, time: Double) -> Float {
-    guard let start = seen[Self.key(point)]?.cleared else { return 1 }
+    guard meshDot(point, point) < 1e12, let start = seen[Self.key(point)]?.cleared else { return 1 }
     return CoverageAppearance.opacity(age: Float(time - start))
   }
 
@@ -86,19 +88,23 @@ public struct ScanCoverage: Sendable {
       let key: Key
       let cleared: Double?
     }
-    let encoder = JSONEncoder()
-    _ = FileManager.default.createFile(atPath: url.path, contents: nil)
-    let file = try FileHandle(forWritingTo: url)
-    defer { try? file.close() }
-    var chunk = Data()
-    for (key, look) in seen {
-      chunk.append(try encoder.encode(Row(key: key, cleared: look.cleared)))
-      chunk.append(10)
-      if chunk.count >= 65536 {
-        try file.write(contentsOf: chunk)
-        chunk.removeAll(keepingCapacity: true)
-      }
-    }
-    try file.write(contentsOf: chunk)
+    try writeCoverageRows(seen.lazy.map { Row(key: $0.key, cleared: $0.value.cleared) }, to: url)
   }
+}
+
+func writeCoverageRows<Rows: Sequence>(_ rows: Rows, to url: URL) throws where Rows.Element: Encodable {
+  let encoder = JSONEncoder()
+  var chunk = Data()
+  _ = FileManager.default.createFile(atPath: url.path, contents: nil)
+  let file = try FileHandle(forWritingTo: url)
+  defer { try? file.close() }
+  for row in rows {
+    chunk.append(try encoder.encode(row))
+    chunk.append(10)
+    if chunk.count >= 65536 {
+      try file.write(contentsOf: chunk)
+      chunk.removeAll(keepingCapacity: true)
+    }
+  }
+  try file.write(contentsOf: chunk)
 }

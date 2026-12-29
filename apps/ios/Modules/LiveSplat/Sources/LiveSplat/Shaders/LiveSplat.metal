@@ -9,47 +9,7 @@ struct Uniforms {
   uint4 settings, flags;
 };
 constant uint capacity = 262144;
-struct CoverageCell { int4 key; uint4 views; };
-struct CoverageStyle { float4 thresholds, timing, effects, tint; };
-struct CoverageSummary { float4 centerCount; uint4 counts; };
 struct SortEntry { float depth; uint index; };
-constant uint coverageCapacity = 32768;
-constant float coverageCellSize = 0.1f;
-constant uint coverageSectors = 24;
-
-uint coarseBucket(int3 key) {
-  return ((uint(key.x) * 73856093u) ^ (uint(key.y) * 19349663u)
-    ^ (uint(key.z) * 83492791u)) % (coverageCapacity / 4);
-}
-float easeCoverage(float t) { t = clamp(t, 0.0f, 1.0f); return t * t * (3 - 2 * t); }
-float development(float4 animation, constant CoverageStyle &style) {
-  return mix(animation.x, animation.y, easeCoverage((style.timing.x - animation.z) / style.timing.y));
-}
-float coverageScore(Surfel cell, device const CoverageCell *coarse, constant CoverageStyle &style) {
-  int3 key = int3(floor(cell.positionRadius.xyz / coverageCellSize));
-  uint start = coarseBucket(key) * 4;
-  float spread = 0;
-  for (uint i = start; i < start + 4; ++i) {
-    if (coarse[i].views.z && all(coarse[i].key.xyz == key)) {
-      spread = max(float(popcount(coarse[i].views.x)) / style.thresholds.z,
-                   float(popcount(coarse[i].views.y)) / style.thresholds.w);
-    }
-  }
-  return easeCoverage(min(min(float(cell.state.x) / style.thresholds.x,
-                               float(cell.state.z) / style.thresholds.y), spread));
-}
-// Shared by Discs and Splat: gamma-space true colour develops out of a cool grey.
-float4 coverageAppearance(float3 color, float4 animation, float phase, constant CoverageStyle &style) {
-  if (style.effects.w < 0.5f) return float4(color, 1);
-  float p = development(animation, style);
-  float luminance = dot(color, float3(0.2126f, 0.7152f, 0.0722f));
-  float3 cool = luminance * 0.45f + style.tint.xyz * 0.55f;
-  float shimmer = sin(style.timing.x * 2 * M_PI_F / style.timing.w + phase) * style.effects.y * (1 - p);
-  float age = style.timing.x - animation.w;
-  float pulse = animation.w >= 0 && age >= 0 && age < style.timing.z
-    ? sin(M_PI_F * age / style.timing.z) * style.effects.z : 0;
-  return float4(mix(cool, color, p) + shimmer + pulse, mix(style.effects.x, 1.0f, p));
-}
 float4 previewPosition(float3 p, constant Uniforms &u) {
   float d = -p.z;
   float2 uv = float2(p.x, -p.y) * u.intrinsics.xy / max(d, 0.05f) + u.intrinsics.zw;
@@ -81,9 +41,8 @@ float3 rgb(float y, float2 cbcr, constant Uniforms &u) {
 // No lock release within a dispatch: no cross-thread publication or spin waiting.
 // GPU memory is only accessed by subsequent encoders after fusion completes.
 kernel void fuseSurfels(device Surfel *cells [[buffer(0)]], device atomic_uint *locks [[buffer(1)]],
-  device atomic_uint *counts [[buffer(2)]], constant Uniforms &u [[buffer(3)]],
-  device float4 *gaussians [[buffer(4)]], device const CoverageCell *coarse [[buffer(5)]],
-  device float4 *developed [[buffer(6)]], constant CoverageStyle &style [[buffer(7)]],
+  constant Uniforms &u [[buffer(3)]],
+  device float4 *gaussians [[buffer(4)]],
   texture2d<float, access::read> depth [[texture(0)]], texture2d<float, access::read> confidence [[texture(1)]],
   texture2d<float> yPlane [[texture(2)]], texture2d<float> cbcrPlane [[texture(3)]], uint id [[thread_position_in_grid]]) {
   if (id >= u.settings.x) return;
@@ -94,9 +53,8 @@ kernel void fuseSurfels(device Surfel *cells [[buffer(0)]], device atomic_uint *
   float d = depth.read(pixel).r;
   float certainty = confidence.read(pixel).r * 255.0f;
   // Discs preserve the original high-confidence admission. Splats also admit
-  // medium-confidence depth, with lower opacity; coverage still needs high confidence.
+  // medium-confidence depth with lower opacity.
   if (!isfinite(d) || d < 0.1f || d > 8 || certainty < ((u.flags.w & 2u) ? 0.5f : 1.5f)) return;
-  if (certainty > 1.5f) atomic_fetch_add_explicit(counts, 1u, memory_order_relaxed);
   float2 uv = float2(pixel) / float2(depth.get_width(), depth.get_height());
   float3 p = worldPoint(uv, d, u);
   if (!all(isfinite(p)) || any(abs(p) >= 1000000)) return;
@@ -113,7 +71,6 @@ kernel void fuseSurfels(device Surfel *cells [[buffer(0)]], device atomic_uint *
     if (cell.state.y < old.state.y || (cell.state.y == old.state.y && cell.state.x < old.state.x)) victim = i;
   }
   Surfel cell = cells[victim];
-  if (found && cell.state.z >= 2 && certainty > 1.5f) atomic_fetch_add_explicit(counts + 1, 1u, memory_order_relaxed);
   constexpr sampler sample(filter::linear, address::clamp_to_edge);
   float3 color = rgb(yPlane.sample(sample, uv).r, cbcrPlane.sample(sample, uv).rg, u);
   float r = radius(d, u.intrinsics.x * u.dimensions.z, float(stride));
@@ -127,17 +84,7 @@ kernel void fuseSurfels(device Surfel *cells [[buffer(0)]], device atomic_uint *
     cell.key = key; cell.positionRadius = float4(p, r); cell.color = float4(color, 1); cell.state.x = 1;
   }
   cell.state.y = u.settings.y;
-  cell.state.z = certainty > 1.5f ? (found ? min(32u, cell.state.z + 1) : 1u) : 0u;
   cells[victim] = cell;
-  float4 animation = found ? developed[victim] : float4(0, 0, style.timing.x, -1);
-  float current = development(animation, style);
-  float target = max(animation.y, coverageScore(cell, coarse, style));
-  // Only retarget when credit changes; revisiting a mature cell cannot retrigger a pulse.
-  if (target > animation.y) {
-    if (target >= 1 && animation.y < 1) animation.w = style.timing.x + style.timing.y;
-    animation.xyz = float3(current, target, style.timing.x);
-  }
-  developed[victim] = animation;
   if (u.flags.w & 2u) {
     // Estimate the local tangent plane from adjacent valid depth samples. At image
     // edges/depth discontinuities use the viewing direction rather than bridging surfaces.
@@ -158,15 +105,13 @@ kernel void fuseSurfels(device Surfel *cells [[buffer(0)]], device atomic_uint *
 }
 struct VertexOut { float4 position [[position]]; float size [[point_size]]; float3 color; float opacity; float distance; };
 vertex VertexOut surfelVertex(device const Surfel *cells [[buffer(0)]], constant Uniforms &u [[buffer(1)]],
-  device const float4 *developed [[buffer(6)]], constant CoverageStyle &style [[buffer(7)]], uint id [[vertex_id]]) {
+  uint id [[vertex_id]]) {
   Surfel cell = cells[id * u.flags.x];
   float3 p = (u.view * float4(cell.positionRadius.xyz, 1)).xyz;
   float d = -p.z;
   VertexOut out;
   out.position = float4(2, 2, 2, 1); out.size = 1; out.color = cell.color.xyz; out.distance = d;
-  float4 appearance = coverageAppearance(cell.color.xyz, developed[id * u.flags.x],
-    dot(cell.positionRadius.xyz, float3(0.7f, 0.3f, 0.5f)), style);
-  out.color = appearance.rgb; out.opacity = appearance.a;
+  out.opacity = 1;
   if (cell.state.x == 0 || d < 0.05f || d > 100) return out;
   float2 uv = float2(p.x, -p.y) * u.intrinsics.xy / d + u.intrinsics.zw;
   float3 q = float3(uv, 1);
@@ -194,12 +139,20 @@ fragment float4 surfelFragment(VertexOut in [[stage_in]], float2 point [[point_c
 }
 kernel void compositeScanPreview(texture2d<float, access::read> source [[texture(0)]],
   texture2d<float, access::write> target [[texture(1)]], texture2d<float> surfels [[texture(2)]],
+  texture2d<float> mask [[texture(3)]], constant Uniforms &u [[buffer(0)]],
+  constant float4 &luma [[buffer(1)]], constant uint &coverage [[buffer(2)]],
   uint2 pixel [[thread_position_in_grid]]) {
   if (pixel.x >= target.get_width() || pixel.y >= target.get_height()) return;
   float2 screen = (float2(pixel) + 0.5f) / float2(target.get_width(), target.get_height());
   constexpr sampler linear(filter::linear, address::clamp_to_edge);
   float4 camera = source.read(pixel), preview = surfels.sample(linear, screen);
-  target.write(float4(preview.rgb + camera.rgb * (1 - preview.a), 1), pixel);
+  float4 fused = float4(preview.rgb + camera.rgb * (1 - preview.a), 1);
+  if (!coverage) { target.write(fused, pixel); return; }
+  float3 q = float3(screen, 1);
+  float2 uv = float2(dot(u.inverseX.xyz, q), dot(u.inverseY.xyz, q));
+  float need = coverage == 2 ? mask.sample(linear, uv).r : 1;
+  // Even with experimental geometry enabled, clear areas return to the live feed.
+  target.write(scanVeil(mix(camera, fused, need), need, luma), pixel);
 }
 
 kernel void prepareGaussianSort(device const Surfel *cells [[buffer(0)]], constant Uniforms &u [[buffer(1)]],
@@ -226,7 +179,6 @@ struct GaussianOut {
 };
 vertex GaussianOut gaussianVertex(device const Surfel *cells [[buffer(0)]], constant Uniforms &u [[buffer(1)]],
   device const float4 *gaussians [[buffer(2)]], device const SortEntry *order [[buffer(3)]],
-  device const float4 *developed [[buffer(6)]], constant CoverageStyle &style [[buffer(7)]],
   uint vertexID [[vertex_id]], uint instance [[instance_id]]) {
   uint index = order[instance].index;
   Surfel cell = cells[index]; float4 attribute = gaussians[index];
@@ -237,10 +189,6 @@ vertex GaussianOut gaussianVertex(device const Surfel *cells [[buffer(0)]], cons
   out.position = float4(2, 2, 2, 1); out.offset = 0; out.conic = float3(1, 0, 1);
   out.color = cell.color.xyz; out.opacity = attribute.w; out.distance = d;
   if (!cell.state.x || !isfinite(order[instance].depth) || d <= 0.05f || d > 100) return out;
-  float4 appearance = coverageAppearance(cell.color.xyz, developed[index],
-    dot(cell.positionRadius.xyz, float3(0.7f, 0.3f, 0.5f)), style);
-  out.color = appearance.rgb;
-  out.opacity = style.effects.w > 0.5f ? appearance.a : attribute.w;
   float3 n = (view * float4(attribute.xyz, 0)).xyz;
   float sigma = cell.positionRadius.w * 0.5f, thin = max(0.001f, sigma * 0.2f);
   // Sigma = s_t^2 I + (s_n^2-s_t^2) n n^T. Project with the
@@ -277,61 +225,4 @@ fragment float4 gaussianFragment(GaussianOut in [[stage_in]], constant Uniforms 
   if (alpha < 1.0f / 255) discard_fragment();
   float3 linear = select(in.color / 12.92f, pow((in.color + 0.055f) / 1.055f, float3(2.4f)), in.color > 0.04045f);
   return float4(linear * alpha, alpha);
-}
-
-// High-confidence samples only. One winner per coarse bucket per keyframe;
-// the next encoder reads the completed masks, never a partly published record.
-kernel void observeCoverageCells(device CoverageCell *cells [[buffer(0)]],
-  device atomic_uint *claims [[buffer(1)]], constant Uniforms &u [[buffer(3)]],
-  texture2d<float, access::read> depth [[texture(0)]], texture2d<float, access::read> confidence [[texture(1)]],
-  uint id [[thread_position_in_grid]]) {
-  if (id >= u.settings.x) return;
-  uint stride = u.settings.z, columns = (depth.get_width() + stride - 1) / stride;
-  uint phase = u.settings.y % (stride * stride);
-  uint2 pixel = uint2(id % columns, id / columns) * stride + uint2(phase % stride, phase / stride);
-  if (pixel.x >= depth.get_width() || pixel.y >= depth.get_height()) return;
-  float d = depth.read(pixel).r;
-  if (!validDepth(d, confidence.read(pixel).r)) return;
-  float3 point = worldPoint(float2(pixel) / float2(depth.get_width(), depth.get_height()), d, u);
-  if (!all(isfinite(point)) || any(abs(point) >= 1000000)) return;
-  int3 key = int3(floor(point / coverageCellSize));
-  uint b = coarseBucket(key), expected = 0;
-  if (!atomic_compare_exchange_weak_explicit(claims + b, &expected, 1u, memory_order_relaxed, memory_order_relaxed)) return;
-  uint slot = b * 4; bool found = false;
-  for (uint i = b * 4; i < b * 4 + 4; ++i) {
-    if (!cells[i].views.z) { slot = i; break; }
-    if (all(cells[i].key.xyz == key)) { slot = i; found = true; break; }
-    if (cells[i].views.w < cells[slot].views.w) slot = i;
-  }
-  CoverageCell cell = cells[slot];
-  if (!found) { cell.key = int4(key, 0); cell.views = 0; }
-  float3 offset = u.world[3].xyz - (float3(key) + 0.5f) * coverageCellSize;
-  float distance = length(offset);
-  if (distance <= 0 || !isfinite(distance)) return;
-  float azimuth = fmod(atan2(offset.z, offset.x) + 2 * M_PI_F, 2 * M_PI_F);
-  uint sector = min(coverageSectors - 1, uint(azimuth * float(coverageSectors) / (2 * M_PI_F)));
-  float elevation = asin(clamp(offset.y / distance, -1.0f, 1.0f)) * 180 / M_PI_F;
-  uint band = elevation < -10 ? 0 : elevation < 20 ? 1 : elevation < 45 ? 2 : 3;
-  cell.views.x |= 1u << sector; cell.views.y |= 1u << band;
-  cell.views.z = min(32u, cell.views.z + 1); cell.views.w = u.settings.y;
-  cells[slot] = cell;
-}
-kernel void reduceCoverageSummary(device const CoverageCell *cells [[buffer(0)]],
-  device CoverageSummary *summary [[buffer(1)]], constant CoverageStyle &style [[buffer(2)]],
-  uint id [[thread_position_in_grid]]) {
-  if (id >= 128) return;
-  float4 center = 0; uint poor = 0;
-  for (uint i = id * 256; i < (id + 1) * 256; ++i) {
-    if (!cells[i].views.z) continue;
-    center += float4((float3(cells[i].key.xyz) + 0.5f) * coverageCellSize, 1);
-    if (float(popcount(cells[i].views.x)) < style.thresholds.z && float(popcount(cells[i].views.y)) < style.thresholds.w) ++poor;
-  }
-  summary[id].centerCount = center; summary[id].counts = uint4(poor, 0, 0, 0);
-}
-kernel void finishCoverageSummary(device CoverageSummary *summary [[buffer(0)]], uint id [[thread_position_in_grid]]) {
-  if (id) return;
-  float4 center = 0; uint4 counts = 0;
-  for (uint i = 0; i < 128; ++i) { center += summary[i].centerCount; counts += summary[i].counts; }
-  if (center.w > 0) center.xyz /= center.w;
-  summary[128].centerCount = center; summary[128].counts = counts;
 }

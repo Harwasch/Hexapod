@@ -17,7 +17,6 @@ private typealias CameraStyle = HexStyle
 @MainActor struct CameraScreen: View {
   @Environment(\.scenePhase) private var scenePhase
   @State private var model: CameraModel
-  @State private var flash = false
   @State private var area: AreaCapture?
   @State private var permission = AVCaptureDevice.authorizationStatus(for: .video)
   @State private var visible = true
@@ -136,22 +135,6 @@ private typealias CameraStyle = HexStyle
             .position(x: pin.x, y: pin.y)
         }
       }.ignoresSafeArea()
-      if model.recording && model.modelMode {
-        ZStack {
-          Circle().stroke(.white.opacity(0.9), lineWidth: 1.3).frame(width: 25, height: 25)
-          if model.blurred { Circle().stroke(HexStyle.amber, lineWidth: 2).frame(width: 33, height: 33) }
-          if flash { Circle().fill(HexStyle.teal).frame(width: 9, height: 9) }
-        }.allowsHitTesting(false)
-          .onChange(of: model.stillCount) { old, count in
-            guard count > old else { return }
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            flash = true
-            Task { @MainActor in
-              try? await Task.sleep(for: .milliseconds(100))
-              withAnimation(reduced ? nil : .easeOut(duration: 0.18)) { flash = false }
-            }
-          }
-      }
       if !busyArea && model.savedCapture == nil {
         CameraTimeline { date in cameraControls(date) }
       }
@@ -270,6 +253,8 @@ private typealias CameraStyle = HexStyle
           CameraStyle.background
           if let fixtureBackground {
             Image(uiImage: fixtureBackground).resizable().scaledToFill()
+              .saturation(model.recording ? 0 : 1)
+              .brightness(model.recording ? -0.1 : 0)
           }
         }
         .frame(width: geometry.size.width, height: geometry.size.height).clipped()
@@ -283,10 +268,8 @@ private typealias CameraStyle = HexStyle
       }.ignoresSafeArea()
         .accessibilityElement(children: .ignore).accessibilityLabel("Fixture camera still")
         .accessibilityIdentifier(fixtureBackground == nil ? "fixture.loading" : "fixture.still")
-      if model.recording, model.previewGeneration > 0,
-        let renderer = model.liveSplat as? DefaultLiveSplatRenderer
-      {
-        FixtureSplatOverlay(renderer: renderer)
+      if model.recording, model.previewGeneration > 0 {
+        Color.clear
           .accessibilityElement(children: .ignore).accessibilityLabel("Static scan preview")
           .accessibilityIdentifier(model.splatEnabled ? "splat.staticPreview" : "scan.mesh")
           .allowsHitTesting(false).ignoresSafeArea()
@@ -335,7 +318,7 @@ private typealias CameraStyle = HexStyle
 
   private var coverage: Double {
     if LaunchMode.current.usesFixtureProviders { return LaunchMode.current.reconnecting ? 0.78 : 0.64 }
-    return model.modelMode ? model.surfaceCredit : model.scanGuidance.fraction
+    return model.surfaceCredit
   }
 
   private func cameraControls(_ date: Date) -> some View {
@@ -364,11 +347,11 @@ private typealias CameraStyle = HexStyle
         }
       }.padding(.top, 58).padding(.bottom, 40)
       if model.recording, recordingChip != .reconnecting, recordingChip != .paused,
-        let tip = model.scanGuidance.tip {
-        Image(systemName: tip == .around ? "chevron.left" : tip.symbol)
-          .font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44)
-          .cameraGlass(0.6).accessibilityLabel(tip.rawValue).accessibilityIdentifier("scan.tip")
-          .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 24).offset(y: 20)
+        let tip = ScanGuidance.hint(for: model.motionLevel) {
+        Text(tip).font(.inter(16)).foregroundStyle(.white)
+          .padding(.horizontal, 18).frame(minHeight: 44).cameraGlass(0.7)
+          .accessibilityIdentifier("scan.tip")
+          .frame(maxHeight: .infinity, alignment: .top).padding(.top, 128)
       }
     }
     .overlay(alignment: .top) {

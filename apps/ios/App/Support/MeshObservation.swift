@@ -39,33 +39,24 @@ struct MeshObservation {
   let depthSize: SIMD2<Float>
   let shutter: Double
 
-  /// Suppress crawling guidance until motion shifts the projected centre or a corner
-  /// by at least a sensor pixel at one metre.
-  var motionVisible: Bool {
-    guard let previous, previous.time < camera.time else { return false }
-    for offset: SIMD3<Float> in [[0, 0, -1], [0.5, 0.5, -1]] {
-      let before = previous.pose.local(camera.pose.position(offset))
-      guard before.z < 0 else { return true }
-      let delta = project(before) - project(offset)
-      if delta.x * delta.x + delta.y * delta.y >= 1 { return true }
+  func accumulate(into coverage: inout ScanCoverage, depth: (Int, Int) -> Float,
+    confidence: (Int, Int) -> UInt8)
+  {
+    func view(_ sample: MeshCameraSample) -> ScanDepth {
+      let pose = sample.pose
+      return ScanDepth(x: pose.x, y: pose.y, z: pose.z, origin: pose.origin, time: sample.time,
+        focal: focal, principal: principal, imageSize: imageSize, shutter: shutter)
     }
-    return false
+    let current = view(camera)
+    current.samples(width: Int(depthSize.x), height: Int(depthSize.y), previous: previous.map(view),
+      depth: depth, confidence: confidence) { point, normal, blur in
+        coverage.observe(point: point, normal: normal, camera: current.origin,
+          time: current.time, blurPixels: blur)
+      }
   }
 
   private func project(_ p: SIMD3<Float>) -> SIMD2<Float> {
     SIMD2(p.x, -p.y) / -p.z * focal + principal
-  }
-
-  // Estimate smear for this particular surface. Turning to track it can cancel
-  // translation. The capture cue deliberately adds both magnitudes instead.
-  private func blurPixels(_ point: SIMD3<Float>, uv: SIMD2<Float>) -> Float {
-    guard let previous, camera.time > previous.time else { return .infinity }
-    let p = previous.pose.local(point)
-    guard p.z < 0 else { return .infinity }
-    let delta = uv - project(p)
-    let exposure = shutter.isFinite && shutter > 0 ? shutter : MotionBlurMeter.nominalShutterS
-    return sqrt(delta.x * delta.x + delta.y * delta.y)
-      * Float(exposure / (camera.time - previous.time))
   }
 
   func visiblePixel(_ point: SIMD3<Float>, voxel: Float,
@@ -78,30 +69,5 @@ struct MeshObservation {
     guard pixel.x >= 0, pixel.y >= 0, pixel.x < depthSize.x, pixel.y < depthSize.y else { return nil }
     let measured = depth(Int(pixel.x), Int(pixel.y))
     return measured > 0 && abs(measured + p.z) <= voxel * 2 ? uv : nil
-  }
-
-  func observe(
-    point: SIMD3<Float>, normal: SIMD3<Float>, coverage: inout MeshCoverage, anchor: UUID? = nil,
-    depth: (Int, Int) -> Float
-  ) -> (visible: Bool, opacity: Float, hint: MeshHint) {
-    let uv = visiblePixel(point, voxel: coverage.rule.voxel, depth: depth)
-    if coverage.rule.stillDetail != nil {
-      return (uv != nil, coverage.opacity(at: point), .none)
-    }
-    guard let uv else {
-      return (false, coverage.opacity(at: point), coverage.hint(at: point, camera: camera.pose.origin))
-    }
-    // Depth establishes which side is visible. Winding must not turn a
-    // front-on hit into a grazing rejection when an anchor is rebuilt.
-    let ray = camera.pose.origin - point
-    let facing = normal.x * ray.x + normal.y * ray.y + normal.z * ray.z
-    let axis = facing < 0 ? -normal : normal
-    let blur = blurPixels(point, uv: uv)
-    let opacity = coverage.observe(
-      point: point, normal: axis,
-      camera: camera.pose.origin, time: camera.time,
-      blurPixels: blur, anchor: anchor)
-    let hint = coverage.hint(at: point, camera: camera.pose.origin, visibleNormal: axis, blurPixels: blur)
-    return (true, opacity, hint)
   }
 }
