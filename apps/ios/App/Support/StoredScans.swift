@@ -33,6 +33,8 @@ enum StoredScans {
       let upload = capture.upload, upload.uploadComplete, upload.lastError == nil,
       upload.archiveIncomplete != true, upload.apiBase == api.absoluteString,
       !CloudRefineIntent.pending(for: capture) else { return nil }
+    if let summary = capture.summary, summary.recovered != nil,
+      !RecoveredBuild.confirmed(capture.directory, start: summary.startedAt) { return nil }
     return upload.captureID.flatMap(UUID.init(uuidString:))
   }
 

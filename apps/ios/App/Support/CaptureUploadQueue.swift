@@ -37,6 +37,7 @@ import Upload
   #endif
   private(set) var offline = false
   private var resuming = false
+  private var resumeAgain = false
   private var livePriority = false
 
   func setLivePriority(_ active: Bool) {
@@ -400,11 +401,38 @@ import Upload
     }
   }
 
+  #if os(iOS)
+    var recoveryReader: (any MovieSamples)? = MovieReader()
+  #else
+    var recoveryReader: (any MovieSamples)?
+  #endif
+
   func resumeQueued(root: URL = LaunchMode.current.captureRoot, models: ModelQueue) async {
-    guard !resuming, !Task.isCancelled else { return }
+    guard !Task.isCancelled else { return }
+    // Connectivity or the foreground may return during an offline pass.
+    guard !resuming else { resumeAgain = true; return }
     resuming = true
-    defer { resuming = false }
+    defer {
+      resuming = false
+      if resumeAgain {
+        resumeAgain = false
+        Task { await resumeQueued(root: root, models: models) }
+      }
+    }
+    #if os(iOS)
+      guard UIApplication.shared.isProtectedDataAvailable else { return }
+    #endif
+    if let recoveryReader { await ScanRepair.shared.restore(at: root, reader: recoveryReader) }
     let captures = await models.restore(root: root)
+    uploadRevision += 1
+    if fixtureAPI == nil && !LaunchMode.current.isUITest {
+      let configuration = ServiceConfiguration(defaults: .standard)
+      for capture in captures where !capture.interrupted && capture.summary?.recovered != nil && !capture.isSimulated {
+        Task.detached(priority: .utility) {
+          _ = await RecoveredBuild.shared.submit(capture.directory, configuration: configuration)
+        }
+      }
+    }
     guard !Task.isCancelled else { return }
     // Newest first and side by side (at most four control flows at a time), so an
     // old upload can never hold the one just recorded.

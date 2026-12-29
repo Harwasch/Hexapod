@@ -15634,6 +15634,11 @@ export interface components {
              */
             status?: "received";
         };
+        /** ScanStop */
+        ScanStop: {
+            /** Stoppedat */
+            stoppedAt?: string | null;
+        };
         /** ScenarioCreate */
         ScenarioCreate: {
             /** Boundaryrevision */
@@ -18804,6 +18809,7 @@ export type SchemaScanRead = components['schemas']['ScanRead'];
 export type SchemaScanRequestCreate = components['schemas']['ScanRequestCreate'];
 export type SchemaScanRequestRead = components['schemas']['ScanRequestRead'];
 export type SchemaScanRequestReceived = components['schemas']['ScanRequestReceived'];
+export type SchemaScanStop = components['schemas']['ScanStop'];
 export type SchemaScenarioCreate = components['schemas']['ScenarioCreate'];
 export type SchemaScenarioRead = components['schemas']['ScenarioRead'];
 export type SchemaScenarioRequestRead = components['schemas']['ScenarioRequestRead'];
@@ -30737,7 +30743,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ScanStop"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -37896,7 +37906,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ScanStop"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

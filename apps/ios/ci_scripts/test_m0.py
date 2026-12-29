@@ -4,15 +4,42 @@ import copy
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
 import unittest
+from fnmatch import fnmatchcase
+from urllib.parse import urlsplit
 
 import jsonschema
 import yaml
 
 IOS = Path(__file__).resolve().parents[1]
 ROOT = IOS.parents[1]
+
+
+class ScanLinkTests(unittest.TestCase):
+    def test_scan_link_matches_the_signed_app_and_site(self):
+        project = yaml.safe_load((IOS / "project.yml").read_text())
+        settings = project["settings"]["base"]
+        entitlements = project["targets"]["Hex"]["entitlements"]["properties"]
+        link = urlsplit(settings["HEX_WEB_BASE_URL"] + "/scan#place/wo_pk_example/ABCD2345")
+        self.assertEqual(link.scheme, "https")
+        self.assertIn("applinks:" + link.hostname, entitlements["com.apple.developer.associated-domains"])
+        site = runpy.run_path(str(ROOT / ".github/scripts/app_links.py"))
+        detail, = site["association"]("TEAM")["applinks"]["details"]
+        self.assertIn("TEAM." + settings["HEX_BUNDLE_ID"], detail["appIDs"])
+        self.assertTrue(any(link.path == rule["/"] and fnmatchcase(link.fragment, rule["#"])
+                            for rule in detail["components"]))
+        headers = (ROOT / "infra/pages/_headers").read_text()
+        self.assertIn("/" + site["PLACE"] + "\n  Content-Type: application/json", headers)
+
+    def test_both_system_deliveries_reach_the_same_camera_host(self):
+        host = (IOS / "App/DebugMenu.swift").read_text()
+        self.assertIn(".onOpenURL { receive(.openURL($0)) }", host)
+        self.assertIn(".onContinueUserActivity(NSUserActivityTypeBrowsingWeb)", host)
+        self.assertIn("receive(.browsingWeb($0.webpageURL))", host)
+        self.assertIn("open(place.target, start: true)", host)
 
 
 class EntitySchemaTests(unittest.TestCase):
@@ -64,9 +91,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(job["needs"], ["app", "tests", "ui-tests"])
         self.assertNotIn("testflight", self.workflow["jobs"])
         self.assertEqual(self.archive[-1]["if"], "${{ always() && steps.signing.outputs.ready == 'true' }}")
-        self.assertEqual([step["name"] for step in self.archive[-4:]], [
+        self.assertEqual([step["name"] for step in self.archive[-5:]], [
             "Archive with an ad hoc signature",
             "Prepare API key and export options",
+            "Allow the app id to open website links",
             "Export and upload to TestFlight",
             "Remove signing material",
         ])

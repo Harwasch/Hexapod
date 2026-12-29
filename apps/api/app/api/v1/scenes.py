@@ -1347,7 +1347,11 @@ def chunks(
 
 @router.post("/phone/{scan_id}/stop", dependencies=[RequireWriteOrPhoneKey])
 def stop_scan(
-    scan_id: UUID, request: Request, db: DbSession, background: BackgroundTasks
+    scan_id: UUID,
+    request: Request,
+    db: DbSession,
+    background: BackgroundTasks,
+    value: s.ScanStop | None = None,
 ) -> s.SceneRead:
     # Match and transfer take the scan advisory lock, then the place, then
     # the visit. Serialize the founding decision across visits in that order.
@@ -1362,7 +1366,11 @@ def stop_scan(
         raise NotFoundError("scan", scan_id)
     scan_build.authorize(head, phone=request.state.api_credential == "phone")
     if not scan.stopped_at:
-        scan.stopped_at = utcnow()
+        now = utcnow()
+        # A repaired phone recording may have ended days before its first Stop.
+        scan.stopped_at = (
+            min(now, max(scan.started_at, value.stopped_at)) if value and value.stopped_at else now
+        )
         if scan.result == "pending":
             # A named place without a fit never became registered, unless it
             # is the place's first visit (a new paired place): that one sets

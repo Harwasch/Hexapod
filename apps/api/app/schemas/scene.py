@@ -52,6 +52,10 @@ class ScanRead(CamelModel):
     uncertainty_deg: FiniteFloat | None = None
 
 
+class ScanStop(CamelModel):
+    stopped_at: AwareDatetime | None = None
+
+
 class ScanBuild(CamelModel):
     scan_id: UUID | None = None
     sensor_id: UUID | None = None

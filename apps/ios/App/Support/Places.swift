@@ -217,9 +217,10 @@ enum LivePriority {
 }
 
 enum BuildState: Equatable, Sendable {
-  case pending, running(Double), ready, failed
+  case saving, pending, running(Double), ready, failed
 
   init(capture: CaptureRow, job: ModelJob?) {
+    if capture.saving { self = .saving; return }
     if capture.local.interrupted { self = .failed; return }
     if let job, job.phase == .running || job.phase == .queued {
       self = .running(job.progress)

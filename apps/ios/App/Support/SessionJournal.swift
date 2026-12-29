@@ -266,8 +266,10 @@ final class SessionJournal: @unchecked Sendable {
     return manifest
   }
 
+  private var sealed = false
   func seal() throws {
     try lock.withLock {
+      if sealed { return }
       do {
         if let failure { throw failure }
         try append(.saving)
@@ -275,6 +277,7 @@ final class SessionJournal: @unchecked Sendable {
           try file.synchronize()
           try file.close()
         }
+        sealed = true
       } catch {
         try? shutters?.close()
         try? binary?.close()
@@ -372,6 +375,7 @@ final class RecordingDirectories: @unchecked Sendable {
   static let shared = RecordingDirectories()
   private let lock = NSLock()
   private var paths = Set<String>()
+  var hasActive: Bool { lock.withLock { !paths.isEmpty } }
   func begin(_ url: URL) { lock.withLock { _ = paths.insert(url.path) } }
   func end(_ url: URL) { lock.withLock { _ = paths.remove(url.path) } }
   func contains(_ url: URL) -> Bool { lock.withLock { paths.contains(url.path) } }
