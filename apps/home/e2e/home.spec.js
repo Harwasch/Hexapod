@@ -72,6 +72,31 @@ test("fills a phone's width with the place", async ({ page }, info) => {
   expect(wide).toBeGreaterThan(0.88);
 });
 
+test("goes on from Scan to the twin and the simulation, by itself and on a tap", async ({
+  page,
+}, info) => {
+  test.skip(info.project.name === "tablet", "the same as on the others");
+  // A tall phone, where the section below is near enough to start loading too, and a slow first picture:
+  // the first screen once took what that section had started as its own and never fetched the rest.
+  if (info.project.name === "phone") await page.setViewportSize({ width: 393, height: 852 });
+  await page.route("**/dec-*.webp", async (r) => {
+    await new Promise((ok) => setTimeout(ok, 2500));
+    await r.continue();
+  });
+  await page.goto("/");
+  const [scan, live, sim] = await page.locator("#acts .ch").all();
+  const on = (b, timeout) => expect(b).toHaveAttribute("aria-pressed", "true", { timeout });
+  await drawn(page, "c-hero");
+  await on(scan, 1000);
+  await on(live, 100_000);
+  await sim.click();
+  await on(sim, 5000);
+  await live.click();
+  await on(live, 5000);
+  await scan.click();
+  await on(scan, 5000);
+});
+
 test("keeps the scan button in the header, in line with the name", async ({ page }) => {
   await page.goto("/");
   const pill = page.locator("nav [data-scan]");
