@@ -1,0 +1,134 @@
+/* Reserve the controls' own strip. The camera stream and stop hit area are untouched. */
+.cap.walks {
+  --scan-strip: calc(178px + env(safe-area-inset-bottom));
+  --scan-center: calc(67px + env(safe-area-inset-bottom));
+}
+.cap.walks > video {
+  height: calc(100% - var(--scan-strip));
+}
+.cap.walks > .cap-record {
+  z-index: 1;
+}
+.scan-guide {
+  position: absolute;
+  inset: auto 0 0;
+  height: var(--scan-strip);
+  background: #000;
+  color: #64e4d7;
+  pointer-events: none;
+}
+.scan-guide-cue {
+  position: absolute;
+  bottom: calc(var(--scan-center) + 72px);
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  font-weight: 600;
+}
+.scan-guide-cue[data-warning] {
+  color: #ffcf4a;
+}
+.scan-guide-cue svg {
+  width: 23px;
+  height: 23px;
+}
+.scan-guide-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.scan-guide-ring {
+  position: absolute;
+  left: 50%;
+  bottom: var(--scan-center);
+  width: 104px;
+  transform: translate(-50%, 50%);
+}
+.scan-guide-ring svg {
+  display: block;
+  width: 100%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 5.5;
+  stroke-linecap: round;
+}
+.scan-guide-ring path {
+  opacity: 0.36;
+}
+.scan-guide-ring .covered {
+  opacity: 1;
+}
+/* Forward stays at twelve o'clock as the covered world turns beneath it. */
+.scan-guide-ring::after {
+  content: "";
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 6px solid transparent;
+  border-top: 8px solid white;
+}
+@media (orientation: landscape) {
+  .cap.walks {
+    --scan-strip: calc(154px + env(safe-area-inset-right));
+    --scan-center: calc(77px + env(safe-area-inset-right));
+  }
+  .cap.walks > video {
+    width: calc(100% - var(--scan-strip));
+    height: 100%;
+  }
+  .scan-guide {
+    inset: 0 0 0 auto;
+    width: var(--scan-strip);
+    height: auto;
+  }
+  .cap.walks > .cap-record,
+  .scan-guide-ring {
+    left: auto;
+    right: var(--scan-center);
+    bottom: 50%;
+    transform: translate(50%, 50%);
+  }
+  .scan-guide-cue {
+    bottom: calc(50% + 72px);
+    right: env(safe-area-inset-right);
+    width: 154px;
+  }
+  .cap.walks .cap-meter > button,
+  .cap.walks .cap-meter > ul {
+    right: calc(var(--scan-strip) + 14px);
+  }
+  .cap.walks > .cap-close {
+    left: calc(env(safe-area-inset-left) + 14px);
+  }
+  .cap.walks > .cap-clock {
+    left: calc((100% - var(--scan-strip) + env(safe-area-inset-left)) / 2);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .scan-guide-ring path {
+    transition: opacity 180ms ease-out;
+  }
+  .scan-guide-cue .lucide-loader-circle {
+    animation: scan-spin 1.6s linear infinite;
+  }
+  .scan-guide-cue .lucide-box {
+    animation: scan-breathe 2s ease-in-out infinite;
+  }
+}
+@keyframes scan-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@keyframes scan-breathe {
+  50% {
+    opacity: 0.65;
+    transform: scale(0.9);
+  }
+}

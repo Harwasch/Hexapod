@@ -52,3 +52,39 @@ export function lookOf(tilt: Tilt): { heading: number; pitch: number } | null {
     pitch: Math.asin(Math.max(-1, Math.min(1, up))) / RAD,
   };
 }
+
+/** How a phone is being carried, from every motion event: works before the room is up. */
+export class Carried {
+  private tilt: Tilt | null = null;
+  private spin: [number, number, number] = [0, 0, 0];
+  private spun = 0;
+
+  orient(event: Tilt) {
+    this.tilt = { alpha: event.alpha, beta: event.beta, gamma: event.gamma };
+  }
+
+  /** The turn, averaged as a vector so that the shake of a step cancels out. */
+  turn(rate: Tilt | null, ms: number) {
+    if (!rate) return;
+    const now = [rate.alpha ?? 0, rate.beta ?? 0, rate.gamma ?? 0] as const;
+    const keep = Math.exp(-(ms - this.spun) / STEP_MS);
+    this.spun = ms;
+    this.spin = [
+      now[0] + (this.spin[0] - now[0]) * keep,
+      now[1] + (this.spin[1] - now[1]) * keep,
+      now[2] + (this.spin[2] - now[2]) * keep,
+    ];
+  }
+
+  /** Degrees a second. */
+  get turnRate() {
+    return Math.hypot(...this.spin);
+  }
+
+  look() {
+    return this.tilt && lookOf(this.tilt);
+  }
+}
+
+/** About one step of a walk. */
+const STEP_MS = 400;

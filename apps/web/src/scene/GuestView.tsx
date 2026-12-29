@@ -47,7 +47,7 @@ function Doing({ sending, build }: { sending: Sending; build: ScanProgress | nul
       </button>
     );
   const up = sending.fraction < 1;
-  if (!up && !build)
+  if (!up && (!build || build.step === "uploading"))
     return (
       <span className="guest-doing" role="status">
         <Check aria-hidden />

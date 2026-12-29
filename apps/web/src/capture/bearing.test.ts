@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { lookOf, upOf, upright, type Vector } from "./bearing";
+import { Carried, lookOf, upOf, upright, type Vector } from "./bearing";
 
 const held = { alpha: 0, beta: 90, gamma: 0 };
 const close = (got: Vector | null, want: Vector) =>
@@ -31,4 +31,16 @@ it("knows where the camera looks", () => {
   expect(lookOf({ ...held, alpha: 90 })?.heading).toBeCloseTo(270);
   expect(lookOf({ ...held, beta: 120 })?.pitch).toBeCloseTo(30);
   expect(lookOf({ alpha: null, beta: 90, gamma: 0 })).toBeNull();
+});
+
+it("feels a turn through the shake of walking", () => {
+  const walking = new Carried(),
+    turning = new Carried();
+  for (let ms = 0; ms < 3000; ms += 16) {
+    const shake = 60 * Math.sin((ms / 250) * Math.PI);
+    walking.turn({ alpha: 0, beta: shake, gamma: 0 }, ms);
+    turning.turn({ alpha: 0, beta: shake, gamma: 60 }, ms);
+  }
+  expect(walking.turnRate).toBeLessThan(25);
+  expect(turning.turnRate).toBeGreaterThan(50);
 });

@@ -191,32 +191,7 @@ body,
   display: inline-block;
   padding: 2px 0;
 }
-.cap-guide {
-  position: absolute;
-  bottom: calc(env(safe-area-inset-bottom) + 160px);
-  left: 50%;
-  margin-left: -28px;
-  animation: cap-sweep 2.4s ease-in-out infinite;
-  pointer-events: none;
-}
-.cap-guide svg {
-  width: 56px;
-  height: 56px;
-  filter: drop-shadow(0 2px 8px #000);
-}
-@keyframes cap-sweep {
-  0%,
-  100% {
-    transform: translateX(-90px) rotate(-12deg);
-  }
-  50% {
-    transform: translateX(90px) rotate(12deg);
-  }
-}
 @media (prefers-reduced-motion: reduce) {
-  .cap-guide {
-    animation-duration: 8s;
-  }
   .cap-record span {
     transition: none;
   }

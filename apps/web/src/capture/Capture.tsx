@@ -1,4 +1,13 @@
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  lazy,
+  type RefObject,
+  Suspense,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import {
   CameraOff,
   CloudOff,
@@ -9,13 +18,14 @@ import {
   QrCode,
   Rotate3d,
   RotateCw,
-  Smartphone,
   WifiOff,
   X,
 } from "lucide-react";
 import { bars, missing, type Capabilities, type Need } from "./quality";
 import { HOME } from "@/scene/home";
 import { legalLinks } from "@/scene/legal";
+import { Carried } from "./bearing";
+import { ScanGuide } from "./ScanGuide";
 import { type Access, handheld, openPlace, takeAccess } from "./access";
 import { connect, FPS, type Joined, joinPlace, type Session } from "./session";
 import { startXr, xrAvailable, type XrScan } from "./xr";
@@ -32,13 +42,36 @@ type Problem = "token" | "missing" | "offline" | "camera" | "idle";
 const MAX_SCAN_S = 600;
 /** A visitor's: enough for a room, and what one free scan may cost. */
 const MAX_GUEST_S = 180;
-/** How long a moving phone shows what to do. */
-const GUIDE_S = 5;
+/** How often the guide looks again: quick enough to follow a turn. */
+const GUIDE_MS = 80;
 /** After Stop the server still has the last seconds to place, or all of a short scan if its
  * GPU was asleep. */
 const LINGER_MS = 45_000;
 /** A page left open lets go of the place, so nothing keeps running for it. */
 const IDLE_MS = 600_000;
+
+function guideOf(carried: Carried, s: Session | null) {
+  const look = carried.look();
+  return {
+    heading: look?.heading ?? null,
+    pitch: look?.pitch ?? null,
+    turnRate: carried.turnRate,
+    placed: s?.walk.placed ?? 0,
+    // It records from the press, and what is seen while the GPU wakes counts too.
+    track: s?.walk.track === "lost" ? ("lost" as const) : ("good" as const),
+    tooDark: s?.tooDark ?? false,
+  };
+}
+
+/** What to do now, beside the button. */
+function Guide({ carried, session }: { carried: Carried; session: RefObject<Session | null> }) {
+  const [now, setNow] = useState(() => guideOf(carried, null));
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(guideOf(carried, session.current)), GUIDE_MS);
+    return () => window.clearInterval(timer);
+  }, [carried, session]);
+  return <ScanGuide recording {...now} />;
+}
 
 interface Asks {
   requestPermission?: () => Promise<string>;
@@ -152,6 +185,7 @@ export function Capture() {
   // The last picture, once a scan is over and its 3D takes the screen.
   const [after, setAfter] = useState<string | null>(null);
   const [wide] = useState(() => fresh && !handheld());
+  const [carried] = useState(() => new Carried());
   const video = useRef<HTMLVideoElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
   const session = useRef<Session | null>(null);
@@ -284,8 +318,14 @@ export function Capture() {
       const kind = reason instanceof Error ? reason.message : "";
       setProblem(kind === "token" || kind === "missing" ? kind : "offline");
     });
-    const motion = (event: DeviceMotionEvent) => session.current?.motion(event);
-    const orient = (event: DeviceOrientationEvent) => session.current?.orient(event);
+    const motion = (event: DeviceMotionEvent) => {
+      carried.turn(event.rotationRate, Date.now());
+      session.current?.motion(event);
+    };
+    const orient = (event: DeviceOrientationEvent) => {
+      carried.orient(event);
+      session.current?.orient(event);
+    };
     window.addEventListener("devicemotion", motion);
     window.addEventListener("deviceorientation", orient);
     return () => {
@@ -295,7 +335,7 @@ export function Capture() {
       stream.current?.getTracks().forEach((t) => t.stop());
       void session.current?.close();
     };
-  }, [given, fresh, wide, open, join, openCamera]);
+  }, [given, fresh, wide, open, join, openCamera, carried]);
 
   // Publish the plain camera at FPS whenever WebXR is not driving the frames.
   useEffect(() => {
@@ -512,7 +552,11 @@ export function Capture() {
     );
 
   return (
-    <div className="cap" ref={overlay} data-recording={recording || undefined}>
+    <div
+      className={"cap" + (visit ? " walks" : "")}
+      ref={overlay}
+      data-recording={recording || undefined}
+    >
       <video ref={video} playsInline muted autoPlay aria-label="Camera" />
       {problem === "camera" ? (
         <div className="cap-problem">
@@ -558,11 +602,7 @@ export function Capture() {
             ))}
         </p>
       ) : null}
-      {visit && recording && seconds < GUIDE_S ? (
-        <div className="cap-guide" role="img" aria-label="Walk slowly around the space">
-          <Smartphone />
-        </div>
-      ) : null}
+      {visit && recording ? <Guide carried={carried} session={session} /> : null}
     </div>
   );
 }

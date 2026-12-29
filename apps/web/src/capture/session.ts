@@ -9,7 +9,7 @@ import {
 import { encode } from "@twin/live";
 import { apiBase } from "@/scene/api";
 import { type Access, accessHeaders } from "./access";
-import { lookOf, type Tilt, upright } from "./bearing";
+import { type Tilt, upright } from "./bearing";
 import { encoderColor, lumaPrint, printBase64 } from "./print";
 import { Readiness } from "./ready";
 import { Stillness } from "./still";
@@ -261,11 +261,6 @@ export class Session {
   orient(event: Tilt) {
     this.tilt = { alpha: event.alpha, beta: event.beta, gamma: event.gamma };
     this.tilted = Date.now();
-  }
-
-  /** Where the camera looks now, or null without motion sensors. */
-  look() {
-    return this.tilt && lookOf(this.tilt);
   }
 
   /** Take the camera off the place's screens. The room stays, for what it still has to place. */
