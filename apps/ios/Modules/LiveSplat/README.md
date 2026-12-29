@@ -11,8 +11,10 @@ clear out of all cells seen so far. Discovering more surfaces can lower the perc
   intrinsics and ARKit pose. Medium and high confidence count. Neighbouring samples
   on the same surface give a tangent plane. Reprojection in the previous view estimates
   local smear during the exposure, including motion cancelled by following a subject.
-- `ScanCoverage` accepts a distance up to 4 m, incidence up to 70° and smear below
-  Capture's 3-pixel limit. It credits each cell once per frame. A gap over 210 ms
+  Both projections use the current frame's intrinsics. Samples in the outer 2% of
+  each sensor edge count as seen but cannot contribute to dwell.
+- `ScanCoverage` accepts a distance up to 4.5 m, incidence up to 75° and smear below
+  Capture's 3-pixel limit. It credits each cell once per frame. A gap over 280 ms
   restarts an unfinished look. Cleared cells persist for the recording, independently
   of mesh anchors, shutter decisions and preview geometry.
 - The serial worker samples at most 12 times per second and publishes an immutable

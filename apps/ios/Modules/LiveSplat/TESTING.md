@@ -43,6 +43,7 @@ From `apps/ios/scripts/ScanReplay` run the following with the local Swift enviro
 ```bash
 heavy swift run -j 4 -c release ScanReplay --room
 heavy swift run -j 4 -c release ScanReplay /path/to/bundle
+heavy swift run -j 4 -c release ScanReplay --check-mesh /path/to/bundle
 ```
 
 The first command generates and removes a synthetic room with compressed depth and
@@ -57,6 +58,18 @@ observations in the denominator. The new rule uses the 10 cm cell at the first p
 in each 5 cm voxel and includes the fade time. The old rule uses the original angular
 bins and distance weighting. The comparison approximates surface area. It cannot
 recover the old ARKit mesh tessellation, scheduling or motion between stored poses.
+
+The in-range column counts voxels whose 10 cm cell was ever in range. The next
+two columns count voxels with sustained sharp observations in range (before
+border and incidence checks), then how many of those fully cleared. Keep the
+all-seen percentages when comparing walks. A range limit can exclude much of
+a walk even when a steady look almost always succeeds.
+
+With `--check-mesh`, replay also needs the original `session.jsonl` and `session.bin`.
+It aligns mesh time to frame zero, decodes each committed PLY and checks previously
+clear world positions at each journal update and at the end. It fails if no
+changed geometry overlaps a clear cell. This checks fixed coordinates across
+mesh changes. Tracking drift can still move a physical surface into another cell.
 
 ## Apple and phone checks
 
