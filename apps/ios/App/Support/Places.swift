@@ -255,7 +255,7 @@ enum ScanStorage {
   static func bytes(at root: URL) -> Int64 {
     var total: Int64 = 0
     let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey]
-    for name in ["Captures", "ScanData", "PhoneResults", "Uploads", "Quarantine", "DiscardedScans"] {
+    for name in ["Captures", "ScanData", "PhoneResults", "Uploads", "Quarantine", "DiscardedScans", "ScanRecovery"] {
       guard let files = FileManager.default.enumerator(at: root.appendingPathComponent(name),
         includingPropertiesForKeys: Array(keys)) else { continue }
       for case let file as URL in files {

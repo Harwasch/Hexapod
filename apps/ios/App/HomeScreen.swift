@@ -751,6 +751,7 @@ private struct CaptureQualityBadge: View {
           try ScanSidecars(capture: capture.local.directory).remove()
           let results = PhoneSplatRecord.directory(for: capture.local)
           if FileManager.default.fileExists(atPath: results.path) { try FileManager.default.removeItem(at: results) }
+          try VideoRecovery(directory: capture.local.directory).removeEvidence()
           try FileManager.default.removeItem(at: capture.local.directory)
           deleted = true
         } catch { deleteFailed = true }

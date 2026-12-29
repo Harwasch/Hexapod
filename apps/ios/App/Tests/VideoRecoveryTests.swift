@@ -391,6 +391,22 @@ private actor Room: APITransport {
   #expect(!capture.freed)
 }
 
+@Test(arguments: [true, false]) func deletingARepairedScanLeavesNoEvidence(quarantined: Bool) async throws {
+  let scan = Recording()
+  defer { try? FileManager.default.removeItem(at: scan.base) }
+  try scan.make(quarantined: quarantined)
+  #expect(await ScanRepair().restore(at: scan.root, reader: Samples()).count == 1)
+  let kept = quarantined ? "Quarantine/ScanRecovery" : "ScanRecovery"
+  let evidence = scan.base.appendingPathComponent(kept + "/" + scan.id)
+  let other = scan.base.appendingPathComponent(kept + "/another")
+  try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+  #expect(FileManager.default.fileExists(atPath: evidence.path))
+  try VideoRecovery(directory: scan.folder).removeEvidence()
+  #expect(!FileManager.default.fileExists(atPath: evidence.path))
+  #expect(FileManager.default.fileExists(atPath: other.path))
+  #expect(FileManager.default.fileExists(atPath: scan.folder.appendingPathComponent("rgb.mov").path))
+}
+
 private struct NoModel: ModelRebuilding {
   func build(_ directory: URL, engine: ModelEngine,
     update: @escaping @Sendable (ModelUpdate) async -> Void) async throws {

@@ -27,6 +27,15 @@ struct VideoRecovery: Sendable {
   }
   var original: URL { evidence.appendingPathComponent("frames.jsonl") }
 
+  /// Deleting a scan deletes its evidence too, also what a repair in quarantine left.
+  func removeEvidence() throws {
+    let base = directory.deletingLastPathComponent().deletingLastPathComponent()
+    for shelf in ["ScanRecovery/", "Quarantine/ScanRecovery/"] {
+      let copy = base.appendingPathComponent(shelf + directory.lastPathComponent)
+      if try Self.attributes(copy) != nil { try fm.removeItem(at: copy) }
+    }
+  }
+
   /// Never treat a protected file as a missing or malformed optional member.
   static func attributes(_ url: URL) throws -> [FileAttributeKey: Any]? {
     do { return try FileManager.default.attributesOfItem(atPath: url.path) }
