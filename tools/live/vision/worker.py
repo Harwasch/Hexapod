@@ -39,6 +39,8 @@ from buildup.geometry import COLORS, decoded_rgb
 from buildup.worker import Camera, VideoPairing, yuv_planes
 from link import join, post
 from protocol import Packet
+from vision.depth_filter import DepthFilter
+from vision.relock import Anchor, Features, recognize
 from vision.track import Track, camera_up, depth_grid, gl_from_w2c, metric_scale, pose7
 
 logger = logging.getLogger(__name__)
@@ -98,6 +100,8 @@ class Browser:
     color: str = "bt601-video"
     last_key: int = 0
     track: Track = field(default_factory=Track)
+    depth_filter: DepthFilter = field(default_factory=DepthFilter)
+    anchors: deque[Anchor] = field(default_factory=lambda: deque(maxlen=32))
     focals: list[float] = field(default_factory=list)
     busy: bool = False
     # Cameras placed so far, for the page's guide.
@@ -126,7 +130,12 @@ class Browser:
             return None
         stride = min(MAX_STRIDE, len(self.pending) // STEP)
         taken = [self.pending.popleft() for _ in range(stride * STEP)]
-        return self.tail + taken[stride - 1 :: stride]
+        fresh = taken[stride - 1 :: stride]
+        # A long outage leaves valid stamps but no reason to believe the new
+        # pictures see the same scene. Don't feed stale anchors to the model.
+        if self.tail and fresh[0].ms - self.tail[-1].ms > STEP * KEY_MS * MAX_STRIDE:
+            return fresh
+        return self.tail + fresh
 
     def hold(self) -> None:
         """Keep the newest HOLD_MS of what waited for the GPU to start."""
@@ -306,12 +315,18 @@ class Vision:
             b.tail = keys[-OVERLAP:]
         except Exception as error:  # noqa: BLE001 - one lost window never stops the track
             logger.warning("Vision window failed (%s)", type(error).__name__)
+            await self.follow(sid, b, "lost")
         finally:
             b.busy = False
         if not b.camera.scanning:
             self.work(sid, b)
 
     async def place(self, sid: str, b: Browser, keys: list[Key], result: bytes) -> None:
+        before = b.placed
+        await self._place(sid, b, keys, result)
+        await self.follow(sid, b, "good" if b.placed > before else "lost")
+
+    async def _place(self, sid: str, b: Browser, keys: list[Key], result: bytes) -> None:
         with np.load(io.BytesIO(result), allow_pickle=False) as out:
             depth, extrinsics = out["depth"].astype(np.float32), out["extrinsics"]
             metric = out.get("metric", None)
@@ -328,25 +343,70 @@ class Vision:
                 frames = raw * (b.lens(lens, w, h) * max(size) / 300)
             resized = np.stack([cv2.resize(m.astype(np.float32), (w, h)) for m in frames])
             metres = metric_scale(depth[: len(resized)], resized)
-        placed = b.track.add(
-            [k.ms for k in keys], cameras, list(depth), up=keys[0].up, metres=metres
-        )
-        if not placed:
-            if b.track.cameras:
-                b.track.cameras.clear()  # lost the overlap: start again from the next window
-                await self.follow(sid, b, "lost")
+        stamps = [k.ms for k in keys]
+        anchor = None
+        shared = [i for i, t in enumerate(stamps) if t in b.track.cameras]
+        start = shared[-1] + 1 if shared else 0
+        if start == len(keys):
             return
+        # Don't use a good match on one side of a fast turn to vouch for
+        # unrelated pictures on the other. A cut at the overlap boundary can
+        # be recovered by recognizing the new side alone.
+        for i in range(1, len(keys)):
+            relative = cameras[i - 1][:3, :3].T @ cameras[i][:3, :3]
+            if (
+                np.trace(relative) < 1 + 2 * np.cos(np.deg2rad(50))
+                or stamps[i] - stamps[i - 1] > STEP * KEY_MS * MAX_STRIDE
+            ):
+                if i != start:
+                    return
+                shared = []
+        if b.track.cameras and not shared:
+            if not b.anchors or metres is None:
+                return
+            for i in (start, len(keys) - 1):
+                f = await asyncio.to_thread(Features.read, keys[i].jpeg, depth[i] * metres, lens[i])
+                if f is not None:
+                    recovered = await asyncio.to_thread(recognize, b.anchors, f, keys[i].up)
+                    if recovered is not None:
+                        anchor = (i, recovered)
+                        break
+            if anchor is None:
+                return
+        # Transform each observation out of its own moving camera before taking
+        # the median. One bad accelerometer sample cannot flip the whole scan.
+        ups = [
+            c[:3, :3] @ k.up
+            for c, k in zip(cameras, keys, strict=True)
+            if k.up is not None and np.isfinite(k.up).all()
+        ]
+        up = cameras[0][:3, :3].T @ np.median(ups, axis=0) if ups else None
+        placed = b.track.add(stamps, cameras, list(depth), up=up, metres=metres, anchor=anchor)
+        if not placed:
+            return
+        # Both ends of a turn can be useful on the way back. Thin older
+        # views in place rather than forgetting the start on a long walk.
+        for stamp, prior, z in (placed[0], placed[-1]):
+            i = stamps.index(stamp)
+            features = await asyncio.to_thread(Features.read, keys[i].jpeg, z, lens[i])
+            if features is not None:
+                if len(b.anchors) == b.anchors.maxlen:
+                    b.anchors = deque(list(b.anchors)[::2], maxlen=b.anchors.maxlen)
+                b.anchors.append(Anchor.make(features, prior))
         for stamp, c2w, d in placed:
             portrait = next(k.portrait for k in keys if k.ms == stamp)
+            if b.camera.k is not None:
+                d = b.depth_filter.clean(c2w, b.camera.k, d)
             gw, gh, mm = depth_grid(d, portrait)
+            if not np.any((mm >= 150) & (mm <= 10000)):
+                continue
             pose = Packet("pose", stamp, tuple(pose7(c2w)))
             depth_packet = Packet(
                 "depth", stamp, indices=tuple(int(v) for v in mm.ravel()), width=gw, height=gh
             )
             await self.publish(sid, pose, reliable=False)
             await self.publish(sid, depth_packet)
-        b.placed += len(placed)
-        await self.follow(sid, b, "good")
+            b.placed += 1
 
     async def publish(self, sid: str, packet: Packet, *, reliable: bool = True) -> None:
         """One estimate for the named sensor on `geometry.v1` (protocol v1.10): its own

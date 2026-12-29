@@ -9,6 +9,7 @@ track and every write; this function sees only JPEG frames and returns arrays.
 from __future__ import annotations
 
 import io
+import os
 
 import modal
 
@@ -17,7 +18,9 @@ MULTI = "depth-anything/DA3-BASE"
 METRIC = "depth-anything/DA3METRIC-LARGE"
 KEEP = 4
 
-app = modal.App("worldops-live-vision")
+LIVE = "worldops-live-vision"
+NAME = os.getenv("LIVE_VISION_APP", LIVE)
+app = modal.App(NAME)
 
 
 def download() -> None:
@@ -42,10 +45,18 @@ image = (
 # run at once (MAX_CALLS, apps/api/app/services/live_gpu.py); the room worker meters it against the shared daily live GPU budget
 # (tools/live/buildup/budget.py), with the same billed idle as SCALEDOWN_S.
 @app.cls(
-    image=image, gpu="L4", cpu=2, memory=16384, max_containers=4, timeout=60, scaledown_window=30
+    image=image,
+    gpu="L4",
+    cpu=2,
+    memory=16384,
+    max_containers=4 if NAME == LIVE else 1,
+    timeout=60,
+    scaledown_window=30,
+    enable_memory_snapshot=True,
+    experimental_options={"enable_gpu_snapshot": True},
 )
 class Vision:
-    @modal.enter()
+    @modal.enter(snap=True)
     def load(self) -> None:
         import numpy as np
         import torch
