@@ -4,6 +4,7 @@ CAPTURE is an unpacked pipeline bundle. Optionally add snapshot.json or
 elements.json plus previews/<version>, or pass --elements PATH to an exported
 snapshot or JSONL MeshArchive write stream with previewBase64. Use --sensor
 when a place includes multiple phones and --capture-to-scene for aligned visits.
+For metadata alone use --rebuild SNAPSHOT to estimate batches from the journal.
 Use --synthetic instead of CAPTURE to exercise the sweep without any scan.
 """
 
@@ -23,7 +24,7 @@ from time import perf_counter
 import numpy as np
 from scipy.spatial import cKDTree  # type: ignore[import-untyped]
 
-from bench import agreement, room, scan, surface
+from bench import agreement, rebuild, room, scan, surface
 from buildup.fusion import Fusion
 
 
@@ -120,6 +121,7 @@ def run(
     sensor: str | None = None,
     alignment: tuple[float, ...] = room.POSE,
     *,
+    metadata: Path | None = None,
     widths=(80, 128, 256),
     rates=(3, 5, 10, 15),
     sizes=(2, 3, 4),
@@ -150,7 +152,9 @@ Loose pieces exclude the largest component after welding at 0.1 mm.
 
 Times include integration, full drain and replacement, excluding capture I/O,
 networking and scoring. CSV files give per-second growth. B/s counts v1 payloads.
-Whole anchors assume unfragmented packets. Stored heads show one replay of the available bytes. Neither records CPU time or true live traffic. Camera views use
+Whole anchors assume unfragmented packets. Rebuilt heads use scene bounds and
+device times to estimate journal slots and replay their revisions with viewer
+leftovers. Neither records CPU time or true live traffic. Camera views use
 20%, 50% and 85% of the log. Range CSV compares a translated pair at least
 250 ms apart before any range cut. Pairs include occlusions and pose error.
 
@@ -182,7 +186,16 @@ Whole anchors assume unfragmented packets. Stored heads show one replay of the a
                 flush=True,
             )
 
-    if elements is None:
+    if metadata is not None:
+        events, pose, residual = rebuild.match(root, metadata, sensor)
+        report("heads", archive(events))
+        report("rebuilt", archive(rebuild.leftovers(events, pose, log)))
+        print(
+            "Rebuilt heads, median/p90 box RMS (m)",
+            len(residual),
+            np.percentile(residual, [50, 90]),
+        )
+    elif elements is None:
         elements = next(
             (
                 root / n
@@ -215,7 +228,9 @@ def main() -> None:
     inputs.add_argument("capture", type=Path, nargs="?")
     inputs.add_argument("--synthetic", action="store_true")
     parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--elements", type=Path)
+    exports = parser.add_mutually_exclusive_group()
+    exports.add_argument("--elements", type=Path)
+    exports.add_argument("--rebuild", type=Path)
     parser.add_argument("--sensor")
     parser.add_argument("--capture-to-scene", type=float, nargs=7, default=room.POSE)
     args = parser.parse_args()
@@ -223,7 +238,9 @@ def main() -> None:
         root = args.capture or Path(tmp)
         if args.synthetic:
             room.bundle(root)
-        run(root, args.out, args.elements, args.sensor, args.capture_to_scene)
+        run(
+            root, args.out, args.elements, args.sensor, args.capture_to_scene, metadata=args.rebuild
+        )
 
 
 if __name__ == "__main__":

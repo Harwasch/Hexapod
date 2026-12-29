@@ -234,6 +234,71 @@ def test_distant_sheet_does_not_publish():
     assert not v.dirty(1)
 
 
+def test_first_use_batches_and_visible_leftovers():
+    from bench import rebuild
+    from bench.fusion_bench import archive
+
+    v = np.array([[-0.1, -0.1, -2], [0.1, -0.1, -2], [0, 0.1, -2]], dtype="f")
+    f = np.array([[2, 0, 1]], dtype=int)
+    first, last = rebuild.cut((v, np.tile(f, (301, 1))))
+    assert len(first[1]) == 300 and len(last[1]) == 1
+    assert np.array_equal(first[0], v[[2, 0, 1]])
+    assert last[1].tolist() == [[0, 1, 2]]
+
+    events = [(0.0, "a", (v, f), 64), (1.0, "a", (v + [1.0, 0, 0], f), 64)]
+    pose = np.asarray(POSE)
+    view = archive(rebuild.leftovers(events, pose, []))
+    assert len(view.parts) == 2
+    assert sum(s.sent for s in view.seconds.values()) == 128
+    events.append((2.0, "b", (v + [0, 0, 0.05], f), 64))
+    view = archive(rebuild.leftovers(events, pose, []))
+    # Normal drift alone does not trigger a revisit if the boxes miss.
+    assert len(view.parts) == 3
+    events.append((3.0, "b", (v, f), 64))
+    view = archive(rebuild.leftovers(events, pose, []))
+    assert set(view.parts) == {"a", "b"}
+
+    class Look:
+        time = 1.5
+        k = K
+        pose = np.array(POSE)
+
+        def read(self, width, confident):
+            return np.full((60, 80), 3000, np.uint16)
+
+    view = archive(rebuild.leftovers(events[:2], pose, [Look()]))
+    assert set(view.parts) == {"a"}
+
+
+def test_snapshot_rebuild_uses_scene_bounds_and_one_visit(tmp_path):
+    import json
+
+    from bench import rebuild, room, scan
+
+    room.bundle(tmp_path)
+    when = "2000-01-01T00:00:00Z"
+    (tmp_path / "manifest.json").write_text(json.dumps({"startedAt": when}))
+    v, f = next(scan.anchors(tmp_path))[2]
+    data = {
+        "scans": [{"startedAt": when, "sensorId": "fake", "pose": [1, 2, 3, 0, 0, 0, 1]}],
+        "elements": [
+            {
+                "id": f"mesh:{name}:1",
+                "class": "chunk",
+                "bounds": rebuild.bounds(v + [1, 2, 3]).tolist(),
+                "deviceMs": 946684801000,
+            }
+            for name in ["ignore", "fake"]
+        ],
+    }
+    snapshot = tmp_path / "snapshot.json"
+    snapshot.write_text(json.dumps(data))
+    events, pose, residual = rebuild.match(tmp_path, snapshot, None)
+    assert len(events) == 1 and events[0][0] == 1
+    assert events[0][-1] == 22 + 12 * len(v) + 6 * len(f)
+    assert residual[0] < 1e-6 and pose[0] == 1
+
+
 def test_agreement_needs_two_translated_views_and_high_confidence(tmp_path):
     from bench import agreement, room, scan
 
