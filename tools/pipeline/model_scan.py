@@ -19,7 +19,6 @@ import lidar_surface
 import live
 import live_payload
 import photo_surface
-import sfm
 from contracts import StageContext, StageOutcome
 
 #: An optional input of the mesh stage: OpenMVS depth maps, already estimated.
@@ -288,7 +287,9 @@ def openmvs(
                 _say_no_points(dense / "sparse")
         if fill and index == estimated:
             with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
-                report = fill_depth.fill(dense, ctx.input("poses"), lidar, measured)
+                report = fill_depth.fill(
+                    dense, ctx.input("poses"), lidar, measured, threads=int(threads)
+                )
             ctx.log(f"lidar fill: {json.dumps(report)}")
     if areas > 1:
         _in_areas(ctx, reconstruct, areas)
@@ -335,7 +336,7 @@ def openmvs(
 def _in_areas(ctx: StageContext, command: list[str], count: int) -> None:
     """`command` (ReconstructMesh) once per area, side by side, then one `surface.ply`."""
     dense = ctx.work_dir
-    points = sfm.read_points3d(ctx.input("poses") / "points3D.bin").xyz
+    points = photo_surface.sample(dense)
     boxes = photo_surface.areas(points, count)
     ceiling = int(ctx.param("surface_triangles", 0))
     threads = max(1, int(ctx.param("threads", 4)) // count)

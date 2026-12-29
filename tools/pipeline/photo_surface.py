@@ -154,6 +154,25 @@ def read_ply(path: Path) -> tuple[F32, Faces]:
     return points[:, :3].copy(), rows["v"].copy()
 
 
+def sample(directory: Path, step: int = 24) -> F64:
+    """Points of every depth map, thinned: where the surface step's work is."""
+    found = []
+    for path in sorted(directory.glob("depth*.dmap")):
+        if path.name.endswith(".geo.dmap"):
+            continue
+        dmap = fill_depth.read_dmap(path)
+        k, move = _camera(dmap)
+        z = clean(dmap.depth)[::step, ::step].astype(np.float64)
+        v, u = np.mgrid[: dmap.depth.shape[0] : step, : dmap.depth.shape[1] : step]
+        rays = np.stack([(u - k[0, 2]) / k[0, 0], (v - k[1, 2]) / k[1, 1], np.ones_like(z)], -1)
+        seen = (rays * z[..., None])[z > 0]
+        found.append((seen - move[:3, 3]) @ move[:3, :3])
+    points = np.concatenate([np.empty((0, 3)), *found])
+    if len(points) < 1000:
+        raise lidar_surface.NoSurfaceError("too little photo depth to split into areas")
+    return points
+
+
 def areas(points: F64, count: int) -> list[F64]:
     """`count` (a power of two) boxes, each (low, high), with about as many points in each.
     The outermost sides are infinite: together the boxes hold everything."""
