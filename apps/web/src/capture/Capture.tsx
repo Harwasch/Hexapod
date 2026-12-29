@@ -1,4 +1,13 @@
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  lazy,
+  type RefObject,
+  Suspense,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import {
   CameraOff,
   CloudOff,
@@ -9,17 +18,19 @@ import {
   QrCode,
   Rotate3d,
   RotateCw,
-  Smartphone,
   WifiOff,
   X,
 } from "lucide-react";
 import { bars, missing, type Capabilities, type Need } from "./quality";
 import { HOME } from "@/scene/home";
 import { legalLinks } from "@/scene/legal";
+import { Carried } from "./bearing";
+import { ScanGuide } from "./ScanGuide";
 import { type Access, handheld, openPlace, takeAccess } from "./access";
 import { connect, FPS, type Joined, joinPlace, type Session } from "./session";
 import { startXr, xrAvailable, type XrScan } from "./xr";
 import { Recorder } from "./record";
+import { MotionLog } from "./motionlog";
 import { matrix, type SeedRow, type Upload, uploadRecording } from "./upload";
 
 const loadAfter = () => import("./AfterScan");
@@ -32,13 +43,40 @@ type Problem = "token" | "missing" | "offline" | "camera" | "idle";
 const MAX_SCAN_S = 600;
 /** A visitor's: enough for a room, and what one free scan may cost. */
 const MAX_GUEST_S = 180;
-/** How long a moving phone shows what to do. */
-const GUIDE_S = 5;
+/** How often the guide looks again: quick enough to follow a turn. */
+const GUIDE_MS = 80;
 /** After Stop the server still has the last seconds to place, or all of a short scan if its
  * GPU was asleep. */
 const LINGER_MS = 45_000;
 /** A page left open lets go of the place, so nothing keeps running for it. */
 const IDLE_MS = 600_000;
+
+function guideOf(carried: Carried, s: Session | null) {
+  const look = carried.look();
+  return {
+    heading: look?.heading ?? null,
+    pitch: look?.pitch ?? null,
+    turnRate: carried.turnRate,
+    placed: s?.walk.placed ?? 0,
+    // It records from the press, and what is seen while the GPU wakes counts too.
+    track: s?.goBack ? ("lost" as const) : ("good" as const),
+    tooDark: s?.tooDark ?? false,
+  };
+}
+
+/** What to do now, beside the button. */
+function Guide({ carried, session }: { carried: Carried; session: RefObject<Session | null> }) {
+  const [now, setNow] = useState(() => guideOf(carried, null));
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(guideOf(carried, session.current)), GUIDE_MS);
+    return () => window.clearInterval(timer);
+  }, [carried, session]);
+  return <ScanGuide recording {...now} />;
+}
+
+interface Asks {
+  requestPermission?: () => Promise<string>;
+}
 
 const icons: Record<Need, typeof Crosshair> = {
   position: Crosshair,
@@ -109,7 +147,7 @@ function Sending({ fraction, retry }: { fraction: number; retry: () => void }) {
           strokeDasharray={`${pct} 100`}
         />
       </svg>
-      <span>{pct}%</span>
+      <span>Uploading {pct}%</span>
     </div>
   );
 }
@@ -141,17 +179,21 @@ export function Capture() {
   const joining = useRef<Promise<Joined> | null>(null);
   const [seated, setSeated] = useState(false);
   const [guest, setGuest] = useState(fresh);
-  // Scan at once and see it afterwards, rather than keep a camera on someone's place.
-  const visit = guest || fresh;
+  // A phone scans at once and shows what came of it: Stop ends the camera. Anything that
+  // stands on a desk stays a camera of the place instead.
+  const [walks] = useState(() => handheld());
+  const visit = guest || fresh || walks;
   // The last picture, once a scan is over and its 3D takes the screen.
   const [after, setAfter] = useState<string | null>(null);
   const [wide] = useState(() => fresh && !handheld());
+  const [carried] = useState(() => new Carried());
   const video = useRef<HTMLVideoElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
   const session = useRef<Session | null>(null);
   const stream = useRef<MediaStream | null>(null);
   const xrScan = useRef<XrScan | null>(null);
   const recorder = useRef<Recorder | null>(null);
+  const felt = useRef<MotionLog | null>(null);
   const seeds = useRef<SeedRow[]>([]);
   const unsent = useRef<Upload | null>(null);
   const size = useRef<[number, number]>([0, 0]);
@@ -278,15 +320,24 @@ export function Capture() {
       const kind = reason instanceof Error ? reason.message : "";
       setProblem(kind === "token" || kind === "missing" ? kind : "offline");
     });
-    const motion = (event: DeviceMotionEvent) => session.current?.motion(event);
+    const motion = (event: DeviceMotionEvent) => {
+      carried.turn(event.rotationRate, Date.now());
+      session.current?.motion(event);
+    };
+    const orient = (event: DeviceOrientationEvent) => {
+      carried.orient(event);
+      session.current?.orient(event);
+    };
     window.addEventListener("devicemotion", motion);
+    window.addEventListener("deviceorientation", orient);
     return () => {
       controller.abort();
       window.removeEventListener("devicemotion", motion);
+      window.removeEventListener("deviceorientation", orient);
       stream.current?.getTracks().forEach((t) => t.stop());
       void session.current?.close();
     };
-  }, [given, fresh, wide, open, join, openCamera]);
+  }, [given, fresh, wide, open, join, openCamera, carried]);
 
   // Publish the plain camera at FPS whenever WebXR is not driving the frames.
   useEffect(() => {
@@ -334,11 +385,12 @@ export function Capture() {
       () => undefined,
     );
     // iOS asks for motion only from a tap.
-    const ask = (DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> })
-      .requestPermission;
-    if (ask) {
-      const answer = await ask().catch(() => "denied");
-      setCaps((c) => ({ ...c, motion: answer === "granted" }));
+    const asks = [globalThis.DeviceMotionEvent, globalThis.DeviceOrientationEvent].flatMap(
+      (kind) => (kind as unknown as Asks | undefined)?.requestPermission?.bind(kind) ?? [],
+    );
+    if (asks.length) {
+      const answers = await Promise.all(asks.map((ask) => ask().catch(() => "denied")));
+      setCaps((c) => ({ ...c, motion: answers[0] === "granted" }));
     }
     if (s && caps.position && overlay.current) {
       try {
@@ -377,6 +429,12 @@ export function Capture() {
     const media = s && xrScan.current ? s.canvas.captureStream(FPS) : stream.current;
     seeds.current = [];
     if (media) recorder.current = Recorder.start(media);
+    if (recorder.current && video.current)
+      felt.current = new MotionLog(
+        recorder.current.startedAt,
+        video.current,
+        stream.current?.getVideoTracks()[0],
+      );
     // Not `s`: the room may have opened while this waited.
     session.current?.setLevel("Scan");
     // The page after Stop, so it is there at once.
@@ -400,6 +458,8 @@ export function Capture() {
     const r = recorder.current;
     recorder.current = null;
     const duration = r?.elapsed() ?? 0;
+    const motion = felt.current?.stop() ?? null;
+    felt.current = null;
     const blob = await r?.stop();
     if (r && blob?.size)
       unsent.current = {
@@ -409,12 +469,15 @@ export function Capture() {
         startedAt: r.startedAt,
         duration,
         seeds: seeds.current,
+        motion,
         width: size.current[0],
         height: size.current[1],
         onProgress: setSent,
       };
     if (visit) {
       stream.current?.getTracks().forEach((t) => t.stop());
+      // Nobody watches a camera that was stopped, while its last pictures still get placed.
+      void s?.hide();
       window.setTimeout(() => void s?.close(), LINGER_MS);
       setAfter(picture);
     }
@@ -500,7 +563,11 @@ export function Capture() {
     );
 
   return (
-    <div className="cap" ref={overlay} data-recording={recording || undefined}>
+    <div
+      className={"cap" + (visit ? " walks" : "")}
+      ref={overlay}
+      data-recording={recording || undefined}
+    >
       <video ref={video} playsInline muted autoPlay aria-label="Camera" />
       {problem === "camera" ? (
         <div className="cap-problem">
@@ -520,7 +587,10 @@ export function Capture() {
         className={"cap-record" + (recording ? " on" : waiting ? " waiting" : "")}
         aria-label={recording ? "Stop" : waiting ? "Getting ready. Cancel" : "Use this camera"}
         aria-busy={waiting !== null}
-        disabled={(visit ? !camera || !seated : !live) || sent !== null}
+        disabled={
+          // Where the phone measures its own position, that needs the room from the start.
+          (visit ? !camera || !seated || (caps.position && !live) : !live) || sent !== null
+        }
         onClick={() => {
           if (waiting) waiting.abort();
           else void (recording ? stop() : start());
@@ -543,11 +613,7 @@ export function Capture() {
             ))}
         </p>
       ) : null}
-      {visit && recording && seconds < GUIDE_S ? (
-        <div className="cap-guide" role="img" aria-label="Walk slowly around the space">
-          <Smartphone />
-        </div>
-      ) : null}
+      {visit && recording ? <Guide carried={carried} session={session} /> : null}
     </div>
   );
 }

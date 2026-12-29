@@ -38,7 +38,7 @@
   pointer-events: none;
 }
 .guest-round,
-.guest-top > button {
+.guest-top > .guest-round {
   display: grid;
   place-items: center;
   width: 44px;
@@ -57,25 +57,32 @@
   background: rgb(10 13 18 / 60%);
   font-weight: 600;
 }
-.guest-ring {
-  width: 44px;
+.guest-doing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   height: 44px;
-  padding: 6px;
+  padding: 0 16px 0 10px;
   border-radius: 22px;
   background: rgb(10 13 18 / 60%);
+  color: #fff;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.guest-ring svg {
-  display: block;
-  width: 32px;
-  height: 32px;
+.guest-doing svg {
+  width: 26px;
+  height: 26px;
+}
+.guest-doing svg:has(circle) {
   transform: rotate(-90deg);
 }
-.guest-ring circle {
+.guest-doing circle {
   fill: none;
   stroke: rgb(255 255 255 / 25%);
   stroke-width: 4;
 }
-.guest-ring circle.on {
+.guest-doing circle.on {
   stroke: #fff;
   transition: stroke-dasharray 0.3s linear;
 }

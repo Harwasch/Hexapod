@@ -1,5 +1,6 @@
 """The live-preview GPU's gate (buildup/budget.py). No Modal, room or API calls."""
 
+import asyncio
 import io
 import json
 from types import SimpleNamespace
@@ -8,8 +9,9 @@ from unittest.mock import AsyncMock
 
 import aiohttp
 import numpy as np
+import pytest
 
-from buildup.budget import BURST_S, Budget, Gate, GpuMeter, Policy, api_root
+from buildup.budget import BURST_S, Budget, Gate, GpuMeter, Lease, Policy, api_root
 from buildup.geometry import Frame, fit
 from buildup.refine import Refiner
 from buildup.worker import Tile
@@ -172,3 +174,78 @@ async def test_camera_burst_expiring_during_reservation_releases_the_debit() -> 
     gate = Gate(policy, Budget("https://api.example", send=send))
     assert not await gate.admit("camera")
     assert sent[1] == {"settleId": sent[0]["reserveId"], "seconds": 0}
+
+
+class Ledger:
+    """The API's side: which reservations run, and what was settled."""
+
+    def __init__(self) -> None:
+        self.state = "gpu"
+        self.open: list[str] = []
+        self.settled: list[float] = []
+        self.asked = 0
+
+    async def __call__(self, url: str, body: dict) -> dict:
+        self.asked += 1
+        if self.state == "unavailable":
+            raise OSError
+        if key := body.get("settleId"):
+            self.open.remove(key)
+            self.settled.append(body["seconds"])
+            return {"state": "gpu"}
+        if self.state == "gpu":
+            self.open.append(body["reserveId"])
+        return {"state": self.state}
+
+
+async def test_a_scan_outlives_an_api_that_stops_answering() -> None:
+    api, now = Ledger(), [0.0]
+    lease = Lease(Budget("https://a/api/v1/scenes/s", send=api), clock=lambda: now[0])
+
+    async def call() -> None:
+        async with lease:
+            lease.spend(1.6)
+        await asyncio.sleep(0)
+        if lease.renewal:
+            await lease.renewal
+
+    for _ in range(20):
+        now[0] += 1.6
+        await call()
+    assert api.asked == 1  # not twice a window
+    api.state = "unavailable"
+    while now[0] < 110:
+        now[0] += 1.6
+        await call()
+    api.state = "gpu"
+    now[0] += 1.6
+    await call()
+    # Renewed without a gap: one reservation, and all the time so far paid for.
+    assert len(api.open) == 1 and lease.age() == 0
+    assert sum(api.settled) + lease.seconds == pytest.approx(now[0] // 1.6 * 1.6, abs=1.7)
+
+
+async def test_a_lease_never_covers_a_call_past_its_reservation() -> None:
+    api, now = Ledger(), [0.0]
+    lease = Lease(Budget("https://a/api/v1/scenes/s", send=api), clock=lambda: now[0])
+    async with lease:
+        lease.spend(5)
+    api.state = "capped"
+    now[0] = Lease.HOLD_S
+    with pytest.raises(RuntimeError):
+        async with lease:
+            raise AssertionError("ran without a reservation")
+    assert api.open == [] and api.settled == [5]
+    assert lease.calls == 0
+
+
+async def test_an_ended_scan_frees_its_place(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Lease, "IDLE_S", 0)
+    api = Ledger()
+    lease = Lease(Budget("https://a/api/v1/scenes/s", send=api))
+    async with lease:
+        lease.spend(3)
+    assert api.open
+    assert lease.idle
+    await lease.idle
+    assert api.open == [] and api.settled == [3]

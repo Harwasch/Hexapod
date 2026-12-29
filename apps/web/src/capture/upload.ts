@@ -58,6 +58,8 @@ export interface Upload {
   seeds: readonly SeedRow[];
   width: number;
   height: number;
+  /** What the phone felt meanwhile (motionlog.ts). */
+  motion?: File | null;
   onProgress: (fraction: number) => void;
   signal?: AbortSignal;
 }
@@ -146,6 +148,7 @@ export async function uploadRecording(u: Upload): Promise<void> {
   // The recording goes last: the build starts when it lands, and needs the poses there.
   const files = [
     ...(u.seeds.length ? [seedFile(u.seeds, u.width, u.height)] : []),
+    ...(u.motion ? [u.motion] : []),
     new File([u.recording], recordingName(u.recording.type), { type: u.recording.type }),
   ];
   const total = files.reduce((sum, f) => sum + f.size, 0) || 1;

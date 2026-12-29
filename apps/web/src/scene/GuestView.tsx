@@ -4,6 +4,8 @@ import { join, type Sensor } from "./room";
 import { accountHeaders, SceneError, type Failure } from "./api";
 import { eye, framing } from "./framing";
 import { claimGuest, forgetGuest, keepGuest, type Guest } from "./guest";
+import { fractionOf, label, type ScanProgress } from "./progress";
+import { useScanProgress } from "./useScanProgress";
 import { PhoneCode } from "./PhoneCode";
 import { SignIn } from "./SignIn";
 import { Busy } from "./Status";
@@ -35,19 +37,30 @@ function refused(reason: unknown): string {
     : "Couldn't save. Try again.";
 }
 
-/** Ring that fills as the recording is stored. */
-function Ring({ sending }: { sending: Sending }) {
+/** What is happening to the scan now, in words: going up, then each step of its build. */
+function Doing({ sending, build }: { sending: Sending; build: ScanProgress | null }) {
   if (sending.fraction < 0)
     return (
-      <button aria-label="Upload stopped. Try again" onClick={() => void sending.finish()}>
-        <CloudOff />
+      <button className="guest-doing" onClick={() => void sending.finish()}>
+        <CloudOff aria-hidden />
+        Try upload again
       </button>
     );
-  if (sending.fraction >= 1) return null;
-  const pct = Math.round(sending.fraction * 100);
+  const up = sending.fraction < 1;
+  if (!up && (!build || build.step === "uploading"))
+    return (
+      <span className="guest-doing" role="status">
+        <Check aria-hidden />
+        Uploaded
+      </span>
+    );
+  const step = up || !build ? ({ step: "uploading", failedStep: null } as const) : build;
+  const words = label({ ...step, fraction: up ? sending.fraction : (build?.fraction ?? null) });
+  const fraction = up ? sending.fraction : build && fractionOf(build);
+  const pct = Math.round((fraction ?? 0) * 100);
   return (
-    <span className="guest-ring" role="progressbar" aria-valuenow={pct} aria-label="Uploading">
-      <svg viewBox="0 0 36 36">
+    <span className="guest-doing" role="progressbar" aria-valuenow={pct} aria-label={words}>
+      <svg viewBox="0 0 36 36" aria-hidden="true">
         <circle cx="18" cy="18" r="15" />
         <circle
           cx="18"
@@ -58,6 +71,7 @@ function Ring({ sending }: { sending: Sending }) {
           strokeDasharray={`${String(pct)} 100`}
         />
       </svg>
+      {words}
     </span>
   );
 }
@@ -162,6 +176,11 @@ export default function GuestView({
   const joined = sensors.length > 0;
   const showCode = code && !joined;
 
+  // This scan's own build, not one an earlier scan of the place had.
+  const [opened] = useState(() => Date.now());
+  const { progress } = useScanProgress(id, scene.scanId, !guest && sending?.fraction === 1);
+  const build = progress && Date.parse(progress.updatedAt) >= opened ? progress : null;
+
   const finish = sending?.finish;
   const save = useCallback(async () => {
     if (!guest) return;
@@ -222,7 +241,7 @@ export default function GuestView({
           </span>
         )}
         <span className="guest-gap" />
-        {sending && <Ring sending={sending} />}
+        {sending && <Doing sending={sending} build={build} />}
         {shown && held && (
           <button
             className="guest-round"

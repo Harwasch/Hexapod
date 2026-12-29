@@ -54,7 +54,8 @@ jobs:
           npm install --silent --no-save --prefix scripts playwright@1.63.0
           npx --prefix scripts playwright install --with-deps chromium >/dev/null
           node scripts/guest_scan_check.mjs https://twin-web-f57.pages.dev \
-            "$RUNNER_TEMP/room.mjpeg" "$RUNNER_TEMP/pictures" | tee -a "$GITHUB_STEP_SUMMARY"
+            "$RUNNER_TEMP/room.mjpeg" "$RUNNER_TEMP/pictures" \
+            https://home.twin-web-f57.pages.dev | tee -a "$GITHUB_STEP_SUMMARY"
       # Made-up pictures only, of a scan that nobody owns and that is erased within a day.
       - name: Keep the pictures
         if: always() && inputs.check == 'guest'

@@ -1,7 +1,9 @@
 /** A visitor's whole path on the live website, as a phone and as a computer: does it work, how
  * fast. Run by phone-smoke.yml (check = guest) with Playwright installed beside it.
  *
- *     node scripts/guest_scan_check.mjs <website> <video.mjpeg> <folder for pictures>
+ *     node scripts/guest_scan_check.mjs <website> <video.mjpeg> <folder for pictures> <home page>
+ *
+ * The phone starts at the home page's own scan button.
  *
  * Uses one of the day's visitor scans. Nothing is saved: the server erases it within a day.
  * The log is public, so it never prints an address, id or key.
@@ -10,7 +12,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, devices } from "playwright";
 
-const [site, video, out] = process.argv.slice(2);
+const [site, video, out, home] = process.argv.slice(2);
 mkdirSync(out, { recursive: true });
 let failed = false;
 const say = (ok, text) => {
@@ -50,8 +52,13 @@ try {
   const { defaultBrowserType: _, ...pixel } = devices["Pixel 7"];
   const phone = await (await browser.newContext({ ...pixel, permissions: ["camera"] })).newPage();
   watch(phone);
+  await phone.goto(home);
+  await phone.locator("[data-scan]:visible").first().click();
+  await phone.locator("#by-phone").click();
   since = Date.now();
-  await phone.goto(site + "/scan");
+  await phone.waitForURL(site + "/scan*", { timeout: 30_000 });
+  say(true, "phone: home page button opens the scanner after " + took(since));
+  since = Date.now();
   await phone.waitForFunction(
     () => document.querySelector(".cap-record")?.disabled === false,
     null,
