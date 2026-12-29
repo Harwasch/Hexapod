@@ -137,8 +137,8 @@ export default function RoomView({
   const reset = useRoomFraming(host, session, sheet.mobile);
   const picture =
     !history && !simulator && groups.find(({ primary }) => primary.fresh && primary.track)?.primary;
-  if (sheet.mobile && picture)
-    groups.sort((a, b) => Number(b.primary === picture) - Number(a.primary === picture));
+  const live = history ? undefined : groups.filter(({ primary }) => primary.fresh).length;
+  const starting = first && sheet.mobile;
   const switcher = <ViewSwitch session={session} on={on} setOn={setOn} />;
   return (
     <>
@@ -215,14 +215,14 @@ export default function RoomView({
             onStarted={refresh}
           />
         )}
-        {sheet.mobile && (
+        {sheet.mobile && !starting && (
           <div className="room-controls">
             {switcher}
-            <DeviceButton sheet={sheet} count={count} simulator={simulator} />
+            <DeviceButton sheet={sheet} count={count} live={live} simulator={simulator} />
           </div>
         )}
       </main>
-      <DeviceSheet sheet={sheet} count={count}>
+      <DeviceSheet sheet={sheet} count={count} first={starting}>
         {simulator && !isBrowserSession() && <AgentCard id={model.scene.id} />}
         {!history && !isBrowserSession() && (
           <AddDevice
@@ -234,6 +234,9 @@ export default function RoomView({
         )}
         <h2>
           {sheet.mobile ? "Devices" : "Sensors"} <b>{count}</b>
+          {sheet.mobile && count > 1 && live !== undefined && (
+            <span className="live-count">{live} live</span>
+          )}
         </h2>
         {first && <FirstDevice id={model.scene.id} />}
         {session &&
@@ -255,7 +258,7 @@ export default function RoomView({
             />
           ))}
       </DeviceSheet>
-      {session && online && model.scene && (
+      {session && online && !starting && model.scene && (
         <Timeline
           key={model.scene.scanId}
           session={session}

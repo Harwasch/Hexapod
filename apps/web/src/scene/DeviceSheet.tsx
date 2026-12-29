@@ -8,19 +8,33 @@ interface Props {
   count: number;
 }
 
-export function DeviceButton({ sheet, count, simulator }: Props & { simulator: boolean }) {
+export function DeviceButton({
+  sheet,
+  count,
+  live,
+  simulator,
+}: Props & { simulator: boolean; live?: number }) {
   const { trigger, label, picking, open, show } = sheet;
+  const multiple = live !== undefined && count > 1;
   return (
     <button
       ref={trigger}
       className="devices-open"
-      aria-label={label + ", " + String(count)}
+      aria-label={label + ", " + String(count) + (multiple ? ", " + String(live) + " live" : "")}
       aria-haspopup="dialog"
       aria-expanded={open}
       onClick={(event) => show(event.currentTarget)}
     >
       {simulator ? <Bot /> : <MonitorSmartphone />}
-      {picking ? { from: "Start", object: "Object", to: "Goal" }[picking] : count}
+      {picking ? (
+        { from: "Start", object: "Object", to: "Goal" }[picking]
+      ) : multiple ? (
+        <span>
+          {live}/{count}
+        </span>
+      ) : (
+        count
+      )}
     </button>
   );
 }
@@ -29,8 +43,10 @@ export function DeviceButton({ sheet, count, simulator }: Props & { simulator: b
 export function DeviceSheet({
   sheet,
   count,
+  first,
   children,
 }: Props & {
+  first: boolean;
   children: ReactNode;
 }) {
   const { open, label, opener, trigger, close } = sheet;
@@ -61,6 +77,7 @@ export function DeviceSheet({
   return (
     <div
       className="device-sheet"
+      data-first={first || undefined}
       ref={root}
       role={open ? "dialog" : undefined}
       aria-label={open ? label : undefined}

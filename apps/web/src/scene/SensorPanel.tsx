@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Maximize2, Aperture, Pin, SlidersHorizontal, Smartphone, Video, Wifi } from "lucide-react";
 import { presets, type Level } from "@twin/live";
 import type { join, Sensor } from "./room";
@@ -36,6 +36,13 @@ export function SensorPanel({
   const [frame, setFrame] = useState<{ track: Sensor["track"]; width: number; height: number }>();
   const size = frame && s.track && frame.track === s.track ? frame : { width: 0, height: 0 };
   const rotation = display(s.rotation, size.width, size.height);
+  const sideways = rotation === 90 || rotation === 270;
+  const aspect =
+    size.width && size.height && cursor === null
+      ? sideways
+        ? size.height / size.width
+        : size.width / size.height
+      : undefined;
   useEffect(() => {
     const v = ref.current;
     const track = s.track;
@@ -44,6 +51,8 @@ export function SensorPanel({
     v.addEventListener("resize", measure);
     v.addEventListener("loadedmetadata", measure);
     track.attach(v);
+    // Muted autoplay may wait for visibility. The stage needs hidden streams too.
+    if (v.srcObject && v.paused) void v.play().catch(() => undefined);
     session.view.video(s.id, v);
     return () => {
       v.removeEventListener("resize", measure);
@@ -133,6 +142,7 @@ export function SensorPanel({
         className="preview"
         hidden={offline || (cursor === null && !size.width)}
         data-rotation={rotation}
+        style={aspect ? ({ "--aspect": aspect } as CSSProperties) : undefined}
         data-portrait={size.height > size.width || rotation === 90 || rotation === 270}
       >
         <video
@@ -142,20 +152,20 @@ export function SensorPanel({
           autoPlay
           style={{ visibility: cursor === null ? "visible" : "hidden" }}
         />
-        {picture && (
-          <button
-            className="camera-open"
-            aria-label={"Enlarge " + s.name}
-            aria-haspopup="dialog"
-            onClick={(event) => picture(event.currentTarget)}
-          >
-            {s.simulated && <small>Simulated</small>}
-            <Maximize2 />
-          </button>
-        )}
         {cursor !== null && <canvas ref={replay} width="240" height="135" />}
         {cursor !== null && <span>{s.bridge ? "Live only" : "Replay"}</span>}
       </div>
+      {picture && !!size.width && (
+        <button
+          className="camera-open"
+          aria-label={"Enlarge " + s.name}
+          aria-haspopup="dialog"
+          onClick={(event) => picture(event.currentTarget)}
+        >
+          {s.simulated && <small>Simulated</small>}
+          <Maximize2 />
+        </button>
+      )}
       {/* The track is here, its first frame not yet: hold the preview's place. */}
       {!offline && cursor === null && !!s.track && !size.width && (
         <Busy label="Waiting for video" className="preview-wait" />

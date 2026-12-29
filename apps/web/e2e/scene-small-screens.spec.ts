@@ -1,3 +1,4 @@
+import { encode } from "@twin/live";
 import { expect, test, type Page } from "@playwright/test";
 import { place, progress } from "./clarityFixture";
 
@@ -61,6 +62,9 @@ async function checkLayout(page: Page, extra: string[]) {
       const r = e.getBoundingClientRect();
       if (r.width < 44 || r.height < 44) issues.push("Small " + (e.ariaLabel ?? e.textContent));
     }
+    const mark = document.querySelector(".mark")?.getBoundingClientRect();
+    const dock = document.querySelector(".line-dock")!.getBoundingClientRect();
+    if (mark && mark.top < dock.top + 5) issues.push("Mark touches timeline edge");
     const stage = document.querySelector(".stage")!.getBoundingClientRect();
     if (stage.height < innerHeight - 120 || stage.width !== innerWidth)
       issues.push("Stage lost space");
@@ -152,7 +156,7 @@ for (const mode of ["live", "stopped", "simulator"]) {
   });
 }
 
-test("the phone code opens in the sheet and a tall roster scrolls inside it", async ({ page }) => {
+test("the sheet opens the phone code and scrolls a tall roster inside it", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 663 });
   const { state, sensor } = await place(page);
   const sensors = Array.from({ length: 12 }, (_, i) => ({
@@ -177,7 +181,9 @@ test("the phone code opens in the sheet and a tall roster scrolls inside it", as
       },
     }),
   );
-  await page.goto("/scene.html?scan#" + state.scene.id);
+  await page.goto("/scene.html#" + state.scene.id);
+  await page.locator(".devices-open").tap();
+  await page.locator(".add-device").tap();
   await expect(page.getByTestId("pair-code")).toHaveText("1234-5678");
   await page.getByRole("button", { name: "Close", exact: true }).tap();
   const sheet = page.getByRole("dialog", { name: "Devices" });
@@ -189,43 +195,233 @@ test("the phone code opens in the sheet and a tall roster scrolls inside it", as
   await expect(page.locator(".devices-open")).toBeFocused();
 });
 
+// A sideways 4:3 phone buffer and a player that retains its final frame on detach.
+async function phoneTracks(page: Page, ids: string[], delayed = false) {
+  const s = Math.SQRT1_2;
+  const pose = Array.from(
+    new Uint8Array(encode({ kind: "pose", ms: Date.now(), values: [0, 1, 1, 0, 0, -s, s] })),
+  );
+  await page.route(/\/livekit-client\.js(\?|$)/, (r) =>
+    r.fulfill({
+      contentType: "text/javascript",
+      body: `
+    export const RoomEvent=new Proxy({},{get:(_,key)=>key}),Track={Kind:{Video:"video"}}
+    export class Room {
+      callbacks={}
+      remoteParticipants=new Map()
+      localParticipant={publishData:async()=>{}}
+      on(key,fn){this.callbacks[key]=fn}
+      async connect(){
+        if (${String(delayed)}) addEventListener("send-video",()=>this.send(),{once:true})
+        else this.send()
+      }
+      send(){
+        for (const id of ${JSON.stringify(ids)}){
+          const person={identity:"sensor:"+id}
+          this.remoteParticipants.set(person.identity,person)
+          const canvas=document.createElement("canvas")
+          canvas.width=480;canvas.height=360
+          const ctx=canvas.getContext("2d")
+          const stream=canvas.captureStream(8)
+          const track={kind:"video",attach:v=>{v.srcObject=stream},detach:()=>{},getRTCStatsReport:async()=>new Map()}
+          this.callbacks.TrackSubscribed(track,null,person)
+          this.callbacks.DataReceived(new Uint8Array(${JSON.stringify(pose)}),person,null,"pose")
+          setInterval(()=>ctx.fillRect(0,0,1,1),150)
+          if(id===${JSON.stringify(ids[0])})addEventListener("drop-first",()=>this.callbacks.TrackUnsubscribed(track,null,person))
+        }
+      }
+      async disconnect(){}
+    }`,
+    }),
+  );
+}
+
 test("losing a track clears its picture without replacing the mounted video", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 663 });
   const { state, sensor } = await place(page);
-  // Simulate a player that retains its final decoded frame on detach.
-  await page.route(/\/livekit-client\.js(\?|$)/, (route) =>
-    route.fulfill({
-      contentType: "text/javascript",
-      body: `
-      export const RoomEvent=new Proxy({},{get:(_,key)=>key}),Track={Kind:{Video:"video"}}
-      export class Room {
-        callbacks={}
-        remoteParticipants=new Map()
-        localParticipant={publishData:async()=>{}}
-        on(key,fn){this.callbacks[key]=fn}
-        async connect(){
-          const person={identity:"sensor:${sensor.id}"}
-          this.remoteParticipants.set(person.identity,person)
-          const canvas=document.createElement("canvas")
-          const stream=canvas.captureStream(5)
-          const track={kind:"video",attach:v=>{v.srcObject=stream},detach:()=>{},getRTCStatsReport:async()=>new Map()}
-          this.callbacks.TrackSubscribed(track,null,person)
-          canvas.getContext("2d").fillRect(0,0,100,100)
-          addEventListener("lose-video",()=>this.callbacks.TrackUnsubscribed(track,null,person))
-        }
-        async disconnect(){}
-      }`,
-    }),
-  );
+  await phoneTracks(page, [sensor.id]);
   await page.goto("/scene.html#" + state.scene.id);
   const video = page.locator("video");
   await expect(video).toBeVisible();
   const original = await video.elementHandle();
   await page.locator(".camera-open").tap();
-  await page.evaluate(() => window.dispatchEvent(new Event("lose-video")));
+  await page.evaluate(() => window.dispatchEvent(new Event("drop-first")));
   await expect(page.locator(".offline-device")).toHaveCount(1);
   await expect(page.locator(".offline-device")).toBeVisible();
   await expect(video).toBeHidden();
   await expect(video).toHaveJSProperty("srcObject", null);
   expect(await video.evaluate((node, first) => node === first, original)).toBe(true);
+});
+
+test("a new place shows one start action before any tap, then yields to the first phone", async ({
+  page,
+}) => {
+  const { state, sensor } = await place(page);
+  state.scene.version = 0;
+  await phoneTracks(page, [sensor.id], true);
+  const sensors: (typeof sensor)[] = [];
+  await page.route("**/api/v1/scenes/*/snapshot", (r) =>
+    r.fulfill({ json: { scene: state.scene, sensors, elements: [], events: [] } }),
+  );
+  await page.route("**/api/v1/scenes/*/sensors", (r) => r.fulfill({ json: sensors }));
+  await page.route("**/api/v1/places/*/browser-camera", (r) =>
+    r.fulfill({ json: { test: false } }),
+  );
+  let codes = 0;
+  await page.route("**/api/v1/places/*/browser-camera/link", (r) => {
+    codes++;
+    return r.fulfill({
+      json: {
+        code: "1234-5678",
+        qrSvg:
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M1 1h3v3H1zM6 1h3v3H6zM1 6h3v3H1z"/></svg>',
+        expiresAt: new Date(Date.now() + 600000).toISOString(),
+      },
+    });
+  });
+  await page.setViewportSize({ width: 390, height: 663 });
+  await page.goto("/scene.html#" + state.scene.id);
+  const start = page.getByRole("link", { name: "This device" });
+  await expect(start).toBeInViewport({ ratio: 1 });
+  await expect(start).toHaveAttribute("href", "camera.html#" + state.scene.id);
+  await expect(page.locator(".devices-open")).toBeHidden();
+  await expect(page.getByTestId("phone-qr")).toBeHidden();
+  await start.tap({ trial: true });
+  await page.setViewportSize({ width: 820, height: 1106 });
+  await expect(page.getByTestId("phone-qr")).toBeInViewport({ ratio: 1 });
+  await expect(page.getByTestId("pair-code")).toHaveText("1234-5678");
+  await expect(page.locator(".first-device")).toHaveCount(1);
+  expect(codes).toBe(1);
+  sensors.push(sensor);
+  await page.evaluate(() => window.dispatchEvent(new Event("send-video")));
+  await expect(page.locator(".camera-open")).toBeVisible();
+  await expect(page.locator(".first-device")).toHaveCount(0);
+  await expect(page.locator(".devices-open")).toHaveText("1");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("the second live phone stays in place and playing as the first drops out", async ({
+  page,
+}) => {
+  const { state, sensor } = await place(page);
+  const sensors = [
+    sensor,
+    { ...sensor, id: crypto.randomUUID(), name: "Studio phone" },
+    { ...sensor, id: crypto.randomUUID(), name: "Workshop" },
+  ];
+  await page.route("**/api/v1/scenes/*/snapshot", (r) =>
+    r.fulfill({ json: { scene: state.scene, sensors, elements: [], events: [] } }),
+  );
+  await page.route("**/api/v1/scenes/*/sensors", (r) => r.fulfill({ json: sensors }));
+  await phoneTracks(
+    page,
+    sensors.slice(0, 2).map((row) => row.id),
+  );
+  await page.setViewportSize({ width: 390, height: 663 });
+  await page.goto("/scene.html#" + state.scene.id);
+  await expect(page.locator(".camera-open")).toHaveAccessibleName("Enlarge iPhone");
+  const video = page.locator('[data-sensor="Studio phone"] video');
+  const player = await video.elementHandle();
+  await expect(video).toHaveJSProperty("paused", false);
+  const count = page.locator(".devices-open");
+  await expect(count).toHaveText("2/3");
+  const time = await video.evaluate((v) => (v as HTMLVideoElement).currentTime);
+  await page.evaluate(() => window.dispatchEvent(new Event("drop-first")));
+  await expect(page.locator(".camera-open")).toHaveAccessibleName("Enlarge Studio phone");
+  await expect(page.locator("article .device-name")).toHaveText(
+    sensors.map((row) => row.name),
+    { timeout: 2000 },
+  );
+  expect(await video.evaluate((node, original) => node === original, player)).toBe(true);
+  await expect(video).toHaveJSProperty("paused", false);
+  await expect
+    .poll(() => video.evaluate((v) => (v as HTMLVideoElement).currentTime))
+    .toBeGreaterThan(time);
+  await expect(count).toHaveText("1/3");
+  await expect(count).toHaveAccessibleName(/1 live/);
+  const picture = page.locator("[data-picture] .preview");
+  await expect(picture).toHaveAttribute("data-rotation", "90");
+  for (const [width, height] of [
+    [390, 663],
+    [844, 390],
+    [820, 1106],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await expect(picture).toBeInViewport({ ratio: 1 });
+    const label = page.locator(".camera-open small");
+    await expect(label).toBeInViewport({ ratio: 1 });
+    const frame = await picture.boundingBox();
+    expect((await label.boundingBox())!.y).toBeGreaterThanOrEqual(frame!.y + frame!.height);
+    await label.tap();
+    await expect(page.locator(".device-sheet[role]")).toBeVisible();
+    await expect(page.locator(".offline-device")).toHaveCount(2);
+    await expect(picture).toBeInViewport({ ratio: 1 });
+    const box = await picture.boundingBox();
+    expect(Math.round((box!.width * 4) / 3)).toBe(Math.round(box!.height));
+    await page.keyboard.press("Escape");
+    await expect(video).toHaveJSProperty("paused", false);
+  }
+});
+
+test("a growing scan fits until the owner takes the camera, even across rotation", async ({
+  page,
+}) => {
+  const { state } = await place(page, { track: true });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 390, height: 663 });
+  await page.goto("/scene.html#" + state.scene.id);
+  await expect(page.locator(".camera-open")).toBeVisible();
+  const scale = page.locator(".scale");
+  const visibleWidth = () =>
+    scale.evaluate((node) => {
+      const [n, unit] = node.textContent.trim().split(" ");
+      return (
+        (innerWidth * Number(n) * (unit === "cm" ? 0.01 : 1)) /
+        node.querySelector("span")!.getBoundingClientRect().width
+      );
+    });
+  const grow = (version: number, width: number) =>
+    page.evaluate(
+      ({ version, width }) => {
+        const element = {
+          id: "mesh:floor",
+          version,
+          layer: "mesh",
+          class: "chunk",
+          bounds: [0, 0, 0, width, 1, width],
+          pose: [0, 0, 0, 0, 0, 0, 1],
+          createdAt: new Date().toISOString(),
+          supersededAt: null,
+          provenance: "observed",
+          evidenceRefs: [],
+        };
+        window.dispatchEvent(
+          new CustomEvent("fixture-state", {
+            detail: { op: "upsert", element, version, ms: Date.now() },
+          }),
+        );
+      },
+      { version, width },
+    );
+  await page.route("**/api/v1/scenes/*/chunks**", (r) => r.fulfill({ status: 404 }));
+  await page.route("**/api/v1/scenes/*/previews/**", (r) => r.fulfill({ status: 404 }));
+  // The scale bar measures horizontal coverage in metres through the orbit target.
+  const initial = await visibleWidth();
+  await grow(state.scene.version + 1, 2);
+  await expect.poll(visibleWidth).toBeLessThan(initial);
+  await grow(state.scene.version + 2, 9);
+  await expect.poll(visibleWidth).toBeGreaterThan(9);
+  const fitted = await visibleWidth();
+  const canvas = page.getByLabel("Scene orbit");
+  await canvas.press("ArrowLeft");
+  await canvas.press("+");
+  await expect.poll(visibleWidth).toBeLessThan(fitted);
+  const chosen = await visibleWidth();
+  await grow(state.scene.version + 3, 18);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(page.locator(".stage")).toHaveCSS("width", "844px");
+  await page.setViewportSize({ width: 390, height: 663 });
+  await expect.poll(visibleWidth).toBe(chosen);
+  await page.getByRole("button", { name: "Reset camera" }).tap();
+  await expect.poll(visibleWidth).toBeGreaterThan(18);
 });

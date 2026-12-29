@@ -9,7 +9,9 @@ function subscribe(change: () => void) {
 
 export function useDeviceSheet(first: boolean, simulator: boolean) {
   const mobile = useSyncExternalStore(subscribe, () => compact?.matches ?? false);
-  const [open, setOpen] = useState(first && mobile);
+  const [open, setOpen] = useState(false);
+  // Connecting can finish while a panel is open. The first code lives on the stage.
+  if (first && open) setOpen(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const show = (button: HTMLButtonElement) => {

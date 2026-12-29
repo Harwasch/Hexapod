@@ -554,8 +554,8 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
     right: 12px;
   }
   #root > .line {
-    margin-bottom: calc(5px + env(safe-area-inset-bottom));
-    box-shadow: 0 calc(5px + env(safe-area-inset-bottom)) #15181e;
+    margin-bottom: calc(8px + env(safe-area-inset-bottom));
+    box-shadow: 0 calc(8px + env(safe-area-inset-bottom)) #15181e;
   }
   #root .line-dock {
     container-type: size;
@@ -593,6 +593,9 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   }
   #root .line-side .now {
     min-width: 54px;
+  }
+  #root .track {
+    top: 3px;
   }
   #root .mark::before {
     content: "";
