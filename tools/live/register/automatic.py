@@ -165,6 +165,8 @@ class View:
     xyz: np.ndarray
     descriptors: np.ndarray
     patches: Patches | None = None
+    # Optional one-to-one assignments from the offline LightGlue experiment.
+    paired: np.ndarray | None = None
 
 
 def compact(descriptors: np.ndarray) -> np.ndarray:
@@ -518,7 +520,11 @@ def locate(
         # multiply support by counting the same camera feature 30 times.
         points: dict[int, list[np.ndarray]] = {}
         learned = descriptors.shape[1] == 64
-        for uv, observed in observations if learned else traditional:
+        source = observations if learned else traditional
+        if view.paired is not None:
+            points = {j: [point] for j, point in enumerate(view.paired)}
+            source = []
+        for uv, observed in source:
             if len(uv) < 16:
                 continue
             if learned:
