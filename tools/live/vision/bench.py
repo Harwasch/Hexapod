@@ -36,6 +36,7 @@ from buildup.worker import Camera, estimated_geometry
 from protocol import Packet
 from vision.surface import browser_lens, clockwise, rotated_lens, surface
 from vision.track import Track, camera_up, gl_from_w2c, metric_scale, umeyama
+from vision.tsdf import integrate, load_volume, mesh_vertices
 from vision.worker import KEY_MS, MODEL_SIDE, OVERLAP, Browser, Key, Remote, Vision, jpeg
 
 L4_DOLLARS_PER_S = 0.000222
@@ -51,6 +52,8 @@ class Sink:
         self.full: dict[int, tuple[float, ...]] = {}
         self.camera = Camera(scanning=True, color="bt601-video")
         self.frames: list[Frame] = []
+        self.collect_depth = False
+        self.depths: dict[int, np.ndarray] = {}
         self.folder: Path | None = None
         self.portrait = False
         self.first: float | None = None
@@ -75,10 +78,16 @@ class Sink:
         if p.kind == "pose":
             self.poses[p.ms] = np.array(p.values[:3])
             self.full[p.ms] = p.values
-        if self.folder is not None:
+        if self.folder is not None or self.collect_depth:
             routed = estimated_geometry("worker:vision", data, {"bench"})
             if routed is None:
                 raise ValueError("invalid envelope")
+            if self.collect_depth:
+                if p.kind == "depth":
+                    self.depths[p.ms] = np.asarray(p.indices, dtype=np.uint16).reshape(
+                        p.height, p.width
+                    )
+                return
             self.camera.geometry(routed[1])
             if p.kind == "depth":
                 frame = self.camera.late("bench", p.ms)
@@ -171,6 +180,7 @@ async def bench(
     views: Path | None = None,
     gap: tuple[int, int] | None = None,
     replay: bool = False,
+    tsdf: Path | None = None,
 ) -> dict[str, object]:
     frames = sorted(folder.glob("*.jpg"), key=lambda p: int(p.stem))
     truth_file = folder / "truth.json"
@@ -185,7 +195,9 @@ async def bench(
     if portrait:
         truth = {ms: clockwise(pose) for ms, pose in truth.items()}
     sink = Sink()
-    if views is not None:
+    if tsdf is not None:
+        sink.collect_depth = True
+    elif views is not None:
         sink.folder, sink.portrait = folder, portrait
     waits: list[float] = []
 
@@ -303,7 +315,15 @@ async def bench(
             m[:3, :3] = turn(p[3:7])
             m[:3, 3] = p[:3]
             cameras[ms] = m
-        out |= surface(folder, truth, cameras, sink.frames, portrait, views)
+        xyz = None
+        if tsdf is not None:
+            if b.camera.k is None:
+                raise ValueError("No browser lens")
+            volume = load_volume(tsdf)
+            count, turned = integrate(volume, cameras, sink.depths, b.camera.k)
+            out.update(tsdf_frames=count, rotated_grids=turned)
+            xyz = mesh_vertices(volume)
+        out |= surface(folder, truth, cameras, sink.frames, portrait, views, xyz)
     if replay:
         out.update(gpu_s=0, dollars=0, start_s=None, wait_p50_s=None, wait_p95_s=None)
     if track is not None:
@@ -378,7 +398,14 @@ def main() -> None:
     parser.add_argument(
         "--gap", nargs=2, type=int, metavar=("START", "END"), help="drop windows [start,end)"
     )
+    parser.add_argument(
+        "--tsdf",
+        type=Path,
+        help="score a local release buildup/fusion.py with --views and --replay",
+    )
     args = parser.parse_args()
+    if args.tsdf and (not args.replay or not args.views):
+        parser.error("--tsdf requires --replay and --views")
 
     async def run() -> None:
         if args.replay is None:
@@ -417,6 +444,7 @@ def main() -> None:
                     args.views,
                     tuple(args.gap) if args.gap else None,
                     args.replay is not None,
+                    args.tsdf,
                 )
             )
         )

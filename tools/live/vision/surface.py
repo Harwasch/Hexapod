@@ -120,6 +120,7 @@ def surface(
     frames: list[Frame],
     portrait: bool,
     path: Path,
+    mesh: np.ndarray | None = None,
 ) -> dict[str, object]:
     """Remove only the free yaw and origin using matched camera poses, never ICP."""
     shared = sorted(truth.keys() & poses.keys())
@@ -129,10 +130,20 @@ def surface(
     c, s = np.cos(yaw), np.sin(yaw)
     rot = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
     offset = np.mean([truth[t][:3, 3] - rot @ poses[t][:3, 3] for t in shared], axis=0)
-    points = np.concatenate([samples(f, True) for f in frames])
+    if mesh is None:
+        points = np.concatenate([samples(f, True) for f in frames])
+    else:
+        points = np.column_stack((mesh, np.zeros_like(mesh)))
     points[:, :3] = points[:, :3] @ rot.T + offset
     points = voxels(points)
     ref = reference(folder, truth, portrait)
+    if mesh is not None:
+        # The TSDF mesh has no texture. Color by height using fixed LiDAR bounds.
+        lo, hi = np.percentile(ref[:, 1], [1, 99])
+        height = np.clip((points[:, 1] - lo) / max(hi - lo, 1e-6), 0, 1)
+        points[:, 3:] = cv2.applyColorMap((height * 255).astype(np.uint8), cv2.COLORMAP_VIRIDIS)[
+            :, 0, ::-1
+        ]
     path.mkdir(parents=True, exist_ok=True)
     render(points, ref, path)
     return {
