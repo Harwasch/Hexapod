@@ -3,8 +3,8 @@ import { expect, test } from "@playwright/test";
 const PLACES =
   "factory warehouse depot construction store farm garden recovery lumberyard substation living";
 
-// Whatever a test does, nothing may break and nothing may be asked of another site: the page has no
-// server behind it, and the drone order is a preview that sends nothing.
+// Whatever a test does, nothing may break and nothing may be asked of another site. The built page here
+// has no payment account behind it, so the drone deposit is a preview that sends nothing.
 test.beforeEach(async ({ page, baseURL }) => {
   page.faults = [];
   page.on("pageerror", (e) => page.faults.push(e.message));
@@ -55,13 +55,27 @@ test("draws every section and never scrolls sideways", async ({ page }) => {
   expect(await sideways(page)).toBeLessThanOrEqual(0);
 });
 
-test("keeps the header's button its own size after scrolling", async ({ page }) => {
+test("keeps the scan button in the header, in line with the name", async ({ page }) => {
   await page.goto("/");
-  const pill = page.locator("nav .pill");
-  await expect(pill).toHaveClass(/away/);
+  const pill = page.locator("nav [data-scan]");
+  const middle = async (l) => {
+    const b = await l.boundingBox();
+    return b.y + b.height / 2;
+  };
+  const name = page.locator("nav a").first();
+  expect(Math.abs((await middle(pill)) - (await middle(name)))).toBeLessThan(3);
+  await expect(page.locator(".hero [data-scan]")).toHaveCount(0);
   await page.evaluate(() => document.getElementById("c-live").scrollIntoView());
-  await expect(pill).not.toHaveClass(/away/);
+  await expect(pill).toBeInViewport();
   expect((await pill.boundingBox()).width).toBeLessThan(200);
+});
+
+test("has Drone / Manual above the steps, at their left edge", async ({ page }) => {
+  await page.goto("/");
+  const how = await page.locator("#how").boundingBox();
+  const acts = await page.locator("#acts").boundingBox();
+  expect(how.y + how.height).toBeLessThanOrEqual(acts.y + 1);
+  expect(how.x - acts.x).toBeLessThan(12);
 });
 
 test("opens every place", async ({ page }, info) => {
@@ -86,7 +100,7 @@ test("offers the phone scan: a QR code on a computer, the page itself on a phone
   page,
 }, info) => {
   await page.goto("/");
-  await page.locator(".hero [data-scan]").click();
+  await page.locator("nav [data-scan]").click();
   await page.locator("#by-phone").click();
   if (info.project.name === "phone") {
     await expect(page).toHaveURL(/#scan$/);
@@ -96,14 +110,96 @@ test("offers the phone scan: a QR code on a computer, the page itself on a phone
   } else await expect(page.locator("#qr")).toBeVisible();
 });
 
-test("the drone order can't be sent", async ({ page }) => {
+test("previews the drone deposit while no payment account is connected", async ({ page }) => {
   await page.goto("/#drone-scan");
   await drawn(page, "k-ship");
-  const fields = ["o-name", "o-street", "o-city", "o-state", "o-zip", "o-mail"];
-  for (const id of fields) await page.locator(`#${id}`).fill("12345");
-  await expect(page.locator("#next")).toBeDisabled();
-  await page.locator("#o-mail").press("Enter");
-  await expect(page).toHaveURL(/#drone-scan$/);
+  await expect(page.locator("#cost")).toHaveText("$50");
+  await expect(page.locator("#trial")).toBeVisible();
+  await page.locator("#by-card").click();
+  await page.locator("#o-mail").fill("not an address");
+  await page.locator("#next").click();
+  await expect(page.locator("#paid")).toBeHidden();
+  await page.locator("#o-mail").fill("a@example.com");
+  await page.locator("#next").click();
+  await expect(page.locator("#paid")).toBeVisible();
+  await expect(page.locator("#trial-paid")).toBeVisible();
+  expect(await sideways(page)).toBeLessThanOrEqual(0);
+});
+
+// Stands in for Stripe's script: it records what the page asks and presses its own wallet button.
+const STRIPE = `window.Stripe = (key) => {
+  const log = (window.asked = { key, confirmed: [] });
+  return {
+    elements: (o) => ({
+      o,
+      submit: async () => ({}),
+      create: (kind) => {
+        const on = {};
+        return {
+          on: (name, f) => (on[name] = f),
+          mount: (at) => {
+            const b = Object.assign(document.createElement("button"), {
+              type: "button",
+              textContent: kind,
+              onclick: () => on.confirm?.({ billingDetails: { email: "wallet@example.com" } }),
+            });
+            document.querySelector(at).replaceChildren(b);
+          },
+        };
+      },
+    }),
+    confirmPayment: async (p) => {
+      log.confirmed.push([p.elements.o.amount, p.clientSecret]);
+      return window.decline ? { error: { message: "Your card was declined." } } : {};
+    },
+  };
+};`;
+const connect = async (page, key) => {
+  const sent = [];
+  await page.route("https://js.stripe.com/**", (r) =>
+    r.fulfill({ contentType: "text/javascript", body: STRIPE }),
+  );
+  await page.route("**/deposit", (r) => {
+    if (r.request().method() === "GET") return r.fulfill({ json: { key } });
+    sent.push(r.request().postDataJSON());
+    return r.fulfill({ json: { secret: `cs_${sent.length}` } });
+  });
+  return sent;
+};
+// These two do reach for Stripe and send the deposit; nothing else may go wrong.
+const expected = (page) => {
+  page.faults = page.faults.filter((f) => !/js\.stripe\.com|^POST .*\/deposit$/.test(f));
+};
+
+test("takes the deposit by Apple Pay or Google Pay", async ({ page }) => {
+  const sent = await connect(page, "pk_live_x");
+  await page.goto("/#drone-scan");
+  await page.locator("#wallets button").click();
+  await expect(page.locator("#paid")).toBeVisible();
+  await expect(page.locator("#trial-paid")).toBeHidden();
+  expect(sent).toEqual([{ email: "wallet@example.com" }]);
+  expect(await page.evaluate(() => window.asked)).toEqual({
+    key: "pk_live_x",
+    confirmed: [[5000, "cs_1"]],
+  });
+  expected(page);
+});
+
+test("a declined card says so, and trying again reuses the same payment", async ({ page }) => {
+  const sent = await connect(page, "pk_test_x");
+  await page.goto("/#drone-scan");
+  await expect(page.locator("#trial")).toBeVisible();
+  await page.evaluate(() => (window.decline = true));
+  await page.locator("#by-card").click();
+  await page.locator("#o-mail").fill("a@example.com");
+  await page.locator("#next").click();
+  await expect(page.locator("#trouble")).toHaveText("Your card was declined.");
+  await page.evaluate(() => (window.decline = false));
+  await page.locator("#next").click();
+  await expect(page.locator("#paid")).toBeVisible();
+  expect(sent).toHaveLength(1);
+  expect(await page.evaluate(() => window.asked.confirmed.length)).toBe(2);
+  expected(page);
 });
 
 for (const id of ["help-scan", "help-fix", "help-delete"])
