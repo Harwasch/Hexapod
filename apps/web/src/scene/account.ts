@@ -3,6 +3,8 @@
  * The API accepts the session's short-lived JWT (15 min) as a bearer. It lives in memory
  * only, refreshed before it expires: nothing long-lived is kept in localStorage. */
 
+import { forgetCards } from "./cardCache";
+import { forgetPrefetched } from "./prefetch";
 import { useSettings } from "@/state/settings";
 
 /** Production names a path on this site (functions/neon-auth/), so the session cookie is
@@ -125,6 +127,10 @@ export async function restore(): Promise<boolean> {
       set("");
       return false;
     }
+  }
+  if (!token && jwt) {
+    await forget();
+    return false;
   }
   pending = nothing;
   set(token);
@@ -344,11 +350,14 @@ export async function deleteAccount(): Promise<void> {
   await signOut().catch(forget);
 }
 
-function forget() {
+async function forget() {
   pending = nothing;
   founder = false;
   email = accepted = "";
+  forgetPrefetched();
+  const clearing = forgetCards();
   set("");
+  await clearing;
 }
 
 /** Rejects, still signed in, when the session couldn't be ended: a reload would restore it. */
@@ -357,7 +366,7 @@ export async function signOut(): Promise<void> {
     const client = await auth();
     await answer(client.signOut()).catch(signedOut);
   }
-  forget();
+  await forget();
 }
 
 document.addEventListener("visibilitychange", () => {

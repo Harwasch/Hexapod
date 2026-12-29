@@ -5,18 +5,12 @@ import { Confirm, Undo } from "./Confirm";
 import { PlaceMenu } from "./PlaceMenu";
 import { markVisit, watchStarts } from "./follow";
 import { NewPlace } from "./Pairing";
-import { loadRoomView, prefetchPlace } from "./prefetch";
-import { remembered, rememberCover } from "./remembered";
+import { prefetchPlace } from "./prefetch";
+import { CardCover } from "./CardCover";
+import { removeCard } from "./cardCache";
+import { remembered } from "./remembered";
 import type { Capture, SiteSummary } from "@twin/contracts";
-import {
-  apiBase,
-  failure,
-  isBrowserSession,
-  read,
-  sceneHeaders,
-  sceneBase,
-  type Failure,
-} from "./api";
+import { apiBase, failure, isBrowserSession, read, sceneBase, type Failure } from "./api";
 import type { Snapshot } from "./store";
 import { ExistingPlaces } from "./SignIn";
 
@@ -28,54 +22,6 @@ const date = new Intl.DateTimeFormat(undefined, {
   hour: "numeric",
   minute: "2-digit",
 });
-
-function Cover({ scene, fallback }: { scene: Scene; fallback?: string | undefined }) {
-  const key = scene.thumbnailVersion ? scene.id + ":" + String(scene.thumbnailVersion) : "";
-  // A thumbnail revision never changes: one read per tab, shown at once on every later visit.
-  const [url, setUrl] = useState<string>();
-  // The thumbnail read finished without an image (none stored, or the read failed).
-  const [done, setDone] = useState(false);
-  const [broken, setBroken] = useState(false);
-  useEffect(() => {
-    if (!key || remembered.covers.has(key)) return;
-    let live = true;
-    void readCover(key, sceneBase(scene.id) + "/thumbnail/" + String(scene.thumbnailVersion)).then(
-      (found) => {
-        if (!live) return;
-        setUrl(found ?? undefined);
-        setDone(true);
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [key, scene.id, scene.thumbnailVersion]);
-  const src = (key ? remembered.covers.get(key) : undefined) ?? url ?? fallback;
-  if (src && !broken)
-    return <img src={src} alt="" loading="lazy" onError={() => setBroken(true)} />;
-  // Still reading: a shimmer. Nothing to show: the place icon, never a blank tile.
-  return scene.thumbnailVersion && !done && !broken ? (
-    <span className="scene-cover loading" />
-  ) : (
-    <span className="scene-cover">
-      <ScanLine aria-hidden />
-    </span>
-  );
-}
-
-const reading = new Map<string, Promise<string | null>>();
-/** One read per thumbnail revision, shared by every card that shows it; null when none. */
-function readCover(key: string, path: string) {
-  let read = reading.get(key);
-  if (!read) {
-    read = fetch(path, { headers: sceneHeaders() })
-      .then(async (response) => (response.ok ? rememberCover(key, await response.blob()) : null))
-      .catch(() => null)
-      .finally(() => reading.delete(key));
-    reading.set(key, read);
-  }
-  return read;
-}
 
 /**
  * How long a pointer rests on a card before its place is read (ms). Passing over cards on the
@@ -137,10 +83,13 @@ function Skeleton() {
   );
 }
 
-async function thumbnails(scenes: Scene[], signal: AbortSignal) {
-  const wanted = new Set(
-    scenes.flatMap((s) => (s.captureId && !s.thumbnailVersion ? [s.captureId] : [])),
-  );
+interface RosterRow {
+  id: string;
+  captureId?: string | null;
+}
+
+async function thumbnails(scenes: RosterRow[], signal: AbortSignal) {
+  const wanted = new Set(scenes.flatMap((s) => (s.captureId ? [s.captureId] : [])));
   const images = new Map<string, string>();
   if (!wanted.size) return images;
   const sites = await read<SiteSummary[]>(apiBase + "/sites", signal);
@@ -240,7 +189,10 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
       .sort(
         (a, b) => Date.parse(b.updatedAt ?? b.createdAt) - Date.parse(a.updatedAt ?? a.createdAt),
       );
-    // Do not refetch the entire roster for every new frame of the same visit.
+    const ids = new Set(next.map((row) => row.id));
+    for (const row of (remembered.scenes ?? []) as Scene[]) {
+      if (!ids.has(row.id)) void removeCard(row.id);
+    }
     setScenes((current) =>
       current?.length === next.length &&
       current.every((row, i) => {
@@ -252,7 +204,9 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
           row.name === other.name &&
           row.mergedInto === other.mergedInto &&
           row.visitCount === other.visitCount &&
-          !!row.thumbnailVersion === !!other.thumbnailVersion
+          row.version === other.version &&
+          row.captureId === other.captureId &&
+          row.thumbnailVersion === other.thumbnailVersion
         );
       })
         ? current
@@ -279,7 +233,9 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
     void trash
       .deleted<Scene>(controller.signal)
       .then((rows) => {
-        if (!controller.signal.aborted) setDeleted(rows);
+        if (controller.signal.aborted) return;
+        for (const row of rows) void removeCard(row.id);
+        setDeleted(rows);
       })
       .catch(() => undefined);
     return () => controller.abort();
@@ -296,28 +252,24 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
     });
     return () => controller.abort();
   }, [onFailure, generation, updateRows]);
-  const any = !!scenes?.length;
   const intent = useIntent();
+  // Keep roster reads independent of incoming frames of a recording.
+  const roster = JSON.stringify(
+    scenes?.map(({ id, captureId, thumbnailVersion }) => ({
+      id,
+      captureId: thumbnailVersion ? null : captureId,
+    })),
+  );
   useEffect(() => {
-    // Opening a place is what this page is for: fetch the place view's code once it is idle.
-    if (!any) return;
-    const warm = () => void loadRoomView().catch(() => undefined);
-    // Safari has no idle callback.
-    if (typeof (window as Partial<Window>).requestIdleCallback !== "function") {
-      const timer = setTimeout(warm, 200);
-      return () => clearTimeout(timer);
-    }
-    const handle = window.requestIdleCallback(warm);
-    return () => window.cancelIdleCallback(handle);
-  }, [any]);
-  useEffect(() => {
-    if (!scenes) return;
+    if (!roster) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const rows = scenes;
+    const rows = JSON.parse(roster) as RosterRow[];
     async function details() {
       void thumbnails(rows, signal)
-        .then(setImages)
+        .then((next) => {
+          if (!signal.aborted) setImages(next);
+        })
         .catch(() => {
           // The public catalog is optional. Keep the plain tiles.
         });
@@ -327,7 +279,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
         for (const { id } of queue) {
           if (signal.aborted) return;
           const sensors = await read<Snapshot["sensors"]>(sceneBase(id) + "/sensors", signal);
-          if (sensors.some((sensor) => sensor.simulated))
+          if (!signal.aborted && sensors.some((sensor) => sensor.simulated))
             setSimulated((current) => new Set(current).add(id));
         }
       }
@@ -337,7 +289,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
       if (!signal.aborted && failure(error) === "token") onFailure("token");
     });
     return () => controller.abort();
-  }, [onFailure, scenes]);
+  }, [onFailure, roster]);
 
   if (!scenes) return <Skeleton />;
   const extras = (
@@ -348,6 +300,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
           onClose={() => setDeleting(undefined)}
           onConfirm={async () => {
             await trash.place(deleting.id);
+            void removeCard(deleting.id);
             setScenes((rows) => rows?.filter((row) => row.id !== deleting.id));
             setUndo(deleting);
             reload();
@@ -423,7 +376,8 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
                 onFocus={() => prefetchPlace(scene.id)}
               >
                 <div className="scene-thumbnail">
-                  <Cover
+                  <CardCover
+                    key={String(scene.version) + ":" + String(scene.thumbnailVersion)}
                     scene={scene}
                     fallback={scene.captureId ? images.get(scene.captureId) : undefined}
                   />

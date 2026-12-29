@@ -1,0 +1,145 @@
+import * as T from "three";
+import { hidden, type Room, type Surface } from "./cutaway";
+
+/** How far the camera looks down, radians: the classic isometric angle. */
+const TILT = Math.atan(Math.SQRT1_2);
+/** Points read from the surfaces: enough to frame a room, few enough for one frame. */
+const POINTS = 20_000;
+// Coarse tiles share seams within a 3 cm cell.
+const WELD = 0.03;
+
+/** A spread of points on the surfaces, in the world. */
+export function sample(surfaces: readonly Surface[]) {
+  const total = surfaces.reduce((n, s) => n + s.position.length / 3, 0);
+  const step = Math.max(1, Math.ceil(total / POINTS));
+  const points: T.Vector3[] = [];
+  for (const { position, matrix } of surfaces)
+    for (let i = 0; i < position.length / 3; i += step) {
+      const p = new T.Vector3(position[3 * i], position[3 * i + 1], position[3 * i + 2]);
+      points.push(matrix ? p.applyMatrix4(matrix) : p);
+    }
+  return points;
+}
+
+/**
+ * Which corner to look from: the one that shows the most of the room once the walls facing
+ * the camera are cut, in line with those walls.
+ */
+export function corner(points: readonly T.Vector3[], room: Room) {
+  const centre = new T.Box3().setFromPoints([...points]).getCenter(new T.Vector3());
+  const wall = room.walls[0]?.n ?? [0, 1];
+  const turn = Math.atan2(wall[0], wall[1]) + Math.PI / 4;
+  let best = { direction: new T.Vector3(1, 1, 1).normalize(), shown: [] as T.Vector3[] };
+  for (let quarter = 0; quarter < 4; quarter++) {
+    const angle = turn + (quarter * Math.PI) / 2;
+    const direction = new T.Vector3(
+      Math.sin(angle) * Math.cos(TILT),
+      Math.sin(TILT),
+      Math.cos(angle) * Math.cos(TILT),
+    );
+    const eye = direction.clone().multiplyScalar(100).add(centre);
+    const shown = points.filter((p) => !hidden(p, eye, room));
+    // A clear win only: near ties must not depend on which copy of the scan was read.
+    if (shown.length > best.shown.length * 1.02) best = { direction, shown };
+  }
+  return best;
+}
+
+export interface Solid {
+  /** World-space corners, nine numbers per triangle. */
+  corners: Float32Array;
+  geometry: T.BufferGeometry;
+}
+
+export function solid(mesh: T.Mesh): Solid {
+  const { geometry } = mesh;
+  const position = geometry.getAttribute("position");
+  const { index } = geometry;
+  const count = Math.floor((index ? index.count : position.count) / 3) * 3;
+  const corners = new Float32Array(count * 3);
+  const v = new T.Vector3();
+  for (let i = 0; i < count; i++) {
+    v.fromBufferAttribute(position, index ? index.getX(i) : i).applyMatrix4(mesh.matrixWorld);
+    v.toArray(corners, i * 3);
+  }
+  return { corners, geometry };
+}
+
+/** Which triangles belong to a piece worth showing: the room, not the crumbs around it. */
+export function pieces(solids: readonly Pick<Solid, "corners">[]) {
+  const parent: number[] = [];
+  const up = (i: number) => parent[i] ?? i;
+  const find = (i: number) => {
+    let root = i;
+    while (up(root) !== root) root = up(root);
+    for (let at = i; at !== root;) {
+      const next = up(at);
+      parent[at] = root;
+      at = next;
+    }
+    return root;
+  };
+  const cells = new Map<string, number>();
+  const area: number[] = [];
+  const [a, b, c] = [new T.Vector3(), new T.Vector3(), new T.Vector3()];
+  const owner = solids.map(({ corners }) => {
+    const owners = new Int32Array(corners.length / 9);
+    for (let t = 0; t < owners.length; t++) {
+      let first = -1;
+      for (let j = 0; j < 3; j++) {
+        const at = t * 9 + j * 3;
+        const key = a.fromArray(corners, at).divideScalar(WELD).round().toArray().join();
+        let cell = cells.get(key);
+        if (cell === undefined) {
+          cell = parent.push(parent.length) - 1;
+          area.push(0);
+          cells.set(key, cell);
+        }
+        if (first < 0) first = cell;
+        else parent[find(cell)] = find(first);
+      }
+      owners[t] = first;
+      a.fromArray(corners, t * 9);
+      b.fromArray(corners, t * 9 + 3).sub(a);
+      c.fromArray(corners, t * 9 + 6).sub(a);
+      area[first] = (area[first] ?? 0) + b.cross(c).length() / 2;
+    }
+    return owners;
+  });
+  const total = new Map<number, number>();
+  area.forEach((value, cell) => {
+    const root = find(cell);
+    total.set(root, (total.get(root) ?? 0) + value);
+  });
+  let main = -1;
+  for (const [root, value] of total) if (value > (total.get(main) ?? 0)) main = root;
+  // Use all three corners. A scan can be a single pair of wide triangles, and even
+  // a sizeable island several rooms away must never influence the framing.
+  const room = new T.Box3();
+  const each = (visit: (root: number, at: T.Vector3) => void) => {
+    solids.forEach(({ corners }, s) => {
+      owner[s]?.forEach((cell, t) => {
+        const root = find(cell);
+        for (let j = 0; j < 9; j += 3) visit(root, a.fromArray(corners, t * 9 + j));
+      });
+    });
+  };
+  each((root, at) => {
+    if (root === main) room.expandByPoint(at);
+  });
+  const size = room.getSize(b).length();
+  const near = room.clone().expandByScalar(size * 0.45);
+  const outside = new Set<number>();
+  const distant = new Set<number>();
+  each((root, at) => {
+    if (!room.containsPoint(at)) outside.add(root);
+    if (!near.containsPoint(at)) distant.add(root);
+  });
+  const largest = total.get(main) ?? 0;
+  const keep = new Set<number>();
+  for (const [root, area] of total) {
+    const threshold = largest * (outside.has(root) ? 0.015 : 0.0005);
+    if (area > 0 && area >= threshold && !distant.has(root)) keep.add(root);
+  }
+  return owner.map((owners) => Array.from(owners, (cell) => keep.has(find(cell))));
+}
