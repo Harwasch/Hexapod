@@ -127,7 +127,7 @@ async def test_worker_indexes_all_live_phone_photos_and_drops_removed_versions(m
         for i, f in enumerate(frames * 3)
     ]
     rows.append(dict(rows[0], version=100, evidenceRefs=["other"]))
-    writer = MagicMock(request=AsyncMock(return_value=rows))
+    writer = MagicMock(request=AsyncMock(), elements=AsyncMock(return_value=rows))
     writer.scene = "local"
     blobs = [f.patch() for f in frames]
 

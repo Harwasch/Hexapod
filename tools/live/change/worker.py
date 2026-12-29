@@ -171,6 +171,10 @@ class BaselinePending(ValueError):
 BUNDLE = 128
 #: How long one read of the cameras serves everyone in this process.
 ROSTER_S = 2.5
+#: Seconds between two reads of everything in a place. A scanned place is over a megabyte.
+ELEMENTS_S = 15.0
+#: A deleted or moved scan can leave the version as it was.
+ELEMENTS_MAX_S = 300.0
 
 
 class Writer:
@@ -186,6 +190,7 @@ class Writer:
         self.chunks: dict[int, Packet | None] = {}
         self.reading = asyncio.Lock()
         self.known: tuple[float, list[Message], Mapping[str, str]] | None = None
+        self.held: tuple[float, float, int, list[Message]] | None = None
 
     async def request(self, path: str, body: Any = None, method: str = "POST") -> Any:
         if path.partition("?")[0].endswith("/calibration"):
@@ -206,6 +211,21 @@ class Writer:
                     response.raise_for_status()
                     self.known = (began, await response.json(), response.headers)
             return self.known[1], self.known[2]
+
+    async def elements(self) -> list[Message]:
+        """Everything in the place, read again only once it changed."""
+        clock = asyncio.get_running_loop().time
+        if self.held is None or clock() - self.held[0] >= ELEMENTS_S:
+            began = clock()
+            # The version is read first: a change in between is read again, never missed.
+            version = (await self.request("", method="GET"))["version"]
+            read, rows = began, None
+            if self.held and self.held[2] == version and began - self.held[1] < ELEMENTS_MAX_S:
+                _, read, _, rows = self.held
+            if rows is None:
+                rows = await self.request("/elements", method="GET")
+            self.held = (began, read, version, rows)
+        return self.held[3]
 
     async def roster(self) -> tuple[list[Message], bool]:
         roster, headers = await self.sensors()

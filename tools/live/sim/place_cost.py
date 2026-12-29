@@ -62,10 +62,10 @@ class Replay:
 
         yield Reply()
 
+    async def elements(self) -> list[dict]:
+        return self.rows
+
     async def request(self, path: str, body: Any = None, method: str = "POST") -> Any:
-        if method == "GET":
-            assert path == "/elements"
-            return self.rows
         if method == "PUT":
             assert body["registration"] == "lost"
             for sensor in self.roster:

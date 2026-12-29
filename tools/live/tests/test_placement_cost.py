@@ -8,7 +8,7 @@ def fake_writer(count):
         {"version": i, "class": "keyframe", "layer": "photo", "evidenceRefs": ["phone"]}
         for i in range(count)
     ]
-    writer = MagicMock(request=AsyncMock(return_value=rows), scene="scene")
+    writer = MagicMock(request=AsyncMock(), elements=AsyncMock(return_value=rows), scene="scene")
 
     def response(path):
         ctx = MagicMock()

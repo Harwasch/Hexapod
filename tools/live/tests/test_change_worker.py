@@ -6,7 +6,7 @@ import aiohttp
 import numpy as np
 
 from change import __main__ as worker
-from change.worker import Writer, event, upsert
+from change.worker import ELEMENTS_MAX_S, ELEMENTS_S, Writer, event, upsert
 from sim.reality import baseline
 
 
@@ -281,7 +281,8 @@ async def test_fixed_browser_register_uses_the_senders_color_matrix(monkeypatch)
 
     signal("budget", b'{"fixed":true}')
     await receiver.placement.tick(
-        MagicMock(request=AsyncMock(return_value=[])), [{"kind": "browser", "id": sid}]
+        MagicMock(elements=AsyncMock(return_value=[]), request=AsyncMock(return_value=[])),
+        [{"kind": "browser", "id": sid}],
     )
     assert sid in receiver.placement.active
     receiver.placement.offer = MagicMock()
@@ -358,3 +359,30 @@ async def test_everyone_shares_one_read_of_the_cameras_until_something_changes(m
         assert len(asked) == 4
     finally:
         await writer.close()
+
+
+async def test_a_place_is_read_again_only_once_it_changed(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: clock[0])
+    writer = Writer.__new__(Writer)
+    writer.held = None
+    asked, version = [], [4]
+
+    async def request(path, body=None, method="POST"):
+        asked.append(path)
+        return [version[0]] if path else {"version": version[0]}
+
+    writer.request = request
+    assert await writer.elements() == await writer.elements() == [4]
+    assert asked == ["", "/elements"]
+    clock[0] += ELEMENTS_S
+    assert await writer.elements() == [4]
+    assert asked == ["", "/elements", ""]
+    version[0] = 5
+    assert await writer.elements() == [4]
+    clock[0] += ELEMENTS_S
+    assert await writer.elements() == [5]
+    asked.clear()
+    clock[0] += ELEMENTS_MAX_S
+    await writer.elements()
+    assert asked == ["", "/elements"]

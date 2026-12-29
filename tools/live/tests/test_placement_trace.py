@@ -38,7 +38,7 @@ async def test_worker_records_suppressed_repeats_without_changing_writes(monkeyp
     clock = [0.0]
     monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: clock[0])
     worker = Placement()
-    writer = MagicMock(request=AsyncMock(return_value=[]))
+    writer = MagicMock(request=AsyncMock(return_value=[]), elements=AsyncMock(return_value=[]))
     roster = [{"id": "camera", "kind": "tapo"}]
     await worker.tick(writer, roster)
     for n in range(2):

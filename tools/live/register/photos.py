@@ -63,7 +63,7 @@ class PhotoCache:
             return await response.read()
 
     async def scan(self, writer: Writer, phones: set[str], *, rank: bool) -> None:
-        elements = await writer.request("/elements", method="GET")
+        elements = await writer.elements()
         self.rows = {
             e["version"]: e
             for e in elements
