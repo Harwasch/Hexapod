@@ -232,3 +232,19 @@ def test_distant_sheet_does_not_publish():
     for _ in range(4):
         v.integrate(POSE, K, np.full((60, 80), 3800, np.uint16))
     assert not v.dirty(1)
+
+
+def test_agreement_needs_two_translated_views_and_high_confidence(tmp_path):
+    from bench import agreement, room, scan
+
+    room.bundle(tmp_path)
+    frames = scan.frames(tmp_path)
+    report = tmp_path / "range.csv"
+    assert len(agreement.measure(frames, report)) > 0
+    assert not len(agreement.measure(frames[:2], report))
+    for frame in frames:
+        frame.pose = frames[0].pose
+    assert not len(agreement.measure(frames, report))
+    for frame in scan.frames(tmp_path):
+        np.ones((192, 256), "u1").tofile(tmp_path / frame.depth["confidence"])
+    assert not len(agreement.measure(scan.frames(tmp_path), report))
