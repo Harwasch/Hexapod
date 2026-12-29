@@ -207,3 +207,160 @@ print(segno.make("hex://authorize?code=ABCD2345",error="m").svg_inline(border=2,
   await page.reload();
   await expect(page.getByText("No places")).toBeVisible();
 });
+
+/** Torn floor and two incomplete walls, away from the origin. The detached patch
+ * has more area than a chair. Counting it in the bounds would shrink the whole room. */
+async function raggedScan() {
+  const { Document, NodeIO } = await import("@gltf-transform/core");
+  const doc = new Document();
+  const buffer = doc.createBuffer();
+  const xyz: number[] = [],
+    colors: number[] = [];
+  function surface(w: number, h: number, at: (x: number, y: number) => number[], color: number[]) {
+    for (let x = 0; x < w; x++) {
+      for (let y = 0; y < h; y++) {
+        const noise = Math.sin(87 * x + 17 * y);
+        if (noise > 0.98 || (y > h - 3 && noise < -0.4) || (x > w - 3 && noise < 0)) continue;
+        const a = at(x, y),
+          b = at(x + 1, y),
+          c = at(x, y + 1),
+          d = at(x + 1, y + 1);
+        xyz.push(...a, ...c, ...b, ...b, ...c, ...d);
+        for (let i = 0; i < 6; i++) colors.push(...color.map((v) => v * (1 + 0.08 * noise)));
+      }
+    }
+  }
+  surface(32, 24, (x, z) => [x, 0, z], [0.56, 0.32, 0.16]);
+  surface(32, 14, (x, y) => [x, y, 0], [0.72, 0.69, 0.62]);
+  surface(24, 14, (z, y) => [0, y, z], [0.37, 0.53, 0.62]);
+  surface(12, 6, (x, z) => [x + 4, 4, z + 3], [0.15, 0.32, 0.34]);
+  surface(12, 4, (x, y) => [x + 4, y, 9], [0.08, 0.19, 0.22]);
+  surface(10, 10, (x, y) => [x + 230, y + 80, 110], [1, 0, 0]);
+  const attribute = (values: number[]) =>
+    doc.createAccessor().setType("VEC3").setBuffer(buffer).setArray(new Float32Array(values));
+  const primitive = doc
+    .createPrimitive()
+    .setAttribute("POSITION", attribute(xyz.map((v) => v / 5)))
+    .setAttribute("COLOR_0", attribute(colors));
+  doc
+    .createScene()
+    .addChild(
+      doc
+        .createNode()
+        .setTranslation([26, 3, -34])
+        .setMesh(doc.createMesh().addPrimitive(primitive)),
+    );
+  return Buffer.from(await new NodeIO().writeBinary(doc));
+}
+
+test("a ragged scan fills the middle of the card and reuses the rendered picture", async ({
+  page,
+  browserName,
+}) => {
+  await operator(page);
+  const scene = {
+    id: randomUUID(),
+    version: 7,
+    name: "Workshop",
+    createdAt: "2026-12-24T13:00:00Z",
+  };
+  const glb = await raggedScan();
+  let reads = 0;
+  await page.route("**/api/v1/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/scenes")) return route.fulfill({ json: [scene] });
+    if (path.endsWith("/missing/snapshot")) return route.fulfill({ status: 404 });
+    if (path.endsWith("/snapshot"))
+      return route.fulfill({
+        json: {
+          scene,
+          elements: [
+            {
+              id: "real:scan",
+              layer: "real",
+              class: "mesh-lod",
+              lod: 0,
+              bounds: [],
+              url: "/previews/7",
+              evidenceRefs: [],
+            },
+          ],
+        },
+      });
+    if (path.endsWith("/previews/7")) {
+      reads++;
+      return route.fulfill({ body: glb, contentType: "model/gltf-binary" });
+    }
+    return route.fulfill({ json: [] });
+  });
+  await page.goto("/scene.html");
+  const image = page.locator(".scene-thumbnail img");
+  await expect(image).toBeVisible();
+  const stats = await image.evaluate(async (element: HTMLImageElement) => {
+    await element.decode();
+    const canvas = document.createElement("canvas");
+    const w = (canvas.width = 320),
+      h = (canvas.height = 240);
+    const ctx = canvas.getContext("2d")!;
+    const sheet = element.classList.contains("scene-turn");
+    ctx.drawImage(
+      element,
+      sheet ? -2 * w : 0,
+      sheet ? -h : 0,
+      sheet ? 5 * w : w,
+      sheet ? 3 * h : h,
+    );
+    const pixels = ctx.getImageData(0, 0, w, h).data;
+    let count = 0,
+      left = w,
+      right = 0,
+      top = h,
+      bottom = 0;
+    for (let i = 0; i < w * h; i++) {
+      if (pixels[4 * i + 3]! < 128) continue;
+      const x = i % w,
+        y = Math.floor(i / w);
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y);
+      count++;
+    }
+    return {
+      coverage: count / (w * h),
+      width: (right - left) / w,
+      x: (right + left) / (2 * w),
+      y: (top + bottom) / (2 * h),
+    };
+  });
+  expect(stats.coverage).toBeGreaterThan(0.2);
+  expect(stats.width).toBeGreaterThan(0.7);
+  expect(Math.abs(stats.x - 0.5)).toBeLessThan(0.05);
+  expect(Math.abs(stats.y - 0.5)).toBeLessThan(0.05);
+  // WebKit's private context can evict all Cache Storage entries on reload.
+  // Follow the same open/Back path as the list, checking the cache itself as well.
+  expect(
+    await page.evaluate(async (id) => !!(await caches.match("/place-cards/" + id)), scene.id),
+  ).toBe(true);
+  await page.evaluate(() => {
+    location.hash = "missing";
+  });
+  await expect(page.getByText("Place not found")).toBeVisible();
+  await page.goBack();
+  await expect(image).toBeVisible();
+  expect(reads).toBe(1);
+  if (browserName !== "webkit") {
+    await page.reload();
+    await expect(image).toBeVisible();
+    expect(reads).toBe(1);
+  }
+  if (!(await page.evaluate(() => matchMedia("(hover: hover) and (pointer: fine)").matches))) {
+    await expect(image).toHaveClass("scene-still");
+    return;
+  }
+  const initial = await image.evaluate((el) => getComputedStyle(el).transform);
+  await page.locator(".scene-thumbnail").hover({ position: { x: 40, y: 100 } });
+  await expect.poll(() => image.evaluate((el) => getComputedStyle(el).transform)).not.toBe(initial);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(() => image.evaluate((el) => getComputedStyle(el).transform)).toBe(initial);
+});

@@ -12,6 +12,7 @@
 }
 .scene-browser .product-bar__brand {
   padding: 4px;
+  min-height: 44px;
 }
 .scene-browser h1 {
   display: flex;
@@ -44,6 +45,7 @@
 }
 .scene-thumbnail {
   position: relative;
+  overflow: hidden;
   aspect-ratio: 4 / 3;
   background: linear-gradient(145deg, #293342, #1b212b);
 }
@@ -51,6 +53,7 @@
   width: 100%;
   height: 100%;
   position: absolute;
+  inset: 0;
   object-fit: cover;
 }
 .scene-live {
@@ -173,6 +176,8 @@
   color: #7c8796;
 }
 .scene-head {
+  min-height: 44px;
+  margin: 28px 0 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -382,11 +387,16 @@
 }
 .scene-cards .place-menu {
   position: absolute;
-  top: 10px;
-  right: 10px;
+  top: 6px;
+  right: 6px;
 }
 .scene-cards .place-menu > button {
   background: #101318cb;
+  background-clip: padding-box;
+  padding: 0;
+  border: 5px solid transparent;
+  justify-content: center;
+  border-radius: 50%;
   color: white;
 }
 .scene-cards .place-options {
@@ -498,4 +508,65 @@
   width: 21px;
   height: 21px;
   accent-color: var(--blue);
+}
+
+.scene-thumbnail img.scene-turn {
+  width: 500%;
+  height: 300%;
+  max-width: none;
+  transform: translate(-40%, -33.333333%);
+}
+.scene-thumbnail img.scene-turn,
+.scene-thumbnail img.scene-still {
+  object-fit: fill;
+  pointer-events: none;
+}
+.scene-browser
+  :is(
+    .new-place,
+    .place-menu button,
+    .scene-deleted button,
+    .scene-deleted summary,
+    .merged-visits summary,
+    .merged-visits a
+  ) {
+  min-width: 44px;
+  min-height: 44px;
+}
+.scene-cards .place-menu > button:hover {
+  background-color: #101318;
+}
+.scene-head h1 {
+  margin: 0;
+}
+@media (max-width: 600px) {
+  .scene-browser:has(.scene-head) {
+    padding: 12px 16px 32px;
+  }
+  .scene-head {
+    margin: 18px 0 14px;
+  }
+  .scene-head h1 {
+    font-size: 25px;
+    gap: 10px;
+  }
+  .scene-cards {
+    gap: 16px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .scene-thumbnail img {
+    animation: scene-reveal 220ms ease-out;
+  }
+}
+@keyframes scene-reveal {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .scene-cover.loading,
+  .scene-skeleton .scene-meta i {
+    animation: none;
+  }
 }
