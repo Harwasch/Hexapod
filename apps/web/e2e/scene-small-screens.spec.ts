@@ -425,3 +425,50 @@ test("a growing scan fits until the owner takes the camera, even across rotation
   await page.getByRole("button", { name: "Reset camera" }).tap();
   await expect.poll(visibleWidth).toBeGreaterThan(18);
 });
+
+test("Simulator stays legible without a published model", async ({ page }) => {
+  const { state } = await place(page);
+  await page.route("**/api/v1/scenes/*/agent", (r) =>
+    r.fulfill({ json: { versions: [], tasks: [], steps: [] } }),
+  );
+  await page.goto("/scene.html#" + state.scene.id);
+  await expect(page.locator(".stage")).toHaveAttribute("data-agent-empty", "true");
+  const simulator = page.locator("nav").getByText("Simulator");
+  const contrast = () =>
+    simulator.evaluate((button) => {
+      const style = getComputedStyle(button);
+      // Composite translucent surfaces over white, the worst case for light text.
+      const channels = (css: string) => css.match(/[\d.]+/g)!.map(Number);
+      const foreground = channels(style.color);
+      const background = [255, 255, 255];
+      for (const layer of [
+        getComputedStyle(button.parentElement!).backgroundColor,
+        style.backgroundColor,
+      ]) {
+        const rgb = channels(layer);
+        const a = rgb[3] ?? 1;
+        for (let i = 0; i < 3; i++) background[i] = rgb[i]! * a + background[i]! * (1 - a);
+      }
+      const luminance = (rgb: number[]) => {
+        const [r, g, b] = rgb
+          .map((v) => v / 255)
+          .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+        return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+      };
+      return (luminance(foreground) + 0.05) / (luminance(background) + 0.05);
+    });
+  for (const [width, height] of [
+    [390, 663],
+    [820, 1106],
+    [1440, 900],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await simulator.tap();
+    await expect(simulator).toHaveAttribute("aria-pressed", "true");
+    await expect(simulator).toHaveCSS("opacity", "1");
+    await expect.poll(contrast).toBeGreaterThanOrEqual(4.5);
+    await page.locator("nav").getByText("Scan").tap();
+    await expect(simulator).toHaveCSS("opacity", "1");
+    await expect.poll(contrast).toBeGreaterThanOrEqual(4.5);
+  }
+});

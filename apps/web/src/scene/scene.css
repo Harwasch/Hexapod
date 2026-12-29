@@ -133,10 +133,6 @@ nav button[aria-pressed="true"] {
 nav button[aria-pressed="true"] svg {
   color: #6aa4ff;
 }
-/* Model stays selectable while waiting for the first commit. */
-#root:has(.stage[data-agent-empty="true"]) nav button[data-layer="Agent model"] {
-  opacity: 0.45;
-}
 main {
   position: relative;
   background: radial-gradient(ellipse at 48% 52%, #232d39, #10151c 74%);
@@ -1347,7 +1343,6 @@ canvas[data-pressed]:focus-visible {
   #root .room-controls nav button[aria-pressed="true"] {
     background: var(--blue);
     color: white;
-    opacity: 1;
   }
   .devices-open {
     gap: 7px;
