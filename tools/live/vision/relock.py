@@ -74,7 +74,13 @@ def recognize(anchors: deque[Anchor], f: Features, up: np.ndarray | None) -> np.
         rot = cv2.Rodrigues(r)[0]
         predicted = xyz[idx] @ rot[2] + t[2, 0]
         measured = f.z[dst[idx]]
-        good = np.abs(predicted - measured) < 0.2 * measured
+        # A monocular window can disagree in absolute metres while its shape
+        # agrees. Check relative depth residuals after one robust scale fit.
+        ratio = predicted / measured
+        scale = np.median(ratio)
+        if not 0.5 < scale < 2:
+            continue
+        good = np.abs(ratio - scale) < 0.2 * scale
         if good.sum() <= support or good.mean() < 0.75:
             continue
         pose = gl_from_w2c(np.column_stack((rot, t)))
