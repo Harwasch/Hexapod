@@ -54,7 +54,8 @@ sign-in opens the same places on any device. Until then the saved key keeps work
 
 A visitor's key opens that one place and nothing else, and nobody else can open or list it.
 Limits: 5 places in a burst from one network and one more each 5 minutes, `GUEST_SCANS_PER_DAY`
-scans that reach the GPU, 1,000 empty places a day, 3 minutes a scan (the page), and the live
+scans that reach the GPU, 1,000 empty places a day, 3 minutes a scan (the page), 20 recordings
+and 4 GB of files in one place, and the live
 GPU's own `LIVE_GPU_DAILY_SECONDS`, which visitors share with everyone. `GUEST_SCANS=false`
 turns visitors into "Sign in to scan" at once; their stored scans are still erased on time.
 

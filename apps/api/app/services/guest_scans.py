@@ -11,7 +11,8 @@ deleted by the retention pass, files included.
 
 The detailed build starts only on a claim, so a visitor costs us the live GPU and nothing
 more. Brakes: a bucket per network (ratelimit.GUEST_SCANS), GUEST_SCANS_PER_DAY scans that
-reach the GPU, MAX_PLACES_PER_DAY empty places, and the live GPU's own daily budget.
+reach the GPU, MAX_PLACES_PER_DAY empty places, the live GPU's own daily budget, and what
+one place may store (MAX_RECORDINGS, MAX_FILES, MAX_BYTES).
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
+from app.models import Capture, CaptureFile
 from app.models.account import (
     FOUNDER_ACCOUNT_ID,
     GUEST_ACCOUNT_ID,
@@ -32,9 +34,10 @@ from app.models.account import (
     UsageEvent,
 )
 from app.models.base import utcnow
+from app.models.enums import UploadStatus
 from app.models.scene import Scene, SceneScan, Sensor
 from app.services import browser_scan, place_keys, place_retention, usage
-from app.services.errors import NotFoundError
+from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.ratelimit import RateLimited
 
 #: How long an unclaimed scan is kept, and its key works.
@@ -45,6 +48,11 @@ JOIN_WITHIN = timedelta(hours=2)
 WATCH_AFTER = timedelta(hours=1)
 #: Places cost a row each. A script opening the page must not fill the table.
 MAX_PLACES_PER_DAY = 1000
+#: What one unclaimed place may store. The page stops at 3 minutes, about 360 MB, and a retry
+#: starts a new recording, so a real visitor stays far below these.
+MAX_RECORDINGS = 20
+MAX_FILES = 2 * MAX_RECORDINGS
+MAX_BYTES = 4 * 1000**3
 DAY = timedelta(hours=24)
 
 CAMERA = "sensor:publish"
@@ -107,6 +115,38 @@ def admit_camera(db: Session, settings: Settings, place: Scene) -> None:
     if _full(db, settings):
         raise RateLimited(3600)
     db.add(UsageEvent(owner_id=GUEST_ACCOUNT_ID, kind="scan"))
+
+
+def admit_recording(db: Session, place: Scene) -> None:
+    """Refuse one recording too many. Locks the place, so two requests cannot share a slot."""
+    db.refresh(place, with_for_update=True)
+    if place.owner_id != GUEST_ACCOUNT_ID:
+        return
+    made = select(func.count()).select_from(browser_scan.recordings_of(place.id).subquery())
+    if (db.scalar(made) or 0) >= MAX_RECORDINGS:
+        raise ConflictError("This scan has as many recordings as a visitor can store")
+
+
+def admit_file(db: Session, capture_id: uuid.UUID, size: int | None) -> None:
+    """Refuse a file past what a visitor's place may store. Every size is promised up front;
+    captures.complete_file throws away a file that turns out larger."""
+    capture = db.get(Capture, capture_id)
+    if capture is None or capture.owner_id != GUEST_ACCOUNT_ID:
+        return
+    place_id = uuid.UUID(str(capture.metadata_["sceneId"]))
+    db.get(Scene, place_id, with_for_update=True, populate_existing=True)
+    db.refresh(capture)
+    if capture.owner_id != GUEST_ACCOUNT_ID:  # claimed while we waited
+        return
+    if size is None:
+        raise InvalidInputError("A visitor's file must say its size")
+    captures = browser_scan.recordings_of(place_id).with_only_columns(Capture.id)
+    files = db.execute(
+        select(CaptureFile.status, CaptureFile.bytes).where(CaptureFile.capture_id.in_(captures))
+    ).all()
+    held = sum(row.bytes or 0 for row in files if row.status is not UploadStatus.ABORTED)
+    if len(files) >= MAX_FILES or held + size > MAX_BYTES:
+        raise ConflictError("This scan is as large as a visitor can store")
 
 
 def claim(

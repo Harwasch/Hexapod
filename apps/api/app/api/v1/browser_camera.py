@@ -224,6 +224,7 @@ def add_browser_recording(
     sensor = db.get(Sensor, sensor_id)
     if sensor is None or sensor.scene_id != scene_id or sensor.kind != KIND or sensor.retired:
         raise NotFoundError("browser camera", sensor_id)
+    guest_scans.admit_recording(db, place)
     capture = captures.create_capture(
         db,
         CaptureCreate(

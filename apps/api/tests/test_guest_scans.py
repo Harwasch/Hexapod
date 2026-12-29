@@ -19,7 +19,9 @@ from app.models.account import FOUNDER_ACCOUNT_ID, GUEST_ACCOUNT_ID, PlaceKey, U
 from app.models.base import utcnow
 from app.models.enums import UploadStatus
 from app.models.scene import Scene, SceneScan
-from app.services import browser_scan, guest_scans, retention_schedule, worker_wake
+from app.schemas.capture import CaptureFileComplete, CaptureFilePart
+from app.services import browser_scan, captures, guest_scans, retention_schedule, worker_wake
+from app.services.errors import InvalidInputError
 from app.storage import S3Storage, get_storage
 from tests.test_places import ROOT
 from tests.test_places import rooms as rooms
@@ -233,6 +235,71 @@ def test_visitors_stop_at_the_days_limit_and_when_switched_off(
     assert stored.post(GUESTS).status_code == 404
     used = select(UsageEvent).where(UsageEvent.owner_id == GUEST_ACCOUNT_ID)
     assert len(db.scalars(used).all()) == 1
+
+
+def test_one_place_stores_only_so_much_until_it_is_saved(
+    stored: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(guest_scans, "MAX_RECORDINGS", 2)
+    monkeypatch.setattr(guest_scans, "MAX_FILES", 3)
+    monkeypatch.setattr(guest_scans, "MAX_BYTES", 100)
+    place, guest, _ = begin(stored)
+    record(stored, db, place, guest)  # 10 bytes
+    sensor = stored.post(camera_path(place), headers=guest, json=DEVICE).json()["sensorId"]
+
+    def recording() -> Any:
+        return stored.post(
+            camera_path(place, f"/{sensor}/recordings"),
+            headers=guest,
+            json={"startedAt": "2026-12-29T09:00:00Z", "durationS": 12},
+        )
+
+    made = recording()
+    assert made.status_code == 201
+    assert recording().status_code == 409
+
+    def add(size: int | None) -> int:
+        return stored.post(
+            f"/api/v1/captures/{made.json()['captureId']}/files",
+            headers=bearer(made.json()["token"]),
+            json={"filename": "recording.mp4", "contentType": "video/mp4", "bytes": size},
+        ).status_code
+
+    assert add(None) == 422
+    # Both recordings share the place's room.
+    assert add(91) == 409
+    assert add(90) == 201
+    assert add(1) == 409
+    monkeypatch.setattr(guest_scans, "MAX_BYTES", 1000)
+    assert add(1) == 201
+    assert add(1) == 409  # the place's fourth file
+
+
+def test_a_visitors_file_larger_than_promised_is_thrown_away(
+    stored: TestClient, db: Session, buckets: list[S3Storage]
+) -> None:
+    place, guest, _ = begin(stored)
+    capture = record(stored, db, place, guest)
+    file = db.scalars(select(CaptureFile).where(CaptureFile.capture_id == capture)).one()
+    assert file.upload_id is not None
+    part = buckets[0]._client.upload_part(
+        Bucket=buckets[0].bucket,
+        Key=file.storage_key,
+        UploadId=file.upload_id,
+        PartNumber=1,
+        Body=b"x" * 11,
+    )
+    with pytest.raises(InvalidInputError):
+        captures.complete_file(
+            db,
+            buckets[0],
+            capture,
+            file.id,
+            CaptureFileComplete(parts=[CaptureFilePart(part_number=1, etag=part["ETag"])]),
+        )
+    db.expire_all()
+    assert file.status is UploadStatus.ABORTED
+    assert buckets[0].head_object(file.storage_key) is None
 
 
 def test_one_network_cannot_open_places_in_a_loop(stored: TestClient) -> None:
