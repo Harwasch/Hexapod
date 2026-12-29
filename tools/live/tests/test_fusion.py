@@ -142,6 +142,63 @@ def test_frame_time():
     assert np.median(times) < 200
 
 
+def test_benchmark(tmp_path):
+    import csv
+    import json
+
+    from PIL import Image
+
+    from bench import scan
+    from bench.fusion_bench import run
+    from bench.room import bundle
+
+    root = tmp_path / "capture"
+    out = tmp_path / "report"
+    bundle(root)
+    log = scan.frames(root)
+    frame = log[0]
+    native = frame.read(None, False)
+    assert np.allclose(frame.pose, room(-1)[0])
+    assert np.allclose(frame.k, K)
+    assert [len(list(scan.sample(log, hz))) for hz in (3, 5, 10, 15)] == [4, 6, 11, 16]
+    for width in (80, 128, 256):
+        height = width * 3 // 4
+        yy, xx = np.mgrid[:height, :width]
+        raw = frame.read(width, False)
+        assert np.array_equal(
+            raw,
+            native[((yy + 0.5) * 192 / height).astype(int), ((xx + 0.5) * 256 / width).astype(int)],
+        )
+        assert (frame.read(width, True) != raw).any()
+    run(root, out, sizes=(3,), rates=(5,), widths=(80,))
+    with (out / "range.csv").open() as stream:
+        bins = list(csv.DictReader(stream))
+    assert any(int(s["paired_within_50mm"]) for s in bins)
+    assert all(int(s["paired_within_50mm"]) <= int(s["paired"]) <= int(s["returns"]) for s in bins)
+    rows = (out / "results.md").read_text()
+    assert "| stored |" in rows and "| anchors |" in rows and "80x60-5Hz-3cm-high" in rows
+    with (out / "80x60-5Hz-3cm-raw.csv").open() as stream:
+        seconds = list(csv.DictReader(stream))
+    assert len(seconds) == 2 and sum(int(s["frames"]) for s in seconds) == 6
+    assert int(seconds[-1]["triangles"]) > 1000
+    assert int(seconds[-1]["total_bytes"]) == sum(int(s["bytes"]) for s in seconds)
+    for variant in ["reference", "anchors", "stored", "80x60-5Hz-3cm-raw", "80x60-5Hz-3cm-high"]:
+        for i in range(3):
+            with Image.open(out / f"{variant}-{i}.png") as image:
+                assert image.size == (480, 360)
+                assert len(image.getcolors(10000)) > 1
+    with (root / "session.jsonl").open("a") as journal:
+        event = {
+            "anchors": {
+                "time": 11,
+                "changed": [],
+                "removed": ["00000000-0000-4000-8000-000000000001"],
+            }
+        }
+        print(json.dumps({"event": event}), file=journal)
+    assert list(scan.anchors(root))[-1][2] is None
+
+
 def test_reject_small_discontinuity_and_keep_static_plane():
     v = Fusion()
     z = np.full((60, 80), 2500, np.uint16)

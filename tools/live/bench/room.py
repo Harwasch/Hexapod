@@ -1,5 +1,8 @@
 """A tiny analytic RGB-D fixture. All coordinates are invented, in metres."""
 
+import json
+from pathlib import Path
+
 import numpy as np
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
@@ -50,3 +53,72 @@ def room(t: float, width: int = 80, table: bool = True) -> tuple[np.ndarray, np.
     return np.r_[eye, rotation.as_quat()], np.where(np.isfinite(z), z * 1000, 0).round().astype(
         np.uint16
     )
+
+
+def bundle(path: Path, frames: int = 16) -> None:
+    """Write just the invented frame log and its raw pipeline planes."""
+    path.mkdir(parents=True, exist_ok=True)
+    with (path / "frames.jsonl").open("w") as log:
+        for i, t in enumerate(np.linspace(-1, 1, frames)):
+            pose, mm = room(t, 256)
+            h, w = mm.shape
+            transform = np.eye(4)
+            transform[:3, :3] = Rotation.from_quat(pose[3:]).as_matrix()
+            transform[:3, 3] = pose[:3]
+            confidence = np.where(mm > 0, 2, 0).astype("u1")
+            confidence[40:60, 40:60] = 1
+            (mm.astype("f") / 1000).tofile(path / f"{i}.f32")
+            confidence.tofile(path / f"{i}.u8")
+            row = {
+                "index": i,
+                "timestamp": i / 15,
+                "trackingState": "normal",
+                "transform": transform.ravel().tolist(),
+                "imageWidth": 4 * w,
+                "imageHeight": 4 * h,
+                "intrinsics": [K[0] * 4 * w, 0, 2 * w, 0, K[1] * 4 * h, 2 * h, 0, 0, 1],
+                "depth": {"file": f"{i}.f32", "confidence": f"{i}.u8", "width": w, "height": h},
+            }
+            print(json.dumps(row), file=log)
+    _mesh_fixture(path)
+
+
+def _mesh_fixture(path: Path) -> None:
+    """One invented wall patch in both formats, with one stale batch."""
+    from protocol import Packet
+
+    v = np.array([[-1, -0.5, -2.5], [0, -0.5, -2.5], [0, 0.7, -2.5], [-1, 0.7, -2.5]], "<f4")
+    faces = (0, 1, 2, 0, 2, 3)
+    (path / "previews").mkdir(exist_ok=True)
+    heads = []
+    for version, offset in enumerate([0.0, 1.2], 1):
+        key = f"mesh:synthetic:{version}"
+        xyz = v + [0, 0, offset]
+        packet = Packet("add", version * 100, tuple(xyz.ravel()), anchor=version, indices=faces)
+        (path / "previews" / str(version)).write_bytes(packet.encode())
+        heads.append({"id": key, "class": "chunk", "layer": "mesh", "version": version})
+    (path / "snapshot.json").write_text(json.dumps({"elements": heads}))
+    header = b"""ply
+format binary_little_endian 1.0
+element vertex 4
+property float x
+property float y
+property float z
+element face 2
+property list uchar uint vertex_indices
+property uchar classification
+end_header
+"""
+    binary = (
+        header
+        + v.tobytes()
+        + b"".join(b"\x03" + f.tobytes() + b"\x00" for f in np.array(faces, "<u4").reshape(-1, 3))
+    )
+    (path / "session.bin").write_bytes(binary)
+    anchor = "00000000-0000-4000-8000-000000000001"
+    pose = {"origin": [0, 0, 0], "x": [1, 0, 0], "y": [0, 1, 0], "z": [0, 0, 1]}
+    events = [
+        {"anchors": {"time": 10, "removed": [], "changed": [anchor, pose]}},
+        {"mesh": {"time": 10, "anchor": anchor, "ply": {"offset": 0, "bytes": len(binary)}}},
+    ]
+    (path / "session.jsonl").write_text("".join(json.dumps({"event": e}) + "\n" for e in events))
