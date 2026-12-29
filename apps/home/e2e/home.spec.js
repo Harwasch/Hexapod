@@ -449,7 +449,7 @@ test("shows every section whole on one screen, under the header", async ({ page 
 
 test("says in one sentence what it is", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".hero h1")).toHaveText("Ontogram is your living digital twin");
-  await expect(page).toHaveTitle("Ontogram");
+  await expect(page.locator(".hero h1")).toHaveText("Teloverse is your living digital twin");
+  await expect(page).toHaveTitle("Teloverse");
   await expect(page.locator(".hero em svg")).toBeVisible();
 });
