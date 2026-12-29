@@ -107,7 +107,7 @@ def test_plausible_final_fit_requires_distinct_phone_support_and_monotone_lens()
     assert not corroborated(group, mask, centres, k, p, (640, 360))
 
 
-async def test_worker_indexes_all_live_phone_photos_and_drops_removed_versions(monkeypatch):
+async def test_worker_indexes_photos_from_removed_phones_but_excludes_fixed_cameras(monkeypatch):
     from unittest.mock import AsyncMock, MagicMock
 
     from link import ms
@@ -126,7 +126,9 @@ async def test_worker_indexes_all_live_phone_photos_and_drops_removed_versions(m
         }
         for i, f in enumerate(frames * 3)
     ]
-    rows.append(dict(rows[0], version=100, evidenceRefs=["other"]))
+    rows.append(dict(rows[0], version=100, evidenceRefs=["removed-phone"]))
+    rows.append(dict(rows[0], version=101, evidenceRefs=["tap"]))
+    rows.append(dict(rows[0], version=102, evidenceRefs=["wall"]))
     writer = MagicMock(request=AsyncMock(), elements=AsyncMock(return_value=rows))
     writer.scene = "local"
     blobs = [f.patch() for f in frames]
@@ -146,12 +148,19 @@ async def test_worker_indexes_all_live_phone_photos_and_drops_removed_versions(m
 
     monkeypatch.setattr(worker, "locate", solve)
     place = worker.Placement()
-    roster = [{"id": "tap", "kind": "tapo"}, {"id": "phone", "kind": "phone"}]
+    roster = [
+        {"id": "tap", "kind": "tapo"},
+        {"id": "phone", "kind": "phone"},
+        {"id": "wall", "kind": "RTSP", "calibration": {"method": "mesh/manual"}},
+    ]
     await place.tick(writer, roster)
     place.offer("tap", frames[2].rgb, ms())
     await place.tick(writer, roster)
-    assert set(place.photos.index) == set(range(15))
+    assert set(place.photos.index) == {*range(15), 100}
     assert seen[0][0] == 12 and seen[0][1].tapo
+    await place.tick(writer, roster[:1])
+    assert set(place.photos.index) == {*range(15), 100}
+    assert writer.http.get.call_count == 16
     rows.clear()
     await place.tick(writer, roster)
     assert not place.photos.index and not place.photos.ready

@@ -88,6 +88,7 @@ class Placement:
         self.active: set[str] = set()
         self.latest: dict[str, Burst] = {}
         self.photos = PhotoCache()
+        self.fixed_sources: set[str] = set()
         self.fixed: dict[str, bool] = {}
         self.lenses: dict[str, np.ndarray] = {}
         self.forced: set[str] = set()
@@ -134,6 +135,9 @@ class Placement:
         for sensor in roster:
             sid = sensor["id"]
             kind = sensor["kind"].lower()
+            # Remember fixed sources even after retirement, including mesh mounts.
+            if kind in FIXED_KINDS:
+                self.fixed_sources.add(sid)
             prior = sensor.get("calibration")
             # An explicit hub mesh registration has its own monitor.
             if prior and prior["method"].startswith("mesh/"):
@@ -172,9 +176,8 @@ class Placement:
             self.versions.clear()
             self.photos = PhotoCache()
             return
-        phones = {s["id"] for s in roster if s["kind"] == "phone"}
         tapos = {sid for sid, s in mounts.items() if s["kind"].lower() == "tapo"}
-        await self.photos.scan(writer, phones, rank=bool(tapos))
+        await self.photos.scan(writer, excluded=self.fixed_sources | self.active, rank=bool(tapos))
         if self.versions != self.photos.rows.keys():
             self.versions = set(self.photos.rows)
             self.retry.clear()

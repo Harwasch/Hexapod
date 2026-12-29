@@ -62,15 +62,17 @@ class PhotoCache:
             response.raise_for_status()
             return await response.read()
 
-    async def scan(self, writer: Writer, phones: set[str], *, rank: bool) -> None:
+    async def scan(self, writer: Writer, *, excluded: set[str], rank: bool) -> None:
         elements = await writer.elements()
+        # A scan outlives its roster entry. Elements carry no sensor kind, but
+        # buildup.worker requires depth, which fixed RGB feeds don't publish.
         self.rows = {
             e["version"]: e
             for e in elements
             if e["class"] == "keyframe"
             and e["layer"] == "photo"
             and e["evidenceRefs"]
-            and e["evidenceRefs"][0] in phones
+            and e["evidenceRefs"][0] not in excluded
         }
         for version in self.index.keys() - self.rows.keys():
             del self.index[version]

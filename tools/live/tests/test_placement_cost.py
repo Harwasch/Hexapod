@@ -50,7 +50,7 @@ async def test_only_shortlisted_photos_are_prepared_and_features_survive_evictio
     monkeypatch.setattr(photos, "reference", reference)
     cache = photos.PhotoCache()
     for _ in range(4):
-        await cache.scan(writer, {"phone"}, rank=True)
+        await cache.scan(writer, excluded=set(), rank=True)
     assert indexed == list(range(42))
     assert prepared == []
     assert writer.http.get.call_count == 42
@@ -65,11 +65,11 @@ async def test_only_shortlisted_photos_are_prepared_and_features_survive_evictio
     assert writer.http.get.call_count == 43
     rows.pop(0)
     rows.append(dict(rows[0], version=42))
-    await cache.scan(writer, {"phone"}, rank=True)
+    await cache.scan(writer, excluded=set(), rank=True)
     assert indexed == list(range(43))
     assert 0 not in cache.index
     assert (0, True) not in cache.ready
-    await cache.scan(writer, set(), rank=True)
+    await cache.scan(writer, excluded={"phone"}, rank=True)
     assert not cache.ready and not cache.cold and not cache.index and not cache.pending
 
 
@@ -91,7 +91,7 @@ async def test_mixed_camera_types_share_sift_without_changing_either_depth_mask(
     writer, _ = fake_writer(1)
     monkeypatch.setattr(photos, "unpack", lambda *args: frame)
     cache = photos.PhotoCache()
-    await cache.scan(writer, {"phone"}, rank=True)
+    await cache.scan(writer, excluded=set(), rank=True)
     spy = MagicMock(wraps=automatic.sift)
     monkeypatch.setattr(automatic, "sift", spy)
     for robust, target in zip((True, False), expected, strict=True):
