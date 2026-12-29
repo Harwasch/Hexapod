@@ -32,6 +32,19 @@ def split(values: np.ndarray, near: np.ndarray) -> tuple[float, ...]:
     )
 
 
+def score(mesh: scan.Geometry, points: np.ndarray, near: np.ndarray) -> None:
+    shown = surface.samples(mesh)
+    covered = cKDTree(shown).query(points, distance_upper_bound=np.nextafter(0.05, np.inf))[0]
+    errors, ids = cKDTree(points).query(shown)
+    # Use the same reference partition in both directions. A shown point
+    # inherits its nearest reference cell's reach, even when over 5 cm away.
+    for label, values in [
+        ("coverage", split(covered <= 0.05, near)),
+        ("junk", split(errors > 0.05, near[ids])),
+    ]:
+        print(label, "all / near / far", " / ".join(f"{v:.2%}" for v in values))
+
+
 def run(root: Path) -> None:
     log = scan.frames(root)
     with tempfile.TemporaryDirectory() as tmp:
@@ -45,16 +58,7 @@ def run(root: Path) -> None:
         sizes.append((payload, mask, payload + mask))
     replay = fuse_depth(frames, 0.03)
     mesh = surface.join(replay.parts.values())
-    shown = surface.samples(mesh)
-    covered = cKDTree(shown).query(points, distance_upper_bound=np.nextafter(0.05, np.inf))[0]
-    errors, ids = cKDTree(points).query(shown)
-    # Use the same reference partition in both directions. A shown point
-    # inherits its nearest reference cell's reach, even when over 5 cm away.
-    for label, values in [
-        ("coverage", split(covered <= 0.05, near)),
-        ("junk", split(errors > 0.05, near[ids])),
-    ]:
-        print(label, "all / near / far", " / ".join(f"{v:.2%}" for v in values))
+    score(mesh, points, near)
     print("loose count / m²", *surface.loose(mesh))
     print("ms mean / p95", np.mean(replay.times), np.percentile(replay.times, 95))
     for label, lengths in zip(("depth", "bitmap", "total"), np.array(sizes).T, strict=True):

@@ -535,6 +535,43 @@ def test_provisional_replay_preserves_medium_and_splits_reach(tmp_path, capsys):
     assert "0/6 over" in capsys.readouterr().out
 
 
+def test_rough_reference_needs_three_separated_high_looks_even_on_ridges():
+    from bench.near_bench import confirmed
+
+    class Look:
+        k = np.array([1, 1, 0.5, 0.5])
+
+        def __init__(self, i, x, quality=2):
+            self.pose = np.array([x, 0, 0, 0, 0, 0, 1])
+            self.time = i * 0.6
+            self.quality = quality
+
+        def planes(self):
+            # No smooth 3x3 anywhere. Both ridges are real.
+            z = np.full((48, 64), 1.8, "f")
+            z[::2] = 4.2
+            return z, np.full(z.shape, self.quality, "u1")
+
+    a, b, c = Look(0, 0), Look(1, 0.06), Look(2, 0.12)
+    assert not len(confirmed([a, b, Look(2, 0)])[0])
+    assert not len(confirmed([a, b, Look(2, 0.12, 1)])[0])
+    points, near = confirmed([a, b, c])
+    assert near.any() and (~near).any()
+    assert np.allclose(points[near, 2], -1.8)
+    assert np.allclose(points[~near, 2], -4.2)
+
+
+def test_rough_reference_keeps_anchors_without_enough_depth_looks(tmp_path):
+    from bench import room, scan
+    from bench.near_bench import reference
+
+    room.bundle(tmp_path)
+    log = scan.frames(tmp_path)[:2]
+    points, near = reference(log)
+    assert len(points) and len(points) == len(near)
+    assert len(np.unique(points, axis=0)) == len(points)
+
+
 def _ripple(mm=1800):
     # Alternating 30 mm ridges fail the 50 mm second-difference test.
     grid = np.full((96, 128), mm - 15, np.uint16)
@@ -680,6 +717,17 @@ def test_recovery_requires_high_near_measurements_and_is_opt_in():
         for i in range(16):
             _look(volume, grid, i * 0.04, sure=np.full_like(grid, high, bool))
         assert not volume.dirty(1)
+
+
+def test_matched_near_benchmark(tmp_path, capsys):
+    from bench import near_bench, room
+
+    room.bundle(tmp_path)
+    near_bench.run(tmp_path)
+    output = capsys.readouterr().out
+    assert "depth + mask" in output
+    assert output.count("smooth") == output.count("rough") == 2
+    assert output.count("viewer B/s") == 2
 
 
 def test_nearest_resampled_slope_has_no_mixed_returns():
