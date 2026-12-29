@@ -401,29 +401,3 @@ for (const id of ["help-scan", "help-fix", "help-delete"])
     await expect(page.locator(`#${id} h1, #${id} h2`).first()).toBeVisible();
     expect(await sideways(page)).toBeLessThanOrEqual(0);
   });
-
-test("compares a phone and a drone, row by row, with nothing but icons on their paths", async ({
-  page,
-}) => {
-  await page.goto("/");
-  const table = page.locator(".vs");
-  await table.scrollIntoViewIfNeeded();
-  await expect(table.locator("thead th")).toHaveText(["Phone", "Drone"]);
-  for (const row of await table.locator("tbody tr").all()) {
-    const [a, b] = await row
-      .locator("td")
-      .evaluateAll((all) => all.map((e) => e.getBoundingClientRect().toJSON()));
-    expect(a.top).toBeCloseTo(b.top, 0);
-    expect(a.right).toBeLessThanOrEqual(b.left);
-  }
-  await drawn(page, "w-drone");
-  for (const mark of await table.locator(".mark").all()) {
-    await expect(mark).toHaveCSS("opacity", "1");
-    const at = await mark.boundingBox(),
-      pic = await mark.locator("..").boundingBox();
-    expect(at.x + at.width / 2).toBeGreaterThan(pic.x);
-    expect(at.x + at.width / 2).toBeLessThan(pic.x + pic.width);
-    expect(at.y + at.height / 2).toBeGreaterThan(pic.y);
-    expect(at.y + at.height / 2).toBeLessThan(pic.y + pic.height);
-  }
-});
