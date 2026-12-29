@@ -78,6 +78,100 @@ test("has Drone / Manual above the steps, at their left edge", async ({ page }) 
   expect(how.x - acts.x).toBeLessThan(12);
 });
 
+test("keeps the chosen place in the middle, with another on either side", async ({ page }) => {
+  await page.goto("/");
+  /** How far the chosen name is from the middle of the page's place line, and what is beside it. */
+  const line = () =>
+    page.evaluate(() => {
+      const reel = document.getElementById("reel").getBoundingClientRect();
+      const mid = reel.left + reel.width / 2;
+      const names = [...document.querySelectorAll("#reel button")]
+        .map((b) => ({ b, r: b.getBoundingClientRect() }))
+        .sort((a, b) => a.r.left - b.r.left);
+      const i = names.findIndex((n) => n.b.ariaPressed === "true");
+      const { r } = names[i];
+      return {
+        off: Math.round(Math.abs((r.left + r.right) / 2 - mid)),
+        page: Math.round(Math.abs(mid - document.documentElement.clientWidth / 2)),
+        names: [i - 1, i, i + 1].map((k) => names[k]?.b.dataset.p),
+        seen: names[i - 1]?.r.right > reel.left && names[i + 1]?.r.left < reel.right,
+      };
+    });
+  const rests = (...names) =>
+    expect.poll(line, { timeout: 30_000 }).toEqual({ off: 0, page: 0, names, seen: true });
+  await rests("living", "factory", "warehouse");
+
+  // A swipe to the right goes back past the first one, round to the last.
+  const box = await page.locator("#reel").boundingBox();
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width / 2, y);
+  await page.mouse.down();
+  for (let i = 1; i <= 8; i++) {
+    await page.mouse.move(box.x + box.width / 2 + i * 11, y);
+    await page.waitForTimeout(30);
+  }
+  await page.waitForTimeout(150);
+  await page.mouse.up();
+  await rests("garden", "living", "factory");
+  await page.locator('#reel [data-p="factory"]').click();
+  await rests("living", "factory", "warehouse");
+});
+
+test("runs a thread from every sensor to behind the place, clear of the others", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page.locator("#wires path:not(.pulse)")).toHaveCount(18);
+  const wrong = await page.evaluate(() => {
+    const o = document.getElementById("wires").getBoundingClientRect();
+    const rel = (q) => ({
+      l: q.left - o.left,
+      r: q.right - o.left,
+      t: q.top - o.top,
+      b: q.bottom - o.top,
+    });
+    const text = (e) => {
+      const g = document.createRange();
+      g.selectNodeContents(e);
+      return [...g.getClientRects()].map(rel);
+    };
+    const twin = rel(document.getElementById("s-twin").getBoundingClientRect());
+    const mid = [(twin.l + twin.r) / 2, (twin.t + twin.b) / 2];
+    const items = [...document.querySelectorAll("#net li:not(.node)")];
+    const names = [...items.map((li) => li.children[1]), document.querySelector(".node b")];
+    const lines = [...document.querySelectorAll("#wires path:not(.pulse)")].map((p) => {
+      const n = p.getTotalLength();
+      return Array.from({ length: 121 }, (_, i) => p.getPointAtLength((n * i) / 120));
+    });
+    const out = [];
+    const hits = (P, q) => P.some((z) => z.x > q.l && z.x < q.r && z.y > q.t && z.y < q.b);
+    // Where the place always covers them, they may meet.
+    const covered = (z) =>
+      Math.hypot(z.x - mid[0], z.y - mid[1]) < Math.min(twin.r - twin.l, twin.b - twin.t) * 0.3;
+    lines.forEach((P, i) => {
+      if (!covered(P[120])) out.push(`${i} stops short`);
+      names.forEach(
+        (e, k) => text(e).some((q) => hits(P, q)) && out.push(`${i} through name ${k}`),
+      );
+      items.forEach((li, k) => {
+        const q = rel(li.firstElementChild.getBoundingClientRect());
+        if (k !== i && hits(P, q)) out.push(`${i} through sensor ${k}`);
+      });
+      const free = P.filter((z) => !covered(z));
+      lines.slice(i + 1).forEach((Q, k) => {
+        const near = Q.filter((z) => !covered(z));
+        const gap = Math.min(
+          ...free.flatMap((a) => near.map((b) => Math.hypot(a.x - b.x, a.y - b.y))),
+        );
+        if (gap < 3) out.push(`${i} meets ${i + 1 + k}: ${gap.toFixed(1)}`);
+      });
+    });
+    return out;
+  });
+  expect(wrong).toEqual([]);
+});
+
 test("opens every place", async ({ page }, info) => {
   test.skip(info.project.name === "tablet", "the same files as on desktop");
   await page.goto("/");
@@ -174,7 +268,7 @@ const expected = (page) => {
 test("takes the deposit by Apple Pay or Google Pay", async ({ page }) => {
   const sent = await connect(page, "pk_live_x");
   await page.goto("/#drone-scan");
-  await page.locator("#wallets button").click();
+  await page.getByRole("button", { name: "expressCheckout" }).click();
   await expect(page.locator("#paid")).toBeVisible();
   await expect(page.locator("#trial-paid")).toBeHidden();
   expect(sent).toEqual([{ email: "wallet@example.com" }]);

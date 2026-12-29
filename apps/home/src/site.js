@@ -2,6 +2,7 @@ import { checkout } from "./checkout.js";
 import { file } from "./files.js";
 import { fetchMesh } from "./mesh.js";
 import { qr } from "./qr.js";
+import { reel } from "./reel.js";
 
 // Every other place's own movement, loaded when someone picks it.
 const CODE = import.meta.glob(["./places/*.js", "!./places/factory.js"]);
@@ -69,10 +70,11 @@ all("#reel .row")[0].innerHTML = LIST.map(
 const rows = all(".row").map((g) => {
   const i = document.createElement("i");
   g.append(i);
-  return { g, i };
+  return { g, i, own: g.parentNode.id === "reel" }; // the places move themselves (reel.js)
 });
 const slide = () =>
-  rows.forEach(({ g, i }) => {
+  rows.forEach(({ g, i, own }) => {
+    if (own) return;
     const a = g.querySelector("[aria-pressed=true]");
     if (!a || !a.offsetWidth) return;
     const c = getComputedStyle(a),
@@ -695,174 +697,48 @@ show1("weather", 0.92, 0.14, -0.8, (cam, t) =>
 );
 show1("scale", 0.92, 0.24, -0.6, (cam, t) => sens.draw(cam, [["scale", SK(1)]]));
 
-// every sensor feeds one living picture; the wires are drawn wherever the layout puts them
-const draw1 = (P, i, dash, speed, r) => {
-  const f = (x) => x.toFixed(1),
-    d = "M" + P.map((z) => z.map(f).join(",")).join("L"),
-    len = P.reduce(
-      (m, z, j) => (j ? m + Math.hypot(z[0] - P[j - 1][0], z[1] - P[j - 1][1]) : 0),
-      0,
-    ),
-    e = P[P.length - 1];
-  return `<path d="${d}"/><path class="pulse" d="${d}" style="--l:${(len + dash).toFixed(0)}px;stroke-dasharray:${dash}px ${len.toFixed(0)}px;animation-duration:${(len / speed + 1.4).toFixed(2)}s;animation-delay:-${((i * 1.37) % 4).toFixed(2)}s"/><circle class="pin" cx="${f(e[0])}" cy="${f(e[1])}" r="${r}"/>`;
-};
-// on a wide screen: six above, six below, three on each side
-const tracks = (list, n, foot) => {
-  const cx = (n.l + n.r) / 2,
-    H = n.b - n.t,
-    b = H * 0.4,
-    a = Math.min(H * 0.74, (n.r - n.l) * 0.46),
-    cy = n.t + H * 0.54,
-    g = 7,
-    gap = Math.min(30, a / 8);
-  return list
-    .map((q, i) => {
-      const x = (q.pic.l + q.pic.r) / 2,
-        y = (q.pic.t + q.pic.b) / 2,
-        s = x < cx ? 1 : -1;
-      let P;
-      if (i > 5 && i < 12) {
-        // straight in, then a slant onto the edge
-        const sx = s > 0 ? q.pic.r + 2 : q.pic.l - 2,
-          Y = y - cy,
-          e = clamp(Y, -0.4 * b, 0.4 * b),
-          px = cx - s * a * Math.sqrt(1 - (e / b) ** 2),
-          m = Math.abs(Y - e);
-        P = [
-          [sx, y],
-          [px - s * m, y],
-        ];
-        if (m > 1) P.push([px, cy + e]);
-      } else {
-        // down between its neighbours, along its own lane, then into the twin
-        const low = i > 11,
-          v = low ? -1 : 1,
-          k = Math.abs((low ? i - 12 : i) - 2.5) - 0.5,
-          px = cx - s * (k + 0.5) * gap,
-          py = low ? foot : cy - b,
-          edge = low ? q.pic.t : q.pic.b,
-          ly = edge + v * (low ? clamp((edge - foot - 8) / 3, 4, 8) * (k + 1) : 9 + 8 * k),
-          out = k > 1,
-          sx = s > 0 ? q.pic.r + 2 : q.pic.l - 2,
-          vx = out ? x + (s * (q.box.r - q.box.l)) / 2 : x;
-        P = [
-          ...(out
-            ? [
-                [sx, y],
-                [vx - s * g, y],
-                [vx, y + v * g],
-              ]
-            : [[x, edge + v * 2]]),
-          [vx, ly - v * g],
-          [vx + s * g, ly],
-          [px - s * g, ly],
-          [px, ly + v * g],
-          [px, py],
-        ];
-      }
-      return draw1(P, i, 14, 150, 2.8);
-    })
-    .join("");
-};
-// on a phone the sensors stand all the way round the twin: five above, five below, four on each side
+// every sensor feeds one living picture. A thread leaves each one, drifts in and goes on behind the 3D
+// place, which is drawn over it. The lower ones part around the name under the place
 const tight = matchMedia("(max-width:820px)");
-const around = (list, n, foot) => {
+const thread = (q, n, name, lane) => {
   const cx = (n.l + n.r) / 2,
     w = n.r - n.l,
-    a = w * 0.47,
-    b = a * 0.8,
-    cy = (n.t + n.b) / 2 + w * 0.02,
-    f = (x) => x.toFixed(1);
-  let H = "",
-    D = "";
-  list.forEach((q, i) => {
-    const x = (q.pic.l + q.pic.r) / 2,
-      y = (q.pic.t + q.pic.b) / 2,
-      side = i > 4 && i < 13;
-    let P;
-    if (side) {
-      const s = x < cx ? 1 : -1,
-        sx = s > 0 ? q.pic.r + 2 : q.pic.l - 2,
-        X = Math.abs(sx - cx),
-        Y = y - cy;
-      if (Y > -0.05 * w) {
-        // the lower two: onto the slope of the near side, the fourth above the fifth
-        const at = (h) => 0.43 * w - 1.03 * h;
-        if (i % 4) {
-          const m = clamp(Math.min(0.1 * w, X - at(Y - 0.1 * w) - 4), 0, 0.1 * w);
-          P = [
-            [sx, y],
-            [cx - s * (at(Y - m) + m), y],
-            [cx - s * at(Y - m), y - m],
-          ];
-        } else {
-          const y4 = (list[i - 1].pic.t + list[i - 1].pic.b) / 2,
-            t = clamp((X - 4 - 0.43 * w + 1.03 * Y) / 2.03, 8, y - y4 - 0.03 * w),
-            e = at(Y - t);
-          P = [
-            [sx, y],
-            [sx + s * 4, y],
-            [sx + s * (4 + t), y - t],
-          ];
-          if (X - 4 - t > e + 2) P.push([cx - s * e, y - t]);
-        }
-      } else {
-        const py = cy + Math.max(Y, -0.86 * b),
-          px = cx - s * a * Math.sqrt(1 - (((py - cy) / b) * 0.86) ** 2) - s * 3,
-          m = Math.min(py - y, Math.abs(px - sx) - 3);
-        P = [
-          [sx, y],
-          [px - s * m, y],
-          [px, y + m],
-        ];
-        if (m < py - y) P.push([px, py]);
-      }
-    } else {
-      const low = i > 12,
-        v = low ? -1 : 1,
-        c = (low ? i - 13 : i) - 2,
-        s = Math.sign(-c),
-        k = Math.abs(c),
-        px = cx + c * 13,
-        py = low ? foot : cy - b - 8,
-        y0 = low ? q.pic.t - 2 : q.pic.b + 2;
-      if (!k)
-        P = [
-          [x, y0],
-          [x, py],
-        ];
-      else {
-        const out = k > 1,
-          sx = out ? x + s * ((q.pic.r - q.pic.l) / 2 + 2) : x,
-          vx = out ? sx + s * 9 : x,
-          ly = (low ? q.pic.t : q.pic.b) + v * (k > 1 ? 15 : 8),
-          g = 5;
-        P = [
-          ...(out
-            ? [
-                [sx, y],
-                [vx - s * g, y],
-                [vx, y + v * g],
-              ]
-            : [[x, y0]]),
-          [vx, ly - v * g],
-          [vx + s * g, ly],
-          [px - s * g, ly],
-          [px, ly + v * g],
-          [px, py],
-        ];
-      }
-    }
-    const d = "M" + P.map((z) => z.map(f).join(",")).join("L"),
-      len = P.reduce(
-        (m, z, j) => (j ? m + Math.hypot(z[0] - P[j - 1][0], z[1] - P[j - 1][1]) : 0),
-        0,
-      ),
-      e = P[P.length - 1];
-    H += `<path d="${d}"/>`;
-    D += `<path class="pulse" d="${d}" style="--l:${(len + 10).toFixed(0)}px;stroke-dasharray:10px ${len.toFixed(0)}px;animation-duration:${(len / 90 + 1.4).toFixed(2)}s;animation-delay:-${((i * 1.37) % 4).toFixed(2)}s"/><circle class="pin" cx="${f(e[0])}" cy="${f(e[1])}" r="2.4"/>`;
-  });
-  return H + D;
+    cy = (n.t + n.b) / 2 + (n.b - n.t) * 0.04,
+    x = (q.pic.l + q.pic.r) / 2,
+    y = (q.pic.t + q.pic.b) / 2,
+    s = x < cx ? 1 : -1,
+    // each to its own spot well inside the place, so it stays covered however the place is turned
+    ex = cx + clamp((x - cx) * 0.16, -0.09 * w, 0.09 * w),
+    ey = cy + clamp((y - cy) * 0.12, -0.04 * w, 0.04 * w),
+    f = (...a) => a.map((v) => v.toFixed(1)).join(" ");
+  if (q.row === "side") {
+    const sx = s > 0 ? q.pic.r + 2 : q.pic.l - 2,
+      dx = ex - sx;
+    return `M${f(sx, y)}C${f(sx + dx * 0.42, y, sx + dx * 0.55, y + (ey - y) * 0.75, ex, ey)}`;
+  }
+  const v = q.row === "low" ? -1 : 1;
+  if (q.edge && (v > 0 || !tight.matches)) {
+    // under the neighbour above, or over the one below, and in outside its thread
+    const sx = s > 0 ? q.pic.r + 2 : q.pic.l - 2,
+      dx = ex - sx,
+      dy = ey - y;
+    return v > 0
+      ? `M${f(sx, y)}C${f(sx + dx * 0.2, y + dy * 0.1, ex - dx * 0.45, y + dy * 0.65, ex, ey)}`
+      : `M${f(sx, y)}C${f(sx + dx * 0.25, y, sx + dx * 0.45, y + dy * 0.9, ex, ey)}`;
+  }
+  const sy = (v > 0 ? q.pic.b : q.pic.t) + v * 3;
+  if (v > 0) {
+    const dy = ey - sy;
+    return `M${f(x, sy)}C${f(x, sy + dy * 0.25, ex - (ex - x) * 0.3, sy + dy * 0.3, ex, ey)}`;
+  }
+  // past the name, then up
+  let px = lane < 0 ? name.l + lane * 11 - 3 : name.r + lane * 11 + 3;
+  if (q.edge) px = s > 0 ? Math.min(px, q.beside - 4) : Math.max(px, q.beside + 4);
+  const py = (name.t + name.b) / 2,
+    rise = sy - py;
+  const out = s > 0 ? q.pic.r + 2 : q.pic.l - 2,
+    from = q.edge ? [out, y, out + (px - out) * 0.55, y] : [x, sy, x, sy - rise * 0.6];
+  return `M${f(...from.slice(0, 2))}C${f(...from.slice(2), px, py + rise * 0.55, px, py)}S${f(ex, py + (ey - py) * 0.6, ex, ey)}`;
 };
 let hub = null;
 const node = view("s-twin", ["dec", "bots", "eve"], (v, w, h, dt) => {
@@ -892,19 +768,43 @@ anew.push(() => {
 });
 const net = $("net"),
   wires = $("wires");
-// like tracks on a circuit board: out of each sensor, down the gap beside it, into the twin
 const weave = () => {
   const o = net.getBoundingClientRect();
   if (!o.width) return;
   const rel = (e) => {
-    const q = e.getBoundingClientRect();
-    return { l: q.left - o.left, r: q.right - o.left, t: q.top - o.top, b: q.bottom - o.top };
-  };
-  wires.innerHTML = (tight.matches ? around : tracks)(
-    all("#net li:not(.node)").map((li) => ({ box: rel(li), pic: rel(li.firstElementChild) })),
-    rel($("s-twin")),
-    rel(all(".node b")[0]).b + (tight.matches ? 8 : 5),
-  );
+      const q = e.getBoundingClientRect();
+      return { l: q.left - o.left, r: q.right - o.left, t: q.top - o.top, b: q.bottom - o.top };
+    },
+    text = document.createRange(),
+    n = rel($("s-twin")),
+    // how many stand above the place, and where the ones below begin
+    [top, low] = tight.matches ? [5, 13] : [6, 12];
+  text.selectNodeContents(all(".node b")[0]);
+  const list = all("#net li:not(.node)").map((li, i) => ({
+      pic: rel(li.firstElementChild),
+      row: i < top ? "top" : i < low ? "side" : "low",
+    })),
+    name = rel(text);
+  // the outermost of a row leave sideways: there is another sensor under or over them
+  ["top", "low"].forEach((r) => {
+    const row = list.filter((q) => q.row === r).sort((a, b) => a.pic.l - b.pic.l);
+    row[0].edge = row[row.length - 1].edge = true;
+    row[0].beside = row[1].pic.l;
+    row[row.length - 1].beside = row[row.length - 2].pic.r;
+    const half = Math.ceil(row.length / 2);
+    row.forEach((q, i) => {
+      q.lane = i < half ? i - half : i - half + 1;
+    });
+  });
+  const D = list.map((q) => thread(q, n, name, q.lane));
+  wires.innerHTML =
+    D.map((d) => `<path d="${d}"/>`).join("") +
+    D.map((d) => `<path class="pulse" d="${d}"/>`).join("");
+  const dash = tight.matches ? 12 : 18;
+  all("#wires .pulse").forEach((p, i) => {
+    const len = p.getTotalLength();
+    p.style.cssText = `--l:${(len + dash).toFixed(0)}px;stroke-dasharray:${dash}px ${len.toFixed(0)}px;animation-duration:${(len / (tight.matches ? 80 : 140) + 1.4).toFixed(2)}s;animation-delay:-${((i * 1.37) % 4).toFixed(2)}s`;
+  });
 };
 if (window.ResizeObserver) new ResizeObserver(weave).observe(net);
 else addEventListener("resize", weave);
@@ -2246,43 +2146,20 @@ anew.push(rescan);
 
 // ---------- another place: the old one stays until the new one is here, then everything starts again in it
 const picks = all("#reel button"),
-  reel = $("reel"),
-  gos = all(".go");
+  ring = reel(picks[0].parentNode, calm, (b) => b.onclick());
 let asked = FIRST;
 const script = (n) => (PLACES[n] ? Promise.resolve() : CODE[`./places/${n}.js`]());
-// the chosen place slides to the middle of the line
-const centre = (soft) => {
-  const b = picks.find((x) => x.dataset.p === asked);
-  if (reel.scrollTo)
-    reel.scrollTo({
-      left: b.offsetLeft + b.offsetWidth / 2 - reel.clientWidth / 2,
-      behavior: soft && !calm ? "smooth" : "instant",
-    });
-  const i = picks.indexOf(b);
-  gos[0].disabled = !i;
-  gos[1].disabled = i === picks.length - 1;
-};
-gos.forEach((g) => {
-  g.onclick = () => {
-    const b = picks[picks.findIndex((x) => x.dataset.p === asked) + +g.dataset.go];
-    if (b) b.onclick();
-  };
+all(".go").forEach((g) => {
+  g.onclick = () => ring.next(+g.dataset.go).onclick();
 });
-addEventListener("resize", () => centre());
-if (document.fonts && document.fonts.ready)
-  document.fonts.ready.then(() => {
-    slide();
-    centre();
-  });
-centre();
 const mark = () => {
-  centre(true);
+  ring.go(picks.find((b) => b.dataset.p === asked));
   picks.forEach((b) => {
     b.setAttribute("aria-pressed", b.dataset.p === asked);
     b.setAttribute("aria-busy", b.dataset.p === asked && asked !== W.name);
   });
   rows.forEach((q) => {
-    if (q.g.parentNode.id === "reel") q.i.className = asked !== W.name ? "busy" : "";
+    if (q.own) q.i.className = asked !== W.name ? "busy" : "";
   });
   slide();
 };
