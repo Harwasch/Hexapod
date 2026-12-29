@@ -149,3 +149,14 @@ and the worker replaces the request with its normal calibration result.
 There is no new web control. Forced mount and lens changes, new scan
 revisions and measured changes to the stationary view also wake the worker.
 The one-minute diagnostics delivery limit remains independent.
+
+## Reading retrieval diagnostics
+
+Use the owner-authorized sensor placement-attempts endpoint. On Tapo the first
+scan step gives the number of indexed photos searched in `photos`. The next
+scan steps give zero-based shortlist rank in `iteration`, zero-based ordinal
+among eligible photos sorted by ascending version in `view`, and `success`
+for usable references. The last scan step counts usable photos. Photo matches,
+coarse inliers and refined support use the same scan ordinals. View -1 is the
+pooled trial. When the 128-step limit is reached the trace can omit focal
+trials but preserves the best coarse inlier count per tested view.

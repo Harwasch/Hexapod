@@ -252,10 +252,17 @@ class Placement:
             with Trace(count) as trace:
                 record(
                     "scan",
-                    photos=len(ranked),
+                    photos=len(self.photos.index) if tapo else len(ranked),
                     version=version,
                     timeMs=ms(),
                 )
+                if tapo:
+                    positions = {key: i for i, key in enumerate(sorted(self.photos.rows))}
+                    for rank, (key, ref) in enumerate(zip(ranked, selected, strict=True)):
+                        ordinal = positions[key]
+                        record("scan", iteration=rank, view=ordinal, success=int(ref is not None))
+                        if ref is not None:
+                            trace.ordinals.append(ordinal)
                 result = {}
                 try:
                     args = (refs, image, prior, self.lenses.get(sid), endpoints, True, day)

@@ -125,3 +125,54 @@ def test_noisy_search_keeps_final_rejection_within_limit():
         record("stale")
     assert len(trace.steps) == 128
     assert [step["gate"] for step in trace.steps[-2:]] == ["agreement", "stale"]
+
+
+async def test_retrieval_records_full_search_ordinals_and_best_trials_under_pressure(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from register import worker
+    from register.diagnostics import record
+
+    place = worker.Placement()
+    keys = [100 + 3 * i for i in reversed(range(92))]
+    ranked = [keys[i] for i in (1, 55, 9, 19, 66, 3, 12, 4, 5, 8, 6, 23)]
+    place.photos.rows = {key: {"evidenceRefs": ["phone"]} for key in keys}
+    place.photos.index = dict.fromkeys(keys)
+    monkeypatch.setattr(place.photos, "scan", AsyncMock())
+    monkeypatch.setattr(
+        place.photos, "view", AsyncMock(side_effect=lambda w, k, t: None if k == ranked[0] else k)
+    )
+    monkeypatch.setattr(worker, "shortlist", lambda index, image: ranked)
+
+    def solve(refs, *args, **kwargs):
+        assert refs == ranked[1:]
+        for i in range(len(refs)):
+            record("photo", view=i, matches=80 - i)
+        for view in (0, 1, 2, -1):
+            for i in range(14):
+                record("coarse", view=view, fx=180 + i, success=1, inliers=40 - i)
+        for _ in range(80):
+            record("stability", cm=1)
+        record("agreement", groups=1, success=0)
+        return {"method": "T2/radial", "registration": "lost", "reason": "Uncertain patch geometry"}
+
+    monkeypatch.setattr(worker, "locate", solve)
+    burst = MagicMock(monochrome=False)
+    burst.take.return_value = (np.zeros((360, 640), np.uint8), 30)
+    place.latest["fixed"] = burst
+    await place.tick(MagicMock(request=AsyncMock()), [{"id": "fixed", "kind": "tapo"}])
+    _, attempt = place.attempts.get_nowait()
+    steps = attempt["steps"]
+    assert len(steps) <= 128 and len(json.dumps(attempt)) < 32768
+    assert steps[0]["values"]["photos"] == 92
+    selected = [s["values"] for s in steps if s["gate"] == "scan" and "iteration" in s["values"]]
+    ordinals = [sorted(keys).index(k) for k in ranked]
+    assert [v["view"] for v in selected] == ordinals
+    assert [v["success"] for v in selected] == [0] + [1] * 11
+    assert [
+        (s["values"]["view"], s["values"]["matches"]) for s in steps if s["gate"] == "photo"
+    ] == [(v, 80 - i) for i, v in enumerate(ordinals[1:])]
+    assert {
+        s["values"]["view"] for s in steps if s["gate"] == "coarse" and s["values"]["inliers"] == 40
+    } == {*ordinals[1:4], -1}
+    assert steps[-1]["gate"] == "agreement"
