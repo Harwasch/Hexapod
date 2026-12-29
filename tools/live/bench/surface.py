@@ -64,17 +64,23 @@ def samples(mesh: Geometry) -> np.ndarray:
 
 
 def compare(reference: cKDTree, mesh: Geometry) -> tuple[float, float, float]:
+    return compare_with_p90(reference, mesh)[:3]
+
+
+def compare_with_p90(reference: cKDTree, mesh: Geometry) -> tuple[float, float, float, float]:
     shown = samples(mesh)
     if len(shown) == 0:
-        return 0.0, np.nan, np.nan
+        return 0.0, np.nan, np.nan, np.nan
     covered = cKDTree(shown).query(reference.data, distance_upper_bound=np.nextafter(0.05, np.inf))[
         0
     ]
     errors = reference.query(shown)[0]
+    median, p90 = np.percentile(errors * 1000, [50, 90])
     return (
         float(np.mean(covered <= 0.05)),
         float(np.mean(errors > 0.05)),
-        float(np.median(errors) * 1000),
+        float(median),
+        float(p90),
     )
 
 

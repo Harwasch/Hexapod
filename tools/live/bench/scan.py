@@ -42,16 +42,21 @@ class Frame:
 
     def read(self, width: int | None, confident: bool) -> np.ndarray:
         z, conf = self.planes()
-        h, w = z.shape
         valid = conf == 2 if confident else z > 0
         # RoomPreview.swift uses pixel centres and truncates mm toward zero.
         mm = (np.where(valid, z, 0) * 1000).astype(np.uint16)
         if width is None:
             return mm
-        height = width * 3 // 4
-        y = (2 * np.arange(height) + 1) * h // (2 * height)
-        x = (2 * np.arange(width) + 1) * w // (2 * width)
-        return mm[np.ix_(y, x)]
+        return nearest(mm, width)
+
+
+def nearest(mm: np.ndarray, width: int) -> np.ndarray:
+    """Nearest pixel centres, with ties going to the larger index."""
+    h, w = mm.shape
+    height = width * 3 // 4
+    y = (2 * np.arange(height) + 1) * h // (2 * height)
+    x = (2 * np.arange(width) + 1) * w // (2 * width)
+    return mm[np.ix_(y, x)]
 
 
 def frames(root: Path) -> list[Frame]:

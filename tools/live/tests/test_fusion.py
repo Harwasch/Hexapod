@@ -313,3 +313,51 @@ def test_agreement_needs_two_translated_views_and_high_confidence(tmp_path):
     for frame in scan.frames(tmp_path):
         np.ones((192, 256), "u1").tofile(tmp_path / frame.depth["confidence"])
     assert not len(agreement.measure(scan.frames(tmp_path), report))
+
+
+def test_depth_payload_row_reset_signed_deltas_and_quantization():
+    import struct
+    import zlib
+
+    from bench.depth import decode, encode
+
+    mm = np.array([[0, 65535, 0, 101], [100, 103, 100, 0]], np.uint16)
+    payload = encode(mm)
+    assert zlib.decompress(payload) == struct.pack("<8h", 0, 32767, -32767, 50, 50, 1, -1, -50)
+    assert np.array_equal(decode(payload, mm.shape), mm & 65534)
+    with pytest.raises(ValueError):
+        encode(mm.astype(float))
+
+
+def test_rims_count_only_consecutive_missing_pixels():
+    from bench.depth import rims
+
+    # One foreground edge, one gap. At 2 m and fx = 100, each pixel is 2 cm.
+    mm = np.array([[2200, 2000, 2000, 2000, 2000, 0]], np.uint16)
+    trusted = np.array([[0, 0, 0, 2, 0, 0]])
+    jumps, gaps = rims(mm, trusted, np.array([100, 100, 3, 0]))
+    assert jumps.tolist() == [4]
+    assert gaps.tolist() == [2]
+
+
+def test_compressed_replay(tmp_path, capsys):
+    from bench import depth, depth_bench, room, scan
+
+    room.bundle(tmp_path)
+    frame = scan.frames(tmp_path)[0]
+    y, x = np.mgrid[:96, :128]
+    assert np.array_equal(depth.sample(frame, 128), frame.read(None, True)[2 * y + 1, 2 * x + 1])
+    depth_bench.run(tmp_path, widths=(128,), rates=(15,), sizes=(3,))
+    output = capsys.readouterr().out
+    assert "128 15 3" in output and "0/16" in output and "jump rim cm" in output
+
+
+def test_sampling_repeated_rows_keeps_the_requested_intermediate_grid():
+    from bench.scan import nearest
+
+    rows = np.arange(144, dtype=np.uint16)[:, None]
+    intermediate = nearest(rows, 256)
+    assert intermediate.shape == (192, 256)
+    assert intermediate[:4, 0].tolist() == [0, 1, 1, 2]
+    assert nearest(intermediate, 128)[:2, 0].tolist() == [1, 2]
+    assert nearest(rows, 128)[:2, 0].tolist() == [0, 2]

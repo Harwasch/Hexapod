@@ -63,10 +63,15 @@ class Replay:
 def fuse(
     log: Iterable[scan.Frame], width: int | None, confident: bool, voxel: float, weight: float = 1.0
 ) -> Replay:
+    return fuse_depth(((f, f.read(width, confident)) for f in log), voxel, weight)
+
+
+def fuse_depth(
+    frames: Iterable[tuple[scan.Frame, np.ndarray]], voxel: float, weight: float = 1.0
+) -> Replay:
     replay = Replay()
     volume = Fusion(voxel)
-    for frame in log:
-        mm = frame.read(width, confident)
+    for frame, mm in frames:
         start = perf_counter()
         volume.integrate(frame.pose, frame.k, mm, weight)
         while changes := volume.dirty(256):
