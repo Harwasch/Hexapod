@@ -358,7 +358,9 @@ class Vision:
                 if not b.anchors or metres is None:
                     return
                 for i in (start, len(keys) - 1):
-                    f = Features.read(keys[i].jpeg, depth[i] * metres, lens[i])
+                    f = await asyncio.to_thread(
+                        Features.read, keys[i].jpeg, depth[i] * metres, lens[i]
+                    )
                     if f is not None:
                         recovered = await asyncio.to_thread(recognize, b.anchors, f, keys[i].up)
                         if recovered is not None:
@@ -379,7 +381,7 @@ class Vision:
             return
         # Remember the final view only, keeping memory bounded across a long walk.
         _, last_pose, last = placed[-1]
-        features = Features.read(keys[-1].jpeg, last, lens[-1])
+        features = await asyncio.to_thread(Features.read, keys[-1].jpeg, last, lens[-1])
         if features is not None:
             b.anchors.append(Anchor.make(features, last_pose))
         for stamp, c2w, d in placed:

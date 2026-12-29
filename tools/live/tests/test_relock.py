@@ -109,3 +109,10 @@ def test_each_window_removes_roll_without_moving_its_pivot() -> None:
     [(_, placed, _)] = track.add([1, 2], [a, a], [d, d], up=np.array([0.0, 1.0, 0.0]), metres=1.0)
     assert np.allclose(placed[:3, 3], [1, 0, 0])
     assert np.allclose(placed[:3, 1], [0, 1, 0])
+
+
+def test_featureless_or_blurred_return_provides_no_anchor() -> None:
+    from vision.relock import Features
+
+    jpeg = cv2.imencode(".jpg", np.zeros((288, 518), np.uint8))[1].tobytes()
+    assert Features.read(jpeg, np.ones((70, 126)), np.eye(3)) is None

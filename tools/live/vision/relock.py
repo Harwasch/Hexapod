@@ -23,10 +23,12 @@ class Features:
         gray = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE)
         if gray is None:
             return None
-        points, descriptors = cv2.ORB_create(nfeatures=900).detectAndCompute(gray, None)
-        if descriptors is None:
+        points, descriptors = cv2.SIFT.create(nfeatures=600).detectAndCompute(gray, None)
+        if descriptors is None or len(points) < 16:
             return None
         xy = np.array([p.pt for p in points])
+        # RootSIFT keeps matching robust to contrast changes across a return.
+        descriptors = np.sqrt(descriptors / np.maximum(descriptors.sum(axis=1, keepdims=True), 1))
         ratio = np.array(gray.shape[::-1]) / depth.shape[::-1]
         u, v = (xy / ratio).astype(int).T
         z = depth[v, u]
@@ -52,7 +54,7 @@ def recognize(anchors: deque[Anchor], f: Features, up: np.ndarray | None) -> np.
     """Require distinctive distributed matches, geometric inliers and agreeing depths."""
     best = None
     support = 15
-    matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
+    matcher = cv2.BFMatcher(cv2.NORM_L2)
     for old in reversed(anchors):
         pairs = matcher.knnMatch(f.descriptors, old.descriptors, k=2)
         matches = [a for a, b in pairs if a.distance < 0.75 * b.distance]
@@ -66,7 +68,7 @@ def recognize(anchors: deque[Anchor], f: Features, up: np.ndarray | None) -> np.
         )
         if not ok or len(indices) <= support or len(indices) < len(matches) * 0.5:
             continue
-        idx = indices.ravel()
+        idx = indices.ravel().astype(int)
         if np.min(np.ptp(xy[idx], axis=0)) < 0.15 * f.lens[0, 0]:
             continue
         rot = cv2.Rodrigues(r)[0]
