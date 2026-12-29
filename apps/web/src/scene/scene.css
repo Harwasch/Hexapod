@@ -307,64 +307,6 @@ input::-webkit-slider-thumb {
   border-radius: 2px;
   background: #e6261f;
 }
-@media (max-width: 1000px) {
-  header {
-    gap: 8px;
-    padding: 0 10px;
-  }
-  nav button {
-    font-size: 12px;
-    padding: 8px;
-    gap: 4px;
-  }
-  #root {
-    grid-template-columns: minmax(0, 1fr) 255px;
-  }
-  aside {
-    padding: 15px;
-  }
-}
-@media (max-width: 1000px) {
-  #root {
-    grid-template-columns: 100%;
-    grid-template-rows: 104px minmax(180px, 1fr) 240px 50px;
-  }
-  header {
-    flex-wrap: wrap;
-    padding: 8px;
-  }
-  nav {
-    order: 4;
-    width: 100%;
-    justify-content: center;
-  }
-  nav svg {
-    display: none;
-  }
-  aside {
-    display: flex;
-    gap: 15px;
-    padding: 10px;
-    overflow: auto;
-  }
-  aside h2 {
-    display: none;
-  }
-  article,
-  article + article {
-    padding: 0;
-    margin: 0;
-    min-width: 203px;
-    border: 0;
-  }
-  h3,
-  .rate {
-    margin: 4px 0;
-  }
-  footer {
-    padding: 0 10px;
-  }
-}
 .preview canvas {
   position: absolute;
   inset: 0;
@@ -375,21 +317,6 @@ input::-webkit-slider-thumb {
   position: relative;
   --rail: 314px;
 }
-@media (max-width: 1000px) {
-  #root {
-    --rail: 255px;
-  }
-}
-@media (max-width: 1000px) {
-  footer {
-    gap: 6px;
-  }
-  footer button {
-    padding: 8px;
-    font-size: 12px;
-  }
-}
-
 .scene-status {
   position: absolute;
   top: 45%;
@@ -468,22 +395,6 @@ article {
   }
   aside[data-count="3"] .levels button {
     padding: 5px 0;
-  }
-}
-@media (max-width: 1000px) {
-  .scale {
-    display: none;
-  }
-  .reset {
-    right: 10px;
-  }
-  nav {
-    gap: 2px;
-    overflow: auto;
-    justify-content: safe center;
-  }
-  nav button {
-    white-space: nowrap;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -607,12 +518,6 @@ article {
   align-items: center;
   color: #85baff;
 }
-@media (max-width: 1000px) {
-  .cutaway {
-    right: 62px;
-  }
-}
-
 .tapo {
   display: flex;
   align-items: center;
@@ -939,43 +844,6 @@ article h3 small {
 article h3 > svg {
   flex-shrink: 0;
 }
-@media (max-width: 1000px) {
-  .after-stop {
-    bottom: 74px;
-  }
-  article h3 {
-    gap: 5px;
-    font-size: 14px;
-  }
-}
-@media (max-width: 1000px) {
-  header h1 {
-    max-width: 45vw;
-  }
-  header .place-menu {
-    margin-left: auto;
-  }
-  header .place-options {
-    left: auto;
-    right: 0;
-  }
-  .add-device {
-    align-self: flex-start;
-    flex-shrink: 0;
-  }
-  .model-agent {
-    overflow: auto;
-    min-width: 234px;
-    margin-bottom: 0;
-  }
-  .sensor-detail {
-    padding: 7px;
-  }
-  .offline-device {
-    align-self: flex-start;
-  }
-}
-
 /* Async states (Status.tsx): one spinner and one offline icon, same size everywhere. */
 .state-busy,
 .state-offline {
@@ -1365,108 +1233,371 @@ canvas[data-pressed]:focus-visible {
   outline: none;
 }
 
-/* Phones and upright tablets: one header row, the model, a strip of devices, the timeline.
-   The strip is only as tall as what is in it, so the model gets the rest. */
+.device-sheet {
+  display: contents;
+}
+
 @media (max-width: 1000px) {
-  #root {
-    grid-template-rows: 60px minmax(0, 1fr) auto auto;
+  #root:has(> .room-head) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    --edge: clamp(12px, 3.6vw, 22px);
+    --bottom: calc(var(--edge) + var(--lift, 0px));
+    --tools: calc(var(--bottom) + 64px);
+    --glass: #141b26ed;
+    --rim: 1px solid #ffffff24;
+    --shadow: 0 4px 15px #050a1252;
   }
-  header {
-    flex-wrap: nowrap;
-    gap: 4px;
-    padding: 0 8px;
+  .room-head {
+    height: calc(54px + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) 6px 0;
+    gap: 6px;
   }
-  header .logo {
+  .room-head .logo {
     display: none;
   }
-  header h1 {
-    flex: 0 1 auto;
+  .room-head h1 {
     min-width: 0;
-    max-width: none;
     font-size: 19px;
   }
-  header nav {
-    order: 0;
+  .room-head > i {
     flex: none;
-    width: auto;
-    margin-left: auto;
-    overflow: visible;
+    margin-left: 3px;
   }
-  header .segments {
+  .room-head .place-menu {
+    margin-left: auto;
+  }
+  .room-head :is(a, .place-menu > button) svg {
+    width: 20px;
+    height: 20px;
+  }
+  .room-head .place-options {
+    left: auto;
+    right: 0;
+    z-index: 12;
+  }
+  .room-stage {
+    grid-area: 2 / 1;
+  }
+  .room-controls {
+    display: flex;
+    position: absolute;
+    bottom: var(--bottom);
+    left: 50%;
+    transform: translateX(-50%);
+    gap: 10px;
+    white-space: nowrap;
+  }
+  .room-controls .segments,
+  .devices-open,
+  .room-stage :is(.reset, .cutaway) {
+    border: var(--rim);
+    box-shadow: var(--shadow);
+    background: var(--glass);
+    border-radius: 16px;
+  }
+  .room-controls .segments {
     margin: 0;
     padding: 3px;
   }
-  header .place-menu {
+  .room-controls nav button {
+    gap: 7px;
+    border-radius: 12px;
+    padding: 0 13px;
+    color: #b9c5d8;
+  }
+  #root .room-controls nav button[aria-pressed="true"] {
+    background: var(--blue);
+    color: white;
+    opacity: 1;
+  }
+  .devices-open {
+    gap: 7px;
+    padding: 0 15px;
+    color: #e4edfc;
+    font-variant-numeric: tabular-nums;
+  }
+  .devices-open svg {
+    width: 19px;
+    height: 19px;
+    color: #aaceff;
+  }
+  .room-stage :is(.reset, .cutaway) {
+    bottom: var(--tools);
+    padding: 0;
+    width: 46px;
+    height: 46px;
+    font-size: 0;
+    gap: 0;
+    color: #e1e9f5;
+    border-radius: 14px;
+  }
+  .room-stage :is(.reset, .cutaway) svg {
+    width: 20px;
+    height: 20px;
+  }
+  .room-stage .reset {
+    right: var(--edge);
+  }
+  .room-stage .cutaway {
+    right: calc(var(--edge) + 54px);
+  }
+  .room-stage .cutaway[aria-pressed="true"] {
+    background: var(--blue);
+  }
+  .room-stage .scale {
+    left: var(--edge);
+    bottom: calc(var(--tools) + 8px);
+    padding: 6px 8px;
+    color: #e1e9f5;
+    background: #0d141ecc;
+  }
+  .room-stage .place-scenes {
+    bottom: calc(var(--tools) + 56px);
+    right: var(--edge);
+    max-width: calc(100% - 2 * var(--edge));
+    overflow: auto;
+  }
+  .room-stage .scan-status {
+    top: var(--edge);
+    left: var(--edge);
+    max-width: calc(100% - 2 * var(--edge) - 166px);
+    line-height: 1.25;
+    padding: 9px 12px;
+    font-size: 13px;
+    white-space: normal;
+    border: var(--rim);
+    background: var(--glass);
+    transform: none;
+  }
+  .room-stage .scan-status li {
+    padding: 0;
+  }
+  .room-stage .after-stop {
+    top: var(--edge);
+    bottom: auto;
+    left: auto;
+    right: var(--edge);
+    transform: none;
+    align-items: end;
+    z-index: 5;
+  }
+  .room-stage .after-stop .primary {
+    font-size: 13px;
+    padding: 0 12px;
+    gap: 7px;
+  }
+  .room-stage .prices {
     order: 1;
+    margin: 8px 0 0;
+    max-width: calc(100vw - 2 * var(--edge));
+    max-height: calc(100dvh - 270px);
+    overflow: auto;
+  }
+  .room-stage .prices .price-row > button {
+    gap: 8px;
+  }
+  #root:has([data-picture]) .after-stop {
+    left: var(--edge);
+    right: auto;
+    top: calc(var(--edge) + 46px);
+    align-items: start;
+  }
+  .room-stage .sim-save {
+    top: calc(var(--edge) + 54px);
+  }
+  .room-stage .agent-card,
+  .room-stage .sim-hidden {
+    bottom: calc(var(--tools) + 56px);
+    max-height: calc(100% - var(--tools) - 180px);
+    overflow: auto;
+  }
+  .room-stage .agent-card {
+    left: var(--edge);
+    padding: 8px;
+  }
+  .room-stage .agent-card h3,
+  .room-stage .sim-tools {
+    margin: 0;
+  }
+  .room-stage .sim-hidden {
+    right: var(--edge);
+    padding: 0 6px;
+  }
+  .room-stage .sim-hidden summary {
+    min-height: 44px;
+    min-width: 44px;
+    justify-content: center;
+  }
+
+  /* With the sheet down only one camera peeks through. Keep every player attached. */
+  .device-sheet:not([role]) aside,
+  .device-sheet:not([role]) article[data-picture] {
+    display: contents;
+  }
+  .device-sheet:not([role]) aside > :not([data-picture]),
+  .device-sheet:not([role]) article > :not(.preview),
+  .device-sheet[role] .camera-open {
+    display: none;
+  }
+  .device-sheet:not([role]) .preview {
+    position: absolute;
+    grid-area: 2 / 1;
+    right: var(--edge);
+    top: var(--edge);
+    width: clamp(118px, 32vw, 160px);
+    border-radius: 14px;
+    box-shadow:
+      var(--shadow),
+      0 0 0 1px #ffffff36;
+  }
+  .device-sheet:not([role]) .preview[data-portrait="true"] {
+    width: clamp(90px, 22vw, 116px);
+  }
+  .camera-open,
+  .camera-open:hover {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    align-items: end;
+    gap: 4px;
+    padding: 7px;
+    background: linear-gradient(transparent 45%, #020713a6);
+    color: white;
+  }
+  .preview[data-portrait="true"] .camera-open svg {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+  }
+  .camera-open small {
+    margin: 0 auto 0 0;
+    padding: 0;
+    color: white;
+    background: transparent;
+    font-size: 11px;
+  }
+  .camera-open svg {
+    width: 15px;
+    height: 15px;
     flex: none;
-    margin-left: 0;
   }
-  aside {
-    align-items: flex-start;
-    max-height: 38dvh;
-    border-left: 0;
-    border-top: 1px solid var(--line);
+  html:has(.device-sheet[role]) {
+    overflow: hidden;
+    overscroll-behavior: none;
   }
-  .preview[data-portrait="true"] {
-    width: auto;
-    height: 150px;
+  .device-sheet[role] {
+    display: grid;
+    position: fixed;
+    inset: 0;
+    z-index: 25;
+    justify-items: center;
+    align-items: end;
   }
-  /* The strip scrolls, so details open inside their card. */
-  .sensor-detail {
+  .sheet-shade,
+  .sheet-shade:hover {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    background: #03081099;
+    border-radius: 0;
+    touch-action: none;
+  }
+  .device-sheet[role] aside {
+    position: relative;
+    width: min(100%, 500px);
+    max-height: min(86dvh, 100dvh - 48px);
+    padding: 0 16px calc(18px + env(safe-area-inset-bottom));
+    border: var(--rim);
+    border-bottom: none;
+    border-radius: 24px 24px 0 0;
+    background: #171c24;
+    box-shadow: 0 -8px 48px #05081066;
+    overscroll-behavior: contain;
+    animation: sheet-up 0.2s ease-out;
+  }
+  @keyframes sheet-up {
+    from {
+      transform: translateY(32px);
+      opacity: 0;
+    }
+  }
+  .sheet-handle,
+  .sheet-handle:hover {
+    position: sticky;
+    top: 0;
+    display: flex;
+    z-index: 4;
+    width: 100%;
+    padding: 0;
+    background: #171c24;
+    border-radius: 0;
+  }
+  .sheet-handle::after {
+    content: "";
+    width: 42px;
+    height: 5px;
+    border-radius: 5px;
+    background: #738095;
+  }
+  .device-sheet h2 {
+    min-height: 44px;
+  }
+  .device-sheet .add-device {
+    padding-inline: 12px;
+    background: #213552;
+    border-radius: 12px;
+  }
+  .device-sheet article {
+    margin-top: 12px;
+    border: var(--rim);
+    padding: 6px 12px 12px;
+    background: #202732;
+    border-radius: 16px;
+  }
+  .device-sheet article h3 {
+    margin: 0 0 4px;
+  }
+  .device-sheet .sensor-detail {
     position: static;
     margin-top: 8px;
+    box-shadow: none;
   }
-  .reset,
-  .cutaway,
-  .after-stop {
-    bottom: 12px;
+  .device-sheet[role] .preview[data-portrait="true"] {
+    width: auto;
+    height: min(44dvh, 420px);
   }
-  .reset {
-    right: 12px;
+  .device-sheet :is(select, input:not([type="range"])) {
+    min-height: 44px;
+    font-size: 16px;
   }
-  .cutaway {
-    right: 84px;
-  }
-  .place-scenes {
-    right: 12px;
-    bottom: 76px;
-  }
-  .after-stop {
-    left: 12px;
-    transform: none;
-    align-items: flex-start;
-    max-width: calc(100vw - 24px);
-  }
-  .after-stop .primary {
-    min-height: 52px;
-  }
-  .scan-status {
-    top: 12px;
-    left: 12px;
-    transform: none;
-    /* Events, collapsed, holds the other end of the row. */
-    max-width: calc(100vw - 160px);
-    padding: 8px 10px;
-    line-height: 1.25;
-    white-space: normal;
+  .device-sheet .model-agent {
+    min-width: 0;
   }
 }
-/* A phone on its side: devices go beside the model, the timeline back to one row. */
+@media (max-width: 1000px) and (min-width: 720px) {
+  #root:has(> .room-head) {
+    --tools: var(--bottom);
+  }
+}
 @media (max-width: 1000px) and (max-height: 500px) {
-  #root {
-    grid-template-columns: minmax(0, 1fr) 224px;
-    grid-template-rows: 52px minmax(0, 1fr) auto;
-    --rail: 224px;
+  #root:has(> .room-head) {
+    --edge: 10px;
   }
-  aside {
-    flex-direction: column;
-    max-height: none;
-    border-top: 0;
-    border-left: 1px solid var(--line);
+  .room-head {
+    height: 46px;
   }
-  article,
-  article + article {
-    width: 100%;
-    min-width: 0;
+  .device-sheet:not([role]) .preview[data-portrait="true"] {
+    width: min(90px, 21dvh);
+  }
+  .room-stage .agent-card {
+    bottom: calc(var(--tools) + 50px);
+    max-height: calc(100% - var(--tools) - 54px);
+  }
+  .room-stage .sim-hidden {
+    max-height: 110px;
+  }
+  .room-stage .prices {
+    max-height: calc(100dvh - 220px);
   }
 }

@@ -19,6 +19,9 @@ import { ScaleBar } from "./ScaleBar";
 import { useSettings } from "@/state/settings";
 import { NavigationChoice } from "./NavigationChoice";
 import { PlaceMenu } from "./PlaceMenu";
+import { useRoomFraming } from "./useRoomFraming";
+import { useDeviceSheet } from "./useDeviceSheet";
+import { DeviceSheet, DeviceButton } from "./DeviceSheet";
 import { SensorPanel } from "./SensorPanel";
 import { defaults, show } from "./views";
 import { ViewSwitch } from "./ViewSwitch";
@@ -129,9 +132,17 @@ export default function RoomView({
   const count = past ? devices(past).length : groups.length;
   const arriving = model.sensors.some((s) => s.fresh);
   const recording = !!model.scene.scanId && !model.scene.stoppedAt;
+  const simulator = on.includes("Agent model");
+  const sheet = useDeviceSheet(scan && !isBrowserSession(), simulator);
+  const reset = useRoomFraming(host, session, sheet.mobile);
+  const picture =
+    !history && !simulator && groups.find(({ primary }) => primary.fresh && primary.track)?.primary;
+  if (sheet.mobile && picture)
+    groups.sort((a, b) => Number(b.primary === picture) - Number(a.primary === picture));
+  const switcher = <ViewSwitch session={session} on={on} setOn={setOn} />;
   return (
     <>
-      <header>
+      <header className="room-head">
         <a aria-label="Places" href="scene.html" onClick={toPlaces}>
           <ArrowLeft />
         </a>
@@ -144,9 +155,9 @@ export default function RoomView({
           {!history && improvement.control}
           <NavigationChoice />
         </PlaceMenu>
-        <ViewSwitch session={session} on={on} setOn={setOn} />
+        {!sheet.mobile && switcher}
       </header>
-      <main>
+      <main className="room-stage">
         <div className="stage" ref={host} />
         <ScanStatus
           online={online}
@@ -161,7 +172,7 @@ export default function RoomView({
         ) : (
           !online && <Busy label="Connecting" />
         )}
-        <button aria-label="Reset camera" className="reset" onClick={() => session?.view.reset()}>
+        <button aria-label="Reset camera" className="reset" onClick={reset}>
           <Focus />
           Reset
         </button>
@@ -204,9 +215,15 @@ export default function RoomView({
             onStarted={refresh}
           />
         )}
+        {sheet.mobile && (
+          <div className="room-controls">
+            {switcher}
+            <DeviceButton sheet={sheet} count={count} simulator={simulator} />
+          </div>
+        )}
       </main>
-      <aside data-count={count}>
-        {on.includes("Agent model") && !isBrowserSession() && <AgentCard id={model.scene.id} />}
+      <DeviceSheet sheet={sheet} count={count}>
+        {simulator && !isBrowserSession() && <AgentCard id={model.scene.id} />}
         {!history && !isBrowserSession() && (
           <AddDevice
             id={model.scene.id}
@@ -216,11 +233,12 @@ export default function RoomView({
           />
         )}
         <h2>
-          Sensors <b>{count}</b>
+          {sheet.mobile ? "Devices" : "Sensors"} <b>{count}</b>
         </h2>
         {session &&
           groups.map(({ primary: s, members }) => (
             <SensorPanel
+              picture={sheet.mobile && picture === s ? sheet.show : undefined}
               editing={placing === s.id}
               edit={(on) => setPlacing(on ? s.id : undefined)}
               members={members}
@@ -235,7 +253,7 @@ export default function RoomView({
               tint={colours.get(s.id) ?? "#5898ff"}
             />
           ))}
-      </aside>
+      </DeviceSheet>
       {session && online && model.scene && (
         <Timeline
           key={model.scene.scanId}

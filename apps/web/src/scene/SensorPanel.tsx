@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Aperture, Pin, SlidersHorizontal, Smartphone, Video, Wifi } from "lucide-react";
+import { Maximize2, Aperture, Pin, SlidersHorizontal, Smartphone, Video, Wifi } from "lucide-react";
 import { presets, type Level } from "@twin/live";
 import type { join, Sensor } from "./room";
 import { display } from "./orientation";
@@ -11,6 +11,7 @@ import { Registration } from "./Observe";
 import { Busy } from "./Status";
 type Session = ReturnType<typeof join>;
 export function SensorPanel({
+  picture,
   editing,
   edit,
   sensor: s,
@@ -20,6 +21,7 @@ export function SensorPanel({
   hidden,
   tint,
 }: {
+  picture?: (button: HTMLButtonElement) => void;
   editing: boolean;
   edit: (active: boolean) => void;
   sensor: Sensor;
@@ -31,30 +33,27 @@ export function SensorPanel({
   tint: string;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
-  const [size, setSize] = useState({ width: 0, height: 0 });
-  useEffect(() => {
-    const v = ref.current;
-    if (!v) return;
-    const measure = () => setSize({ width: v.videoWidth, height: v.videoHeight });
-    v.addEventListener("resize", measure);
-    v.addEventListener("loadedmetadata", measure);
-    return () => {
-      v.removeEventListener("resize", measure);
-      v.removeEventListener("loadedmetadata", measure);
-    };
-  }, []);
+  const [frame, setFrame] = useState<{ track: Sensor["track"]; width: number; height: number }>();
+  const size = frame && s.track && frame.track === s.track ? frame : { width: 0, height: 0 };
   const rotation = display(s.rotation, size.width, size.height);
   useEffect(() => {
     const v = ref.current;
-    if (v && s.track) {
-      const t = s.track;
-      t.attach(v);
-      session.view.video(s.id, v);
-      return () => {
-        session.view.video(s.id, undefined);
-        t.detach(v);
-      };
-    }
+    const track = s.track;
+    if (!v || !track) return;
+    const measure = () => setFrame({ track, width: v.videoWidth, height: v.videoHeight });
+    v.addEventListener("resize", measure);
+    v.addEventListener("loadedmetadata", measure);
+    track.attach(v);
+    session.view.video(s.id, v);
+    return () => {
+      v.removeEventListener("resize", measure);
+      v.removeEventListener("loadedmetadata", measure);
+      session.view.video(s.id, undefined);
+      track.detach(v);
+      // A detached player can retain its last decoded frame.
+      v.srcObject = null;
+      setFrame(undefined);
+    };
   }, [s.id, s.track, session]);
   const replay = useRef<HTMLCanvasElement>(null);
   const frames = useRef<{ ms: number; image: HTMLCanvasElement }[]>([]);
@@ -107,6 +106,7 @@ export function SensorPanel({
     <article
       ref={panel}
       className={offline ? "offline-device" : undefined}
+      data-picture={picture ? true : undefined}
       hidden={hidden}
       data-level={s.level}
       data-sensor={s.name}
@@ -142,6 +142,17 @@ export function SensorPanel({
           autoPlay
           style={{ visibility: cursor === null ? "visible" : "hidden" }}
         />
+        {picture && (
+          <button
+            className="camera-open"
+            aria-label={"Enlarge " + s.name}
+            aria-haspopup="dialog"
+            onClick={(event) => picture(event.currentTarget)}
+          >
+            {s.simulated && <small>Simulated</small>}
+            <Maximize2 />
+          </button>
+        )}
         {cursor !== null && <canvas ref={replay} width="240" height="135" />}
         {cursor !== null && <span>{s.bridge ? "Live only" : "Replay"}</span>}
       </div>
