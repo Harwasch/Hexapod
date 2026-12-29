@@ -183,7 +183,7 @@ async def bench(
         if not vision.awake():
             # The worker's own order: the first keyframe wakes the GPU, the walk goes on.
             began = time.monotonic()
-            await vision.start(b)
+            await vision.start("bench", b)
             start_s = time.monotonic() - began + late
             busy_until, held = ms + start_s * 1000, True
             continue

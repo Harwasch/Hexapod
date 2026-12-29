@@ -38,7 +38,13 @@ class RoomDeployTests(unittest.TestCase):
         self.output = Path(folder.name) / "output"
         self.token = uuid4().hex
         self.enterContext(
-            patch.dict(os.environ, API_WRITE_TOKEN=self.token, GITHUB_OUTPUT=str(self.output))
+            patch.dict(
+                os.environ,
+                API_WRITE_TOKEN=self.token,
+                MODAL_TOKEN_ID="modal-id",
+                MODAL_TOKEN_SECRET="modal-secret",
+                GITHUB_OUTPUT=str(self.output),
+            )
         )
         self.enterContext(patch.object(deploy, "fly", self.fake))
 
@@ -128,10 +134,31 @@ class RoomDeployTests(unittest.TestCase):
         api = self.keys[deploy.API]
         key, secret = api["LIVEKIT_API_KEY"], api["LIVEKIT_API_SECRET"]
         self.assertEqual(self.keys[deploy.ROOM]["LIVEKIT_KEYS"], f"{key}: {secret}")
-        self.assertEqual(self.keys[deploy.SERVICES]["API_WRITE_TOKEN"], self.token)
-        self.assertNotIn(self.token, log.getvalue())
+        # Never the founder's own token: it doesn't reach a customer's or a visitor's scan.
+        services = self.keys[deploy.SERVICES]["API_WRITE_TOKEN"]
+        self.assertEqual(services, deploy.live_service_key(self.token))
+        self.assertNotEqual(services, self.token)
+        # Under the camera worker's own names: nothing else there may spend GPU time.
+        self.assertEqual(self.keys[deploy.SERVICES]["VISION_MODAL_TOKEN_ID"], "modal-id")
+        self.assertEqual(self.keys[deploy.SERVICES]["VISION_MODAL_TOKEN_SECRET"], "modal-secret")
+        self.assertNotIn("MODAL_TOKEN_ID", self.keys[deploy.SERVICES])
+        for value in (services, self.token, "modal-secret"):
+            self.assertNotIn(value, log.getvalue())
         for value in (key, secret):
             self.assertNotIn(value, log.getvalue())
+
+    def test_the_live_key_is_the_one_the_api_derives(self):
+        # apps/api/tests/test_scan_lockdown.py holds the same pair.
+        self.assertEqual(
+            deploy.live_service_key("t" * 40),
+            "eed32cc8d3ee625f7195ee22fd5b39e662db049e501e3275acc5c99415b3f1ba",
+        )
+
+    def test_no_deploy_without_the_gpu_login(self):
+        with patch.dict(os.environ, MODAL_TOKEN_SECRET=""), redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                deploy.provision("services")
+        self.assertNotIn(("secrets", "import"), self.calls)
 
     def test_services_does_not_allocate_or_rotate(self):
         kept = {"LIVE_SERVICES_FLY_TOKEN": "kept", "LIVE_ROOM_FLY_TOKEN": "kept"}

@@ -34,8 +34,9 @@ const MAX_SCAN_S = 600;
 const MAX_GUEST_S = 180;
 /** How long a moving phone shows what to do. */
 const GUIDE_S = 5;
-/** After Stop the server still has the last seconds to place. */
-const LINGER_MS = 20_000;
+/** After Stop the server still has the last seconds to place, or all of a short scan if its
+ * GPU was asleep. */
+const LINGER_MS = 45_000;
 /** A page left open lets go of the place, so nothing keeps running for it. */
 const IDLE_MS = 600_000;
 

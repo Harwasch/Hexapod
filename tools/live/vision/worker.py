@@ -67,9 +67,9 @@ SCAN_S = 12 * 60.0
 BUDGET_S = 5.0
 #: Tells such a page whether the GPU is up, so nobody walks before it is.
 READY_TOPIC = "vision"
-#: What a start waits for the GPU with: the walk's last 8 s, as long as buildup can still
-#: pair an estimate with its frame (tools/live/buildup).
-HOLD_MS = 8000
+#: What a start waits for the GPU with: the walk's last 20 s, as long as buildup can still
+#: pair an estimate with its frame (tools/live/buildup). About a cold GPU's start.
+HOLD_MS = 20_000
 
 #: How long a call waits when other people's scans have every GPU.
 BUSY_WAIT_S = 15.0
@@ -208,7 +208,20 @@ class Vision:
             destination_identities=["sensor:" + sid],
         )
 
-    async def start(self, b: Browser) -> None:
+    def work(self, sid: str, b: Browser) -> None:
+        """The next step for this camera, if one is due. What was seen before Stop is still
+        worked off after it: a short scan can be over before the GPU is up."""
+        if b.busy or (b.camera.scanning and not b.may_scan()):
+            return
+        if not self.awake():
+            if b.camera.scanning:
+                b.busy = True
+                asyncio.ensure_future(self.start(sid, b))
+        elif keys := b.next_window():
+            b.busy = True
+            asyncio.ensure_future(self.window(sid, b, keys))
+
+    async def start(self, sid: str, b: Browser) -> None:
         """Wake the GPU, then let the track go on from what the camera saw last."""
         try:
             await self.wake()
@@ -218,6 +231,8 @@ class Vision:
             b.pending.clear()
         finally:
             b.busy = False
+        if not b.camera.scanning:
+            self.work(sid, b)
 
     def packet(self, p: rtc.DataPacket) -> None:
         if not p.participant or not p.participant.identity.startswith("sensor:") or not p.topic:
@@ -269,14 +284,7 @@ class Vision:
                 pixels = decoded_rgb(yuv_planes(event.frame), b.color)
                 h, w = pixels.shape[:2]
                 b.pending.append(Key(stamp, jpeg(pixels, MODEL_SIDE), h > w, b.up()))
-                if b.busy or not b.may_scan():
-                    continue
-                if not self.awake():
-                    b.busy = True
-                    asyncio.ensure_future(self.start(b))
-                elif keys := b.next_window():
-                    b.busy = True
-                    asyncio.ensure_future(self.window(sid, b, keys))
+                self.work(sid, b)
         finally:
             pairing.report()
             await stream.aclose()
@@ -294,6 +302,8 @@ class Vision:
             logger.warning("Vision window failed (%s)", type(error).__name__)
         finally:
             b.busy = False
+        if not b.camera.scanning:
+            self.work(sid, b)
 
     async def place(self, sid: str, b: Browser, keys: list[Key], result: bytes) -> None:
         with np.load(io.BytesIO(result), allow_pickle=False) as out:
@@ -404,7 +414,11 @@ def modal_remote(scene: str) -> Callable[[], Awaitable[Remote]]:
         import modal
 
         app = os.getenv("VISION_MODAL_APP", "worldops-live-vision")
-        vision = modal.Cls.from_name(app, "Vision")()
+        # On the live services this worker alone has a Modal login (scene_room.py). Without
+        # one of its own it uses the machine's.
+        token = os.getenv("VISION_MODAL_TOKEN_ID"), os.getenv("VISION_MODAL_TOKEN_SECRET")
+        client = await modal.Client.from_credentials.aio(*token) if all(token) else None
+        vision = modal.Cls.from_name(app, "Vision", client=client)()
         budget, meter = Budget(scene), GpuMeter()
         # One call at a time from this room: a budget holds one reservation.
         turn = asyncio.Lock()

@@ -31,7 +31,7 @@ all three.
 | `API_PHONE_KEY_HASH`, `API_PHONE_APP_KEY_HASH`     | `fly.toml` and Fly secret, already set | yes    | The iPhone app's key                                                                     |
 | `FOUNDER_EMAILS`                                   | Fly secret                             | no     | A verified sign-in with one of these addresses is the founder                            |
 | `FOUNDER_PRINCIPAL_ID`                             | Fly secret                             | no     | The same, by account id                                                                  |
-| `API_SERVICE_KEYS`                                 | Fly secret                             | no     | Narrow keys for the live room, instead of `API_WRITE_TOKEN`                              |
+| `API_SERVICE_KEYS`                                 | Fly secret                             | no     | The live services' key, if not the one derived from `API_WRITE_TOKEN`                     |
 | `RETENTION_PURGE_EVERY_S`                          | `fly.toml`                             | no     | How often deleted customer places are erased. Default 6 h, 0 stops it                    |
 | `RETENTION_PURGE_FOUNDER`                          | `fly.toml`                             | no     | `true` also erases the founder's deleted places. Default off                             |
 | `CUSTOMER_MIN_AGE` and the other `CUSTOMER_*` caps | `fly.toml`                             | no     | Age 18, 200 new accounts, 10 builds and 20 scans a day, 25 places                        |

@@ -5,6 +5,7 @@ import base64
 import io
 import json
 from itertools import pairwise
+from unittest.mock import AsyncMock
 
 import cv2
 import numpy as np
@@ -381,10 +382,11 @@ def test_a_cold_gpu_start_holds_the_walk_then_works_it_off_in_close_steps() -> N
         return b""
 
     vision, b = Vision(FakeRoom(), remote), Browser()  # type: ignore[arg-type]
+    b.camera.scanning = True
     b.pending.append(Key(0, b"x", False, None))
     b.busy = True
     assert not vision.awake()
-    asyncio.run(vision.start(b))
+    asyncio.run(vision.start("abc", b))
     assert calls == [0] and vision.awake() and not b.busy
     newest = 330 * 66
     assert newest - b.pending[0].ms <= HOLD_MS
@@ -397,6 +399,36 @@ def test_a_cold_gpu_start_holds_the_walk_then_works_it_off_in_close_steps() -> N
     assert newest - placed[-1] < STEP * 330  # caught up
 
 
+def test_a_scan_over_before_the_gpu_is_up_is_still_worked_off() -> None:
+    from vision.worker import Browser
+
+    windows: list[int] = []
+
+    async def remote(jpegs: list[bytes], metric: bool) -> bytes:
+        if not jpegs:
+            b.camera.scanning = False  # Stop, while the GPU starts
+        else:
+            windows.append(len(jpegs))
+        return b""
+
+    vision, b = Vision(FakeRoom(), remote), Browser()  # type: ignore[arg-type]
+    vision.place = AsyncMock()  # type: ignore[method-assign]
+
+    async def run() -> None:
+        b.camera.scanning = True
+        b.pending.extend(Key(330 * i, b"x", False, None) for i in range(1, 40))
+        vision.work("abc", b)
+        for _ in range(50):
+            await asyncio.sleep(0)
+        # Nothing keeps going, and nothing wakes the GPU again, once it is worked off.
+        vision.replied = None
+        vision.work("abc", b)
+        assert not b.busy
+
+    asyncio.run(run())
+    assert len(windows) >= 3 and len(b.pending) < STEP
+
+
 def test_a_gpu_that_will_not_start_is_tried_again() -> None:
     from vision.worker import Browser
 
@@ -405,7 +437,7 @@ def test_a_gpu_that_will_not_start_is_tried_again() -> None:
 
     vision, b = Vision(FakeRoom(), remote), Browser()  # type: ignore[arg-type]
     b.busy = True
-    asyncio.run(vision.start(b))
+    asyncio.run(vision.start("abc", b))
     assert not vision.awake() and not b.busy
 
 

@@ -149,6 +149,8 @@ jobs:
     secrets:
       FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
       API_WRITE_TOKEN: ${{ secrets.API_WRITE_TOKEN }}
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
 
   # The two Modal apps behind customers' agent runs (docs/agent-customers.md § Putting it
   # live). Run it before the API deploy that applies the staged hash. It starts no build.

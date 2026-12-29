@@ -373,7 +373,7 @@ def restrict_phone_routes(request: Request, settings: SettingsDep) -> None:
     # entire household. The bridge endpoints still verify the stored digest.
     if request.method == "POST" and len(supplied) == _TAPO_BEARER_LENGTHS.get(path):
         return
-    if settings.api_service_keys or settings.agent_runner_key_sha256:
+    if settings.api_write_token or settings.api_service_keys or settings.agent_runner_key_sha256:
         # A live worker can send many writes per scan. A verified machine
         # credential is not a phone attempt. The gate still checks its scope.
         from app.api.gate import service_of

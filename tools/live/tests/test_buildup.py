@@ -390,7 +390,7 @@ def test_a_browser_frame_waits_for_its_late_estimate() -> None:
     )
     cam.keep(f.ms, f.k, kept_jpeg(planes, f.k, 0, cam.color))
     # The camera has moved on by the time the GPU answers.
-    for later in range(33, 7000, 33):
+    for later in range(33, 19_000, 33):
         cam.keep(f.ms + later, f.k, b"")
     depth = Packet("depth", f.ms, width=80, height=60, indices=tuple(f.depth.flat))
     for packet in (Packet("pose", f.ms, tuple(f.pose)), depth):
@@ -402,7 +402,7 @@ def test_a_browser_frame_waits_for_its_late_estimate() -> None:
     assert frame and frame.ms == f.ms and frame.estimated
     red = frame.rgb.reshape(-1, 3).mean(axis=0)
     assert red[0] > 240 and red[1] < 12 and red[2] < 12
-    cam.keep(f.ms + 8001, f.k, b"")
+    cam.keep(f.ms + 20_001, f.k, b"")
     assert cam.late(f.sensor, f.ms) is None  # memory stays bounded
 
 
@@ -421,12 +421,14 @@ def test_kept_frames_stay_bounded_when_the_clock_steps_back_or_scanning_stops() 
     cam = browser_camera(f)
     for i in range(1000):
         cam.keep(100_000 + i, f.k, b"")
-    assert len(cam.past) == 300
+    assert len(cam.past) == 600
     cam.keep(5000, f.k, b"")
     assert [kept[0] for kept in cam.past] == [5000]
+    # A short scan's estimates come after Stop, so its frames wait for them there.
     cam.update("budget", b'{"level":"Idle"}')
-    assert not cam.past
     cam.keep(5033, f.k, b"")  # still being compressed at the stop
+    assert [kept[0] for kept in cam.past] == [5000]
+    cam.update("budget", b'{"level":"Scan"}')
     assert not cam.past
 
 

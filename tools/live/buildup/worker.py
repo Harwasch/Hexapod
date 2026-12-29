@@ -104,10 +104,10 @@ def estimated_geometry(identity: str, data: bytes, roster: set[str]) -> tuple[st
 DEPTH_MS = 20
 POSE_MS = 60
 # A browser camera's estimated geometry lands seconds after its frame: up to a GPU
-# wait of backlog plus the wait itself (tools/live/vision). Its frames are kept this
+# start of about 20 s (HOLD_MS, tools/live/vision). Its frames are kept this
 # long, as 640 px JPEGs. No other sensor keeps any.
-PAST_MS = 8000
-PAST_FRAMES = 300  # 8 s at 30 fps is 240; bounds memory whatever the stamps say
+PAST_MS = 20_000
+PAST_FRAMES = 600  # 20 s at 30 fps, about 25 MB; bounds memory whatever the stamps say
 # Browser frames arrive upright (rotation 0), so no pose is needed to turn them.
 LEVEL = np.array([0, 0, 0, 0, 0, 0, 1], dtype=float)
 
@@ -173,9 +173,10 @@ class Camera:
             self.received = ms()
         elif topic == "budget":
             budget = json.loads(data)
-            self.scanning = budget["level"] == "Scan"
+            was, self.scanning = self.scanning, budget["level"] == "Scan"
             self.fixed = budget.get("fixed") is True
-            if not self.awaits_estimates or not self.scanning:
+            # Kept past Stop: a short scan's estimates come after it (tools/live/vision).
+            if not self.awaits_estimates or (self.scanning and not was):
                 self.past.clear()
             self.mesh_scanning = self.scanning if budget.get("pin") is None else None
 

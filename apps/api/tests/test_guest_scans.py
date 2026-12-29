@@ -13,6 +13,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.api import gate
+from app.api.v1 import scenes
 from app.config import get_settings
 from app.models import Capture, CaptureFile, Job
 from app.models.account import FOUNDER_ACCOUNT_ID, GUEST_ACCOUNT_ID, PlaceKey, UsageEvent
@@ -154,6 +156,28 @@ def test_the_one_code_opens_the_page_or_the_app(
     # The computer that drew the code still shows the scan; the browser key ended.
     assert stored.get(f"{ROOT}/{place}/snapshot", headers=guest).status_code == 200
     assert stored.get(f"{ROOT}/{place}/snapshot", headers=phone).status_code == 401
+
+
+def test_the_live_services_find_a_visitors_scan_with_no_key_set_up(
+    stored: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live on 2026-12-29 the services signed in with the founder's token, which cannot see a
+    visitor's place, so no builder ever joined and the quick 3D never came."""
+    assert gate.live_service_key("t" * 40) == (
+        "eed32cc8d3ee625f7195ee22fd5b39e662db049e501e3275acc5c99415b3f1ba"
+    )  # .github/scripts/test_scene_room.py holds the same pair
+    settings = get_settings()
+    monkeypatch.setattr(settings, "api_service_keys", None)
+    place, guest, _ = begin(stored)
+    sensor = stored.post(camera_path(place), headers=guest, json=DEVICE).json()["sensorId"]
+    present = [(uuid.UUID(place), uuid.UUID(sensor))]
+    stored.app.dependency_overrides[scenes.room_sensors] = lambda: present  # type: ignore[attr-defined]
+    assert settings.api_write_token
+    live = bearer(gate.live_service_key(settings.api_write_token))
+    assert stored.get(f"{ROOT}/active", headers=live).json() == [place]
+    assert stored.get(f"{ROOT}/{place}/sensors/{sensor}", headers=live).status_code == 200
+    assert stored.get(f"{ROOT}/active", headers=OPERATOR).json() == []
+    assert stored.get("/api/v1/captures", headers=live).status_code == 403
 
 
 def test_signing_up_makes_the_scan_theirs_and_starts_its_build_once(

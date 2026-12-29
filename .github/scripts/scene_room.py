@@ -1,5 +1,7 @@
 """Idempotent Fly bootstrap for scene-room.yml. No credential leaves this step."""
 
+import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -93,6 +95,28 @@ def relocate():
         print(f"Destroyed stopped services machine in {machine['region']}; deploy creates {region}")
 
 
+def live_service_key(write_token):
+    """What the live services sign in with: place routes only, but every owner's (the API's
+    app/api/gate.py derives the same). The write token is the founder's, and with it a
+    customer's or a visitor's scan would never get a builder."""
+    return hmac.new(write_token.encode(), b"worldops live services", hashlib.sha256).hexdigest()
+
+
+def vision_modal():
+    """The Modal login for finding a browser camera's positions (tools/live/vision). Named for
+    that one worker, so nothing else on the machine starts spending GPU time with it."""
+    pair = {
+        "VISION_MODAL_TOKEN_ID": os.environ.get("MODAL_TOKEN_ID"),
+        "VISION_MODAL_TOKEN_SECRET": os.environ.get("MODAL_TOKEN_SECRET"),
+    }
+    if not all(pair.values()):
+        if STAGE:
+            return {}
+        raise SystemExit("MODAL_TOKEN_ID and MODAL_TOKEN_SECRET required")
+    mask(*pair.values())
+    return pair
+
+
 def wake_tokens():
     """Give the API one token per live app that may start its machines, once each."""
     names = {row["name"] for row in rows("secrets", "list", "--app", API)}
@@ -156,9 +180,9 @@ def provision(target):
                     "Room already keyed but API credentials missing. See rollback."
                 )
     if target != "room" or bootstrap:
-        stage(
-            SERVICES, API_WRITE_TOKEN=os.environ["API_WRITE_TOKEN"], API_BASE_URL=BASE
-        )
+        key = live_service_key(os.environ["API_WRITE_TOKEN"])
+        mask(key)
+        stage(SERVICES, API_WRITE_TOKEN=key, API_BASE_URL=BASE, **vision_modal())
         wake_tokens()
         if target != "room":
             relocate()

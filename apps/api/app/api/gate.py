@@ -572,13 +572,23 @@ def _admit(request: Request, settings: Settings, db: Session) -> None:
     usage.admit_new_account(db, settings)
 
 
+def live_service_key(write_token: str) -> str:
+    """Kept equal to scene_room.py's by a test on each side."""
+    return hmac.new(write_token.encode(), b"worldops live services", hashlib.sha256).hexdigest()
+
+
 def service_keys(settings: Settings) -> dict[str, str]:
     """name -> sha256 hex, from API_SERVICE_KEYS="live=<sha256>,other=<sha256>", and the
-    cloud runner's own setting."""
+    cloud runner's own setting. Without a `live` one, the live services' key is derived from
+    the write token, as .github/scripts/scene_room.py does when it gives it to them: the write
+    token itself is the founder's and does not reach a customer's or visitor's place."""
     pairs = (
         item.split("=", 1) for item in (settings.api_service_keys or "").split(",") if "=" in item
     )
     keys = {name.strip(): digest.strip().lower() for name, digest in pairs}
+    if settings.api_write_token and "live" not in keys:
+        key = live_service_key(settings.api_write_token)
+        keys["live"] = hashlib.sha256(key.encode()).hexdigest()
     if settings.agent_runner_key_sha256:
         keys["agent-runner"] = settings.agent_runner_key_sha256.strip().lower()
     return keys
