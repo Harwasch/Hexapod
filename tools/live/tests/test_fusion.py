@@ -211,3 +211,24 @@ def test_reject_small_discontinuity_and_keep_static_plane():
     assert not ((xyz[:, 2] < -2.52) & (xyz[:, 2] > -2.63)).any()
     v.integrate(POSE, K, z)
     assert not v.dirty(1)
+
+
+def test_confidence_pinholes_do_not_erase_wall_or_bridge_edges():
+    from buildup.fusion import _trusted
+
+    depth = np.full((60, 80), 1800, np.uint16)
+    depth[10:50:4, 10:70:4] = 0
+    depth[20:30, 20:30] = 0
+    depth[:, 60:] = 2200
+    depth[10, 59] = 0
+    z = _trusted(depth, np.array(K) * [80, 60, 80, 60])
+    assert z[10, 10] > 0 and z[10, 11] > 0
+    assert not z[20:30, 20:30].any()
+    assert not z[10, 59] and not z[10, 60]
+
+
+def test_distant_sheet_does_not_publish():
+    v = Fusion()
+    for _ in range(4):
+        v.integrate(POSE, K, np.full((60, 80), 3800, np.uint16))
+    assert not v.dirty(1)
