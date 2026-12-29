@@ -32,3 +32,48 @@ def test_registered_depth_stays_axial_and_crop_preserves_distortion() -> None:
     world = lift_registered(uv, xyz[:, 2], pose)
     np.testing.assert_allclose(world, xyz + pose[:3], atol=1e-6)
     np.testing.assert_allclose(project_rgb(world, pose), uv - [0, 60], atol=1e-4)
+
+
+def test_fixed_lens_derivative_and_focal_limits() -> None:
+    from sim.lens_probe import Optics
+    from sim.tum_audit import CROP, D
+
+    points = np.array([[0.5, 0.3, 2.0], [-0.7, 0.5, 2.0]])
+    p = np.zeros(11)
+    fixed = Optics(CROP, D, "fixed")
+    _, jac = fixed.linearize(points, p, CROP)
+    assert not jac[:, 6:].any()
+    band = Optics(CROP, D, "band")
+    uv, jac = band.linearize(points, p, CROP)
+    p[6] = 1e-6
+    np.testing.assert_allclose(
+        jac[:, 6], ((band.project(points, p, CROP) - uv) / 1e-6).ravel(), rtol=1e-5
+    )
+    assert not jac[:, 7:].any()
+    assert band.inside(np.log(1.02)) and not band.inside(np.log(0.96))
+
+
+def test_wall_reproduces_strong_but_clipped_coarse_consensus() -> None:
+    from sim.lens_probe import wall_trial
+
+    result = wall_trial("free")
+    assert result["gate"] == "refineLens"
+    assert all(36 <= n <= 46 for n in result["coarse"][:3])
+    assert 55 <= result["coarse"][3] <= 70
+    assert result["clips"] == 8
+    assert not result["accepted"]
+
+
+def test_held_wall_does_not_turn_clipping_into_a_false_placement() -> None:
+    from sim.lens_probe import wall_trial
+
+    for mode in ("range", "fixed", "band"):
+        result = wall_trial(mode)
+        assert not result["accepted"]
+        assert result["pool"]
+        if mode == "fixed":
+            assert result["fx"] == 287
+            assert result["pool"][0][1] > 4
+            assert result["pool"][0][2] < 0.0025
+        if mode == "band":
+            assert 287 * 0.97 <= result["fx"] <= 287 * 1.03
