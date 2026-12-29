@@ -23,6 +23,29 @@ def rotated_lens(k: list[float]) -> list[float]:
     return [fy, fx, 1 - cy, cx]
 
 
+def crop_margin(width: int, height: int) -> int:
+    """Round both sides of the centred 9:16 field to native pixel boundaries."""
+    # On a half-pixel tie keep both boundary centres (the RGB crop rounds out).
+    margin = int(np.ceil((width - height * 9 / 16) / 2 - 0.5))
+    if margin < 0 or 2 * margin >= width:
+        raise ValueError("Expected a frame wide enough for a 9:16 centre crop")
+    return margin
+
+
+def upright_crop(image: np.ndarray) -> np.ndarray:
+    h, w = image.shape[:2]
+    left = crop_margin(w, h)
+    return image[:, left : w - left]
+
+
+def cropped_lens(k: list[float], width: int, height: int) -> list[float]:
+    """Preserve pixel focal lengths and move the principal point with the crop."""
+    left = crop_margin(width, height)
+    cols = width - 2 * left
+    fx, fy, cx, cy = k
+    return [fx * width / cols, fy, (cx * width - left) / cols, cy]
+
+
 def browser_lens(width: int, height: int) -> np.ndarray:
     """Plain browser's 66 degree default in capture/session.ts. Never feed it truth."""
     focal = max(width, height) / 2 / np.tan(np.deg2rad(33))
@@ -60,7 +83,9 @@ def voxels(points: np.ndarray) -> np.ndarray:
     return points[np.unique(keys, return_index=True)[1]]
 
 
-def reference(folder: Path, truth: dict[int, np.ndarray], portrait: bool) -> np.ndarray:
+def reference(
+    folder: Path, truth: dict[int, np.ndarray], portrait: bool, upright: bool = False
+) -> np.ndarray:
     k = json.loads((folder / "lens.json").read_text())["k"]
     if portrait:
         k = rotated_lens(k)
@@ -77,7 +102,11 @@ def reference(folder: Path, truth: dict[int, np.ndarray], portrait: bool) -> np.
             raise ValueError(f"Missing depth at {stamp}")
         if portrait:
             d = np.rot90(d, -1)
-        frame = Frame("lidar", stamp, np.array(pose7(truth[stamp])), np.array(k), d, np.empty(0))
+        lens = k
+        if upright:
+            lens = cropped_lens(k, d.shape[1], d.shape[0])
+            d = upright_crop(d)
+        frame = Frame("lidar", stamp, np.array(pose7(truth[stamp])), np.array(lens), d, np.empty(0))
         clouds.append(samples(frame, False))
         last = stamp
     return voxels(np.concatenate(clouds))
@@ -129,6 +158,7 @@ def surface(
     portrait: bool,
     path: Path,
     mesh: np.ndarray | None = None,
+    upright: bool = False,
 ) -> dict[str, object]:
     """Remove only the free yaw and origin using matched camera poses, never ICP."""
     shared = sorted(truth.keys() & poses.keys())
@@ -144,7 +174,7 @@ def surface(
         points = np.column_stack((mesh, np.zeros_like(mesh)))
     points[:, :3] = points[:, :3] @ rot.T + offset
     points = voxels(points)
-    ref = reference(folder, truth, portrait)
+    ref = reference(folder, truth, portrait, upright)
     if mesh is not None:
         points[:, 3:] = height_colors(points, ref)
     path.mkdir(parents=True, exist_ok=True)
