@@ -8,7 +8,7 @@ import { reel } from "./reel.js";
 const CODE = import.meta.glob(["./places/*.js", "!./places/factory.js"]);
 
 const NAME = "Earthling",
-  APP = "Earthling Ontogram"; // the company and the app: change them here and in the page title
+  APP = "Ontogram"; // the company and the app: change them here and in the page title
 const {
   Engine,
   Orbit,
@@ -43,11 +43,9 @@ const calm = matchMedia("(prefers-reduced-motion: reduce)").matches,
 all("[data-name]").forEach((e) => {
   e.textContent = NAME;
 });
-// the last word of the app's name has a line drawn under it
+// the app's name has a line drawn under it, which stays
 all("[data-app]").forEach((e) => {
-  const cut = APP.lastIndexOf(" ") + 1;
-  e.firstChild.data = APP.slice(0, cut);
-  e.querySelector("em").firstChild.data = APP.slice(cut);
+  e.firstChild.data = APP;
 });
 
 // every place, in the order of the line at the top
