@@ -183,6 +183,22 @@ let flying = null,
   shared = null; // people, pets and robots: the same in every place
 function load(name) {
   if (wait[name] || !E) return wait[name];
+  const p = fetching(name);
+  // A file that didn't come, as on a bad connection, is asked for again a little later.
+  p.catch((e) => {
+    console.warn(e);
+    setTimeout(() => {
+      if (wait[name] !== p) return;
+      delete wait[name];
+      if (!kit) shared = null;
+      if (!air) flying = null;
+      if (!sens) sensing = null;
+      views.forEach((v) => v.on && v.need && v.need.includes(name) && load(name));
+    }, 3000);
+  });
+  return p;
+}
+function fetching(name) {
   const w = W,
     still = (f) => (x) => {
       if (w === W) f(x);
@@ -403,13 +419,14 @@ const choose = (h) => {
 };
 const hero = view("c-hero", ["dec", "drone"], (v, w, h, dt) => {
   if (!v.need.every(ready)) return;
-  if (!wait.bots) {
-    load("bots");
-    load("eve");
-    load("sim");
-  }
+  // What the next two need. Asked for each by itself: other pictures on the page load some of them too.
+  ["bots", "eve", "sim"].forEach(load);
   if (!E.states.simH && ready("sim")) copy("sim", "simH");
-  const all3 = ready("bots") && ready("eve") && ready("simH"),
+  const can = [
+      way === "drone" || ready("bots"),
+      ready("bots") && ready("eve"),
+      ready("bots") && ready("simH"),
+    ],
     o = v.orbit;
   o.step(dt);
   v.cam = o.cam(
@@ -429,7 +446,7 @@ const hero = view("c-hero", ["dec", "drone"], (v, w, h, dt) => {
   }
   v.at += dt;
   const go = v.next;
-  if (go != null && (all3 || (go === 0 && v.act === 0 && ready("bots")))) {
+  if (go != null && can[go]) {
     v.next = null;
     act(v, go);
   }
@@ -452,7 +469,7 @@ const hero = view("c-hero", ["dec", "drone"], (v, w, h, dt) => {
     if (old && v.prev === 0 && last) last.draw(v.cam, 1 - smooth(v.at / 0.5));
     fly.draw(v.cam, k);
     p = fly.part;
-    if (fly.over > 1.7 && all3 && !calm && v.next == null) v.next = 1;
+    if (fly.over > 1.7 && !calm && v.next == null) v.next = 1;
   } else if (v.act === 1) {
     if (calm) {
       twinH.t = 6;
@@ -501,6 +518,8 @@ anew.push(() => {
 chap.forEach((b, i) => {
   b.onclick = () => {
     hero.next = i;
+    // Shown at once, also while it is still on its way.
+    chap.forEach((c) => c.setAttribute("aria-pressed", c === b));
   };
 });
 ways.forEach((b) => {
