@@ -16,6 +16,7 @@ from app.api.v1 import (
     browser_camera,
     browser_pairing,
     captures,
+    draw,
     imagery,
     ion,
     jobs,
@@ -125,6 +126,7 @@ api_v1.include_router(ask.router)
 
 api_v1.include_router(property_router)
 api_v1.include_router(scenes.router)
+api_v1.include_router(draw.router)
 api_v1.include_router(tapo.router)
 api_v1.include_router(scene_library.router)
 api_v1.include_router(modeling.router)

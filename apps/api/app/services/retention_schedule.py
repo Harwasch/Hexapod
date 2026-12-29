@@ -23,7 +23,8 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.models.account import FOUNDER_ACCOUNT_ID
-from app.services import captures, full_delete, guest_scans, place_retention, worker_wake
+from app.models.base import utcnow
+from app.services import captures, draw, full_delete, guest_scans, place_retention, worker_wake
 from app.storage import ObjectStorage, get_public_storage
 from app.storage.factory import get_storage
 
@@ -62,6 +63,7 @@ def sweep(
     if not write:
         db.rollback()
         return counts
+    draw.expire(db, utcnow())
     counts["liveRounds"] = full_delete.purge_rounds(db, buckets)
     db.commit()
     if counts.get("waiting") or counts.get("builds"):

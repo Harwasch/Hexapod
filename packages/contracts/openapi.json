@@ -8245,6 +8245,658 @@
         "title": "DoneEvent",
         "type": "object"
       },
+      "DrawCamera": {
+        "additionalProperties": false,
+        "description": "OpenGL camera-to-place xyz metres, XYZW. Top-left pixel centre (.5, .5).",
+        "properties": {
+          "cx": {
+            "title": "Cx",
+            "type": "number"
+          },
+          "cy": {
+            "title": "Cy",
+            "type": "number"
+          },
+          "fx": {
+            "exclusiveMinimum": 0.0,
+            "title": "Fx",
+            "type": "number"
+          },
+          "fy": {
+            "exclusiveMinimum": 0.0,
+            "title": "Fy",
+            "type": "number"
+          },
+          "height": {
+            "const": 720,
+            "title": "Height",
+            "type": "integer"
+          },
+          "pose": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 7,
+            "minItems": 7,
+            "title": "Pose",
+            "type": "array"
+          },
+          "width": {
+            "const": 1280,
+            "title": "Width",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pose",
+          "width",
+          "height",
+          "fx",
+          "fy",
+          "cx",
+          "cy"
+        ],
+        "title": "DrawCamera",
+        "type": "object"
+      },
+      "DrawClaim": {
+        "additionalProperties": false,
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/DrawJob"
+          },
+          "lease": {
+            "format": "uuid",
+            "title": "Lease",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease",
+          "job"
+        ],
+        "title": "DrawClaim",
+        "type": "object"
+      },
+      "DrawFail": {
+        "additionalProperties": false,
+        "properties": {
+          "billed": {
+            "title": "Billed",
+            "type": "boolean"
+          },
+          "costUsd": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Costusd"
+          },
+          "errorCode": {
+            "enum": [
+              "no_context",
+              "no_guide",
+              "no_frame",
+              "unplaced",
+              "invalid_bundle",
+              "over_limit",
+              "unavailable",
+              "rejected",
+              "provider_error",
+              "invalid_output",
+              "timeout",
+              "internal"
+            ],
+            "title": "Errorcode",
+            "type": "string"
+          },
+          "lease": {
+            "format": "uuid",
+            "title": "Lease",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease",
+          "errorCode",
+          "billed"
+        ],
+        "title": "DrawFail",
+        "type": "object"
+      },
+      "DrawFinish": {
+        "additionalProperties": false,
+        "properties": {
+          "costUsd": {
+            "minimum": 0.0,
+            "title": "Costusd",
+            "type": "number"
+          },
+          "lease": {
+            "format": "uuid",
+            "title": "Lease",
+            "type": "string"
+          },
+          "modelVersion": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Modelversion",
+            "type": "string"
+          },
+          "picture": {
+            "description": "Base64 PNG or JPEG at 1280x720",
+            "maxLength": 8388608,
+            "minLength": 1,
+            "title": "Picture",
+            "type": "string"
+          },
+          "realPhoto": {
+            "anyOf": [
+              {
+                "description": "Base64 PNG or JPEG at 1280x720",
+                "maxLength": 8388608,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Realphoto"
+          },
+          "seconds": {
+            "minimum": 0.0,
+            "title": "Seconds",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lease",
+          "picture",
+          "seconds",
+          "costUsd",
+          "modelVersion"
+        ],
+        "title": "DrawFinish",
+        "type": "object"
+      },
+      "DrawJob": {
+        "additionalProperties": false,
+        "properties": {
+          "camera": {
+            "$ref": "#/components/schemas/DrawCamera"
+          },
+          "costUsd": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Costusd"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "deadline": {
+            "format": "date-time",
+            "title": "Deadline",
+            "type": "string"
+          },
+          "errorCode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_context",
+                  "no_guide",
+                  "no_frame",
+                  "unplaced",
+                  "invalid_bundle",
+                  "over_limit",
+                  "unavailable",
+                  "rejected",
+                  "provider_error",
+                  "invalid_output",
+                  "timeout",
+                  "internal"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Errorcode"
+          },
+          "finishedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finishedat"
+          },
+          "hiddenSensorId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hiddensensorid"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "instant": {
+            "description": "Common instant in UTC Unix milliseconds",
+            "title": "Instant",
+            "type": "integer"
+          },
+          "model": {
+            "enum": [
+              "atlas",
+              "worldverse"
+            ],
+            "title": "Model",
+            "type": "string"
+          },
+          "modelVersion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modelversion"
+          },
+          "pictureUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pictureurl"
+          },
+          "realPhotoOffsetMs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Realphotooffsetms"
+          },
+          "realPhotoUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Realphotourl"
+          },
+          "reservedUsd": {
+            "minimum": 0.0,
+            "title": "Reservedusd",
+            "type": "number"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "enum": [
+                  "good",
+                  "bad"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seconds"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/DrawSkipped"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
+          "stage": {
+            "enum": [
+              "queued",
+              "collecting",
+              "preparing",
+              "drawing",
+              "saving",
+              "done",
+              "failed"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
+          "startedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Startedat"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "collecting",
+              "drawing",
+              "done",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "score",
+          "id",
+          "status",
+          "stage",
+          "camera",
+          "model",
+          "hiddenSensorId",
+          "instant",
+          "createdAt",
+          "startedAt",
+          "deadline",
+          "finishedAt",
+          "reservedUsd",
+          "costUsd",
+          "seconds",
+          "modelVersion",
+          "errorCode",
+          "skipped",
+          "pictureUrl",
+          "realPhotoUrl",
+          "realPhotoOffsetMs"
+        ],
+        "title": "DrawJob",
+        "type": "object"
+      },
+      "DrawProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "estimateUsd": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimateusd"
+          },
+          "lease": {
+            "format": "uuid",
+            "title": "Lease",
+            "type": "string"
+          },
+          "realPhotoOffsetMs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Realphotooffsetms"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/DrawSkipped"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
+          "stage": {
+            "enum": [
+              "preparing",
+              "drawing",
+              "saving"
+            ],
+            "title": "Stage",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease",
+          "stage"
+        ],
+        "title": "DrawProgress",
+        "type": "object"
+      },
+      "DrawRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "camera": {
+            "$ref": "#/components/schemas/DrawCamera"
+          },
+          "hiddenSensorId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hiddensensorid"
+          },
+          "idempotencyKey": {
+            "format": "uuid",
+            "title": "Idempotencykey",
+            "type": "string"
+          },
+          "model": {
+            "enum": [
+              "atlas",
+              "worldverse"
+            ],
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "camera",
+          "model",
+          "idempotencyKey"
+        ],
+        "title": "DrawRequest",
+        "type": "object"
+      },
+      "DrawScore": {
+        "additionalProperties": false,
+        "properties": {
+          "score": {
+            "anyOf": [
+              {
+                "enum": [
+                  "good",
+                  "bad"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          }
+        },
+        "required": [
+          "score"
+        ],
+        "title": "DrawScore",
+        "type": "object"
+      },
+      "DrawSensor": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "simulated": {
+            "title": "Simulated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "simulated"
+        ],
+        "title": "DrawSensor",
+        "type": "object"
+      },
+      "DrawSkipped": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "enum": [
+              "unplaced",
+              "stale",
+              "no_frame",
+              "blurry",
+              "hidden",
+              "over_limit"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "sensorId": {
+            "format": "uuid",
+            "title": "Sensorid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sensorId",
+          "reason"
+        ],
+        "title": "DrawSkipped",
+        "type": "object"
+      },
+      "DrawStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "dailyLimitUsd": {
+            "minimum": 0.0,
+            "title": "Dailylimitusd",
+            "type": "number"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "models": {
+            "items": {
+              "enum": [
+                "atlas",
+                "worldverse"
+              ],
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "remainingUsd": {
+            "minimum": 0.0,
+            "title": "Remainingusd",
+            "type": "number"
+          },
+          "requestLimitUsd": {
+            "minimum": 0.0,
+            "title": "Requestlimitusd",
+            "type": "number"
+          },
+          "resetsAt": {
+            "format": "date-time",
+            "title": "Resetsat",
+            "type": "string"
+          },
+          "sensors": {
+            "items": {
+              "$ref": "#/components/schemas/DrawSensor"
+            },
+            "title": "Sensors",
+            "type": "array"
+          }
+        },
+        "required": [
+          "enabled",
+          "models",
+          "requestLimitUsd",
+          "dailyLimitUsd",
+          "remainingUsd",
+          "resetsAt",
+          "sensors"
+        ],
+        "title": "DrawStatus",
+        "type": "object"
+      },
       "EcologyRequest": {
         "additionalProperties": false,
         "properties": {
@@ -61730,6 +62382,1010 @@
         "summary": "Chunks",
         "tags": [
           "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/draw": {
+      "post": {
+        "operationId": "request_draw_api_v1_scenes__scene_id__draw_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DrawRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DrawJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Request Draw",
+        "tags": [
+          "draw"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/draw/claim": {
+      "post": {
+        "operationId": "claim_draw_api_v1_scenes__scene_id__draw_claim_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/DrawClaim"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Claim Draw Api V1 Scenes  Scene Id  Draw Claim Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Claim Draw",
+        "tags": [
+          "draw"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/draw/jobs": {
+      "get": {
+        "operationId": "list_draws_api_v1_scenes__scene_id__draw_jobs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DrawJob"
+                  },
+                  "title": "Response List Draws Api V1 Scenes  Scene Id  Draw Jobs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "List Draws",
+        "tags": [
+          "draw"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/draw/jobs/{draw_id}": {
+      "get": {
+        "operationId": "get_draw_api_v1_scenes__scene_id__draw_jobs__draw_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draw_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Draw Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DrawJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Get Draw",
+        "tags": [
+          "draw"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/draw/jobs/{draw_id}/fail": {
+      "post": {
+        "operationId": "fail_draw_api_v1_scenes__scene_id__draw_jobs__draw_id__fail_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draw_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Draw Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DrawFail"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DrawJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Fail Draw",
+        "tags": [
+          "draw"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/draw/jobs/{draw_id}/finish": {
+      "post": {
+        "operationId": "finish_draw_api_v1_scenes__scene_id__draw_jobs__draw_id__finish_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draw_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Draw Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DrawFinish"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DrawJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Finish Draw",
+        "tags": [
+          "draw"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/draw/jobs/{draw_id}/picture": {
+      "get": {
+        "operationId": "draw_picture_api_v1_scenes__scene_id__draw_jobs__draw_id__picture_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draw_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Draw Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Draw Picture",
+        "tags": [
+          "draw"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/draw/jobs/{draw_id}/progress": {
+      "post": {
+        "operationId": "draw_progress_api_v1_scenes__scene_id__draw_jobs__draw_id__progress_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draw_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Draw Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DrawProgress"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DrawJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Draw Progress",
+        "tags": [
+          "draw"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/draw/jobs/{draw_id}/real-photo": {
+      "get": {
+        "operationId": "draw_real_photo_api_v1_scenes__scene_id__draw_jobs__draw_id__real_photo_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draw_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Draw Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Draw Real Photo",
+        "tags": [
+          "draw"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/draw/jobs/{draw_id}/score": {
+      "put": {
+        "operationId": "score_draw_api_v1_scenes__scene_id__draw_jobs__draw_id__score_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draw_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Draw Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DrawScore"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DrawJob"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Score Draw",
+        "tags": [
+          "draw"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/draw/status": {
+      "get": {
+        "operationId": "draw_status_api_v1_scenes__scene_id__draw_status_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DrawStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Draw Status",
+        "tags": [
+          "draw"
         ]
       }
     },

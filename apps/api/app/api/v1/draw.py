@@ -1,0 +1,218 @@
+"""Founder draw requests and the room worker's single-use lease."""
+
+from typing import Any
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, Request, Response
+from sqlalchemy import select
+
+from app.api.deps import DbSession, RequireWriteToken, SettingsDep, Storage
+from app.api.gate import caller_of
+from app.api.v1.scenes import deleted_sensors, scene, sensor
+from app.models.account import FOUNDER_ACCOUNT_ID
+from app.models.base import utcnow
+from app.models.draw import DrawView
+from app.models.scene import Calibration, Sensor
+from app.schemas import draw as s
+from app.services import alert_spend, draw
+from app.services.errors import ConflictError, ForbiddenError, NotFoundError
+
+
+def enabled(scene_id: UUID, settings: SettingsDep, db: DbSession, response: Response) -> None:
+    response.headers["Cache-Control"] = "private, no-store"
+    if settings.draw_view != "owner" or scene(db, scene_id).owner_id != FOUNDER_ACCOUNT_ID:
+        raise NotFoundError("draw", scene_id)
+
+
+def founder(request: Request) -> None:
+    caller = caller_of(request)
+    if caller.kind not in ("operator", "customer") or caller.owner_id != FOUNDER_ACCOUNT_ID:
+        raise ForbiddenError("Founder only")
+
+
+def live(request: Request) -> None:
+    if caller_of(request).service != "live":
+        raise ForbiddenError("Room worker required")
+
+
+router = APIRouter(
+    prefix="/scenes/{scene_id}/draw",
+    tags=["draw"],
+    dependencies=[Depends(enabled), RequireWriteToken],
+)
+owner = [Depends(founder)]
+worker = [Depends(live)]
+one = "/jobs/{draw_id}"
+
+
+def find(db: DbSession, scene_id: UUID, draw_id: UUID, *, lock: bool = False) -> DrawView:
+    stmt = select(DrawView).where(DrawView.id == draw_id, DrawView.scene_id == scene_id)
+    row = db.scalar(stmt.with_for_update() if lock else stmt)
+    if not row:
+        raise NotFoundError("draw", draw_id)
+    return row
+
+
+def leased(db: DbSession, scene_id: UUID, draw_id: UUID, lease: UUID) -> DrawView:
+    row = find(db, scene_id, draw_id, lock=True)
+    if (
+        row.status not in ("collecting", "drawing")
+        or row.lease != lease
+        or row.deadline <= utcnow()
+    ):
+        raise ConflictError("Inactive draw lease", code="lease_lost")
+    return row
+
+
+@router.get("/status", dependencies=owner)
+def draw_status(scene_id: UUID, settings: SettingsDep, db: DbSession) -> s.DrawStatus:
+    now = utcnow()
+    sensors = db.execute(
+        select(Sensor, Calibration)
+        .join(
+            Calibration,
+            (Calibration.sensor_id == Sensor.id)
+            & (Calibration.version == Sensor.calibration_version),
+        )
+        .where(
+            Sensor.scene_id == scene_id,
+            ~Sensor.retired,
+            Sensor.id.not_in(deleted_sensors(scene_id)),
+        )
+        .order_by(Sensor.name, Sensor.id)
+    )
+    return s.DrawStatus(
+        enabled=True,
+        models=list(settings.draw_models),
+        request_limit_usd=settings.draw_request_cap_cents / 100,
+        daily_limit_usd=settings.draw_daily_cap_cents / 100,
+        remaining_usd=draw.remaining(db, settings, now) / draw.USD,
+        resets_at=alert_spend.renews(now),
+        sensors=[s.DrawSensor.model_validate(row) for row, cal in sensors if draw.pinhole(cal)],
+    )
+
+
+@router.post("", dependencies=owner, status_code=202)
+def request_draw(
+    scene_id: UUID, value: s.DrawRequest, settings: SettingsDep, db: DbSession
+) -> s.DrawJob:
+    row = draw.reserve(db, settings, scene_id, value)
+    db.commit()
+    return draw.job(row)
+
+
+@router.get("/jobs", dependencies=owner)
+def list_draws(scene_id: UUID, db: DbSession) -> list[s.DrawJob]:
+    draw.expire(db, utcnow(), scene_id)
+    db.commit()
+    rows = db.scalars(
+        select(DrawView).where(DrawView.scene_id == scene_id).order_by(DrawView.created_at.desc())
+    )
+    return [draw.job(row) for row in rows]
+
+
+@router.get(one, dependencies=owner)
+def get_draw(scene_id: UUID, draw_id: UUID, db: DbSession) -> s.DrawJob:
+    draw.expire(db, utcnow(), scene_id)
+    db.commit()
+    return draw.job(find(db, scene_id, draw_id))
+
+
+@router.put(one + "/score", dependencies=owner)
+def score_draw(scene_id: UUID, draw_id: UUID, value: s.DrawScore, db: DbSession) -> s.DrawJob:
+    row = find(db, scene_id, draw_id, lock=True)
+    if row.status != "done":
+        raise ConflictError("No picture to score")
+    row.score = value.score
+    db.commit()
+    return draw.job(row)
+
+
+def pixels(row: DrawView, storage: Storage, kind: str) -> Response:
+    if row.status != "done" or (kind == "real-photo" and row.real_photo_offset_ms is None):
+        raise NotFoundError(kind, row.id)
+    data = storage.get_object(draw.key(row, kind))
+    return Response(
+        content=data,
+        media_type=draw.media(data),
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+images: dict[int | str, dict[str, Any]] = {
+    200: {
+        "content": {
+            mime: {"schema": {"type": "string", "format": "binary"}}
+            for mime in ("image/png", "image/jpeg")
+        }
+    }
+}
+
+
+@router.get(one + "/picture", dependencies=owner, response_class=Response, responses=images)
+def draw_picture(scene_id: UUID, draw_id: UUID, db: DbSession, storage: Storage) -> Response:
+    return pixels(find(db, scene_id, draw_id), storage, "picture")
+
+
+@router.get(one + "/real-photo", dependencies=owner, response_class=Response, responses=images)
+def draw_real_photo(scene_id: UUID, draw_id: UUID, db: DbSession, storage: Storage) -> Response:
+    return pixels(find(db, scene_id, draw_id), storage, "real-photo")
+
+
+@router.post("/claim", dependencies=worker)
+def claim_draw(scene_id: UUID, db: DbSession) -> s.DrawClaim | None:
+    now = utcnow()
+    draw.expire(db, now, scene_id)
+    row = db.scalar(
+        select(DrawView)
+        .where(DrawView.scene_id == scene_id, DrawView.status == "queued")
+        .order_by(DrawView.created_at)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+    )
+    if row is None:
+        db.commit()
+        return None
+    row.lease = uuid4()
+    row.status = row.stage = "collecting"
+    row.started_at = now
+    db.commit()
+    return s.DrawClaim(lease=row.lease, job=draw.job(row))
+
+
+@router.post(one + "/progress", dependencies=worker)
+def draw_progress(
+    scene_id: UUID,
+    draw_id: UUID,
+    value: s.DrawProgress,
+    db: DbSession,
+    settings: SettingsDep,
+    storage: Storage,
+) -> s.DrawJob:
+    row = leased(db, scene_id, draw_id, value.lease)
+    if value.stage == "drawing" and not storage.available:
+        raise ConflictError("Picture storage unavailable", code="unavailable")
+    sensor_id = row.request["hidden_sensor_id"]
+    hidden = sensor(db, scene_id, UUID(sensor_id)) if sensor_id else None
+    draw.progress(db, settings, row, value, hidden)
+    db.commit()
+    return draw.job(row)
+
+
+@router.post(one + "/finish", dependencies=worker)
+def finish_draw(
+    scene_id: UUID, draw_id: UUID, value: s.DrawFinish, db: DbSession, storage: Storage
+) -> s.DrawJob:
+    scene(db, scene_id, lock=True)
+    row = leased(db, scene_id, draw_id, value.lease)
+    draw.finish(row, value, storage)
+    db.commit()
+    return draw.job(row)
+
+
+@router.post(one + "/fail", dependencies=worker)
+def fail_draw(scene_id: UUID, draw_id: UUID, value: s.DrawFail, db: DbSession) -> s.DrawJob:
+    row = leased(db, scene_id, draw_id, value.lease)
+    draw.fail(row, value)
+    db.commit()
+    return draw.job(row)

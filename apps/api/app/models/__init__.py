@@ -16,6 +16,7 @@ from app.models.base import Base
 from app.models.bookmark import CameraBookmark
 from app.models.capture import BundleSegment, Capture, CaptureDevice, CaptureFile
 from app.models.check_target import SiteCheckTarget
+from app.models.draw import DrawView
 from app.models.enums import (
     ArtifactKind,
     AssetProvider,
@@ -109,6 +110,7 @@ __all__ = [
     "CaptureStatus",
     "CheckTargetRole",
     "DeletionReceipt",
+    "DrawView",
     "Epoch",
     "EpochJoinMethod",
     "EpochMap",

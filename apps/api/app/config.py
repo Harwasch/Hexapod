@@ -122,6 +122,20 @@ class Settings(BaseSettings):
     # off, owner (the founder's places only, marked as a test version) or on for everyone.
     # Not on until its estimated positions are shown accurate on more than one real scan.
     browser_camera: Literal["off", "owner", "on"] = "off"
+    # Drawing is opt-in. List only models served by the live worker, comma separated.
+    draw_view: Literal["off", "owner"] = "off"
+    draw_models: tuple[Literal["atlas", "worldverse"], ...] = ()
+    draw_request_cap_cents: int = Field(default=0, ge=0)
+    draw_daily_cap_cents: int = Field(default=0, ge=0)
+    draw_timeout_seconds: int = Field(default=600, gt=0, le=86400)
+
+    @field_validator("draw_models", mode="before")
+    @classmethod
+    def draw_model_list(cls, value: object) -> object:
+        if isinstance(value, str):
+            return tuple(dict.fromkeys(v.strip() for v in value.split(",") if v.strip()))
+        return value
+
     # Lets a visitor scan before signing up (/scan, app/services/guest_scans.py), and how many
     # such scans may use the live GPU in 24 h: about $0.05 to $0.10 each (estimated).
     guest_scans: bool = False
