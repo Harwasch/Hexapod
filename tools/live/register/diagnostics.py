@@ -23,6 +23,7 @@ class Trace:
     def __init__(self, frames: int):
         self.frames = frames
         self.steps: list[dict] = []
+        self.ordinals: list[int] = []
         self.token: Token
 
     def __enter__(self) -> Self:
@@ -40,7 +41,19 @@ class Trace:
             if result.get("registration") == "registered"
             else _REASONS.get(result.get("reason") or "", "error")
         )
-        return {"frames": self.frames, "decision": decision, "steps": list(self.steps)}
+        # The solver indexes only usable views. Report scan ordinals even
+        # when some retrieved photos have no valid depth or descriptors.
+        steps = []
+        for step in self.steps:
+            values = step["values"]
+            view = int(values.get("view", -1))
+            if step["gate"] != "scan" and 0 <= view < len(self.ordinals):
+                step = {
+                    "gate": step["gate"],
+                    "values": dict(values, view=float(self.ordinals[view])),
+                }
+            steps.append(step)
+        return {"frames": self.frames, "decision": decision, "steps": steps}
 
 
 def record(gate: str, **values: float) -> None:
@@ -49,7 +62,34 @@ def record(gate: str, **values: float) -> None:
         return
     # Keep the final decision even if future solvers add more trials.
     if len(steps) >= 128:
-        steps.pop()
+        # Preserve the shortlist, per-photo counts and strongest focal
+        # trial per view even when every seed reaches refinement.
+        best: dict[float, int] = {}
+        discard = None
+        for i, step in enumerate(steps):
+            if step["gate"] != "coarse":
+                continue
+            v = step["values"]
+            view = v.get("view", -1)
+            if view in best:
+                previous = best[view]
+                discard = (
+                    i
+                    if v.get("inliers", 0) <= steps[previous]["values"].get("inliers", 0)
+                    else previous
+                )
+                break
+            best[view] = i
+        if discard is None:
+            discard = next(
+                (
+                    i
+                    for i, step in enumerate(steps)
+                    if step["gate"] not in ("scan", "texture", "photo", "coarse")
+                ),
+                1,
+            )
+        steps.pop(discard)
     steps.append(
         {
             "gate": gate,

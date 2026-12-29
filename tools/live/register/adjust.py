@@ -38,6 +38,8 @@ def bundle(
     k: np.ndarray,
     initial: np.ndarray,
     centre_sigma: float,
+    *,
+    strict: bool = False,
 ) -> np.ndarray | None:
     """Robust Gauss-Newton with small nuisance corrections per phone view.
 
@@ -94,9 +96,15 @@ def bundle(
     centre_j = np.column_stack((-(params[3:6] @ dr.reshape(3, 3, 3)).T, -r.T))
     try:
         cov = centre_j @ np.linalg.inv(normal)[:6, :6] @ centre_j.T
+        # For wide mounts reserve three local standard deviations within 2 cm.
+        limit = 0.02 / 3 if strict else 0.02
         variance = np.linalg.eigvalsh(cov)[-1]
-        record("bundleSpread", sigmaM=float(np.sqrt(max(0, variance))))
-        if variance > 0.02**2:
+        record(
+            "bundleSpread",
+            sigmaM=float(np.sqrt(max(0, variance))),
+            success=int(variance <= limit**2),
+        )
+        if variance > limit**2:
             return None
     except np.linalg.LinAlgError:
         record("bundleSingular")
