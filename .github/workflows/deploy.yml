@@ -457,8 +457,14 @@ jobs:
         run: |
           site=https://home.twin-web-f57.pages.dev
           want=$(cd "$RUNNER_TEMP/home" && ls assets/index-*.js)
-          for i in $(seq 12); do curl -sf "$site/" | grep -q "$want" && break; sleep 10; done
-          curl -sf "$site/" | grep -q "$want" || { echo "::error::$site does not serve this build"; exit 1; }
+          # For a minute some of Cloudflare's servers still hand out the build before, so one good read isn't enough.
+          ok=0
+          for i in $(seq 40); do
+            if curl -sf "$site/" | grep -q "$want"; then ok=$((ok + 1)); else ok=0; fi
+            [ $ok -ge 5 ] && break
+            sleep 4
+          done
+          [ $ok -ge 5 ] || { echo "::error::$site does not serve this build"; exit 1; }
           curl -sfI "$site/" | grep -i '^x-robots-tag: noindex'
           mesh=$(cd "$RUNNER_TEMP/home" && ls assets/*.mesh | head -1)
           curl -sf "$site/$mesh" | cmp - "$RUNNER_TEMP/home/$mesh"
