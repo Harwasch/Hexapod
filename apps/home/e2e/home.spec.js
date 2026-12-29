@@ -57,6 +57,7 @@ test("draws every section and never scrolls sideways", async ({ page }) => {
 
 test("fills a phone's width with the place", async ({ page }, info) => {
   test.skip(info.project.name !== "phone", "wider screens keep space around it");
+  await page.emulateMedia({ reducedMotion: "reduce" }); // as it stands, before anything turns it
   await page.goto("/");
   await drawn(page, "c-hero");
   const wide = await page.evaluate(() => {
@@ -95,6 +96,31 @@ test("goes on from Scan to the twin and the simulation, by itself and on a tap",
   await on(live, 5000);
   await scan.click();
   await on(scan, 5000);
+});
+
+test("hints that the 3D can be turned, until someone has turned it", async ({ page }) => {
+  await page.goto("/");
+  const ghost = page.locator(".hero .ghost");
+  const seen = () => ghost.evaluate((e) => +e.style.opacity);
+  await expect.poll(seen, { timeout: 60_000 }).toBeGreaterThan(0.9);
+  const box = await page.locator("#c-hero").boundingBox();
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await expect.poll(seen).toBe(0);
+  await page.mouse.move(x - 60, y, { steps: 4 });
+  await page.mouse.up();
+  // Nor at the pictures further down.
+  await page.evaluate(() =>
+    document.getElementById("c-live").scrollIntoView({ block: "center", behavior: "instant" }),
+  );
+  await drawn(page, "c-live");
+  await page.waitForTimeout(6000);
+  expect(
+    await page.evaluate(() =>
+      [...document.querySelectorAll(".ghost")].some((e) => +e.style.opacity),
+    ),
+  ).toBe(false);
 });
 
 test("keeps the scan button in the header, in line with the name", async ({ page }) => {

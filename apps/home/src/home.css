@@ -407,6 +407,49 @@ nav {
   transform: scaleX(0);
   transform-origin: 0 0;
 }
+/* the ghost hand that shows a place can be turned (hint.js); its fingertip is at 0,0 */
+.ghost {
+  --press: 0;
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  opacity: 0;
+  pointer-events: none;
+}
+.ghost svg {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  overflow: visible;
+  fill: #0e0f0f80;
+  stroke: #fff;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 2px 8px #0009);
+  transform: scale(calc(1 - 0.1 * var(--press)));
+}
+.finger svg {
+  left: -15px;
+  top: -5px;
+  transform-origin: 15px 5px;
+}
+.cursor svg {
+  width: 32px;
+  height: 32px;
+  left: -5px;
+  top: -5px;
+  transform-origin: 5px 5px;
+}
+.ghost i {
+  position: absolute;
+  inset: -20px;
+  border: 1.5px solid #fff;
+  border-radius: 50%;
+  background: #ffffff2e;
+  opacity: var(--press);
+  transform: scale(calc(1.5 - 0.5 * var(--press)));
+}
 .tags {
   position: absolute;
   inset: 0;
