@@ -39,6 +39,7 @@ from app.schemas import place_scenes as ps
 from app.schemas import scene as s
 from app.services import (
     browser_pairing,
+    browser_scan,
     guest_scans,
     keyframes,
     live_wake,
@@ -423,7 +424,7 @@ def check_target(db: Session, head: Scene, simulated: bool) -> None:
         select(SceneScan.id).where(
             SceneScan.scene_id == head.id,
             SceneScan.result == "pending",
-            SceneScan.method != "direct",
+            SceneScan.method.not_in(("direct", browser_scan.UPLOADING)),
         )
     ):
         raise ConflictError("Incompatible or provisional place")

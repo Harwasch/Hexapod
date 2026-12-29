@@ -182,6 +182,7 @@ def claim(
         SceneScan.scene_id == place.id,
         SceneScan.capture_id.is_not(None),
         SceneScan.build_job_id.is_(None),
+        SceneScan.method != browser_scan.UPLOADING,  # its build starts when it is stored
     )
     for scan in db.scalars(waiting):
         browser_scan.start_build(db, settings, place, scan, background)

@@ -71,13 +71,13 @@ export function ScanStatus({
         <ol>
           {steps.map((step, i) => (
             <li key={step} data-state={i < at ? "done" : i === at ? "current" : "next"}>
-              {i < at ? (
+              {i < at || (i === 0 && fraction === 1) ? (
                 <Check aria-hidden />
               ) : i === at ? (
                 <LoaderCircle className="spin" aria-hidden />
               ) : null}
               {i === at ? label(job) : step}
-              {i === at && fraction !== null && (
+              {i === at && fraction !== null && !(i === 0 && fraction === 1) && (
                 <span className="scan-meter" aria-hidden>
                   <i style={{ transform: `scaleX(${fraction})` }} />
                 </span>

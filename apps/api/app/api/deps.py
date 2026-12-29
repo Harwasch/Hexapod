@@ -427,7 +427,8 @@ def require_upload_token(
     here, every request, with no cooperation required from the client. There is no code
     path on which a handoff token reaches a route whose capture id it does not name.
 
-    Only these four upload endpoints admit a handoff token. Part/complete wrap this
+    Only the upload endpoints (register, parts, complete, abort, upload-progress) admit a
+    handoff token. Part/complete wrap this
     dependency to also admit scoped phone keys; the other routes never accept handoff
     tokens for creation, processing, deletion or another capture.
     """
