@@ -1,0 +1,288 @@
+import asyncio
+import importlib
+import importlib.util
+import io
+import json
+import runpy
+import sys
+from dataclasses import replace
+from pathlib import Path
+from types import ModuleType
+from unittest.mock import AsyncMock, MagicMock
+
+import modal
+import numpy as np
+import pytest
+from PIL import Image
+from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
+
+from draw import worldverse as wv
+from draw.contract import TARGET, Adapter, Camera, ContextPhoto, DrawBundle, DrawError
+from register.mesh import Mesh
+
+APP_FILE = Path(__file__).resolve().parents[3] / "infra/modal/worldverse.py"
+TARGET_CAMERA = Camera(*TARGET, 800, 700, 612.5, 301.5, np.eye(4))
+
+
+def camera(x: float, degrees: float) -> Camera:
+    pose = np.eye(4)
+    pose[0, 3] = x
+    pose[:3, :3] = Rotation.from_euler("y", degrees, degrees=True).as_matrix()
+    return Camera(64, 48, 40, 50, 30, 25, pose)
+
+
+def photo(c: Camera, i: int) -> ContextPhoto:
+    rgb = np.full((c.height, c.width, 3), i, np.uint8)
+    return ContextPhoto(
+        rgb,
+        c,
+        np.ones(rgb.shape[:2], np.float32),
+        "live",
+        f"private-{i}",
+        987654321,
+        -1,
+        "sensor",
+        1.2,
+        1.1,
+    )
+
+
+def bundle() -> DrawBundle:
+    # The second triangle covers one pixel centre. Even a half-pixel shift misses it.
+    point = TARGET_CAMERA.unproject(np.array([[99.2, 50.2, 2], [99.8, 50.2, 2], [99.5, 50.8, 2]]))
+    mesh = Mesh(
+        np.array([[[-0.1, -0.1, 2], [0.1, -0.1, 2], [0, 0.1, 2]], point]),
+        np.zeros((2, 3, 2)),
+        np.array([[[17, 92, 251]]], np.uint8),
+    )
+    return DrawBundle(
+        TARGET_CAMERA,
+        [photo(camera(0, 120), 80), photo(camera(0.02, 1), 170)],
+        987654322,
+        mesh=mesh,
+    )
+
+
+def test_path_short_arc_constant_velocity_and_exact_endpoints() -> None:
+    start = replace(TARGET_CAMERA, c2w=camera(-2, 170).c2w, fx=500, fy=550, cx=300, cy=421)
+    end = replace(TARGET_CAMERA, c2w=camera(1, -170).c2w)
+    path = wv.camera_path(start, end)
+    assert path[0] is start and path[-1] is end and len(path) == wv.PATH_FRAMES
+    for c, t in zip(path, np.linspace(0, 1, wv.PATH_FRAMES), strict=True):
+        np.testing.assert_allclose(c.c2w, camera(-2 + 3 * t, 170 + 20 * t).c2w, atol=1e-14)
+        np.testing.assert_allclose(
+            [c.fx, c.fy, c.cx, c.cy],
+            [500 + 300 * t, 550 + 150 * t, 300 + 312.5 * t, 421 - 119.5 * t],
+        )
+
+
+def check_package(root: Path, b: DrawBundle) -> None:
+    """Our offline subset of scene_package.load_scene_inputs, read_window and validate_cameras."""
+    w, h = TARGET
+    meta = json.loads((root / "meta.json").read_bytes())
+    assert meta == {
+        "width": w,
+        "height": h,
+        "units": "meters",
+        "prompt": "",
+        "first_frame": "reference/001.png",
+    }
+    assert w % 16 == h % 16 == 0
+    images = sorted((root / "reference").iterdir())
+    for path, p in zip(images, b.photos, strict=True):
+        with Image.open(path) as im:
+            assert im.mode == "RGB" and im.size == TARGET and im.info == {}
+            np.testing.assert_array_equal(np.asarray(im)[0, 0], p.rgb[0, 0])
+    first = images.index(root / meta["first_frame"])
+    n = wv.PATH_FRAMES
+    with np.load(root / "cameras.npz", allow_pickle=False) as a:
+        assert set(a.files) == {
+            "reference_poses",
+            "reference_intrinsics",
+            "target_poses",
+            "target_intrinsics",
+        }
+        for prefix, count in [("reference", len(images)), ("target", n)]:
+            poses, k = a[prefix + "_poses"], a[prefix + "_intrinsics"]
+            assert poses.shape == (count, 4, 4) and k.shape == (count, 3, 3)
+            assert poses.dtype == k.dtype == np.float32
+            assert np.isfinite(poses).all() and np.isfinite(k).all()
+            np.testing.assert_array_equal(poses[:, 3], np.tile([0, 0, 0, 1], (count, 1)))
+            r = poses[:, :3, :3].astype(float)
+            np.testing.assert_allclose(
+                r.transpose(0, 2, 1) @ r, np.broadcast_to(np.eye(3), r.shape), rtol=0, atol=1e-6
+            )
+            np.testing.assert_allclose(np.linalg.det(r), 1, rtol=0, atol=1e-6)
+            np.testing.assert_array_equal(k[:, 2], np.tile([0, 0, 1], (count, 1)))
+            assert (k[:, [0, 1], [0, 1]] > 0).all() and not k[:, [0, 1], [1, 0]].any()
+        for key in ("poses", "intrinsics"):
+            np.testing.assert_array_equal(a["target_" + key][0], a["reference_" + key][first])
+        np.testing.assert_array_equal(
+            a["reference_poses"], np.array([p.camera.c2w for p in b.photos], np.float32)
+        )
+        np.testing.assert_array_equal(
+            a["target_intrinsics"][0], [[800, 0, 600], [0, 750, 375], [0, 0, 1]]
+        )
+        np.testing.assert_array_equal(a["target_poses"][-1], b.target.c2w.astype(np.float32))
+        np.testing.assert_array_equal(
+            a["target_intrinsics"][-1], [[800, 0, 612.5], [0, 700, 301.5], [0, 0, 1]]
+        )
+    mask = np.load(root / "mask.npy", allow_pickle=False)
+    assert mask.shape == (n, h, w, 1) and mask.dtype == np.uint8 and not mask.any()
+    rendering = np.load(root / "rendering.npy", mmap_mode="r", allow_pickle=False)
+    assert rendering.shape == (n, h, w, 5) and rendering.dtype == np.float32
+    assert np.isfinite(rendering).all() and rendering.min() >= 0
+    assert rendering[..., :3].max() <= 1 and rendering[..., 4].max() <= 1
+    for i, c in enumerate(
+        wv.camera_path(Camera(*TARGET, 800, 750, 600, 375, b.photos[first].camera.c2w), b.target)
+    ):
+        guide = b.render(c)
+        np.testing.assert_array_equal(rendering[i, ..., :3], guide.rgb.astype(np.float32) / 255)
+        np.testing.assert_array_equal(rendering[i, ..., 3], guide.depth)
+        np.testing.assert_array_equal(rendering[i, ..., 4], guide.opacity)
+    np.testing.assert_allclose(rendering[-1, 301, 612], [17 / 255, 92 / 255, 251 / 255, 2, 1])
+    assert rendering[-1, 50, 99, 4] == 1 and rendering[-1, 49:52, 98:101, 4].sum() == 1
+    assert rendering[-1, 0, 0, 3] == rendering[-1, 0, 0, 4] == 0
+
+
+def test_package_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bundle().save(tmp_path / "private")
+    b = DrawBundle.load(tmp_path / "private")
+    files = wv.package(b)
+    assert set(files) == {
+        "meta.json",
+        "cameras.npz",
+        "reference/000.png",
+        "reference/001.png",
+        "rendering.npy",
+        "mask.npy",
+    }
+    root = tmp_path / "scene"
+    (root / "reference").mkdir(parents=True)
+    for name, data in files.items():
+        (root / name).write_bytes(data)
+    check_package(root, b)
+
+    app = runpy.run_path(str(APP_FILE))
+    source = app["source"] / "worldverse"
+    if source.is_dir() and importlib.util.find_spec("torch"):
+        app["check_source"](source)
+        # Bypass the top-level __init__ which imports the entire GPU pipeline.
+        runtime = ModuleType("wv_loader")
+        runtime.__path__ = [str(source)]
+        monkeypatch.setitem(sys.modules, "wv_loader", runtime)
+        loader = importlib.import_module("wv_loader.data")
+        scene = loader.load_scene_inputs(root, width=1280, height=720)
+        assert scene.first_frame_image[0, 0, 0] == 170 and scene.reference_images[0, 0, 0, 0] == 80
+        assert scene.camera_origin_divisor == 5 and scene.conditioning == "prerendered"
+        window = scene.read_window(list(range(wv.PATH_FRAMES)))
+        assert window["rendered_depth"][0, -1, 0, 301, 612] == 2
+
+
+@pytest.fixture
+def remote(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    # Run the CPU work inline. Restricted sandboxes block asyncio's socketpair wakeups.
+    async def inline(func, *args):
+        return func(*args)
+
+    monkeypatch.setattr(asyncio, "to_thread", inline)
+    client = MagicMock()
+    client.draw.spawn.aio = AsyncMock()
+    call = client.draw.spawn.aio.return_value
+    call.get.aio = AsyncMock()
+    call.cancel.aio = AsyncMock()
+    lookup = MagicMock()
+    lookup.return_value.return_value = client
+    monkeypatch.setattr(modal.Cls, "from_name", lookup)
+    monkeypatch.setenv("WORLDVERSE_APP", wv.APP + "-test-local")
+    return lookup
+
+
+def png(size: tuple[int, int]) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", size).save(out, "PNG")
+    return out.getvalue()
+
+
+async def test_success(remote: MagicMock) -> None:
+    adapter: Adapter = wv.WorldVerse()
+    b = bundle()
+    spawn = remote.return_value.return_value.draw.spawn.aio
+    spawn.return_value.get.aio.return_value = png(TARGET), 12.5, "ar"
+    result = await adapter.draw(b)
+    remote.assert_called_once_with(wv.APP + "-test-local", "WorldVerse")
+    spawn.assert_awaited_once()
+    assert len(spawn.call_args.args) == 1 and not spawn.call_args.kwargs
+    assert json.loads(spawn.call_args.args[0]["meta.json"])["prompt"] == ""
+    assert result.seconds == 12.5 and result.model_version == "ar"
+    assert result.cost_usd == 12.5 * wv.USD_PER_SECOND < adapter.estimate_usd(b)
+    assert adapter.estimate_usd(b) == wv.TIMEOUT * wv.USD_PER_SECOND
+    spawn.return_value.cancel.aio.assert_not_awaited()
+
+
+async def test_unbilled_before_submission(remote: MagicMock) -> None:
+    b = bundle()
+    bad = np.eye(4)
+    bad[0, 0] += 1e-6  # Camera accepts this, the upstream wire format does not.
+    for invalid, code in [
+        (replace(b, mesh=None), "no_guide"),
+        (replace(b, photos=[b.photos[0]] * (wv.MAX_PHOTOS + 1)), "over_limit"),
+        (replace(b, target=replace(b.target, c2w=bad)), "invalid_bundle"),
+    ]:
+        with pytest.raises(DrawError) as err:
+            await wv.WorldVerse().draw(invalid)
+        assert err.value.code == code and not err.value.billed
+    remote.assert_not_called()
+
+
+async def test_unavailable_before_spawn(remote: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(wv, "package", lambda b: {})
+    spawn = remote.return_value.return_value.draw.spawn.aio
+    spawn.side_effect = modal.exception.NotFoundError("missing")
+    with pytest.raises(DrawError) as err:
+        await wv.WorldVerse().draw(bundle())
+    assert err.value.code == "unavailable" and not err.value.billed
+    spawn.assert_awaited_once()
+
+
+@pytest.mark.parametrize("code", ["timeout", "provider_error", "invalid_output"])
+async def test_remote_errors(remote: MagicMock, monkeypatch: pytest.MonkeyPatch, code: str) -> None:
+    monkeypatch.setattr(wv, "package", lambda b: {})
+    spawn = remote.return_value.return_value.draw.spawn.aio
+    call = spawn.return_value
+    if code == "timeout":
+        call.get.aio.side_effect = modal.exception.FunctionTimeoutError()
+    elif code == "provider_error":
+        call.get.aio.side_effect = RuntimeError("private")
+    else:
+        call.get.aio.return_value = png((12, 8)), 3.0, "ar"
+    with pytest.raises(DrawError) as err:
+        await wv.WorldVerse().draw(bundle())
+    assert err.value.code == code and err.value.billed
+    spawn.assert_awaited_once()
+    call.get.aio.assert_awaited_once_with(timeout=wv.TIMEOUT)
+    assert call.cancel.aio.await_count == int(code == "timeout")
+
+
+@pytest.mark.parametrize("uploading", [True, False])
+async def test_cancellation(
+    remote: MagicMock, monkeypatch: pytest.MonkeyPatch, uploading: bool
+) -> None:
+    monkeypatch.setattr(wv, "package", lambda b: {})
+    spawn = remote.return_value.return_value.draw.spawn.aio
+    call = spawn.return_value
+    ready, release = asyncio.Event(), asyncio.Event()
+
+    async def wait(*args, **kwargs):
+        ready.set()
+        await release.wait()
+        return call
+
+    (spawn if uploading else call.get.aio).side_effect = wait
+    task = asyncio.create_task(wv.WorldVerse().draw(bundle()))
+    await asyncio.wait_for(ready.wait(), 2)
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    call.cancel.aio.assert_awaited_once()
