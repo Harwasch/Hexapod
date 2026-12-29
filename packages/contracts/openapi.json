@@ -8510,9 +8510,16 @@
             "type": "string"
           },
           "instant": {
-            "description": "Common instant in UTC Unix milliseconds",
-            "title": "Instant",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Common UTC Unix millisecond, set at claim",
+            "title": "Instant"
           },
           "model": {
             "enum": [
@@ -8714,6 +8721,16 @@
             "title": "Lease",
             "type": "string"
           },
+          "realPhotoCamera": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DrawCamera"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "realPhotoOffsetMs": {
             "anyOf": [
               {
@@ -8740,22 +8757,6 @@
             ],
             "title": "Stage",
             "type": "string"
-          },
-          "trackedPose": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "number"
-                },
-                "maxItems": 7,
-                "minItems": 7,
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Trackedpose"
           }
         },
         "required": [

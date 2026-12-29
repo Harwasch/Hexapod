@@ -2,7 +2,7 @@
 
 import base64
 import io
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
 from uuid import UUID
 
@@ -23,44 +23,47 @@ from app.storage import ObjectStorage
 CENT = 10_000
 USD = 1_000_000
 ACTIVE = ("queued", "collecting", "drawing")
+CAPTURE_LEAD_MS = 4000  # Watch republish plus the first key frame.
+WORLDVERSE_MIN_CENTS = 67  # ceil(100 * TIMEOUT * USD_PER_SECOND) in draw/worldverse.py
 
 
-def pinhole(calibration: Calibration) -> s.DrawCamera | None:
-    """Same rays as liveLens.ts. Rectify the held frame onto this grid."""
+def models(settings: Settings) -> list[s.DrawModel]:
+    cap = settings.draw_request_cap_cents
+    if not 0 < cap <= settings.draw_daily_cap_cents:
+        return []
+    return [m for m in settings.draw_models if m != "worldverse" or cap >= WORLDVERSE_MIN_CENTS]
+
+
+def instant(row: DrawView) -> int | None:
+    if row.started_at is None:
+        return None
+    return int(row.started_at.timestamp() * 1000) + CAPTURE_LEAD_MS
+
+
+def placed(calibration: Calibration) -> bool:
     try:
         cal = CalibrationCreate.model_validate(calibration.data)
-        if cal.registration != "registered" or not cal.resolution:
-            return None
-        w, h = cal.resolution
-        if min(w, h) <= 0:
-            return None
-        fx, fy, cx, cy = cal.intrinsics
-        return s.DrawCamera(
-            width=1280,
-            height=720,
-            pose=cal.pose,
-            fx=fx * 1280 / w,
-            fy=fy * 720 / h,
-            cx=(cx + 0.5) * 1280 / w,
-            cy=(cy + 0.5) * 720 / h,
+        return bool(
+            cal.registration == "registered"
+            and cal.resolution
+            and min(cal.resolution) > 0
+            and min(cal.intrinsics[:2]) > 0
         )
     except ValueError:
-        return None
+        return False
 
 
-def target(
+def check_camera(
     db: Session, sensor: Sensor, captured: datetime, version: int | None = None
-) -> s.DrawCamera:
+) -> None:
     cal = db.scalar(
         select(Calibration)
         .where(Calibration.sensor_id == sensor.id, Calibration.created_at <= captured)
         .order_by(Calibration.version.desc())
         .limit(1)
     )
-    camera = pinhole(cal) if cal else None
-    if camera is None or (version is not None and (cal is None or cal.version != version)):
+    if not cal or not placed(cal) or (version is not None and cal.version != version):
         raise ConflictError("No placed camera at capture", code="unplaced")
-    return camera
 
 
 def remaining(db: Session, settings: Settings, now: datetime) -> int:
@@ -89,19 +92,20 @@ def reserve(db: Session, settings: Settings, scene_id: UUID, value: s.DrawReques
         if existing.request != request:
             raise ConflictError("Key already used for another request", code="key_reused")
         return existing
-    if value.model not in settings.draw_models:
+    if value.model not in models(settings):
         raise ConflictError("Model unavailable", code="unavailable")
     amount = settings.draw_request_cap_cents * CENT
-    if not amount or amount > remaining(db, settings, now):
+    if amount > remaining(db, settings, now):
         raise ConflictError("Draw limit reached", code="over_limit")
     # A retry can still read the original job even if the sensor has since retired.
     hidden = sensor(db, scene_id, value.hidden_sensor_id) if value.hidden_sensor_id else None
-    camera = target(db, hidden, now) if hidden else value.camera
+    if hidden:
+        check_camera(db, hidden, now)
     row = DrawView(
         scene_id=scene_id,
         idempotency_key=value.idempotency_key,
         request=request,
-        camera=camera.model_dump(),
+        camera=value.camera.model_dump(),
         created_at=now,
         deadline=now + timedelta(seconds=settings.draw_timeout_seconds),
         reserved_micros=amount,
@@ -137,7 +141,7 @@ def job(row: DrawView) -> s.DrawJob:
             model=row.request["model"],
             camera=row.camera,
             hidden_sensor_id=row.request["hidden_sensor_id"],
-            instant=int(row.created_at.timestamp() * 1000),
+            instant=instant(row),
             created_at=row.created_at,
             started_at=row.started_at,
             deadline=row.deadline,
@@ -178,26 +182,21 @@ def progress(
         if (hidden is None) != (offset is None):
             raise InvalidInputError("Expected an offset exactly for a hidden camera")
         if hidden and offset is not None:
-            instant = int(row.created_at.timestamp() * 1000)
-            if not 0 <= instant + offset <= int(utcnow().timestamp() * 1000):
+            stamp = instant(row)
+            assert stamp is not None and value.real_photo_camera is not None
+            if not 0 <= stamp + offset <= int(utcnow().timestamp() * 1000):
                 raise InvalidInputError("Invalid capture time")
-            # Include calibrations made in the frame's millisecond.
-            captured = row.created_at.replace(
-                microsecond=row.created_at.microsecond // 1000 * 1000 + 999
+            captured = datetime.fromtimestamp((stamp + offset) / 1000, UTC) + timedelta(
+                microseconds=999
             )
-            camera = target(
-                db, hidden, captured + timedelta(milliseconds=offset), value.calibration_version
-            )
-            if hidden.kind == "phone" and value.tracked_pose is None:
-                raise InvalidInputError("Missing tracked camera pose")
-            if value.tracked_pose:
-                camera.pose = value.tracked_pose
-            row.camera = camera.model_dump()
+            check_camera(db, hidden, captured, value.calibration_version)
+            # The worker has the exact decoded dimensions and tracked pose for this frame.
+            row.camera = value.real_photo_camera.model_dump()
             row.real_photo_offset_ms = offset
     elif value.stage == "drawing":
         assert value.estimate_usd is not None
         check_cost(row, value.estimate_usd)
-        if row.request["model"] not in settings.draw_models:
+        if row.request["model"] not in models(settings):
             raise ConflictError("Model unavailable", code="unavailable")
         if (
             row.created_at.date() != utcnow().date()
@@ -219,7 +218,13 @@ def progress(
 def fail(row: DrawView, value: s.DrawFail) -> None:
     row.cost_micros = row.reserved_micros if value.billed else 0
     if value.cost_usd is not None:
-        row.cost_micros = check_cost(row, value.cost_usd)
+        cost = check_cost(row, value.cost_usd)
+        # WorldVerse has no final meter on a lost or failed remote call.
+        if not (
+            row.request["model"] == "worldverse"
+            and value.error_code in ("timeout", "provider_error")
+        ):
+            row.cost_micros = cost
     row.error_code = value.error_code
     row.status = row.stage = "failed"
     row.finished_at = utcnow()

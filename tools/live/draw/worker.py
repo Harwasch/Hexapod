@@ -2,20 +2,22 @@
 
 import asyncio
 import base64
-import importlib
 import io
 from contextlib import suppress
+from datetime import datetime
 
 import aiohttp
 import numpy as np
 from PIL import Image, ImageDraw
 
+from draw.atlas import Atlas
 from draw.build import Estimate, build
 from draw.contract import TARGET, Adapter, Camera, DrawBundle, DrawError, ErrorCode, Model, Picture
 from draw.depth import metric
 from draw.frames import TOLERANCE_MS, Evidence, Row, collect, millis
 from draw.room import Room
 from draw.scene import read_scene
+from draw.worldverse import WorldVerse
 from link import ms, scene_headers
 from supervisor.jobs import scene_job
 
@@ -36,25 +38,21 @@ class Simulated:
         return 0
 
     async def draw(self, bundle: DrawBundle) -> Picture:
-        image = Image.fromarray(bundle.guide.rgb if bundle.guide else bundle.photos[0].rgb).resize(
-            TARGET
-        )
+        image = Image.fromarray(bundle.guide.rgb if bundle.guide else bundle.photos[0].rgb)
         ImageDraw.Draw(image).text(
             (20, 20), "Simulated", font_size=40, stroke_width=2, stroke_fill="black"
         )
         return Picture(png(np.asarray(image)), *TARGET, 0, 0, "Simulated")
 
 
-def adapter(name: Model) -> Adapter:
-    factories = {"atlas": "Atlas", "worldverse": "WorldVerse"}
-    try:
-        factory = factories[name]
-        instance: Adapter = getattr(importlib.import_module("draw." + name), factory)()
-    except (ImportError, AttributeError, KeyError) as error:
-        raise DrawError("unavailable", billed=False) from error
-    if instance.name != name:
-        raise DrawError("unavailable", billed=False)
-    return instance
+def adapter(name: Model, job_id: str, deadline: datetime) -> Adapter:
+    if name == "worldverse":
+        return WorldVerse(job_id, deadline)
+    if name == "atlas":
+        atlas = Atlas(job_id, deadline)
+        if atlas.available:
+            return atlas
+    raise DrawError("unavailable", billed=False)
 
 
 async def unknown(rgb: np.ndarray, camera: Camera) -> tuple[np.ndarray, float]:
@@ -86,6 +84,7 @@ class Client:
         return roster
 
     async def evidence(self, instant: int, hidden: str | None) -> Evidence:
+        await self.room.boost()
         # Wait until both sides of the capture interval have had a chance to arrive.
         await asyncio.sleep(max(0, (instant + TOLERANCE_MS - ms()) / 1000))
         roster = await self.refresh()
@@ -117,6 +116,12 @@ class Job:
 
     async def work(self) -> None:
         instant, hidden = self.job["instant"], self.job["hiddenSensorId"]
+        model = self.job["model"]
+        engine: Adapter = (
+            Simulated(model)
+            if self.simulate
+            else adapter(model, self.job["id"], datetime.fromisoformat(self.job["deadline"]))
+        )
         evidence = await self.client.evidence(instant, hidden)
         held = evidence.held
         if hidden and not held:
@@ -124,8 +129,17 @@ class Job:
         extra: Row = {}
         if held:
             extra = {"realPhotoOffsetMs": held.stamp - instant, "calibrationVersion": held.version}
-            if held.moving:
-                extra["trackedPose"] = held.camera.to_pose7()
+            held = held.upright()
+            view = held.windows(single=True)[0]
+            extra["realPhotoCamera"] = {
+                "width": view.width,
+                "height": view.height,
+                "pose": view.to_pose7(),
+                "fx": view.fx,
+                "fy": view.fy,
+                "cx": view.cx,
+                "cy": view.cy,
+            }
         prepared = await self.send("progress", stage="preparing", **extra)
         if not prepared:
             raise DrawError("rejected", billed=False)
@@ -134,8 +148,6 @@ class Job:
         real = None
         if held:
             real = base64.b64encode(png(held.rectify(target)[0])).decode()
-        model = self.job["model"]
-        engine: Adapter = Simulated(model) if self.simulate else adapter(model)
         scans, mesh = await read_scene(
             await self.client.get("/elements"), self.client.preview, hidden
         )
@@ -213,6 +225,12 @@ class Job:
             code = "internal"
         finally:
             if code is not None:
+                if (
+                    self.billed
+                    and self.job["model"] == "worldverse"
+                    and code in ("timeout", "provider_error")
+                ):
+                    self.cost = self.job["reservedUsd"]
                 with suppress(aiohttp.ClientError, TimeoutError):
                     await self.send("fail", errorCode=code, billed=self.billed, costUsd=self.cost)
 
@@ -235,7 +253,8 @@ async def run(scene: str, simulate: bool = False) -> None:
         estimate = unknown if simulate else metric(scene)
         try:
             while True:
-                await poll(client, estimate, simulate)
+                if room.connection:
+                    await poll(client, estimate, simulate)
                 if listener.done():
                     listener.result()
                     raise RuntimeError("Room disconnected")

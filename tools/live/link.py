@@ -145,7 +145,7 @@ class Publisher:
         )
 
     def control(self, p: rtc.DataPacket) -> None:
-        if not p.participant or p.topic not in ("ping", "pin"):
+        if not p.participant or p.topic not in ("ping", "pin", "boost"):
             return
         sender = p.participant.identity
         if not sender.startswith(("viewer:", "worker:")):
@@ -154,6 +154,12 @@ class Publisher:
             data = json.loads(p.data)
             if not isinstance(data, dict):
                 return
+            if (
+                p.topic == "boost"
+                and sender.startswith("worker:")
+                and data.get("sensorId") == self.sid
+            ):
+                self.dial.boost(ms(), data["ms"])
             if p.topic == "ping" and isinstance(data.get("sent"), int):
                 asyncio.create_task(
                     self.room.local_participant.publish_data(

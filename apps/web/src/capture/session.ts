@@ -6,7 +6,7 @@ import {
   Track,
   type RemoteParticipant,
 } from "livekit-client";
-import { encode } from "@twin/live";
+import { Dial, encode } from "@twin/live";
 import { apiBase } from "@/scene/api";
 import { type Access, accessHeaders } from "./access";
 import { type Tilt, upright } from "./bearing";
@@ -124,13 +124,13 @@ export function lens(width: number, height: number, fovDeg = FOV_DEG): number[] 
 }
 
 /** The size to publish: the camera's aspect, longer side at most LONG_SIDE, even. */
-export function frameSize(width: number, height: number): [number, number] {
-  const scale = Math.min(1, LONG_SIDE / Math.max(width, height));
+export function frameSize(width: number, height: number, limit = LONG_SIDE): [number, number] {
+  const scale = Math.min(1, limit / Math.max(width, height));
   const even = (n: number) => Math.max(2, Math.round((n * scale) / 2) * 2);
   return [even(width), even(height)];
 }
 
-export type Level = "Watch" | "Scan";
+export type Level = "Idle" | "Watch" | "Scan";
 
 export interface Geometry {
   /** Camera-to-place translation xyz and unit quaternion xyzw, metres (WebXR). */
@@ -161,7 +161,11 @@ export class Session {
   readonly canvas = document.createElement("canvas");
   private readonly small = document.createElement("canvas");
   private track: LocalVideoTrack | undefined;
-  private level: Level = "Watch";
+  private readonly dial = new Dial("Watch");
+  private lastIdle = -Infinity;
+  private get level() {
+    return this.dial.step(performance.now(), 0);
+  }
   private budgetTimer = 0;
   private lastMotion = 0;
   private wasFixed = false;
@@ -212,14 +216,20 @@ export class Session {
   }
 
   setLevel(level: Level) {
-    this.level = level;
+    this.dial.base = level;
     this.budget();
   }
 
   /** Draw one frame, announce it and hand it to the encoder. */
   push(source: CanvasImageSource, width: number, height: number, geometry: Geometry = {}) {
     if (!this.track) return;
-    const [w, h] = frameSize(width, height);
+    const idle = this.level === "Idle";
+    if (idle) {
+      const now = performance.now();
+      if (now - this.lastIdle < 1000) return;
+      this.lastIdle = now;
+    }
+    const [w, h] = frameSize(width, height, idle ? 640 : LONG_SIDE);
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
@@ -334,6 +344,21 @@ export class Session {
         }
       } catch {
         // Not an answer this sensor understands.
+      }
+      return;
+    }
+    if (topic === "boost" && participant.identity.startsWith("worker:")) {
+      try {
+        const { sensorId, ms } = JSON.parse(decoder.decode(payload)) as {
+          sensorId: unknown;
+          ms: unknown;
+        };
+        if (sensorId === this.joined.sensorId && typeof ms === "number") {
+          this.dial.boost(performance.now(), ms);
+          this.budget();
+        }
+      } catch {
+        // Ignore malformed room controls.
       }
       return;
     }

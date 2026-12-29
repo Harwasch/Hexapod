@@ -9,9 +9,8 @@ unbilled, as does a missing mesh. A single target guide cannot supply the path.
 
 Only numbered RGB PNGs, `meta.json`, `cameras.npz`, `rendering.npy` and `mask.npy`
 travel to the GPU. The prompt is empty. The package uses metres (the loader's fixed
-camera divisor is 5), OpenCV c2w and pixel centres at half integers. If needed, resize
-the full photo to 1280×720, multiplying each row of its pinhole by the corresponding
-axis ratio. This preserves the rays and prevents a second resize or crop in the loader.
+camera divisor is 5), OpenCV c2w and pixel centres at half integers. The bundle supplies
+square-pixel 1280×720 references ready for the loader. Pass each pinhole unchanged.
 Never apply recorded gains or depth scales again. There is no pixel comparison or
 content selection. The loader has a tighter rotation check (1e-6) than the bundle.
 Reject out-of-tolerance float32 cameras locally without moving them.

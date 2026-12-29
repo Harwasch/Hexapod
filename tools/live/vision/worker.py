@@ -29,6 +29,7 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 import cv2
 import numpy as np
@@ -466,19 +467,21 @@ async def run(scene: str, remote: Remote) -> None:
     await stopped.wait()
 
 
+async def modal_class(app: str, name: str) -> Any:
+    """Use the live services credentials staged by scene_room.py."""
+    import modal
+
+    token = os.getenv("VISION_MODAL_TOKEN_ID", ""), os.getenv("VISION_MODAL_TOKEN_SECRET", "")
+    client = await modal.Client.from_credentials.aio(*token) if all(token) else None
+    return modal.Cls.from_name(app, name, client=client)()
+
+
 def modal_remote(scene: str, *, dense: bool = False) -> Callable[[], Awaitable[Remote]]:
     """The deployed L4 class (`modal deploy infra/modal/live_vision.py`), metered
     against the live GPU budget. Without the budget's yes no call is made."""
 
     async def start() -> Remote:
-        import modal
-
-        app = os.getenv("VISION_MODAL_APP", "worldops-live-vision")
-        # On the live services this worker alone has a Modal login (scene_room.py). Without
-        # one of its own it uses the machine's.
-        token = os.getenv("VISION_MODAL_TOKEN_ID", ""), os.getenv("VISION_MODAL_TOKEN_SECRET", "")
-        client = await modal.Client.from_credentials.aio(*token) if all(token) else None
-        vision = modal.Cls.from_name(app, "Vision", client=client)()
+        vision = await modal_class(os.getenv("VISION_MODAL_APP", "worldops-live-vision"), "Vision")
         lease, meter = Lease(Budget(scene)), GpuMeter()
         # One call at a time from this room: a scan's windows follow each other.
         turn = asyncio.Lock()

@@ -51,7 +51,7 @@ def encoded(fmt: str = "PNG", size: tuple[int, int] = (1280, 720)) -> str:
     return base64.b64encode(out.getvalue()).decode()
 
 
-def test_schema_and_pinhole() -> None:
+def test_schema_and_placement() -> None:
     body = payload()
     assert (
         s.DrawRequest.model_validate(body).model_dump(by_alias=True, mode="json", exclude_none=True)
@@ -77,10 +77,9 @@ def test_schema_and_pinhole() -> None:
         s.DrawProgress(lease=uuid4(), stage="drawing")
     with pytest.raises(ValidationError):
         s.DrawFail(lease=uuid4(), error_code="timeout", billed=False, cost_usd=1)
-    camera = draw.pinhole(Calibration(data=CAL))
-    assert camera and (camera.fx, camera.fy, camera.cx, camera.cy) == (1000, 1020, 640, 360)
+    assert draw.placed(Calibration(data=CAL))
     for broken in ({"registration": "lost"}, {"resolution": None}, {"intrinsics": [0, 1, 2, 3]}):
-        assert draw.pinhole(Calibration(data=CAL | broken)) is None
+        assert not draw.placed(Calibration(data=CAL | broken))
     for picture in (encoded("GIF"), encoded(size=(1, 2)), "!", "AAAA"):
         with pytest.raises(InvalidInputError):
             draw.image_data(picture)
@@ -118,6 +117,10 @@ def test_gate_without_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
             client.post(url, headers=OPERATOR, json=payload(camera=CAMERA | {"fx": 0})).status_code
             == 422
         )
+        settings.draw_models = ("atlas", "worldverse")
+        for cap, models in ((0, []), (50, ["atlas"]), (67, ["atlas", "worldverse"]), (201, [])):
+            settings.draw_request_cap_cents = cap
+            assert client.get(url + "/status", headers=OPERATOR).json()["models"] == models
         for account in (uuid4(), FOUNDER_ACCOUNT_ID):
             db.get.return_value.owner_id = account
             monkeypatch.setattr(
@@ -131,7 +134,7 @@ def test_gate_without_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
     ("billed", "cost", "expected"), [(False, None, 0), (True, None, 500_000), (True, 0.12, 120_000)]
 )
 def test_failure_settlement(billed: bool, cost: float | None, expected: int) -> None:
-    row = DrawView(reserved_micros=500_000)
+    row = DrawView(reserved_micros=500_000, request={"model": "atlas"})
     draw.fail(row, s.DrawFail(lease=uuid4(), error_code="timeout", billed=billed, cost_usd=cost))
     assert row.status == "failed" and row.cost_micros == expected
 
@@ -140,7 +143,7 @@ def test_single_authorization_and_settlement(storage: S3Storage) -> None:
     request = s.DrawRequest.model_validate(payload())
     now = utcnow()
     db = MagicMock(spec=Session)
-    settings = Settings(draw_models=("atlas",), draw_request_cap_cents=50)
+    settings = Settings(draw_models=("atlas",), draw_request_cap_cents=50, draw_daily_cap_cents=100)
     row = DrawView(
         id=uuid4(),
         scene_id=uuid4(),
@@ -159,6 +162,10 @@ def test_single_authorization_and_settlement(storage: S3Storage) -> None:
     with pytest.raises(ConflictError):
         draw.progress(db, settings, row, start, None)
     draw.progress(db, settings, row, prepare, None)
+    row.created_at = now - timedelta(days=1)
+    with pytest.raises(ConflictError, match="expired"):
+        draw.progress(db, settings, row, start, None)
+    row.created_at = now
     with pytest.raises(ConflictError):
         draw.progress(db, settings, row, start.model_copy(update={"estimate_usd": 0.51}), None)
     draw.progress(db, settings, row, start, None)
@@ -222,7 +229,7 @@ def test_hidden_score_and_purge(
     created = locked.post(ready, headers=OPERATOR, json=body)
     assert created.status_code == 202
     job = created.json()
-    assert job["camera"]["fx"] == 1000
+    assert job["instant"] is None
     url = ready + "/jobs/" + job["id"]
     assert locked.post(ready, headers=OPERATOR, json=body).json() == job
     assert (
@@ -236,7 +243,13 @@ def test_hidden_score_and_purge(
     prep = locked.post(
         url + "/progress",
         headers=WORKER,
-        json=lease | dict(stage="preparing", realPhotoOffsetMs=-3600000),
+        json=lease
+        | dict(
+            stage="preparing",
+            realPhotoOffsetMs=-3600000,
+            calibrationVersion=1,
+            realPhotoCamera=CAMERA | {"pose": CAL["pose"]},
+        ),
     )
     assert prep.json()["camera"]["pose"] == CAL["pose"]
     start = lease | dict(stage="drawing", estimateUsd=0.25)
@@ -321,23 +334,27 @@ def test_hidden_phone_uses_tracked_pose_and_exact_lens_version() -> None:
     db.scalar.return_value = Calibration(data=CAL, version=3)
     camera = Sensor(id=uuid4(), kind="phone")
     settings = Settings()
-    row = DrawView(stage="collecting", created_at=utcnow() - timedelta(seconds=1))
+    row = DrawView(stage="collecting", started_at=utcnow() - timedelta(seconds=5))
     prep = s.DrawProgress(
         lease=uuid4(),
         stage="preparing",
         real_photo_offset_ms=0,
         calibration_version=3,
-        tracked_pose=CAMERA["pose"],
+        real_photo_camera=s.DrawCamera.model_validate(CAMERA),
     )
     with pytest.raises(ConflictError):
         draw.progress(db, settings, row, prep.model_copy(update={"calibration_version": 2}), camera)
-    with pytest.raises(InvalidInputError):
-        draw.progress(db, settings, row, prep.model_copy(update={"tracked_pose": None}), camera)
-    draw.progress(db, settings, row, prep, camera)
-    assert row.camera["pose"] == CAMERA["pose"] and row.camera["fx"] == 1000
-    assert draw.pinhole(Calibration(data=CAL | {"registration": None})) is None
     with pytest.raises(ValidationError):
-        s.DrawProgress(lease=uuid4(), stage="preparing", tracked_pose=CAMERA["pose"])
+        s.DrawProgress(
+            lease=uuid4(), stage="preparing", real_photo_offset_ms=0, calibration_version=3
+        )
+    draw.progress(db, settings, row, prep, camera)
+    assert row.camera["pose"] == CAMERA["pose"] and row.camera["fx"] == 700
+    assert not draw.placed(Calibration(data=CAL | {"registration": None}))
+    with pytest.raises(ValidationError):
+        s.DrawProgress(
+            lease=uuid4(), stage="preparing", real_photo_camera=s.DrawCamera.model_validate(CAMERA)
+        )
 
 
 def test_discovery_reclaim_and_cancel(
@@ -390,6 +407,9 @@ def test_discovery_reclaim_and_cancel(
         done = locked.post(url + "/cancel", headers=OPERATOR).json()
         assert done["errorCode"] == "cancelled" and done["costUsd"] == (0.5 if authorize else 0)
         assert locked.post(url + "/heartbeat", headers=WORKER, json=lease).status_code == 409
+        finish = lease | dict(picture=encoded(), modelVersion="v1", seconds=2, costUsd=0.1)
+        assert locked.post(url + "/finish", headers=WORKER, json=finish).status_code == 409
+        assert locked.get(url, headers=OPERATOR).json() == done
         assert locked.get("/api/v1/scenes/active", headers=WORKER).json() == []
     assert wake.call_count == 2
 
@@ -413,7 +433,8 @@ def test_heartbeat_and_cancellation_without_postgres() -> None:
     )
     db.scalar.return_value = row
     claim = claim_draw(row.scene_id, db)
-    assert claim and row.heartbeat
+    assert claim and row.heartbeat and row.started_at
+    assert claim.job.instant == int(row.started_at.timestamp() * 1000) + 4000
     lease = s.DrawLease(lease=claim.lease)
     with pytest.raises(ConflictError):
         draw_heartbeat(row.scene_id, row.id, s.DrawLease(lease=uuid4()), db)
@@ -424,3 +445,70 @@ def test_heartbeat_and_cancellation_without_postgres() -> None:
         draw_heartbeat(row.scene_id, row.id, lease, db)
     row.stage = row.status = "drawing"
     assert cancel_draw(row.scene_id, row.id, db).cost_usd == 0.5
+    with pytest.raises(ConflictError):
+        draw.finish(
+            row,
+            s.DrawFinish(
+                lease=claim.lease, picture=encoded(), seconds=1, cost_usd=0.1, model_version="test"
+            ),
+            MagicMock(),
+        )
+    assert row.cost_micros == 500_000 and row.error_code == "cancelled"
+
+
+def test_concurrent_claims(ready: str, locked: TestClient, engine: Engine) -> None:
+    from app.api.v1.draw import claim_draw
+
+    job = locked.post(ready, headers=OPERATOR, json=payload()).json()
+    barrier = Barrier(2)
+
+    def claim() -> s.DrawClaim | None:
+        with Session(engine) as session:
+            barrier.wait(timeout=10)
+            return claim_draw(UUID(ready.split("/")[-2]), session)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        claims = [pool.submit(claim) for _ in range(2)]
+        wins = [c for f in claims if (c := f.result())]
+    assert len(wins) == 1 and str(wins[0].job.id) == job["id"]
+
+
+def test_daily_boundary(
+    ready: str, locked: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.api.v1 import draw as routes
+
+    midnight = utcnow().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    now = midnight - timedelta(seconds=10)
+    monkeypatch.setattr(draw, "utcnow", lambda: now)
+    monkeypatch.setattr(routes, "utcnow", lambda: now)
+    jobs = []
+    for _ in range(2):
+        job = locked.post(ready, headers=OPERATOR, json=payload()).json()
+        url = ready + "/jobs/" + job["id"]
+        lease = dict(lease=locked.post(ready + "/claim", headers=WORKER).json()["lease"])
+        assert (
+            locked.post(
+                url + "/progress", headers=WORKER, json=lease | dict(stage="preparing")
+            ).status_code
+            == 200
+        )
+        jobs.append((url, lease))
+    start = dict(stage="drawing", estimateUsd=0.1)
+    url, lease = jobs[0]
+    assert locked.post(url + "/progress", headers=WORKER, json=lease | start).status_code == 200
+    assert draw.remaining(db, get_settings(), now) == 0
+    now = midnight
+    assert draw.remaining(db, get_settings(), now) == draw.USD
+    finish = lease | dict(picture=encoded(), modelVersion="v1", seconds=2, costUsd=0.1)
+    assert locked.post(url + "/finish", headers=WORKER, json=finish).status_code == 200
+    url, lease = jobs[1]
+    assert locked.post(url + "/progress", headers=WORKER, json=lease | start).status_code == 409
+    assert draw.remaining(db, get_settings(), now) == draw.USD
+
+
+@pytest.mark.parametrize("code", ["timeout", "provider_error"])
+def test_worldverse_uncertain_cost_keeps_reservation(code: s.DrawCode) -> None:
+    row = DrawView(request={"model": "worldverse"}, reserved_micros=900_000)
+    draw.fail(row, s.DrawFail(lease=uuid4(), error_code=code, billed=True, cost_usd=0.1))
+    assert row.cost_micros == 900_000

@@ -25,6 +25,7 @@ def upgrade() -> None:
         sa.Column("stage", sa.String, nullable=False),
         sa.Column("lease", sa.UUID),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("heartbeat", sa.DateTime(timezone=True)),
         sa.Column("started_at", sa.DateTime(timezone=True)),
         sa.Column("deadline", sa.DateTime(timezone=True), nullable=False),
         sa.Column("finished_at", sa.DateTime(timezone=True)),

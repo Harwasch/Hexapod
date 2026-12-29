@@ -3,18 +3,20 @@
 import argparse
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
-from draw.build import build
+from draw.build import build, project
 from draw.contract import TARGET, Camera, DrawBundle, render
-from draw.frames import CONTEXT, Capture, Frame, Ring, Row, collect
+from draw.frames import Capture, Frame, Ring, Row, collect
 from draw.worker import Simulated
 from register.mesh import Mesh, axes
-from sim.room import BASE, look, world
-from sim.tapo import K, baseline
+from sim.room import BASE, FACES, look, world
+from sim.tapo import DIST, baseline
 
 INSTANT = 1_700_000_000_000
 MOVE = [0.4, 0, -0.5]
@@ -25,12 +27,12 @@ NOISE = 0.005  # metres, uniform bounded simulator noise
 def camera(x: float) -> Camera:
     return Camera.from_pose7(
         look((x, 2.35, 2.55), (0.8, 0.8, 0)),
-        width=640,
-        height=360,
-        fx=float(K[0, 0]),
-        fy=float(K[1, 1]),
-        cx=320,
-        cy=180,
+        width=1280,
+        height=720,
+        fx=800,
+        fy=800,
+        cx=640,
+        cy=360,
     )
 
 
@@ -61,51 +63,93 @@ def stats(values: list[np.ndarray]) -> Row | None:
     )
 
 
-def proof(bundle: DrawBundle, truth: dict[str, tuple[Mesh, Camera]], folder: Path) -> Row:
+def intrinsic(c: Camera) -> np.ndarray:
+    return np.array([[c.fx, 0, c.cx - 0.5], [0, c.fy, c.cy - 0.5], [0, 0, 1]])
+
+
+def distorted(mesh: Mesh, c: Camera) -> np.ndarray:
+    # Render past the image edges, then sample through the simulated barrel lens.
+    wide = replace(
+        c, width=c.width * 2, height=c.height * 2, cx=c.cx + c.width / 2, cy=c.cy + c.height / 2
+    )
+    y, x = np.indices((c.height, c.width), dtype="f")
+    uv = cv2.undistortPoints(
+        np.stack([x, y], -1).reshape(-1, 1, 2), intrinsic(c), DIST, P=intrinsic(wide)
+    )
+    return cv2.remap(render(mesh, wide).rgb, uv.reshape(*x.shape, 2), None, cv2.INTER_LINEAR)
+
+
+def chair_points() -> np.ndarray:
+    """Probe every simulated chair face, including the legs and back."""
+    u, v = np.mgrid[0.01:1:32j, 0.01:1:32j].reshape(2, -1, 1)
+    return np.concatenate(
+        [
+            a + u * (b - a) + v * (d - a)
+            for box in BASE
+            if box.name == "chair"
+            for a, b, _, d in box.vertices()[FACES]
+        ]
+    )
+
+
+def proof(
+    bundle: DrawBundle, truth: dict[str, Frame], before: Mesh, now: Mesh, folder: Path
+) -> Row:
     report: Row = {}
     images = []
-    chair = np.array(next(b.center for b in BASE if b.name == "chair"))
-    chair[1] += next(b.size[1] for b in BASE if b.name == "chair") / 2
     for source in ("live", "scan"):
         pixels, depths, observations = [], [], []
+        chair = chair_points() + (np.array(MOVE) if source == "live" else 0)
         for p in bundle.photos:
             if p.source != source:
                 continue
-            mesh, c = truth[p.sensor_id]
-            # Independent simulator convention (integer-centred K and original pose).
-            pose = np.array(c.to_pose7())
-            expected, z = mesh.render(pose, K, CONTEXT)
-            np.testing.assert_array_equal(p.rgb, expected)
+            raw = truth[p.sensor_id]
+            c = raw.camera
+            mesh = now if source == "live" else before
+            z = render(mesh, p.camera).depth
+            depths.append(abs(p.depth - z).ravel() * 1000)
+            assert depths[-1].max() <= (NOISE + np.spacing(z.max())) * 1000
+
+            # Check the actual pixels hit by visible chair geometry in this window.
+            _, uvz = project(p.camera, chair)
+            i, j = uvz[:, :2].astype(int).T
+            visible = abs(z[j, i] - uvz[:, 2]) <= uvz[:, 2] / p.camera.fx
+            samples = np.unique(np.column_stack((i[visible], j[visible])), axis=0)
+            observations.append(len(samples))
             y, x = np.nonzero(z)
-            y, x = y[::31], x[::31]
-            rays = np.column_stack((x, y, np.ones(len(x)))) @ np.linalg.inv(K).T
-            xyz = (rays * z[y, x, None]) @ axes(pose).T + pose[:3]
-            uvz = p.camera.project(xyz)
-            pixels.append(np.linalg.norm(uvz[:, :2] - np.column_stack((x + 0.5, y + 0.5)), axis=1))
-            rerender = render(mesh, p.camera)
-            depths.append(abs(p.depth - rerender.depth).ravel())
-            # Half a pixel is the rounding boundary. Allow one float32 ulp on the
-            # sum of true depth and the specified bounded noise.
-            assert pixels[-1].max() < 0.5
-            assert depths[-1].max() <= NOISE + np.spacing(z.max())
-            point = chair + MOVE if source == "live" else chair
-            u, v, d = c.project(point)
-            if 0 <= u < c.width and 0 <= v < c.height:
-                i, j = int(v), int(u)
-                # A centre ray and the closest sample on the horizontal chair seat.
-                # Compare within a pixel footprint at the seat's angle of incidence.
-                footprint = d / c.fy * np.linalg.norm(point - pose[:3]) / abs(point[1] - pose[1])
-                if abs(z[i, j] - d) <= footprint:
-                    assert np.array_equal(p.rgb[i, j], expected[i, j])
-                    observations.append([j, i])
+            xy = np.vstack([samples, np.column_stack((x[::97], y[::97]))])
+            x, y = xy.T
+            # Independent native projection and inverse via OpenCV (integer centres).
+            rays = np.column_stack((x, y, np.ones(len(x)))) @ np.linalg.inv(intrinsic(p.camera)).T
+            pose = np.array(c.to_pose7())
+            native = rays @ p.camera.c2w[:3, :3].T @ axes(pose)
+            dist = np.array([*raw.radial, 0.0, 0.0])
+            uv, _ = cv2.projectPoints(native, np.zeros(3), np.zeros(3), intrinsic(c), dist)
+            # Quantize interpolation coordinates only after the phone's quarter turn,
+            # as float32 spacing changes across a reversed sensor axis.
+            coords = uv
+            rgb = raw.rgb
+            if raw.moving:
+                coords = np.stack((uv[..., 1], c.width - 1 - uv[..., 0]), -1)
+                rgb = np.rot90(rgb)
+            expected = cv2.remap(rgb, coords.astype("f"), None, cv2.INTER_LINEAR)
+            np.testing.assert_array_equal(p.rgb[y, x], expected[:, 0])
+            back = cv2.undistortPoints(uv, intrinsic(c), dist)[:, 0]
+            xyz = (np.column_stack((back, np.ones(len(x)))) * z[y, x, None]) @ axes(pose).T + pose[
+                :3
+            ]
+            error = np.linalg.norm(p.camera.project(xyz)[:, :2] - (xy + 0.5), axis=1)
+            assert error.max() < 0.5
+            pixels.append(error)
             images.append((source, Image.fromarray(p.rgb)))
         if pixels:
-            assert observations, "chair seat outside every camera"
+            assert sum(observations) > 0
         report[source] = {
             "photos": len(pixels),
-            "pixel_error": stats(pixels),
-            "depth_error_m": stats(depths),
+            "reprojection_px": stats(pixels),
+            "depth_error_mm": stats(depths),
             "chair_pixels": observations,
+            "chair_pixels_exact": True,
         }
     sheet = Image.new("RGB", (960, ((len(images) + 2) // 3) * 206))
     ink = ImageDraw.Draw(sheet)
@@ -123,7 +167,7 @@ async def scenario(count: int, folder: Path) -> Row:
     before.uv = before.uv.astype(np.float32)
     now = baseline(boxes=world(1, [{"at": 1, "op": "move", "name": "chair", "delta": MOVE}]))
     rng = np.random.default_rng(41)
-    truth: dict[str, tuple[Mesh, Camera]] = {}
+    truth: dict[str, Frame] = {}
     ring = Ring()
     roster: list[Row] = []
     scans = []
@@ -132,12 +176,22 @@ async def scenario(count: int, folder: Path) -> Row:
         scan = render(before, c)
         sid = f"scan-{i}"
         scans.append(Frame(sid, INSTANT - 60000 + i, scan.rgb, c, scan.depth))
-        truth[sid] = before, c
+        truth[sid] = scans[-1]
     for i in range(count):
         c = camera((i + 0.5) * 5 / count - 2.5)
         sid = f"live-{i}"
-        truth[sid] = now, c
-        ring.add(sid, capture(c, render(now, c).rgb, INSTANT + i), INSTANT + 20)
+        if i == 0:
+            # Native landscape 4:3 grid, phone held in portrait.
+            pose = c.c2w.copy()
+            pose[:, 0], pose[:, 1] = -c.c2w[:, 1], c.c2w[:, 0]
+            c = Camera(1280, 960, 800, 800, 640, 480, pose)
+        raw = capture(c, distorted(now, c) if i == 1 else render(now, c).rgb, INSTANT + i)
+        if i == 0:
+            raw = replace(raw, moving=True, pose=tuple(c.to_pose7()))
+        if i == 1:
+            assert raw.calibration
+            raw.calibration["distortion"] = DIST.tolist()
+        ring.add(sid, raw, INSTANT + 20)
         roster.append({"id": sid})
     c = camera(0.2)
     real = render(now, c)
@@ -147,7 +201,8 @@ async def scenario(count: int, folder: Path) -> Row:
     roster.extend({"id": sid} for sid in (HELD, "stale", "unplaced"))
     evidence = collect(ring, roster, INSTANT, HELD)
     assert evidence.held and evidence.held.depth is None
-    target = evidence.held.pinhole(TARGET)
+    truth.update({f.sensor: f for f in evidence.live})
+    target = evidence.held.windows(single=True)[0]
 
     async def simulated(rgb: np.ndarray, camera: Camera) -> tuple[np.ndarray, float]:
         depth = render(now, camera).depth
@@ -158,17 +213,9 @@ async def scenario(count: int, folder: Path) -> Row:
     bundle = await build(
         target, INSTANT, evidence.live, scans, evidence.skipped, before, fake.max_photos, simulated
     )
-    assert {s.sensor_id: s.reason for s in bundle.skipped} == {
-        "stale": "stale",
-        "unplaced": "unplaced",
-    }
-    assert all(
-        p.sensor_id != HELD
-        and not np.array_equal(p.rgb, real.rgb)
-        and not np.array_equal(p.depth, real.depth)
-        for p in bundle.photos
-    )
-    assert len(bundle.photos) == count + len(scans)
+    skipped = {s.sensor_id: s.reason for s in bundle.skipped}
+    assert skipped["stale"] == "stale" and skipped["unplaced"] == "unplaced"
+    assert all(p.sensor_id != HELD and p.camera.size == TARGET for p in bundle.photos)
     bundle.save(folder)
     assert HELD not in (folder / "bundle.json").read_text()
     picture = await fake.draw(bundle)
@@ -179,7 +226,7 @@ async def scenario(count: int, folder: Path) -> Row:
         "live_depth": "Simulated truth with uniform ±5 mm noise, no GPU",
         "hidden_excluded": True,
         "skipped": [vars(s) for s in bundle.skipped],
-        **proof(bundle, truth, folder),
+        **proof(bundle, truth, before, now, folder),
     }
 
 

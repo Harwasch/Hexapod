@@ -234,7 +234,10 @@ class DrawBundle:
                 "invalid skip",
             )
         for p in self.photos:
-            _check(p.camera.size == self.photos[0].camera.size, "mixed context sizes")
+            _check(
+                p.camera.size == TARGET and p.camera.fx == p.camera.fy,
+                "expected square-pixel 1280x720 context",
+            )
             _pixels(p.camera, p.rgb, p.depth)
             _check(
                 isinstance(p.sensor_id, str)

@@ -42,9 +42,9 @@ def scene() -> DrawBundle:
     pose = np.eye(4)
     pose[:3, :3] = Rotation.from_euler("xyz", [2.9, -0.4, 0.3]).as_matrix()
     pose[:3, 3] = [-2, 0.5, 4]
-    camera = Camera(64, 48, 55, 61, 31, 26, pose)
-    y, x = np.indices((48, 64))
-    z = (2 / (1 + (x + 0.5 - 31) / 80 + (y + 0.5 - 26) / 140)).astype(np.float32)
+    camera = Camera(*TARGET, 1100, 1100, 620, 390, pose)
+    y, x = np.indices((720, 1280))
+    z = (2 / (1 + (x + 0.5 - 620) / 1600 + (y + 0.5 - 390) / 2100)).astype(np.float32)
     z[0, 0] = 0
     rgb = np.stack([x, y, x + y], -1).astype(np.uint8)
     photo = ContextPhoto(rgb, camera, z, "live", "private-source", CAPTURED, 10, "sensor", 1.1, 0.9)

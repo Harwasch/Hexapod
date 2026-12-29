@@ -1,147 +1,106 @@
 # Draw this view
 
-## Cameras and replay
+## Capture and replay
 
-`tools/live/draw/contract.py` is the adapter boundary. `Camera.c2w` maps OpenCV local axes
-(right, down, forward) to Y-up place metres. `project` and `unproject` exchange XYZ and
-(u, v, planar Z in metres). Pixel centres start at (0.5, 0.5). A centred 1280×720 camera has
-(cx, cy) = (640, 360). Multiply normalized keyframe intrinsics by the image dimensions.
-For OpenCV calibrations add 0.5 to each principal coordinate **before** resizing.
+An owner requests one 1280×720 picture at the stage camera or withholds one
+placed sensor for a real-photo wipe. The stage and HTTP pose are OpenGL
+camera-to-place [x, y, z, qx, qy, qz, qw]. In `tools/live/draw/contract.py`,
+`Camera.from_pose7` converts to OpenCV right/down/forward in Y-up place metres.
+Pixel centres start at (0.5, 0.5). Add 0.5 to OpenCV principal coordinates
+before scaling. Depth is planar Z in metres, zero unknown.
 
-The API's `camera.pose` is the stage's OpenGL camera-to-place [x, y, z, qx, qy, qz, qw].
-Use `Camera.from_pose7(pose, width=..., height=..., fx=..., fy=..., cx=..., cy=...)` and
-`to_pose7()`. `to_atlas("rub" | "rdf")` returns (position, XYZW quaternion). RUB flips local
-Y and Z. World coordinates stay fixed. The overlay uses the returned job camera.
+At claim the server sets `instant` to claim time plus four seconds for video
+republish and the first key frame. It is null before claim. The worker requests
+six seconds of [Watch](live-protocol.md#dial) from each connected sensor,
+including the held one. The browser and Tapo publishers already default to
+Watch. Native iPhone ignores boost and keeps its current mode. A lower-resolution
+frame still works. The five-second, 192 MiB ring picks the nearest sharp frame
+within ±1 second, earlier on ties. It uses clock-corrected sender timestamps,
+capture-time calibration and, for moving cameras, the matching tracked pose.
+Each photo records its signed offset. Exclude held evidence before selection,
+geometry and depth inference.
 
-`DrawBundle(target, photos, instant, skipped, guide, mesh)` validates on construction and
-before `save(folder)`. `DrawBundle.load(folder)` replays the private JSON and numeric NPZ
-files. Context is ordered and shares one grid. RGB is uint8, planar depth float32 with
-zero unknown. `captured_at = instant + offset_ms` in UTC Unix milliseconds, including
-scan frames. Only a single depth scale and exposure gain per photo may be applied.
-Pixels and depths already include these recorded factors. Never compare live images to
-the scan to find changes, select content crops, mask objects or people, or tune by room.
+Rotate RGB, depth and camera together by quarter turns to put gravity closest
+to down. Every context photo has one focal length and square pixels. Use the
+largest 16:9 window between outer sample centres. Centre it for scans and the
+single held comparison. For live context, slide it evenly from end to end
+along the excess axis, using the fewest windows covering the rectified field.
+They share a pose, sensor and timestamp. For radial lenses invert the four
+axial edge rays, then take the largest common scale keeping every edge inside
+the sensor and all rays before the first radial fold. This loses the curved
+fringe. Remap once, bilinear RGB and nearest depth, without border extension.
 
-`guide` is the optional target render. With a textured `register.mesh.Mesh`,
-`bundle.render(camera)` also returns RGB, depth and float32 coverage [0, 1] along a path.
-Missing mesh raises unbilled `no_guide`. Adapters expose `name`, `max_photos`,
-`estimate_usd(bundle)` and async `draw(bundle)` returning `Picture` or raising `DrawError`.
-Send only anonymous model inputs. Keep identifiers, capture times, repository references,
-names, metadata and original image headers out of provider requests.
+Rank up to 128 recent scan thumbnails and all live windows by new visible
+surface coverage on a 160×90 target grid. Only scan geometry determines
+visibility. Omit scans with no visible target surface unless the target has
+no known surface. Split slots evenly, live first with the odd slot, and pass
+unused slots across. Only a sensor with no selected window is `over_limit`.
+Decode selected JPEG originals one at a time. Smaller sources are upsampled.
 
-For `Atlas(job.id, job.deadline)`, enable account purging and set `WORLDLABS_API_KEY` on the worker. Set `ATLAS_USD_PER_PICTURE` there to the current rate card's credits for one 1280×720 RGB view divided by 1,000. Atlas requires both a key and a positive price.
+`DrawBundle.save` and `.load` replay private JSON and numeric NPZ data. Record
+one exposure gain (1) and depth scale per photo. Use measured depth, filling
+scan holes from geometry. For RGB-only live views, the existing GPU lease buys
+anonymous dense DA3METRIC samples scaled by mean focal at that grid divided
+by 300. Never compare live pixels or depth against a scan to detect changes.
+No content crops, object masks or room tuning. Only anonymous re-encoded
+model inputs leave the worker. WorldVerse requires a textured mesh for its path.
 
-## HTTP
+## Job and money
 
-Under `/api/v1/scenes/{scene_id}/draw`, `DRAW_VIEW=off` (default) gives 404.
-`owner` admits the founder's sign-in or operator on founder places. Set `DRAW_MODELS`
-(comma-separated `atlas,worldverse`, initially empty), `DRAW_REQUEST_CAP_CENTS` and
-`DRAW_DAILY_CAP_CENTS` (both initially zero). The generated types define the JSON fields.
+Under `/api/v1/scenes/{scene_id}/draw`, owners use `GET /status`, idempotent
+`POST` with a camera, model and UUID key, and `GET /jobs` or `/jobs/{draw_id}`.
+The job provides protected picture URLs, cancellation and scoring. The live
+service posts `/claim`, then sends its lease with progress, heartbeat and finish
+or fail. In preparation the worker supplies the held `realPhotoCamera`,
+`realPhotoOffsetMs` and `calibrationVersion`. The API checks the calibration at
+capture. Use the returned camera for the held PNG, generation and overlay.
 
-- `GET /status` returns models, USD limits, UTC reset and placed sensors.
-  `POST` at the root takes `camera`, `model`, optional `hiddenSensorId` and UUID
-  `idempotencyKey`. A retry returns the same job (202). A different body conflicts.
-- `GET /jobs` lists newest first. `GET /jobs/{draw_id}` polls one. Append `/score`
-  for PUT with `score` good, bad or null. Fetch `pictureUrl` and `realPhotoUrl` with
-  the owner's authorization. Soft deletion hides them. Place purge removes rows and blobs.
+Enqueue reserves the request cap across all places on that UTC day. Only
+the transition to drawing authorizes a call, on the reservation day and
+within the cap. A five-second heartbeat permits reclaim after 30 seconds
+of silence only before authorization. A new claim gets a new instant.
+Both adapters take job ID and deadline. Never retry an ambiguous paid job.
+Settlement stays on the original day across midnight. Confirmed unbilled
+failure or early cancellation releases the reservation. Unknown Atlas
+billing, lost jobs, paid WorldVerse timeouts or provider errors and cancellation
+after authorization retain it. A cancelled lease cannot finish.
 
-## Room worker
+## Turn it on / undo
 
-Only the live service bearer can POST these operations. `/claim` returns null or
-`{lease, job}`. Include the lease on every subsequent POST under `/jobs/{draw_id}`.
+1. Deploy the API with `DRAW_VIEW=off` and Alembic head `0075_draw_views`
+   (one migration from `0069_live_gpu_calls`, including heartbeat). Keep
+   existing room, private storage and wake settings. Verify `LIVE_GPU_DAILY_SECONDS`
+   allows dense depth.
+2. Deploy `infra/modal/live_vision.py` for its additive dense option. For
+   WorldVerse, follow the [weight checks and fill](WORLDVERSE.md) before
+   deploying `infra/modal/worldverse.py`. Match `WORLDVERSE_APP` on both sides.
+3. Roll out the scene-room services image with the supervisor and workers.
+   Keep `API_BASE_URL`, the live service `API_WRITE_TOKEN`, `VISION_MODAL_TOKEN_ID`,
+   `VISION_MODAL_TOKEN_SECRET` and matching `VISION_MODAL_APP`. For Atlas enable
+   provider purging and set worker-only `WORLDLABS_API_KEY` and positive
+   `ATLAS_USD_PER_PICTURE` (credits per picture divided by 1,000).
+4. Update the Tapo bridge and deploy the web bundle. Neither needs a new
+   setting. The LiveKit server and native app need no change.
+5. On the API set `DRAW_REQUEST_CAP_CENTS` to cover the chosen models
+   (WorldVerse needs at least 67), `DRAW_DAILY_CAP_CENTS` to at least one
+   request, and `DRAW_TIMEOUT_SECONDS` as needed (default 600 from enqueue).
+   Set `DRAW_MODELS` to the comma-separated subset of `atlas,worldverse`
+   verified on the workers, then `DRAW_VIEW=owner`. This list declares
+   availability. The API cannot inspect worker credentials.
 
-1. Collect around `job.instant`. Withhold the hidden sensor entirely. POST `/progress`
-   with stage `preparing`, including signed `realPhotoOffsetMs` only for a hidden sensor.
-   Use the returned camera. The server resolves the calibration at capture time and
-   scales its pinhole to 1280×720. Rectify the held photo onto that same grid.
-2. POST `/progress` with stage `drawing`, `skipped` and `estimateUsd`. Only a successful
-   transition authorizes one call within `reservedUsd` and `deadline`. Never retry a
-   paid call on an ambiguous reply. Stage `saving` is optional.
-3. POST `/finish` with base64 PNG/JPEG `picture`, matching `realPhoto` if hidden,
-   `modelVersion`, `seconds` and `costUsd`. Or POST `/fail` with `errorCode`, `billed`
-   and optional known cost.
+To undo, clear `DRAW_MODELS`, drain or cancel jobs, then set `DRAW_VIEW=off`.
+Restore the prior web and bridge builds and scene services image, remove
+draw-only worker settings, restore live vision and stop the new WorldVerse
+app. Keep its weights for rollback. Restore prior API settings and image.
+Leave the additive table in place to retain history. Downgrading to 0069
+drops it and requires a backup first.
 
-Enqueue reserves the request ceiling against all places in one locked transaction.
-Start paid work on that UTC day. Settlement rounds up to microdollars. Unbilled failure
-releases the debit. Unknown billed cost or timeout retains it. `DRAW_TIMEOUT_SECONDS`
-defaults to 600 from enqueue. Reads, claims and the retention sweep expire lost jobs.
+## Offline proof
 
-## Core worker and capture policy
-
-The supervisor starts `python -m draw <scene URL>` for a draw-enabled owner's active
-room so it has frames from before a click. The API marks these rooms in the live
-service's discovery response. A queued job also wakes the supervisor without sensor
-presence. In that case only the draw process starts. The model modules load on
-demand via `draw.atlas.Atlas()` and `draw.worldverse.WorldVerse()`. For a local API,
-`--simulate` labels the result Simulated, uses unknown depth for RGB-only feeds and
-makes no model calls.
-
-The common instant is the server's enqueue millisecond. The receiver uses sender
-timestamps and the lowest round-trip ping sample under one second to remove clock
-skew. Video metadata or the existing frame pairing supplies the sender timestamp.
-Fixed cameras can use the frame notice. A moving camera needs a matched frame and
-its own pose packet at the same sender millisecond. An unplaced session estimate
-cannot stand in for a tracked pose. The worker never runs moving registration.
-
-The decoded ring holds up to five seconds and 192 MiB of RGB and depth across the
-room. Under pressure it thins closely spaced frames in the densest history. Collection
-waits through the positive side of a ±1 s window, one Idle publishing period. It takes
-the nearest sharp frame, earlier on ties, using the live builder's Laplacian variance
-cutoff of 12. Disconnection clears the ring. A collected job keeps its snapshot.
-Only a registered calibration valid at that frame applies. A same-aspect resize
-scales the lens after converting the principal point to half-pixel centres.
-An incompatible grid yields `aspect_mismatch`, a missing tracked pose `no_pose`.
-
-The worker sets the held frame aside before building context. It removes the sensor
-from both the live roster used for ranking and the scan evidence used for photos and
-geometry. Only the job record lists the hidden skip. Other skips concern live frames
-alone. The worker sends the held frame's `calibrationVersion` and, for a moving
-sensor, its `trackedPose` at preparation. The API checks the version at capture.
-The returned pinhole governs both the target and the lossless real-photo PNG.
-
-## Geometric selection and depth
-
-The scan window is the newest 128 visible keyframes after exclusion, following
-`place_frames`. The target guide uses the placed coarse photo meshes, otherwise the
-fused triangle chunks. Colourless chunks take the nearest scan RGB-D sample per face.
-The renderer returns RGB, planar Z and binary opacity. Without a mesh the worker
-z-buffers scan depth samples for selection and leaves the guide absent.
-
-The worker samples the target on a 160×90 grid, projects visible surface points into
-each camera and tests occlusion against the scan geometry. The depth allowance is
-one sample footprint at that distance for slanted surfaces. Live depth never enters
-this calculation. Each source gets half the slots, live gets an odd slot, and unused
-slots pass to the other source. Live goes first. Greedy selection maximizes newly
-covered points, then total coverage, sharpness and viewpoint diversity. Remaining
-live cameras get `over_limit`. Scan frames therefore favor gaps in live coverage.
-
-Each context image uses a 640×360 pinhole, its own scaled intrinsics and a single
-inverse warp for radial k1 and k2. Depth uses nearest samples to preserve edges.
-Exposure gain stays at 1 to preserve the scene's lighting, including the held photo.
-Scan depth uses stored millimetres converted to metres, filling unknowns from the
-mesh where available. Measured live depth takes precedence. These scales are 1
-after unit conversion.
-
-For RGB-only live photos the worker sends a fresh anonymous JPEG through the existing
-live GPU lease to DA3METRIC-LARGE. The dense option returns native raw samples only.
-`depth_scale` is the mean placed focal length at that grid divided by 300. We use the
-metric model's own conversion because fitting to the scan could bias the scale when
-the room changes. Every sample receives the same factor. There is no residual test,
-pixel rejection or photo rejection based on depth agreement.
-
-## Recovery and offline proof
-
-The worker posts a lease heartbeat every five seconds. After 30 seconds without
-one, a new claim may replace an abandoned collecting lease, including preparation.
-An authorized draw can never be reclaimed. Owner POST `/jobs/{draw_id}/cancel`
-ends an active job with `failed` and `cancelled`. The next lease check stops local
-work. Cancellation releases the reservation before authorization and retains it
-afterwards because an external call may already be running.
-
-From `tools/live`, run `heavy uv run python -m sim.draw OUTPUT_DIRECTORY` for the
-four simulated runs. Each folder has a replay bundle, a contact sheet, a held photo
-and a simulated result. The JSON reports source-specific pixel and metre errors.
-The simulator reprojects points from the original integer-centred camera and checks
-the full RGB frames and projected chair seats against their respective simulated
-worlds. Half a pixel is the rounding boundary. Simulated live depth adds bounded
-uniform ±5 mm noise, so the error bound is that amplitude plus a float32 rounding
-unit. This exercises geometry and data handling without evaluating model accuracy.
+From `tools/live`, run `heavy uv run python -m sim.draw OUTPUT_DIRECTORY`.
+Each of 0, 1, 3 and 8 simulated live sensors gets a case with a replay bundle,
+contact sheet, held image and simulated output. `report.json` records counts,
+skips, reprojection and depth errors, exact chair samples and held exclusion.
+The simulator projects the moved chair's own geometry into each live window
+and samples that sensor's RGB. Live depth uses bounded ±5 mm simulated noise.
+This checks the input geometry. It does not measure provider image quality.

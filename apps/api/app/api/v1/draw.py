@@ -84,12 +84,12 @@ def draw_status(scene_id: UUID, settings: SettingsDep, db: DbSession) -> s.DrawS
     )
     return s.DrawStatus(
         enabled=True,
-        models=list(settings.draw_models),
+        models=draw.models(settings),
         request_limit_usd=settings.draw_request_cap_cents / 100,
         daily_limit_usd=settings.draw_daily_cap_cents / 100,
         remaining_usd=draw.remaining(db, settings, now) / draw.USD,
         resets_at=alert_spend.renews(now),
-        sensors=[s.DrawSensor.model_validate(row) for row, cal in sensors if draw.pinhole(cal)],
+        sensors=[s.DrawSensor.model_validate(row) for row, cal in sensors if draw.placed(cal)],
     )
 
 

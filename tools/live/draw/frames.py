@@ -1,19 +1,21 @@
 """Time-indexed decoded sensor evidence. No scan data participates in frame selection."""
 
+import io
+import math
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
 import cv2
 import numpy as np
+from PIL import Image
 
 from buildup.geometry import to_sensor
-from draw.contract import Camera, SkippedSensor, SkipReason
+from draw.contract import TARGET, Camera, SkippedSensor, SkipReason
 
 Row = dict[str, Any]
-TOLERANCE_MS = 1000  # one full Idle period, either side of enqueue
+TOLERANCE_MS = 1000  # one full Idle period, either side of the common instant
 HISTORY_MS = 5000
-CONTEXT = (640, 360)
 
 
 def millis(iso: str) -> int:
@@ -23,6 +25,45 @@ def millis(iso: str) -> int:
 def sharpness(rgb: np.ndarray) -> float:
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     return float(cv2.Laplacian(gray, cv2.CV_32F).var())
+
+
+def rectified_edges(edges: np.ndarray, k1: float, k2: float) -> np.ndarray:
+    """Invert the four axial edge rays, then inscribe a valid rectangle before any fold."""
+    # r' = r(1 + k1 r² + k2 r⁴). Stop at the first zero of dr'/dr.
+    roots = np.roots([5 * k2, 3 * k1, 1])
+    limit = min((float(r.real) for r in roots if r.imag == 0 and r.real > 0), default=math.inf)
+
+    def factor(r2: np.ndarray) -> np.ndarray:
+        return 1 + r2 * (k1 + k2 * r2)
+
+    lo = np.zeros(4)
+    hi = np.full(4, math.sqrt(limit) if math.isfinite(limit) else 1.0)
+    while np.any(hi * factor(hi**2) < abs(edges)) and not math.isfinite(limit):
+        hi *= 2
+    for _ in range(48):
+        mid = (lo + hi) / 2
+        inside = mid * factor(mid**2) <= abs(edges)
+        lo, hi = np.where(inside, mid, lo), np.where(inside, hi, mid)
+
+    # The maximum scale along each edge occurs at an endpoint or the quadratic vertex.
+    cross = np.repeat([max(lo[2:]), max(lo[:2])], 2)
+
+    def valid(scale: float) -> bool:
+        a = (lo * scale) ** 2
+        b = a + (cross * scale) ** 2
+        peak = np.maximum(factor(a), factor(b))
+        if k2 < 0:
+            peak = np.maximum(peak, factor(np.clip(-k1 / (2 * k2), a, b)))
+        return bool(max(b) <= limit and (lo * scale * peak <= abs(edges)).all())
+
+    low, high = 0.0, 1.0
+    for _ in range(48):
+        mid = (low + high) / 2
+        if valid(mid):
+            low = mid
+        else:
+            high = mid
+    return np.copysign(lo * low, edges)
 
 
 @dataclass(frozen=True)
@@ -35,12 +76,64 @@ class Frame:
     radial: tuple[float, float] = (0, 0)
     version: int | None = None  # None for a scan keyframe
     moving: bool = False
+    jpeg: bytes | None = None  # encoded scan original, decoded only after selection
+    turns: int = 0
 
-    def pinhole(self, size: tuple[int, int] = CONTEXT) -> Camera:
+    def upright(self) -> "Frame":
+        # Each counterclockwise quarter turn makes the old right axis point up.
         c = self.camera
-        w, h = size
-        x, y = w / c.width, h / c.height
-        return Camera(w, h, c.fx * x, c.fy * y, c.cx * x, c.cy * y, c.c2w)
+        x, y = c.c2w[1, :2]
+        n = int(np.argmax([-y, x, y, -x]))
+        if not n:
+            return self
+        for _ in range(n):
+            pose = c.c2w.copy()
+            pose[:, 0], pose[:, 1] = c.c2w[:, 1], -c.c2w[:, 0]
+            c = Camera(c.height, c.width, c.fy, c.fx, c.cy, c.width - c.cx, pose)
+        return replace(
+            self,
+            camera=c,
+            rgb=np.rot90(self.rgb, n),
+            turns=n,
+            depth=None if self.depth is None else np.rot90(self.depth, n),
+        )
+
+    def windows(self, *, single: bool = False) -> list[Camera]:
+        """Largest square-pixel window. Translate along the excess axis only."""
+        c = self.camera
+        w, h = TARGET
+        # Work between the outermost sample centres so even upsampling needs no padding.
+        edges = np.array([c.cx - 0.5, c.width - 0.5 - c.cx, c.cy - 0.5, c.height - 0.5 - c.cy]) / [
+            c.fx,
+            c.fx,
+            c.fy,
+            c.fy,
+        ]
+        if any(self.radial):
+            edges = rectified_edges(edges, *self.radial)
+        left, right, top, bottom = edges
+        width, height = left + right, top + bottom
+        f = float(max((w - 1) / width, (h - 1) / height))
+        # Count by full pixel footprints, avoiding an extra sliver for a native 16:9 view.
+        count = 1
+        if not single and self.version is not None:
+            if any(self.radial):
+                count = math.ceil(max((f * width + 1) / w, (f * height + 1) / h))
+            else:
+                x, y = c.width * h * c.fy, c.height * w * c.fx
+                count = math.ceil(max(x, y) / min(x, y))
+        return [
+            Camera(
+                w,
+                h,
+                f,
+                f,
+                0.5 + f * left - t * (f * width - w + 1),
+                0.5 + f * top - t * (f * height - h + 1),
+                c.c2w,
+            )
+            for t in ([0.5] if count == 1 else np.linspace(0, 1, count))
+        ]
 
     def rectify(self, out: Camera) -> tuple[np.ndarray, np.ndarray | None]:
         """Map output rays directly to each native grid. Depth is planar throughout."""
@@ -53,6 +146,11 @@ class Frame:
         a = (c.fx * u * factor + c.cx) / c.width
         b = (c.fy * v * factor + c.cy) / c.height
 
+        rgb = self.rgb
+        if self.jpeg is not None:
+            with Image.open(io.BytesIO(self.jpeg), formats=["JPEG"]) as image:
+                rgb = np.rot90(np.asarray(image.convert("RGB")), self.turns)
+
         def sample(data: np.ndarray, method: int) -> np.ndarray:
             h, w = data.shape[:2]
             return cv2.remap(
@@ -60,10 +158,9 @@ class Frame:
                 (a * w - 0.5).astype("f"),
                 (b * h - 0.5).astype("f"),
                 method,
-                borderMode=cv2.BORDER_REPLICATE,
             )
 
-        return sample(self.rgb, cv2.INTER_LINEAR), (
+        return sample(rgb, cv2.INTER_LINEAR), (
             sample(self.depth, cv2.INTER_NEAREST) if self.depth is not None else None
         )
 

@@ -11,6 +11,11 @@ test("v1 packets and dial", () => {
     dial.pin = (pin === "" ? null : pin) as Level | null;
     expect(dial.step(Number(ms), Number(difference))).toBe(level);
   }
+  for (const [ms, duration, pin, level] of vectors.boostSteps) {
+    dial.pin = (pin === "" ? null : pin) as Level | null;
+    dial.boost(Number(ms), Number(duration));
+    expect(dial.step(Number(ms), 0)).toBe(level);
+  }
   for (const [kind, hex] of Object.entries(vectors.packets)) {
     const bytes = Uint8Array.from(hex.match(/../g) ?? [], (s) => parseInt(s, 16));
     const p = decode(bytes);

@@ -6,6 +6,7 @@ import json
 import runpy
 import sys
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import AsyncMock, MagicMock
@@ -24,11 +25,15 @@ APP_FILE = Path(__file__).resolve().parents[3] / "infra/modal/worldverse.py"
 TARGET_CAMERA = Camera(*TARGET, 800, 700, 612.5, 301.5, np.eye(4))
 
 
+def adapter_for_job() -> wv.WorldVerse:
+    return wv.WorldVerse("job", datetime.now(UTC) + timedelta(seconds=600))
+
+
 def camera(x: float, degrees: float) -> Camera:
     pose = np.eye(4)
     pose[0, 3] = x
     pose[:3, :3] = Rotation.from_euler("y", degrees, degrees=True).as_matrix()
-    return Camera(64, 48, 40, 50, 30, 25, pose)
+    return Camera(*TARGET, 800, 800, 600, 375, pose)
 
 
 def photo(c: Camera, i: int) -> ContextPhoto:
@@ -38,7 +43,7 @@ def photo(c: Camera, i: int) -> ContextPhoto:
         c,
         np.ones(rgb.shape[:2], np.float32),
         "live",
-        f"private-{i}",
+        "private-source",
         987654321,
         -1,
         "sensor",
@@ -121,7 +126,7 @@ def check_package(root: Path, b: DrawBundle) -> None:
             a["reference_poses"], np.array([p.camera.c2w for p in b.photos], np.float32)
         )
         np.testing.assert_array_equal(
-            a["target_intrinsics"][0], [[800, 0, 600], [0, 750, 375], [0, 0, 1]]
+            a["target_intrinsics"][0], [[800, 0, 600], [0, 800, 375], [0, 0, 1]]
         )
         np.testing.assert_array_equal(a["target_poses"][-1], b.target.c2w.astype(np.float32))
         np.testing.assert_array_equal(
@@ -134,7 +139,7 @@ def check_package(root: Path, b: DrawBundle) -> None:
     assert np.isfinite(rendering).all() and rendering.min() >= 0
     assert rendering[..., :3].max() <= 1 and rendering[..., 4].max() <= 1
     for i, c in enumerate(
-        wv.camera_path(Camera(*TARGET, 800, 750, 600, 375, b.photos[first].camera.c2w), b.target)
+        wv.camera_path(Camera(*TARGET, 800, 800, 600, 375, b.photos[first].camera.c2w), b.target)
     ):
         guide = b.render(c)
         np.testing.assert_array_equal(rendering[i, ..., :3], guide.rgb.astype(np.float32) / 255)
@@ -194,6 +199,8 @@ def remote(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     lookup = MagicMock()
     lookup.return_value.return_value = client
     monkeypatch.setattr(modal.Cls, "from_name", lookup)
+    monkeypatch.delenv("VISION_MODAL_TOKEN_ID", raising=False)
+    monkeypatch.delenv("VISION_MODAL_TOKEN_SECRET", raising=False)
     monkeypatch.setenv("WORLDVERSE_APP", wv.APP + "-test-local")
     return lookup
 
@@ -205,12 +212,12 @@ def png(size: tuple[int, int]) -> bytes:
 
 
 async def test_success(remote: MagicMock) -> None:
-    adapter: Adapter = wv.WorldVerse()
+    adapter: Adapter = adapter_for_job()
     b = bundle()
     spawn = remote.return_value.return_value.draw.spawn.aio
     spawn.return_value.get.aio.return_value = png(TARGET), 12.5, "ar"
     result = await adapter.draw(b)
-    remote.assert_called_once_with(wv.APP + "-test-local", "WorldVerse")
+    remote.assert_called_once_with(wv.APP + "-test-local", "WorldVerse", client=None)
     spawn.assert_awaited_once()
     assert len(spawn.call_args.args) == 1 and not spawn.call_args.kwargs
     assert json.loads(spawn.call_args.args[0]["meta.json"])["prompt"] == ""
@@ -230,7 +237,7 @@ async def test_unbilled_before_submission(remote: MagicMock) -> None:
         (replace(b, target=replace(b.target, c2w=bad)), "invalid_bundle"),
     ]:
         with pytest.raises(DrawError) as err:
-            await wv.WorldVerse().draw(invalid)
+            await adapter_for_job().draw(invalid)
         assert err.value.code == code and not err.value.billed
     remote.assert_not_called()
 
@@ -240,7 +247,7 @@ async def test_unavailable_before_spawn(remote: MagicMock, monkeypatch: pytest.M
     spawn = remote.return_value.return_value.draw.spawn.aio
     spawn.side_effect = modal.exception.NotFoundError("missing")
     with pytest.raises(DrawError) as err:
-        await wv.WorldVerse().draw(bundle())
+        await adapter_for_job().draw(bundle())
     assert err.value.code == "unavailable" and not err.value.billed
     spawn.assert_awaited_once()
 
@@ -257,7 +264,7 @@ async def test_remote_errors(remote: MagicMock, monkeypatch: pytest.MonkeyPatch,
     else:
         call.get.aio.return_value = png((12, 8)), 3.0, "ar"
     with pytest.raises(DrawError) as err:
-        await wv.WorldVerse().draw(bundle())
+        await adapter_for_job().draw(bundle())
     assert err.value.code == code and err.value.billed
     spawn.assert_awaited_once()
     call.get.aio.assert_awaited_once_with(timeout=wv.TIMEOUT)
@@ -279,10 +286,70 @@ async def test_cancellation(
         return call
 
     (spawn if uploading else call.get.aio).side_effect = wait
-    task = asyncio.create_task(wv.WorldVerse().draw(bundle()))
+    task = asyncio.create_task(adapter_for_job().draw(bundle()))
     await asyncio.wait_for(ready.wait(), 2)
     task.cancel()
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
     call.cancel.aio.assert_awaited_once()
+
+
+async def test_deadline_prevents_spawn(remote: MagicMock) -> None:
+    adapter = wv.WorldVerse("job", datetime.now(UTC) - timedelta(seconds=1))
+    with pytest.raises(DrawError, match="timeout") as err:
+        await adapter.draw(bundle())
+    assert not err.value.billed
+    remote.assert_not_called()
+
+
+async def test_worker_credentials_and_deadline_during_call(
+    remote: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    credentials = AsyncMock()
+    client = MagicMock()
+    client.from_credentials.aio = credentials
+    monkeypatch.setattr(modal, "Client", client)
+    for name in ("VISION_MODAL_TOKEN_ID", "VISION_MODAL_TOKEN_SECRET"):
+        monkeypatch.setenv(name, "test")
+    monkeypatch.setattr(wv, "package", lambda _: {})
+    call = remote.return_value.return_value.draw.spawn.aio.return_value
+
+    async def waiting(**kwargs):
+        await asyncio.Future()
+
+    call.get.aio.side_effect = waiting
+    cancelled = asyncio.Event()
+    call.cancel.aio.side_effect = cancelled.set
+    b = bundle()
+    adapter = wv.WorldVerse("job", datetime.now(UTC) + timedelta(seconds=0.25))
+    with pytest.raises(DrawError, match="timeout") as err:
+        await asyncio.wait_for(adapter.draw(b), 2)
+    assert err.value.billed
+    await asyncio.wait_for(cancelled.wait(), 2)
+    call.cancel.aio.assert_awaited_once()
+    credentials.assert_awaited_once_with("test", "test")
+    assert remote.call_args.kwargs["client"] is credentials.return_value
+
+
+async def test_stalled_upload_cancels_when_handle_arrives(
+    remote: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(wv, "package", lambda _: {})
+    spawn = remote.return_value.return_value.draw.spawn.aio
+    release, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def delayed(files):
+        await release.wait()
+        return spawn.return_value
+
+    spawn.side_effect = delayed
+    spawn.return_value.cancel.aio.side_effect = cancelled.set
+    b = bundle()
+    adapter = wv.WorldVerse("job", datetime.now(UTC) + timedelta(seconds=0.25))
+    with pytest.raises(DrawError, match="timeout") as err:
+        await asyncio.wait_for(adapter.draw(b), 2)
+    assert err.value.billed
+    release.set()
+    await asyncio.wait_for(cancelled.wait(), 2)
+    spawn.assert_awaited_once()

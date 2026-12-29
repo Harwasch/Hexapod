@@ -94,7 +94,7 @@ class DrawJob(DrawScore):
     camera: DrawCamera
     model: DrawModel
     hidden_sensor_id: UUID | None
-    instant: int = Field(description="Common instant in UTC Unix milliseconds")
+    instant: int | None = Field(description="Common UTC Unix millisecond, set at claim")
     created_at: AwareDatetime
     started_at: AwareDatetime | None
     deadline: AwareDatetime
@@ -124,7 +124,7 @@ class DrawProgress(CamelModel):
     stage: Literal["preparing", "drawing", "saving"]
     real_photo_offset_ms: StrictInt | None = None
     calibration_version: StrictInt | None = None
-    tracked_pose: Annotated[list[Number], Field(min_length=7, max_length=7)] | None = None
+    real_photo_camera: DrawCamera | None = None
     estimate_usd: Amount | None = None
     skipped: list[DrawSkipped] = Field(default_factory=list)
 
@@ -134,14 +134,15 @@ class DrawProgress(CamelModel):
             raise ValueError("Supply an estimate only when entering drawing")
         if self.stage != "preparing" and self.real_photo_offset_ms is not None:
             raise ValueError("Supply capture offset when preparing")
-        if self.real_photo_offset_ms is None and (
-            self.calibration_version is not None or self.tracked_pose is not None
+        if self.real_photo_offset_ms is None:
+            if self.calibration_version is not None or self.real_photo_camera is not None:
+                raise ValueError("Expected a held camera")
+        elif (
+            self.calibration_version is None
+            or self.real_photo_camera is None
+            or self.real_photo_camera.fx != self.real_photo_camera.fy
         ):
-            raise ValueError("Expected a held camera")
-        if self.tracked_pose and not math.isclose(
-            math.hypot(*self.tracked_pose[3:]), 1, abs_tol=32 * 2**-23
-        ):
-            raise ValueError("Expected a unit quaternion")
+            raise ValueError("Supply the calibration version and square-pixel held camera")
         if self.stage != "drawing" and self.skipped:
             raise ValueError("Report skipped sensors when entering drawing")
         if len({s.sensor_id for s in self.skipped}) != len(self.skipped):

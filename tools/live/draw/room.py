@@ -18,6 +18,7 @@ from register.streams import FrameColors, follow_video
 
 class Room:
     def __init__(self) -> None:
+        self.connection: rtc.Room | None = None
         self.ring = Ring()
         self.roster: dict[str, Row] = {}
         self.cameras: dict[str, Camera] = {}
@@ -122,6 +123,23 @@ class Room:
         finally:
             await stream.aclose()
 
+    async def boost(self) -> None:
+        room = self.connection
+        if room is None:
+            return
+        await asyncio.gather(
+            *(
+                room.local_participant.publish_data(
+                    json.dumps({"sensorId": identity[7:], "ms": 6000}),
+                    topic="boost",
+                    reliable=True,
+                    destination_identities=[identity],
+                )
+                for identity in room.remote_participants
+                if identity.startswith("sensor:")
+            )
+        )
+
     async def listen(self, scene: str) -> None:
         room = rtc.Room()
         tasks: set[asyncio.Task] = set()
@@ -130,6 +148,7 @@ class Room:
         room.on("participant_disconnected", self.leave)
         try:
             await join(room, await post(scene + "/token", {"role": "worker"}), "draw")
+            self.connection = room
             while room.isconnected():
                 await room.local_participant.publish_data(
                     json.dumps({"sent": ms()}), topic="ping", reliable=False
@@ -137,6 +156,7 @@ class Room:
                 self.ring.trim(ms())
                 await asyncio.sleep(2)
         finally:
+            self.connection = None
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)

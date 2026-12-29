@@ -8,25 +8,24 @@ import io
 import json
 import os
 from contextlib import suppress
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID, uuid4
 
 import numpy as np
 from PIL import Image
 from scipy.spatial.transform import Rotation, Slerp  # type: ignore[import-untyped]
 
 from draw.contract import TARGET, Camera, DrawBundle, DrawError, Model, Picture
+from vision.worker import modal_class
 
 APP = "worldops-draw-worldverse"
+_cancellations: set[asyncio.Task[None]] = set()
 PATH_FRAMES = 4  # Anchor, two intermediate views and destination in one partial AR chunk.
 MAX_PHOTOS = 4
 TIMEOUT = 420
 USD_PER_SECOND = 0.001386 + 4 * 0.0000131 + 64 * 0.00000222
-
-
-def _on_grid(c: Camera) -> Camera:
-    sx, sy = TARGET[0] / c.width, TARGET[1] / c.height
-    return Camera(*TARGET, c.fx * sx, c.fy * sy, c.cx * sx, c.cy * sy, c.c2w)
 
 
 def _intrinsics(c: Camera) -> np.ndarray:
@@ -84,7 +83,7 @@ def package(bundle: DrawBundle) -> dict[str, bytes]:
     if bundle.mesh is None:
         raise DrawError("no_guide", billed=False)
     bundle.validate()
-    refs = [_on_grid(p.camera) for p in bundle.photos]
+    refs = [p.camera for p in bundle.photos]
     first = min(range(len(refs)), key=lambda i: _distance(refs[i], bundle.target))
     path = camera_path(refs[first], bundle.target)
     rp, rk = _cameras(refs)
@@ -108,10 +107,7 @@ def package(bundle: DrawBundle) -> dict[str, bytes]:
     files = {"meta.json": json.dumps(meta).encode(), "cameras.npz": cameras.getvalue()}
     for i, photo in enumerate(bundle.photos):
         data = io.BytesIO()
-        image = Image.fromarray(photo.rgb)
-        if image.size != TARGET:
-            image = image.resize(TARGET, Image.Resampling.BILINEAR)
-        image.save(data, "PNG")
+        Image.fromarray(photo.rgb).save(data, "PNG")
         files[f"reference/{i:03}.png"] = data.getvalue()
 
     shape = (len(path), height, width)
@@ -130,7 +126,7 @@ async def _request(files: dict[str, bytes]) -> Any:
     try:
         import modal
 
-        remote = modal.Cls.from_name(os.getenv("WORLDVERSE_APP", APP), "WorldVerse")()
+        remote = await modal_class(os.getenv("WORLDVERSE_APP", APP), "WorldVerse")
     except Exception:  # noqa: BLE001 - no provider details in errors
         raise DrawError("unavailable", billed=False) from None
 
@@ -139,16 +135,24 @@ async def _request(files: dict[str, bytes]) -> Any:
         return await remote.draw.spawn.aio(files)
 
     pending = asyncio.create_task(spawn())
+
+    async def cancel() -> None:
+        with suppress(Exception):
+            handle = await pending
+            await handle.cancel.aio()
+
     call = None
     try:
         call = await asyncio.shield(pending)
         return await call.get.aio(timeout=TIMEOUT)
-    except (asyncio.CancelledError, TimeoutError, modal.exception.TimeoutError) as exc:
-        with suppress(Exception):
-            call = await pending
-            await call.cancel.aio()
-        if isinstance(exc, asyncio.CancelledError):
-            raise
+    except asyncio.CancelledError:
+        # The job deadline also bounds uploads. Keep the handle alive for late cancellation.
+        cleanup = asyncio.create_task(cancel())
+        _cancellations.add(cleanup)
+        cleanup.add_done_callback(_cancellations.discard)
+        raise
+    except (TimeoutError, modal.exception.TimeoutError):
+        await cancel()
         raise DrawError("timeout", billed=True) from None
     except (
         modal.exception.AuthError,
@@ -168,20 +172,35 @@ class WorldVerse:
     name: Model = "worldverse"
     max_photos = MAX_PHOTOS
 
+    def __init__(self, job_id: UUID | str, deadline: datetime):
+        if not str(job_id).strip() or deadline.utcoffset() is None:
+            raise ValueError("expected a job ID and aware deadline")
+        self._deadline = deadline
+
     def estimate_usd(self, bundle: DrawBundle) -> float:
         return TIMEOUT * USD_PER_SECOND
 
     async def draw(self, bundle: DrawBundle) -> Picture:
+        remaining = (self._deadline - datetime.now(UTC)).total_seconds()
+        if remaining <= 0:
+            raise DrawError("timeout", billed=False)
+        submitting = False
         try:
-            files = await asyncio.to_thread(package, bundle)
+            async with asyncio.timeout(remaining):
+                files = await asyncio.to_thread(package, bundle)
+                if datetime.now(UTC) >= self._deadline:
+                    raise TimeoutError
+                submitting = True
+                result = await _request(files)
+        except TimeoutError:
+            raise DrawError("timeout", billed=submitting) from None
         except DrawError:
             raise
         except ValueError:
             raise DrawError("invalid_bundle", billed=False) from None
         except Exception:  # noqa: BLE001 - keep renderer failures local
-            raise DrawError("internal", billed=False) from None
+            raise DrawError("internal", billed=submitting) from None
 
-        result = await _request(files)
         try:
             data, seconds, version = result
             if (
@@ -202,6 +221,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not os.getenv("WORLDVERSE_APP", "").startswith(APP + "-test-"):
         parser.error("set WORLDVERSE_APP to a test deployment")
-    picture = asyncio.run(WorldVerse().draw(DrawBundle.load(args.bundle)))
+    picture = asyncio.run(
+        WorldVerse(uuid4(), datetime.now(UTC) + timedelta(seconds=TIMEOUT)).draw(
+            DrawBundle.load(args.bundle)
+        )
+    )
     args.output.write_bytes(picture.data)
     print(f"{picture.model_version} {picture.seconds:.2f}s ${picture.cost_usd:.6f}")

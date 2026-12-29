@@ -42,10 +42,14 @@ def scan_depth(target: Camera, scans: list[Frame]) -> np.ndarray:
 
 
 def visibility(
-    frame: Frame, points: np.ndarray, mesh: Mesh | None, scans: list[Frame] | None = None
+    frame: Frame,
+    c: Camera,
+    points: np.ndarray,
+    mesh: Mesh | None,
+    scans: list[Frame],
 ) -> np.ndarray:
     seen = np.zeros(len(points), bool)
-    camera = frame.pinhole((160, 90))
+    camera = Camera(160, 90, c.fx / 8, c.fy / 8, c.cx / 8, c.cy / 8, c.c2w)
     ids, uvz = project(camera, points)
     if not len(ids):
         return seen
@@ -53,6 +57,11 @@ def visibility(
     z = render(mesh, camera).depth if mesh is not None else None
     if z is None and frame.version is None:
         z = frame.depth
+        if z is not None:
+            camera = frame.camera
+            # The scan depth covers the full source, including outside this window.
+            inside, uvz = project(camera, points[ids])
+            ids = ids[inside]
     if z is None and scans:
         z = scan_depth(camera, scans)
     if z is None:
@@ -71,6 +80,7 @@ def visibility(
 @dataclass
 class Candidate:
     frame: Frame
+    window: Camera
     seen: np.ndarray
     sharp: float
 
@@ -82,8 +92,8 @@ def choose(
     mesh: Mesh | None,
     points: np.ndarray,
     limit: int,
-) -> tuple[list[Frame], list[SkippedSensor]]:
-    chosen: list[Frame] = []
+) -> tuple[list[Candidate], list[SkippedSensor]]:
+    chosen: list[Candidate] = []
     covered = np.zeros(len(points), bool)
 
     def rank(c: Candidate) -> tuple:
@@ -91,8 +101,8 @@ def choose(
         # Additional baseline and optical-axis separation break otherwise equal views.
         variety = min(
             (
-                np.linalg.norm(m[:3, 3] - f.camera.c2w[:3, 3])
-                + np.linalg.norm(m[:3, 2] - f.camera.c2w[:3, 2])
+                np.linalg.norm(m[:3, 3] - f.window.c2w[:3, 3])
+                + np.linalg.norm(m[:3, 2] - f.window.c2w[:3, 2])
                 for f in chosen
             ),
             default=0,
@@ -111,19 +121,27 @@ def choose(
 
     if limit < 1:
         raise DrawError("over_limit", billed=False)
-    quota = max((limit + 1) // 2, limit - len(scans))
-    skipped: list[SkippedSensor] = []
-    for pool, n in ((live, quota), (scans, limit)):
-        candidates = [
-            Candidate(f, visibility(f, points, mesh, scans), sharpness(f.rgb)) for f in pool
-        ]
-        while candidates and len(chosen) < n:
-            best = candidates.pop(max(range(len(candidates)), key=lambda i: rank(candidates[i])))
-            chosen.append(best.frame)
+
+    def candidates(pool: list[Frame]) -> list[Candidate]:
+        result = []
+        for raw in pool:
+            frame = raw.upright()
+            sharp = sharpness(frame.rgb)
+            for window in frame.windows():
+                seen = visibility(frame, window, points, mesh, scans)
+                if frame.version is not None or not len(points) or seen.any():
+                    result.append(Candidate(frame, window, seen, sharp))
+        return result
+
+    history = candidates(scans)
+    quota = max((limit + 1) // 2, limit - len(history))
+    for group, n in ((candidates(live), quota), (history, limit)):
+        while group and len(chosen) < n:
+            best = group.pop(max(range(len(group)), key=lambda i: rank(group[i])))
+            chosen.append(best)
             covered |= best.seen
-        if pool is live:
-            skipped.extend(SkippedSensor(c.frame.sensor, "over_limit") for c in candidates)
-    return chosen, skipped
+    used = {c.frame.sensor for c in chosen if c.frame.version is not None}
+    return chosen, [SkippedSensor(f.sensor, "over_limit") for f in live if f.sensor not in used]
 
 
 async def build(
@@ -136,20 +154,24 @@ async def build(
     limit: int,
     estimate: Estimate,
 ) -> DrawBundle:
-    if not live and not scans:
-        raise DrawError("no_context", billed=False)
     guide = await asyncio.to_thread(render, mesh, target) if mesh else None
     if guide:
         # Sample actual guide pixel centres, preserving the exact ray of every Z.
         z = guide.depth[4::8, 4::8]
         y, x = np.nonzero(z)
-        points = target.unproject(np.column_stack((8 * x + 4.5, 8 * y + 4.5, z[y, x])))
+        if len(x):
+            points = target.unproject(np.column_stack((8 * x + 4.5, 8 * y + 4.5, z[y, x])))
+        else:
+            # A small known surface may fall entirely between grid samples.
+            points = surface(target, guide.depth)[::64]
     else:
         points = surface(target, await asyncio.to_thread(scan_depth, target, scans))
     chosen, extra = await asyncio.to_thread(choose, target, live, scans, mesh, points, limit)
+    if not chosen:
+        raise DrawError("no_context", billed=False)
     photos = []
-    for frame in chosen:
-        camera = frame.pinhole()
+    for candidate in chosen:
+        frame, camera = candidate.frame, candidate.window
         rgb, depth = await asyncio.to_thread(frame.rectify, camera)
         source: Literal["live", "scan"] = "live" if frame.version is not None else "scan"
         kind: Literal["sensor", "estimated", "model3d"] = "sensor"

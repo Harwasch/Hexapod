@@ -9321,9 +9321,9 @@ export interface components {
             id: string;
             /**
              * Instant
-             * @description Common instant in UTC Unix milliseconds
+             * @description Common UTC Unix millisecond, set at claim
              */
-            instant: number;
+            instant: number | null;
             /**
              * Model
              * @enum {string}
@@ -9377,6 +9377,7 @@ export interface components {
              * Format: uuid
              */
             lease: string;
+            realPhotoCamera?: components["schemas"]["DrawCamera"] | null;
             /** Realphotooffsetms */
             realPhotoOffsetMs?: number | null;
             /** Skipped */
@@ -9386,8 +9387,6 @@ export interface components {
              * @enum {string}
              */
             stage: "preparing" | "drawing" | "saving";
-            /** Trackedpose */
-            trackedPose?: number[] | null;
         };
         /** DrawRequest */
         DrawRequest: {

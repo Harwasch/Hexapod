@@ -26,9 +26,9 @@ POSE = [2, -1, 8, 0, 0, 0, 1]
 TARGET_CAMERA = Camera.from_pose7(POSE, **K)
 SMALL = Camera(4, 3, 3, 4, 2, 1.5, np.eye(4))
 PHOTO = ContextPhoto(
-    np.zeros((3, 4, 3), np.uint8),
-    SMALL,
-    np.ones((3, 4), np.float32),
+    np.zeros((720, 1280, 3), np.uint8),
+    replace(TARGET_CAMERA, fy=800),
+    np.ones((720, 1280), np.float32),
     "live",
     "a",
     120,
@@ -81,6 +81,7 @@ def test_validation() -> None:
         replace(PHOTO, depth=PHOTO.depth.astype(float)),
         replace(PHOTO, depth=PHOTO.depth * np.nan),
         replace(PHOTO, camera=TARGET_CAMERA),
+        replace(PHOTO, camera=SMALL),
     ):
         with pytest.raises(ValueError):
             DrawBundle(TARGET_CAMERA, [PHOTO, bad], 123)

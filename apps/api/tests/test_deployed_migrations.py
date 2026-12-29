@@ -160,3 +160,4 @@ def test_released_0043_data_upgrades_to_head(
         assert db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
             "0075_draw_views"
         )
+        db.execute(text("SELECT heartbeat FROM draw_views LIMIT 0"))

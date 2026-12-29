@@ -104,3 +104,37 @@ test.each([true, false])(
     controls.dispose();
   },
 );
+
+test.each([
+  [390, 844],
+  [820, 1106],
+  [1440, 900],
+])("a known point lands on the same stage and picture pixel at %i × %i", (width, height) => {
+  const stage = new PerspectiveCamera(44, width / height);
+  stage.position.set(2, 3, 5);
+  stage.lookAt(0, 1, 0);
+  stage.updateMatrixWorld();
+  const point = new Vector3(0.25, 0.9, -0.4);
+  const screen = point.clone().project(stage);
+  const request = capture(stage, width, height);
+  const picture = new PerspectiveCamera();
+  picture.position.fromArray(request.pose);
+  picture.quaternion.fromArray(request.pose, 3);
+  picture.updateMatrixWorld();
+  const { cx, cy, fx, fy, width: w, height: h } = request;
+  const near = picture.near;
+  picture.projectionMatrix.makePerspective(
+    (-cx * near) / fx,
+    ((w - cx) * near) / fx,
+    (cy * near) / fy,
+    ((cy - h) * near) / fy,
+    near,
+    picture.far,
+  );
+  const pixel = point.clone().project(picture);
+  const scale = Math.min(width / w, height / h);
+  expect(Math.abs(pixel.x)).toBeLessThan(1);
+  expect(Math.abs(pixel.y)).toBeLessThan(1);
+  expect((width + pixel.x * w * scale) / 2).toBeCloseTo(((1 + screen.x) * width) / 2, 8);
+  expect((height - pixel.y * h * scale) / 2).toBeCloseTo(((1 - screen.y) * height) / 2, 8);
+});

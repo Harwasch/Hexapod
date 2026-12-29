@@ -26,11 +26,13 @@ def keyframe(row: Row, data: bytes) -> Frame:
     if magic != b"T2KF":
         raise ValueError("expected keyframe")
     mm = np.frombuffer(data, "<u2", w * h, 24).reshape(h, w)
-    with Image.open(io.BytesIO(data[24 + 2 * w * h :]), formats=["JPEG"]) as image:
-        # Keep a bounded working set even when the stored originals are 2048 px.
-        image.thumbnail((640, 640))
-        rgb = np.asarray(image.convert("RGB"))
+    jpeg = data[24 + 2 * w * h :]
+    with Image.open(io.BytesIO(jpeg), formats=["JPEG"]) as image:
         width, height = image.size
+        # Keep a bounded working set even when the stored originals are 2048 px.
+        image.draft("RGB", (160, 160))
+        image.thumbnail((320, 320))
+        rgb = np.asarray(image.convert("RGB"))
     camera = Camera.from_pose7(
         row["pose"],
         width=width,
@@ -42,7 +44,12 @@ def keyframe(row: Row, data: bytes) -> Frame:
     )
     stamp = row.get("deviceMs") or row.get("receivedMs") or millis(row["createdAt"])
     return Frame(
-        row["evidenceRefs"][0], stamp, rgb, camera, mm.astype("f") / 1000 if mm.any() else None
+        row["evidenceRefs"][0],
+        stamp,
+        rgb,
+        camera,
+        mm.astype("f") / 1000 if mm.any() else None,
+        jpeg=jpeg,
     )
 
 
@@ -187,7 +194,10 @@ async def read_scene(
         (e for e in visible if e["layer"] == "photo" and e["class"] == "keyframe"),
         key=lambda e: e["version"],
     )[-128:]
-    scans = [keyframe(e, data) for e, data in await previews(photos, read)]
+    scans = []
+    for i in range(0, len(photos), 4):
+        for e, data in await previews(photos[i : i + 4], read):
+            scans.append(await asyncio.to_thread(keyframe, e, data))
     parts = []
     for e in visible:
         if e["layer"] == "real" and e["class"] == "mesh-lod" and not e.get("lod"):

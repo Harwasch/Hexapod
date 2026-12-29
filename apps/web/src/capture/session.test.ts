@@ -84,3 +84,32 @@ it("measures how dark the picture is", () => {
   const dim = new Uint8ClampedArray(64 * 40).fill(12);
   expect(brightness(dim)).toBe(12);
 });
+
+it("boosts only the addressed idle camera for at most 15 seconds and leaves Scan alone", async () => {
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const s = new Session({ ...joined, sensorId: "a" });
+  await s.connect();
+  s.setLevel("Idle");
+  function boost(identity: string, sensorId: string) {
+    heard.data?.(
+      new TextEncoder().encode(JSON.stringify({ sensorId, ms: 20000 })),
+      { identity },
+      0,
+      "boost",
+    );
+  }
+  boost("viewer:x", "a");
+  boost("worker:x", "b");
+  s.setLevel("Idle");
+  expect(sent("budget").at(-1)?.level).toBe("Idle");
+  boost("worker:x", "a");
+  expect(sent("budget").at(-1)?.level).toBe("Watch");
+  s.setLevel("Scan");
+  boost("worker:x", "a");
+  expect(sent("budget").at(-1)?.level).toBe("Scan");
+  now = 15000;
+  s.setLevel("Idle");
+  expect(sent("budget").at(-1)?.level).toBe("Idle");
+  await s.close();
+});

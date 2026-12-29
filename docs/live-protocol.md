@@ -54,6 +54,7 @@ Unknown topics are ignored. The following keys define v1.
 | ping   | viewer / worker | sent                                                           |
 | pong   | sensor          | sent (echo), remote (local ms at reply), directed to requester |
 | pin    | viewer          | sensorId, level (preset string or null for auto)               |
+| boost  | worker          | sensorId, ms (positive integer)                                |
 | budget | sensor          | level, pin (preset or null), simulated (boolean)               |
 | change | sensor          | ms, difference (mean absolute 8-bit luma change)               |
 | state  | worker          | version (increasing scene revision), ms, op and payload below  |
@@ -79,6 +80,13 @@ Scan. A viewer pin overrides preview until cleared. Pins never start, stop or
 downgrade a local recording. Fixed RGB cameras lack depth, mesh and raw.
 [Golden vectors](../packages/live/fixtures/v1.json) use table column order.
 Steps are time, difference, pin (empty for auto), expected level.
+`boostSteps` replaces difference with boost duration in ms (zero means no request).
+
+Accept `boost` only from an authenticated `worker:` for this sensor. For at most
+15 seconds from receipt, raise automatic Idle to Watch. Keep the later expiry
+on overlap. Pins take precedence. Motion, Scan and local recording are unchanged.
+Expiry is local and needs no restore message. Older publishers, including native
+iPhone, ignore the topic and continue at their current quality.
 
 Control vectors use sorted object keys with no whitespace. Receivers accept
 any JSON key order. Calibration intrinsics are [fx, fy, cx, cy] in pixels at

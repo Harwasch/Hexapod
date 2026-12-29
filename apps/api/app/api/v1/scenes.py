@@ -54,6 +54,7 @@ from app.services import (
     blob_store,
     browser_pairing,
     browser_scan,
+    draw,
     held_split,
     keyframes,
     live_builders,
@@ -570,7 +571,7 @@ def active_scenes(
     )
     mine = assigned(builder, list(dict.fromkeys([*rooms, *pending])), response, settings)
     enabled = set(pending)
-    if settings.draw_models and settings.draw_request_cap_cents and settings.draw_daily_cap_cents:
+    if draw.models(settings):
         enabled.update(
             db.scalars(
                 select(Scene.id).where(Scene.id.in_(mine), Scene.owner_id == FOUNDER_ACCOUNT_ID)
