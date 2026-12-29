@@ -99,23 +99,38 @@
 
       <section>
         <div class="in">
-          <h2>Scan manually or with autonomous drone</h2>
-          <div class="vs">
-            <div>
-              <div class="pic">
-                <canvas
-                  id="w-hand"
-                  role="img"
-                  aria-label="A person walks through the place with a phone. Grey turns to colour as they film"
-                ></canvas>
-              </div>
-              <h3>Manual</h3>
-              <ol class="ways">
-                <li>
+          <h2 class="long">Scan with your phone or a drone</h2>
+          <table class="vs">
+            <thead>
+              <tr>
+                <td></td>
+                <th scope="col">
+                  <div class="pic">
+                    <canvas
+                      id="w-hand"
+                      role="img"
+                      aria-label="The path of a phone carried through the place. Grey turns to colour along the way"
+                    ></canvas
+                    ><span class="mark" aria-hidden="true"
+                      ><svg
+                        viewBox="0 0 48 48"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.9"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <rect x="14" y="5" width="20" height="38" rx="4.5" />
+                        <circle cx="20.5" cy="12.5" r="2.6" />
+                        <circle cx="27.5" cy="12.5" r="2.6" />
+                        <path d="M21 37.5h6" /></svg
+                    ></span>
+                  </div>
                   <svg
                     viewBox="0 0 48 48"
                     fill="none"
-                    stroke="#f5f4f0"
+                    stroke="currentColor"
                     stroke-width="1.9"
                     stroke-linecap="round"
                     stroke-linejoin="round"
@@ -125,70 +140,37 @@
                     <circle cx="20.5" cy="12.5" r="2.6" />
                     <circle cx="27.5" cy="12.5" r="2.6" />
                     <path d="M21 37.5h6" /></svg
-                  >Your smartphone
-                </li>
-                <li>
+                  >Phone
+                </th>
+                <th scope="col">
+                  <div class="pic">
+                    <canvas
+                      id="w-drone"
+                      role="img"
+                      aria-label="The path of a drone flying round above the place. Grey turns to colour along the way"
+                    ></canvas
+                    ><span class="mark" aria-hidden="true"
+                      ><svg
+                        viewBox="0 0 48 48"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.9"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <circle cx="11.5" cy="13" r="6.5" />
+                        <circle cx="36.5" cy="13" r="6.5" />
+                        <circle cx="11.5" cy="35" r="6.5" />
+                        <circle cx="36.5" cy="35" r="6.5" />
+                        <rect x="18.5" y="17" width="11" height="14" rx="4" />
+                        <path d="m12 13.5 7 6M36 13.5l-7 6M12 34.5l7-6M36 34.5l-7-6" /></svg
+                    ></span>
+                  </div>
                   <svg
                     viewBox="0 0 48 48"
                     fill="none"
-                    stroke="#f5f4f0"
-                    stroke-width="1.9"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <circle cx="11" cy="37" r="4" />
-                    <circle cx="37" cy="11" r="4" />
-                    <path d="M15 37h15a6.5 6.5 0 0 0 0-13H18a6.5 6.5 0 0 1 0-13h15" /></svg
-                  >Walk the space
-                </li>
-                <li>
-                  <svg
-                    viewBox="0 0 48 48"
-                    fill="none"
-                    stroke="#f5f4f0"
-                    stroke-width="1.9"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="M39.5 20A16.5 16.5 0 0 0 9.5 16M8.5 28a16.5 16.5 0 0 0 30 4M9 7.5V16h8.5M39 40.5V32h-8.5"
-                    /></svg
-                  >Rescan anytime
-                </li>
-              </ol>
-            </div>
-            <div>
-              <div class="pic">
-                <canvas
-                  id="w-drone"
-                  role="img"
-                  aria-label="A drone takes off from its case, flies round the place filming and lands. Grey turns to colour as it films"
-                ></canvas>
-              </div>
-              <h3>Autonomous drone</h3>
-              <ol class="ways">
-                <li>
-                  <svg
-                    viewBox="0 0 48 48"
-                    fill="none"
-                    stroke="#f5f4f0"
-                    stroke-width="1.9"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="M24 5 41 14v20l-17 9-17-9V14zM7 14l17 9 17-9M24 23v20M15.5 9.5l17 9v7"
-                    /></svg
-                  >Drone shipped to you
-                </li>
-                <li>
-                  <svg
-                    viewBox="0 0 48 48"
-                    fill="none"
-                    stroke="#f5f4f0"
+                    stroke="currentColor"
                     stroke-width="1.9"
                     stroke-linecap="round"
                     stroke-linejoin="round"
@@ -200,27 +182,33 @@
                     <circle cx="36.5" cy="35" r="6.5" />
                     <rect x="18.5" y="17" width="11" height="14" rx="4" />
                     <path d="m12 13.5 7 6M36 13.5l-7 6M12 34.5l7-6M36 34.5l-7-6" /></svg
-                  >Flies itself
-                </li>
-                <li>
-                  <svg
-                    viewBox="0 0 48 48"
-                    fill="none"
-                    stroke="#f5f4f0"
-                    stroke-width="1.9"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <rect x="7" y="9" width="34" height="32" rx="5" />
-                    <path
-                      d="M7 18.5h34M16 5v8M32 5v8M30.5 26a7 7 0 1 0 .5 5M31 22.5V27h-4.5"
-                    /></svg
-                  >Rescans on schedule
-                </li>
-              </ol>
-            </div>
-          </div>
+                  >Drone
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">You need</th>
+                <td>Just your phone</td>
+                <td>Our drone, shipped to you</td>
+              </tr>
+              <tr>
+                <th scope="row">Start</th>
+                <td>Right now</td>
+                <td>When it arrives</td>
+              </tr>
+              <tr>
+                <th scope="row">Scanning</th>
+                <td>You walk around</td>
+                <td>It flies itself</td>
+              </tr>
+              <tr>
+                <th scope="row">Rescans</th>
+                <td>When you do it</td>
+                <td>On a schedule</td>
+              </tr>
+            </tbody>
+          </table>
           <h3 class="also">Supported live sensors</h3>
           <div id="net">
             <svg id="wires" aria-hidden="true"></svg>
@@ -476,7 +464,7 @@
         <button id="by-phone">
           <canvas id="k-hand" aria-hidden="true"></canvas
           ><b
-            >Smartphone
+            >Phone
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15M13 6l6 6-6 6" /></svg
           ></b></button
         ><button id="by-drone">

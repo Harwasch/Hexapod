@@ -537,7 +537,8 @@ ways.forEach((b) => {
   };
 });
 
-// ---------- by hand or by drone: the same place, the same moment, two ways. Turning one turns both
+// ---------- by phone or by drone: the same place, the same moment, two paths. Turning one turns both. The phone and the
+// drone are plain icons here on purpose: what the drone and its case look like isn't settled
 const both = new Orbit({
     az: 0.72,
     el: 0.52,
@@ -555,16 +556,23 @@ const both = new Orbit({
         new Drone.Scan(E, W, how, air, how === "hand" ? kit : null, {
           name: "w" + how,
           size: 1024,
-        });
+        }).path(),
+      go = (dt) => {
+        v.scan.step(dt);
+        const p = v.scan.eye,
+          last = v.trail[v.trail.length - 1];
+        if (!last || Math.hypot(...p.map((q, i) => q - last[i])) > 0.05) v.trail.push(p.slice());
+      };
     if (!v.scan) {
       v.scan = make();
+      v.trail = [];
       if (calm) {
-        v.scan.skip(4);
+        while (v.scan.part < 0.6) go(1 / 30);
         v.scan.finish();
       }
     }
     if (how === "drone" || !mate.on) both.step(dt);
-    if (!calm) v.scan.step(dt || 0.001);
+    if (!calm) go(dt || 0.001);
     const S = v.scan,
       out = clamp(S.over - 1.6, 0, 1);
     if (S.over > 2.6 && (!mate.on || !mate.scan || mate.scan.over > 2.6)) {
@@ -573,8 +581,17 @@ const both = new Orbit({
     }
     const cam = (v.cam = both.cam(w / h, [0, 0.01], fit(w, h, 1.5, 0.9)));
     E.draw("dec", cam, { cov: "w" + how, dim: 0.42 });
-    S.draw(cam, how === "hand" ? 1 - out : 1);
+    // where it has been: bright in the open, faint behind things
+    const line = v.trail.concat([S.eye]),
+      segs = line.slice(1).map((p, i) => [line[i], p]);
+    if (segs.length) {
+      kit.wire(cam, segs, 0.016, AQUA, 0.3 * (1 - out), false);
+      kit.wire(cam, segs, 0.016, AQUA, 0.9 * (1 - out), true);
+    }
+    v.mark.style.opacity = 1 - out;
+    place(v.mark, v, S.eye, w, h);
   }));
+  v.mark = v.el.parentNode.querySelector(".mark");
   control(v, both);
 });
 anew.push(() => {

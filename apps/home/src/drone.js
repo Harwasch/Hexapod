@@ -395,9 +395,10 @@
             this.up1 = 1;
           }
         } else {
-          this.up1 = Math.max(0, this.up1 - dt / 1.9);
+          // on its own path (site.js), nothing takes off or lands: the lap just ends
+          if (!this.bare) this.up1 = Math.max(0, this.up1 - dt / 1.9);
           this.up = smooth(this.up1);
-          if (this.up1 <= 0) this.over += dt;
+          if (this.bare || this.up1 <= 0) this.over += dt;
         }
         this.pose();
         const vx = (this.p[0] - was[0]) / dt,
@@ -427,6 +428,16 @@
       }
       if (!on && this.part > 0.5)
         E.paint("dec", this.cov.name, [2.5, 2.3, 1], { rad: [30, 30], amt: [1.6 * dt, 0.9 * dt] });
+    }
+    // only the path, for a drone and case whose looks aren't settled: starts and ends in the air
+    path() {
+      this.bare = true;
+      if (this.how === "drone") {
+        this.go = "fly";
+        this.up = this.up1 = 1;
+        this.pose();
+      }
+      return this;
     }
     // jump ahead without showing it
     skip(t) {

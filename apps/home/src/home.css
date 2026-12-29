@@ -717,40 +717,69 @@ h2 .soon {
 .dates button:last-child {
   text-align: right;
 }
+#home section h2.long {
+  max-width: none;
+}
 .vs {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: clamp(16px, 2.4vw, 36px);
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: clamp(17px, 1.7vw, 25px);
+  line-height: 1.2;
+  font-weight: 500;
+}
+.vs thead td {
+  width: 18%;
+}
+.vs th,
+.vs td {
+  font-weight: 500;
+  vertical-align: baseline;
+}
+.vs thead th {
+  padding: 0 12px 26px 0;
+  font-size: clamp(24px, 2.8vw, 40px);
+  letter-spacing: -0.025em;
+}
+.vs thead th > svg {
+  width: 1.15em;
+  margin-right: 0.35em;
+  vertical-align: -0.24em;
 }
 .vs .pic {
-  aspect-ratio: 1/0.8;
+  position: relative;
+  aspect-ratio: 1/0.74;
   background: none;
   border-radius: 0;
 }
-.vs h3 {
-  font-size: clamp(26px, 2.8vw, 40px);
-  letter-spacing: -0.025em;
-  margin: 6px 0 16px;
+.mark {
+  position: absolute;
+  left: -23px;
+  top: -23px;
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--live);
+  color: #0e100f;
+  opacity: 0;
+  pointer-events: none;
 }
-.ways {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
+.mark svg {
+  width: 28px;
+  stroke-width: 3;
 }
-.ways li {
-  flex: 1 1 0;
-  border-top: 2px solid var(--line);
-  padding: 22px 12px 0 0;
-  font-size: clamp(16px, 1.4vw, 20px);
-  line-height: 1.2;
-  font-weight: 500;
-  text-wrap: balance;
+.vs tbody tr {
+  border-top: 1px solid var(--line);
 }
-.ways svg {
-  display: block;
-  width: clamp(36px, 3.4vw, 48px);
-  margin-bottom: 14px;
+.vs tbody th,
+.vs tbody td {
+  padding: 15px 12px 15px 0;
+}
+.vs tbody th {
+  color: var(--mute);
 }
 .also {
   margin: clamp(72px, 9vw, 130px) 0 clamp(22px, 2.6vw, 38px);
@@ -1776,17 +1805,9 @@ footer a:hover {
 @media (max-width: 820px) {
   #home section h2,
   .proc p,
-  .vs h3,
   .also {
     text-align: center;
     margin-inline: auto;
-  }
-  .ways li {
-    padding: 20px 6px 0;
-    text-align: center;
-  }
-  .ways svg {
-    margin: 0 auto 12px;
   }
   .eyes button {
     text-align: center;
@@ -1844,9 +1865,34 @@ footer a:hover {
   .scene {
     overflow: hidden;
   }
-  .vs {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 56px;
+  /* what a row is about sits on its own line, over the two answers */
+  .vs thead td {
+    display: none;
+  }
+  .vs tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 14px;
+  }
+  .vs tbody th {
+    grid-column: 1 / -1;
+    padding: 14px 0 4px;
+    font-size: 15px;
+  }
+  .vs tbody td {
+    padding: 0 0 16px;
+  }
+  .vs thead th {
+    padding: 0 0 18px;
+  }
+  .mark {
+    left: -16px;
+    top: -16px;
+    width: 32px;
+    height: 32px;
+  }
+  .mark svg {
+    width: 20px;
   }
 }
 @media (max-width: 460px) {
