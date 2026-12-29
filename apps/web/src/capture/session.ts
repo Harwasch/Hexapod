@@ -148,6 +148,9 @@ export interface Walk {
   track: "starting" | "good" | "lost";
 }
 
+/** How long to ask someone to go back. The recording is fine without, so the finished 3D is too. */
+export const LOST_MS = 10_000;
+
 /** Older than this, an orientation no longer says which way a gravity reading points. */
 const TILT_MS = 1000;
 /** Mean brightness, 0 to 255, below which a room is too dark to follow. */
@@ -167,6 +170,7 @@ export class Session {
   private tilt: Tilt | null = null;
   private tilted = 0;
   sent = 0;
+  private lostAt = 0;
   walk: Walk = { placed: 0, track: "starting" };
   tooDark = false;
   readonly ready = new Readiness();
@@ -263,6 +267,11 @@ export class Session {
     this.tilted = Date.now();
   }
 
+  /** Going back to something seen would help the live 3D right now. */
+  get goBack() {
+    return this.walk.track === "lost" && Date.now() - this.lostAt < LOST_MS;
+  }
+
   /** Take the camera off the place's screens. The room stays, for what it still has to place. */
   async hide() {
     const track = this.track;
@@ -319,8 +328,10 @@ export class Session {
       try {
         const said = JSON.parse(decoder.decode(payload)) as Partial<Walk> & { ready: unknown };
         this.ready.answer(said.ready);
-        if (typeof said.placed === "number" && (said.track === "good" || said.track === "lost"))
+        if (typeof said.placed === "number" && (said.track === "good" || said.track === "lost")) {
+          if (said.track === "lost" && this.walk.track !== "lost") this.lostAt = Date.now();
           this.walk = { placed: said.placed, track: said.track };
+        }
       } catch {
         // Not an answer this sensor understands.
       }

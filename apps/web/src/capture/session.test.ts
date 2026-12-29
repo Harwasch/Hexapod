@@ -24,7 +24,7 @@ vi.mock("livekit-client", () => ({
   },
 }));
 
-import { brightness, type Joined, Session } from "./session";
+import { brightness, type Joined, LOST_MS, Session } from "./session";
 
 const joined = { grant: { url: "", token: "" } } as Joined;
 const reading = (x: number, y: number, z: number) =>
@@ -38,7 +38,10 @@ beforeEach(() => {
   HTMLCanvasElement.prototype.captureStream = () =>
     ({ getVideoTracks: () => [{}] }) as unknown as MediaStream;
 });
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
 
 it("tells the place which way is up, on an iPhone too", () => {
   const s = new Session(joined);
@@ -62,7 +65,11 @@ it("follows how the walk goes", () => {
   say({ ready: true, placed: 5, track: "good" });
   expect(s.walk).toEqual({ placed: 5, track: "good" });
   say({ ready: true, placed: 5, track: "lost" });
-  expect(s.walk.track).toBe("lost");
+  expect(s.goBack).toBe(true);
+  // Not for ever: the recording goes on, and a person who can't find it is left in peace.
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + LOST_MS);
+  say({ ready: true, placed: 5, track: "lost" });
+  expect(s.goBack).toBe(false);
 });
 
 it("takes a stopped camera off the place's screens and keeps the room", async () => {

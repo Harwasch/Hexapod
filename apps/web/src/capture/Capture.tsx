@@ -59,7 +59,7 @@ function guideOf(carried: Carried, s: Session | null) {
     turnRate: carried.turnRate,
     placed: s?.walk.placed ?? 0,
     // It records from the press, and what is seen while the GPU wakes counts too.
-    track: s?.walk.track === "lost" ? ("lost" as const) : ("good" as const),
+    track: s?.goBack ? ("lost" as const) : ("good" as const),
     tooDark: s?.tooDark ?? false,
   };
 }
