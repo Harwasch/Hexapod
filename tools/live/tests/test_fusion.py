@@ -199,10 +199,11 @@ def test_benchmark(tmp_path):
     assert list(scan.anchors(root))[-1][2] is None
 
 
-def test_reject_small_discontinuity_and_keep_static_plane():
+@pytest.mark.parametrize("width", [80, 128, 192])
+def test_reject_small_discontinuity_and_keep_static_plane(width):
     v = Fusion()
-    z = np.full((60, 80), 2500, np.uint16)
-    z[:, 40:] = 2650
+    z = np.full((width * 3 // 4, width), 2500, np.uint16)
+    z[:, width // 2 :] = 2650
     for _ in range(2):
         v.integrate(POSE, K, z)
     scene = {}
@@ -327,6 +328,25 @@ def test_depth_payload_row_reset_signed_deltas_and_quantization():
     assert np.array_equal(decode(payload, mm.shape), mm & 65534)
     with pytest.raises(ValueError):
         encode(mm.astype(float))
+
+
+@pytest.mark.parametrize("width", [80, 128, 192])
+def test_silhouette_support_stops_on_the_near_side(width):
+    from buildup.fusion import _trusted
+
+    h, mid = width * 3 // 4, width // 2
+    mm = np.full((h, width), 2500, np.uint16)
+    mm[:, mid:] = 2650
+    mm[: h // 2, mid:] = 0
+    pixels = np.array(K) * [width, h, width, h]
+    z = _trusted(mm, pixels)
+    rows = [h // 4, 3 * h // 4]
+    assert np.all(z[rows, mid - 1] == (0 if width == 80 else 2.5))
+    assert not z[:, mid].any()
+    assert not z[: h // 2, mid:].any()
+    # A one-pixel ledge at a third depth has no supporting interior.
+    mm[:, mid - 1] = 2000
+    assert not _trusted(mm, pixels)[:, mid - 1].any()
 
 
 def test_rims_count_only_consecutive_missing_pixels():

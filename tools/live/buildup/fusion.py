@@ -98,6 +98,21 @@ def _trusted(depth: np.ndarray, pixels: np.ndarray) -> np.ndarray:
     good &= z * z >= MIN_COSINE**2 * norm2 * (1 + x * x + y * y)
     _, labels, stats, _ = cv2.connectedComponentsWithStats(good.astype(np.uint8), connectivity=4)
     good &= np.asarray(stats)[np.asarray(labels, dtype=np.int32), cv2.CC_STAT_AREA] >= MIN_PIXELS
+    if w >= 128 and h >= 96:
+        # Recover one measured rim pixel from a supported interior. At low
+        # resolution a single tap covers too much of the silhouette. Never
+        # grow into a hole or restore the far side of a jump: the native
+        # bilinear sampler needs an invalid tap between the two surfaces.
+        cross = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+        support = cv2.dilate(np.where(good, z, 0), cross)
+        nearest = cv2.erode(np.where(z > 0, z, np.inf), kernel)
+        good |= (
+            (z >= MIN_DEPTH_M)
+            & ((low == 0) | (high - z > 0.05))
+            & (z <= MAX_DEPTH_M)
+            & (np.abs(z - support) <= 0.03)
+            & (z - nearest <= 0.03)
+        )
     z[~good] = 0
     return z
 
