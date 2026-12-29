@@ -428,6 +428,17 @@ jobs:
           }
           (directory / "ExportOptions.plist").write_bytes(plistlib.dumps(options))
           PY
+      - name: Allow the app id to open website links
+        if: steps.signing.outputs.ready == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          HEX_BUNDLE_ID: ${{ inputs.bundle_id }}
+        run: |
+          signing_dir="$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          python3 -m venv "$RUNNER_TEMP/asc"
+          "$RUNNER_TEMP/asc/bin/pip" install -q 'pyjwt[crypto]==2.10.1'
+          "$RUNNER_TEMP/asc/bin/python" .github/scripts/app_capability.py "$signing_dir/AuthKey.p8"
       - name: Export and upload to TestFlight
         if: steps.signing.outputs.ready == 'true'
         env:

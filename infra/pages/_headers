@@ -32,6 +32,11 @@
   ! X-Frame-Options
   Content-Security-Policy: frame-ancestors 'self'
 
+# Which links the iPhone app may open (.github/scripts/app_links.py). iOS wants JSON, and the
+# file has no extension to say so.
+/.well-known/apple-app-site-association
+  Content-Type: application/json
+
 # Vite's output: content-hashed filenames, so a stale copy is unreachable by name.
 /assets/*
   Cache-Control: public, max-age=31536000, immutable

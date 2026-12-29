@@ -29,6 +29,17 @@ private func defaults() -> UserDefaults {
   return store
 }
 
+@Test func theWebsitesCodeOpensTheAppAtItsPlace() {
+  let place = "8d3f4f9a-6a40-4ea6-9d5e-0a5f0c1f2b3c"
+  func read(_ text: String) -> PairingLink.Destination? { PairingLink.destination(URL(string: text)!) }
+  #expect(read("https://example.com/scan#\(place)/wo_pk_a-b_c/ABCD2345") == .pair("ABCD2345"))
+  #expect(read("https://example.com/scan#\(place)/wo_pk_a-b_c") == nil)
+  #expect(read("https://example.com/scan#\(place)") == nil)
+  #expect(read("https://example.com/scan") == nil)
+  #expect(read("https://example.com/camera.html#\(place)/wo_pk_a/ABCD2345") == nil)
+  #expect(read("http://example.com/scan#\(place)/wo_pk_a/ABCD2345") == nil)
+}
+
 @Test func pairingLinkReadsTheLaptopsQRCode() {
   #expect(PairingLink.code(from: URL(string: "hex://pair?code=ABCDEFGH")!) == "ABCDEFGH")
   #expect(PairingLink.code(from: URL(string: "HEX://PAIR?code=abcd-efgo")!) == "ABCDEFG0")

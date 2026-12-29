@@ -30,8 +30,19 @@ enum PairingLink {
 
   static func destination(_ url: URL) -> Destination? {
     if let code = code(from: url, host: "authorize") { return .authorize(code) }
-    if let code = code(from: url) { return .pair(code) }
+    if let code = code(from: url) ?? scanCode(from: url) { return .pair(code) }
     return nil
+  }
+
+  /// The website's one QR code: `https://<site>/scan#<place>/<key>/<code>`. The key is for a
+  /// phone without the app, so only the code is read.
+  static func scanCode(from url: URL) -> String? {
+    guard url.scheme?.lowercased() == "https", url.path == "/scan", let fragment = url.fragment
+    else { return nil }
+    let parts = fragment.split(separator: "/", omittingEmptySubsequences: false)
+    guard parts.count == 3, UUID(uuidString: String(parts[0])) != nil, parts[1].hasPrefix("wo_pk_")
+    else { return nil }
+    return normalize(String(parts[2]))
   }
 
   static func code(from url: URL, host: String = "pair") -> String? {

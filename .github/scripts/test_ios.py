@@ -71,16 +71,17 @@ class IOSWorkflowTests(unittest.TestCase):
         self.assertEqual(steps[0]["name"], "Check signing secrets")
         for step in steps[1:]:
             self.assertIn("steps.signing.outputs.ready == 'true'", step["if"])
-        self.assertEqual([step["name"] for step in steps[-4:]], [
+        self.assertEqual([step["name"] for step in steps[-5:]], [
             "Archive with an ad hoc signature",
             "Prepare API key and export options",
+            "Allow the app id to open website links",
             "Export and upload to TestFlight",
             "Remove signing material",
         ])
-        for step in steps[-4:]:
+        for step in steps[-5:]:
             self.assertIn('"$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"', step["run"])
-        self.assertIn("umask 077", steps[-3]["run"])
-        self.assertIn('"$signing_dir/AuthKey.p8"', steps[-3]["run"])
+        self.assertIn("umask 077", steps[-4]["run"])
+        self.assertIn('"$signing_dir/AuthKey.p8"', steps[-4]["run"])
         self.assertIn("xcodebuild -exportArchive", steps[-2]["run"])
         self.assertEqual(steps[-1]["if"], "${{ always() && steps.signing.outputs.ready == 'true' }}")
         self.assertIn("rm -rf --", steps[-1]["run"])

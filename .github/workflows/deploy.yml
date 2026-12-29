@@ -531,6 +531,13 @@ jobs:
       # existed; the cost is this one line, which wrangler.toml also documents.
       - name: Add the Pages headers
         run: cp infra/pages/_headers apps/web/dist/_headers
+      # The iPhone app opens /scan links that carry a code for it (apps/ios/project.yml). iOS
+      # asks this file for permission. Team ids are public here on every site that does this.
+      - name: Let the iPhone app open scan links
+        if: ${{ inputs.target != 'globe' }}
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: python3 .github/scripts/app_links.py apps/web/dist
       # functions/r2/ fetches from exactly one host, named by TILE_PROXY_HOST in
       # wrangler.toml's [vars] -- committed empty, because the hostname belongs to the
       # account and not to the repository. It is written in here, from the public
