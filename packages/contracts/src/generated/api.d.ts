@@ -4401,6 +4401,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/sensors/{sensor_id}/placement-attempts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Placement Attempts */
+        get: operations["placement_attempts_api_v1_scenes__scene_id__sensors__sensor_id__placement_attempts_get"];
+        put?: never;
+        /** Record Attempt */
+        post: operations["record_attempt_api_v1_scenes__scene_id__sensors__sensor_id__placement_attempts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/sim/manifest": {
         parameters: {
             query?: never;
@@ -13695,6 +13713,18 @@ export interface components {
             /** Sigmam */
             sigmaM: number;
         };
+        /** PlacementAttempt */
+        PlacementAttempt: {
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "registered" | "scan" | "texture" | "matches" | "geometry" | "patch" | "night" | "error";
+            /** Frames */
+            frames: number;
+            /** Steps */
+            steps: components["schemas"]["PlacementStep"][];
+        };
         /** PlacementBatch */
         PlacementBatch: {
             /**
@@ -13731,6 +13761,18 @@ export interface components {
             createdAt: string;
             /** Reason */
             reason: string;
+        };
+        /** PlacementStep */
+        PlacementStep: {
+            /**
+             * Gate
+             * @enum {string}
+             */
+            gate: "scan" | "texture" | "photo" | "coarse" | "refineCount" | "refineLens" | "refined" | "count" | "ratio" | "coverage" | "spread" | "behind" | "score" | "rms" | "centre" | "winner" | "patchCount" | "patch" | "bundleLens" | "bundleSingular" | "bundleSpread" | "stability" | "agreement" | "nightCount" | "nightLens" | "nightResidual" | "final" | "drift" | "stale";
+            /** Values */
+            values: {
+                [key: string]: number;
+            };
         };
         /**
          * PlaceObservation
@@ -18710,8 +18752,10 @@ export type SchemaPipelineCatalogue = components['schemas']['PipelineCatalogue']
 export type SchemaPlaceFact = components['schemas']['PlaceFact'];
 export type SchemaPlaceFactSource = components['schemas']['PlaceFactSource'];
 export type SchemaPlaceLinkRead = components['schemas']['PlaceLinkRead'];
+export type SchemaPlacementAttempt = components['schemas']['PlacementAttempt'];
 export type SchemaPlacementBatch = components['schemas']['PlacementBatch'];
 export type SchemaPlacementBatchRead = components['schemas']['PlacementBatchRead'];
+export type SchemaPlacementStep = components['schemas']['PlacementStep'];
 export type SchemaPlaceObservation = components['schemas']['PlaceObservation'];
 export type SchemaPlaceSceneRead = components['schemas']['PlaceSceneRead'];
 export type SchemaPlaceScenes = components['schemas']['PlaceScenes'];
@@ -37025,6 +37069,128 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CalibrationRead"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    placement_attempts_api_v1_scenes__scene_id__sensors__sensor_id__placement_attempts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                sensor_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlacementAttempt"][];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    record_attempt_api_v1_scenes__scene_id__sensors__sensor_id__placement_attempts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                sensor_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlacementAttempt"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": boolean;
                 };
             };
             /** @description Missing or wrong write token */

@@ -22305,6 +22305,47 @@
         "title": "PlaceUpdate",
         "type": "object"
       },
+      "PlacementAttempt": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "registered",
+              "scan",
+              "texture",
+              "matches",
+              "geometry",
+              "patch",
+              "night",
+              "error"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "frames": {
+            "maximum": 30.0,
+            "minimum": 1.0,
+            "title": "Frames",
+            "type": "integer"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/PlacementStep"
+            },
+            "maxItems": 128,
+            "minItems": 1,
+            "title": "Steps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "frames",
+          "decision",
+          "steps"
+        ],
+        "title": "PlacementAttempt",
+        "type": "object"
+      },
       "PlacementBatch": {
         "additionalProperties": false,
         "properties": {
@@ -22375,6 +22416,100 @@
           "createdAt"
         ],
         "title": "PlacementBatchRead",
+        "type": "object"
+      },
+      "PlacementStep": {
+        "additionalProperties": false,
+        "properties": {
+          "gate": {
+            "enum": [
+              "scan",
+              "texture",
+              "photo",
+              "coarse",
+              "refineCount",
+              "refineLens",
+              "refined",
+              "count",
+              "ratio",
+              "coverage",
+              "spread",
+              "behind",
+              "score",
+              "rms",
+              "centre",
+              "winner",
+              "patchCount",
+              "patch",
+              "bundleLens",
+              "bundleSingular",
+              "bundleSpread",
+              "stability",
+              "agreement",
+              "nightCount",
+              "nightLens",
+              "nightResidual",
+              "final",
+              "drift",
+              "stale"
+            ],
+            "title": "Gate",
+            "type": "string"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "maxProperties": 16,
+            "propertyNames": {
+              "enum": [
+                "photos",
+                "usable",
+                "features",
+                "view",
+                "matches",
+                "inliers",
+                "fx",
+                "fy",
+                "cx",
+                "cy",
+                "k1",
+                "k2",
+                "ratio",
+                "minimum",
+                "coveragePct",
+                "spreadM2",
+                "rms",
+                "radius",
+                "success",
+                "clipped",
+                "behind",
+                "groups",
+                "cm",
+                "deg",
+                "iteration",
+                "fraction",
+                "median",
+                "zoom",
+                "shift",
+                "sigmaM",
+                "reported",
+                "anchored",
+                "score",
+                "best",
+                "version",
+                "timeMs"
+              ]
+            },
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "gate",
+          "values"
+        ],
+        "title": "PlacementStep",
         "type": "object"
       },
       "PlanArea": {
@@ -63890,6 +64025,195 @@
           }
         ],
         "summary": "Calibrate",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/sensors/{sensor_id}/placement-attempts": {
+      "get": {
+        "operationId": "placement_attempts_api_v1_scenes__scene_id__sensors__sensor_id__placement_attempts_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sensor_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Sensor Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PlacementAttempt"
+                  },
+                  "title": "Response Placement Attempts Api V1 Scenes  Scene Id  Sensors  Sensor Id  Placement Attempts Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Placement Attempts",
+        "tags": [
+          "scenes"
+        ]
+      },
+      "post": {
+        "operationId": "record_attempt_api_v1_scenes__scene_id__sensors__sensor_id__placement_attempts_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sensor_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Sensor Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlacementAttempt"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Record Attempt Api V1 Scenes  Scene Id  Sensors  Sensor Id  Placement Attempts Post",
+                  "type": "boolean"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Record Attempt",
         "tags": [
           "scenes"
         ]

@@ -9,6 +9,8 @@ from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 from buildup.geometry import Frame
 from register.adjust import bundle, camera_matrix, linearize, project
+from register.diagnostics import record
+from register.diagnostics import support as record_support
 from register.markers import CODES
 from register.mesh import axes
 from register.solve import errors, gray, interior, lift
@@ -90,6 +92,7 @@ def refine(
     for radius in (7, 3, 2):
         ok = np.linalg.norm(project(xyz, params, k) - xy, axis=1) < radius
         if ok.sum() < 12:
+            record("refineCount", radius=radius, inliers=int(ok.sum()), matches=len(ok))
             return None
 
         def objective(p: np.ndarray, ok: np.ndarray = ok) -> np.ndarray:
@@ -113,6 +116,7 @@ def refine(
     # A clipped trial can mimic a pose change by moving the camera along
     # its viewing axis. Other focal seeds can still reach an interior fit.
     if not solve.success or solve.active_mask.any():
+        record("refineLens", success=int(solve.success), clipped=int(solve.active_mask.any()))
         return None
     return params
 
@@ -145,6 +149,7 @@ def align(
                 matches.append(match)
                 centres.append(patch.centre)
         sizes = [len(m[0]) for m in matches]
+        record("patchCount", matches=sum(sizes), groups=len(sizes))
         if sum(sizes) < 48:
             return None
         xyz = np.concatenate([m[0] for m in matches])
@@ -154,20 +159,38 @@ def align(
         if adjusted is None:
             return None
         cm, deg = errors(pose_of(p), pose_of(adjusted))
+        record("stability", cm=cm, deg=deg)
         p = adjusted
         if cm < 0.3 and deg < 0.05:
             break
     # Check uncorrected reprojections so the per-view corrections cannot
     # hide a contradictory scan or create support on a single flat patch.
     mask = np.linalg.norm(project(xyz, p, k) - xy, axis=1) < 2
-    if (
-        cm > 2
-        or deg > 0.5
-        or mask.sum() < max(32, 0.6 * len(xy))
-        or cv2.contourArea(cv2.convexHull(xy[mask].astype(np.float32))) < 0.04 * image.size
-        or np.linalg.eigvalsh(np.cov(xyz[mask].T))[0] < 0.0025
-        or np.any(xyz[mask] @ cv2.Rodrigues(p[:3])[0][2] + p[5] <= 0)
-    ):
+    record_support(
+        "patch",
+        xyz,
+        xy,
+        mask,
+        image.size,
+        cm=cm,
+        deg=deg,
+        minimum=0.6,
+        behind=int(np.sum(xyz[mask] @ cv2.Rodrigues(p[:3])[0][2] + p[5] <= 0)),
+    )
+    if cm > 2 or deg > 0.5:
+        record("stability", cm=cm, deg=deg, success=0)
+        return None
+    if mask.sum() < max(32, 0.6 * len(xy)):
+        record("count" if mask.sum() < 32 else "ratio")
+        return None
+    if cv2.contourArea(cv2.convexHull(xy[mask].astype(np.float32))) < 0.04 * image.size:
+        record("coverage")
+        return None
+    if np.linalg.eigvalsh(np.cov(xyz[mask].T))[0] < 0.0025:
+        record("spread")
+        return None
+    if np.any(xyz[mask] @ cv2.Rodrigues(p[:3])[0][2] + p[5] <= 0):
+        record("behind")
         return None
     return p, xyz, xy
 
@@ -180,6 +203,7 @@ def confirm(
     current = pose_of(p)
     cm, deg = errors(anchor, current)
     # Two solves within the target tolerances may be this far apart.
+    record("agreement", cm=cm, deg=deg)
     if cm > 4 or deg > 1:
         return None
     # Interpolate camera centres in world coordinates and orientations on SO(3).
@@ -193,6 +217,7 @@ def confirm(
     # daylight intrinsics onto a camera with a movable IR-cut filter.
     before = np.linalg.norm(project(xyz, p, k) - xy, axis=1) < 2
     if before.sum() < 16:
+        record("nightCount", inliers=int(before.sum()))
         return None
     sigma = np.array([0.02, 0.03, 0.01, 2.0, 2.0])
 
@@ -206,10 +231,20 @@ def confirm(
 
     fit = least_squares(objective, p[6:], jac=jacobian, loss="soft_l1", f_scale=0.5, max_nfev=12)
     if not fit.success or np.any(abs(fit.x) >= [0.4, 0.45, 0.2, 64, 64]):
+        record(
+            "nightLens",
+            success=int(fit.success),
+            clipped=int(np.any(abs(fit.x) >= [0.4, 0.45, 0.2, 64, 64])),
+        )
         return None
     updated = np.r_[fixed, fit.x]
     matrix = camera_matrix(k, updated)
     fx, fy, cx, cy = day["intrinsics"]
+    record(
+        "nightLens",
+        zoom=float(np.max(abs(np.diag(matrix)[:2] / [fx, fy] - 1))),
+        shift=float(np.linalg.norm(matrix[:2, 2] - [cx, cy])),
+    )
     # A substantial zoom or optical-centre jump needs a new calibration.
     if (
         np.max(abs(np.diag(matrix)[:2] / [fx, fy] - 1)) > 0.08
@@ -217,6 +252,9 @@ def confirm(
     ):
         return None
     residual = np.linalg.norm(project(xyz[before], updated, k) - xy[before], axis=1)
+    record(
+        "nightResidual", median=float(np.median(residual)), fraction=float((residual < 2).mean())
+    )
     if np.median(residual) > 1.25 or (residual < 2).mean() < 0.9:
         return None
     return updated
@@ -254,18 +292,20 @@ def locate(
         "method": "T2/SIFT/PnP-RANSAC/radial",
         "reason": "Need a phone depth scan",
     }
+    record("scan", usable=len(views), reported=int(reported is not None))
     if not views:
         return result
     luma = gray(image) if image.ndim == 3 else image
     allowed = allowed_pixels(luma)
     current, desc = sift(luma, allowed)
     result["reason"] = "Too little texture"
+    record("texture", features=len(current))
     if len(current) < 16:
         return result
     result["reason"] = "Too few scan matches"
     observations = [(current, desc)] + [features(frame) for frame in temporal]
     candidates = []
-    for view in views:
+    for index, view in enumerate(views):
         world, descriptors = view.xyz, view.descriptors
         # One vote per phone landmark across the entire burst. Do not
         # multiply support by counting the same camera feature 30 times.
@@ -277,11 +317,17 @@ def locate(
             matches = {m.trainIdx: m.queryIdx for m, n in pairs if m.distance < 0.75 * n.distance}
             for i, j in matches.items():
                 points.setdefault(j, []).append(uv[i])
+        record(
+            "photo",
+            view=index,
+            matches=len(points),
+            groups=sum(len(v) > 1 for v in points.values()),
+        )
         if len(points) >= 16:
             matched = np.array(
                 [row[0] if len(row) == 1 else np.median(row, axis=0) for row in points.values()]
             )
-            candidates.append((world[list(points)], matched))
+            candidates.append((world[list(points)], matched, index))
     best = 0.0
     if not candidates:
         return result
@@ -291,7 +337,7 @@ def locate(
     # This gives the joint solve depth and edge coverage beyond the winning frame.
     cloud = np.concatenate([c[0] for c in candidates])
     pixels = np.concatenate([c[1] for c in candidates])
-    for xyz, xy in sorted(candidates, key=lambda pair: -len(pair[0]))[:3]:
+    for xyz, xy, index in sorted(candidates, key=lambda pair: -len(pair[0]))[:3]:
         # A loose gate only for initialization. Never publish a coarse trial.
         trials = []
         for k in seeds:
@@ -305,12 +351,22 @@ def locate(
                 confidence=0.995,
                 flags=cv2.SOLVEPNP_EPNP,
             )
+            record(
+                "coarse",
+                view=index,
+                fx=k[0, 0],
+                fy=k[1, 1],
+                matches=len(xy),
+                success=int(success and idx is not None and len(idx) >= 12),
+                inliers=0 if idx is None else len(idx),
+            )
             if not success or idx is None or len(idx) < 12:
                 continue
             p = np.r_[r.ravel(), t.ravel(), np.zeros(5)]
             dist = np.linalg.norm(project(xyz, p, k) - xy, axis=1)
             trials.append((np.maximum(0, 6 - dist).sum(), k, p))
         for _, k, p in sorted(trials, key=lambda trial: -trial[0])[:2]:
+            record("refined", view=index, fx=k[0, 0], fy=k[1, 1])
             refined = refine(cloud, pixels, k, p, 1.0 if reported is not None else 5.0)
             if refined is None:
                 continue
@@ -318,33 +374,70 @@ def locate(
             dist = np.linalg.norm(project(xyz, p, k) - xy, axis=1)
             mask = dist < 2
             count = int(mask.sum())
+            record_support(
+                "count" if count < 16 else "ratio" if count < 0.4 * len(xy) else "refined",
+                xyz,
+                xy,
+                mask,
+                w * h,
+                minimum=0.4,
+                success=1,
+                view=index,
+                rms=float(np.sqrt(np.mean(dist[mask] ** 2))) if count else 0,
+            )
             if count < 16 or count < 0.4 * len(xy):
                 continue
             rms = float(np.sqrt(np.mean(dist[mask] ** 2)))
             rotation = cv2.Rodrigues(p[:3])[0].T
             area = cv2.contourArea(cv2.convexHull(xy[mask].astype(np.float32)))
-            if (
-                rms > 1.5
-                or area < 0.04 * np.prod(size)
-                or np.linalg.eigvalsh(np.cov(xyz[mask].T))[0] < 0.0025
-                or np.any((xyz[mask] @ rotation + p[3:6])[:, 2] <= 0)
-            ):
+            if rms > 1.5:
+                record("rms", rms=rms)
+                continue
+            if area < 0.04 * np.prod(size):
+                record("coverage")
+                continue
+            if np.linalg.eigvalsh(np.cov(xyz[mask].T))[0] < 0.0025:
+                record("spread")
+                continue
+            if np.any((xyz[mask] @ rotation + p[3:6])[:, 2] <= 0):
+                record("behind")
                 continue
             # Compare every candidate on the same observations, regardless
             # of how many matches the seed view happened to contribute.
             residual = np.linalg.norm(project(cloud, p, k) - pixels, axis=1)
             score = float(np.maximum(0, 1 - (residual / 2) ** 2).sum())
             if score <= best:
+                record("score", score=score, best=best)
                 continue
             support = residual < 2
             count = int(support.sum())
             rms = float(np.sqrt(np.mean(residual[support] ** 2)))
             if rms > 1.5:
+                record("rms", rms=rms)
                 continue
             fitted = camera_matrix(k, p)
             cx, cy = fitted[:2, 2]
             if not (0 <= cx < w and 0 <= cy < h):
+                record("centre", cx=cx, cy=cy)
                 continue
+            record(
+                "winner",
+                groups=sum(
+                    int(group.any())
+                    for group in np.split(
+                        support, np.cumsum([len(c[0]) for c in candidates[:-1]], dtype=int)
+                    )
+                ),
+                score=score,
+                rms=rms,
+                inliers=count,
+                fx=fitted[0, 0],
+                fy=fitted[1, 1],
+                cx=cx,
+                cy=cy,
+                k1=p[7],
+                k2=p[8],
+            )
             best = score
             winner = k, p
     if winner is None:
@@ -375,9 +468,23 @@ def locate(
     residual = np.linalg.norm(project(cloud, p, k) - pixels, axis=1)
     support = residual < 2
     count = int(support.sum())
+    record(
+        "final",
+        inliers=count,
+        matches=len(cloud),
+        fx=fitted[0, 0],
+        fy=fitted[1, 1],
+        cx=cx,
+        cy=cy,
+        k1=p[7],
+        k2=p[8],
+        anchored=int(anchored),
+    )
     if count < 16 or not (0 <= cx < w and 0 <= cy < h):
+        record("count" if count < 16 else "centre")
         return result
     rms = float(np.sqrt(np.mean(residual[support] ** 2)))
+    record("rms", rms=rms, success=int(rms <= 1.5))
     if rms > 1.5:
         return result
     changed = False
@@ -396,6 +503,7 @@ def locate(
             0.0,
         ]
         delta = project(cloud[support], prev, old_k) - pixels[support]
+        record("drift", median=float(np.median(np.linalg.norm(delta, axis=1))))
         changed = bool(np.median(np.linalg.norm(delta, axis=1)) > 2)
     result.update(
         pose=pose_of(p).tolist(),

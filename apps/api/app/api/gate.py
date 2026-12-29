@@ -143,6 +143,7 @@ _BRIDGE_MANAGEMENT = [
     ("DELETE", _SCENE + "/tapo"),
     ("POST", _SCENE + "/tapo/device"),
 ]
+_ATTEMPTS = ("GET", _SCENE + "/sensors/{sensor_id}/placement-attempts")
 _CALIBRATE = ("PUT", _SCENE + "/sensors/{sensor_id}/calibration")
 _RUNS = _SCENE + "/agent/runs"
 _RUN = _RUNS + "/{run_id}"
@@ -154,10 +155,11 @@ _RUN_OWNER = [
     ("DELETE", _RUN),
     ("POST", _RUN + "/terminal"),
 ]
-_OWNER_ONLY = _compile([*_BRIDGE_MANAGEMENT, *_RUN_OWNER])
+_OWNER_ONLY = _compile([*_BRIDGE_MANAGEMENT, *_RUN_OWNER, _ATTEMPTS])
 _PLACEMENT = _compile([_CALIBRATE])
 
 CUSTOMER_ROUTES = [
+    _ATTEMPTS,
     *_RUN_OWNER,
     *_BRIDGE_MANAGEMENT,
     _CALIBRATE,
