@@ -28,15 +28,17 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
   const env = { ...process.env, LIVE_STATE: state, BROWSER_CAMERA: "off" };
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  // Chromium logs a missing simulator scene and a disabled camera offer as
-  // errors. Check the API replies below before accepting those exact URLs.
-  const expectedMisses = new Set<string>();
+  // The operator demo has no phone pairing or owner-only model runs. Match browser
+  // errors only to the exact requests and statuses verified against the local API.
+  const expectedMisses = new Map<string, number>();
   // The dev API has no progress or activity routes until the live-clarity API lands; the web
   // reads them, gets a 404 and stops. TODO(live-clarity): drop this filter once they exist.
   const pending = /\/(progress|activity|improve-options)(\?|$)/;
   page.on("console", (msg) => {
     if (msg.type() !== "error" || pending.test(msg.location().url)) return;
-    if (msg.text().includes("404") && expectedMisses.delete(msg.location().url)) return;
+    const status = expectedMisses.get(msg.location().url);
+    if (status && msg.text().includes(String(status)) && expectedMisses.delete(msg.location().url))
+      return;
     errors.push(msg.text());
   });
   const stage = page.locator(".stage");
@@ -59,23 +61,32 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     let empty = shots;
     const cameraOffer = "/api/v1/places/" + scene + "/browser-camera";
     await page.route(
-      /\/api\/v1\/(?:scenes\/|places\/[^/]+\/(?:scenes|browser-camera)$|live\/wake$)/,
+      /\/api\/v1\/(?:scenes\/|places\/[^/]+\/(?:scenes|browser-camera|pairing)$|live\/wake$)/,
       async (route) => {
         const url = new URL(route.request().url());
         const response = await route.fetch({
           url: api + url.pathname.slice("/api/v1".length) + url.search,
         });
+        if (url.pathname === "/api/v1/places/" + scene + "/pairing") {
+          expect(response.status()).toBe(409);
+          expect(await response.json()).toMatchObject({ code: "place_not_phone" });
+          expectedMisses.set(url.href, 409);
+        }
+        if (url.pathname === "/api/v1/scenes/" + scene + "/agent/options") {
+          expect(response.status()).toBe(401);
+          expectedMisses.set(url.href, 401);
+        }
         if (url.pathname === cameraOffer) {
           expect(response.status()).toBe(404);
           expect(await response.json()).toMatchObject({
             detail: "browser camera " + scene + " not found",
           });
-          expectedMisses.add(url.href);
+          expectedMisses.set(url.href, 404);
         }
         if (url.pathname.endsWith("/sim/manifest") && response.status() === 404) {
           const problem = (await response.json()) as { code: string };
           expect(["not_scanned", "sim_pending"]).toContain(problem.code);
-          expectedMisses.add(url.href);
+          expectedMisses.set(url.href, 404);
         }
         if (empty && url.pathname.endsWith("/snapshot")) {
           const data = (await response.json()) as Snapshot;

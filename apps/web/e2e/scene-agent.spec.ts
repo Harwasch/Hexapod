@@ -281,6 +281,8 @@ test("Model follows the place switch, including a concurrent disable and a missi
     const path = new URL(request.url()).pathname;
     if (path.endsWith("/snapshot"))
       return route.fulfill({ json: { scene, sensors: [], events: [], elements: [] } });
+    // This test exercises the Simulator card on a place without hosted run options.
+    if (path.endsWith("/agent/options")) return route.fulfill({ json: { options: [] } });
     if (path.endsWith("/agent")) return route.fulfill({ json: status() });
     if (path.endsWith("/agent/enabled")) {
       if (missing) return route.fulfill({ status: 404 });
