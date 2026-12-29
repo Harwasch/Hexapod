@@ -11,6 +11,7 @@ import numpy as np
 from register.automatic import Strategy, locate, reference
 from register.retrieval import describe, shortlist
 from register.solve import errors
+from register.wall import renders
 from register.xfeat import XFeat
 from sim.placement import DATA, cases, load
 
@@ -32,6 +33,12 @@ def run(mode: str, names: list[str]) -> None:
             for f in selected
             if (v := reference(f, learned=model, robust_depth=mode != "base" and "e" in mode))
         ]
+        if "f" in mode:
+            refs.extend(renders(selected))
+        if model and len(mode) > 1:
+            refs.extend(
+                v for f in selected if (v := reference(f, fixed=False, robust_depth="e" in mode))
+            )
         ready = time.perf_counter()
         strategy = Strategy(
             tapo=mode != "base", chance="c" in mode, pool="d" in mode, learned=model

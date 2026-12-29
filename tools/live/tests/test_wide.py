@@ -78,3 +78,15 @@ def test_depth_support_excludes_thin_islands_warped_borders_and_holes():
     assert not valid[:, 29].any()
     assert not valid[32, 39]
     assert not valid[:, -4:].any()
+
+
+def test_wall_views_cover_high_corners_and_never_supply_patch_confirmation():
+    from register.wall import mounts, renders
+    from sim.tapo import baseline, scan_frames
+
+    frames = scan_frames(baseline())
+    poses = mounts(frames)
+    assert len(poses) == 8
+    assert all(2 <= p[1] <= 3 for p in poses)
+    refs = renders(frames)
+    assert refs and all(v.patches is None and np.isfinite(v.xyz).all() for v in refs)

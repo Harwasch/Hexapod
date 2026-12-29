@@ -369,16 +369,20 @@ def locate(
     observations = [(current, desc)] + [
         extract(frame, camera_mask(frame, strategy.tapo)) for frame in temporal
     ]
+    traditional = observations
+    if strategy.learned and any(v.descriptors.shape[1] == 128 for v in views):
+        traditional = [sift(luma, allowed)] + [features(frame, strategy.tapo) for frame in temporal]
     candidates = []
     for index, view in enumerate(views):
         world, descriptors = view.xyz, view.descriptors
         # One vote per phone landmark across the entire burst. Do not
         # multiply support by counting the same camera feature 30 times.
         points: dict[int, list[np.ndarray]] = {}
-        for uv, observed in observations:
+        learned = descriptors.shape[1] == 64
+        for uv, observed in observations if learned else traditional:
             if len(uv) < 16:
                 continue
-            if strategy.learned:
+            if learned:
                 matches = mutual(descriptors, observed)
             else:
                 pairs = cv2.BFMatcher().knnMatch(descriptors, observed, k=2)
