@@ -1842,6 +1842,14 @@ footer a:hover {
   }
 }
 @media (max-width: 560px) {
+  .poster {
+    inset: 50% 0 auto;
+    height: auto;
+    transform: translateY(-50%) scale(1.21); /* where the 3D that takes its place will be */
+  }
+  .scene {
+    overflow: hidden;
+  }
   .vs {
     grid-template-columns: minmax(0, 1fr);
     gap: 56px;

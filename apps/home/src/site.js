@@ -351,7 +351,10 @@ function control(v, orbit, on) {
     }
   });
 }
-const fit = (w, h, k) => Math.max(1, (k || 1.45) / (w / h));
+// How much further back the camera stands so a place fits a narrow picture. A phone brings it `closer`, as
+// far as each picture has room to spare: its corners then just reach the edges of the screen.
+const phone = matchMedia("(max-width:560px)");
+const fit = (w, h, k, closer = 1) => Math.max(1, (k / (w / h)) * (phone.matches ? closer : 1));
 
 // ---------- hero: scan it, see it live, let a robot try it
 const LEN = [0, 17, 21],
@@ -409,7 +412,7 @@ const hero = view("c-hero", ["dec", "drone"], (v, w, h, dt) => {
   v.cam = o.cam(
     w / h,
     [0, w > h ? 0.062 : 0.03],
-    fit(w, h, 1.62) * clamp((w / h) * 0.75, 1.03, 1.2),
+    fit(w, h, 1.62, 0.86) * clamp((w / h) * 0.75, 1.03, 1.2),
   );
   if (!v.go) {
     v.go = true;
@@ -540,7 +543,7 @@ const both = new Orbit({
       v.scan = null;
       if (mate.on) mate.scan = null;
     }
-    const cam = (v.cam = both.cam(w / h, [0, 0.01], fit(w, h, 1.5)));
+    const cam = (v.cam = both.cam(w / h, [0, 0.01], fit(w, h, 1.5, 0.9)));
     E.draw("dec", cam, { cov: "w" + how, dim: 0.42 });
     S.draw(cam, how === "hand" ? 1 - out : 1);
   }));
@@ -833,7 +836,7 @@ const lv = view("c-live", ["dec", "bots", "eve"], (v, w, h, dt) => {
       twin.k[i] = +twin.on[i];
     });
   v.orbit.step(dt);
-  v.cam = v.orbit.cam(w / h, [0, 0.03], fit(w, h, w / h > 1.25 ? 1.95 : 1.4));
+  v.cam = v.orbit.cam(w / h, [0, 0.03], fit(w, h, w / h > 1.25 ? 1.95 : 1.4, 0.94));
   twin.draw(v.cam);
   const r = twin.read(),
     up = twin.t > 3.4;
@@ -1217,7 +1220,7 @@ let goal = null,
   touched = false;
 const time = view("c-time", ["dec", "jul", "mar", "drone"], (v, w, h, dt) => {
   v.orbit.step(dt);
-  const c = v.orbit.cam(w / h, [0, 0.03], fit(w, h, w / h > 1.25 ? 2.05 : 1.45)),
+  const c = v.orbit.cam(w / h, [0, 0.03], fit(w, h, w / h > 1.25 ? 2.05 : 1.45, 0.97)),
     S = ["mar", "jul", "dec"];
   if (S.every(ready)) {
     if (!touched && !calm) {
@@ -1332,7 +1335,7 @@ const jobs = all("#jobs button"),
 const sim = view("c-sim", ["sim", "bots"], (v, w, h, dt) => {
   if (!v.need.every(ready)) return;
   v.orbit.step(dt);
-  v.cam = v.orbit.cam(w / h, [0, 0.03], fit(w, h, w / h > 1.25 ? 1.95 : 1.4));
+  v.cam = v.orbit.cam(w / h, [0, 0.03], fit(w, h, w / h > 1.25 ? 1.95 : 1.4, 0.94));
   if (!bots) {
     bots = new Sim(kit, "sim");
     if (job !== "tidy") bots.pick(job);
@@ -1994,7 +1997,7 @@ control(
         tall = h > w * 1.05,
         az = o.az + m * 0.2,
         el = o.el + (0.27 - 0.56) * m,
-        far = 8.4 * fit(w, h, 1.45),
+        far = 8.4 * fit(w, h, 1.45, 0.9),
         close = 2.25 * k * Math.max(1, 1.05 / (w / h));
       v.close = v.close == null ? close : v.close + (close - v.close) * (1 - Math.exp(-dt * 2.4));
       v.az = v.az == null ? az : v.az + (az - v.az) * (1 - Math.exp(-dt * 3));
@@ -2314,7 +2317,7 @@ function boot() {
 }
 function flat() {
   $("poster").style.opacity = 1;
-  $("acts").hidden = true;
+  $("acts").hidden = $("how").hidden = true;
 }
 try {
   boot();

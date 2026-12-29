@@ -55,6 +55,23 @@ test("draws every section and never scrolls sideways", async ({ page }) => {
   expect(await sideways(page)).toBeLessThanOrEqual(0);
 });
 
+test("fills a phone's width with the place", async ({ page }, info) => {
+  test.skip(info.project.name !== "phone", "wider screens keep space around it");
+  await page.goto("/");
+  await drawn(page, "c-hero");
+  const wide = await page.evaluate(() => {
+    const from = document.getElementById("c-hero");
+    const to = Object.assign(document.createElement("canvas"), { width: 200, height: 200 });
+    const c = to.getContext("2d", { willReadFrequently: true });
+    c.drawImage(from, 0, 0, 200, 200);
+    const px = c.getImageData(0, 0, 200, 200).data;
+    const columns = new Set();
+    for (let i = 0; i < 40_000; i++) if (px[i * 4 + 3] > 128) columns.add(i % 200);
+    return columns.size / 200;
+  });
+  expect(wide).toBeGreaterThan(0.88);
+});
+
 test("keeps the scan button in the header, in line with the name", async ({ page }) => {
   await page.goto("/");
   const pill = page.locator("nav [data-scan]");
