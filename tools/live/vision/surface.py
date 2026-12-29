@@ -1,4 +1,4 @@
-"""Score the union of visible live photo triangles against a fixed LiDAR reference."""
+"""Score photo or TSDF surface vertices against a fixed LiDAR reference."""
 
 from __future__ import annotations
 
@@ -103,6 +103,14 @@ def render(points: np.ndarray, ref: np.ndarray, path: Path) -> None:
         cv2.imwrite(str(path / f"view{i + 1}.jpg"), image)
 
 
+def height_colors(points: np.ndarray, ref: np.ndarray) -> np.ndarray:
+    """Give each untextured TSDF vertex an RGB color using fixed LiDAR bounds."""
+    lo, hi = np.percentile(ref[:, 1], [1, 99])
+    height = np.clip((points[:, 1] - lo) / max(hi - lo, 1e-6), 0, 1)
+    image = (height * 255).astype(np.uint8).reshape(-1, 1)
+    return cv2.applyColorMap(image, cv2.COLORMAP_VIRIDIS).reshape(-1, 3)[:, ::-1]
+
+
 def distances(points: np.ndarray, ref: np.ndarray) -> dict[str, float]:
     d = cKDTree(ref).query(points)[0]
     back = cKDTree(points).query(ref)[0]
@@ -138,12 +146,7 @@ def surface(
     points = voxels(points)
     ref = reference(folder, truth, portrait)
     if mesh is not None:
-        # The TSDF mesh has no texture. Color by height using fixed LiDAR bounds.
-        lo, hi = np.percentile(ref[:, 1], [1, 99])
-        height = np.clip((points[:, 1] - lo) / max(hi - lo, 1e-6), 0, 1)
-        points[:, 3:] = cv2.applyColorMap((height * 255).astype(np.uint8), cv2.COLORMAP_VIRIDIS)[
-            :, 0, ::-1
-        ]
+        points[:, 3:] = height_colors(points, ref)
     path.mkdir(parents=True, exist_ok=True)
     render(points, ref, path)
     return {

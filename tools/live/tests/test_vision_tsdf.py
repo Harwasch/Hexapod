@@ -73,3 +73,12 @@ def test_surface_drains_all_batches_and_ignores_unused_vertices() -> None:
     xyz = mesh_vertices(v)
     assert v.calls == 3
     assert np.array_equal(xyz, np.vstack([np.eye(3), np.eye(3) * 2]))
+
+
+def test_colors_follow_vertex_height() -> None:
+    from vision.surface import height_colors
+
+    xyz = np.array([[0.0, -2.0, 0.0], [0.0, 0.0, 0.0], [0.0, 2.0, 0.0]])
+    colors = height_colors(xyz, xyz)
+    assert colors.shape == (3, 3)
+    assert len(np.unique(colors, axis=0)) == 3
