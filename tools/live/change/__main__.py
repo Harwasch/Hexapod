@@ -245,6 +245,7 @@ async def run(scene: str) -> None:
         connected = False
         reality = None
         delay = 0.5
+        pause = 3.0
         refresh = 0
         last_roster: set[str] | None = None
         while not connected or writer.room.isconnected():
@@ -295,8 +296,11 @@ async def run(scene: str) -> None:
                 for batch in batches(ops):
                     await writer.publish(batch)
                 delay = 0.5
+                pause = 3.0
             except BaselinePending:
-                await asyncio.sleep(3)
+                # Each try reads the whole place again. A new scan's floor arrives early.
+                await asyncio.sleep(pause)
+                pause = min(pause * 1.5, 30.0)
             except (aiohttp.ClientError, TimeoutError) as exc:
                 # A failed response can follow a committed batch. Recover the
                 # durable head before analysing new frames instead of reposting.

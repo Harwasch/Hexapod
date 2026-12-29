@@ -150,8 +150,25 @@ def predates(item: Message, event: Message) -> bool:
     return True
 
 
+def unbundle(data: bytes) -> dict[int, bytes]:
+    """A `/chunks` answer: u32 version, u32 length, then the bytes, in version order."""
+    out: dict[int, bytes] = {}
+    at = 0
+    while at + 8 <= len(data):
+        version, size = struct.unpack_from("<II", data, at)
+        if at + 8 + size > len(data):
+            break
+        out[version] = data[at + 8 : at + 8 + size]
+        at += 8 + size
+    return out
+
+
 class BaselinePending(ValueError):
     """A new scan has no measured floor yet."""
+
+
+#: Surface pieces per request: the server's limit (scenes.py CHUNKS_MAX).
+BUNDLE = 128
 
 
 class Writer:
@@ -164,7 +181,7 @@ class Writer:
             headers={"Authorization": "Bearer " + token} if token else {}
         )
         self.room = rtc.Room()
-        self.chunks: dict[int, Packet] = {}
+        self.chunks: dict[int, Packet | None] = {}
 
     async def request(self, path: str, body: Any = None, method: str = "POST") -> Any:
         async with self.http.request(method, self.scene + path, json=body) as response:
@@ -188,26 +205,24 @@ class Writer:
             if e["layer"] == "mesh" and e["class"] == "chunk"
         }
         self.chunks = {v: p for v, p in self.chunks.items() if v in rows}
-
-        async def read(version: int) -> None:
-            async with self.http.get(self.scene + "/previews/" + str(version)) as r:
-                if r.status == 404:
-                    return  # Missing preview or a concurrent scan removal.
+        missing = sorted(v for v in rows if v not in self.chunks)
+        while missing:
+            query = [("versions", str(v)) for v in missing[:BUNDLE]]
+            async with self.http.get(self.scene + "/chunks", params=query) as r:
                 r.raise_for_status()
+                found = unbundle(await r.read())
+            for version, data in found.items():
+                if version not in rows:
+                    continue
                 try:
-                    self.chunks[version] = placed_chunk(await r.read(), rows[version]["pose"])
+                    self.chunks[version] = placed_chunk(data, rows[version]["pose"])
                 except (ValueError, struct.error):
-                    return
-
-        missing = [v for v in rows if v not in self.chunks]
-        for i in range(0, len(missing), 4):
-            results = await asyncio.gather(
-                *(read(v) for v in missing[i : i + 4]), return_exceptions=True
-            )
-            for result in results:
-                if isinstance(result, BaseException):
-                    raise result
-        return [self.chunks[v] for v in rows if v in self.chunks]
+                    self.chunks[version] = None  # Unreadable: asking again gives the same bytes.
+            # Answers are in version order and stop at a size limit, so what follows the last
+            # one is still to come. An absent earlier one is gone or its scan is hidden.
+            last = max(found, default=missing[:BUNDLE][-1])
+            missing = [v for v in missing if v > last]
+        return [p for v in rows if (p := self.chunks.get(v))]
 
     async def load(self) -> Reality:
         snapshot = await self.request("/snapshot", method="GET")
