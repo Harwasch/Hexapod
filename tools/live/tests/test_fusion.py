@@ -484,3 +484,32 @@ def test_mixed_support_does_not_upgrade_medium_or_leak_into_trusted_hits():
     assert gain[30, 21] == 1 and z[30, 21] == np.float32(1.8)
     depth[30, 20] = 4000
     assert not _observations(depth, pixels, sure)[0][30, 20]
+
+
+def test_piece_grows_across_keys_and_does_not_blink_on_threshold():
+    # Centre the patch on a four-packet junction.
+    volume = Fusion(block=11)
+    scene = {}
+    lens = (69 / 128, 69 / 96, 0.5, 0.5)
+
+    def patch(radius, clear=False):
+        mm = np.zeros((96, 128), np.uint16)
+        mm[48 - radius : 48 + radius, 64 - radius : 64 + radius] = 1920
+        if clear:
+            mm = np.where(mm, 0, 2900).astype(np.uint16)
+        for _ in range(4):
+            volume.integrate(POSE, lens, mm)
+        drain(volume, scene, 1)
+        return {k: f for k, (_, f) in scene.items() if k[2] == -11}
+
+    assert not patch(3)
+    big = patch(4)
+    assert len(big) == 4
+    # Carve back below the threshold. Surviving quads must stay shown
+    # through repeated expansion/contraction around the admission threshold.
+    for _ in range(2):
+        small = patch(3, True)
+        assert small.keys() == big.keys()
+        assert sum(map(len, small.values())) < 24
+        assert patch(4).keys() == big.keys()
+    assert not patch(0, True)
