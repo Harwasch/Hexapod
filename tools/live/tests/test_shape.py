@@ -220,7 +220,9 @@ SURE = [[1, 1, 0, 0], [0, 1, 0, 1], [0, 0, 0, 0]]
 GRID = [[1000, 1002, 0, 996], [0, 1000, 1000, 1000], [0, 0, 0, 0]]
 
 
-def message(depth: np.ndarray, stamp: int = 2000, x: float = 0, size: int | None = None) -> bytes:
+def message(
+    depth: np.ndarray, stamp: int = 2000, x: float = 0, size: int | None = None, sure: int = 2000
+) -> bytes:
     """FineDepth.encode in Python."""
     h, w = depth.shape
     codes, start = np.zeros((h, w), int), 0
@@ -232,7 +234,7 @@ def message(depth: np.ndarray, stamp: int = 2000, x: float = 0, size: int | None
                 codes[y, i] = (2 * step if step >= 0 else -2 * step - 1) + 1
                 start, last, first = (value if first else start), value, False
     body = np.stack([codes & 255, codes >> 8]).astype(np.uint8).tobytes()
-    body += np.packbits(depth.ravel() < 2000, bitorder="little").tobytes()
+    body += np.packbits(depth.ravel() < sure, bitorder="little").tobytes()
     squeeze = zlib.compressobj(wbits=-15)
     head = struct.pack(HEAD, 1, stamp, w, size or h, x, 0, 0, 0, 0, 0, 1, 0.7, 0.9, 0.5, 0.5)
     return head + squeeze.compress(body) + squeeze.flush()
@@ -286,7 +288,7 @@ async def test_a_made_up_room_comes_out_whole() -> None:
     cam = camera()
     for i in range(12):
         at, depth_mm = room(0.05 * i, 128)
-        data = bytearray(message(depth_mm, 2000 + 200 * i))
+        data = bytearray(message(depth_mm, 2000 + 200 * i, sure=5000))
         struct.pack_into("<11f", data, struct.calcsize("<BQHH"), *at, *K)
         s.fine("phone", cam, bytes(data))
         await s.step("phone", cam)
