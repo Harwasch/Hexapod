@@ -3,6 +3,7 @@ import Foundation
 
 /// Sensor axes, before display rotation or crop. Pose columns are ARKit camera-to-world.
 public struct ScanDepth: Sendable {
+  static let maximumDepth: Float = 8
   public let x, y, z, origin: SIMD3<Float>
   public let time: Double
   let focal, principal, imageSize: SIMD2<Float>
@@ -29,7 +30,7 @@ public struct ScanDepth: Sendable {
     let depth = -meshDot(offset, previous.z)
     guard depth > 0 else { return .infinity }
     let xy = SIMD2(meshDot(offset, previous.x), -meshDot(offset, previous.y))
-    let delta = uv - (xy / depth * focal + principal)
+    let delta = uv - (xy / depth * previous.focal + previous.principal)
     return sqrt(delta.x * delta.x + delta.y * delta.y) * Float(shutter / (time - previous.time))
   }
 
@@ -48,22 +49,23 @@ public struct ScanDepth: Sendable {
       let xy = (uv(i, j) - principal) / focal
       return (x * xy.x - y * xy.y - z) * d
     }
-    for j in stride(from: 2, to: height - 2, by: 2) {
-      for i in stride(from: 2, to: width - 2, by: 2) {
+    for j in stride(from: 0, to: height, by: 2) {
+      for i in stride(from: 0, to: width, by: 2) {
         let d = depth(i, j)
-        guard d >= 0.1, d <= 8, confidence(i, j) >= 1 else { continue }
-        let point = origin + offset(i, j, d)
+        guard d >= 0.1, d <= Self.maximumDepth, confidence(i, j) >= 1 else { continue }
+        let centre = offset(i, j, d)
+        let point = origin + centre
         func neighbour(_ u: Int, _ v: Int) -> SIMD3<Float>? {
+          guard u >= 0, u < width, v >= 0, v < height else { return nil }
           let value = depth(u, v)
           guard abs(value - d) < d * 0.05, confidence(u, v) >= 1 else { return nil }
           return offset(u, v, value)
         }
-        var normal = SIMD3<Float>.zero
-        if let left = neighbour(i - 2, j), let right = neighbour(i + 2, j),
-          let up = neighbour(i, j - 2), let down = neighbour(i, j + 2)
-        {
-          normal = meshCross(right - left, up - down)
-        }
+        // Use a one-sided tangent at silhouettes and the sensor border. A
+        // missing axis gives a zero normal, so isolated points cannot clear.
+        let across = (neighbour(i + 2, j) ?? centre) - (neighbour(i - 2, j) ?? centre)
+        let up = (neighbour(i, j - 2) ?? centre) - (neighbour(i, j + 2) ?? centre)
+        let normal = meshCross(across, up)
         visit(point, normal, blur(point, uv: uv(i, j), previous: previous))
       }
     }

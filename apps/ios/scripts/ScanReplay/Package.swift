@@ -5,5 +5,8 @@ let package = Package(
   name: "ScanReplay",
   platforms: [.macOS(.v15)],
   dependencies: [.package(path: "../../Modules/Capture"), .package(path: "../../Modules/LiveSplat")],
-  targets: [.executableTarget(name: "ScanReplay", dependencies: ["Capture", "LiveSplat"], path: "Sources")]
+  targets: [
+    .executableTarget(name: "ScanReplay", dependencies: ["Capture", "LiveSplat"], path: "Sources"),
+    .testTarget(name: "ScanReplayTests", dependencies: ["ScanReplay"], path: "Tests")
+  ]
 )

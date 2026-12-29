@@ -40,7 +40,12 @@ struct Legacy {
   }
 }
 
-func replay(_ folder: URL) throws {
+struct Result {
+  let time: Double
+  let seen, old, new: Int
+}
+
+func replay(_ folder: URL, report: (Result) -> Void) throws {
   let directory = folder.resolvingSymlinksInPath()
   func read(_ name: String) throws -> Data {
     let file = directory.appendingPathComponent(name).resolvingSymlinksInPath()
@@ -54,20 +59,16 @@ func replay(_ folder: URL) throws {
   var map = ScanCoverage()
   var seen: [ScanCoverage.Key: Legacy] = [:]
   var last = -Double.infinity, admitted = -Double.infinity, printed = -Double.infinity
-  print(" seconds   seen (5 cm)     old     new")
-  func report() {
-    let old = seen.values.count { $0.clear }
-    let new = seen.values.count { map.opacity(at: $0.point, time: last) == 0 }
-    let percent = 100 / Double(max(1, seen.count))
-    print(String(format: "%8.2f %13d %6.1f%% %6.1f%%", last, seen.count,
-      Double(old) * percent, Double(new) * percent))
+  func sample() {
+    report(Result(time: last, seen: seen.count, old: seen.values.count { $0.clear },
+      new: seen.values.count { map.opacity(at: $0.point, time: last) == 0 }))
     printed = last
   }
   for (index, line) in log.split(separator: 10).enumerated() {
     let frame = try decoder.decode(CaptureFrame.self, from: line)
     let m = frame.transform.map(Float.init), k = frame.intrinsics.map(Float.init)
     guard frame.index == index, frame.timestamp > last, m.count == 16, k.count == 9,
-      k[0] > 0, k[4] > 0, frame.imageWidth > 0, frame.imageHeight > 0
+      m.allSatisfy(\.isFinite), k.allSatisfy(\.isFinite), k[0] > 0, k[4] > 0, frame.imageWidth > 0, frame.imageHeight > 0
     else { throw CaptureError.invalidFrame }
     last = frame.timestamp
     guard frame.trackingState == "normal" else { previous = nil; continue }
@@ -83,15 +84,16 @@ func replay(_ folder: URL) throws {
     guard mask.allSatisfy({ $0 <= 2 }) else { throw CaptureError.invalidFrame }
     view.samples(width: w, height: h, previous: previous, depth: { depth[$1*w+$0] },
       confidence: { mask[$1*w+$0] }) { point, normal, blur in
+        guard dot(point, point) < 1e12 else { return }
         let p = point / 0.05
         let key = ScanCoverage.Key(Int32(floor(p.x)), Int32(floor(p.y)), Int32(floor(p.z)))
         seen[key, default: Legacy(point: point)].observe(point, normal, view, blur)
         map.observe(point: point, normal: normal, camera: view.origin, time: last, blurPixels: blur)
       }
-    if last - printed >= 1 { report() }
+    if last - printed >= 1 { sample() }
   }
   guard !seen.isEmpty else { throw CaptureError.incomplete }
-  if last != printed { report() }
+  if last != printed { sample() }
 }
 
 func run() throws {
@@ -100,14 +102,28 @@ func run() throws {
     throw CaptureError.invalidFile
   }
   let path = CommandLine.arguments[1]
+  print(" seconds   seen (5 cm)     old     new")
+  func printRow(_ row: Result) {
+    let percent = 100 / Double(max(1, row.seen))
+    print(String(format: "%8.2f %13d %6.1f%% %6.1f%%", row.time, row.seen,
+      Double(row.old) * percent, Double(row.new) * percent))
+  }
   if path == "--room" {
     let room = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: room, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: room) }
     try makeRoom(room)
-    try replay(room)
+    try replay(room, report: printRow)
   } else {
-    try replay(URL(fileURLWithPath: path, isDirectory: true))
+    let root = URL(fileURLWithPath: path, isDirectory: true)
+    let nested = root.appendingPathComponent("bundle", isDirectory: true)
+    let direct = FileManager.default.fileExists(atPath: root.appendingPathComponent("frames.jsonl").path)
+    try replay(direct ? root : nested, report: printRow)
   }
 }
-try run()
+do {
+  try run()
+} catch {
+  FileHandle.standardError.write(Data("Replay failed: \(error)\n".utf8))
+  exit(1)
+}

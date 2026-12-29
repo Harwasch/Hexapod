@@ -69,3 +69,20 @@ private let front = SIMD3<Float>(0, 0, 1)
     #expect(Float(bitPattern: UInt32(bitPattern: map.slots[slot].w)) == Float(Double(i + 500) + 0.4))
   }
 }
+
+@Test func depthEdgesUseOnlyNeighboursOnTheSameSurface() {
+  let view = ScanDepth(x: [1,0,0], y: [0,1,0], z: front, origin: .zero,
+    time: 1, focal: [10,10], principal: [4,4], imageSize: [8,8], shutter: 0)
+  var count = 0
+  view.samples(width: 8, height: 8, previous: nil, depth: { x, _ in x < 4 ? 1 : 3 },
+    confidence: { _, _ in 1 }) { _, normal, blur in
+      count += 1
+      #expect(normal.x == 0 && normal.y == 0 && normal.z > 0)
+      #expect(blur == .infinity)
+    }
+  #expect(count == 16)
+  view.samples(width: 8, height: 8, previous: nil, depth: { _, _ in 2 },
+    confidence: { x, y in x == 4 && y == 4 ? 2 : 0 }) { _, normal, _ in
+      #expect(normal == .zero)
+    }
+}
