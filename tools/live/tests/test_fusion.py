@@ -742,3 +742,50 @@ def test_a_single_depth_before_repeat_keeps_its_distance():
     drain(volume, scene)
     centre = points(scene)
     assert len(centre) and np.all(abs(centre[:, 1] + 1.77) < 0.003)
+
+
+async def test_shapes_sends_and_archives_the_same_filled_gap():
+    from buildup.mesh import MeshArchive
+    from buildup.shape import Shapes
+    from buildup.worker import Camera
+
+    held = {}
+
+    async def send(envelope):
+        packet = Packet.decode(envelope[envelope[0] + 1 :])
+        if packet.kind == "remove":
+            held.pop(packet.anchor)
+        else:
+            held[packet.anchor] = packet
+
+    def visible():
+        return points(
+            {
+                key: (np.reshape(p.values, (-1, 3)), np.reshape(p.indices, (-1, 3)))
+                for key, p in held.items()
+            }
+        )
+
+    camera = Camera(scanning=True, k=np.array([2, 8 / 3, 0.5, 0.5]))
+    shapes = Shapes(Fusion, MeshArchive(None), send)
+    grid = np.full((96, 128), 1800, np.uint16)
+    grid[36:60, 50:78] = 0
+    for stamp in (100, 300):
+        camera.geometry(Packet("pose", stamp, (0, 0, 0, *DOWN)))
+        shapes.depth(
+            "phone",
+            camera,
+            Packet("depth", stamp, indices=tuple(grid.ravel()), width=128, height=96),
+        )
+    shapes.mesh("phone", camera, panel(400))
+    await shapes.step("phone", camera, final=True)
+    assert not len(visible())
+    shapes.mesh("phone", camera, panel(800, key=2))
+    await shapes.finish("phone", camera)
+    assert len(visible())
+    assert all(key >= 1 << 21 for key in held)
+    assert {
+        key: Packet.decode(change.data)
+        for key, change in shapes.archive.pending.items()
+        if change.item
+    } == {f"mesh:phone:{key}": p for key, p in held.items()}

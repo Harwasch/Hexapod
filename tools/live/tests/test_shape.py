@@ -23,6 +23,10 @@ class Volume:
     def __init__(self) -> None:
         self.frames: list[tuple] = []
         self.changes: dict = {}
+        self.batches: list[bytes] = []
+
+    def fill(self, data: bytes) -> None:
+        self.batches.append(data)
 
     def integrate(self, pose, k, depth_mm, weight=1.0, sure=None) -> None:
         self.frames.append((pose, k, depth_mm, weight, sure))
@@ -305,3 +309,30 @@ async def test_a_made_up_room_comes_out_whole() -> None:
     assert np.median(abs(wall[:, 2] + 2.5)) < 0.01
     stored = {k: Packet.decode(c.data) for k, c in s.archive.pending.items() if c.item}
     assert stored == {f"mesh:phone:{k}": p for k, p in held.items()}
+
+
+async def test_phone_batches_reach_only_their_scanning_volume_and_stop_drains() -> None:
+    s, volume, sent = shapes()
+    cam = camera()
+    p = Packet("update", 100, tuple(TRIANGLE[0].ravel()), anchor=1, indices=(0, 1, 2))
+    s.mesh("phone", cam, p.encode())
+    assert not s.fuses("phone") and "mesh:phone:1" in s.archive.pending
+    s.depth("phone", cam, depth(1000))
+    assert s.archive.pending["mesh:phone:1"].item is None
+    p.ms = 500
+    s.mesh("phone", cam, p.encode())
+    s.mesh("phone", camera(False), p.encode())
+    s.mesh("other", cam, p.encode())
+    assert not volume.batches  # Native work stays off the event loop.
+    await s.finish("phone", camera(False))
+    assert [Packet.decode(b).ms for b in volume.batches] == [100, 500]
+    assert not sent
+
+
+async def test_no_phone_batches_keeps_depth_only_work() -> None:
+    s, volume, _ = shapes()
+    cam = camera()
+    pose(cam, 123)
+    s.depth("phone", cam, depth(123))
+    await s.finish("phone", cam)
+    assert len(volume.frames) == 1 and not volume.batches

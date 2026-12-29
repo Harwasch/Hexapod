@@ -130,6 +130,7 @@ class Camera:
     # A pin overrides ObserveDial even when recording changes. Until an
     # unpinned budget arrives, verify removes against the scan roster.
     mesh_scanning: bool | None = None
+    early_mesh: deque[bytes] = field(default_factory=lambda: deque(maxlen=32))
     # Capability lasts until the participant disconnects, even if unprinted
     # notices eventually evict every printed one.
     printing: bool = False
@@ -180,6 +181,8 @@ class Camera:
             # Kept past Stop: a short scan's estimates come after it (tools/live/vision).
             if not self.awaits_estimates or (self.scanning and not was):
                 self.past.clear()
+            if not self.scanning:
+                self.early_mesh.clear()
             self.mesh_scanning = self.scanning if budget.get("pin") is None else None
 
     @property
@@ -799,12 +802,7 @@ async def run(
                 cameras[sid] = Camera()
             camera = cameras[sid]
             if p.topic == "mesh":
-                if shapes.fuses(sid):
-                    return  # Its own mesh is the same room in another cut.
-                # Only a recording scan's removes are ARKit merges (buildup/mesh.py).
-                archive.offer(sid, p.data, scanning=camera.mesh_scanning)
-                if camera.scanning:
-                    shapes.raw(sid, Packet.decode(p.data).anchor)
+                shapes.mesh(sid, camera, p.data)
                 return
             if p.topic == FINE:
                 shapes.fine(sid, camera, p.data)

@@ -2,7 +2,8 @@
 
 The phone's own mesh reaches a viewer in batches cut by triangle index, so a revised one is
 another piece of the room, and one depth picture alone is rough. Here every measured depth goes
-into one volume (buildup/fusion.py). What changed is sent as whole blocks of space, on topic
+into one volume (buildup/fusion.py). Repeated phone faces can fill gaps in that same field.
+What changed is sent as whole blocks of space, on topic
 `shape.v1`, and the same bytes are stored as `mesh:<sensor>:<block>`: a reloaded place shows
 exactly what the live view showed.
 """
@@ -74,6 +75,8 @@ class Volume(Protocol):
         weight: float = 1.0,
         sure: np.ndarray | None = None,
     ) -> None: ...
+
+    def fill(self, data: bytes) -> None: ...
 
     def dirty(self, limit: int) -> Sequence[tuple[Coords, np.ndarray, np.ndarray]]: ...
 
@@ -183,6 +186,8 @@ class Look:
 class Subject:
     volume: Volume
     waiting: deque[Look] = field(default_factory=lambda: deque(maxlen=WAITING))
+    # Keep order, including batches arriving while work runs on the other thread.
+    batches: deque[bytes] = field(default_factory=lambda: deque(maxlen=512))
     # Worker ms of the last finer depth.
     fine: int = -FRESH
     last: int = 0
@@ -213,6 +218,18 @@ class Shapes:
         """Whether this sensor's surface comes from here rather than from its own mesh."""
         return sensor in self.subjects
 
+    def mesh(self, sensor: str, camera: Camera, data: bytes) -> None:
+        """Keep the existing raw path until depth starts. Never publish both cuts."""
+        if not self.fuses(sensor):
+            self.archive.offer(sensor, data, scanning=camera.mesh_scanning)
+            if camera.scanning:
+                self.raw(sensor, Packet.decode(data).anchor)
+        if camera.scanning and not camera.fixed and len(data) < 15 * 1024:
+            if self.fuses(sensor):
+                self.subjects[sensor].batches.append(data)
+            else:
+                camera.early_mesh.append(data)
+
     def raw(self, sensor: str, anchor: int) -> None:
         """A batch of the phone's own mesh that came before the first depth, and was stored."""
         self.early.setdefault(sensor, set()).add(anchor)
@@ -229,7 +246,7 @@ class Shapes:
         # show, 27 % against 64 % of a real room: those scans keep the pictures for now.
         if packet.estimated or not (64 <= packet.width <= 256 and 48 <= packet.height <= 192):
             return
-        subject = self.subject(sensor)
+        subject = self.subject(sensor, camera)
         if ms() - subject.fine < FRESH:
             return
         k = next((n[1] for n in reversed(camera.notices) if n[0] == packet.ms), camera.k)
@@ -240,15 +257,18 @@ class Shapes:
         look = fine(data)
         if look is None or not camera.scanning or camera.fixed:
             return
-        subject = self.subject(sensor)
+        subject = self.subject(sensor, camera)
         subject.fine = ms()
         self.take(subject, look)
 
-    def subject(self, sensor: str) -> Subject:
+    def subject(self, sensor: str, camera: Camera | None = None) -> Subject:
         subject = self.subjects.get(sensor)
         if subject is None:
             subject = self.subjects[sensor] = Subject(self.make())
             self.replace(sensor)
+            if camera:
+                subject.batches.extend(camera.early_mesh)
+                camera.early_mesh.clear()
         return subject
 
     def take(self, subject: Subject, look: Look) -> None:
@@ -290,11 +310,15 @@ class Shapes:
             return None
         return np.concatenate((values[:3], values[3:] / norm))
 
-    def work(self, subject: Subject, frames: list[tuple], final: bool) -> list[tuple[Coords, Mesh]]:
+    def work(
+        self, subject: Subject, frames: list[tuple], final: bool, batches: list[bytes]
+    ) -> list[tuple[Coords, Mesh]]:
         """Off the loop: it also carries the phones."""
         began = time.perf_counter()
         for frame in frames:
             subject.volume.integrate(*frame)
+        for batch in batches:
+            subject.volume.fill(batch)
         found: list[tuple[Coords, Mesh]] = []
         while more := subject.volume.dirty(4 * BLOCKS):
             found += [(b, (v, t)) for b, v, t in more]
@@ -307,7 +331,9 @@ class Shapes:
     async def step(self, sensor: str, camera: Camera | None, final: bool = False) -> None:
         subject = self.subjects[sensor]
         frames = self.ready(subject, camera)
-        for block, mesh in await asyncio.to_thread(self.work, subject, frames, final):
+        batches = list(subject.batches)
+        subject.batches.clear()
+        for block, mesh in await asyncio.to_thread(self.work, subject, frames, final, batches):
             whole = (block[0] // SIDE, block[1] // SIDE, block[2] // SIDE)
             parts = subject.parts.setdefault(whole, {})
             if len(mesh[1]):
