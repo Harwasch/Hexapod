@@ -11,6 +11,21 @@ the 4 GiB shared-cpu-4x scene-services machine budget. This measures local
 CPU work under limits. Production CPU contention, transfer delays, initial
 index build over multiple ticks and other scene services are unmeasured.
 
+## Correction on the experimental branch
+
+**VOID — the 0/24 XFeat result had a scale bug.** The harness extracted
+fixed-scale descriptors directly at 960×540 on narrow phone images and
+640×360 on wide queries. This made the same object much larger on the
+phone grid. Identity and small-translation controls worked. On three
+development views, changing only the high-resolution phone extraction
+grid to 480 pixels on the long edge and transferring keypoint centres
+back to native coordinates recovered all three poses at the original
+0.82 cosine threshold. The six-way experiment also used the defective
+path. Both rows below are retained only as historical observations.
+Any combination with corrected XFeat requires a new, independently
+frozen holdout and a single pass. Neither previous split can validate it.
+There has been no such pass.
+
 ## Development findings
 
 The release got 22/9/0 on 31 cases. Five were rejected for uncertain
@@ -42,23 +57,23 @@ median and nearest-rank p95 per query in seconds, and process peak RSS in MiB.
 | c · chance                     |  9/14/1 |  55.6 |   2.52 | 3.32 | 331.8 | Fail       |
 | a · retrieval                  | 10/12/2 |  61.8 |   2.88 | 3.57 | 336.3 | Fail       |
 | d · pooled seed                |  8/15/1 |  55.7 |   2.49 | 3.43 | 324.4 | Fail       |
-| b · XFeat                      |  0/24/0 |  33.9 |   1.45 | 1.67 | 412.5 | Zero wrong |
+| b · XFeat                      |  0/24/0 |  33.9 |   1.45 | 1.67 | 412.5 | VOID       |
 | e · native depth               |  7/17/0 |  48.5 |   2.18 | 3.05 | 323.5 | Zero wrong |
 | f · wall views                 |  8/15/1 |  74.0 |   3.35 | 4.47 | 330.7 | Fail       |
-| All six                        |  6/17/1 |  99.0 |   4.47 | 5.32 | 510.6 | Fail       |
+| All six                        |  6/17/1 |  99.0 |   4.47 | 5.32 | 510.6 | VOID       |
 | Selected worker                | 11/13/0 |  54.0 |   2.52 | 3.23 | 325.4 | Zero wrong |
 
-| Kind             | Release | All six | Selected worker |
-| ---------------- | ------: | ------: | --------------: |
-| Wide stream2 day |   3/1/0 |   1/3/0 |           3/1/0 |
-| Wide stream1 day |   3/1/0 |   3/0/1 |           4/0/0 |
-| Wide IR          |   2/1/1 |   2/2/0 |           4/0/0 |
-| Reverse sofa     |   0/2/0 |   0/2/0 |           0/2/0 |
-| Real room        |   0/3/0 |   0/3/0 |           0/3/0 |
-| Real plant       |   0/3/0 |   0/3/0 |           0/3/0 |
-| Wrong room       |   0/2/0 |   0/2/0 |           0/2/0 |
-| Wrong place      |   0/2/0 |   0/2/0 |           0/2/0 |
-| Total            |  8/15/1 |  6/17/1 |         11/13/0 |
+| Kind             | Release | All six (void) | Selected worker |
+| ---------------- | ------: | -------------: | --------------: |
+| Wide stream2 day |   3/1/0 |          1/3/0 |           3/1/0 |
+| Wide stream1 day |   3/1/0 |          3/0/1 |           4/0/0 |
+| Wide IR          |   2/1/1 |          2/2/0 |           4/0/0 |
+| Reverse sofa     |   0/2/0 |          0/2/0 |           0/2/0 |
+| Real room        |   0/3/0 |          0/3/0 |           0/3/0 |
+| Real plant       |   0/3/0 |          0/3/0 |           0/3/0 |
+| Wrong room       |   0/2/0 |          0/2/0 |           0/2/0 |
+| Wrong place      |   0/2/0 |          0/2/0 |           0/2/0 |
+| Total            |  8/15/1 |         6/17/1 |         11/13/0 |
 
 ### Wrong registrations
 
@@ -78,8 +93,8 @@ median and nearest-rank p95 per query in seconds, and process peak RSS in MiB.
 The selected worker recovered the sparse main view and both sparse IR views
 within tolerance. Its largest error was 1.99522 cm on 2604-2-main. That
 margin is very small. The corresponding stream2 day case failed patch
-confirmation. Both reverse views were rejected. The all-six experiment
-failed the zero-wrong criterion and XFeat alone always abstained.
+confirmation. Both reverse views were rejected. The historical six-way run
+returned an incorrect pose. Both XFeat rows are void as explained above.
 Neither XFeat nor the high-wall proposals run in the worker.
 
 All four mismatched pairs were rejected by every method. They provide only
