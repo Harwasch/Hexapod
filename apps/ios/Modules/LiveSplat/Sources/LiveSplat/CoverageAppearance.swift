@@ -78,3 +78,8 @@ struct CoverageSummary {
 struct CoverageDevelopment {
   var animation = SIMD4<Float>(0, 0, 0, -1)  // previous, target, transition start, pulse start
 }
+
+extension CoverageAppearance {
+  public static let fadeSeconds: Float = 0.25
+  public static func opacity(age: Float) -> Float { 1 - ease(age / fadeSeconds) }
+}

@@ -1,0 +1,71 @@
+import Capture
+import Foundation
+
+/// Sensor axes, before display rotation or crop. Pose columns are ARKit camera-to-world.
+public struct ScanDepth: Sendable {
+  public let x, y, z, origin: SIMD3<Float>
+  public let time: Double
+  let focal, principal, imageSize: SIMD2<Float>
+  let shutter: Double
+
+  public init(x: SIMD3<Float>, y: SIMD3<Float>, z: SIMD3<Float>, origin: SIMD3<Float>,
+    time: Double, focal: SIMD2<Float>, principal: SIMD2<Float>, imageSize: SIMD2<Float>, shutter: Double)
+  {
+    self.x = x
+    self.y = y
+    self.z = z
+    self.origin = origin
+    self.time = time
+    self.focal = focal
+    self.principal = principal
+    self.imageSize = imageSize
+    self.shutter = shutter > 0 && shutter.isFinite ? shutter : MotionBlurMeter.nominalShutterS
+  }
+
+  // Residual image motion at this depth, including cancellation when tracking a surface.
+  func blur(_ point: SIMD3<Float>, uv: SIMD2<Float>, previous: Self?) -> Float {
+    guard let previous, time > previous.time else { return .infinity }
+    let offset = point - previous.origin
+    let depth = -meshDot(offset, previous.z)
+    guard depth > 0 else { return .infinity }
+    let xy = SIMD2(meshDot(offset, previous.x), -meshDot(offset, previous.y))
+    let delta = uv - (xy / depth * focal + principal)
+    return sqrt(delta.x * delta.x + delta.y * delta.y) * Float(shutter / (time - previous.time))
+  }
+
+  /// One sample per 2×2 depth pixels (12,288 at 256×192). Central differences span
+  /// four pixels to reduce noise. Don't infer a tangent across a foreground edge.
+  public func samples(width: Int, height: Int, previous: Self?,
+    depth: (Int, Int) -> Float, confidence: (Int, Int) -> UInt8,
+    visit: (SIMD3<Float>, SIMD3<Float>, Float) -> Void)
+  {
+    guard width > 4, height > 4 else { return }
+    let scale = imageSize / SIMD2(Float(width), Float(height))
+    func uv(_ i: Int, _ j: Int) -> SIMD2<Float> {
+      (SIMD2(Float(i), Float(j)) + 0.5) * scale
+    }
+    func offset(_ i: Int, _ j: Int, _ d: Float) -> SIMD3<Float> {
+      let xy = (uv(i, j) - principal) / focal
+      return (x * xy.x - y * xy.y - z) * d
+    }
+    for j in stride(from: 2, to: height - 2, by: 2) {
+      for i in stride(from: 2, to: width - 2, by: 2) {
+        let d = depth(i, j)
+        guard d >= 0.1, d <= 8, confidence(i, j) >= 1 else { continue }
+        let point = origin + offset(i, j, d)
+        func neighbour(_ u: Int, _ v: Int) -> SIMD3<Float>? {
+          let value = depth(u, v)
+          guard abs(value - d) < d * 0.05, confidence(u, v) >= 1 else { return nil }
+          return offset(u, v, value)
+        }
+        var normal = SIMD3<Float>.zero
+        if let left = neighbour(i - 2, j), let right = neighbour(i + 2, j),
+          let up = neighbour(i, j - 2), let down = neighbour(i, j + 2)
+        {
+          normal = meshCross(right - left, up - down)
+        }
+        visit(point, normal, blur(point, uv: uv(i, j), previous: previous))
+      }
+    }
+  }
+}

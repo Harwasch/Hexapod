@@ -1,0 +1,71 @@
+import Foundation
+import Testing
+@testable import LiveSplat
+
+private let front = SIMD3<Float>(0, 0, 1)
+
+@Test func oneLookFadesOnceEvenAcrossDuplicateSamplesAndLongAbsences() {
+  var map = ScanCoverage()
+  let p = SIMD3<Float>(-0.001, 0.04, 0.01)
+  #expect(ScanCoverage.key(p) == [-1, 0, 0])
+  for i in 0...4 {
+    let t = Double(i) / 10
+    for _ in 0..<50 {
+      map.observe(point: p, normal: i % 2 == 0 ? front : -front, camera: p + front * 4,
+        time: t, blurPixels: 2)
+    }
+    #expect(map.clearedCount == (i == 4 ? 1 : 0))
+    #expect(map.opacity(at: p, time: t) == 1)
+  }
+  let split = SIMD3<Float>(-0.025, 0.05, 0.02)
+  #expect(map.opacity(at: split, time: 0.525) == 0.5)
+  #expect(map.opacity(at: split, time: 0.65) == 0)
+  map.observe(point: split, normal: .zero, camera: front, time: 600, blurPixels: 50)
+  #expect(map.opacity(at: split, time: 600) == 0)
+  #expect(map.opacity(at: -split, time: 600) == 1)
+  #expect(map.fraction == 1)
+}
+
+@Test func rangeIncidenceAndSmearGateTheLook() {
+  func result(distance: Float = 2, degrees: Float = 0, blur: Float = 0) -> Double {
+    var map = ScanCoverage()
+    let angle = degrees * .pi / 180
+    for i in 0...8 {
+      map.observe(point: .zero, normal: [sin(angle), 0, cos(angle)], camera: front * distance,
+        time: Double(i) / 10, blurPixels: blur)
+    }
+    #expect(map.seenCount == 1)
+    return map.fraction
+  }
+  #expect(result(distance: 4, degrees: 69, blur: 2.99) == 1)
+  #expect(result(distance: 4.01) == 0)
+  #expect(result(degrees: 71) == 0)
+  #expect(result(blur: 3) == 0)
+  #expect(result(blur: .nan) == 0)
+  var map = ScanCoverage()
+  for t in [0, 0.1, 3, 3.1, 3.2, 3.3] {
+    map.observe(point: .zero, normal: front, camera: front, time: t, blurPixels: 0)
+  }
+  #expect(map.clearedCount == 0)
+}
+
+@Test func rehashKeepsEarlierClearsAndTheirTimes() {
+  var map = ScanCoverage()
+  for i in -500...500 {
+    let p = SIMD3<Float>(Float(i), 0, 0)
+    for j in 0...4 {
+      map.observe(point: p, normal: front, camera: p + front, time: 1000000 + Double(i) + Double(j) / 10,
+        blurPixels: 0)
+    }
+  }
+  #expect(map.clearedCount == 1001)
+  #expect(map.slots.count >= 2002)
+  for i in -500...500 {
+    let key = ScanCoverage.key([Float(i), 0, 0])
+    var slot = Int(UInt32(bitPattern: key.x) &* 73856093) & (map.slots.count - 1)
+    while map.slots[slot].w != 0 && map.slots[slot].x != key.x {
+      slot = (slot + 1) & (map.slots.count - 1)
+    }
+    #expect(Float(bitPattern: UInt32(bitPattern: map.slots[slot].w)) == Float(Double(i + 500) + 0.4))
+  }
+}
