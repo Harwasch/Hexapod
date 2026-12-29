@@ -546,14 +546,86 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   }
 }
 @media (max-width: 1000px) {
-  #root .line-dock {
-    gap: 22px;
-    padding: 0 12px 0 24px;
-  }
-  #root .line-side {
-    width: 58px;
-  }
   #root .line-show .line-menu {
     right: 12px;
+  }
+  #root > .line {
+    margin-bottom: calc(5px + env(safe-area-inset-bottom));
+    box-shadow: 0 calc(5px + env(safe-area-inset-bottom)) #15181e;
+  }
+  #root .line-dock {
+    container-type: size;
+    gap: 26px;
+    border: 0;
+    box-shadow: inset 0 1px var(--line);
+    padding: 0 10px;
+    align-items: center;
+  }
+  #root .line-grip {
+    position: static;
+    flex: none;
+    margin: 0;
+    width: 44px;
+    height: 44px;
+  }
+  #root .line-grip::after {
+    width: 10px;
+    height: 10px;
+    margin: 5px 0 0;
+    background: none;
+    border-radius: 1px;
+    border: solid currentColor;
+    border-width: 2px 2px 0 0;
+    transform: rotate(-45deg);
+  }
+  #root .line-grip[aria-expanded="true"]::after {
+    margin: 0 0 5px;
+    transform: rotate(135deg);
+  }
+  #root .line-side {
+    width: auto;
+    padding: 0;
+    flex-direction: row;
+  }
+  #root .line-side .now {
+    min-width: 54px;
+  }
+  #root .mark::before {
+    content: "";
+    position: absolute;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+  }
+  #root .line-when {
+    max-width: calc(100vw - 16px);
+  }
+  #root .line-when strong {
+    display: block;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+
+  /* Tall timelines have room to stack the actions, leaving the full line for event names. */
+  @container (min-height: 144px) {
+    #root .line-grip {
+      position: absolute;
+      top: 4px;
+      left: auto;
+      right: 15px;
+    }
+    #root .line-side {
+      align-self: end;
+      flex-direction: column;
+      width: 54px;
+      padding-bottom: 5px;
+      gap: 4px;
+    }
+    #root .track {
+      margin-left: 14px;
+    }
   }
 }
