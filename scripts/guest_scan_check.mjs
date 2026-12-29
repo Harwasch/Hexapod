@@ -29,6 +29,25 @@ const browser = await chromium.launch({
     "--enable-unsafe-swiftshader",
   ],
 });
+/** Share of the middle of the screen that shows something other than the dark, empty room. The
+ * page's own word that a photo arrived says nothing about whether it was drawn. */
+async function drawn(page) {
+  const { width, height } = page.viewportSize();
+  const clip = { x: 0, y: height * 0.2, width, height: height * 0.62 };
+  const png = (await page.screenshot({ clip })).toString("base64");
+  return page.evaluate(async (data) => {
+    const image = new Image();
+    image.src = "data:image/png;base64," + data;
+    await image.decode();
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const context = canvas.getContext("2d");
+    context.drawImage(image, 0, 0);
+    const { data: px } = context.getImageData(0, 0, canvas.width, canvas.height);
+    let lit = 0;
+    for (let i = 0; i < px.length; i += 4) lit += Math.max(px[i], px[i + 1], px[i + 2]) > 90;
+    return lit / (px.length / 4);
+  }, png);
+}
 const errors = [];
 const watch = (page) => {
   page.on("pageerror", (error) => errors.push(error.name));
@@ -84,7 +103,17 @@ try {
       () => true,
       () => false,
     ),
-    "phone: quick 3D after " + took(since),
+    "phone: first photo of the quick 3D arrived after " + took(since),
+  );
+  await phone.screenshot({ path: join(out, "arrived.png") });
+  let share = await drawn(phone);
+  while (share < 0.05 && Date.now() - since < 90_000) {
+    await phone.waitForTimeout(2000);
+    share = await drawn(phone);
+  }
+  say(
+    share >= 0.05,
+    `phone: quick 3D on screen after ${took(since)}, ${String(Math.round(share * 100))}% of the view`,
   );
   await phone.waitForTimeout(4000);
   await phone.screenshot({ path: join(out, "quick-3d.png") });
