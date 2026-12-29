@@ -313,12 +313,18 @@ class Vision:
             b.tail = keys[-OVERLAP:]
         except Exception as error:  # noqa: BLE001 - one lost window never stops the track
             logger.warning("Vision window failed (%s)", type(error).__name__)
+            await self.follow(sid, b, "lost")
         finally:
             b.busy = False
         if not b.camera.scanning:
             self.work(sid, b)
 
     async def place(self, sid: str, b: Browser, keys: list[Key], result: bytes) -> None:
+        before = b.placed
+        await self._place(sid, b, keys, result)
+        await self.follow(sid, b, "good" if b.placed > before else "lost")
+
+    async def _place(self, sid: str, b: Browser, keys: list[Key], result: bytes) -> None:
         with np.load(io.BytesIO(result), allow_pickle=False) as out:
             depth, extrinsics = out["depth"].astype(np.float32), out["extrinsics"]
             metric = out.get("metric", None)
@@ -364,24 +370,24 @@ class Vision:
             stamps, cameras, list(depth), up=keys[0].up, metres=metres, anchor=anchor
         )
         if not placed:
-            await self.follow(sid, b, "lost")
             return
         # Remember the final view only, keeping memory bounded across a long walk.
-        _, pose, last = placed[-1]
+        _, last_pose, last = placed[-1]
         features = Features.read(keys[-1].jpeg, last, lens[-1])
         if features is not None:
-            b.anchors.append(Anchor.make(features, pose))
+            b.anchors.append(Anchor.make(features, last_pose))
         for stamp, c2w, d in placed:
             portrait = next(k.portrait for k in keys if k.ms == stamp)
             gw, gh, mm = depth_grid(d, portrait)
+            if not np.any((mm >= 150) & (mm <= 10000)):
+                continue
             pose = Packet("pose", stamp, tuple(pose7(c2w)))
             depth_packet = Packet(
                 "depth", stamp, indices=tuple(int(v) for v in mm.ravel()), width=gw, height=gh
             )
             await self.publish(sid, pose, reliable=False)
             await self.publish(sid, depth_packet)
-        b.placed += len(placed)
-        await self.follow(sid, b, "good")
+            b.placed += 1
 
     async def publish(self, sid: str, packet: Packet, *, reliable: bool = True) -> None:
         """One estimate for the named sensor on `geometry.v1` (protocol v1.10): its own

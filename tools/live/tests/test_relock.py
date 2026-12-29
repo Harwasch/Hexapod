@@ -56,3 +56,41 @@ def test_stale_tail_cannot_fake_overlap_after_gpu_outage() -> None:
     b.pending.extend(keys(180_000, 12))
     window = b.next_window()
     assert window is not None and window[0].ms == 180_000
+
+
+async def test_guide_counts_only_published_depth_and_reports_holds_and_recovery() -> None:
+    import json
+
+    told = []
+
+    class Room:
+        @property
+        def local_participant(self):
+            return self
+
+        async def publish_data(self, data: bytes, *, topic: str, **kwargs: object) -> None:
+            if topic == "vision":
+                assert kwargs == {"reliable": True, "destination_identities": ["sensor:bench"]}
+                told.append(json.loads(data))
+
+    async def failed(*args: object) -> bytes:
+        raise RuntimeError("offline")
+
+    b = Browser()
+    b.camera.scanning = True
+    vision = Vision(Room(), failed)  # type: ignore[arg-type]
+    await vision.place("bench", b, keys(0, 11), reply())
+    await vision.window("bench", b, keys(50_000, 14))
+    await vision.place("bench", b, keys(100_000, 12), reply())
+    await vision.place("bench", b, keys(110_000, 13), reply())
+    await vision.place("bench", b, keys(120_000, 11), reply())
+    assert told == [
+        {"ready": True, "placed": n, "track": s}
+        for n, s in (
+            (STEP, "good"),
+            (STEP, "lost"),
+            (STEP, "lost"),
+            (STEP, "lost"),
+            (2 * STEP, "good"),
+        )
+    ]
