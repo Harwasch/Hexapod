@@ -92,6 +92,50 @@ class Strategy:
     chance: bool = False
     pool: bool = False
     learned: XFeat | None = None
+    lens_prior: bool = False
+    visits: tuple[int, ...] = ()
+
+
+def constrained_seed(
+    xyz: np.ndarray, uv: np.ndarray, k: np.ndarray, p: np.ndarray, area: int
+) -> np.ndarray | None:
+    """RANSAC already holds K and distortion fixed. Grow weak support before freeing them."""
+    for radius in (6, 4):
+        keep = np.linalg.norm(project(xyz, p, k) - uv, axis=1) < radius
+        if keep.sum() < 12:
+            record("refineCount", radius=radius, inliers=int(keep.sum()), matches=len(keep))
+            return None
+        hull = cv2.contourArea(cv2.convexHull(uv[keep].astype(np.float32)))
+        if (
+            keep.sum() >= 16
+            and hull >= 0.04 * area
+            and np.linalg.eigvalsh(np.cov(xyz[keep].T))[0] >= 0.0025
+        ):
+            return p
+        if radius == 4:
+            gate = "count" if keep.sum() < 16 else "coverage" if hull < 0.04 * area else "spread"
+            record_support(gate, xyz, uv, keep, area, radius=radius, success=0)
+            return None
+        # A small patch cannot constrain focal length versus distance. Try
+        # pose only, with the other photos, at the rectified lens seed.
+        ok, r, t = cv2.solvePnP(xyz[keep], uv[keep], k, None, p[:3].copy(), p[3:6].copy(), True)
+        if not ok:
+            record("refined", success=0)
+            return None
+        p = np.r_[r.ravel(), t.ravel(), np.zeros(5)]
+    return None
+
+
+def visit_agreement(visits: tuple[int, ...], group: np.ndarray, mask: np.ndarray) -> bool:
+    """If two visits supply substantial patches, require two to corroborate."""
+    if len(set(visits)) < 2:
+        return True
+    ids = np.asarray(visits)[group]
+    possible = int((np.bincount(ids) >= 16).sum())
+    confirmed = int((np.bincount(ids[mask]) >= 16).sum())
+    accepted = confirmed >= min(2, possible)
+    record("agreement", groups=confirmed, minimum=min(2, possible), success=int(accepted))
+    return accepted
 
 
 def pooled(groups: list[tuple[np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.ndarray] | None:
@@ -270,11 +314,13 @@ def align(
     p: np.ndarray,
     reported: bool,
     strict: bool = False,
+    visits: tuple[int, ...] = (),
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
     for _ in range(6 if strict else 3):
         matches = []
         centres = []
-        for view in views:
+        sources = []
+        for i, view in enumerate(views):
             patch = view.patches
             if patch is None:
                 continue
@@ -285,6 +331,8 @@ def align(
             if len(match[0]):
                 matches.append(match)
                 centres.append(patch.centre)
+                if visits:
+                    sources.append(visits[i])
         sizes = [len(m[0]) for m in matches]
         record("patchCount", matches=sum(sizes), groups=len(sizes))
         if sum(sizes) < 48:
@@ -335,6 +383,8 @@ def align(
         record("stability", cm=cm, deg=deg, success=0)
         return None
     if strict and not corroborated(group, mask, np.array(centres), k, p, image.shape[1::-1]):
+        return None
+    if strict and not visit_agreement(tuple(sources), group, mask):
         return None
     return p, xyz, xy
 
@@ -499,11 +549,17 @@ def locate(
     pixels = np.concatenate([c[1] for c in candidates])
     ordered = sorted(candidates, key=lambda pair: -len(pair[0]))
     initial = [item for item in ordered[:3] if len(item[0]) >= 16]
-    if (
-        strategy.pool
-        and (combined := pooled([(world, uv) for world, uv, _ in ordered])) is not None
-    ):
-        initial.append((*combined, -1))
+    if strategy.pool:
+        # A joint seed must come from a single scan visit. The final robust
+        # fit and uncorrected patch check still see all retrieved visits.
+        by_visit: dict[int, list[tuple[np.ndarray, np.ndarray]]] = {}
+        for world, uv, i in ordered:
+            visit = strategy.visits[i] if strategy.visits else 0
+            by_visit.setdefault(visit, []).append((world, uv))
+        pools = [pair for group in by_visit.values() if (pair := pooled(group)) is not None]
+        if pools:
+            initial.append((*max(pools, key=lambda pair: len(pair[0])), -1))
+    unknown = strategy.tapo and strategy.lens_prior and reported is None
     for xyz, xy, index in initial:
         # A loose gate only for initialization. Never publish a coarse trial.
         trials = []
@@ -532,8 +588,23 @@ def locate(
             p = np.r_[r.ravel(), t.ravel(), np.zeros(5)]
             dist = np.linalg.norm(project(xyz, p, k) - xy, axis=1)
             trials.append((np.maximum(0, 6 - dist).sum(), k, p))
-        for _, k, p in sorted(trials, key=lambda trial: -trial[0])[:2]:
+        if unknown and trials:
+            # 75.2–120 degrees horizontal plus crop and radial headroom.
+            # Prefer a plausible seed in a near tie, retain clear evidence
+            # for a different lens. No prior is accepted as calibration.
+            floor = 0.8 * max(t[0] for t in trials)
+            trials.sort(
+                key=lambda t: (not (t[0] >= floor and 0.28 * w <= t[1][0, 0] <= 0.75 * w), -t[0])
+            )
+        else:
+            trials.sort(key=lambda t: -t[0])
+        for _, k, p in trials[:2]:
             record("refined", view=index, fx=k[0, 0], fy=k[1, 1])
+            if unknown:
+                seed_pose = constrained_seed(cloud, pixels, k, p, w * h)
+                if seed_pose is None:
+                    continue
+                p = seed_pose
             refined = refine(cloud, pixels, k, p, 1.0 if reported is not None else 5.0)
             if refined is None:
                 continue
@@ -622,7 +693,9 @@ def locate(
         return result
     if (strategy.tapo or check_patches or temporal) and any(v.patches is not None for v in views):
         # Only refine a stationary burst that passed independent sparse PnP.
-        adjustment = align(views, luma, allowed, k, p, reported is not None, strategy.tapo)
+        adjustment = align(
+            views, luma, allowed, k, p, reported is not None, strategy.tapo, strategy.visits
+        )
         if adjustment is None:
             result["reason"] = "Uncertain patch geometry"
             return result

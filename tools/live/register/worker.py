@@ -48,6 +48,22 @@ class Retry:
         return False
 
 
+def visits(rows: list[dict]) -> tuple[int, ...]:
+    """Group retrieved frames by capture source and long gaps in reception."""
+    groups = [0] * len(rows)
+    last: dict[str, tuple[int, int]] = {}
+    for i in sorted(range(len(rows)), key=lambda j: rows[j].get("receivedMs") or 0):
+        phone = rows[i]["evidenceRefs"][0]
+        stamp = rows[i].get("receivedMs") or 0
+        prior = last.get(phone)
+        if prior and stamp - prior[0] <= 30 * 60 * 1000:
+            groups[i] = prior[1]
+        else:
+            groups[i] = i
+        last[phone] = stamp, groups[i]
+    return tuple(groups)
+
+
 def moved(
     before: np.ndarray, after: np.ndarray, pan_only: bool = False, tapo: bool = False
 ) -> bool:
@@ -267,8 +283,21 @@ class Placement:
                 try:
                     args = (refs, image, prior, self.lenses.get(sid), endpoints, True, day)
                     if tapo:
+                        rows = [
+                            self.photos.rows[key]
+                            for key, view in zip(ranked, selected, strict=True)
+                            if view is not None
+                        ]
                         result = await asyncio.to_thread(
-                            locate, *args, strategy=Strategy(tapo=True, chance=True, pool=True)
+                            locate,
+                            *args,
+                            strategy=Strategy(
+                                tapo=True,
+                                chance=True,
+                                pool=True,
+                                lens_prior=True,
+                                visits=visits(rows),
+                            ),
                         )
                     else:
                         result = await asyncio.to_thread(locate, *args)
