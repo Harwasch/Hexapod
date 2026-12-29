@@ -514,13 +514,19 @@ export function Capture() {
   const busy = recording || waiting !== null || sent !== null;
   useEffect(() => {
     if (!live || busy) return;
-    const timer = window.setTimeout(() => {
+    // A propped camera is in use. Check again in case it moves or its track ends.
+    const timer = window.setInterval(() => {
+      if (
+        stream.current?.getVideoTracks().some((t) => t.readyState === "live") &&
+        session.current?.still.fixed(Date.now())
+      )
+        return;
       void session.current?.close();
       stream.current?.getTracks().forEach((t) => t.stop());
       setLive(false);
       setProblem("idle");
     }, IDLE_MS);
-    return () => window.clearTimeout(timer);
+    return () => window.clearInterval(timer);
   }, [live, busy]);
 
   const back = guest ? HOME : "scene.html" + (id ? "#" + encodeURIComponent(id) : "");
