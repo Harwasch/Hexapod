@@ -160,6 +160,7 @@ export function label(
   const name = stage ? named[stage] : "Uploading";
   const fraction = fractionOf(job);
   // Like the phone, reserve 100% for the final acknowledged byte.
+  if (!stage && fraction === 1) return "Uploaded";
   const cap = !stage && fraction !== null && fraction < 1 ? 99 : 100;
   const text = fraction === null ? name : `${name} ${Math.min(cap, Math.round(fraction * 100))}%`;
   if (stage) {

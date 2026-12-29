@@ -30,6 +30,9 @@ export function useScanProgress(scene: string, scan: string | null | undefined, 
         setProgress(next);
         if (!finished(current(next)) || !finished(next))
           timer = setTimeout(() => void tick(), PROGRESS_POLL_MS);
+        else if (next.failedStep === "uploading")
+          // Its page may still try again.
+          timer = setTimeout(() => void tick(), RETRY_MS);
       } catch (error) {
         if (request.signal.aborted) return;
         if (error instanceof SceneError && (error.status === 404 || error.status === 405)) {

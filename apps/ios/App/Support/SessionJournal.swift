@@ -266,8 +266,10 @@ final class SessionJournal: @unchecked Sendable {
     return manifest
   }
 
+  private var sealed = false
   func seal() throws {
     try lock.withLock {
+      if sealed { return }
       do {
         if let failure { throw failure }
         try append(.saving)
@@ -275,6 +277,7 @@ final class SessionJournal: @unchecked Sendable {
           try file.synchronize()
           try file.close()
         }
+        sealed = true
       } catch {
         try? shutters?.close()
         try? binary?.close()
@@ -287,6 +290,20 @@ final class SessionJournal: @unchecked Sendable {
   // These events happen after inventory publication. The local continuation
   // must never invalidate manifest sizes or alter a resumable archive.
   private static let tailLock = NSLock()
+
+  // appendTail trims an interrupted last row. Save its bytes before any recovery note.
+  static func preserveLifecycle(in directory: URL, evidence: URL) throws {
+    try tailLock.withLock {
+      let source = directory.appendingPathComponent("lifecycle.jsonl")
+      let copy = evidence.appendingPathComponent("lifecycle.jsonl")
+      guard try VideoRecovery.attributes(copy) == nil,
+        let info = try VideoRecovery.attributes(source), info[.type] as? FileAttributeType == .typeRegular
+      else { return }
+      try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
+      try Data(contentsOf: source, options: .mappedIfSafe).write(to: copy, options: .atomic)
+    }
+  }
+
   static func note(_ event: SessionEvent, in directory: URL) {
     guard FileManager.default.fileExists(atPath: directory.path) else { return }
     do { try appendTail(event, in: directory, durable: false) }
@@ -372,6 +389,7 @@ final class RecordingDirectories: @unchecked Sendable {
   static let shared = RecordingDirectories()
   private let lock = NSLock()
   private var paths = Set<String>()
+  var hasActive: Bool { lock.withLock { !paths.isEmpty } }
   func begin(_ url: URL) { lock.withLock { _ = paths.insert(url.path) } }
   func end(_ url: URL) { lock.withLock { _ = paths.remove(url.path) } }
   func contains(_ url: URL) -> Bool { lock.withLock { paths.contains(url.path) } }

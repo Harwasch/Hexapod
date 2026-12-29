@@ -6,6 +6,13 @@ struct CaptureDetails: Codable, Sendable {
   var siteName: String?
   var siteID: UUID?
   var duration: TimeInterval
+
+  static func read(_ data: Data) -> Self? {
+    guard data.count <= 64 << 10, String(data: data, encoding: .utf8) != nil,
+      let value = try? JSONDecoder().decode(Self.self, from: data), value.duration >= 0,
+      value.siteName.map({ (1...200).contains($0.unicodeScalars.count) }) ?? true else { return nil }
+    return value
+  }
 }
 
 struct LocalCapture: Identifiable, Sendable {
@@ -20,6 +27,7 @@ struct LocalCapture: Identifiable, Sendable {
   var details: CaptureDetails? {
     guard !quarantined, let data = try? ScanMetadata.read(directory.appendingPathComponent("capture-info.json"), limit: 1 << 20)
     else { return nil }
+    if summary?.recovered != nil { return CaptureDetails.read(data) }
     return try? JSONDecoder().decode(CaptureDetails.self, from: data)
   }
   var frozenArea: Bool {
@@ -62,6 +70,8 @@ struct LocalCapture: Identifiable, Sendable {
   static func recover(at root: URL) throws -> [LocalCapture] {
     let rows = try list(at: root)
     for row in rows where row.interrupted {
+      // Video recovery owns its sidecars, including a half-restored mesh.
+      if row.hasVideo && !row.isModel && (try? VideoRecovery(directory: row.directory).isModelSession()) != true { continue }
       guard FileManager.default.fileExists(atPath: row.directory.appendingPathComponent("session.jsonl").path) else { continue }
       do { try SessionJournal.recoverMesh(in: row.directory) }
       catch { NSLog("Mesh recovery %@: %@", row.id, ModelDiagnostics.reason(error)) }

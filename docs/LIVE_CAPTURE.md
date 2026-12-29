@@ -90,6 +90,14 @@ is being built.
 
 ## 5. The live view only gets better
 
+**One surface from all depth.** The live builder fuses every depth picture of a recording phone into one volume
+(`tools/live/buildup/fusion.py`, `shape.py`) and sends the blocks that changed on topic `shape.v1`. Each block replaces
+the one before it whole, so nothing is left over, noise averages out, and what the phone sees through is carved away.
+The same blocks are stored: a place looks the same after a reload. A block changes often while it is new and rarely
+once it is good (0.4 s up to 4 s apart). The phone's pictures still colour it.
+
+The rest of this section is the way without it: a server that does not fuse, or a phone whose depth does not arrive.
+
 The phone cuts each ARKit anchor into batches of 300 triangles by index. When ARKit revises the anchor the order
 changes, so batch 7 comes back as another piece of the room, seconds before its neighbours fill the hole it left. On
 a real 68 s scan 107 of 858 updates took away more than half of what the batch had shown. The rules in

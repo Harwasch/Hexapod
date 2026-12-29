@@ -48,7 +48,7 @@
       // Admission usually named the place already: show its steps while Stop runs.
       if sceneID == nil { sceneID = ScanVisit.read(directory)?.sceneID }
       let built = await Task.detached(priority: .utility) {
-        await SceneHTTP.finishRoom(directory, configuration: configuration, build: true)
+        await RecoveredBuild.shared.submit(directory, configuration: configuration)
       }.value
       guard !Task.isCancelled else { return }
       failed = !built

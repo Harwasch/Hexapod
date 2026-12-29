@@ -256,12 +256,44 @@ def test_no_comparable_build_makes_nothing_up(db: Session, now: datetime) -> Non
     job, _ = running_build(db, now, 1, 100)
     shown = scan_progress.job_progress(db, job)
     assert (shown.stage, shown.stage_fraction, shown.remaining_s) == ("aligning", None, None)
-    # Another option's build is not comparable.
+
+
+def test_another_options_builds_say_how_far_but_not_how_long(db: Session, now: datetime) -> None:
     finished_build(db, now)
+    job, step = running_build(db, now, 1, 100)
     job.params = {"quick": {"enabled": False}, "mesh": {"max_texture_size": 8192}}
     db.commit()
     shown = scan_progress.job_progress(db, job)
     assert shown.stages == ["aligning", "final"] and shown.remaining_s is None
+    assert shown.stage_fraction == pytest.approx(0.75, abs=0.002)
+    # Nor whether it is slow.
+    step.started_at = now - timedelta(seconds=2000)
+    db.commit()
+    assert scan_progress.job_progress(db, job).pace == "running"
+
+
+def test_the_first_build_of_a_recipe_borrows_the_phone_scans_stages(
+    db: Session, now: datetime
+) -> None:
+    finished_build(db, now)
+    job, _ = running_build(db, now, 1, 100)
+    job.recipe = "browser-mesh"
+    db.commit()
+    shown = scan_progress.job_progress(db, job)
+    assert shown.stages == ["aligning", "final"]
+    assert shown.stage_fraction == pytest.approx(0.75, abs=0.002)
+    assert shown.remaining_s is None
+
+
+def test_a_scans_own_track_does_not_make_its_build_another_kind(db: Session, now: datetime) -> None:
+    past = finished_build(db, now)
+    job, _ = running_build(db, now, 1, 100)
+    past.recipe = job.recipe = "browser-mesh"
+    past.params, job.params = ({"pose": {"track": [{"t": t}]}} for t in (1, 2))
+    db.commit()
+    shown = scan_progress.job_progress(db, job)
+    assert shown.stage_fraction == pytest.approx(0.75, abs=0.002)
+    assert shown.remaining_s == pytest.approx(100, abs=2)
 
 
 def test_a_queued_build_waits(db: Session, now: datetime) -> None:

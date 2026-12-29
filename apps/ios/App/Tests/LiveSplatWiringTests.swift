@@ -130,9 +130,6 @@ import Voice
   #expect(!renderer.splats.isEmpty)
   #expect(renderer.latestFrame != nil)
   #expect(renderer.latestFrame?.timestamp == 1.0 / 6.0)
-  let guidance = FixtureSplatPreview.guidance(renderer: renderer)
-  #expect(guidance.tip != nil)
-  #expect(guidance.completedSectors == 0)
 }
 
 @Test @MainActor func fixtureCameraSourceFinishesAfterOneTrackedSnapshot() async throws {

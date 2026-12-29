@@ -514,6 +514,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/captures/{capture_id}/upload-progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Say how much of a browser recording is stored
+         * @description The page's own count, at most every 2 s, for the place's step bar. Never goes back.
+         */
+        post: operations["report_upload_api_v1_captures__capture_id__upload_progress_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/captures/bundles/{bundle_id}": {
         parameters: {
             query?: never;
@@ -15614,6 +15634,11 @@ export interface components {
              */
             status?: "received";
         };
+        /** ScanStop */
+        ScanStop: {
+            /** Stoppedat */
+            stoppedAt?: string | null;
+        };
         /** ScenarioCreate */
         ScenarioCreate: {
             /** Boundaryrevision */
@@ -18784,6 +18809,7 @@ export type SchemaScanRead = components['schemas']['ScanRead'];
 export type SchemaScanRequestCreate = components['schemas']['ScanRequestCreate'];
 export type SchemaScanRequestRead = components['schemas']['ScanRequestRead'];
 export type SchemaScanRequestReceived = components['schemas']['ScanRequestReceived'];
+export type SchemaScanStop = components['schemas']['ScanStop'];
 export type SchemaScenarioCreate = components['schemas']['ScenarioCreate'];
 export type SchemaScenarioRead = components['schemas']['ScenarioRead'];
 export type SchemaScenarioRequestRead = components['schemas']['ScenarioRequestRead'];
@@ -21057,6 +21083,66 @@ export interface operations {
                 };
             };
             /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    report_upload_api_v1_captures__capture_id__upload_progress_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                capture_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UploadProgress"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -30657,7 +30743,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ScanStop"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -37816,7 +37906,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ScanStop"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

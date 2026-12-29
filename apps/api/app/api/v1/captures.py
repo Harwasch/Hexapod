@@ -6,6 +6,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
+from sqlalchemy import func, update
 from sqlalchemy.orm import sessionmaker
 
 from app.api import gate
@@ -20,6 +21,8 @@ from app.api.deps import (
     SettingsDep,
     Storage,
 )
+from app.models.base import utcnow
+from app.models.scene import SceneScan
 from app.schemas.capture import (
     CaptureCreate,
     CaptureDetail,
@@ -40,6 +43,7 @@ from app.schemas.scene import (
     SegmentCreate,
     SegmentRead,
     SegmentUpload,
+    UploadProgress,
 )
 from app.services import (
     browser_scan,
@@ -113,10 +117,50 @@ def get_capture(capture_id: uuid.UUID, db: DbSession) -> CaptureDetail:
     summary="Register a file and begin its upload",
 )
 def register_file(
-    capture_id: uuid.UUID, payload: CaptureFileCreate, db: DbSession, storage: Storage
+    capture_id: uuid.UUID,
+    payload: CaptureFileCreate,
+    db: DbSession,
+    storage: Storage,
+    settings: SettingsDep,
 ) -> CaptureFileUpload:
     guest_scans.admit_file(db, capture_id, payload.bytes)
-    return capture_service.register_file(db, storage, capture_id, payload)
+    result = capture_service.register_file(db, storage, capture_id, payload)
+    capture = capture_service.get_capture(db, capture_id)
+    if capture.metadata_.get("origin") == browser_scan.ORIGIN and payload.filename.startswith(
+        "recording."
+    ):
+        try:
+            browser_scan.recording_started(db, settings, capture_id)
+        except Exception as exc:
+            # Only its progress is missing: the scan is made when the recording is stored.
+            db.rollback()
+            logger.warning("No scan yet for %s (%s: %s)", capture_id, type(exc).__name__, exc)
+    return result
+
+
+@router.post(
+    "/{capture_id}/upload-progress",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[RequireUploadToken],
+    summary="Say how much of a browser recording is stored",
+)
+def report_upload(capture_id: uuid.UUID, value: UploadProgress, db: DbSession) -> None:
+    """The page's own count, at most every 2 s, for the place's step bar. Never goes back."""
+    db.execute(
+        update(SceneScan)
+        .where(
+            SceneScan.capture_id == capture_id,
+            SceneScan.method == browser_scan.UPLOADING,
+            func.coalesce(SceneScan.upload_confirmed_bytes, 0) <= (value.confirmed_bytes or 0),
+        )
+        .values(
+            upload_confirmed_bytes=value.confirmed_bytes,
+            upload_bytes_per_second=value.bytes_per_second,
+            upload_fraction=value.fraction,
+            upload_reported_at=utcnow(),
+        )
+    )
+    db.commit()
 
 
 @router.post(

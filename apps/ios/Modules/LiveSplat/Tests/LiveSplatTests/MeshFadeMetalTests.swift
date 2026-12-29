@@ -5,134 +5,52 @@
   import simd
   @testable import LiveSplat
 
-  /// Magnify one voxel over the target. Keep the original geometry through all four bins.
   @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
-  func coverageReturnsTheCameraColour() async throws {
+  func depthMaskFadesOneNegativeWorldCellToTheExactCamera() async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let queue = try #require(device.makeCommandQueue())
-    let renderer = try ScanMeshRenderer(device: device)
-    let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-      pixelFormat: .bgra8Unorm, width: 32, height: 32, mipmapped: false)
-    descriptor.storageMode = .shared
-    descriptor.usage = [.renderTarget, .shaderRead]
-    let target = try #require(device.makeTexture(descriptor: descriptor))
-    let camera = try #require(device.makeTexture(descriptor: descriptor))
-    // A pure red camera: uncovered shows its grey (luma x dim), covered its red again.
-    let redCamera = [UInt32](repeating: 0xffff0000, count: 32 * 32)
-    redCamera.withUnsafeBytes {
-      camera.replace(region: MTLRegionMake2D(0, 0, 32, 32), mipmapLevel: 0,
-        withBytes: $0.baseAddress!, bytesPerRow: 32 * 4)
-    }
-    let mesh = ScanMesh(vertices: [.zero, SIMD3(0.04, 0, 0), SIMD3(0, 0.04, 0)],
-      faces: [.init(SIMD3(0, 1, 2), classification: 0)])
-    var buffer = try #require(ScanMeshBuffers(mesh, opacity: [1, 1, 1], device: device))
-    let matrix = simd_float4x4(columns: (
-      SIMD4(100, 0, 0, 0), SIMD4(0, 100, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(-1, -1, 0.5, 1)))
-    func red(_ x: Int, _ y: Int) -> Int {
-      var bgra = SIMD4<UInt8>.zero
-      target.getBytes(&bgra, bytesPerRow: 4, from: MTLRegionMake2D(x, y, 1, 1), mipmapLevel: 0)
-      return Int(bgra.z)
-    }
-    var coverage = MeshCoverage()
-    var reds: [Int] = []
-    let cameras: [SIMD3<Float>] = [SIMD3(0, 0, 1), SIMD3(0, 0, 1), SIMD3(0.7, 0, 1),
-      SIMD3(-0.7, 0, 1), SIMD3(0, 0.7, 1)]
-    for (frame, position) in cameras.enumerated() {
-      coverage.observe(point: .zero, normal: SIMD3(0, 0, 1), camera: position,
-        time: Double(frame), blurPixels: frame == 0 ? 3 : 0)
-      let previous = buffer
-      buffer.refreshFade(from: coverage)
-      #expect(buffer.fadedCount == (frame == 0 ? 0 : 3))
-      #expect(previous.fadedCount == (frame < 2 ? 0 : 3))
-      let command = try #require(queue.makeCommandBuffer())
-      renderer.render(to: target, command: command, buffers: [buffer],
-        projectionView: matrix, camera: camera)
-      await finish(command)
-      reds.append(red(5, 5))
-      #expect(red(16, 17) == reds[frame])
-      // No stripes: the whole face shows one grey-to-colour value.
-      #expect(red(10, 11) == reds[frame])
-    }
-    // Need falls by one quarter per useful bin, so the camera's red returns step by step.
-    #expect(reds[0] < 40 && reds[4] == 255)
-    #expect(zip(reds, reds.dropFirst()).allSatisfy { $0 < $1 })
-
-    // The same attachment path renders model states with just an edge at green, over black.
-    let black = [UInt32](repeating: 0, count: 32 * 32)
-    black.withUnsafeBytes {
-      camera.replace(region: MTLRegionMake2D(0, 0, 32, 32), mipmapLevel: 0,
-        withBytes: $0.baseAddress!, bytesPerRow: 32 * 4)
-    }
-    var colours: [SIMD4<UInt16>] = []
-    for fade: Float in [1, 0.5, 0] {
-      let command = try #require(queue.makeCommandBuffer())
-      renderer.render(to: target, command: command, buffers: [try triangle(device, fade: fade)],
-        projectionView: matrix_identity_float4x4, camera: camera, rule: .model())
-      await finish(command)
-      let image = pixels(target)
-      colours.append(image[16 * 32 + 16])
-      if fade == 0 { #expect(image[16 * 32].y > image[16 * 32].x) }
-    }
-    #expect(colours[0].x > colours[0].y)
-    #expect(colours[1].y > colours[0].y && colours[1].x > colours[1].y)
-    #expect(colours[2] == .zero)
-  }
-
-  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
-  func modelColoursUseTheCurrentAnchorAndCommittedTableOnTheNextDraw() async throws {
-    let device = try #require(MTLCreateSystemDefaultDevice())
-    let queue = try #require(device.makeCommandQueue())
+    let library = try await device.makeDefaultLibrary(bundle: .module)
+    let pass = try CoverageMetalPass(device: device, library: library)
     let renderer = try ScanMeshRenderer(device: device)
     let camera = try texture(device, .bgra8Unorm)
     let target = try texture(device, .bgra8Unorm)
-    let black = [UInt32](repeating: 0, count: 32 * 32)
-    black.withUnsafeBytes {
+    let red = [UInt32](repeating: 0xffff0000, count: 32 * 32)
+    red.withUnsafeBytes {
       camera.replace(region: MTLRegionMake2D(0, 0, 32, 32), mipmapLevel: 0,
         withBytes: $0.baseAddress!, bytesPerRow: 128)
     }
-    // Local vertices all land inside one negative world cell after correction.
-    let mesh = ScanMesh(vertices: [.zero, SIMD3(0.04, 0, 0), SIMD3(0, 0.04, 0)],
-      faces: [.init(SIMD3(0, 1, 2), classification: 0)])
-    var batch = try #require(ScanMeshBuffers(local: mesh, device: device))
-    let point = SIMD3<Float>(-0.045, -0.045, -0.025)
-    let vp = simd_float4x4(columns: (
-      SIMD4(100, 0, 0, 0), SIMD4(0, 100, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(3.5, 3.5, 0.525, 1)))
-    var coverage = MeshCoverage(rule: .model())
-    func draw(_ batch: ScanMeshBuffers, _ map: MeshCoverage) async throws -> [SIMD4<UInt16>] {
-      let cells = try #require(ScanCellBuffer(map, device: device))
-      let command = try #require(queue.makeCommandBuffer())
-      renderer.render(to: target, command: command, buffers: [batch], projectionView: vp,
-        camera: camera, rule: .model(), cells: cells)
-      await finish(command)
-      return pixels(target)
+    let depth = try texture(device, .r32Float, size: 1, usage: .shaderRead)
+    var distance: Float = 1.25
+    depth.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &distance, bytesPerRow: 4)
+    var map = ScanCoverage()
+    let point = SIMD3<Float>(0, 0, -distance)
+    for i in 0...4 {
+      map.observe(point: point, normal: [0,0,1], camera: .zero, time: Double(i)/10, blurPixels: 0)
     }
-    let before = try await draw(batch, coverage)
-    #expect(before[512] == .zero)
-    batch.modelMatrix.columns.3 = SIMD4(point, 1)
-    let red = try await draw(batch, coverage)
-    #expect(red[512].x > red[512].y)
-    for (i, x) in [Float(0), 0.01, 0.4].enumerated() {
-      coverage.still(point: point, normal: SIMD3(0, 0, 1), camera: point + SIMD3(x, 0, 1),
-        time: Double(i), focalPixels: 2830, blurPixels: 1, commit: true)
-      let image = try await draw(batch, coverage)
-      if i < 2 {
-        #expect(image[512].x > image[512].y && image[512].y > red[512].y)
-      } else {
-        #expect(image[512].y > image[512].x)
-        #expect(image[528] == .zero)
-        // A render frame corrects depth by two cells before the worker
-        // publishes the re-keyed table. Screen XY and the credit are stable.
-        batch.coverageMatrix = batch.modelMatrix
-        batch.modelMatrix.columns.3.z += 0.1
-        let corrected = try await draw(batch, coverage)
-        #expect(corrected[512].y > corrected[512].x)
-        #expect(corrected[528] == .zero)
-      }
+    let cells = try #require(ScanCellBuffer(map, device: device))
+    for t in [0.3, 0.425, 0.55] {
+      let command = try #require(queue.makeCommandBuffer())
+      let mask = try #require(pass.encode(command, depth: depth, world: matrix_identity_float4x4,
+        intrinsics: [1,1,0.5,0.5], cells: cells, time: t))
+      renderer.render(to: target, command: command, buffers: [], projectionView: matrix_identity_float4x4,
+        camera: camera, mask: mask)
+      await finish(command)
+      let image = pixels(target)
+      #expect(image.allSatisfy { $0 == image[0] })
+      let rgb = CoverageAppearance.colour([1,0,0], opacity: map.opacity(at: point, time: t))
+      #expect(image[0] == SIMD4<UInt16>((SIMD4(rgb, 1) * 255).rounded()))
     }
   }
 
+  private func clearMask(_ device: any MTLDevice) throws -> MTLTexture {
+    let mask = try texture(device, .r8Unorm, size: 1, usage: .shaderRead)
+    var value: UInt8 = 0
+    mask.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &value, bytesPerRow: 1)
+    return mask
+  }
+
   @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
-  func modelCameraUsesInverseSensorMappingInsteadOfUnrelatedSource() async throws {
+  func cameraUsesInverseSensorMappingInsteadOfUnrelatedSource() async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let queue = try #require(device.makeCommandQueue())
     let renderer = try ScanMeshRenderer(device: device)
@@ -148,7 +66,7 @@
       y: SIMD3(-1, 0, 1), videoRange: false, rec709: false)
     let command = try #require(queue.makeCommandBuffer())
     renderer.render(to: target, command: command, buffers: [], projectionView: matrix_identity_float4x4,
-      camera: source, rule: .model(), planes: planes)
+      camera: source, planes: planes, mask: try clearMask(device))
     await finish(command)
     let image = pixels(target)
     #expect(image[16].x == 0 && image[31 * 32 + 16].x == 255)
@@ -170,15 +88,6 @@
     d.storageMode = .shared
     d.usage = usage
     return try #require(device.makeTexture(descriptor: d))
-  }
-
-  private func triangle(_ device: any MTLDevice, fade: Float, z: Float = 0.5,
-    hint: MeshHint = .diagonal, rightFade: Float? = nil) throws -> ScanMeshBuffers
-  {
-    let mesh = ScanMesh(vertices: [SIMD3(-1, -1, z), SIMD3(3, -1, z), SIMD3(-1, 3, z)],
-      faces: [.init(SIMD3(0, 1, 2), classification: 0)])
-    return try #require(ScanMeshBuffers(mesh, opacity: [fade, rightFade ?? fade, fade],
-      device: device, hints: [hint, hint, hint]))
   }
 
   // RGB codes are monotone in each format. Compare exact stored channels on covered faces,
@@ -206,61 +115,8 @@
     }
   }
 
-  private func overlay(_ hint: MeshHint, time: Double = 0, reduceMotion: Bool = false,
-    matrix: simd_float4x4 = matrix_identity_float4x4, gradient: Bool = false) async throws -> [SIMD4<UInt16>]
-  {
-    let device = try #require(MTLCreateSystemDefaultDevice())
-    let queue = try #require(device.makeCommandQueue())
-    let renderer = try ScanMeshRenderer(device: device)
-    let camera = try texture(device, .bgra8Unorm)
-    let target = try texture(device, .bgra8Unorm)
-    let grey = [UInt32](repeating: 0xffc8c8c8, count: 32 * 32)
-    grey.withUnsafeBytes {
-      camera.replace(region: MTLRegionMake2D(0, 0, 32, 32), mipmapLevel: 0,
-        withBytes: $0.baseAddress!, bytesPerRow: 32 * 4)
-    }
-    let buffer = try triangle(device, fade: gradient ? 0 : 1, hint: hint, rightFade: 1)
-    let command = try #require(queue.makeCommandBuffer())
-    renderer.render(to: target, command: command, buffers: [buffer], projectionView: matrix,
-      camera: camera, time: time, reduceMotion: reduceMotion)
-    await finish(command)
-    return pixels(target)
-  }
-
-  private let dimmed = SIMD4<UInt16>(110, 110, 110, 255)
-  private func isGrey(_ p: SIMD4<UInt16>) -> Bool { p.x == p.y && p.y == p.z }
-
   @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
-  func unobservedSurfacesTurnGreyAndStayStill() async throws {
-    let image = try await overlay(.diagonal)
-    #expect(image.allSatisfy { $0 == dimmed })
-    let later = try await overlay(.diagonal, time: 0.25)
-    #expect(image == later)
-    let moving = try await overlay(.move(SIMD3(1, 0, 0)), time: 0.25)
-    #expect(moving == image)
-  }
-
-  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
-  func coverageBoundaryIsATwoPixelWhiteLine() async throws {
-    // The oversized triangle interpolates need = x / 64. The 1/8 threshold is x = 8.
-    let image = try await overlay(.diagonal, gradient: true)
-    for y in 0..<32 {
-      let row = y * 32
-      #expect(isGrey(image[row + 7]) && isGrey(image[row + 8]))
-      #expect(image[row + 7].x > image[row + 6].x + 20 && image[row + 8].x > image[row + 9].x + 20)
-    }
-  }
-
-  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
-  func farSurfaceDrawsWhiteDots() async throws {
-    let image = try await overlay(.closer)
-    #expect(isGrey(image[7 * 32 + 7]) && image[7 * 32 + 7].x > 200)
-    #expect(image[7 * 32 + 14] == dimmed && image[14 * 32 + 7] == dimmed)
-    #expect(image[23 * 32 + 23].x > 200)
-  }
-
-  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
-  func coveredFacesPreserveCameraAndHideRearGrey() async throws {
+  func veilPreservesCameraIncludingAlpha() async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let queue = try #require(device.makeCommandQueue())
     let renderer = try ScanMeshRenderer(device: device)
@@ -268,8 +124,7 @@
     if device.supportsFamily(.apple3) {
       formats += [.bgr10_xr, .bgr10_xr_srgb, .bgra10_xr, .bgra10_xr_srgb]
     }
-    let covered = try triangle(device, fade: 0)
-    let fresh = try triangle(device, fade: 1, z: 0.75)
+    let emptyMask = try clearMask(device)
     for format in formats {
       let camera = try texture(device, format)
       let target = try texture(device, format)
@@ -285,10 +140,10 @@
       clear.endEncoding()
       await finish(setup)
       let original = pixels(camera)
-      for (index, layers) in [[fresh], [covered], [fresh, covered], [covered, fresh]].enumerated() {
+      for index in 0...1 {
         let command = try #require(queue.makeCommandBuffer())
-        renderer.render(to: target, command: command, buffers: layers,
-          projectionView: matrix_identity_float4x4, camera: camera)
+        renderer.render(to: target, command: command, buffers: [],
+          projectionView: matrix_identity_float4x4, camera: camera, mask: index == 0 ? nil : emptyMask)
         await finish(command)
         let result = pixels(target)
         if index == 0 {
@@ -297,14 +152,14 @@
           #expect(gap.y < original[0].y && gap.z < original[0].z)
           #expect(result.allSatisfy { $0.w == original[0].w })
         } else {
-          #expect(result == original, "Covered foreground must hide rear grey for \(format)")
+          #expect(result == original, "Cleared veil must preserve camera for \(format)")
         }
       }
     }
   }
 
   @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
-  func scaledCameraUsesTheSameTexelsInsideAndOutsideMesh() async throws {
+  func clearedMaskPreservesScaledCameraTexels() async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let renderer = try ScanMeshRenderer(device: device)
     let queue = try #require(device.makeCommandQueue())
@@ -316,11 +171,10 @@
     }
     let target = try texture(device, .rgba16Float, usage: .shaderWrite)
     let original = pixels(camera)
-    let covered = try triangle(device, fade: 0)
-    for layers in [[], [covered]] {
+    do {
       let command = try #require(queue.makeCommandBuffer())
-      renderer.render(to: target, command: command, buffers: layers,
-        projectionView: matrix_identity_float4x4, camera: camera)
+      renderer.render(to: target, command: command, buffers: [],
+        projectionView: matrix_identity_float4x4, camera: camera, mask: try clearMask(device))
       await finish(command)
       let result = pixels(target)
       for i in result.indices {
@@ -343,7 +197,7 @@
         withBytes: $0.baseAddress!, bytesPerRow: 2)
     }
     let command = try #require(queue.makeCommandBuffer())
-    renderer.render(to: target, command: command, buffers: [try triangle(device, fade: 1)],
+    renderer.render(to: target, command: command, buffers: [],
       projectionView: matrix_identity_float4x4, camera: camera)
     await finish(command)
     var result = [UInt8](repeating: 0, count: 4)

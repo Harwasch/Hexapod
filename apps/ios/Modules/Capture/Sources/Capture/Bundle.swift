@@ -62,7 +62,7 @@ public struct CaptureFrame: Codable, Equatable, Sendable {
   }
 
   /// Absent fields are fine (older recorders); present ones must be physical.
-  var exposureIsValid: Bool {
+  public var exposureIsValid: Bool {
     if let d = exposureDurationS, !(d.isFinite && d > 0 && d <= 1) { return false }
     if let o = exposureOffsetEV, !o.isFinite { return false }
     if let i = iso, !(i.isFinite && i > 0) { return false }
@@ -207,6 +207,21 @@ public struct CaptureManifest: Codable, Equatable, Sendable {
   public var files: [BundleFile]
   /// Older transport manifests may name a preview-only mesh here.
   public var fromLive: [String]?
+  public var recovered: Recovery?
+
+  public struct Recovery: Codable, Equatable, Sendable {
+    public let stage, code: String?
+    public let rowsDropped, samplesWithoutRows: Int
+    public let duration: Double
+
+    public init(stage: String?, code: String?, rowsDropped: Int, samplesWithoutRows: Int, duration: Double) {
+      self.stage = stage
+      self.code = code
+      self.rowsDropped = rowsDropped
+      self.samplesWithoutRows = samplesWithoutRows
+      self.duration = duration
+    }
+  }
 
   /// Append-only local continuations. They grow after Stop, so their size is never
   /// checked and they are never archived, even when an older build listed them.
@@ -421,5 +436,16 @@ public final class CaptureBundleWriter {
     try JSONEncoder().encode(manifest).write(
       to: directory.appendingPathComponent("manifest.json"), options: .atomic)
     return manifest
+  }
+}
+
+extension CaptureManifest {
+  public init(device: String, startedAt: Date, frames: [CaptureFrame], files: [BundleFile],
+    location: CaptureLocation?, recovered: Recovery) {
+    self.init(device: device, startedAt: ISO8601DateFormatter().string(from: startedAt),
+      frameCount: frames.count, depthFrameCount: frames.count { $0.depth != nil },
+      smoothedDepthFrameCount: frames.count { $0.smoothedDepth != nil }, mode: "splat",
+      locationLog: files.contains { $0.path == "location.jsonl" } ? "location.jsonl" : nil,
+      location: location, files: files, recovered: recovered)
   }
 }

@@ -143,7 +143,7 @@ import XCTest
     visible("scan.mesh")
     XCTAssertFalse(app.descendants(matching: .any)["place.join"].exists)
     visible("scan.live")
-    visible("scan.tip")
+    XCTAssertFalse(app.descendants(matching: .any)["scan.tip"].exists)
     screenshot("Scanning")
     tap("scan.stop", shot: "Stopping")
     // No quality choice after Stop: one step bar, in words, then Make it better.
@@ -186,7 +186,7 @@ import XCTest
     startRecording(shot: "Recording")
     visible("scan.stop")
     visible("scan.mesh")
-    visible("scan.tip")
+    XCTAssertFalse(app.descendants(matching: .any)["scan.tip"].exists)
     screenshot("Mesh coverage")
     tap("scan.stop", shot: "Saving")
     visible("build.step")

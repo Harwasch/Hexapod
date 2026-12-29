@@ -10,6 +10,8 @@ const refreshProjection = vi.fn();
 const previewMesh = vi.fn();
 const receive = vi.fn();
 const reset = vi.fn();
+const fuse = vi.fn();
+const packets = vi.fn();
 const listeners = new Map<string, (...args: unknown[]) => void>();
 const remoteParticipants = new Map<string, { identity: string; sid: string }>();
 vi.mock("livekit-client", () => {
@@ -36,10 +38,10 @@ vi.mock("livekit-client", () => {
 vi.mock("./stage", () => ({
   stage: (_host: unknown, _state: unknown, _preview: unknown, _api: unknown, options: Context) => ({
     cameraSource: options.cameraSource,
-    surfaces: { receive, reset, disconnected: vi.fn(), place: vi.fn() },
+    surfaces: { receive, reset, disconnected: vi.fn(), place: vi.fn(), fuse },
     previewMesh,
     refreshProjection,
-    packet: () => undefined,
+    packet: packets,
     leave: () => undefined,
     join: () => undefined,
     cancelWake: () => undefined,
@@ -228,6 +230,73 @@ test("only the connected sensor may supply bundled preview geometry", async () =
     data(new Uint8Array([...face, ...face]), person, null, "mesh.preview.v1");
     expect(previewMesh).toHaveBeenCalledTimes(2);
   } finally {
+    remoteParticipants.clear();
+    session.dispose();
+  }
+});
+
+test("the server's fused surface takes over from the phone's own batches", async () => {
+  const { encode } = await import("@twin/live");
+  const phone = { id: "p1", name: "iPhone", kind: "phone", simulated: false, calibration: null };
+  serve(scene, [phone]);
+  const names: number[] = [];
+  const session = join(
+    document.createElement("div"),
+    snapshot,
+    (_name, sensors) => names.push(sensors.length),
+    vi.fn(),
+  );
+  await vi.waitFor(() => expect(names.at(-1)).toBe(1));
+  vi.useFakeTimers();
+  try {
+    packets.mockClear();
+    previewMesh.mockClear();
+    const person = { identity: "sensor:p1", sid: "fresh" };
+    remoteParticipants.set(person.identity, person);
+    const data = listeners.get("DataReceived")!;
+    const face = (anchor: number) =>
+      encode({
+        kind: "add",
+        ms: 1,
+        anchor,
+        color: 0,
+        values: [0, 0, 0, 0, 1, 0, 1, 0, 0],
+        indices: [0, 1, 2],
+      });
+    const shape = (id: string, anchor: number) => {
+      const name = new TextEncoder().encode(id);
+      return new Uint8Array([name.length, ...name, ...face(anchor)]);
+    };
+    const seen = () =>
+      packets.mock.calls.map((call): unknown[] => {
+        const [id, p] = call as [string, { kind: string; anchor: number }];
+        return [id, p.kind, p.anchor];
+      });
+    const block = 2 ** 31;
+    data(face(7), person, null, "mesh");
+    expect(seen()).toEqual([["p1", "add", 7]]);
+    // From a worker only, for a phone of this place, and never with a phone's own number.
+    data(shape("p1", block), person, null, "shape.v1");
+    data(shape("other", block), { identity: "worker:buildup" }, null, "shape.v1");
+    data(shape("p1", 7), { identity: "worker:buildup" }, null, "shape.v1");
+    expect(seen()).toHaveLength(1);
+    data(shape("p1", block), { identity: "worker:buildup" }, null, "shape.v1");
+    expect(seen().slice(1)).toEqual([
+      ["p1", "add", block],
+      ["p1", "remove", 7],
+    ]);
+    expect(fuse).toHaveBeenLastCalledWith("p1", true);
+    data(face(8), person, null, "mesh");
+    data(face(9), person, null, "mesh.preview.v1");
+    expect(seen()).toHaveLength(3);
+    expect(previewMesh).not.toHaveBeenCalled();
+    // The server's surface stopped coming: the phone's own is better than nothing.
+    vi.setSystemTime(Date.now() + 21_000);
+    data(face(8), person, null, "mesh");
+    expect(seen()).toHaveLength(4);
+    expect(fuse).toHaveBeenLastCalledWith("p1", false);
+  } finally {
+    vi.useRealTimers();
     remoteParticipants.clear();
     session.dispose();
   }
