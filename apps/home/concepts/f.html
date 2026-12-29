@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Scan with your phone or a drone</title>
+    <link rel="stylesheet" href="./comparison.css" />
+  </head>
+  <body class="routes">
+    <main>
+      <h1>Scan with your <span>phone or a drone</span></h1>
+      <div class="plan">
+        <canvas aria-hidden="true"></canvas>
+        <svg
+          viewBox="0 0 500 460"
+          role="img"
+          aria-label="An overhead view of the living room with a dotted walking path and a solid flight path in regular passes"
+        >
+          <g class="walk">
+            <path
+              d="M51 44 C96 41 142 85 176 73 S272 50 254 112 S177 143 179 206 S205 310 148 313 S56 301 93 251"
+            />
+          </g>
+          <g class="flight">
+            <path
+              d="M318 56 H421 A22 22 0 0 1 421 100 H330 A22 22 0 0 0 330 144 H421 A22 22 0 0 1 421 188 H330 A22 22 0 0 0 330 232 H421 A22 22 0 0 1 421 276 H330 A22 22 0 0 0 330 320 H411"
+            />
+          </g>
+        </svg>
+      </div>
+      <section class="walk">
+        <h2>
+          <button aria-label="Trace the smartphone walk">
+            <i data-icon="phone"></i>Smartphone
+          </button>
+        </h2>
+        <p>Your own phone</p>
+        <p>You walk the space</p>
+        <p>Rescan anytime</p>
+      </section>
+      <section class="flight">
+        <h2>
+          <button aria-label="Trace the drone flight"><i data-icon="drone"></i>Drone</button>
+        </h2>
+        <p>Shipped to you</p>
+        <p>It flies itself</p>
+        <p>Scheduled rescans</p>
+      </section>
+      <p class="result"><i data-icon="cube"></i>Same 3D result</p>
+    </main>
+    <script type="module" src="./room.js"></script>
+  </body>
+</html>

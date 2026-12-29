@@ -3,6 +3,10 @@ import { chromium } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 import config from "../playwright.config.js";
 
+// Pass letters (for example, "efg") to regenerate only the selected directions.
+const letters = process.argv[2] ?? "abcdefg";
+if (!/^[a-g]+$/.test(letters)) throw Error("Choose letters a through g");
+
 const browser = await chromium.launch(config.use.launchOptions);
 try {
   for (const [size, width, height, deviceScaleFactor] of [
@@ -22,12 +26,17 @@ try {
       errors.push(e);
     });
     page.setDefaultTimeout(120000);
-    for (const id of "abcd") {
+    for (const id of letters) {
       await page.goto(`http://127.0.0.1:5397/concepts/${id}.html`);
       await page.waitForSelector("body[data-ready]");
       await page.evaluate(() => document.fonts.ready);
       if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
         throw Error("Horizontal overflow");
+      if (
+        "efg".includes(id) &&
+        (await page.evaluate(() => document.documentElement.scrollHeight > innerHeight))
+      )
+        throw Error("Comparison exceeds viewport height");
       const path = fileURLToPath(new URL(`shots/${id}-${size}.png`, import.meta.url));
       const png = await page.screenshot({ path, timeout: 120000 });
       if (
