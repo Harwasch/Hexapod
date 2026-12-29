@@ -136,3 +136,16 @@ It checks that the cameras stay lost and prints aggregate counts and costs.
 Use --seconds to set the duration. The optional --warm excludes one
 initialization tick to continue a steady release interval. Never use
 --warm to reset a backoff series.
+
+## Requesting another attempt
+
+The editor saves a manual pose. A manual placement remains protected.
+For a stuck Tapo, an owner can use the existing authenticated
+`PUT /api/v1/scenes/{scene}/sensors/{sensor}/calibration?expectedVersion={version}`
+with the current lost calibration's intrinsics and pose, quality 0,
+registration `lost` and method `T2/retry`. Use the current version to avoid
+overwriting a concurrent edit. The next available sample bypasses backoff,
+and the worker replaces the request with its normal calibration result.
+There is no new web control. Forced mount and lens changes, new scan
+revisions and measured changes to the stationary view also wake the worker.
+The one-minute diagnostics delivery limit remains independent.

@@ -180,3 +180,37 @@ async def test_only_new_scan_or_changed_view_wakes_failed_camera(monkeypatch):
     assert place.attempts.qsize() == 4
     await place.tick(writer, [])
     assert not place.retry
+
+
+async def test_owner_request_and_forced_mount_wake_stuck_camera_once():
+    from link import ms
+    from register.worker import Placement
+
+    place = Placement()
+    writer, _ = fake_writer(0)
+    camera = {"id": "fixed", "kind": "tapo"}
+    await place.tick(writer, [camera])
+    still = np.zeros((180, 320), np.uint8)
+    now = ms()
+    place.offer("fixed", still, now)
+    await place.tick(writer, [camera])
+    assert place.attempts.qsize() == 1
+    camera["calibration"] = {"version": 2, "method": "T2/retry", "registration": "lost"}
+    place.offer("fixed", still, now + 10)
+    await place.tick(writer, [camera])
+    assert place.attempts.qsize() == 2
+    assert writer.request.call_args.args[0].endswith("expectedVersion=2")
+    camera["calibration"] = dict(writer.request.call_args.args[1], version=3)
+    place.offer("fixed", still, now + 20)
+    await place.tick(writer, [camera])
+    assert place.attempts.qsize() == 2
+    place.budget("fixed", False)
+    place.budget("fixed", True)
+    await place.tick(writer, [camera])
+    place.offer("fixed", still, now + 30)
+    await place.tick(writer, [camera])
+    assert place.attempts.qsize() == 3
+    camera["calibration"] = {"version": 4, "method": "manual", "registration": "registered"}
+    place.offer("fixed", still, now + 40)
+    await place.tick(writer, [camera])
+    assert place.attempts.qsize() == 3

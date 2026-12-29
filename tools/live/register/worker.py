@@ -189,6 +189,8 @@ class Placement:
             if burst is None:
                 continue
             prior = sensor.get("calibration")
+            if tapo and prior and prior["method"] == "T2/retry" and prior["registration"] == "lost":
+                self.forced.add(sid)
             retry = self.retry.get(sid)
             if retry:
                 if (
