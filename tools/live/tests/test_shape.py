@@ -8,6 +8,8 @@ import zlib
 import numpy as np
 import pytest
 
+from bench.room import K, room
+from buildup.fusion import Fusion
 from buildup.mesh import MeshArchive
 from buildup.shape import BLOCKS, HEAD, Shapes, anchor, fine, unpacked
 from buildup.worker import Camera
@@ -247,7 +249,7 @@ def test_finer_depth_reads_what_the_phone_writes() -> None:
     assert look is not None and look.pose is not None
     assert look.pose[0] == 2 and look.ms == 2000
     assert np.array_equal(look.depth, depth)
-    assert np.array_equal(look.sure, depth < 2000)
+    assert look.sure is not None and np.array_equal(look.sure, depth < 2000)
 
 
 def test_finer_depth_refuses_nonsense() -> None:
@@ -275,3 +277,29 @@ async def test_finer_depth_needs_no_pose_packet_and_silences_the_preview() -> No
     s.depth("phone", cam, depth(2200))
     await s.step("phone", cam)
     assert volume.frames[-1][2].shape == (60, 80)
+
+
+async def test_a_made_up_room_comes_out_whole() -> None:
+    """Phone message, fusion, blocks: what a viewer holds at the end is the room, once."""
+    s, _, sent = shapes()
+    s.make = Fusion
+    cam = camera()
+    for i in range(12):
+        at, depth_mm = room(0.05 * i, 128)
+        data = bytearray(message(depth_mm, 2000 + 200 * i))
+        struct.pack_into("<11f", data, struct.calcsize("<BQHH"), *at, *K)
+        s.fine("phone", cam, bytes(data))
+        await s.step("phone", cam)
+    await s.finish("phone", camera(scanning=False))
+    held: dict[int, Packet] = {}
+    for _, p in sent:
+        if p.kind == "remove":
+            del held[p.anchor]
+        else:
+            held[p.anchor] = p
+    points = np.concatenate([np.reshape(p.values, (-1, 3)) for p in held.values()])
+    wall = points[(abs(points[:, 2] + 2.5) < 0.2) & (abs(points[:, 0]) < 1) & (points[:, 1] > 0)]
+    assert len(wall) > 300
+    assert np.median(abs(wall[:, 2] + 2.5)) < 0.01
+    stored = {k: Packet.decode(c.data) for k, c in s.archive.pending.items() if c.item}
+    assert stored == {f"mesh:phone:{k}": p for k, p in held.items()}
