@@ -68,7 +68,8 @@ def point(location: s.CoarseLocation) -> str:
 COVER = -1
 
 
-def thumbnail(patch: bytes, size: tuple[int, int] = (480, 320)) -> bytes:
+def thumbnail(patch: bytes, size: tuple[int, int] = (480, 320), turn: int = 0) -> bytes:
+    """The keyframe's photo, small, turned `turn` degrees clockwise."""
     # The index only needs the JPEG tail, never a SIFT descriptor table.
     try:
         tag, w, h = struct.unpack_from("<4sHH", patch)
@@ -79,7 +80,7 @@ def thumbnail(patch: bytes, size: tuple[int, int] = (480, 320)) -> bytes:
                 raise ValueError
             image.thumbnail(size)
             buffer = io.BytesIO()
-            image.convert("RGB").save(buffer, "JPEG", quality=84)
+            image.convert("RGB").rotate(-turn, expand=True).save(buffer, "JPEG", quality=84)
             return buffer.getvalue()
     except (struct.error, OSError, ValueError, Image.DecompressionBombError) as exc:
         raise InvalidInputError("Invalid thumbnail") from exc
@@ -770,12 +771,30 @@ def suggestion_thumbnail(scan_id: UUID, request: Request, db: DbSession) -> Resp
     )
 
 
+def cover_turn(db: Session, scene_id: UUID, version: int) -> int:
+    """How far to turn a cover so the place stands up, 0 for a photo stored as it was seen."""
+    element = db.scalar(
+        select(Element).where(Element.scene_id == scene_id, Element.version == version)
+    )
+    pose = element.data.get("pose") if element else None
+    if element is None or not pose or len(pose) < 7:
+        return 0
+    try:
+        sensor = db.get(Sensor, UUID(element.id.split(":")[1]))
+    except (IndexError, ValueError):
+        sensor = None
+    # A web page draws the picture the way it is held; only a phone app keeps sensor space.
+    return 0 if sensor and sensor.kind == "browser" else keyframes.turn_upright(pose)
+
+
 @router.get("/{scene_id}/thumbnail/{version}", dependencies=viewer, response_class=Response)
 def cover(scene_id: UUID, version: int, db: DbSession) -> Response:
     preview = visible_preview(db, scene_id, version, lazy=True)
     # Built once per immutable version; visibility above is still checked on every read.
     data = keyframes.variant(
-        (str(scene_id), version, COVER), b"", lambda: thumbnail(preview_pixels(db, preview))
+        (str(scene_id), version, COVER),
+        b"",
+        lambda: thumbnail(preview_pixels(db, preview), turn=cover_turn(db, scene_id, version)),
     )
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 

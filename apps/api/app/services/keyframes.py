@@ -89,6 +89,22 @@ def upright(pose: Sequence[float], turned: bool) -> int:
     return 180 if up_y < -abs(up_x) else 0
 
 
+def turn_upright(pose: Sequence[float]) -> int:
+    """Clockwise degrees that stand a sensor-space image up, from gravity.
+
+    A phone records its sensor's landscape frame however it is held. Unlike `upright`,
+    this looks at the pixels as stored, so all four quarters are possible.
+    """
+    x, y, z, w = (float(v) for v in pose[3:7])
+    n = math.sqrt(x * x + y * y + z * z + w * w) or 1.0
+    x, y, z, w = x / n, y / n, z / n, w / n
+    up_x = 2 * (x * y + w * z)
+    up_y = 1 - 2 * (x * x + z * z)
+    if abs(up_x) > abs(up_y):
+        return 270 if up_x > 0 else 90
+    return 180 if up_y < 0 else 0
+
+
 def comment(jpeg: bytes) -> bytes | None:
     """Our sensor comment, when the JPEG carries one right after SOI."""
     if jpeg[2:4] != b"\xff\xfe" or len(jpeg) < 6:
