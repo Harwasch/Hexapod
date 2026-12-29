@@ -9,6 +9,7 @@ import {
 import { encode } from "@twin/live";
 import { apiBase } from "@/scene/api";
 import { type Access, accessHeaders } from "./access";
+import { lookOf, type Tilt, upright } from "./bearing";
 import { encoderColor, lumaPrint, printBase64 } from "./print";
 import { Readiness } from "./ready";
 import { Stillness } from "./still";
@@ -103,6 +104,17 @@ export async function connect(joined: Joined, signal: AbortSignal): Promise<Sess
   }
 }
 
+/** Mean of the green channel, which is most of what an eye calls bright. */
+export function brightness(rgba: ArrayLike<number>): number {
+  let sum = 0,
+    count = 0;
+  for (let i = 1; i < rgba.length; i += 64) {
+    sum += rgba[i] ?? 0;
+    count++;
+  }
+  return count ? sum / count : 255;
+}
+
 /** Normalized [fx/w, fy/h, cx/w, cy/h] for a frame of this size and field of view. */
 export function lens(width: number, height: number, fovDeg = FOV_DEG): number[] {
   // The field of view belongs to the camera's longer side, whichever way it is held.
@@ -129,18 +141,34 @@ export interface Geometry {
   depth?: { width: number; height: number; mm: Uint16Array };
 }
 
+/** How the walk goes, for the person holding the phone. */
+export interface Walk {
+  /** Pictures already turned into 3D. */
+  placed: number;
+  track: "starting" | "good" | "lost";
+}
+
+/** Older than this, an orientation no longer says which way a gravity reading points. */
+const TILT_MS = 1000;
+/** Mean brightness, 0 to 255, below which a room is too dark to follow. */
+const DARK = 32;
+
 export class Session {
   readonly room = new Room({ adaptiveStream: false, dynacast: false });
   readonly canvas = document.createElement("canvas");
   private readonly small = document.createElement("canvas");
-  private track?: LocalVideoTrack;
+  private track: LocalVideoTrack | undefined;
   private level: Level = "Watch";
   private budgetTimer = 0;
   private lastMotion = 0;
   private wasFixed = false;
   private readonly color = encoderColor();
   readonly still = new Stillness(Date.now(), navigator.maxTouchPoints === 0);
+  private tilt: Tilt | null = null;
+  private tilted = 0;
   sent = 0;
+  walk: Walk = { placed: 0, track: "starting" };
+  tooDark = false;
   readonly ready = new Readiness();
 
   constructor(readonly joined: Joined) {}
@@ -200,6 +228,7 @@ export class Session {
     ctx.drawImage(source, 0, 0, w, h);
     tiny.drawImage(this.canvas, 0, 0, this.small.width, this.small.height);
     const pixels = tiny.getImageData(0, 0, this.small.width, this.small.height);
+    if (this.sent % FPS === 0) this.tooDark = brightness(pixels.data) < DARK;
     const ms = Date.now();
     const notice = {
       ms,
@@ -228,6 +257,24 @@ export class Session {
     this.sent++;
   }
 
+  /** Which way the phone is held: what the gravity reading is checked against. */
+  orient(event: Tilt) {
+    this.tilt = { alpha: event.alpha, beta: event.beta, gamma: event.gamma };
+    this.tilted = Date.now();
+  }
+
+  /** Where the camera looks now, or null without motion sensors. */
+  look() {
+    return this.tilt && lookOf(this.tilt);
+  }
+
+  /** Take the camera off the place's screens. The room stays, for what it still has to place. */
+  async hide() {
+    const track = this.track;
+    this.track = undefined;
+    if (track) await this.room.localParticipant.unpublishTrack(track).catch(() => undefined);
+  }
+
   /** Gravity and turn rate, for the vision worker's up direction and scale check. */
   motion(event: DeviceMotionEvent) {
     const now = Date.now();
@@ -240,9 +287,13 @@ export class Session {
     if (this.still.fixed(now) !== this.wasFixed) this.budget();
     const body = {
       ms: now,
-      g: [g.x, g.y, g.z],
+      g: upright([g.x, g.y, g.z], now - this.tilted < TILT_MS ? this.tilt : null),
       r: r ? [r.alpha ?? 0, r.beta ?? 0, r.gamma ?? 0] : null,
-      screen: screen.orientation?.angle ?? 0,
+      // iPhones before iOS 16.4 have only the older name, with -90 for 270.
+      screen:
+        ((screen.orientation?.angle ?? (window as { orientation?: number }).orientation ?? 0) +
+          360) %
+        360,
     };
     this.publish(encoder.encode(JSON.stringify(body)), "motion", false);
   }
@@ -271,7 +322,10 @@ export class Session {
     if (!participant) return;
     if (topic === "vision" && participant.identity === "worker:vision") {
       try {
-        this.ready.answer((JSON.parse(decoder.decode(payload)) as { ready: unknown }).ready);
+        const said = JSON.parse(decoder.decode(payload)) as Partial<Walk> & { ready: unknown };
+        this.ready.answer(said.ready);
+        if (typeof said.placed === "number" && (said.track === "good" || said.track === "lost"))
+          this.walk = { placed: said.placed, track: said.track };
       } catch {
         // Not an answer this sensor understands.
       }

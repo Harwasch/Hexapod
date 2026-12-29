@@ -226,22 +226,27 @@ body,
 }
 .cap-sending {
   border: 0;
-  padding: 0;
+  padding: 0 16px 0 10px;
   position: absolute;
   bottom: calc(env(safe-area-inset-bottom) + 118px);
   left: 50%;
-  display: grid;
-  place-items: center;
-  width: 56px;
-  height: 56px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
   transform: translateX(-50%);
-  border-radius: 28px;
-  background: rgb(0 0 0 / 45%);
-  font-size: 13px;
+  border-radius: 22px;
+  background: rgb(0 0 0 / 60%);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+button.cap-sending {
+  padding: 0 16px;
 }
 div.cap-sending svg {
-  position: absolute;
-  inset: 4px;
+  width: 26px;
+  height: 26px;
   transform: rotate(-90deg);
 }
 .cap-sending circle {

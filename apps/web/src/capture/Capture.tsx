@@ -40,6 +40,10 @@ const LINGER_MS = 45_000;
 /** A page left open lets go of the place, so nothing keeps running for it. */
 const IDLE_MS = 600_000;
 
+interface Asks {
+  requestPermission?: () => Promise<string>;
+}
+
 const icons: Record<Need, typeof Crosshair> = {
   position: Crosshair,
   depth: Layers,
@@ -109,7 +113,7 @@ function Sending({ fraction, retry }: { fraction: number; retry: () => void }) {
           strokeDasharray={`${pct} 100`}
         />
       </svg>
-      <span>{pct}%</span>
+      <span>Uploading {pct}%</span>
     </div>
   );
 }
@@ -141,8 +145,10 @@ export function Capture() {
   const joining = useRef<Promise<Joined> | null>(null);
   const [seated, setSeated] = useState(false);
   const [guest, setGuest] = useState(fresh);
-  // Scan at once and see it afterwards, rather than keep a camera on someone's place.
-  const visit = guest || fresh;
+  // A phone scans at once and shows what came of it: Stop ends the camera. Anything that
+  // stands on a desk stays a camera of the place instead.
+  const [walks] = useState(() => handheld());
+  const visit = guest || fresh || walks;
   // The last picture, once a scan is over and its 3D takes the screen.
   const [after, setAfter] = useState<string | null>(null);
   const [wide] = useState(() => fresh && !handheld());
@@ -279,10 +285,13 @@ export function Capture() {
       setProblem(kind === "token" || kind === "missing" ? kind : "offline");
     });
     const motion = (event: DeviceMotionEvent) => session.current?.motion(event);
+    const orient = (event: DeviceOrientationEvent) => session.current?.orient(event);
     window.addEventListener("devicemotion", motion);
+    window.addEventListener("deviceorientation", orient);
     return () => {
       controller.abort();
       window.removeEventListener("devicemotion", motion);
+      window.removeEventListener("deviceorientation", orient);
       stream.current?.getTracks().forEach((t) => t.stop());
       void session.current?.close();
     };
@@ -334,11 +343,12 @@ export function Capture() {
       () => undefined,
     );
     // iOS asks for motion only from a tap.
-    const ask = (DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> })
-      .requestPermission;
-    if (ask) {
-      const answer = await ask().catch(() => "denied");
-      setCaps((c) => ({ ...c, motion: answer === "granted" }));
+    const asks = [globalThis.DeviceMotionEvent, globalThis.DeviceOrientationEvent].flatMap(
+      (kind) => (kind as unknown as Asks | undefined)?.requestPermission?.bind(kind) ?? [],
+    );
+    if (asks.length) {
+      const answers = await Promise.all(asks.map((ask) => ask().catch(() => "denied")));
+      setCaps((c) => ({ ...c, motion: answers[0] === "granted" }));
     }
     if (s && caps.position && overlay.current) {
       try {
@@ -415,6 +425,8 @@ export function Capture() {
       };
     if (visit) {
       stream.current?.getTracks().forEach((t) => t.stop());
+      // Nobody watches a camera that was stopped, while its last pictures still get placed.
+      void s?.hide();
       window.setTimeout(() => void s?.close(), LINGER_MS);
       setAfter(picture);
     }
@@ -520,7 +532,10 @@ export function Capture() {
         className={"cap-record" + (recording ? " on" : waiting ? " waiting" : "")}
         aria-label={recording ? "Stop" : waiting ? "Getting ready. Cancel" : "Use this camera"}
         aria-busy={waiting !== null}
-        disabled={(visit ? !camera || !seated : !live) || sent !== null}
+        disabled={
+          // Where the phone measures its own position, that needs the room from the start.
+          (visit ? !camera || !seated || (caps.position && !live) : !live) || sent !== null
+        }
         onClick={() => {
           if (waiting) waiting.abort();
           else void (recording ? stop() : start());
