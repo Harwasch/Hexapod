@@ -107,8 +107,15 @@ test("keeps the scan button in the header, in line with the name", async ({ page
   const name = page.locator("nav a").first();
   expect(Math.abs((await middle(pill)) - (await middle(name)))).toBeLessThan(3);
   await expect(page.locator(".hero [data-scan]")).toHaveCount(0);
-  await page.evaluate(() => document.getElementById("c-live").scrollIntoView());
-  await expect(pill).toBeInViewport();
+  await page.evaluate(() =>
+    document.getElementById("c-live").scrollIntoView({ behavior: "instant" }),
+  );
+  // Up to 860 px wide only the line of places stays, to leave the small screen to the 3D.
+  if (page.viewportSize().width > 860) await expect(pill).toBeInViewport();
+  else {
+    await expect(page.locator("#reel")).toBeInViewport();
+    await expect(pill).not.toBeInViewport();
+  }
   expect((await pill.boundingBox()).width).toBeLessThan(200);
 });
 
