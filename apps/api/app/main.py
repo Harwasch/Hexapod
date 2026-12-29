@@ -30,11 +30,14 @@ from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 from app.api.deps import restrict_phone_routes, scope_agent_request
 from app.api.gate import gate
 from app.api.v1.ask import router as ask_router
+from app.api.v1.modeling import router as modeling_router
 from app.api.v1.places import read_view, thumbnail
 from app.api.v1.places import router as places_router
 from app.api.v1.router import api_v1
+from app.api.v1.scene_library import router as scene_library_router
 from app.api.v1.scenes import router as scenes_router
 from app.api.v1.system import live
+from app.api.v1.tapo import router as tapo_router
 from app.config import REPO_ROOT, Settings, get_settings
 from app.db import get_session_factory
 from app.observability import configure_logging, init_sentry
@@ -483,6 +486,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.public_parcels = PublicParcels()
     app.add_api_route("/healthz", live, include_in_schema=False)
+    # Routes are matched in order, and an open page and the live services ask these all day:
+    # behind the other 40 routers, finding them cost more CPU than answering.
+    for busy in (scenes_router, tapo_router, scene_library_router, modeling_router):
+        app.include_router(busy, prefix=api_v1.prefix, include_in_schema=False)
     app.include_router(api_v1)
     app.include_router(scenes_router, prefix="/v1", include_in_schema=False)
     app.include_router(places_router, prefix="/v1", include_in_schema=False)

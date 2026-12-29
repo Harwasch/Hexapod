@@ -9,6 +9,7 @@ import struct
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from time import monotonic
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
@@ -416,8 +417,25 @@ def scenes(
     return rows
 
 
-async def room_sensors(settings: SettingsDep) -> list[tuple[UUID, UUID]]:
-    """Only sensor presence counts. Workers and viewers must never sustain a room."""
+#: Every page and live service asks who is in the rooms, and each answer costs new
+#: connections to the room server. Whoever asks within this many seconds shares one.
+ROOMS_S = 1.5
+
+
+class RoomReads:
+    def __init__(self) -> None:
+        self.last: tuple[Settings, float, asyncio.Task[list[tuple[UUID, UUID]]]] | None = None
+
+    async def __call__(self, settings: SettingsDep) -> list[tuple[UUID, UUID]]:
+        """Only sensor presence counts. Workers and viewers must never sustain a room."""
+        now = monotonic()
+        if self.last is None or self.last[0] is not settings or now - self.last[1] >= ROOMS_S:
+            self.last = (settings, now, asyncio.create_task(read_rooms(settings)))
+        # One caller going away must not cancel the read for the others.
+        return await asyncio.shield(self.last[2])
+
+
+async def read_rooms(settings: Settings) -> list[tuple[UUID, UUID]]:
     if not settings.livekit_url or not settings.livekit_api_key or not settings.livekit_api_secret:
         raise HTTPException(503, "Room unavailable")
     # An idle-stopped room has no sensors. Asking it would start it (live_wake).
@@ -451,6 +469,9 @@ async def room_sensors(settings: SettingsDep) -> list[tuple[UUID, UUID]]:
     except (TimeoutError, aiohttp.ClientError, api.TwirpError):
         raise HTTPException(503, "Room discovery unavailable") from None
     return present
+
+
+room_sensors = RoomReads()
 
 
 @router.get("/starts")
