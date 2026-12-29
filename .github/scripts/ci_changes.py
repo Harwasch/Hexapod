@@ -75,6 +75,8 @@ INPUTS: dict[str, str] = {
     "web": "|".join(
         [
             r"apps/web/",
+            r"apps/home/",
+            r"infra/home/",
             r"packages/",
             r"data/",
             r"tools/captures/data/",

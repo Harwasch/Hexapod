@@ -78,6 +78,10 @@ their CORS rules; `provision.yml` replaces those rules, so dispatch `globe` agai
 The write token is kept per address, so it is entered once on each. `globe-embed.html` stays
 with the app because installed iPhone builds load it from there and refuse any other origin.
 
+The public home page (`apps/home`) is a third site, `https://home.twin-web-f57.pages.dev`, on the
+Pages branch `home`. Only target `home` deploys it, and it calls no API. It says `noindex` in two
+places (`apps/home/index.html`, `infra/home/_headers`); take both out when it is promoted.
+
 It is a **Direct Upload** Pages project, not a Git-integrated one: the build happens in the
 workflow, where the `VITE_*` values live as repository secrets and variables. There is
 therefore nothing to connect and no build command to configure, which is why
