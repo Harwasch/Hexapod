@@ -33,7 +33,7 @@ enum ModelStillEncoding {
     case location(CaptureLocation)
   }
 
-  struct ScanDepth: @unchecked Sendable {
+  struct RecordedDepth: @unchecked Sendable {
     let map: CVPixelBuffer
     let confidence: CVPixelBuffer?
     init(_ depth: ARDepthData) {
@@ -48,7 +48,7 @@ enum ModelStillEncoding {
   /// Test seam uses the same codec/conversion/manifest path as ARFrame packets.
   struct ScanSample: @unchecked Sendable {
     let image: CVPixelBuffer
-    let raw: ScanDepth?
+    let raw: RecordedDepth?
     let timestamp: Double
     let transform: [Double], intrinsics: [Double]
     let tracking: String
@@ -65,7 +65,7 @@ enum ModelStillEncoding {
         model: exif[kCGImagePropertyTIFFModel as String] as? String,
         orientation: (exif[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue)
       image = frame.capturedImage
-      raw = frame.sceneDepth.map(ScanDepth.init)
+      raw = frame.sceneDepth.map(RecordedDepth.init)
       timestamp = frame.timestamp
       transform = (0..<4).flatMap { row in (0..<4).map { Double(frame.camera.transform[$0][row]) } }
       intrinsics = (0..<3).flatMap { row in (0..<3).map { Double(frame.camera.intrinsics[$0][row]) }
@@ -77,7 +77,7 @@ enum ModelStillEncoding {
       @unknown default: tracking = "notAvailable"
       }
     }
-    init(image: CVPixelBuffer, depth: ScanDepth?, timestamp: Double) {
+    init(image: CVPixelBuffer, depth: RecordedDepth?, timestamp: Double) {
       self.image = image
       raw = depth
       self.timestamp = timestamp
@@ -411,7 +411,7 @@ enum ModelStillEncoding {
       NSLog("Scan depth skipped %@", code)
       journal.record(.error(stage: "depth", code: code))
     }
-    private func depth(_ depth: ScanDepth?, prefix: String, files: inout [RecordedFile]) throws
+    private func depth(_ depth: RecordedDepth?, prefix: String, files: inout [RecordedFile]) throws
       -> DepthReference?
     {
       guard let depth else { return nil }

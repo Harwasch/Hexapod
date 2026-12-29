@@ -42,7 +42,7 @@ import Testing
     let worker = try await ScanRecordingWorker.create(
       directory: root, device: "synthetic-codec-test")
     let image = try buffer(kCVPixelFormatType_32BGRA)
-    let depth = try ScanDepth(
+    let depth = try RecordedDepth(
       map: buffer(kCVPixelFormatType_DepthFloat32),
       confidence: buffer(kCVPixelFormatType_OneComponent8))
     let camera = CameraPhoto(image: image, frame: CaptureFrame(
@@ -160,12 +160,12 @@ import Testing
     defer { try? FileManager.default.removeItem(at: root) }
     let worker = try await ScanRecordingWorker.create(directory: root, device: "bad-depth-test")
     let image = try buffer(kCVPixelFormatType_32BGRA)
-    let good = try ScanDepth(
+    let good = try RecordedDepth(
       map: buffer(kCVPixelFormatType_DepthFloat32), confidence: buffer(kCVPixelFormatType_OneComponent8))
     // A confidence map the codec refuses (wrong format), and one of another size.
     let bad = [
-      try ScanDepth(map: buffer(kCVPixelFormatType_DepthFloat32), confidence: buffer(kCVPixelFormatType_32BGRA)),
-      try ScanDepth(
+      try RecordedDepth(map: buffer(kCVPixelFormatType_DepthFloat32), confidence: buffer(kCVPixelFormatType_32BGRA)),
+      try RecordedDepth(
         map: buffer(kCVPixelFormatType_DepthFloat32), confidence: buffer(kCVPixelFormatType_OneComponent8, size: 16)),
     ]
     var cadence = CaptureCadence()
