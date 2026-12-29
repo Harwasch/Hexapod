@@ -438,10 +438,20 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          STRIPE_PUBLISHABLE_KEY: ${{ vars.STRIPE_PUBLISHABLE_KEY }}
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
         run: |
           cp infra/home/_headers apps/home/dist/_headers
           cp -r apps/home/dist "$RUNNER_TEMP/home"
+          cp -r apps/home/functions "$RUNNER_TEMP/functions" # /deposit; wrangler picks it up beside the site
           cd "$RUNNER_TEMP"
+          # The drone deposit. Without both keys the page shows its preview. This site is a branch of the
+          # project, so its settings are the project's preview ones.
+          if [ -n "$STRIPE_PUBLISHABLE_KEY" ] && [ -n "$STRIPE_SECRET_KEY" ]; then
+            for name in STRIPE_PUBLISHABLE_KEY STRIPE_SECRET_KEY; do
+              printf %s "${!name}" | pnpm dlx wrangler pages secret put "$name" --project-name twin-web --env preview
+            done
+          fi
           pnpm dlx wrangler pages deploy home --project-name twin-web --branch home --commit-dirty=true
       - name: The page is up, with its 3D files
         run: |
@@ -452,6 +462,13 @@ jobs:
           curl -sfI "$site/" | grep -i '^x-robots-tag: noindex'
           mesh=$(cd "$RUNNER_TEMP/home" && ls assets/*.mesh | head -1)
           curl -sf "$site/$mesh" | cmp - "$RUNNER_TEMP/home/$mesh"
+      - name: The drone deposit answers
+        env:
+          WANT: ${{ vars.STRIPE_PUBLISHABLE_KEY }}
+        run: |
+          got=$(curl -sf https://home.twin-web-f57.pages.dev/deposit)
+          echo "$got" # the public key, or null
+          echo "$got" | jq -e --arg want "$WANT" '.key == (if $want == "" then null else $want end)'
 
   # Two websites from apps/web (apps/web/src/sites.ts). `web` and `everything` ship the app to the
   # project's own address. `globe` ships the earlier globe app to the Pages branch `globe`
