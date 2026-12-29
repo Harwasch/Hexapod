@@ -3,6 +3,7 @@ import type { components } from "@twin/contracts";
 import { decode, offset, presets, type Level } from "@twin/live";
 import { placed } from "./layers/liveLens";
 import { browserCamera, SceneError, sceneBase, sceneHeaders, wakeLive, type Failure } from "./api";
+import { FUSED } from "./layers/mesh";
 import { memory, type Delta, type Snapshot } from "./store";
 import { inOrder } from "./deltas";
 import { stage } from "./stage";
@@ -56,6 +57,8 @@ interface Stats {
 // Waits of 1, 2, 4 … 32 s: about a minute in all.
 const JOIN_RETRY_MAX_MS = 32_000;
 const BROWSER_OFFER_MS = 60_000;
+/** A phone's own mesh counts again once the server has sent no fused surface for this long. */
+const FUSED_MS = 20_000;
 const encoder = new TextEncoder(),
   decoder = new TextDecoder();
 export function join(
@@ -115,6 +118,37 @@ export function join(
       return status === "Online" && s && placed(s, browserAllowed) ? s : undefined;
     },
   });
+  // When the server last sent a sensor's fused surface, and the batches the phone sent before.
+  const fused = new Map<string, number>();
+  const early = new Map<string, Set<number>>();
+  function ownMesh(id: string, now: number) {
+    const last = fused.get(id);
+    if (last === undefined) return true;
+    if (now - last < FUSED_MS) return false;
+    fused.delete(id);
+    view.surfaces.fuse(id, false);
+    return true;
+  }
+  function keepEarly(id: string, anchor: number) {
+    const known = early.get(id) ?? new Set();
+    early.set(id, known.add(anchor));
+  }
+  /** One block of the surface the server fuses from a sensor's depth: `shape.v1`. */
+  function shape(bytes: Uint8Array, received: number) {
+    const id = decoder.decode(bytes.subarray(1, 1 + (bytes[0] ?? 0)));
+    if (!id || !admitted.has(id) || retired.has(id)) return;
+    const p = decode(bytes.slice(1 + (bytes[0] ?? 0)));
+    if (!("anchor" in p) || p.anchor < FUSED) return;
+    if ("values" in p && !p.values.every(Number.isFinite)) return;
+    fused.set(id, received);
+    view.surfaces.fuse(id, true);
+    const s = sensor(id);
+    view.packet(id, p, s.color, received, s.rotation);
+    // Its own batches are the same room in another cut.
+    for (const anchor of early.get(id) ?? [])
+      view.packet(id, { kind: "remove", ms: p.ms, anchor }, s.color, received);
+    early.delete(id);
+  }
   // Discovery may precede the roster. Suppress only previously admitted
   // publishers whose identity has been retired by a place correction.
   let admitted = new Set<string>();
@@ -500,6 +534,10 @@ export function join(
         if (d.op === "upsert" && /^kf:[^:]+:p\d{8}$/.test(d.element.id)) deltas.receive(d);
         return;
       }
+      if (topic === "shape.v1") {
+        if (person.identity.startsWith("worker:")) shape(bytes, received);
+        return;
+      }
       if (person.identity.startsWith("preview:")) {
         if (
           (topic === "depth" || topic === "surface.v1") &&
@@ -538,6 +576,7 @@ export function join(
           room.remoteParticipants.get(person.identity)?.sid !== person.sid
         )
           return;
+        if (!ownMesh(s.id, received)) return;
         const chunks = meshBundle(bytes.slice().buffer);
         if (chunks.length > 4) return;
         for (const chunk of chunks)
@@ -546,8 +585,10 @@ export function join(
             chunk.indices.length &&
             chunk.indices.length <= 270 &&
             chunk.values.every(Number.isFinite)
-          )
+          ) {
+            keepEarly(s.id, chunk.anchor);
             view.previewMesh(s.id, chunk);
+          }
         return;
       }
       if (topic === "pose" || topic === "mesh" || topic === "depth") {
@@ -562,9 +603,11 @@ export function join(
             (s.calibration?.method === "manual" || s.calibration?.method.startsWith("T2/")))
         )
           return;
+        if (topic === "mesh" && !ownMesh(s.id, received)) return;
         const p = decode(bytes);
         if ("values" in p && !p.values.every(Number.isFinite)) return;
         if (p.kind === "depth") s.depth++;
+        if (p.kind === "add" || p.kind === "update") keepEarly(s.id, p.anchor);
         if (p.kind === "pose" && s.color === 0xffb400) {
           const rotation = upright(p.values, s.rotation);
           if (rotation !== s.rotation) {

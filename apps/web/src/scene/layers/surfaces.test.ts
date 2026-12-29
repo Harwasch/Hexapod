@@ -156,3 +156,28 @@ test("a surface leaves once saved data shows its view, and only that one", async
   expect(left).toHaveLength(1);
   expect(left?.[0]?.position.x).toBe(20);
 });
+
+test("while the server fuses a phone's surface, only its pictures are used", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("createImageBitmap", () => Promise.resolve(image()));
+  const looks = vi.fn();
+  const layer = roomSurfaces(vi.fn(), undefined, undefined, looks);
+  layer.place([{ sensorId: "a", id: "scan", result: "confirmed", pose: [0, 0, 0, 0, 0, 0, 1] }]);
+  const count = () => layer.group.children.flatMap((c) => c.children).length;
+  await walk(layer, 1, 2);
+  const before = count();
+  expect(before).toBeGreaterThan(0);
+  const looked = looks.mock.calls.length;
+  layer.fuse("a", true);
+  await walk(layer, 10, 14);
+  expect(count()).toBe(before);
+  expect(looks.mock.calls.length).toBeGreaterThan(looked);
+  // The rough surface from before goes once the fused one had its time to come.
+  vi.advanceTimersByTime(3000);
+  expect(count()).toBe(0);
+  layer.fuse("a", false);
+  await walk(layer, 20, 21);
+  expect(count()).toBeGreaterThan(0);
+  layer.reset();
+  vi.useRealTimers();
+});

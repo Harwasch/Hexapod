@@ -11,8 +11,7 @@
     let library = try await device.makeDefaultLibrary(bundle: .module)
     for name in [
       "fuseSurfels", "compositeScanPreview", "prepareGaussianSort",
-      "bitonicGaussianSort", "observeCoverageCells", "reduceCoverageSummary",
-      "finishCoverageSummary",
+      "bitonicGaussianSort", "scanCoverageMask",
     ] {
       let function = try #require(library.makeFunction(name: name))
       _ = try await device.makeComputePipelineState(function: function)
