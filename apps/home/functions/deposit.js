@@ -6,7 +6,10 @@ import { DEPOSIT } from "./price.js";
 
 const answer = (body, status = 200) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
-const connected = (env) => env.STRIPE_PUBLISHABLE_KEY && env.STRIPE_SECRET_KEY;
+// Test keys only. Real ones first need a limit or a bot check on POST: without one, a script could open
+// payments here without end, which is how stolen cards get tried out.
+const connected = (env) =>
+  /^pk_test_/.test(env.STRIPE_PUBLISHABLE_KEY) && /^(sk|rk)_test_/.test(env.STRIPE_SECRET_KEY);
 
 export const onRequestGet = ({ env }) =>
   answer({ key: connected(env) ? env.STRIPE_PUBLISHABLE_KEY : null });
