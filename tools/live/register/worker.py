@@ -2,6 +2,7 @@
 
 import asyncio
 import struct
+from collections import OrderedDict
 from typing import Any
 
 import aiohttp
@@ -11,19 +12,22 @@ import numpy as np
 from buildup.places import unpack
 from change.worker import Writer
 from link import ms
-from register.automatic import View, features, locate, reference
+from register.automatic import Strategy, View, features, locate, reference
 from register.burst import WINDOW, Burst
 from register.diagnostics import Trace, record
+from register.retrieval import describe, shortlist
 
 FIXED_KINDS = {"camera", "rtsp", "onvif", "tapo"}
 #: Seconds between two reports of one camera's placement checks.
 REPORT_S = 60.0
 
 
-def moved(before: np.ndarray, after: np.ndarray, pan_only: bool = False) -> bool:
+def moved(
+    before: np.ndarray, after: np.ndarray, pan_only: bool = False, tapo: bool = False
+) -> bool:
     """Look for coherent motion independently of scan registration."""
-    src, left = features(before)
-    dst, right = features(after)
+    src, left = features(before, tapo)
+    dst, right = features(after, tapo)
     if min(len(src), len(dst)) < 16:
         return False
     matches = [
@@ -56,6 +60,9 @@ class Placement:
         self.active: set[str] = set()
         self.latest: dict[str, Burst] = {}
         self.refs: dict[int, View | None] = {}
+        self.index: dict[int, np.ndarray] = {}
+        self.wide: OrderedDict[int, View | None] = OrderedDict()
+        self.rows: dict[int, dict] = {}
         self.fixed: dict[str, bool] = {}
         self.lenses: dict[str, np.ndarray] = {}
         self.forced: set[str] = set()
@@ -96,7 +103,30 @@ class Placement:
         if sid in self.active:
             self.latest.setdefault(sid, Burst()).add(rgb, now)
 
-    async def scan(self, writer: Writer, phones: set[str]) -> None:
+    async def wide_photo(self, writer: Writer, version: int) -> View | None:
+        if version in self.wide:
+            self.wide.move_to_end(version)
+            return self.wide[version]
+        async with writer.http.get(f"{writer.scene}/previews/{version}") as response:
+            response.raise_for_status()
+            data = await response.read()
+        try:
+            frame = await asyncio.to_thread(unpack, self.rows[version], data)
+            if version not in self.index:
+                self.index[version] = await asyncio.to_thread(describe, frame.rgb)
+            view = await asyncio.to_thread(reference, frame, robust_depth=True)
+        except (ValueError, struct.error, cv2.error, OSError):
+            self.index[version] = np.empty((0, 32), np.uint8)
+            view = None
+        # At most three disjoint camera shortlists worth of full reference data.
+        self.wide[version] = view
+        if len(self.wide) > 36:
+            self.wide.popitem(last=False)
+        return view
+
+    async def scan(
+        self, writer: Writer, phones: set[str], *, rank: bool = False, standard: bool = True
+    ) -> None:
         elements = await writer.request("/elements", method="GET")
         rows = sorted(
             (
@@ -109,6 +139,17 @@ class Placement:
             ),
             key=lambda e: e["version"],
         )
+        self.rows = {r["version"]: r for r in rows} if rank else {}
+        for key in self.index.keys() - self.rows.keys():
+            del self.index[key]
+            self.wide.pop(key, None)
+        # Incremental so a long history cannot consume the entire 30-second tick.
+        missing = [v for v in self.rows if v not in self.index]
+        for version in missing[:12]:
+            await self.wide_photo(writer, version)
+        if not standard:
+            self.refs.clear()
+            return
         if len(rows) > 12:
             rows = [rows[i] for i in np.linspace(0, len(rows) - 1, 12, dtype=int)]
         active = {r["version"] for r in rows}
@@ -164,12 +205,19 @@ class Placement:
         for stale in self.daylight.keys() - self.active:
             del self.daylight[stale]
         if not mounts:
+            self.index.clear()
+            self.wide.clear()
+            self.rows.clear()
             self.refs.clear()
             return
         phones = {s["id"] for s in roster if s["kind"] == "phone"}
-        await self.scan(writer, phones)
-        refs = [ref for ref in self.refs.values() if ref is not None]
+        tapos = {sid for sid, s in mounts.items() if s["kind"].lower() == "tapo"}
+        await self.scan(writer, phones, rank=bool(tapos), standard=len(tapos) != len(mounts))
+        standard_refs = [ref for ref in self.refs.values() if ref is not None]
         for sid, sensor in mounts.items():
+            tapo = sid in tapos
+            if tapo and len(self.index) < len(self.rows):
+                continue
             burst = self.latest.get(sid)
             if burst is None or (sample := burst.take(ms())) is None:
                 continue
@@ -190,7 +238,7 @@ class Placement:
                 if not anchor or anchor[0] != version:
                     self.manual[sid] = (version, image)
                     continue
-                if not await asyncio.to_thread(moved, anchor[1], image):
+                if not await asyncio.to_thread(moved, anchor[1], image, False, tapo):
                     continue
             else:
                 self.manual.pop(sid, None)
@@ -207,23 +255,33 @@ class Placement:
                     self.daylight.setdefault(sid, (prior, None))
                 if sid in self.daylight:
                     day, before = self.daylight[sid]
-                    if before is not None and await asyncio.to_thread(moved, before, image, True):
+                    if before is not None and await asyncio.to_thread(
+                        moved, before, image, True, tapo
+                    ):
                         # Independently detected pan. Re-localize without an anchor.
                         day = None
+            refs = standard_refs
+            endpoints = burst.endpoints()
+            if tapo:
+                ranked = await asyncio.to_thread(shortlist, self.index.copy(), image)
+                selected = [await self.wide_photo(writer, key) for key in ranked]
+                refs = [v for v in selected if v is not None]
             with Trace(count) as trace:
-                record("scan", photos=len(self.refs), version=version, timeMs=ms())
+                record(
+                    "scan",
+                    photos=len(ranked) if tapo else len(self.refs),
+                    version=version,
+                    timeMs=ms(),
+                )
                 result = {}
                 try:
-                    result = await asyncio.to_thread(
-                        locate,
-                        refs,
-                        image,
-                        prior,
-                        self.lenses.get(sid),
-                        burst.endpoints(),
-                        True,
-                        day,
-                    )
+                    args = (refs, image, prior, self.lenses.get(sid), endpoints, True, day)
+                    if tapo:
+                        result = await asyncio.to_thread(
+                            locate, *args, strategy=Strategy(tapo=True, chance=True, pool=True)
+                        )
+                    else:
+                        result = await asyncio.to_thread(locate, *args)
                     if (
                         sid not in self.active
                         or sid in self.forced

@@ -74,9 +74,16 @@ def significant(xyz: np.ndarray, xy: np.ndarray, mask: np.ndarray, area: int) ->
     landmarks = len(np.unique(np.floor(xyz[mask] / 0.04), axis=0))
     independent = min(cells, landmarks)
     probability = min(1.0, np.pi * 2**2 / (0.04 * area))
-    return independent >= 16 and bool(
-        bdtrc(independent - 7, len(mask) - 6, probability) * 1e6 < 1e-6
+    tail = bdtrc(independent - 7, len(mask) - 6, probability) * 1e6 if independent >= 16 else 1
+    accepted = independent >= 16 and bool(tail < 1e-6)
+    record(
+        "count",
+        groups=independent,
+        minimum=16,
+        success=int(accepted),
+        score=-np.log10(max(1e-300, tail)),
     )
+    return accepted
 
 
 @dataclass(frozen=True)
@@ -185,6 +192,46 @@ def pose_of(p: np.ndarray) -> np.ndarray:
     return np.r_[-rotation @ p[3:6], Rotation.from_matrix(rotation * [1, -1, -1]).as_quat()]
 
 
+def monotone(k: np.ndarray, p: np.ndarray, size: tuple[int, int]) -> bool:
+    """A radial mapping must not fold before it reaches an image corner."""
+    fitted = camera_matrix(k, p)
+    centre = fitted[:2, 2]
+    far = np.maximum(centre, np.subtract(size, centre)) / np.diag(fitted)[:2]
+    k1, k2 = p[7:9]
+    end = float(far @ far)
+    # dr_distorted/dr = 1 + 3*k1*r² + 5*k2*r⁴
+    x = min(end, max(0.0, -3 * k1 / (10 * k2))) if k2 > 0 else end
+    return bool(1 + 3 * k1 * x + 5 * k2 * x * x > 0)
+
+
+def corroborated(
+    group: np.ndarray,
+    mask: np.ndarray,
+    centres: np.ndarray,
+    k: np.ndarray,
+    p: np.ndarray,
+    size: tuple[int, int],
+) -> bool:
+    counts = np.bincount(group[mask], minlength=len(centres))
+    supporting = centres[counts >= 16]
+    if len(supporting) < 2:
+        record("agreement", groups=len(supporting), minimum=30, success=0)
+        return False
+    if not monotone(k, p, size):
+        record("bundleLens", success=0, k1=p[7], k2=p[8])
+        return False
+    baseline = np.linalg.norm(supporting[:, None] - supporting, axis=2)
+    accepted = bool(baseline.max() >= 0.3)
+    record(
+        "agreement",
+        groups=len(supporting),
+        cm=100 * baseline.max(),
+        minimum=30,
+        success=int(accepted),
+    )
+    return accepted
+
+
 def align(
     views: list[View],
     image: np.ndarray,
@@ -192,8 +239,9 @@ def align(
     k: np.ndarray,
     p: np.ndarray,
     reported: bool,
+    strict: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
-    for _ in range(3):
+    for _ in range(6 if strict else 3):
         matches = []
         centres = []
         for view in views:
@@ -214,13 +262,15 @@ def align(
         xyz = np.concatenate([m[0] for m in matches])
         xy = np.concatenate([m[1] for m in matches])
         group = np.repeat(np.arange(len(matches)), sizes)
-        adjusted = bundle(xyz, xy, group, np.array(centres), k, p, 1.0 if reported else 10.0)
+        adjusted = bundle(
+            xyz, xy, group, np.array(centres), k, p, 1.0 if reported else 10.0, strict=strict
+        )
         if adjusted is None:
             return None
         cm, deg = errors(pose_of(p), pose_of(adjusted))
         record("stability", cm=cm, deg=deg)
         p = adjusted
-        if cm < 0.3 and deg < 0.05:
+        if cm < (0.1 if strict else 0.3) and deg < (0.02 if strict else 0.05):
             break
     # Check uncorrected reprojections so the per-view corrections cannot
     # hide a contradictory scan or create support on a single flat patch.
@@ -250,6 +300,11 @@ def align(
         return None
     if np.any(xyz[mask] @ cv2.Rodrigues(p[:3])[0][2] + p[5] <= 0):
         record("behind")
+        return None
+    if strict and (cm > 0.3 or deg > 0.05):
+        record("stability", cm=cm, deg=deg, success=0)
+        return None
+    if strict and not corroborated(group, mask, np.array(centres), k, p, image.shape[1::-1]):
         return None
     return p, xyz, xy
 
@@ -367,7 +422,8 @@ def locate(
         return result
     result["reason"] = "Too few scan matches"
     observations = [(current, desc)] + [
-        extract(frame, camera_mask(frame, strategy.tapo)) for frame in temporal
+        extract(frame, camera_mask(frame, strategy.tapo))
+        for frame in (gray(f) if f.ndim == 3 else f for f in temporal)
     ]
     traditional = observations
     if strategy.learned and any(v.descriptors.shape[1] == 128 for v in views):
@@ -531,9 +587,12 @@ def locate(
     if winner is None:
         return result
     k, p = winner
-    if (check_patches or temporal) and any(v.patches is not None for v in views):
+    if strategy.tapo and not any(v.patches is not None for v in views):
+        result["reason"] = "Uncertain patch geometry"
+        return result
+    if (strategy.tapo or check_patches or temporal) and any(v.patches is not None for v in views):
         # Only refine a stationary burst that passed independent sparse PnP.
-        adjustment = align(views, luma, allowed, k, p, reported is not None)
+        adjustment = align(views, luma, allowed, k, p, reported is not None, strategy.tapo)
         if adjustment is None:
             result["reason"] = "Uncertain patch geometry"
             return result
@@ -568,6 +627,9 @@ def locate(
         k2=p[8],
         anchored=int(anchored),
     )
+    if strategy.tapo and not monotone(k, p, size):
+        record("bundleLens", success=0, k1=p[7], k2=p[8])
+        return result
     if count < 16 or not (0 <= cx < w and 0 <= cy < h):
         record("count" if count < 16 else "centre")
         return result

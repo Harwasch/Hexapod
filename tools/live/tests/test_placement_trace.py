@@ -78,3 +78,46 @@ def test_all_gate_names_and_measurements_fit_the_api_contract():
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
                     assert node.value in gates
             assert {k.arg for k in call.keywords if k.arg} <= metrics
+
+
+def test_tapo_trace_explains_chance_and_independent_phone_agreement():
+    from register.automatic import corroborated, lens, significant
+
+    rng = np.random.default_rng(841)
+    xy = rng.uniform([0, 0], [640, 360], (150, 2))
+    xyz = rng.normal(size=(150, 3))
+    mask = np.arange(150) < 40
+    with Trace(30) as trace:
+        assert significant(xyz, xy, mask, 640 * 360)
+        assert not corroborated(
+            np.arange(150) % 2,
+            mask,
+            np.zeros((2, 3)),
+            lens(270, 270, (640, 360)),
+            np.zeros(11),
+            (640, 360),
+        )
+    assert trace.steps[0]["gate"] == "count"
+    assert trace.steps[0]["values"]["success"] == 1
+    assert trace.steps[0]["values"]["minimum"] == 16
+    assert trace.steps[-1] == {
+        "gate": "agreement",
+        "values": {"groups": 2, "cm": 0, "minimum": 30, "success": 0},
+    }
+
+
+def test_noisy_search_keeps_final_rejection_within_limit():
+    from register.diagnostics import record
+
+    with Trace(30) as trace:
+        record("scan", photos=12)
+        for _ in range(60):
+            record("coarse", success=0)
+        for _ in range(64):
+            record("refined")
+        record("patchCount")
+        record("patch")
+        record("agreement", success=0)
+        record("stale")
+    assert len(trace.steps) == 128
+    assert [step["gate"] for step in trace.steps[-2:]] == ["agreement", "stale"]

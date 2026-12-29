@@ -6,7 +6,7 @@ from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 from buildup.geometry import Frame, grid
 from register.automatic import View, allowed_pixels, lens, sift
-from register.mesh import axes
+from register.mesh import Mesh, axes
 from register.scan import Scan
 from register.solve import gray, interior, lift
 
@@ -54,13 +54,13 @@ def renders(frames: list[Frame]) -> list[View]:
         if not keep.any():
             continue
         tile = Scan([])
-        tile.views = [(camera, type(mesh)(mesh.triangles[keep], mesh.uv[keep], mesh.texture))]
+        tile.views = [(camera, Mesh(mesh.triangles[keep], mesh.uv[keep], mesh.texture))]
         image, depth = tile.render(pose, k, (640, 360))
         luma = gray(image)
         mask = cv2.erode(interior(depth), np.ones((5, 5), np.uint8))
         allowed = allowed_pixels(luma)
         if allowed is not None:
-            mask &= allowed
+            mask = cv2.bitwise_and(mask, allowed)
         xy, desc = sift(luma, mask)
         if len(xy) >= 12:
             refs.append(View(lift(xy, depth, pose, k), desc))

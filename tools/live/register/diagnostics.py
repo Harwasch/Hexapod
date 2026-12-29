@@ -49,7 +49,17 @@ def record(gate: str, **values: float) -> None:
         return
     # Keep the final decision even if future solvers add more trials.
     if len(steps) >= 128:
-        steps.pop()
+        # A pooled seed can add another full focal sweep. Evict a redundant
+        # coarse failure first and keep both the rejection and the stale flag.
+        discard = next(
+            (
+                i
+                for i, step in enumerate(steps)
+                if step["gate"] == "coarse" and not step["values"].get("success")
+            ),
+            1,
+        )
+        steps.pop(discard)
     steps.append(
         {
             "gate": gate,
