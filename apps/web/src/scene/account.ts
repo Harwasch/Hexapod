@@ -117,10 +117,10 @@ export async function restore(): Promise<boolean> {
     client.getSession({ fetchOptions: { headers: { "X-Force-Fetch": "1" } } }),
   ).catch(signedOut);
   const token = data?.session?.token ?? "";
-  // Only an explicit null (including a 401 via signedOut) ends a session.
-  // A truncated or malformed refresh must take renew's retry path.
-  if (data !== null && (!token || typeof token !== "string"))
-    throw new AuthError("Incomplete session", "");
+  // Only an explicit null, for the answer or its session, ends a session (a 401 reads as one
+  // through signedOut). A truncated or malformed refresh must take renew's retry path.
+  const none = data === null || (data.session as unknown) === null;
+  if (!none && (!token || typeof token !== "string")) throw new AuthError("Incomplete session", "");
   email = data?.user?.email ?? "";
   if (token && !jwt) {
     const account = await me(token);

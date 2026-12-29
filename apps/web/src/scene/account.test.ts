@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const session = { token: "" };
 let incomplete = false;
+let empty = false;
 const calls: string[] = [];
 const callbacks: string[] = [];
 const failures = new Map<string, { message: string; code: string; status?: number }>();
@@ -15,6 +16,7 @@ vi.mock("@neon/auth", () => ({
   createAuthClient: () => ({
     getSession: () => {
       reads++;
+      if (empty) return Promise.resolve({ data: { session: null, user: null }, error: null });
       if (incomplete) return Promise.resolve({ data: {}, error: null });
       const error = failures.get("/get-session");
       if (error) return fail(error);
@@ -50,7 +52,7 @@ describe("customer sign-in", () => {
   beforeEach(() => {
     session.token = "eyJ.jwt.sig";
     reads = 0;
-    incomplete = false;
+    incomplete = empty = false;
     confirmed = false;
     founder = false;
     linked.length = 0;
@@ -235,7 +237,7 @@ describe("customer sign-in", () => {
       expect(reads).toBe(2);
     });
 
-    it.each(["offline", "incomplete", "unavailable", "ended", "unauthorized"])(
+    it.each(["offline", "incomplete", "unavailable", "ended", "empty", "unauthorized"])(
       "only a definite no-session answer clears the cards (%s)",
       async (kind) => {
         const drop = vi.fn(() => Promise.resolve(true));
@@ -245,6 +247,7 @@ describe("customer sign-in", () => {
         await account.restore();
         if (kind === "ended") session.token = "";
         else if (kind === "incomplete") incomplete = true;
+        else if (kind === "empty") empty = true;
         else
           failures.set("/get-session", {
             message: "failed",
@@ -252,7 +255,7 @@ describe("customer sign-in", () => {
             status: kind === "offline" ? 0 : kind === "unauthorized" ? 401 : 503,
           });
         await vi.advanceTimersByTimeAsync(13 * 60_000);
-        const ended = kind === "ended" || kind === "unauthorized";
+        const ended = ["ended", "empty", "unauthorized"].includes(kind);
         expect(account.customerToken()).toBe(ended ? "" : first);
         expect(account.accountEmail()).toBe(ended ? "" : "a@example.com");
         expect(drop).toHaveBeenCalledTimes(ended ? 1 : 0);
