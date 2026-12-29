@@ -59,6 +59,8 @@ class Sink:
         if self.folder is None:
             return
         image = cv2.imread(str(self.folder / f"{ms}.jpg"))
+        if image is None:
+            raise ValueError(f"Missing RGB at {ms}")
         if self.portrait:
             image = np.rot90(image, -1)
         h, w = image.shape[:2]

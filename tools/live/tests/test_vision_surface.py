@@ -40,4 +40,6 @@ def test_isolated_depth_and_long_triangles_are_invisible() -> None:
 def test_two_way_distances_count_repeated_surfaces_once() -> None:
     ref = np.array([[0.0, 0, 0], [1.0, 0, 0]])
     measured = voxels(np.array([[0.0, 0, 0.05], [0.0, 0, 0.051], [1.0, 0, 0.15]]))
-    assert distances(measured, ref) == pytest.approx(dict(p50_cm=10, p90_cm=14, covered_pct=50))
+    assert distances(measured, ref) == pytest.approx(
+        {"p50_cm": 10, "p90_cm": 14, "covered_pct": 50}
+    )

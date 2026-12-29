@@ -73,6 +73,8 @@ def reference(folder: Path, truth: dict[int, np.ndarray], portrait: bool) -> np.
         if not path.exists():
             continue
         d = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+        if d is None:
+            raise ValueError(f"Missing depth at {stamp}")
         if portrait:
             d = np.rot90(d, -1)
         frame = Frame("lidar", stamp, np.array(pose7(truth[stamp])), np.array(k), d, np.empty(0))

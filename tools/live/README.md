@@ -47,3 +47,23 @@ heavy uv run --group vision python -m vision.bench "$F" --pause --diagnose \
   room transport, persistence and viewer latency. Replay reports no live latency.
   `dollars` estimates L4 inference requests only. Include startup, idle and CPU/RAM
   separately. Without `--views` or `--gap` the original scale and rotation sweep runs.
+
+### Office baseline
+
+The only distinct real capture available here is the 65 s office walk (979 frames).
+These are the original worker's scores with the commands above. Full runs placed
+195 poses in 39 windows and produced 53 accepted photos in either orientation.
+After the gap the old worker published 113 poses in a new coordinate system.
+
+| Input | ATE cm | Scale error | Surface p50 / p90 cm | Covered | Tilt |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Landscape | 7.9 | +9.3% | 6.84 / 27.85 | 59.89% | 4.24° |
+| Portrait | 15.5 | +25.5% | 7.48 / 20.57 | 66.88% | 5.83° |
+| Landscape gap | 27.4 | +40.4% | 20.97 / 61.45 | 30.94% | 1.79° |
+| Portrait gap | 36.9 | +73.2% | 10.73 / 29.70 | 44.70% | 2.00° |
+
+The original quality runs reached a patch in 36.91 s landscape (severe shared-host
+I/O contention) and 2.43 s portrait (warm). Measure cold starts independently with
+`uv run --group vision python -m vision.cold "$F" <test-app-id>`. It waits for zero
+containers between trials, verifies distinct IDs and times a wake plus the first
+five images through an encodable patch. The frames are ready when the test starts.
