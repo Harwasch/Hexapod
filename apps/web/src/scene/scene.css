@@ -712,6 +712,44 @@ button[role="switch"][aria-checked="true"] span {
   font-style: normal;
   font-weight: 600;
 }
+/* A new place: the code stands where its sensors will be. */
+.first-device {
+  margin-top: 28px;
+}
+.first-device .pair-code {
+  gap: 16px;
+  margin: 0;
+}
+.first-device .pair-code.large .pair-qr {
+  width: min(100%, 260px);
+}
+.first-device .pair-code.large code {
+  font-size: 21px;
+}
+.first-device .pair-meta {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.first-device .pair-meta > * {
+  white-space: nowrap;
+}
+/* A phone can't scan its own screen: it starts here instead. */
+@media (pointer: coarse) and (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+  .first-device .pair-code:has(a) > .pair-qr,
+  .first-device .pair-meta:has(a) code {
+    display: none;
+  }
+  .first-device {
+    margin: 4px auto;
+  }
+  .first-device .pair-meta a {
+    min-height: 48px;
+    padding: 0 26px;
+    border-radius: 14px;
+    background: var(--blue);
+    color: white;
+  }
+}
 .device-head .segments button[aria-pressed="false"] {
   color: var(--muted);
 }

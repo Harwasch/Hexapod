@@ -5,6 +5,10 @@
     grid-template-rows: 70px minmax(0, 1fr) auto;
   }
 }
+/* The place fits the window. The handle reaches a pixel past it, which must not scroll the page. */
+#root:has(> .line) {
+  overflow: clip;
+}
 #root > .line {
   position: relative;
   z-index: 9;

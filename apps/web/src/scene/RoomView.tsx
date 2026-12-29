@@ -10,7 +10,7 @@ import { devices } from "./devices";
 import { trash, UNDO_KEY } from "./trash";
 import { Confirm, Undo } from "./Confirm";
 import { LiveDot } from "./LiveDot";
-import { AddDevice } from "./AddDevice";
+import { AddDevice, FirstDevice } from "./AddDevice";
 import { AgentCard } from "./AgentCard";
 import { AfterStop } from "./AfterStop";
 import { ScanStatus } from "./ScanStatus";
@@ -58,12 +58,9 @@ function afterPaint(run: () => void) {
 }
 export default function RoomView({
   initial,
-  scan = false,
   onFailure,
 }: {
   initial: Snapshot;
-  /** Open with the phone's code showing. */
-  scan?: boolean;
   onFailure: (failure: Failure) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -132,8 +129,11 @@ export default function RoomView({
   const count = past ? devices(past).length : groups.length;
   const arriving = model.sensors.some((s) => s.fresh);
   const recording = !!model.scene.scanId && !model.scene.stoppedAt;
+  const empty = !model.sensors.length && !model.scene.version;
+  // Known only once connected: until then a place full of sensors also counts none.
+  const first = online && !history && empty && !isBrowserSession();
   const simulator = on.includes("Agent model");
-  const sheet = useDeviceSheet(scan && !isBrowserSession(), simulator);
+  const sheet = useDeviceSheet(first, simulator);
   const reset = useRoomFraming(host, session, sheet.mobile);
   const picture =
     !history && !simulator && groups.find(({ primary }) => primary.fresh && primary.track)?.primary;
@@ -164,7 +164,7 @@ export default function RoomView({
           history={history}
           recording={recording}
           arriving={arriving}
-          empty={!model.sensors.length && !model.scene.version}
+          empty={empty}
           progress={progress}
         />
         {model.status === "Offline" ? (
@@ -229,12 +229,13 @@ export default function RoomView({
             id={model.scene.id}
             paired={model.sensors.some((s) => s.bridge)}
             arriving={arriving}
-            scan={scan}
+            coded={first}
           />
         )}
         <h2>
           {sheet.mobile ? "Devices" : "Sensors"} <b>{count}</b>
         </h2>
+        {first && <FirstDevice id={model.scene.id} />}
         {session &&
           groups.map(({ primary: s, members }) => (
             <SensorPanel

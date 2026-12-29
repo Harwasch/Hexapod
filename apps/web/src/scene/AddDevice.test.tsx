@@ -36,16 +36,27 @@ test.each([null, { test: true, guest: false }, { test: false, guest: false }])(
   },
 );
 
-test("the dialog opens on arrival and closes once the phone sends", async () => {
+test("the phone's dialog closes once the phone sends", async () => {
   const request = vi.spyOn(api, "browserCamera").mockResolvedValue(null);
   vi.stubGlobal("fetch", () => Promise.resolve(new Response("", { status: 503 })));
-  const view = render(<AddDevice id="room" paired={false} scan />);
+  const view = render(<AddDevice id="room" paired={false} />);
+  fireEvent.click(screen.getByText("Device"));
   await act(() => Promise.resolve());
   expect(screen.getByRole("dialog", { hidden: true })).toBeInTheDocument();
-  view.rerender(<AddDevice id="room" paired={false} scan arriving />);
+  view.rerender(<AddDevice id="room" paired={false} arriving />);
   expect(screen.queryByRole("dialog", { hidden: true })).toBeNull();
   request.mockRestore();
   vi.unstubAllGlobals();
+});
+
+test("with the code in the panel, the dialog adds cameras and asks for no second code", () => {
+  const request = vi.spyOn(api, "browserCamera").mockResolvedValue(null);
+  render(<AddDevice id="room" paired={false} coded />);
+  fireEvent.click(screen.getByText("Device"));
+  expect(screen.queryByText("Phone")).toBeNull();
+  expect(screen.getByText("Pair Tapo")).toBeInTheDocument();
+  expect(request).not.toHaveBeenCalled();
+  request.mockRestore();
 });
 
 test("bridge approval cannot sign in with a viewer's phone-paired browser", () => {

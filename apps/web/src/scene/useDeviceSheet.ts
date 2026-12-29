@@ -7,9 +7,9 @@ function subscribe(change: () => void) {
   return () => compact?.removeEventListener("change", change);
 }
 
-export function useDeviceSheet(scan: boolean, simulator: boolean) {
+export function useDeviceSheet(first: boolean, simulator: boolean) {
   const mobile = useSyncExternalStore(subscribe, () => compact?.matches ?? false);
-  const [open, setOpen] = useState(scan && mobile);
+  const [open, setOpen] = useState(first && mobile);
   const trigger = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const show = (button: HTMLButtonElement) => {

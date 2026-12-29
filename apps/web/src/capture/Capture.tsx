@@ -240,12 +240,12 @@ export function Capture() {
     [open],
   );
 
-  // On a computer the phone does the walking: its scan view opens with the code showing.
+  // On a computer the phone does the walking: a new place shows its code.
   useEffect(() => {
     if (!wide) return;
     const controller = new AbortController();
     void openPlace(controller.signal)
-      .then((place) => location.replace("/scene.html?scan#" + encodeURIComponent(place.placeId)))
+      .then((place) => location.replace("/scene.html#" + encodeURIComponent(place.placeId)))
       .catch((reason: unknown) => {
         if (!controller.signal.aborted)
           setProblem((reason as Error).message === "token" ? "token" : "offline");
