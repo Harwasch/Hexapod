@@ -147,6 +147,13 @@ async def test_gate_asks_the_budget_only_for_a_wanted_sensor() -> None:
     assert api.sent == []
 
 
+async def test_a_browsers_tiles_never_take_a_gpu_slot() -> None:
+    api = Api([])
+    gate = Gate(Policy(AsyncMock(return_value="browser")), Budget("https://a", send=api))
+    assert not await gate.admit("web1")
+    assert api.sent == []
+
+
 def test_api_root() -> None:
     assert api_root("https://x/api/v1/scenes/123") == "https://x/api/v1"
 

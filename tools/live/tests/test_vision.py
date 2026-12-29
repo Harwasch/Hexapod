@@ -507,3 +507,21 @@ def test_decoded_colour_follows_the_senders_encoding(color: str) -> None:
         planes = (np.full((4, 4), y), np.full((2, 2), cb + 128), np.full((2, 2), cr + 128))
         yuv = tuple(np.clip(p.round(), 0, 255).astype(np.uint8) for p in planes)
         assert np.abs(decoded_rgb(yuv, color)[1, 1].astype(int) - rgb).max() <= 3  # type: ignore[arg-type]
+
+
+async def test_a_call_waits_while_other_scans_have_every_gpu() -> None:
+    from buildup.budget import Budget
+    from vision.worker import reserved
+
+    states = ["busy", "busy", "gpu", "capped", "busy"]
+
+    async def send(url: str, body: dict) -> dict:
+        return {"state": states.pop(0)}
+
+    budget = Budget("https://a/api/v1/scenes/s", send=send)
+    await reserved(budget, pause=0)
+    assert budget.reservation
+    with pytest.raises(RuntimeError):  # spent for today: no use waiting
+        await reserved(budget, pause=0)
+    with pytest.raises(RuntimeError):  # and not forever
+        await reserved(budget, wait=0, pause=0)

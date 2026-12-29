@@ -38,10 +38,11 @@ image = (
 )
 
 
-# One L4 at most; the room worker meters it against the shared daily live GPU budget
+# An L4 for each of the people scanning at the same moment, up to as many calls as the API lets
+# run at once (MAX_CALLS, apps/api/app/services/live_gpu.py); the room worker meters it against the shared daily live GPU budget
 # (tools/live/buildup/budget.py), with the same billed idle as SCALEDOWN_S.
 @app.cls(
-    image=image, gpu="L4", cpu=2, memory=16384, max_containers=1, timeout=60, scaledown_window=30
+    image=image, gpu="L4", cpu=2, memory=16384, max_containers=4, timeout=60, scaledown_window=30
 )
 class Vision:
     @modal.enter()

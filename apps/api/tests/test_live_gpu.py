@@ -92,10 +92,14 @@ def test_only_one_worker_can_reserve_the_last_call_and_settle_it_once() -> None:
     assert row.seconds == 80
     assert live_gpu.reserve(row, now, cap, b) == "capped"
     assert live_gpu.reserve(row, now, 7200, b) == "gpu"
+    # Others scan at the same moment, up to MAX_CALLS, each debited in full.
+    for _ in range(live_gpu.MAX_CALLS - 1):
+        assert live_gpu.reserve(row, now, 7200, uuid4()) == "gpu"
+    assert row.seconds == 80 + live_gpu.MAX_CALLS * live_gpu.CALL_SECONDS
     # A dead worker leaves its full debit, but cannot pin the accelerator forever.
     assert live_gpu.reserve(row, now, 7200, a) == "busy"
     assert live_gpu.reserve(row, now + timedelta(minutes=5), 7200, a) == "gpu"
-    assert row.seconds == 80 + 2 * live_gpu.CALL_SECONDS
+    assert row.seconds == 80 + (live_gpu.MAX_CALLS + 1) * live_gpu.CALL_SECONDS
 
 
 def test_no_gpu_reservation_can_straddle_midnight_or_spend_tomorrow() -> None:
@@ -116,7 +120,7 @@ def test_no_gpu_reservation_can_straddle_midnight_or_spend_tomorrow() -> None:
     assert fresh.seconds == live_gpu.CALL_SECONDS
 
 
-def test_concurrent_workers_share_one_reservation(
+def test_two_workers_cannot_both_take_the_days_last_call(
     db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from concurrent.futures import ThreadPoolExecutor
@@ -144,7 +148,7 @@ def test_concurrent_workers_share_one_reservation(
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         answers = dict(pool.map(request, [uuid4(), uuid4()]))
-    assert sorted(answers.values()) == ["busy", "gpu"]
+    assert sorted(answers.values()) == ["capped", "gpu"]
     winner = next(key for key, state in answers.items() if state == "gpu")
     assert live_gpu.charge(db, config, 12, settle_id=winner).used_seconds == 12
     assert live_gpu.charge(db, config, 12, settle_id=winner).used_seconds == 12

@@ -71,6 +71,9 @@ READY_TOPIC = "vision"
 #: pair an estimate with its frame (tools/live/buildup).
 HOLD_MS = 8000
 
+#: How long a call waits when other people's scans have every GPU.
+BUSY_WAIT_S = 15.0
+
 Remote = Callable[[list[bytes], bool], Awaitable[bytes]]
 
 
@@ -384,6 +387,15 @@ async def run(scene: str, remote: Remote) -> None:
     await stopped.wait()
 
 
+async def reserved(budget: Budget, wait: float = BUSY_WAIT_S, pause: float = 0.5) -> None:
+    """The budget's yes for one call. Waits its turn while others have every GPU."""
+    until = time.monotonic() + wait
+    while not await budget.allowed():
+        if budget.state != "busy" or time.monotonic() >= until:
+            raise RuntimeError("Live GPU budget closed")
+        await asyncio.sleep(pause)
+
+
 def modal_remote(scene: str) -> Callable[[], Awaitable[Remote]]:
     """The deployed L4 class (`modal deploy infra/modal/live_vision.py`), metered
     against the live GPU budget. Without the budget's yes no call is made."""
@@ -394,10 +406,15 @@ def modal_remote(scene: str) -> Callable[[], Awaitable[Remote]]:
         app = os.getenv("VISION_MODAL_APP", "worldops-live-vision")
         vision = modal.Cls.from_name(app, "Vision")()
         budget, meter = Budget(scene), GpuMeter()
+        # One call at a time from this room: a budget holds one reservation.
+        turn = asyncio.Lock()
 
         async def remote(jpegs: list[bytes], metric: bool) -> bytes:
-            if not await budget.allowed():
-                raise RuntimeError("Live GPU budget closed")
+            async with turn:
+                return await call(jpegs, metric)
+
+        async def call(jpegs: list[bytes], metric: bool) -> bytes:
+            await reserved(budget)
             began = time.monotonic()
             try:
                 result: bytes = await vision.window.remote.aio(jpegs, metric, False)

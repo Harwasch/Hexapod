@@ -4,7 +4,7 @@ from datetime import date, datetime
 from uuid import UUID
 
 from sqlalchemy import CheckConstraint, Date, DateTime, Integer, func, text
-from sqlalchemy.dialects.postgresql import DOUBLE_PRECISION
+from sqlalchemy.dialects.postgresql import DOUBLE_PRECISION, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -21,6 +21,11 @@ class LiveGpuDay(Base):
         DOUBLE_PRECISION, nullable=False, server_default=text("0")
     )
     calls: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    #: Calls running now: id to when it stops counting.
+    reservations: Mapped[dict[str, str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    # Unused since `reservations` (0069). Kept so that the release before it still runs.
     reservation: Mapped[UUID | None]
     reserved_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(

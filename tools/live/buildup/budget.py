@@ -161,10 +161,13 @@ class Gate:
         )
 
     async def admit(self, sensor: str) -> bool:
-        if not await self.policy.wants(sensor) or not await self.budget.allowed():
+        wanted = await self.policy.wants(sensor)
+        self.sensor = sensor
+        # A browser's tiles stay as the CPU made them: its GPU time goes to finding its cameras
+        # (tools/live/vision). Asking here would only take a slot from that.
+        if not wanted or not self.still_wanted() or not await self.budget.allowed():
             return False
         # The reservation round trip may have outlasted a camera burst.
-        self.sensor = sensor
         if not self.still_wanted():
             await self.budget.settle(0)
             return False

@@ -4,6 +4,9 @@ Reserve one call before dispatch. The day upsert takes a PostgreSQL row lock hel
 through commit, so two workers cannot both spend the last seconds. A lost reply
 or worker crash leaves the full debit in place. Only a matching completion can
 replace it with the measured estimate, once, on the same UTC day.
+
+Several people scan at once, so up to MAX_CALLS calls run side by side, each debited in full
+up front. The day's budget still holds: it counts every call that is running.
 """
 
 from __future__ import annotations
@@ -23,26 +26,35 @@ GpuState = Literal["gpu", "capped", "off", "busy"]
 # 120 s function timeout, 30 s scaledown, 30 s allowance for startup and RPC.
 # Provider billing can still differ from this estimate.
 CALL_SECONDS = 180
+#: Calls at once, over every place. infra/modal/live_vision.py runs as many containers.
+MAX_CALLS = 4
 
 
 def reserve(row: LiveGpuDay, now: datetime, cap: float, key: UUID) -> GpuState:
     if cap <= 0:
         return "off"
-    if row.reserved_until and row.reserved_until > now:
+    # A dead worker's call stops counting once its time is over.
+    running = {
+        k: until
+        for k, until in (row.reservations or {}).items()
+        if datetime.fromisoformat(until) > now
+    }
+    if len(running) >= MAX_CALLS:
         return "busy"
     until = now + timedelta(seconds=CALL_SECONDS)
     if now.date() != row.day or until.date() != row.day or row.seconds + CALL_SECONDS > cap:
         return "capped"
-    row.reservation, row.reserved_until = key, until
+    row.reservations = running | {str(key): until.isoformat()}
     row.seconds += CALL_SECONDS
     row.calls += 1
     return "gpu"
 
 
 def settle(row: LiveGpuDay, key: UUID, seconds: float) -> None:
-    if row.reservation == key:
+    if str(key) in (row.reservations or {}):
         row.seconds = max(0.0, row.seconds - CALL_SECONDS) + seconds
-        row.reservation = row.reserved_until = None
+        # A new dict: SQLAlchemy does not see a change inside one.
+        row.reservations = {k: v for k, v in row.reservations.items() if k != str(key)}
 
 
 _CHARGE = text("""
