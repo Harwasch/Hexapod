@@ -10,7 +10,7 @@ from register.solve import gray
 def describe(image: np.ndarray, *, tapo: bool = False) -> np.ndarray:
     small = preview(image)
     luma = gray(small) if small.ndim == 3 else small
-    _, desc = cv2.ORB_create(nfeatures=384, fastThreshold=10).detectAndCompute(
+    _, desc = cv2.ORB.create(nfeatures=384, fastThreshold=10).detectAndCompute(
         luma, camera_mask(luma, tapo)
     )
     return desc if desc is not None else np.empty((0, 32), np.uint8)

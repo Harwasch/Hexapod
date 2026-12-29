@@ -46,3 +46,20 @@ def test_pool_requires_distinct_camera_points_and_multiple_photos():
     more = (rng.normal(size=(11, 3)), rng.uniform([0, 0], [640, 360], (11, 2)))
     merged = pooled([group, more, more])
     assert merged and len(merged[0]) == 21
+
+
+def test_learned_graph_and_external_tensors_must_both_be_verified(tmp_path):
+    import pytest
+
+    from register.xfeat import verified
+
+    for name in ("xfeat_backbone.onnx", "xfeat_backbone.onnx.data"):
+        (tmp_path / name).write_bytes(b"untrusted")
+    with pytest.raises(ValueError):
+        verified(tmp_path)
+
+
+def test_learned_matching_requires_reciprocal_cosine_support():
+    from register.xfeat import mutual
+
+    assert mutual(np.eye(3), np.array([[1, 0.0, 0.0], [0.9, 0.4, 0.0], [0, 0, 0.7]])) == {0: 0}

@@ -5,8 +5,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 from scipy.optimize import least_squares  # type: ignore[import-untyped]
-from scipy.special import bdtrc  # type: ignore[import-untyped]
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
+from scipy.special import bdtrc  # type: ignore[import-untyped]
 
 from buildup.geometry import Frame
 from register.adjust import bundle, camera_matrix, linearize, project
@@ -16,6 +16,7 @@ from register.markers import CODES
 from register.mesh import axes
 from register.solve import errors, gray, interior, lift
 from register.surface import Patches
+from register.xfeat import XFeat, mutual
 
 # Rectified C210 prior shared with sim/tapo. Also try square-pixel lenses.
 SIZE = (640, 360)
@@ -83,6 +84,7 @@ class Strategy:
     tapo: bool = False
     chance: bool = False
     pool: bool = False
+    learned: XFeat | None = None
 
 
 def pooled(groups: list[tuple[np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.ndarray] | None:
@@ -114,7 +116,7 @@ class View:
     patches: Patches | None = None
 
 
-def reference(frame: Frame, *, fixed: bool = True) -> View | None:
+def reference(frame: Frame, *, fixed: bool = True, learned: XFeat | None = None) -> View | None:
     h, w = frame.rgb.shape[:2]
     depth = cv2.resize(
         frame.depth.astype(np.float32) * 0.001, (w, h), interpolation=cv2.INTER_NEAREST_EXACT
@@ -126,7 +128,7 @@ def reference(frame: Frame, *, fixed: bool = True) -> View | None:
     allowed = allowed_pixels(luma)
     if allowed is not None:
         mask &= allowed
-    xy, desc = sift(luma, mask)
+    xy, desc = (learned or sift)(luma, mask)
     if len(xy) < 12:
         return None
     patches = Patches.prepare(frame, luma, mask, allowed) if fixed else None
@@ -345,18 +347,23 @@ def locate(
         "method": "T2/SIFT/PnP-RANSAC/radial",
         "reason": "Need a phone depth scan",
     }
+    if strategy.learned:
+        result["method"] = result["method"].replace("SIFT", "XFeat")
     record("scan", usable=len(views), reported=int(reported is not None))
     if not views:
         return result
     luma = gray(image) if image.ndim == 3 else image
     allowed = camera_mask(luma, strategy.tapo)
-    current, desc = sift(luma, allowed)
+    extract = strategy.learned or sift
+    current, desc = extract(luma, allowed)
     result["reason"] = "Too little texture"
     record("texture", features=len(current))
     if len(current) < 16:
         return result
     result["reason"] = "Too few scan matches"
-    observations = [(current, desc)] + [features(frame, strategy.tapo) for frame in temporal]
+    observations = [(current, desc)] + [
+        extract(frame, camera_mask(frame, strategy.tapo)) for frame in temporal
+    ]
     candidates = []
     for index, view in enumerate(views):
         world, descriptors = view.xyz, view.descriptors
@@ -366,8 +373,13 @@ def locate(
         for uv, observed in observations:
             if len(uv) < 16:
                 continue
-            pairs = cv2.BFMatcher().knnMatch(descriptors, observed, k=2)
-            matches = {m.trainIdx: m.queryIdx for m, n in pairs if m.distance < 0.75 * n.distance}
+            if strategy.learned:
+                matches = mutual(descriptors, observed)
+            else:
+                pairs = cv2.BFMatcher().knnMatch(descriptors, observed, k=2)
+                matches = {
+                    m.trainIdx: m.queryIdx for m, n in pairs if m.distance < 0.75 * n.distance
+                }
             for i, j in matches.items():
                 points.setdefault(j, []).append(uv[i])
         record(
@@ -581,7 +593,7 @@ def locate(
         inliers=count,
         residualPx=rms,
         reason=None,
-        method="T2/SIFT/PnP-RANSAC/radial"
+        method=result["method"]
         + ("/confirmed" if anchored else "")
         + ("/drift" if changed else ""),
     )

@@ -11,7 +11,8 @@ import numpy as np
 from register.automatic import Strategy, locate, reference
 from register.retrieval import describe, shortlist
 from register.solve import errors
-from sim.placement import cases, load
+from register.xfeat import XFeat
+from sim.placement import DATA, cases, load
 
 
 def run(mode: str, names: list[str]) -> None:
@@ -25,9 +26,12 @@ def run(mode: str, names: list[str]) -> None:
             else np.linspace(0, len(frames) - 1, 12, dtype=int)
         )
         selected = [frames[i] for i in indices]
-        refs = [v for f in selected if (v := reference(f))]
+        model = XFeat(DATA) if "b" in mode and mode != "base" else None
+        refs = [v for f in selected if (v := reference(f, learned=model))]
         ready = time.perf_counter()
-        strategy = Strategy(tapo=mode != "base", chance="c" in mode, pool="d" in mode)
+        strategy = Strategy(
+            tapo=mode != "base", chance="c" in mode, pool="d" in mode, learned=model
+        )
         result = locate(
             refs, samples[0], temporal=tuple(samples[1:]), check_patches=True, strategy=strategy
         )
@@ -39,17 +43,17 @@ def run(mode: str, names: list[str]) -> None:
             state = "correct" if cm <= 2 and deg <= 0.5 else "wrong"
         print(
             json.dumps(
-                dict(
-                    mode=mode,
-                    case=name,
-                    state=state,
-                    reason=result["reason"],
-                    cm=cm,
-                    deg=deg,
-                    seconds=stop - start,
-                    solve=stop - ready,
-                    mib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
-                )
+                {
+                    "mode": mode,
+                    "case": name,
+                    "state": state,
+                    "reason": result["reason"],
+                    "cm": cm,
+                    "deg": deg,
+                    "seconds": stop - start,
+                    "solve": stop - ready,
+                    "mib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
+                }
             ),
             flush=True,
         )
