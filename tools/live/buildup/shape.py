@@ -54,8 +54,6 @@ BLOCKS = 24
 PATIENCE = 250
 #: Depths waiting while the fusion is busy. Older ones go: the next look shows the same.
 WAITING = 6
-#: How much an estimated depth counts beside a measured one.
-ESTIMATED = 0.3
 #: A phone that dropped out mid-scan finds its volume again for this long, seconds. A new one
 #: would send half-seen blocks over whole ones.
 RETURN = 120.0
@@ -225,15 +223,18 @@ class Shapes:
 
     def depth(self, sensor: str, camera: Camera, packet: Packet) -> None:
         """A depth of a scan that is recording. Its pose may still be on the way."""
-        if not camera.scanning or camera.fixed or camera.k is None or not packet.width:
+        if not camera.scanning or camera.fixed or camera.k is None:
+            return
+        # Estimated depth (browser cameras) fuses into much less surface than its own pictures
+        # show, 27 % against 64 % of a real room: those scans keep the pictures for now.
+        if packet.estimated or not (64 <= packet.width <= 256 and 48 <= packet.height <= 192):
             return
         subject = self.subject(sensor)
         if ms() - subject.fine < FRESH:
             return
         k = next((n[1] for n in reversed(camera.notices) if n[0] == packet.ms), camera.k)
         grid = np.array(packet.indices, dtype=np.uint16).reshape(packet.height, packet.width)
-        weight = ESTIMATED if packet.estimated else 1.0
-        self.take(subject, Look(packet.ms, k, grid, weight, ms()))
+        self.take(subject, Look(packet.ms, k, grid, 1.0, ms()))
 
     def fine(self, sensor: str, camera: Camera, data: bytes) -> None:
         look = fine(data)

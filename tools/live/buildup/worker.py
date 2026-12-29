@@ -784,8 +784,6 @@ async def run(
                     cameras[sid] = Camera()
                 camera = cameras[sid]
                 camera.geometry(geometry)
-                if geometry.kind == "depth":
-                    shapes.depth(sid, camera, geometry)
                 if camera.awaits_estimates:
                     frame = camera.late(sid, geometry.ms)
                     if frame and camera.selector.accept(frame):

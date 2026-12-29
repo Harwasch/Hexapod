@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from buildup.mesh import MeshArchive
-from buildup.shape import BLOCKS, ESTIMATED, HEAD, Shapes, anchor, fine, unpacked
+from buildup.shape import BLOCKS, HEAD, Shapes, anchor, fine, unpacked
 from buildup.worker import Camera
 from protocol import Packet
 
@@ -79,9 +79,9 @@ async def test_a_depth_waits_for_its_pose() -> None:
     assert volume.frames[0][2].shape == (60, 80)
     s.depth("phone", cam, depth(1000))  # The same exposure on a second topic.
     pose(cam, 1100, 3)
-    s.depth("phone", cam, depth(1100, estimated=True))
+    s.depth("phone", cam, depth(1100))
     await s.step("phone", cam)
-    assert [f[3] for f in volume.frames] == [1.0, ESTIMATED]
+    assert [f[0][0] for f in volume.frames] == [2, 3]
 
 
 async def test_a_lost_pose_comes_from_its_neighbours_only() -> None:
@@ -168,6 +168,14 @@ async def test_the_phones_early_batches_leave_the_store() -> None:
     s.raw("phone", 7)
     s.depth("phone", camera(), depth(1000))
     assert s.archive.pending["mesh:phone:7"].item is None
+
+
+async def test_browser_estimates_keep_their_own_pictures() -> None:
+    s, _, _ = shapes()
+    s.depth("browser", camera(), depth(1000, estimated=True))
+    upright = Packet("depth", 1000, width=60, height=80, indices=(900,) * 4800)
+    s.depth("browser", camera(), upright)
+    assert not s.fuses("browser")
 
 
 async def test_no_fusion_without_a_recording_scan() -> None:
