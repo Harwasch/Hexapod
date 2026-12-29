@@ -109,7 +109,8 @@ body,
   background: #e5332a;
   font-variant-numeric: tabular-nums;
 }
-.cap-record {
+/* The page after Stop loads during the scan, with its own look for plain buttons and icons. */
+.cap .cap-record {
   position: absolute;
   bottom: calc(env(safe-area-inset-bottom) + 28px);
   left: 50%;
