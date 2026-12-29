@@ -8,7 +8,7 @@ import { reel } from "./reel.js";
 const CODE = import.meta.glob(["./places/*.js", "!./places/factory.js"]);
 
 const NAME = "Earthling",
-  APP = "Earthling Atlas"; // the company and the app: change them here and in the page title
+  APP = "Earthling Ontogram"; // the company and the app: change them here and in the page title
 const {
   Engine,
   Orbit,
