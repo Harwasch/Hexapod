@@ -6,6 +6,7 @@ from time import perf_counter
 import numpy as np
 import pytest
 
+from bench.near import NearFusion
 from bench.room import POSE, K, room
 from buildup.fusion import MAX_DEPTH_M, Fusion
 from protocol import Packet
@@ -532,3 +533,162 @@ def test_provisional_replay_preserves_medium_and_splits_reach(tmp_path, capsys):
     )
     bench.run(tmp_path)
     assert "0/6 over" in capsys.readouterr().out
+
+
+def _ripple(mm=1800):
+    # Alternating 30 mm ridges fail the 50 mm second-difference test.
+    grid = np.full((96, 128), mm - 15, np.uint16)
+    grid[:, 1::2] += 30
+    return grid
+
+
+def _look(volume, grid, y, **kwargs):
+    volume.integrate((0, y, *POSE[2:]), (1, 4 / 3, 0.5, 0.5), grid, **kwargs)
+
+
+def test_rough_near_requires_several_distinct_translations():
+    volume = NearFusion()
+    for i in range(24):
+        # A pan, tiny tracking jitter, and even repeated visits to two
+        # well-separated positions do not constitute three viewpoints.
+        t = i * 0.01
+        pose = (0, (i % 2) * 0.08 + 0.001 * np.sin(t), 0, 0, 0, np.sin(t), np.cos(t))
+        volume.integrate(pose, (1, 4 / 3, 0.5, 0.5), _ripple(), weight=8)
+        assert not volume.dirty(1)
+    for y in np.arange(1, 11) * 0.04:
+        _look(volume, _ripple(), y)
+    assert volume.dirty(1)
+
+
+def test_rough_near_is_weak_and_rejects_inconsistent_translated_looks():
+    volume = NearFusion()
+    for i in range(16):
+        _look(volume, _ripple(1800 + 120 * (i % 4)), i * 0.04)
+        assert not volume.dirty(1)
+    for i in range(4):
+        _look(volume, _ripple(1500), i * 0.04, weight=8)
+        assert not volume.dirty(1)
+    for i in range(4, 12):
+        _look(volume, _ripple(1500), i * 0.04)
+    assert volume.dirty(1)
+
+
+@pytest.mark.parametrize("focal", [100, 160])
+def test_translated_grazing_plane_is_recovered(focal):
+    from buildup.fusion import _trusted
+
+    lens = (focal / 128, focal / 96, 0.5, 0.5)
+    x = (np.arange(128) + 0.5 - 64) / focal
+    mm = np.zeros((96, 128), np.uint16)
+    mm[:, 54:74] = np.rint(2000 / (1 - 3.5 * x[54:74])).astype(np.uint16)
+    assert not _trusted(mm, np.array([focal, focal, 64, 48]))[:, 62:66].any()
+    volume = NearFusion()
+    for i in range(12):
+        volume.integrate((0, i * 0.04, *POSE[2:]), lens, mm)
+    scene = {}
+    drain(volume, scene)
+    assert scene
+    xyz = np.concatenate([v[f].reshape(-1, 3) for v, f in scene.values()])
+    assert (abs(xyz[:, 0]) < 0.03).any()
+
+
+@pytest.mark.parametrize("side", [5, 2])
+def test_translated_small_regions_and_measured_rims_survive(side):
+    from buildup.fusion import _trusted
+
+    volume = NearFusion()
+    # A 5x5 square has a nine-pixel interior. A two-pixel strip is all rim.
+    for i in range(10):
+        z = 2300 + 40 * i
+        mm = np.zeros((96, 128), np.uint16)
+        mm[46 : 46 + side, 62 : 67 if side == 5 else 85] = z
+        assert not _trusted(mm, np.array([32, 32, 64, 48])).any()
+        volume.integrate((0, 0, i * 0.04, *POSE[3:]), (0.25, 1 / 3, 0.5, 0.5), mm)
+    assert volume.dirty(1)
+
+
+@pytest.mark.parametrize("step", [100, 150, 600])
+def test_translated_depth_jump_never_grows_a_mixed_sheet(step):
+    volume = NearFusion()
+    grid = np.full((96, 128), 2000, np.uint16)
+    grid[:, 64:] += step
+    grid[:, 63] += step // 2
+    # Along the silhouette, even a *mixed* measurement repeats perfectly.
+    # A wide pixel could support many voxels if accepted.
+    for i in range(24):
+        volume.integrate((0, i * 0.04, *POSE[2:]), (0.25, 1 / 3, 0.5, 0.5), grid)
+    scene = {}
+    drain(volume, scene)
+    z = np.concatenate([-v[f, 2].ravel() for v, f in scene.values()])
+    assert (z < 2.02).any() and (z > 1.98 + step / 1000).any()
+    assert not ((z > 2.02) & (z < 1.98 + step / 1000)).any()
+
+
+@pytest.mark.parametrize("mm", [1840, 2150])
+def test_rough_near_cannot_move_or_clear_trusted_and_yields_to_it(mm):
+    volume = NearFusion()
+    scene = {}
+    trusted = np.full((96, 128), mm, np.uint16)
+    for i in range(12):
+        _look(volume, _ripple(), i * 0.04)
+    assert drain(volume, scene)
+
+    def centre():
+        if not scene:
+            return np.empty((0, 3))
+        xyz = np.concatenate([v[f].reshape(-1, 3) for v, f in scene.values()])
+        return xyz[(abs(xyz[:, 0]) < 0.3) & (abs(xyz[:, 1]) < 0.25)]
+
+    assert len(centre())
+    # The first trusted look discards the provisional history immediately.
+    _look(volume, trusted, 0.20)
+    drain(volume, scene)
+    assert not len(centre())
+    _look(volume, trusted, 0.20)
+    drain(volume, scene)
+    before = centre()
+    assert len(before) and np.all(abs(before[:, 2] + mm / 1000) < 0.005)
+    for i in range(20):
+        _look(volume, _ripple(mm + 40), i * 0.04)
+        _look(volume, _ripple(mm + 300), i * 0.04)
+    drain(volume, scene)
+    assert np.array_equal(np.sort(before, axis=0), np.sort(centre(), axis=0))
+
+
+def test_two_mixed_rows_do_not_join_translated_planes():
+    grid = np.full((96, 128), 2000, np.uint16)
+    grid[47] = 2050
+    grid[48] = 2100
+    grid[49:] = 2150
+    volume = NearFusion()
+    for i in range(20):
+        volume.integrate((i * 0.04, *POSE[1:]), (0.25, 1 / 3, 0.5, 0.5), grid)
+    scene = {}
+    drain(volume, scene)
+    z = np.concatenate([-v[f, 2].ravel() for v, f in scene.values()])
+    assert (z < 2.02).any() and (z > 2.13).any()
+    assert not ((z > 2.02) & (z < 2.13)).any()
+
+
+def test_recovery_requires_high_near_measurements_and_is_opt_in():
+    for volume, mm, high in [
+        (Fusion(), 1800, True),
+        (NearFusion(), 1800, False),
+        (NearFusion(), 3700, True),
+    ]:
+        grid = _ripple(mm)
+        for i in range(16):
+            _look(volume, grid, i * 0.04, sure=np.full_like(grid, high, bool))
+        assert not volume.dirty(1)
+
+
+def test_nearest_resampled_slope_has_no_mixed_returns():
+    from bench.near import _support
+    from bench.scan import nearest
+
+    # Alternating one/two native row spacings can look like a short ramp
+    # with flatter shoulders, even at constant slope.
+    native = np.repeat((600 + 18 * np.arange(144))[:, None], 256, axis=1).astype("u2")
+    grid = nearest(nearest(native, 256), 128)
+    safe, mixed = _support(grid, np.ones_like(grid, bool))
+    assert safe.all() and not mixed.any()

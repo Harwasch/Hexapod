@@ -158,6 +158,9 @@ class Fusion:
             raise MemoryError
         weakref.finalize(self, self._lib.destroy_volume, self._handle)
 
+    def _prepare(self, depth, pixels, sure, camera):
+        return _observations(depth, pixels, sure)
+
     def integrate(self, pose, k, depth_mm, weight: float = 1.0, sure=None) -> None:
         """Fuse axial millimetres. Zero is unknown.
 
@@ -191,7 +194,7 @@ class Fusion:
         axes = Rotation.from_quat(p[3:]).as_matrix().T * np.array([[1], [-1], [-1]])
         pixels = (lens * [w, h, w, h]).astype(np.float32)
         camera = np.concatenate((p[:3], axes.ravel(), pixels)).astype(np.float32)
-        z, strength = _observations(depth, pixels, sure)
+        z, strength = self._prepare(depth, pixels, sure, camera)
         if not z.any():
             return
         with self._lock:
