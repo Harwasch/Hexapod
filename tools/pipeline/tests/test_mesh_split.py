@@ -178,7 +178,7 @@ def test_together_the_two_containers_run_the_commands_one_did(
 
     filled: list[Path] = []
 
-    def fill(dense: Path, *_: object) -> dict[str, int]:
+    def fill(dense: Path, *_: object, threads: int = 1) -> dict[str, int]:
         filled.append(dense)
         return {}
 

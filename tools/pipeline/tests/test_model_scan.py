@@ -118,7 +118,7 @@ def test_fast_surface_is_capped_as_built_and_fills_holes_before_fusing(
             if argv[0] == "ReconstructMesh":
                 (tmp_path / "surface.ply").write_text("surface")
 
-    def fill(*_: Any) -> dict[str, float]:
+    def fill(*_: Any, threads: int = 1) -> dict[str, float]:
         steps.append(["fill"])
         return {}
 
