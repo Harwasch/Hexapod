@@ -114,18 +114,22 @@ function useActive(
   onLive: (rows: Scene[]) => void,
   onFailure: (failure: Failure) => void,
 ) {
-  const [active, setActive] = useState<string[]>([]);
+  const [active, setActive] = useState<string[]>();
   useEffect(() => {
     if (!enabled) return;
     let request: AbortController | undefined;
     let starts: AbortController | undefined;
     let timer: number | undefined;
+    // Bound the initial wait for presence even if discovery stalls.
+    const grace = window.setTimeout(() => setActive((ids) => ids ?? []), 1500);
     let wasLive = false;
     async function poll() {
       const { signal } = (request = new AbortController());
       try {
         const ids = await read<string[]>(apiBase + "/scenes/active", signal);
         if (signal.aborted) return;
+        // Presence is authoritative even if refreshing the place revisions fails.
+        setActive(ids);
         // Read once more on the falling edge to pick up the last stopped revision.
         if (ids.length || wasLive) {
           wasLive = true;
@@ -140,12 +144,11 @@ function useActive(
           if (recording?.scanId && markVisit(recording.id, recording.scanId))
             location.hash = encodeURIComponent(recording.id);
         }
-        setActive(ids);
       } catch (error) {
         if (signal.aborted) return;
         if (failure(error) === "token") return onFailure("token");
         // Discovery can be down while recorded scenes are still available.
-        setActive([]);
+        setActive((ids) => ids ?? []);
       }
       if (!signal.aborted) timer = window.setTimeout(poll, 5000);
     }
@@ -172,6 +175,7 @@ function useActive(
     document.addEventListener("visibilitychange", visibility);
     return () => {
       stop();
+      window.clearTimeout(grace);
       document.removeEventListener("visibilitychange", visibility);
     };
   }, [enabled, onLive, onFailure]);
@@ -382,6 +386,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
       <ul className="scene-cards">
         {places.map((scene) => {
           const updated = scene.updatedAt ?? scene.createdAt;
+          const live = active?.includes(scene.id);
           return (
             <li key={scene.id}>
               <a
@@ -394,11 +399,11 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
               >
                 <div className="scene-thumbnail">
                   <CardCover
-                    live={active.includes(scene.id)}
+                    live={live}
                     scene={scene}
                     fallback={scene.captureId ? images.get(scene.captureId) : undefined}
                   />
-                  {active.includes(scene.id) && (
+                  {live && (
                     <span className="scene-live">
                       <i />
                       Live

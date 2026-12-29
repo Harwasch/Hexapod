@@ -141,6 +141,35 @@ function fill(
   for (let i = 0; i < seen.length; i++) if (!seen[i]) colors.setXYZ(i, mean.r, mean.g, mean.b);
 }
 
+/** Estimate the warm/cool cast once for the whole set so overlapping photos
+ * stay consistent. Ignore dark and strongly coloured surfaces. Bend the sRGB
+ * mid-tones by at most 32 levels, keeping black and white fixed. */
+export function balance(photos: Uint8ClampedArray[]) {
+  let cast = 0,
+    bright = 0,
+    samples = 0;
+  for (const pixels of photos)
+    for (let i = 0; i < pixels.length; i += 64) {
+      const r = pixels[i] ?? 0,
+        g = pixels[i + 1] ?? 0,
+        b = pixels[i + 2] ?? 0;
+      samples++;
+      if (g < 200 || Math.min(r, b) < 100) continue;
+      cast += r - b;
+      bright++;
+    }
+  if (!bright || bright < samples / 20 || Math.abs(cast / bright) < 24) return;
+  const shift = T.MathUtils.clamp(cast / bright / 2, -32, 32);
+  const curve = Array.from({ length: 256 }, (_, i) => shift * 4 * (i / 255) * (1 - i / 255));
+  for (const pixels of photos)
+    for (let i = 0; i < pixels.length; i += 4) {
+      const r = pixels[i] ?? 0,
+        b = pixels[i + 2] ?? 0;
+      pixels[i] = r - (curve[r] ?? 0) / 2;
+      pixels[i + 2] = b + (curve[b] ?? 0);
+    }
+}
+
 export async function paint(
   meshes: T.Mesh[],
   cut: Cutaway,
@@ -162,6 +191,7 @@ export async function paint(
   }
   signal?.throwIfAborted();
   if (!frames.length) return false;
+  balance(frames.map((frame) => frame.pixels));
   const p = new T.Vector3(),
     normal = new T.Vector3(),
     ray = new T.Vector3();
@@ -221,6 +251,9 @@ export async function paint(
   );
   material.fragmentShader = material.fragmentShader
     .replace("uniform vec3 base;", "varying vec3 base;")
+    // Real shades its untextured grey base. Here the vertex colours already
+    // include the lighting in the photo, even where projection misses.
+    .replace(/vec3 shade = [^;]+;/, "vec3 shade = base;")
     .replaceAll("step(z, limit)", "step(abs(z-d),limit-d)*step(0.01,d)");
   pass.bind(
     frames.map((frame) => {

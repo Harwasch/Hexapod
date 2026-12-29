@@ -1,6 +1,6 @@
 import * as T from "three";
 import { expect, test } from "vitest";
-import { readable, selectPhotos, samplePixel } from "./cardPaint";
+import { readable, selectPhotos, samplePixel, balance } from "./cardPaint";
 import { viewOf } from "./layers/projector";
 
 test("a model needs direct colour on at least a third of the surface and visible contrast", () => {
@@ -43,4 +43,16 @@ test("sample the turned JPEG only where sensor depth agrees with the mesh", () =
   expect(samplePixel(photo, new T.Vector3(-0.25, 0, -2))).toBe(-1);
   expect(samplePixel(photo, new T.Vector3(0.25, 0, -1))).toBe(-1);
   expect(samplePixel({ ...photo, turn: 270 }, new T.Vector3(-0.25, 0, -1))).toBe(4);
+});
+
+test("balance only when bright areas show a cast, preserving white and black", () => {
+  const neutral = new Uint8ClampedArray([225, 220, 220, 255, 156, 124, 92, 255]);
+  const original = neutral.slice();
+  balance([neutral]);
+  expect(neutral).toEqual(original);
+  const warm = new Uint8ClampedArray([255, 224, 140, 255, 255, 255, 255, 255, 0, 0, 0, 255]);
+  balance([warm]);
+  expect(warm[2]).toBeGreaterThan(140);
+  expect(warm[2]).toBeLessThan(180);
+  expect([...warm.slice(4)]).toEqual([255, 255, 255, 255, 0, 0, 0, 255]);
 });

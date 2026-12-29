@@ -1,3 +1,4 @@
+import { encode } from "@twin/live";
 import { captureUX } from "./sceneShots";
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
@@ -363,4 +364,139 @@ test("a ragged scan fills the middle of the card and reuses the rendered picture
   await expect.poll(() => image.evaluate((el) => getComputedStyle(el).transform)).not.toBe(initial);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect.poll(() => image.evaluate((el) => getComputedStyle(el).transform)).toBe(initial);
+});
+
+for (const gap of [false, true]) {
+  test(
+    "card preserves a keyframe mid-tone " +
+      (gap ? "across a depth gap" : "on directly projected pixels"),
+    async ({ page }) => {
+      await operator(page);
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const rgb = [156, 124, 92];
+      const jpeg = await page.evaluate((rgb) => {
+        const c = document.createElement("canvas");
+        c.width = 640;
+        c.height = 480;
+        const ctx = c.getContext("2d")!;
+        ctx.fillStyle = "rgb(" + rgb.join(",") + ")";
+        ctx.fillRect(0, 0, c.width, c.height);
+        return c.toDataURL("image/jpeg", 1).split(",")[1]!;
+      }, rgb);
+      const header = Buffer.alloc(24 + 32 * 24 * 2);
+      header.write("T2KF");
+      header.writeUInt16LE(32, 4);
+      header.writeUInt16LE(24, 6);
+      [0.8, (0.8 * 4) / 3, 0.5, 0.5].forEach((v, i) => header.writeFloatLE(v, 8 + 4 * i));
+      for (let y = 0; y < 24; y++)
+        for (let x = 0; x < 32; x++) {
+          if (gap && x >= 12 && x < 20 && y >= 9 && y < 15) continue;
+          header.writeUInt16LE(2000, 24 + 2 * (32 * y + x));
+        }
+      const photo = Buffer.concat([header, Buffer.from(jpeg, "base64")]);
+      const wall = Buffer.from(
+        encode({
+          kind: "add",
+          ms: 1,
+          anchor: 1,
+          color: 0,
+          values: [-0.75, -0.6, -2, 0.75, -0.6, -2, 0.75, 0.6, -2, -0.75, 0.6, -2],
+          indices: [0, 1, 2, 0, 2, 3],
+        }),
+      );
+      const scene = {
+        id: randomUUID(),
+        version: 2,
+        name: "Swatch",
+        createdAt: new Date().toISOString(),
+      };
+      const elements = [
+        {
+          id: "sample",
+          layer: "photo",
+          class: "keyframe",
+          pose: [0, 0, 0, 0, 0, 0, 1],
+          version: 1,
+        },
+      ];
+      await page.route("**/api/v1/**", (r) => {
+        const path = new URL(r.request().url()).pathname;
+        if (path.endsWith("/scenes")) return r.fulfill({ json: [scene] });
+        if (path.endsWith("/snapshot")) return r.fulfill({ json: { scene, elements } });
+        if (path.endsWith("/lod"))
+          return r.fulfill({
+            json: { version: 2, mesh: [{ level: 0, triangles: 2, path: "/wall" }] },
+          });
+        if (path.endsWith("/wall")) return r.fulfill({ body: wall });
+        if (path.endsWith("/previews/1")) return r.fulfill({ body: photo });
+        return r.fulfill({ json: [] });
+      });
+      await page.goto("/scene.html");
+      const image = page.locator(".scene-still");
+      await expect(image).toBeVisible();
+      const pixel = await image.evaluate(async (img: HTMLImageElement) => {
+        await img.decode();
+        const ctx = document.createElement("canvas").getContext("2d")!;
+        ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+        return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+      });
+      expect(pixel[3]).toBe(255);
+      // The card passes through two lossy codecs (JPEG then WebP).
+      for (const [i, channel] of rgb.entries())
+        expect(Math.abs(pixel[i]! - channel), JSON.stringify(pixel)).toBeLessThanOrEqual(4);
+    },
+  );
+}
+
+test("an unfinished scan draws only when absent from the active list", async ({ page }) => {
+  await operator(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const room = () => ({
+    id: randomUUID(),
+    scanId: randomUUID(),
+    version: 4,
+    stoppedAt: null,
+    name: "Room",
+    createdAt: new Date().toISOString(),
+  });
+  const stale = room(),
+    live = room();
+  // Back from a live place should stay on the index.
+  await page.addInitScript(
+    ({ id, scanId }) => sessionStorage.setItem("scene-follow:" + id, scanId),
+    live,
+  );
+  const snapshots: string[] = [];
+  const glb = await raggedScan();
+  await page.route("**/api/v1/**", (r) => {
+    const path = new URL(r.request().url()).pathname;
+    if (path.endsWith("/scenes")) return r.fulfill({ json: [stale, live] });
+    if (path.endsWith("/active")) return r.fulfill({ json: [live.id] });
+    if (path.endsWith("/snapshot")) {
+      const scene = path.includes(stale.id) ? stale : live;
+      snapshots.push(scene.id);
+      return r.fulfill({
+        json: {
+          scene,
+          elements: [
+            {
+              id: "real:scan",
+              layer: "real",
+              class: "mesh-lod",
+              lod: 0,
+              bounds: [],
+              url: "/previews/4",
+              evidenceRefs: [],
+            },
+          ],
+        },
+      });
+    }
+    if (path.endsWith("/previews/4")) return r.fulfill({ body: glb });
+    return r.fulfill({ json: [] });
+  });
+  await page.goto("/scene.html");
+  await expect(page.locator(".scene-live")).toHaveCount(1);
+  await expect(page.locator(".scene-still")).toHaveCount(1);
+  expect(snapshots).toEqual([stale.id]);
 });

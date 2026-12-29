@@ -55,7 +55,7 @@ function Turn({ src, failed }: { src: string; failed: () => void }) {
 interface CoverProps {
   scene: Snapshot["scene"];
   fallback?: string;
-  live?: boolean;
+  live: boolean | undefined;
 }
 
 interface Picture {
@@ -70,9 +70,8 @@ export function CardCover(props: CoverProps) {
   return <Cover key={props.scene.id} {...props} />;
 }
 
-function Cover({ scene, fallback, live }: CoverProps) {
+function Cover({ scene, fallback, live: recording }: CoverProps) {
   const { id } = scene;
-  const recording = (!!scene.scanId || !!live) && !scene.stoppedAt;
   const [firstThumbnail] = useState(scene.thumbnailVersion);
   const thumbnailVersion = recording ? firstThumbnail : scene.thumbnailVersion;
   const version = recording ? 0 : scene.version;
@@ -93,6 +92,8 @@ function Cover({ scene, fallback, live }: CoverProps) {
   }, [picture]);
 
   useEffect(() => {
+    // Only presence can distinguish an active phone from an abandoned scan.
+    if (recording === undefined) return;
     const replacing = !!(displayed.current?.model ?? displayed.current?.photo);
     if (recording && replacing && failedVersion !== version) return;
     const request = cardRequest(id);

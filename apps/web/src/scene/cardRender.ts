@@ -2,7 +2,7 @@ import * as T from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { paint, createCanvas, context2D } from "./cardPaint";
 import type { CardJob } from "./cardModel";
-import { openRoof, corner, pieces, sample, solid, type Solid } from "./cardFrame";
+import { coherent, openRoof, corner, pieces, sample, solid, type Solid } from "./cardFrame";
 import { CEILING_BAND, cutaway, fit } from "./cutaway";
 import { agentPhoto } from "./layers/agentPhoto";
 import { lodRows, release, unlit } from "./layers/meshLod";
@@ -254,7 +254,9 @@ export async function draw(
       "convertToBlob" in sheet
         ? await sheet.convertToBlob({ type: "image/webp", quality: 0.92 })
         : await new Promise<Blob | null>((resolve) => sheet.toBlob(resolve, "image/webp", 0.92));
-    return blob ? { blob, weak } : null;
+    return blob
+      ? { blob, weak: weak || (job.source.kind !== "agent" && !coherent(pixels, w)) }
+      : null;
   } finally {
     sun.shadow.dispose();
     for (const texture of textures) texture.dispose();

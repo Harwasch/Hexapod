@@ -54,7 +54,7 @@ export async function drawOnce(
   render?: () => Promise<(CardImage & { version: number }) | null>,
 ): Promise<CardImage | null> {
   const url = address(id);
-  const format = turn ? "turn-2" : "still-2";
+  const format = turn ? "turn-3" : "still-3";
   const hit = await stored(async () => {
     if (signal.aborted) return;
     const cache = await caches.open(STORE);

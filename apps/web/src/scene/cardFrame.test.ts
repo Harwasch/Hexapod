@@ -1,6 +1,6 @@
 import * as T from "three";
 import { expect, test } from "vitest";
-import { pieces, corner, openRoof } from "./cardFrame";
+import { pieces, corner, openRoof, coherent } from "./cardFrame";
 import type { Room } from "./cutaway";
 
 /** A flat square of side `size` metres at `x`, as triangles. */
@@ -64,4 +64,16 @@ test("a short partial room loses the overhead slab even without a floor or walls
   expect(desk.ceiling).toBeNull();
   const direction = corner([box.min, box.max], scan, true).direction;
   expect(Math.abs(direction.z)).toBeGreaterThan(Math.abs(direction.x));
+});
+
+test("a connected silhouette can have holes, but isolated fragments should yield to a photo", () => {
+  function mask(lines: string[]) {
+    const pixels = lines.join("");
+    const data = new Uint8ClampedArray(pixels.length * 4);
+    for (let i = 0; i < pixels.length; i++) data[i * 4 + 3] = pixels[i] === "#" ? 255 : 80;
+    return coherent(data, lines[0]!.length);
+  }
+  expect(mask(["####..#", "#..#...", "####..."])).toBe(true);
+  expect(mask(["##..##.", "##..##.", ".......", "..##..."])).toBe(false);
+  expect(mask(["....##", "##...."])).toBe(false);
 });

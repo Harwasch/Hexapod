@@ -178,3 +178,37 @@ export function pieces(solids: readonly Pick<Solid, "corners">[]) {
   }
   return owner.map((owners) => Array.from(owners, (cell) => keep.has(find(cell))));
 }
+
+/** A scan needs one connected silhouette covering at least two thirds of the
+ * visible surface. Work on the centre frame so we see the same holes as the
+ * viewer. Ignore translucent shadows and don't join across a row boundary. */
+export function coherent(rgba: Uint8ClampedArray, width: number) {
+  const mask = new Uint8Array(rgba.length / 4);
+  let total = 0;
+  for (let i = 0; i < mask.length; i++)
+    if ((rgba[4 * i + 3] ?? 0) > 128) {
+      mask[i] = 1;
+      total++;
+    }
+  const queue = new Uint32Array(total);
+  let end = 0;
+  function add(i: number) {
+    if (!mask[i]) return;
+    mask[i] = 0;
+    queue[end++] = i;
+  }
+  for (let i = 0; i < mask.length; i++) {
+    if (!mask[i]) continue;
+    end = 0;
+    add(i);
+    for (let j = 0; j < end; j++) {
+      if (end * 3 >= total * 2) return true;
+      const p = queue[j] ?? 0;
+      if (p % width) add(p - 1);
+      if ((p + 1) % width) add(p + 1);
+      add(p - width);
+      add(p + width);
+    }
+  }
+  return false;
+}
