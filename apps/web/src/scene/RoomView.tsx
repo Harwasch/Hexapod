@@ -26,6 +26,7 @@ import { useImprovement } from "./useImprovement";
 import { same } from "./same";
 import { Busy, Offline } from "./Status";
 import { PlaceScenes } from "./placeScenes/PlaceScenes";
+import { DrawView } from "./draw/DrawView";
 type Session = ReturnType<typeof join>;
 /**
  * Back to the list in this document, as the browser's Back does: no reload, so the list shows
@@ -148,6 +149,9 @@ export default function RoomView({
       </header>
       <main>
         <div className="stage" ref={host} />
+        {session && !history && on.includes("Photo") && (
+          <DrawView key={model.scene.id} place={model.scene.id} view={session.view.draw} />
+        )}
         <ScanStatus
           online={online}
           history={history}

@@ -488,6 +488,16 @@ export function orbit(
     target,
     state,
     key,
+    /** Stop an in-flight gesture before another camera takes over. */
+    stop() {
+      cancelAnimationFrame(frame);
+      frame = ticked = 0;
+      pointers.clear();
+      mode = null;
+      glide = undefined;
+      coast.yaw = coast.pitch = coast.zoom = 0;
+      coast.pan.set(0, 0, 0);
+    },
     /** Blender turns about the centre of the view, so that centre moves onto what is seen there. */
     navigation(next: Navigation) {
       if (next === style) return;
