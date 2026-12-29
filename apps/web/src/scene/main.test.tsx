@@ -401,13 +401,15 @@ test("the Add entry shows a pairing code for a phone place", async () => {
     qrSvg: '<svg class="qr-code"></svg>',
   };
   request.mockImplementation((url) =>
-    url.endsWith("/one/pairing") ? json(pairing) : json(url.endsWith("/snapshot") ? snapshot : []),
+    url.endsWith("/browser-camera")
+      ? Promise.resolve(new Response(null, { status: 404 }))
+      : url.endsWith("/one/pairing")
+        ? json(pairing)
+        : json(url.endsWith("/snapshot") ? snapshot : []),
   );
   render(<App />);
   fireEvent.click(await screen.findByText("Device"));
-  expect(screen.queryByTestId("pair-code")).toBeNull();
-  fireEvent.click(screen.getByText("Phone"));
-  expect(await screen.findByTestId("pair-code")).toHaveTextContent("ABCD-EFGH");
+  await waitFor(() => expect(screen.getByTestId("pair-code")).toHaveTextContent("ABCD-EFGH"));
   const image = screen.getByTestId("pair-qr");
   const svg = decodeURIComponent(image.getAttribute("src") ?? "");
   expect(svg).toContain('xmlns="http://www.w3.org/2000/svg"');

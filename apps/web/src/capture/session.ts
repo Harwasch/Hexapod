@@ -30,6 +30,7 @@ export const LONG_SIDE = 1280;
 /** Frames a second published while scanning. */
 export const FPS = 15;
 const PRINT_WIDTH = 320;
+const CONNECT_MS = 75_000;
 /** A phone or laptop camera's horizontal field of view, before anything better is known. */
 const FOV_DEG = 66;
 
@@ -43,6 +44,8 @@ export interface Joined {
   grant: Grant;
   /** On for the owner only, not for customers yet. */
   test: boolean;
+  /** A visitor's place, not an account's. */
+  guest: boolean;
 }
 
 export function deviceId(storage: Storage | undefined = globalThis.localStorage): string {
@@ -70,6 +73,8 @@ export async function joinPlace(access: Access, signal?: AbortSignal): Promise<J
   );
   if (response.status === 401 || response.status === 403) throw Error("token");
   if (response.status === 404) throw Error("missing");
+  // The day's share of visitors' scans is used: an account has its own.
+  if (response.status === 429) throw Error("token");
   if (!response.ok) throw Error("offline");
   return (await response.json()) as Joined;
 }
@@ -79,6 +84,23 @@ function deviceName() {
   if (ua.includes("Android")) return "Android camera";
   if (/iPhone|iPad/.test(ua)) return "iPhone camera";
   return "Browser camera";
+}
+
+/** The place's live room sleeps when nobody is there, and takes up to a minute to start. */
+export async function connect(joined: Joined, signal: AbortSignal): Promise<Session> {
+  const until = Date.now() + CONNECT_MS;
+  for (let wait = 1000; ; wait = Math.min(wait * 2, 8000)) {
+    const session = new Session(joined);
+    try {
+      await session.connect();
+      signal.throwIfAborted();
+      return session;
+    } catch (reason) {
+      void session.close();
+      if (signal.aborted || Date.now() > until) throw reason;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
 }
 
 /** Normalized [fx/w, fy/h, cx/w, cy/h] for a frame of this size and field of view. */

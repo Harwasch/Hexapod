@@ -11,14 +11,27 @@ export function isBrowserSession() {
   return useSettings.getState().writeToken.trim().startsWith("hex_browser_");
 }
 
-export function sceneHeaders(): Record<string, string> {
+/** The account's own credential: the sign-in, else the key saved in this browser. */
+export function accountHeaders(): Record<string, string> {
   const token = customerToken() || useSettings.getState().writeToken.trim();
   return token ? { Authorization: "Bearer " + token } : {};
+}
+
+let placeKey = "";
+/** While a visitor's own scan is open, its key speaks for this page and the account doesn't. */
+export function setPlaceKey(key: string) {
+  placeKey = key;
+}
+
+export function sceneHeaders(): Record<string, string> {
+  return placeKey ? { Authorization: "Bearer " + placeKey } : accountHeaders();
 }
 
 /** Pre-wake: start the idle-stopped room and scene services when a place opens.
  * Fire and forget; a failed wake changes nothing in the viewer. */
 export function wakeLive(): Promise<void> {
+  // A visitor's scan woke them when it was made, and its key may do nothing else.
+  if (placeKey) return Promise.resolve();
   return fetch(apiBase + "/live/wake", { method: "POST", headers: sceneHeaders() }).then(
     () => undefined,
     () => undefined,

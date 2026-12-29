@@ -472,7 +472,7 @@ export function ExistingPlaces({ linked }: { linked: () => void }) {
   );
 }
 
-function Google() {
+function Google({ before }: { before?: (() => Promise<void>) | undefined }) {
   const { busy, run, alert } = useAction();
   return (
     <>
@@ -480,7 +480,12 @@ function Google() {
         className="sign-google"
         busy={busy}
         name="google"
-        onClick={() => run("google", signInGoogle)}
+        onClick={() =>
+          run("google", async () => {
+            await before?.();
+            await signInGoogle();
+          })
+        }
       >
         Continue with Google
       </Action>
@@ -492,7 +497,19 @@ function Google() {
 
 type Method = "email" | "password" | "phone" | "token";
 
-export function SignIn({ retry, ownerOnly = false }: { retry: () => void; ownerOnly?: boolean }) {
+export function SignIn({
+  retry,
+  ownerOnly = false,
+  title = "Sign in",
+  before,
+}: {
+  retry: () => void;
+  ownerOnly?: boolean;
+  /** Set for a visitor saving a scan, who gets the customer methods alone. */
+  title?: string;
+  /** Finished before the page is left for Google. */
+  before?: () => Promise<void>;
+}) {
   const [method, setMethod] = useState<Method>(() =>
     new URLSearchParams(location.search).has("token")
       ? "token"
@@ -515,7 +532,11 @@ export function SignIn({ retry, ownerOnly = false }: { retry: () => void; ownerO
   };
   const customer = (m: Method) => m === "email" || m === "password";
   const others = (["email", "password", "phone", "token"] as const).filter(
-    (m) => m !== method && (!ownerOnly || m !== "phone") && (customerSignIn || !customer(m)),
+    (m) =>
+      m !== method &&
+      (!ownerOnly || m !== "phone") &&
+      (!before || customer(m)) &&
+      (customerSignIn || !customer(m)),
   );
   const labels: Record<Method, string> = {
     email: "Use email code",
@@ -567,8 +588,8 @@ export function SignIn({ retry, ownerOnly = false }: { retry: () => void; ownerO
     );
   return (
     <section className="scene-prompt sign-in">
-      <h1>Sign in</h1>
-      {customerSignIn && customer(method) && <Google />}
+      <h1>{title}</h1>
+      {customerSignIn && customer(method) && <Google before={before} />}
       {method === "email" ? (
         <EmailCode done={done} />
       ) : method === "password" ? (

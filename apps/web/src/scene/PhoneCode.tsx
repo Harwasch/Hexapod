@@ -5,53 +5,92 @@ import { cameraPath, sceneHeaders } from "./api";
 import { qrImage } from "./pairing";
 
 type Link = components["schemas"]["BrowserCameraLink"];
+/** A page left open stops asking for fresh codes after this many: two hours. */
+const RENEWALS = 12;
 
-/** A code any phone's own camera app reads: it opens the camera page, with no sign-in. */
-export function BrowserCamera({ id }: { id: string }) {
+/** One code for any phone: it opens the iPhone app where that is installed, else the scan page
+ * in the phone's own browser, with no sign-in. The typed code is for the app. */
+export function PhoneCode({ id, thisDevice = false }: { id: string; thisDevice?: boolean }) {
   const [link, setLink] = useState<Link>();
-  const [busy, setBusy] = useState(false);
+  const [state, setState] = useState<"busy" | "idle" | "failed">("busy");
+  const [renewals, setRenewals] = useState(0);
   const renew = useCallback(async () => {
-    setBusy(true);
+    setState("busy");
     try {
       const response = await fetch(cameraPath(id) + "/link", {
         method: "POST",
         cache: "no-store",
         headers: sceneHeaders(),
       });
-      setLink(response.ok ? ((await response.json()) as Link) : undefined);
+      if (!response.ok) throw Error();
+      setLink((await response.json()) as Link);
+      setState("idle");
     } catch {
       setLink(undefined);
-    } finally {
-      setBusy(false);
+      setState("failed");
     }
   }, [id]);
   useEffect(() => {
     void Promise.resolve().then(renew);
   }, [renew]);
+  // A code that ran out is replaced while someone can see it.
   useEffect(() => {
     if (!link) return;
-    const left = Date.parse(link.expiresAt) - Date.now();
-    const timer = window.setTimeout(() => setLink(undefined), Math.max(0, left));
-    return () => window.clearTimeout(timer);
-  }, [link]);
+    let timer = 0;
+    const next = () => {
+      window.clearTimeout(timer);
+      if (document.hidden) return;
+      const left = Date.parse(link.expiresAt) - Date.now() - 5000;
+      timer = window.setTimeout(
+        () => {
+          if (renewals >= RENEWALS) return setLink(undefined);
+          setRenewals(renewals + 1);
+          void renew();
+        },
+        Math.max(0, left),
+      );
+    };
+    next();
+    document.addEventListener("visibilitychange", next);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", next);
+    };
+  }, [link, renew, renewals]);
   return (
-    <section className="pair-code large" aria-label="Browser camera">
+    <section className="pair-code large" aria-label="Scan with phone">
       {link ? (
-        <img className="pair-qr" alt="Camera page QR code" src={qrImage(link.qrSvg)} />
+        <img
+          className="pair-qr"
+          alt="QR code to scan with your phone"
+          data-testid="phone-qr"
+          src={qrImage(link.qrSvg)}
+        />
       ) : (
-        <div className="pair-qr empty">
-          <QrCode />
+        <button
+          className="pair-qr empty"
+          aria-label="New code"
+          title="New code"
+          disabled={state === "busy"}
+          onClick={() => {
+            setRenewals(0);
+            void renew();
+          }}
+        >
+          {state === "busy" ? <QrCode /> : <RotateCw />}
+        </button>
+      )}
+      {(!!link?.code || thisDevice) && (
+        <div className="pair-meta">
+          {link?.code && <code data-testid="pair-code">{link.code}</code>}
+          {thisDevice && (
+            <a className="button" href={"camera.html#" + encodeURIComponent(id)}>
+              <Camera />
+              This device
+            </a>
+          )}
         </div>
       )}
-      <div className="pair-meta">
-        <a className="button" href={"camera.html#" + encodeURIComponent(id)}>
-          <Camera />
-          This device
-        </a>
-        <button aria-label="New code" title="New code" disabled={busy} onClick={() => void renew()}>
-          <RotateCw />
-        </button>
-      </div>
     </section>
   );
 }

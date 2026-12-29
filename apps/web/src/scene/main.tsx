@@ -5,7 +5,8 @@ import { ProductHeader } from "@/shared/ProductHeader";
 import { useSettings } from "@/state/settings";
 import { ageNeeded, customerToken, linkOffered, restore, resumeBridge } from "./account";
 import { AccountMenu } from "./AccountMenu";
-import { failure, type Failure } from "./api";
+import { accountHeaders, failure, setPlaceKey, type Failure } from "./api";
+import { forgetGuest, guestOf } from "./guest";
 import { loadRoomView, openSnapshot, prefetchLod, warmSplats } from "./prefetch";
 import { BridgeApproval } from "./BridgeApproval";
 import { SignIn } from "./SignIn";
@@ -23,6 +24,7 @@ resumeBridge();
 startErrorReporting();
 
 const RoomView = lazy(loadRoomView);
+const GuestView = lazy(() => import("./GuestView"));
 
 /** The saved session couldn't be checked, so whether this person is signed in is unknown. */
 let unreachable = false;
@@ -37,15 +39,44 @@ function subscribe(change: () => void) {
 }
 
 function Route({ id, retry, requestId }: { id: string; retry: () => void; requestId: string }) {
+  // A visitor's own scan, kept by this browser. Its key speaks until it is saved.
+  const [guest] = useState(() => {
+    const kept = id ? guestOf(id) : null;
+    setPlaceKey(kept?.key ?? "");
+    return kept;
+  });
+  const [scan] = useState(() => {
+    const url = new URL(location.href);
+    if (!url.searchParams.has("scan")) return false;
+    url.searchParams.delete("scan");
+    history.replaceState(history.state, "", url);
+    return true;
+  });
   const [error, setError] = useState<Failure | null>(() =>
     // Back from Google with a question still open, or no credential at all.
     ageNeeded() || linkOffered()
       ? "token"
-      : import.meta.env.PROD && !useSettings.getState().writeToken.trim() && !customerToken()
+      : import.meta.env.PROD &&
+          !guest &&
+          !useSettings.getState().writeToken.trim() &&
+          !customerToken()
         ? unreachable
           ? "offline"
           : "token"
         : null,
+  );
+  /** A key that stopped working: the scan was saved from the other screen, or its day is over.
+   * Whoever saved it signs in and sees it as their own. */
+  const lost = useCallback(
+    (reason: Failure) => {
+      if (guest && reason === "token") {
+        forgetGuest();
+        setPlaceKey("");
+        if ("Authorization" in accountHeaders()) return retry();
+      }
+      setError(reason);
+    },
+    [guest, retry],
   );
   const requireOperator = useCallback(() => setError("token"), []);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -64,10 +95,10 @@ function Route({ id, retry, requestId }: { id: string; retry: () => void; reques
         setSnapshot(data);
       })
       .catch((reason: unknown) => {
-        if (!signal.aborted) setError(failure(reason));
+        if (!signal.aborted) lost(failure(reason));
       });
     return () => controller.abort();
-  }, [id, error]);
+  }, [id, error, lost]);
 
   const [gl] = useState(() => !id || has3D());
   if (id && !gl)
@@ -81,7 +112,11 @@ function Route({ id, retry, requestId }: { id: string; retry: () => void; reques
     return (
       <ViewBoundary>
         <Suspense fallback={<Busy label="Connecting" />}>
-          <RoomView initial={snapshot} onFailure={setError} />
+          {guest ? (
+            <GuestView initial={snapshot} guest={guest} onFailure={lost} />
+          ) : (
+            <RoomView initial={snapshot} scan={scan} onFailure={setError} />
+          )}
         </Suspense>
       </ViewBoundary>
     );

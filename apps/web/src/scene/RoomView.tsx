@@ -55,9 +55,12 @@ function afterPaint(run: () => void) {
 }
 export default function RoomView({
   initial,
+  scan = false,
   onFailure,
 }: {
   initial: Snapshot;
+  /** Open with the phone's code showing. */
+  scan?: boolean;
   onFailure: (failure: Failure) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -205,7 +208,12 @@ export default function RoomView({
       <aside data-count={count}>
         {on.includes("Agent model") && !isBrowserSession() && <AgentCard id={model.scene.id} />}
         {!history && !isBrowserSession() && (
-          <AddDevice id={model.scene.id} paired={model.sensors.some((s) => s.bridge)} />
+          <AddDevice
+            id={model.scene.id}
+            paired={model.sensors.some((s) => s.bridge)}
+            arriving={arriving}
+            scan={scan}
+          />
         )}
         <h2>
           Sensors <b>{count}</b>

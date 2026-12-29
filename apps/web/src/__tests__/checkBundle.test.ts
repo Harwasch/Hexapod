@@ -60,6 +60,7 @@ function cleanBuild(): Record<string, string> {
     "scene.html": page("room-1.js"),
     "assets/room-1.js": `export {};`,
     "camera.html": page("camera-1.js"),
+    "scan.html": page("camera-1.js"),
     "assets/camera-1.js": `export {};`,
     "worlds.html": page("worlds-1.js"),
     "landing.html": page("landing-1.js"),

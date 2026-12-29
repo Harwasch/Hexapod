@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, CircleAlert, Globe, Plus, Smartphone, Upload, Video, X } from "lucide-react";
+import { Check, CircleAlert, Plus, Smartphone, Upload, Video, X } from "lucide-react";
 import { apiBase, browserCamera, sceneHeaders } from "./api";
-import { BrowserCamera } from "./BrowserCamera";
 import { Tapo } from "./Tapo";
 import { PairCode } from "./Pairing";
+import { PhoneCode } from "./PhoneCode";
 function Observations({ id }: { id: string }) {
   const [status, setStatus] = useState<"" | "busy" | "done" | "failed">("");
   async function upload(file: File) {
@@ -48,10 +48,22 @@ function Observations({ id }: { id: string }) {
   );
 }
 
-export function AddDevice({ id, paired }: { id: string; paired: boolean }) {
-  const [open, setOpen] = useState(false);
-  const [kind, setKind] = useState<"Phone" | "Camera" | "Browser">();
-  const [offer, setOffer] = useState<{ test: boolean } | null>(null);
+export function AddDevice({
+  id,
+  paired,
+  arriving = false,
+  scan = false,
+}: {
+  id: string;
+  paired: boolean;
+  /** A sensor is sending now. */
+  arriving?: boolean;
+  /** Open on arrival, at the phone's code. */
+  scan?: boolean;
+}) {
+  const [open, setOpen] = useState(scan);
+  const [kind, setKind] = useState<"Phone" | "Camera">("Phone");
+  const [offer, setOffer] = useState<{ test: boolean } | null>();
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -64,7 +76,13 @@ export function AddDevice({ id, paired }: { id: string; paired: boolean }) {
   }, [open, id]);
   function close() {
     setOpen(false);
-    setKind(undefined);
+    setKind("Phone");
+  }
+  // The phone that read the code is sending: show the place, not the code.
+  const [sent, setSent] = useState(arriving);
+  if (sent !== arriving) {
+    setSent(arriving);
+    if (arriving && kind === "Phone") setOpen(false);
   }
   return (
     <>
@@ -84,25 +102,24 @@ export function AddDevice({ id, paired }: { id: string; paired: boolean }) {
               <button aria-pressed={kind === "Phone"} onClick={() => setKind("Phone")}>
                 <Smartphone />
                 Phone
+                {offer?.test && <em className="test-mark">Test</em>}
               </button>
               <button aria-pressed={kind === "Camera"} onClick={() => setKind("Camera")}>
                 <Video />
                 Camera
               </button>
-              {offer && (
-                <button aria-pressed={kind === "Browser"} onClick={() => setKind("Browser")}>
-                  <Globe />
-                  Browser
-                  {offer.test && <em className="test-mark">Test</em>}
-                </button>
-              )}
             </div>
             <button aria-label="Close" title="Close" onClick={close}>
               <X />
             </button>
           </div>
-          {kind === "Phone" && <PairCode placeId={id} large fallback="Unavailable" />}
-          {kind === "Browser" && <BrowserCamera id={id} />}
+          {kind === "Phone" &&
+            offer !== undefined &&
+            (offer ? (
+              <PhoneCode id={id} thisDevice />
+            ) : (
+              <PairCode placeId={id} large fallback="Unavailable" />
+            ))}
           {kind === "Camera" && <Tapo id={id} paired={paired} />}
           {new URLSearchParams(location.search).get("dev") === "1" && <Observations id={id} />}
         </dialog>

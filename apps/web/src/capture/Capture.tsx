@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   CameraOff,
   CloudOff,
@@ -9,20 +9,33 @@ import {
   QrCode,
   Rotate3d,
   RotateCw,
+  Smartphone,
   WifiOff,
   X,
 } from "lucide-react";
 import { bars, missing, type Capabilities, type Need } from "./quality";
-import { takeAccess } from "./access";
-import { FPS, joinPlace, Session } from "./session";
+import { HOME } from "@/scene/home";
+import { legalLinks } from "@/scene/legal";
+import { type Access, handheld, openPlace, takeAccess } from "./access";
+import { connect, FPS, type Joined, joinPlace, type Session } from "./session";
 import { startXr, xrAvailable, type XrScan } from "./xr";
 import { Recorder } from "./record";
 import { matrix, type SeedRow, type Upload, uploadRecording } from "./upload";
+
+const loadAfter = () => import("./AfterScan");
+const AfterScan = lazy(loadAfter);
+const SignInFirst = lazy(() => import("./SignInFirst"));
 
 type Problem = "token" | "missing" | "offline" | "camera" | "idle";
 
 /** Longest one scan: the recording is held in memory until it is stored. */
 const MAX_SCAN_S = 600;
+/** A visitor's: enough for a room, and what one free scan may cost. */
+const MAX_GUEST_S = 180;
+/** How long a moving phone shows what to do. */
+const GUIDE_S = 5;
+/** After Stop the server still has the last seconds to place. */
+const LINGER_MS = 20_000;
 /** A page left open lets go of the place, so nothing keeps running for it. */
 const IDLE_MS = 600_000;
 
@@ -106,10 +119,32 @@ function clock(seconds: number) {
   return `${String(m)}:${String(s).padStart(2, "0")}`;
 }
 
+/** The camera's picture now, small: what the 3D fades in over. */
+function snapshot(video: HTMLVideoElement | null): string {
+  if (!video?.videoWidth) return "";
+  const canvas = document.createElement("canvas");
+  const scale = 480 / Math.max(video.videoWidth, video.videoHeight);
+  canvas.width = Math.round(video.videoWidth * scale);
+  canvas.height = Math.round(video.videoHeight * scale);
+  canvas.getContext("2d")?.drawImage(video, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/jpeg", 0.7);
+}
+
 export function Capture() {
-  // Read once: the key leaves the address.
-  const [access] = useState(takeAccess);
+  // Read once: the key leaves the address. No place yet: this person came to scan their own.
+  const [given] = useState(takeAccess);
+  const [fresh] = useState(() => !given.placeId && location.pathname.startsWith("/scan"));
+  const [access, setAccess] = useState<Access>(given);
   const id = access.placeId;
+  const opening = useRef<Promise<Access> | null>(null);
+  const joining = useRef<Promise<Joined> | null>(null);
+  const [seated, setSeated] = useState(false);
+  const [guest, setGuest] = useState(fresh);
+  // Scan at once and see it afterwards, rather than keep a camera on someone's place.
+  const visit = guest || fresh;
+  // The last picture, once a scan is over and its 3D takes the screen.
+  const [after, setAfter] = useState<string | null>(null);
+  const [wide] = useState(() => fresh && !handheld());
   const video = useRef<HTMLVideoElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
   const session = useRef<Session | null>(null);
@@ -119,9 +154,10 @@ export function Capture() {
   const seeds = useRef<SeedRow[]>([]);
   const unsent = useRef<Upload | null>(null);
   const size = useRef<[number, number]>([0, 0]);
+  const awake = useRef<WakeLockSentinel | null>(null);
   // Share of the finished recording stored: null while none is going up.
   const [sent, setSent] = useState<number | null>(null);
-  const [problem, setProblem] = useState<Problem | null>(id ? null : "missing");
+  const [problem, setProblem] = useState<Problem | null>(id || fresh ? null : "missing");
   const [live, setLive] = useState(false);
   const [test, setTest] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -136,6 +172,7 @@ export function Capture() {
     fps: 0,
   });
 
+  const [camera, setCamera] = useState(false);
   const openCamera = useCallback(async () => {
     try {
       const media = await navigator.mediaDevices.getUserMedia({
@@ -158,33 +195,88 @@ export function Capture() {
         video.current.srcObject = media;
         await video.current.play().catch(() => undefined);
       }
+      setProblem(null);
+      setCamera(true);
+      return true;
     } catch {
       setProblem("camera");
+      return false;
     }
   }, []);
 
+  /** The place, made if there is none yet. Asked again only after a failure. */
+  const open = useCallback(
+    (signal: AbortSignal) =>
+      (opening.current ??= (given.placeId ? Promise.resolve(given) : openPlace(signal)).then(
+        (place) => {
+          setAccess(place);
+          return place;
+        },
+        (reason: unknown) => {
+          opening.current = null;
+          throw reason;
+        },
+      )),
+    [given],
+  );
+  /** This camera's seat in it. */
+  const join = useCallback(
+    (signal: AbortSignal) =>
+      (joining.current ??= open(signal)
+        .then((place) => joinPlace(place, signal))
+        .then(
+          (seat) => {
+            setGuest(seat.guest);
+            setTest(seat.test);
+            setSeated(true);
+            return seat;
+          },
+          (reason: unknown) => {
+            joining.current = null;
+            throw reason;
+          },
+        )),
+    [open],
+  );
+
+  // On a computer the phone does the walking: its scan view opens with the code showing.
+  useEffect(() => {
+    if (!wide) return;
+    const controller = new AbortController();
+    void openPlace(controller.signal)
+      .then((place) => location.replace("/scene.html?scan#" + encodeURIComponent(place.placeId)))
+      .catch((reason: unknown) => {
+        if (!controller.signal.aborted)
+          setProblem((reason as Error).message === "token" ? "token" : "offline");
+      });
+    return () => controller.abort();
+  }, [wide]);
+
   // Camera preview and the live room, as soon as the page opens.
   useEffect(() => {
-    if (!id) return;
+    if (wide || (!given.placeId && !fresh)) return;
     const controller = new AbortController();
+    const { signal } = controller;
     // After the first paint: the preview fills in when the camera answers.
-    void Promise.resolve().then(openCamera);
+    const opened = Promise.resolve().then(openCamera);
     void xrAvailable().then((ok) => setCaps((c) => ({ ...c, position: ok, depth: ok })));
-    void joinPlace(access, controller.signal)
-      .then(async (joined) => {
-        const s = new Session(joined);
-        await s.connect();
-        if (controller.signal.aborted) return void s.close();
-        session.current = s;
-        setTest(joined.test);
-        setLive(true);
-        if (!(await xrAvailable())) s.wantEstimates();
-      })
-      .catch((reason: unknown) => {
-        if (controller.signal.aborted) return;
-        const kind = reason instanceof Error ? reason.message : "";
-        setProblem(kind === "token" || kind === "missing" ? kind : "offline");
-      });
+    void (async () => {
+      // The place is made while the person answers the camera prompt. Whoever says no takes
+      // none of the day's scans.
+      void open(signal).catch(() => undefined);
+      if (fresh && !(await opened)) return;
+      const seat = await join(signal);
+      const s = await connect(seat, signal);
+      if (signal.aborted) return void s.close();
+      session.current = s;
+      setLive(true);
+      if (recorder.current || !(await xrAvailable())) s.wantEstimates();
+      if (recorder.current) s.setLevel("Scan");
+    })().catch((reason: unknown) => {
+      if (signal.aborted || (fresh && joining.current)) return;
+      const kind = reason instanceof Error ? reason.message : "";
+      setProblem(kind === "token" || kind === "missing" ? kind : "offline");
+    });
     const motion = (event: DeviceMotionEvent) => session.current?.motion(event);
     window.addEventListener("devicemotion", motion);
     return () => {
@@ -193,7 +285,7 @@ export function Capture() {
       stream.current?.getTracks().forEach((t) => t.stop());
       void session.current?.close();
     };
-  }, [id, access, openCamera]);
+  }, [given, fresh, wide, open, join, openCamera]);
 
   // Publish the plain camera at FPS whenever WebXR is not driving the frames.
   useEffect(() => {
@@ -234,7 +326,12 @@ export function Capture() {
 
   async function start() {
     const s = session.current;
-    if (!s) return;
+    // A visit starts at once: the recording doesn't need the room.
+    if (!s && !visit) return;
+    void navigator.wakeLock?.request("screen").then(
+      (lock) => (awake.current = lock),
+      () => undefined,
+    );
     // iOS asks for motion only from a tap.
     const ask = (DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> })
       .requestPermission;
@@ -242,7 +339,7 @@ export function Capture() {
       const answer = await ask().catch(() => "denied");
       setCaps((c) => ({ ...c, motion: answer === "granted" }));
     }
-    if (caps.position && overlay.current) {
+    if (s && caps.position && overlay.current) {
       try {
         // The AR session needs the camera to itself.
         stream.current?.getTracks().forEach((t) => t.stop());
@@ -266,7 +363,8 @@ export function Capture() {
         await openCamera();
       }
     }
-    if (!xrScan.current) {
+    if (!xrScan.current && visit) s?.wantEstimates();
+    else if (!xrScan.current && s) {
       const wait = new AbortController();
       setWaiting(wait);
       // Walking before the server can follow loses the start of the live view.
@@ -275,61 +373,78 @@ export function Capture() {
       setWaiting(null);
       if (wait.signal.aborted) return;
     }
-    const media = xrScan.current ? s.canvas.captureStream(FPS) : stream.current;
+    const media = s && xrScan.current ? s.canvas.captureStream(FPS) : stream.current;
     seeds.current = [];
     if (media) recorder.current = Recorder.start(media);
-    s.setLevel("Scan");
+    // Not `s`: the room may have opened while this waited.
+    session.current?.setLevel("Scan");
+    // The page after Stop, so it is there at once.
+    if (visit) void loadAfter().catch(() => undefined);
     setSeconds(0);
     setRecording(true);
   }
 
   async function stop() {
-    session.current?.setLevel("Watch");
+    const s = session.current;
+    s?.setLevel("Watch");
     setRecording(false);
+    void awake.current?.release();
+    const picture = snapshot(video.current);
     const scan = xrScan.current;
     xrScan.current = null;
     if (scan) {
       await scan.end().catch(() => undefined);
-      await openCamera();
+      if (!visit) await openCamera();
     }
     const r = recorder.current;
     recorder.current = null;
-    if (!r) return;
-    const duration = (Date.now() - r.startedAt) / 1000;
-    const blob = await r.stop();
-    const s = session.current;
-    if (!id || !s || !blob.size) return;
-    unsent.current = {
-      access,
-      sensorId: s.joined.sensorId,
-      recording: blob,
-      startedAt: r.startedAt,
-      duration,
-      seeds: seeds.current,
-      width: size.current[0],
-      height: size.current[1],
-      onProgress: setSent,
-    };
-    await send();
+    const duration = r?.elapsed() ?? 0;
+    const blob = await r?.stop();
+    if (r && blob?.size)
+      unsent.current = {
+        access,
+        sensorId: "",
+        recording: blob,
+        startedAt: r.startedAt,
+        duration,
+        seeds: seeds.current,
+        width: size.current[0],
+        height: size.current[1],
+        onProgress: setSent,
+      };
+    if (visit) {
+      stream.current?.getTracks().forEach((t) => t.stop());
+      window.setTimeout(() => void s?.close(), LINGER_MS);
+      setAfter(picture);
+    }
+    await send().catch(() => undefined);
   }
 
   /** Upload the last recording. It stays here until storage has it, so a failure can retry. */
-  async function send() {
-    if (!unsent.current) return;
-    setSent(0);
-    try {
-      await uploadRecording(unsent.current);
-      unsent.current = null;
-      setSent(null);
-    } catch {
-      setSent(-1);
-    }
-  }
+  const sending = useRef<Promise<void> | null>(null);
+  const send = useCallback(
+    () =>
+      (sending.current ??= (async () => {
+        const upload = unsent.current;
+        if (!upload) return;
+        setSent(0);
+        try {
+          const seat = await join(new AbortController().signal);
+          await uploadRecording({ ...upload, sensorId: seat.sensorId });
+          unsent.current = null;
+          setSent(null);
+        } catch (reason) {
+          setSent(-1);
+          throw reason;
+        }
+      })().finally(() => (sending.current = null))),
+    [join],
+  );
 
   const autoStop = useEffectEvent(() => void stop());
   useEffect(() => {
-    if (recording && seconds >= MAX_SCAN_S) autoStop();
-  }, [recording, seconds]);
+    if (recording && seconds >= (guest ? MAX_GUEST_S : MAX_SCAN_S)) autoStop();
+  }, [recording, seconds, guest]);
 
   // Not while there is anything still to finish.
   const busy = recording || waiting !== null || sent !== null;
@@ -344,7 +459,20 @@ export function Capture() {
     return () => window.clearTimeout(timer);
   }, [live, busy]);
 
-  const back = "scene.html" + (id ? "#" + encodeURIComponent(id) : "");
+  const back = guest ? HOME : "scene.html" + (id ? "#" + encodeURIComponent(id) : "");
+  if (wide && !problem) return <div className="cap-problem" role="status" aria-label="Opening" />;
+  if (fresh && problem === "token")
+    return (
+      <Suspense>
+        <SignInFirst />
+      </Suspense>
+    );
+  if (after !== null)
+    return (
+      <Suspense fallback={<div className="cap">{after && <img src={after} alt="" />}</div>}>
+        <AfterScan access={access} guest={guest} still={after} sent={sent} finish={send} />
+      </Suspense>
+    );
   if (problem === "idle")
     return (
       <div className="cap-problem">
@@ -371,11 +499,13 @@ export function Capture() {
     );
 
   return (
-    <div className="cap" ref={overlay}>
+    <div className="cap" ref={overlay} data-recording={recording || undefined}>
       <video ref={video} playsInline muted autoPlay aria-label="Camera" />
       {problem === "camera" ? (
         <div className="cap-problem">
           <CameraOff />
+          <span>Allow the camera to scan</span>
+          <button onClick={() => location.reload()}>Try again</button>
         </div>
       ) : null}
       <a className="cap-close" href={back} aria-label="Close">
@@ -389,7 +519,7 @@ export function Capture() {
         className={"cap-record" + (recording ? " on" : waiting ? " waiting" : "")}
         aria-label={recording ? "Stop" : waiting ? "Getting ready. Cancel" : "Use this camera"}
         aria-busy={waiting !== null}
-        disabled={!live || sent !== null}
+        disabled={(visit ? !camera || !seated : !live) || sent !== null}
         onClick={() => {
           if (waiting) waiting.abort();
           else void (recording ? stop() : start());
@@ -397,6 +527,26 @@ export function Capture() {
       >
         <span />
       </button>
+      {visit && !recording && camera ? (
+        <p className="cap-legal">
+          By scanning you accept the{" "}
+          {legalLinks()
+            .filter((link) => link.label !== "Report")
+            .map((link, i) => (
+              <span key={link.label}>
+                {i ? " and " : ""}
+                <a href={link.href} target="_blank" rel="noopener noreferrer">
+                  {link.label}
+                </a>
+              </span>
+            ))}
+        </p>
+      ) : null}
+      {visit && recording && seconds < GUIDE_S ? (
+        <div className="cap-guide" role="img" aria-label="Walk slowly around the space">
+          <Smartphone />
+        </div>
+      ) : null}
     </div>
   );
 }

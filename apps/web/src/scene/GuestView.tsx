@@ -1,0 +1,304 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Check, CloudOff, Focus, LoaderCircle, Smartphone, X } from "lucide-react";
+import { join, type Sensor } from "./room";
+import { accountHeaders, SceneError, type Failure } from "./api";
+import { eye, framing } from "./framing";
+import { claimGuest, forgetGuest, keepGuest, type Guest } from "./guest";
+import { PhoneCode } from "./PhoneCode";
+import { SignIn } from "./SignIn";
+import { Busy } from "./Status";
+import type { Snapshot } from "./store";
+import { defaults, show } from "./views";
+import { HOME } from "./home";
+import "./scene.css";
+import "./index.css";
+import "./guest.css";
+
+type Room = ReturnType<typeof join>;
+
+/** The recording going up from this phone, when it is the one that scanned. */
+export interface Sending {
+  /** Share stored, 1 when done, below 0 when it stopped. */
+  fraction: number;
+  /** Resolves once everything is stored, trying again if it had stopped. */
+  finish: () => Promise<void>;
+}
+
+const SWAY_MS = 90_000;
+
+const signedIn = () => "Authorization" in accountHeaders();
+const placeUrl = (id: string) => "/scene.html#" + encodeURIComponent(id);
+
+function refused(reason: unknown): string {
+  return reason instanceof SceneError && reason.status === 429
+    ? "Your account is full. Delete a place to save this one."
+    : "Couldn't save. Try again.";
+}
+
+/** Ring that fills as the recording is stored. */
+function Ring({ sending }: { sending: Sending }) {
+  if (sending.fraction < 0)
+    return (
+      <button aria-label="Upload stopped. Try again" onClick={() => void sending.finish()}>
+        <CloudOff />
+      </button>
+    );
+  if (sending.fraction >= 1) return null;
+  const pct = Math.round(sending.fraction * 100);
+  return (
+    <span className="guest-ring" role="progressbar" aria-valuenow={pct} aria-label="Uploading">
+      <svg viewBox="0 0 36 36">
+        <circle cx="18" cy="18" r="15" />
+        <circle
+          cx="18"
+          cy="18"
+          r="15"
+          className="on"
+          pathLength={100}
+          strokeDasharray={`${String(pct)} 100`}
+        />
+      </svg>
+    </span>
+  );
+}
+
+/** A scan as it stands, full screen, and the one thing to do next: save it.
+ *
+ * Shown to a visitor on the phone that scanned (over its last picture until the 3D arrives)
+ * and on the computer showing the code. `guest` null is someone's own place, right after
+ * their scan: there is nothing to save, only to open.
+ */
+export default function GuestView({
+  initial,
+  guest,
+  still,
+  sending,
+  onFailure,
+}: {
+  initial: Snapshot;
+  guest: Guest | null;
+  still?: string | undefined;
+  sending?: Sending | undefined;
+  onFailure: (failure: Failure) => void;
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState<Room | null>(null);
+  const [sensors, setSensors] = useState<Sensor[]>([]);
+  const [scene, setScene] = useState(initial.scene);
+  const [status, setStatus] = useState("Connecting");
+  const [shown, setShown] = useState(false);
+  const [step, setStep] = useState<"look" | "sign" | "saving">(
+    guest?.save && signedIn() ? "saving" : "look",
+  );
+  const [error, setError] = useState("");
+  const id = initial.scene.id;
+  const scanned = still !== undefined;
+  const [code, setCode] = useState(!scanned && !initial.scene.version);
+
+  useEffect(() => {
+    if (!host.current) return;
+    const session = join(
+      host.current,
+      initial,
+      (_name, list, state, head) => {
+        setScene(head);
+        setSensors(list);
+        setStatus(state);
+        // One photo laid on its depth is already something to look at.
+        setShown(
+          session.state.store
+            .getState()
+            .elements.some((e) => e.layer === "photo" || e.layer === "mesh"),
+        );
+      },
+      onFailure,
+    );
+    setRoom(session);
+    session.view.cutaway(false);
+    show(session, defaults);
+    return () => session.dispose();
+  }, [initial, onFailure]);
+
+  // Hold the whole scan in view and sway round it, until someone takes hold of it.
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    const box = host.current;
+    if (!room || !shown || held || !box) return;
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const started = performance.now();
+    let view = null as ReturnType<typeof framing>;
+    let read = -Infinity;
+    let frame = 0;
+    const step = (now: number) => {
+      if (now - read > 1000) {
+        read = now;
+        const found = framing(
+          room.state.store.getState().elements,
+          box.clientWidth / box.clientHeight,
+        );
+        // Ease to a scan that is still growing rather than jump.
+        view =
+          view && found
+            ? {
+                target: found.target.map(
+                  (v, i) => v * 0.3 + (view?.target[i] ?? v) * 0.7,
+                ) as typeof found.target,
+                distance: found.distance * 0.3 + view.distance * 0.7,
+                azimuth: view.azimuth,
+              }
+            : found;
+      }
+      const turn = still ? 0.35 : 0.6 * Math.sin((now - started) / 3500 + 0.6);
+      if (view) room.view.look(eye(view, turn), view.target);
+      // Not for ever: every frame costs a phone's battery.
+      if (now - started < SWAY_MS) frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  }, [room, shown, held]);
+
+  const arriving = sensors.some((s) => s.fresh);
+  // The phone found its way here: the code has done its work.
+  const joined = sensors.length > 0;
+  const showCode = code && !joined;
+
+  const finish = sending?.finish;
+  const save = useCallback(async () => {
+    if (!guest) return;
+    setStep("saving");
+    setError("");
+    try {
+      await finish?.();
+      await claimGuest(guest);
+    } catch (reason) {
+      // Already saved, from the other screen: it opens for whoever is signed in.
+      const gone = reason instanceof SceneError && [401, 403, 404].includes(reason.status);
+      if (!gone) {
+        setError(refused(reason));
+        setStep("look");
+        return;
+      }
+      forgetGuest();
+    }
+    if (location.pathname.startsWith("/scene")) location.reload();
+    else location.replace(placeUrl(id));
+  }, [guest, finish, id]);
+
+  // Back from Google, signed in.
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (resumed.current || !guest?.save || !signedIn()) return;
+    resumed.current = true;
+    void Promise.resolve().then(save);
+  }, [guest, save]);
+
+  /** Before leaving for Google: everything stored, and an address to come back to. */
+  const leave = useCallback(async () => {
+    if (!guest) return;
+    await finish?.();
+    keepGuest({ ...guest, save: true });
+    history.replaceState(null, "", placeUrl(id));
+  }, [guest, finish, id]);
+
+  const saveable = guest && (scanned || ((shown || !!scene.scanId) && !arriving));
+  return (
+    <div className="guest">
+      {still && !shown && <img className="guest-still" src={still} alt="" />}
+      <div
+        className="stage"
+        ref={host}
+        data-shown={shown || undefined}
+        onPointerDown={() => setHeld(true)}
+        onWheel={() => setHeld(true)}
+      />
+      <div className="guest-top">
+        <a className="guest-round" href={HOME} aria-label="Close" title="Close">
+          <X />
+        </a>
+        {arriving && !scanned && (
+          <span className="guest-live">
+            <i className="red" />
+            Live
+          </span>
+        )}
+        <span className="guest-gap" />
+        {sending && <Ring sending={sending} />}
+        {shown && held && (
+          <button
+            className="guest-round"
+            aria-label="See it all"
+            title="See it all"
+            onClick={() => setHeld(false)}
+          >
+            <Focus />
+          </button>
+        )}
+      </div>
+      {!shown && !showCode && (scanned || status !== "Online" || arriving) && (
+        <Busy label="Building your scan" />
+      )}
+      {showCode && (
+        <section className="guest-code" aria-label="Phone">
+          <h1>Scan with your phone</h1>
+          <PhoneCode id={id} />
+        </section>
+      )}
+      <div className="guest-bottom">
+        {error && <p role="alert">{error}</p>}
+        {!guest ? (
+          <button
+            className="guest-main"
+            disabled={!!sending && sending.fraction < 1}
+            onClick={() => location.assign(placeUrl(id))}
+          >
+            <Check />
+            Open scan
+          </button>
+        ) : saveable ? (
+          <>
+            <button
+              className="guest-main"
+              disabled={step === "saving"}
+              aria-busy={step === "saving"}
+              onClick={() => (signedIn() ? void save() : setStep("sign"))}
+            >
+              {step === "saving" && <LoaderCircle className="spin" aria-hidden />}
+              Save and get the detailed scan
+            </button>
+            {scanned && step !== "saving" && (
+              <a className="guest-again" href="/scan">
+                Scan again
+              </a>
+            )}
+          </>
+        ) : !showCode && !joined ? (
+          <button className="guest-main" onClick={() => setCode(true)}>
+            <Smartphone />
+            Scan with phone
+          </button>
+        ) : null}
+      </div>
+      {step === "sign" && (
+        <div className="guest-sign" role="dialog" aria-label="Save your scan">
+          <button
+            className="guest-round"
+            aria-label="Back"
+            title="Back"
+            onClick={() => setStep("look")}
+          >
+            <X />
+          </button>
+          <div className="scene-browser">
+            <SignIn
+              title="Save your scan"
+              before={leave}
+              retry={() => {
+                if (signedIn()) void save();
+              }}
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

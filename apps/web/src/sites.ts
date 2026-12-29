@@ -1,8 +1,8 @@
 /**
  * Which pages each website carries. One code base, two sites on one Pages project:
  *
- * - `app`, https://twin-web-f57.pages.dev: places, their Scan and Simulator views, the browser
- *   camera, the report form and the legal pages. Its root is the list of places.
+ * - `app`, https://twin-web-f57.pages.dev: places, their Scan and Simulator views, scanning
+ *   from a browser (`scan`, and `camera`, its earlier address), the report form and the legal pages. Its root is the list of places.
  * - `globe`, https://globe.twin-web-f57.pages.dev (the Pages branch `globe`): the earlier globe,
  *   its scan gallery, phone upload page, data console, Worlds and landing page.
  *
@@ -25,7 +25,7 @@ export const SITE_PAGES: Record<Site, readonly string[]> = {
   // globe-embed is the iPhone app's own globe component, not a page anyone browses to. It
   // stays here because installed builds load it from this origin and refuse any other
   // (apps/ios/Modules/Globe/Sources/Globe/GlobeOrigin.swift).
-  app: ["scene", "camera", "report", "globe-embed"],
+  app: ["scene", "scan", "camera", "report", "globe-embed"],
   globe: ["index", "view", "upload", "admin", "worlds", "landing", "finder"],
 };
 

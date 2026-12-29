@@ -281,6 +281,8 @@ export default defineConfig({
             scene: resolve(import.meta.dirname, "scene.html"),
             // A browser's own camera streaming into a place: no three.js, no CesiumJS.
             camera: resolve(import.meta.dirname, "camera.html"),
+            // The same page, open to anyone: "Scan your space" and every QR code lead here.
+            scan: resolve(import.meta.dirname, "scan.html"),
             // A separate neural-world product on the same host, with no globe dependency.
             worlds: resolve(import.meta.dirname, "worlds.html"),
             // The landing page: the fleet, its use cases and the request form. Its scenes are

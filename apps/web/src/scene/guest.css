@@ -1,0 +1,170 @@
+/* A visitor's scan: the 3D, edge to edge, with one thing to do. */
+.guest {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 48% 52%, #232d39, #10151c 74%);
+}
+.guest .stage {
+  opacity: 0;
+  transition: opacity 0.8s ease;
+}
+.guest .stage[data-shown] {
+  opacity: 1;
+}
+.guest-still {
+  position: absolute;
+  inset: -24px;
+  width: calc(100% + 48px);
+  height: calc(100% + 48px);
+  object-fit: cover;
+  filter: blur(14px) brightness(0.55);
+}
+.guest-top {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 14px);
+  left: 14px;
+  right: 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+}
+.guest-top > :is(a, button, span) {
+  pointer-events: auto;
+}
+.guest-top > .guest-gap {
+  flex: 1;
+  pointer-events: none;
+}
+.guest-round,
+.guest-top > button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 22px;
+  background: rgb(10 13 18 / 60%);
+  color: #fff;
+}
+.guest-live {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 14px;
+  border-radius: 16px;
+  background: rgb(10 13 18 / 60%);
+  font-weight: 600;
+}
+.guest-ring {
+  width: 44px;
+  height: 44px;
+  padding: 6px;
+  border-radius: 22px;
+  background: rgb(10 13 18 / 60%);
+}
+.guest-ring svg {
+  display: block;
+  width: 32px;
+  height: 32px;
+  transform: rotate(-90deg);
+}
+.guest-ring circle {
+  fill: none;
+  stroke: rgb(255 255 255 / 25%);
+  stroke-width: 4;
+}
+.guest-ring circle.on {
+  stroke: #fff;
+  transition: stroke-dasharray 0.3s linear;
+}
+.guest-bottom {
+  position: absolute;
+  right: 0;
+  bottom: calc(env(safe-area-inset-bottom) + 24px);
+  left: 0;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 0 20px;
+  pointer-events: none;
+}
+.guest-bottom > * {
+  pointer-events: auto;
+}
+.guest-bottom p {
+  margin: 0;
+  color: #ffb4b0;
+  font-size: 15px;
+}
+.guest-main {
+  justify-content: center;
+  width: min(100%, 380px);
+  min-height: 56px;
+  border-radius: 16px;
+  background: var(--blue);
+  color: #fff;
+  font-size: 17px;
+}
+.guest-main:hover {
+  background: #064fdc;
+}
+.guest-main:disabled {
+  cursor: default;
+  opacity: 0.75;
+}
+.guest-again {
+  min-height: 44px;
+  color: #fff;
+  font-size: 15px;
+}
+.guest-code {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+}
+.guest-code h1 {
+  margin-bottom: 14px;
+  font-size: 26px;
+  text-align: center;
+}
+.guest-code .pair-code {
+  gap: 20px;
+}
+.guest-code .pair-code.large .pair-qr {
+  width: min(340px, 80vw);
+  padding: 16px;
+  border-radius: 24px;
+}
+.guest-code .pair-meta code {
+  color: #9ca6b5;
+}
+.guest-sign {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  background: rgb(12 15 20 / 82%);
+  backdrop-filter: blur(18px);
+  animation: guest-in 0.25s ease;
+}
+.guest-sign > .guest-round {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 14px);
+  left: 14px;
+}
+@keyframes guest-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .guest-sign {
+    animation: none;
+  }
+  .guest .stage {
+    transition: none;
+  }
+}

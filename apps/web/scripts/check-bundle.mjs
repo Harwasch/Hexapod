@@ -57,6 +57,7 @@ export const CESIUM_FREE_PAGES = [
   "view.html",
   "scene.html",
   "camera.html",
+  "scan.html",
   "worlds.html",
   "landing.html",
   "report.html",

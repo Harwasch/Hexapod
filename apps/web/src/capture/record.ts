@@ -38,6 +38,11 @@ export class Recorder {
     }
   }
 
+  /** Seconds since it began. */
+  elapsed(): number {
+    return (Date.now() - this.startedAt) / 1000;
+  }
+
   stop(): Promise<Blob> {
     return new Promise((resolve) => {
       const done = () => resolve(new Blob(this.chunks, { type: this.recorder.mimeType }));
