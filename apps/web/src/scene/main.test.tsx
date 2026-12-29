@@ -181,6 +181,8 @@ test("loading and empty states are icons, never blank", async () => {
   render(<App />);
   await screen.findByRole("heading", { name: scene.name });
   expect(screen.getByRole("status", { name: "Connecting" })).toBeVisible();
+  // The room is joined in an effect, which can run after the heading shows.
+  await waitFor(() => expect(join).toHaveBeenCalled());
   const update = vi.mocked(join).mock.calls.at(-1)![2];
   act(() => update(scene.name, [], "Offline", scene));
   expect(screen.getByLabelText("Offline")).toBeVisible();
