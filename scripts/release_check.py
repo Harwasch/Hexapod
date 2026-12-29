@@ -31,7 +31,7 @@ from collections import Counter
 
 PLACE_READS = ("", "/snapshot", "/lod", "/sensors", "/activity", "/versions")
 WEB = "https://twin-web-f57.pages.dev"
-PAGES = ("/", "/scene", "/camera", "/report", "/privacy", "/terms", "/signed-in", "/globe-embed")
+PAGES = ("/", "/scene", "/scan", "/camera", "/report", "/privacy", "/terms", "/signed-in", "/globe-embed")
 # The earlier globe app's own address and pages (apps/web/src/sites.ts).
 GLOBE = "https://globe.twin-web-f57.pages.dev"
 MOVED = ("/view", "/upload", "/admin", "/worlds", "/landing", "/finder")

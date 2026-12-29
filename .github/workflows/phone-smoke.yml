@@ -8,9 +8,9 @@ on:
         type: string
         default: ""
       check:
-        description: "upload = phone key smoke (writes a test upload); before/access = read-only release check; web = public pages; sim = robot physics of each place; models = every finished model downloads whole; requests = recent API requests, routes and statuses only; unfinished = what storage holds of unfinished uploads"
+        description: "upload = phone key smoke (writes a test upload); before/access = read-only release check; web = public pages; sim = robot physics of each place; models = every finished model downloads whole; requests = recent API requests, routes and statuses only; unfinished = what storage holds of unfinished uploads; guest = a visitor's scan at /scan in a real browser with a made-up camera (uses one of the day's visitor scans)"
         type: choice
-        options: [upload, before, access, web, sim, models, requests, unfinished]
+        options: [upload, before, access, web, sim, models, requests, unfinished, guest]
         default: upload
 
 permissions:
@@ -42,8 +42,29 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           BUCKET: ${{ vars.R2_BUCKET || 'twin-assets' }}
         run: python3 scripts/unfinished_uploads.py "$BUCKET"
+      - name: A visitor's scan
+        if: inputs.check == 'guest'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq ffmpeg >/dev/null
+          # A slow pan over a picture of a workshop: 60 s, 30 frames a second.
+          ffmpeg -v error -loop 1 -i apps/home/models/poster.webp -t 60 -r 30 -vf \
+            "crop=800:450:400+120*sin(t/5):250+80*sin(t/9),eq=brightness=0.12,scale=1280:720" -q:v 4 "$RUNNER_TEMP/room.mjpeg"
+          npm install --silent --no-save --prefix scripts playwright@1.63.0
+          npx --prefix scripts playwright install --with-deps chromium >/dev/null
+          node scripts/guest_scan_check.mjs https://twin-web-f57.pages.dev \
+            "$RUNNER_TEMP/room.mjpeg" "$RUNNER_TEMP/pictures" | tee -a "$GITHUB_STEP_SUMMARY"
+      # Made-up pictures only, of a scan that nobody owns and that is erased within a day.
+      - name: Keep the pictures
+        if: always() && inputs.check == 'guest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: guest-scan
+          path: ${{ runner.temp }}/pictures
+          retention-days: 3
+          if-no-files-found: ignore
       - name: Phone upload, Ask and scope refusals
-        if: inputs.check != 'requests' && inputs.check != 'unfinished'
+        if: ${{ !contains(fromJSON('["requests","unfinished","guest"]'), inputs.check) }}
         env:
           PHONE_API_TOKEN: ${{ secrets.PHONE_API_TOKEN }}
           API_WRITE_TOKEN: ${{ inputs.check != 'upload' && secrets.API_WRITE_TOKEN || '' }}
