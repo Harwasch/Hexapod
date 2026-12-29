@@ -99,5 +99,40 @@ lens limits, patch and day/night checks. Require a monotone radial map,
 at least 16 supporting patches in each of two phone views separated by
 at least 30 cm, a final update within 0.3 cm and 0.05 degrees and three
 local position standard deviations within 2 cm. Local uncertainty omits
-systematic scan errors. The worker indexes 12 new versions per tick, waits
-for index completion and caches up to 36 full Tapo references per place.
+systematic scan errors.
+
+## Stationary cameras and CPU
+
+The placement worker belongs to one scene. It indexes up to 12 new phone
+photo revisions per tick and waits for indexing to finish before retrieving
+Tapo views. Each immutable revision gets one ORB description. Only shortlisted
+photos need SIFT. Standard and wide cameras share keypoints and descriptors,
+with depth support and patch geometry cached separately for each mask.
+The in-memory cache keeps at most 8 MiB of pending T2KF data and 36 full
+views. Evicted views retain compact features and can reload grayscale
+texture from the existing preview. Compact data grows with the number of
+active revisions. Removed versions are purged and an empty roster of mounts
+releases the cache. No local disk cache is used.
+
+An unchanged failed view retries after 60, 120, 240, 480 and then 900 s.
+The normal four-second worker tick still checks scan metadata and burst
+motion. The worker skips fusion, retrieval, matching and refinement while
+waiting. New or removed phone keyframes clear the delay. A changed burst
+uses the existing thumbnail motion test, so a gap by itself does not
+reset the delay. Camera mode, explicit lens and mount changes are handled
+per sensor. Successful placement clears its failure history. The separate
+one-minute report limit also applies to immediate retries.
+
+To measure the stationary case, run sim/place_cost.py with the tested
+tools/live directory on PYTHONPATH and the development desk inputs in the
+cache. The runner feeds the three distinct desk queries against one scan,
+using repeated burst means between the original endpoints. In-memory
+responses replace all networking. It runs the actual placement tick,
+including scan lookup, reference preparation, burst fusion, solving,
+history suppression and draining the diagnostic queue. It advances only
+the four-second sleep on a virtual clock. Input delivery, video decoding,
+continuous frame ingestion and other scene services are outside the timer.
+It checks that the cameras stay lost and prints aggregate counts and costs.
+Use --seconds to set the duration. The optional --warm excludes one
+initialization tick to continue a steady release interval. Never use
+--warm to reset a backoff series.

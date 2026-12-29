@@ -1,7 +1,8 @@
 # Fixed camera placement results
 
-The split, scoring, thresholds and worker selection were frozen in 284d3c501
-before scoring. See [inputs and protocol](placement.md). The reference
+The split, scoring, thresholds and worker selection were frozen in c674a6d0e
+before scoring (rebuilt as 284d3c501). These accuracy results predate the
+rebase, feature cache and retry changes. No second accuracy pass was run. See [inputs and protocol](placement.md). The reference
 run used the actual cf8703209 automatic and adjustment modules. One pass
 per method, with three isolated lanes under heavy on the four-core quota.
 Each process had a single assigned core, one OpenCV and BLAS thread, and
@@ -86,3 +87,48 @@ a small check on false acceptance. All six real-image positives were also
 rejected by the selected worker. The three room queries stopped at sparse
 geometry and the three plant queries at patch geometry. No claim of a
 successful placement on a real Tapo camera follows from these results.
+
+## Follow-up CPU replay after the rebase
+
+The accuracy table above is unchanged. The CPU experiment uses only the
+three **development** desk cameras against a shared 19-photo scan. The
+release here is 61807d5aa with the one-minute report limit. All three
+cameras stayed uncertain. Each scheduled placement tick was executed.
+Only the four-second sleeps were skipped. See [the protocol](placement.md).
+
+| One simulated hour with three cameras | Release | Cached worker with backoff |
+| ------------------------------------- | ------: | -------------------------: |
+| Placement ticks                       |     552 |                        896 |
+| Attempts                              |    1647 |                         21 |
+| Active CPU seconds per attempt        |   0.864 |                      0.863 |
+| Total placement CPU seconds           | 1422.68 |                      18.27 |
+| Peak process RSS, MiB                 |  268.40 |                     249.24 |
+| Retained scan buffers, MiB            |   10.31 |                      18.01 |
+| Phone preview reads                   |      12 |                         19 |
+
+CPU time is process time including worker threads. Divide the sum for
+ticks with attempts by the number of attempted solves for the per-attempt
+value. The hourly total also includes ticks without attempts (0.146 CPU
+seconds on the new worker). The 98.7% saving comes primarily from waiting
+between attempts. The full scan index costs seven more initial preview
+reads. Metadata polling stays on the four-second loop after each tick.
+Shorter ticks mean more metadata polls. The replay uses in-memory replies,
+so these costs exclude the API, networking and video ingestion.
+
+Each process ran under heavy on one assigned CPU with a 1280 MiB
+address-space limit, single-threaded OpenCV and BLAS, and two allocator
+arenas. Three concurrent release processes fit within the four-core,
+4 GiB scene-services budget. A first attempt with longer release intervals
+hit an OpenCV allocation failure under that per-process limit. The table
+sums twelve measured 300 s intervals, one cold and eleven prewarmed.
+Each stops after the tick crossing its deadline. The release peak is
+the largest interval RSS. A continuous release hour could peak higher.
+The cached worker ran one uninterrupted 3600 s replay to preserve its
+backoff history. These measurements describe stationary failures only.
+Frequent changes can cause more solves. Scan cache sizes count retained
+array and byte buffers, excluding Python object overhead.
+
+Additional development checks found identical points, descriptors and
+patches in 358 preparations across 179 photos and both depth masks.
+Four worker calibration writes matched the previous integrated solver
+byte for byte. No held-out accuracy cases were run again.
