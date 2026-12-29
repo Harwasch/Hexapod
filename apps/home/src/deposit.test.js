@@ -27,6 +27,14 @@ describe("the drone scan deposit", () => {
     expect(await onRequestGet({ env }).json()).toEqual({ key: "pk_test_x" });
   });
 
+  it("takes no real money yet", async () => {
+    const live = { STRIPE_PUBLISHABLE_KEY: "pk_live_x", STRIPE_SECRET_KEY: "sk_live_x" };
+    const f = stripe(200, {});
+    expect(await onRequestGet({ env: live }).json()).toEqual({ key: null });
+    expect((await ask({ email: "a@b.co" }, "https://home.example", live)).status).toBe(503);
+    expect(f).not.toHaveBeenCalled();
+  });
+
   it("charges its own price, whatever the page asks", async () => {
     const f = stripe(200, { client_secret: "cs", id: "pi" });
     const r = await ask({ email: "a@b.co", amount: 1 });

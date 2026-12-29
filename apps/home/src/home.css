@@ -198,18 +198,24 @@ nav {
 #reel {
   flex: 1;
   min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
+  overflow: hidden;
+  overflow: clip;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
   -webkit-mask-image: linear-gradient(90deg, #0000, #000 22%, #000 78%, #0000);
   mask-image: linear-gradient(90deg, #0000, #000 22%, #000 78%, #0000);
 }
-#reel::-webkit-scrollbar {
-  display: none;
-}
 #reel .row {
-  flex-wrap: nowrap;
-  width: max-content;
-  padding: 0 50%;
+  height: 44px;
+}
+#reel button {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+#reel i {
+  transition: none;
 }
 .go {
   flex: none;
@@ -233,10 +239,6 @@ nav {
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-.go:disabled {
-  opacity: 0.25;
-  color: var(--mute);
 }
 .hero {
   display: flex;
@@ -648,14 +650,9 @@ h2 .soon {
 }
 #wires path {
   fill: none;
-  stroke: #234a48;
+  stroke: #2b5855;
   stroke-width: 1.5;
-}
-#wires circle {
-  fill: #3a7a76;
-}
-#wires .pin {
-  fill: var(--live);
+  stroke-linecap: round;
 }
 #wires .pulse {
   stroke: var(--live);
@@ -684,6 +681,7 @@ h2 .soon {
   display: block;
 }
 .kinds .node canvas {
+  position: relative; /* over the threads */
   pointer-events: auto;
 }
 .node b {
