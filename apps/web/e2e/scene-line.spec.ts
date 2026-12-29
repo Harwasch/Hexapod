@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { shot } from "./clarityFixture";
+import { place, shot } from "./clarityFixture";
 import { days } from "./lineFixture";
 import { seekTo } from "./timelineAxis";
 
@@ -53,6 +53,17 @@ for (const [name, width, tall] of [
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
     },
   );
+
+test("one phone's line fits the window: the page never scrolls", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 800 });
+  const { state } = await place(page, { stopped: true });
+  await page.goto("/scene.html#" + (state.scene as { id: string }).id);
+  await expect(track(page)).toHaveAttribute("data-lanes", "1");
+  const over = () => page.evaluate(() => document.documentElement.scrollHeight - innerHeight);
+  expect(await over()).toBe(0);
+  const dock = (await page.locator(".line-dock").boundingBox())!;
+  expect(dock.y + dock.height).toBeLessThanOrEqual(800);
+});
 
 test("dragging the handle looks back without opening the line", async ({ page }) => {
   await open(page, 1440, 850);
