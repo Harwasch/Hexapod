@@ -1,0 +1,352 @@
+{
+  "$comment": "Atlas v2 atlasGenerate request and reachable schemas, annotations removed. Asset and cancellation bodies follow the Assets and Operations guide examples.",
+  "$ref": "#/$defs/AtlasGenerateRequest",
+  "$defs": {
+    "TaskAsset": {
+      "properties": {
+        "assetId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base64": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "CoordinateFrame": {
+      "properties": {
+        "position": {
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "type": "array",
+          "maxItems": 3,
+          "minItems": 3,
+          "items": {
+            "type": "number"
+          }
+        },
+        "quaternion": {
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "type": "array",
+          "maxItems": 4,
+          "minItems": 4,
+          "items": {
+            "type": "number"
+          }
+        },
+        "coordinateSystem": {
+          "type": "string",
+          "enum": ["rub", "rdf"]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": ["position", "quaternion"]
+    },
+    "PinholeCameraIntrinsics": {
+      "properties": {
+        "fx": {
+          "type": "number"
+        },
+        "fy": {
+          "type": "number"
+        },
+        "cx": {
+          "type": "number"
+        },
+        "cy": {
+          "type": "number"
+        },
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": ["fx", "fy", "cx", "cy", "width", "height"]
+    },
+    "PinholeCamera": {
+      "properties": {
+        "extrinsics": {
+          "$ref": "#/$defs/CoordinateFrame"
+        },
+        "intrinsics": {
+          "$ref": "#/$defs/PinholeCameraIntrinsics"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": ["extrinsics", "intrinsics"]
+    },
+    "LogDepthBufferAsset": {
+      "properties": {
+        "confidenceAsset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskAsset"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "logDepthAsset": {
+          "$ref": "#/$defs/TaskAsset"
+        },
+        "zMin": {
+          "type": "number"
+        },
+        "zMax": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": ["logDepthAsset", "zMin", "zMax"]
+    },
+    "LinearDepthBufferAsset": {
+      "properties": {
+        "confidenceAsset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskAsset"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "depthAsset": {
+          "$ref": "#/$defs/TaskAsset"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": ["depthAsset"]
+    },
+    "PosedRGBDAsset": {
+      "properties": {
+        "imageAsset": {
+          "$ref": "#/$defs/TaskAsset"
+        },
+        "maskAsset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskAsset"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "camera": {
+          "$ref": "#/$defs/PinholeCamera"
+        },
+        "depth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LogDepthBufferAsset"
+            },
+            {
+              "$ref": "#/$defs/LinearDepthBufferAsset"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": ["imageAsset", "camera", "depth"]
+    },
+    "AtlasGenerateModelParameters": {
+      "properties": {
+        "seed": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "numSteps": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "AtlasGenerateRequest": {
+      "properties": {
+        "webhookUrl": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 2048
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "purgeContentOnOperationCompletion": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base64Outputs": {
+          "type": "boolean"
+        },
+        "contextFrames": {
+          "items": {
+            "$ref": "#/$defs/PosedRGBDAsset"
+          },
+          "type": "array",
+          "minItems": 1
+        },
+        "targetCameras": {
+          "items": {
+            "$ref": "#/$defs/PinholeCamera"
+          },
+          "type": "array",
+          "minItems": 1
+        },
+        "prompt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enhancePrompt": {
+          "type": "boolean"
+        },
+        "returnDepth": {
+          "type": "boolean"
+        },
+        "modelParameters": {
+          "$ref": "#/$defs/AtlasGenerateModelParameters"
+        }
+      },
+      "type": "object",
+      "required": ["contextFrames", "targetCameras"]
+    },
+    "Create": {
+      "type": "object",
+      "properties": {
+        "asset": {
+          "type": "object",
+          "properties": {
+            "displayName": {
+              "type": "string"
+            }
+          },
+          "required": ["displayName"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["asset"],
+      "additionalProperties": false
+    },
+    "CreateUploadUrl": {
+      "type": "object",
+      "properties": {
+        "contentType": {
+          "const": "image/png"
+        },
+        "contentLength": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": ["contentType", "contentLength"],
+      "additionalProperties": false
+    },
+    "CompleteUpload": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "Cancel": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": ["requestId", "reason"],
+      "additionalProperties": false
+    }
+  }
+}

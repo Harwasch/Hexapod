@@ -1,0 +1,508 @@
+import asyncio
+import io
+import json
+import traceback
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import aiohttp
+import numpy as np
+import pytest
+from aiohttp import web
+from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
+from jsonschema.exceptions import ValidationError  # type: ignore[import-untyped]
+from PIL import Image
+from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
+
+from draw import atlas
+from draw.atlas import Atlas, AtlasError, decode_depth, encode_depth
+from draw.contract import TARGET, Adapter, Camera, ContextPhoto, DrawBundle, DrawError
+
+SCHEMA = json.loads((Path(__file__).parent / "fixtures/atlas.json").read_text())
+API = "api.atlas.worldlabs.ai"
+STORE = "https://files.invalid"
+JOB = uuid4()
+CAPTURED = 1730000000123
+SECRET = uuid4().hex
+TARGET_CAMERA = Camera.from_pose7(
+    [2, 3, 4, 0, 0, 0, 1], width=1280, height=720, fx=800, fy=760, cx=639, cy=365
+)
+
+
+def adapter(seconds=30) -> Atlas:
+    return Atlas(JOB, datetime.now(UTC) + timedelta(seconds=seconds))
+
+
+def scene() -> DrawBundle:
+    pose = np.eye(4)
+    pose[:3, :3] = Rotation.from_euler("xyz", [2.9, -0.4, 0.3]).as_matrix()
+    pose[:3, 3] = [-2, 0.5, 4]
+    camera = Camera(64, 48, 55, 61, 31, 26, pose)
+    y, x = np.indices((48, 64))
+    z = (2 / (1 + (x + 0.5 - 31) / 80 + (y + 0.5 - 26) / 140)).astype(np.float32)
+    z[0, 0] = 0
+    rgb = np.stack([x, y, x + y], -1).astype(np.uint8)
+    photo = ContextPhoto(rgb, camera, z, "live", "private-source", CAPTURED, 10, "sensor", 1.1, 0.9)
+    return DrawBundle(TARGET_CAMERA, [photo], CAPTURED - 10)
+
+
+class Server:
+    def __init__(self) -> None:
+        self.transient = True
+        self.inputs: dict[str, bytes] = {}
+        self.sizes: dict[str, int] = {}
+        self.created: list[str] = []
+        self.deleted: list[str] = []
+        self.submits: list[tuple[str, bytes]] = []
+        self.statuses: list[int] = []
+        self.upload_status = 200
+        self.download_status = 200
+        self.delete_status = 204
+        self.polls = 0
+        self.cancelled = False
+        self.pending = False
+        self.refusal = ""
+        self.error: dict | None = None
+        self.output = io.BytesIO()
+        Image.new("RGB", TARGET).save(self.output, "JPEG")
+        self.failures: list[Exception] = []
+
+    async def handle(self, req: web.BaseRequest) -> web.Response:
+        try:
+            return await self.route(req)
+        except (AssertionError, ValidationError, LookupError, ValueError, TypeError) as exc:
+            self.failures.append(exc)
+            return web.Response(status=500)
+
+    def terminal(self):
+        if self.error:
+            return {"id": "op_1", "done": True, "error": self.error}
+        asset = {"assetId": "asset_result", "url": STORE + "/result?sig=a%2Fb"}
+        target = json.loads(self.submits[0][1])["targetCameras"][0]
+        return {
+            "id": "op_1",
+            "done": True,
+            "response": {"frames": [{"imageAsset": asset, "camera": target}]},
+        }
+
+    async def route(self, req):
+        raw = await req.read()
+        assert str(JOB) not in str(req.headers) + req.raw_path
+        assert SECRET.encode() not in raw and SECRET not in req.raw_path
+        assert "private-source" not in req.raw_path and b"private-source" not in raw
+        assert str(CAPTURED).encode() not in raw
+        if req.host == "files.invalid":
+            assert "WLT-Api-Key" not in req.headers and SECRET not in str(req.headers)
+            assert "Idempotency-Key" not in req.headers and "Cookie" not in req.headers
+            assert req.raw_path.endswith("?sig=a%2Fb")
+            if req.method == "PUT":
+                key = req.path[1:]
+                assert req.headers["X-Part"] == key and req.content_type == "image/png"
+                assert len(raw) == self.sizes[key]
+                with Image.open(io.BytesIO(raw), formats=["PNG"]) as image:
+                    assert not image.info
+                    image.load()
+                self.inputs[key] = raw
+                return web.Response(status=self.upload_status)
+            assert req.method == "GET" and req.path == "/result" and not raw
+            assert not self.deleted
+            if self.download_status != 200:
+                return web.json_response(
+                    {"code": "CONTENT_POLICY", "detail": SECRET}, status=self.download_status
+                )
+            return web.Response(body=self.output.getvalue())
+
+        assert req.host == API and req.headers["WLT-Api-Key"] == SECRET
+        assert req.path.startswith("/api/v2/")
+        path = req.path.removeprefix("/api/v2/")
+        if req.method == "DELETE":
+            assert not raw and path.startswith("assets/")
+            self.deleted.append(path.split("/")[1])
+            return web.Response(status=self.delete_status)
+        if req.method == "GET":
+            assert not raw and path == "operations/op_1"
+            self.polls += 1
+            return web.json_response(self.terminal())
+        assert req.method == "POST"
+        body = json.loads(raw)
+        name = {
+            "assets": "Create",
+            "createUploadUrl": "CreateUploadUrl",
+            "completeUpload": "CompleteUpload",
+            "cancel": "Cancel",
+            "atlasGenerate": "AtlasGenerateRequest",
+        }[path.split(":")[-1]]
+        Draft202012Validator({**SCHEMA, "$ref": "#/$defs/" + name}).validate(body)
+        if path == "assets":
+            assert body["asset"]["displayName"] in ("image.png", "depth.png")
+            key = f"asset_{len(self.created)}"
+            self.created.append(key)
+            return web.json_response({"id": key, "state": "CREATED", "transient": self.transient})
+        if path.startswith("assets/"):
+            key, action = path.split("/")[1].split(":")
+            assert key in self.created
+            if action == "createUploadUrl":
+                self.sizes[key] = body["contentLength"]
+                return web.json_response(
+                    {
+                        "method": "PUT",
+                        "headers": {"Content-Type": "image/png", "X-Part": key},
+                        "uploadUrl": STORE + "/" + key + "?sig=a%2Fb",
+                    }
+                )
+            assert action == "completeUpload" and key in self.inputs
+            return web.json_response({"id": key, "state": "READY", "transient": self.transient})
+        if path == "operations/op_1:cancel":
+            self.cancelled = True
+            assert body["requestId"] == self.submits[0][0]
+            return web.json_response({})
+        assert req.path_qs == "/api/v2/tasks:atlasGenerate?wait=true"
+        assert body["purgeContentOnOperationCompletion"] is True
+        assert body["returnDepth"] is body["enhancePrompt"] is False
+        assert set(body) == {
+            "contextFrames",
+            "targetCameras",
+            "prompt",
+            "returnDepth",
+            "enhancePrompt",
+            "purgeContentOnOperationCompletion",
+        }
+        key = req.headers["Idempotency-Key"]
+        assert 0 < len(key) <= 128 and str(JOB) not in key
+        self.submits.append((key, raw))
+        if self.statuses:
+            status = self.statuses.pop(0)
+            return web.json_response(
+                {"detail": SECRET, "code": self.refusal},
+                status=status,
+                headers={"Retry-After": "7", "Location": STORE},
+            )
+        op = {"id": "op_1", "done": False} if self.pending else self.terminal()
+        return web.json_response(op, status=201)
+
+
+@pytest.fixture
+async def server(monkeypatch):
+    monkeypatch.setenv("WORLDLABS_API_KEY", SECRET)
+    monkeypatch.setenv("ATLAS_USD_PER_PICTURE", "0.012")
+    fake = Server()
+    # Exercise aiohttp's HTTP parser and serializer without opening a socket.
+    loop = asyncio.get_running_loop()
+    server = web.Server(fake.handle, access_log=None, tcp_keepalive=False)
+
+    class Pipe(asyncio.Transport):
+        closed = False
+
+        def __init__(self, peer):
+            super().__init__()
+            self.peer = peer
+
+        def write(self, data):
+            loop.call_soon(self.peer.data_received, bytes(data))
+
+        def is_closing(self):
+            return self.closed
+
+        def close(self):
+            if not self.closed:
+                self.closed = True
+                loop.call_soon(self.peer.connection_lost, None)
+
+    async def connect(connector, req, traces, timeout):
+        assert req.url.scheme == "https"
+        client, peer = connector._factory(), server()
+        client.connection_made(Pipe(peer))
+        peer.connection_made(Pipe(client))
+        return client
+
+    # The sandbox also denies writes to asyncio's thread wakeup socket.
+    async def inline(fn, *args):
+        return fn(*args)
+
+    monkeypatch.setattr(asyncio, "to_thread", inline)
+    monkeypatch.setattr(aiohttp.TCPConnector, "_create_connection", connect)
+    yield fake
+    server.pre_shutdown()
+    await server.shutdown(1)
+    if fake.failures:
+        raise fake.failures[0]
+
+
+async def test_wire_geometry_and_picture(server, caplog, monkeypatch) -> None:
+    server.pending = True
+    monkeypatch.setattr(atlas, "_backoff", AsyncMock())
+    bundle = scene()
+    model: Adapter = adapter()
+    assert model.max_photos == 16 and model.name == "atlas"
+    pic = await model.draw(bundle)
+    assert pic.data == server.output.getvalue() and pic.model_version == "atlasGenerate"
+    assert pic.cost_usd == model.estimate_usd(bundle) == 0.012
+    assert server.polls == 1 and len(server.submits) == 1
+    assert sorted(server.deleted) == [*server.created, "asset_result"]
+    assert SECRET not in repr(model) + repr(pic) + caplog.text
+    body = json.loads(server.submits[0][1])
+    (target,) = body["targetCameras"]
+    assert target["intrinsics"] == {
+        "width": 1280,
+        "height": 720,
+        "fx": 800,
+        "fy": 760,
+        "cx": 639,
+        "cy": 365,
+    }
+    assert target["extrinsics"] == {
+        "position": [2, 3, 4],
+        "quaternion": [0, 0, 0, 1],
+        "coordinateSystem": "rub",
+    }
+    (frame,) = body["contextFrames"]
+    photo = bundle.photos[0]
+    rgb = server.inputs[frame["imageAsset"]["assetId"]]
+    np.testing.assert_array_equal(np.asarray(Image.open(io.BytesIO(rgb))), photo.rgb)
+
+    # Decode only the wire fields using the Atlas log formula and RUB pinhole rays.
+    depth = frame["depth"]
+    data = server.inputs[depth["logDepthAsset"]["assetId"]]
+    p = np.asarray(Image.open(io.BytesIO(data)))
+    assert p.dtype == np.uint16 and p.shape == photo.depth.shape
+    assert np.array_equal(p == 0, photo.depth == 0)
+    assert p.flat[photo.depth.argmax()] == 1
+    near, far = depth["zMin"], depth["zMax"]
+    assert (near, far) == (photo.depth[p > 0].min(), photo.depth.max())
+    z = near * (far / near) ** (1 - p[p > 0] / 65535)
+    np.testing.assert_array_equal(decode_depth(data, near, far)[p > 0], z.astype(np.float32))
+    k = frame["camera"]["intrinsics"]
+    pose = frame["camera"]["extrinsics"]
+    assert (k["width"], k["height"]) == photo.camera.size
+    assert pose["coordinateSystem"] == "rub"
+    y, x = np.where(p > 0)
+    u, v = x + 0.5, y + 0.5
+    rays = np.column_stack(((u - k["cx"]) / k["fx"], -(v - k["cy"]) / k["fy"], -np.ones_like(u)))
+    world = Rotation.from_quat(pose["quaternion"]).apply(rays * z[:, None]) + pose["position"]
+    truth = photo.camera.unproject(np.column_stack((u, v, photo.depth[p > 0])))
+    error = np.linalg.norm(world - truth, axis=1)
+    print(f"Maximum Atlas world error: {error.max() * 1000:.6f} mm")
+    # Farthest pixel uses one full log step to avoid zero. Others round within half a step.
+    assert (
+        error.max()
+        <= far * np.expm1(np.log(far / near) / 65535) * np.linalg.norm(rays, axis=1).max()
+    )
+    with pytest.raises(DrawError, match="rejected"):
+        await model.draw(bundle)
+    assert len(server.submits) == 1
+
+
+async def test_context_order(server):
+    bundle = scene()
+    photo = bundle.photos[0]
+    scan = replace(photo, source="scan", sensor_id="other", depth=photo.depth * 2)
+    await adapter().draw(replace(bundle, photos=[scan, photo]))
+    first, second = json.loads(server.submits[0][1])["contextFrames"]
+    assert first["depth"]["zMax"] == 2 * second["depth"]["zMax"]
+    assert sorted(server.deleted) == [*server.created, "asset_result"]
+
+
+@pytest.mark.parametrize("value", [0, 2.5])
+def test_constant_depth(value):
+    z = np.full((2, 3), value, np.float32)
+    z[0, 0] = 0
+    data, near, far = encode_depth(z)
+    assert 0 < near == far
+    np.testing.assert_array_equal(decode_depth(data, near, far), z)
+
+
+@pytest.mark.parametrize("price", [None, "", "0", "-2", "nan", "inf", "x"])
+async def test_no_price(server, monkeypatch, price):
+    if price is None:
+        monkeypatch.delenv("ATLAS_USD_PER_PICTURE")
+    else:
+        monkeypatch.setenv("ATLAS_USD_PER_PICTURE", price)
+    model = adapter()
+    assert not model.available
+    with pytest.raises(DrawError, match="unavailable") as exc:
+        await model.draw(scene())
+    assert not exc.value.billed and not server.created
+
+
+async def test_no_key(server, monkeypatch):
+    monkeypatch.delenv("WORLDLABS_API_KEY")
+    assert not adapter().available
+    with pytest.raises(DrawError, match="unavailable"):
+        adapter().estimate_usd(scene())
+
+
+async def test_size_and_limit_before_upload(server):
+    bundle = scene()
+    photos = list(bundle.photos)
+    bundle = replace(bundle, photos=photos)
+    photos.append(replace(photos[0], rgb=photos[0].rgb[1:]))
+    with pytest.raises(DrawError, match="invalid_bundle") as exc:
+        await adapter().draw(bundle)
+    assert not exc.value.billed
+    with pytest.raises(DrawError, match="over_limit"):
+        await adapter().draw(replace(bundle, photos=[photos[0]] * 17))
+    assert not server.created
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (400, "rejected"),
+        (401, "unavailable"),
+        (402, "unavailable"),
+        (403, "unavailable"),
+        (404, "unavailable"),
+        (409, "rejected"),
+        (412, "unavailable"),
+        (422, "rejected"),
+        (451, "unavailable"),
+        (307, "provider_error"),
+    ],
+)
+async def test_no_replay_or_redirect(server, status, code, caplog):
+    server.statuses = [status]
+    with pytest.raises(AtlasError, match=code) as exc:
+        await adapter().draw(scene())
+    assert exc.value.billing is (None if status in (307, 409) else False)
+    if status == 412:
+        assert exc.value.reason == "purge_precondition_failed"
+    assert len(server.submits) == 1 and sorted(server.deleted) == server.created
+    assert SECRET not in repr(exc.value) + caplog.text + "".join(
+        traceback.format_exception(exc.value)
+    )
+
+
+async def test_library_refused_before_sending_bytes(server):
+    server.transient = False
+    with pytest.raises(AtlasError, match="unavailable") as exc:
+        await adapter().draw(scene())
+    assert exc.value.reason == "purge_precondition_failed"
+    assert not server.inputs and not server.submits and server.deleted == server.created
+
+
+async def test_partial_upload_failure(server, caplog):
+    server.upload_status = 503
+    server.delete_status = 500
+    with pytest.raises(AtlasError) as exc:
+        await adapter().draw(scene())
+    assert not exc.value.billed and not server.submits
+    assert server.deleted == server.created == ["asset_0"]
+    assert "deletion unconfirmed" in caplog.text and SECRET not in caplog.text
+
+
+@pytest.mark.parametrize("status", [429, 500, 503, 504])
+async def test_same_key_same_bytes_and_retry_after(server, monkeypatch, status):
+    server.statuses = [status]
+    sleep = AsyncMock()
+    monkeypatch.setattr(atlas.asyncio, "sleep", sleep)
+    await adapter().draw(scene())
+    assert sleep.await_args_list[0].args[0] >= 7
+    assert len(server.submits) == 2 and server.submits[0] == server.submits[1]
+    assert server.polls == 0 and sorted(server.deleted) == [*server.created, "asset_result"]
+
+
+async def test_retry_budget_and_ambiguous_billing(server, monkeypatch):
+    server.statuses = [504, 503, 429]
+    monkeypatch.setattr(atlas, "_backoff", AsyncMock())
+    with pytest.raises(AtlasError) as exc:
+        await adapter().draw(scene())
+    assert len(server.submits) == 3 and len(set(server.submits)) == 1
+    assert exc.value.billing is None and exc.value.billed
+    assert sorted(server.deleted) == server.created
+
+
+@pytest.mark.parametrize("reason", ["RATE_LIMIT_EXCEEDED", "CONCURRENCY_CONFLICT"])
+async def test_rate_limit_billing(server, monkeypatch, reason):
+    server.statuses = [429] * 3
+    server.refusal = reason
+    monkeypatch.setattr(atlas, "_backoff", AsyncMock())
+    with pytest.raises(AtlasError, match="unavailable") as exc:
+        await adapter().draw(scene())
+    assert exc.value.billing is (None if reason == "CONCURRENCY_CONFLICT" else False)
+
+
+async def test_lost_reply_does_not_expose_http_exception(server, monkeypatch, caplog):
+    real = aiohttp.ClientSession.request
+
+    def broken(session, method, url, **kwargs):
+        if "atlasGenerate" in str(url):
+            raise aiohttp.ServerDisconnectedError(SECRET)
+        return real(session, method, url, **kwargs)
+
+    monkeypatch.setattr(aiohttp.ClientSession, "request", broken)
+    monkeypatch.setattr(atlas, "_backoff", AsyncMock())
+    with pytest.raises(AtlasError, match="provider_error") as exc:
+        await adapter().draw(scene())
+    assert exc.value.billing is None and exc.value.__context__ is None
+    assert SECRET not in caplog.text + "".join(traceback.format_exception(exc.value))
+    assert sorted(server.deleted) == server.created
+
+
+@pytest.mark.parametrize(
+    ("reason", "number", "code", "billing"),
+    [
+        ("CONTENT_POLICY", 3, "rejected", False),
+        ("INVALID_INPUT", 3, "rejected", False),
+        ("THROTTLED", 8, "unavailable", False),
+        ("EXECUTION_FAILED", 13, "provider_error", None),
+        ("EXECUTION_TIMEOUT", 4, "timeout", None),
+    ],
+)
+async def test_terminal_failure(server, reason, number, code, billing, caplog):
+    server.error = {
+        "code": number,
+        "message": SECRET,
+        "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason}],
+    }
+    with pytest.raises(AtlasError, match=code) as exc:
+        await adapter().draw(scene())
+    assert exc.value.billing is billing and exc.value.reason == reason.lower()
+    assert len(server.submits) == 1 and not server.cancelled
+    assert sorted(server.deleted) == server.created and SECRET not in str(exc.value) + caplog.text
+
+
+@pytest.mark.parametrize("blocked", [True, False])
+async def test_failed_output_is_billed_and_deleted(server, blocked):
+    if blocked:
+        server.download_status = 403
+    else:
+        server.output = io.BytesIO(b"broken")
+    with pytest.raises(AtlasError) as exc:
+        await adapter().draw(scene())
+    assert exc.value.code == ("rejected" if blocked else "invalid_output")
+    assert exc.value.billing is True and exc.value.billed
+    assert sorted(server.deleted) == [*server.created, "asset_result"]
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_interrupt_cancels_then_deletes_racing_output(server, monkeypatch, cancel):
+    server.pending = True
+    polling = asyncio.Event()
+
+    async def blocked(attempt):
+        polling.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(atlas, "_backoff", blocked)
+    task = asyncio.create_task(adapter(10 if cancel else 0.25).draw(scene()))
+    async with asyncio.timeout(2):
+        await polling.wait()
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            with pytest.raises(AtlasError, match="timeout") as exc:
+                await task
+            assert exc.value.billing is None and exc.value.billed
+    assert server.cancelled and server.polls == 1 and len(server.submits) == 1
+    assert sorted(server.deleted) == [*server.created, "asset_result"]
+
+
+async def test_deadline_before_work(server):
+    with pytest.raises(DrawError, match="timeout") as exc:
+        await adapter(-1).draw(scene())
+    assert not exc.value.billed and not server.created
