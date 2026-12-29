@@ -1,4 +1,4 @@
-// swift run -c release ScanReplay /path/to/bundle
+// swift run -c release ScanReplay [--check-mesh] /path/to/bundle
 // swift run -c release ScanReplay --room  (temporary, synthetic frames.jsonl + HXDP planes)
 import Capture
 import Foundation
@@ -40,12 +40,42 @@ struct Legacy {
   }
 }
 
+// A second, independent tally for diagnosing the gap between seen and clear.
+// Include every observation in the main comparison, even one-frame outliers.
+struct Visibility {
+  let point: V
+  init(point: V) { self.point = point }
+
+  var interior = false, sharp = false, inRange = false, sustainedSharp = false
+  private var start = 0.0, last = -Double.infinity
+
+  mutating func record(interior: Bool, distanceSquared: Float, blur: Float, time: Double) {
+    self.interior = self.interior || interior
+    let close = distanceSquared <= ScanCoverage.rangeMetres * ScanCoverage.rangeMetres
+    inRange = inRange || close
+    guard blur >= 0, blur < ScanCoverage.blurLimitPixels else { return }
+    sharp = true
+    // Deliberately ignore incidence, border and availability of a normal.
+    guard close, time > last else { return }
+    if time - last > ScanCoverage.maximumGap { start = time }
+    last = time
+    if time - start >= ScanCoverage.dwellSeconds { sustainedSharp = true }
+  }
+}
+
 struct Result {
   let time: Double
   let seen, old, new: Int
+  let inRange, sustainedSharp, clearSharp: Int
 }
 
-func replay(_ folder: URL, report: (Result) -> Void) throws {
+struct Diagnostics {
+  let borderOnly, neverSharp: Int
+  let mesh: MeshAudit?
+}
+
+@discardableResult
+func replay(_ folder: URL, checkMesh: Bool = false, report: (Result) -> Void) throws -> Diagnostics {
   let directory = folder.resolvingSymlinksInPath()
   func read(_ name: String) throws -> Data {
     let file = directory.appendingPathComponent(name).resolvingSymlinksInPath()
@@ -55,22 +85,40 @@ func replay(_ folder: URL, report: (Result) -> Void) throws {
   }
   let log = try read("frames.jsonl")
   let decoder = JSONDecoder()
+  let audit = checkMesh ? try MeshAudit(log: read("session.jsonl"), binary: read("session.bin")) : nil
+  var visibility: [ScanCoverage.Key: Visibility] = [:]
   var previous: ScanDepth?
   var map = ScanCoverage()
   var seen: [ScanCoverage.Key: Legacy] = [:]
-  var last = -Double.infinity, admitted = -Double.infinity, printed = -Double.infinity
-  func sample() {
-    report(Result(time: last, seen: seen.count, old: seen.values.count { $0.clear },
-      new: seen.values.count { map.opacity(at: $0.point, time: last) == 0 }))
+  var epoch = 0.0, last = -Double.infinity, admitted = -Double.infinity
+  var next = 0.0, printed = -Double.infinity
+  func sample() throws {
+    var old = 0, new = 0, inRange = 0, sustained = 0, clearSharp = 0
+    for cell in seen.values {
+      guard let info = visibility[ScanCoverage.key(cell.point)] else { throw CaptureError.incomplete }
+      if cell.clear { old += 1 }
+      if info.inRange { inRange += 1 }
+      if info.sustainedSharp { sustained += 1 }
+      if map.opacity(at: cell.point, time: last) == 0 {
+        new += 1
+        if info.sustainedSharp { clearSharp += 1 }
+      }
+    }
+    report(Result(time: last, seen: seen.count, old: old, new: new, inRange: inRange,
+      sustainedSharp: sustained, clearSharp: clearSharp))
     printed = last
+    next = floor(last) + 1
   }
   for (index, line) in log.split(separator: 10).enumerated() {
     let frame = try decoder.decode(CaptureFrame.self, from: line)
     let m = frame.transform.map(Float.init), k = frame.intrinsics.map(Float.init)
-    guard frame.index == index, frame.timestamp > last, m.count == 16, k.count == 9,
+    if index == 0 { epoch = frame.timestamp }
+    let elapsed = frame.timestamp - epoch
+    guard frame.index == index, elapsed.isFinite, elapsed > last, m.count == 16, k.count == 9,
       m.allSatisfy(\.isFinite), k.allSatisfy(\.isFinite), k[0] > 0, k[4] > 0, frame.imageWidth > 0, frame.imageHeight > 0
     else { throw CaptureError.invalidFrame }
-    last = frame.timestamp
+    last = elapsed
+    try audit?.advance(time: last, map: map, seen: visibility)
     guard frame.trackingState == "normal" else { previous = nil; continue }
     let view = ScanDepth(x: [m[0],m[4],m[8]], y: [m[1],m[5],m[9]], z: [m[2],m[6],m[10]],
       origin: [m[3],m[7],m[11]], time: last, focal: [k[0],k[4]], principal: [k[2],k[5]],
@@ -88,25 +136,40 @@ func replay(_ folder: URL, report: (Result) -> Void) throws {
         let p = point / 0.05
         let key = ScanCoverage.Key(Int32(floor(p.x)), Int32(floor(p.y)), Int32(floor(p.z)))
         seen[key, default: Legacy(point: point)].observe(point, normal, view, blur)
+        let offset = view.origin - point
+        visibility[ScanCoverage.key(point), default: Visibility(point: point)].record(interior: interior,
+          distanceSquared: dot(offset, offset), blur: blur, time: last)
         map.observe(point: point, normal: normal, camera: view.origin, time: last, blurPixels: blur, interior: interior)
       }
-    if last - printed >= 1 { sample() }
+    if last >= next { try sample() }
   }
   guard !seen.isEmpty else { throw CaptureError.incomplete }
-  if last != printed { sample() }
+  if last != printed { try sample() }
+  try audit?.advance(time: last, map: map, seen: visibility, final: true)
+  // Include earned clears still fading at stop. Check every overlay cell,
+  // independent of the first representative of a 5 cm comparison voxel.
+  var earned = 0
+  for cell in visibility.values where map.opacity(at: cell.point, time: .infinity) == 0 {
+    guard cell.interior, cell.sharp, cell.sustainedSharp else { throw CaptureError.invalidFrame }
+    earned += 1
+  }
+  guard earned == map.clearedCount else { throw CaptureError.incomplete }
+  return Diagnostics(borderOnly: visibility.values.count { !$0.interior },
+    neverSharp: visibility.values.count { !$0.sharp }, mesh: audit)
 }
 
 func run() throws {
-  guard CommandLine.arguments.count == 2 else {
-    print("Usage: ScanReplay --room | folder-containing-frames.jsonl")
+  let args = CommandLine.arguments.dropFirst()
+  let checkMesh = args.first == "--check-mesh"
+  guard args.count == (checkMesh ? 2 : 1), let path = args.last, !checkMesh || path != "--room" else {
+    print("Usage: ScanReplay --room | [--check-mesh] folder-containing-frames.jsonl")
     throw CaptureError.invalidFile
   }
-  let path = CommandLine.arguments[1]
-  print(" seconds   seen (5 cm)     old     new")
+  print(" seconds   seen (5 cm)      old     new   in-range   sustained sharp   of which clear")
   func printRow(_ row: Result) {
     let percent = 100 / Double(max(1, row.seen))
-    print(String(format: "%8.2f %13d %6.1f%% %6.1f%%", row.time, row.seen,
-      Double(row.old) * percent, Double(row.new) * percent))
+    print(String(format: "%8.2f %13d %7.3f%% %6.1f%% %10d %17d %16d", row.time, row.seen,
+      Double(row.old) * percent, Double(row.new) * percent, row.inRange, row.sustainedSharp, row.clearSharp))
   }
   if path == "--room" {
     let room = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -118,12 +181,20 @@ func run() throws {
     let root = URL(fileURLWithPath: path, isDirectory: true)
     let nested = root.appendingPathComponent("bundle", isDirectory: true)
     let direct = FileManager.default.fileExists(atPath: root.appendingPathComponent("frames.jsonl").path)
-    try replay(direct ? root : nested, report: printRow)
+    let result = try replay(direct ? root : nested, checkMesh: checkMesh, report: printRow)
+    print("10 cm cells: \(result.borderOnly) border only, \(result.neverSharp) never sharp, zero cleared in either group")
+    if let mesh = result.mesh {
+      print("\(mesh.snapshots) snapshots, \(mesh.revisions) changed meshes over \(mesh.affected.count) distinct clear cells")
+      print("\(mesh.checks) fixed-cell checks, zero regressions")
+    }
   }
 }
 do {
   try run()
+} catch let error as MeshAudit.Failure {
+  FileHandle.standardError.write(Data("Mesh check failed: \(error)\n".utf8))
+  exit(1)
 } catch {
-  FileHandle.standardError.write(Data("Replay failed: \(error)\n".utf8))
+  FileHandle.standardError.write(Data("Replay failed. Check capture files and replay invariants.\n".utf8))
   exit(1)
 }
