@@ -43,8 +43,11 @@ const calm = matchMedia("(prefers-reduced-motion: reduce)").matches,
 all("[data-name]").forEach((e) => {
   e.textContent = NAME;
 });
+// the last word of the app's name has a line drawn under it
 all("[data-app]").forEach((e) => {
-  e.textContent = APP;
+  const cut = APP.lastIndexOf(" ") + 1;
+  e.firstChild.data = APP.slice(0, cut);
+  e.querySelector("em").firstChild.data = APP.slice(cut);
 });
 
 // every place, in the order of the line at the top

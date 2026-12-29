@@ -92,7 +92,11 @@ test("has Drone / Manual above the steps, at their left edge", async ({ page }) 
   const how = await page.locator("#how").boundingBox();
   const acts = await page.locator("#acts").boundingBox();
   expect(how.y + how.height).toBeLessThanOrEqual(acts.y + 1);
-  expect(how.x - acts.x).toBeLessThan(12);
+  expect(Math.abs(how.x - acts.x)).toBeLessThan(2);
+  await expect(page.locator("#how [data-h=drone]")).toHaveAttribute("aria-pressed", "true");
+  await page.locator("#how [data-h=hand]").click();
+  await expect(page.locator("#how [data-h=hand]")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#how [data-h=drone]")).toHaveAttribute("aria-pressed", "false");
 });
 
 test("keeps the chosen place in the middle, with another on either side", async ({ page }) => {
