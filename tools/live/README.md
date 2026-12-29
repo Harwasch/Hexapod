@@ -48,7 +48,7 @@ heavy uv run --group vision python -m vision.bench "$F" --pause --diagnose \
   `dollars` estimates L4 inference requests only. Include startup, idle and CPU/RAM
   separately. Without `--views` or `--gap` the original scale and rotation sweep runs.
 
-### Office baseline
+### Office photo baseline
 
 The only distinct real capture available here is the 65 s office walk (979 frames).
 These are the original worker's scores with the commands above. Full runs placed
@@ -91,24 +91,68 @@ Median first patch fell from 22.44 to 10.87 s on restore. The slow restore excee
 the browser worker's 20 s picture retention. Snapshot availability and scheduling
 still matter for short scans. The test deployment is separate from the live service.
 
-### Browser replay after the changes
+### Release surface replay
 
-| Input         | ATE cm | Scale error | Surface p50 / p90 cm | Covered |  Tilt |
-| ------------- | -----: | ----------: | -------------------: | ------: | ----: |
-| Landscape     |    7.9 |       +8.5% |         6.11 / 27.06 |  64.08% | 0.29° |
-| Portrait      |   15.3 |      +26.0% |         6.56 / 19.02 |  74.30% | 0.27° |
-| Landscape gap |    8.8 |      +11.3% |         6.53 / 27.34 |  56.69% | 0.36° |
-| Portrait gap  |   12.8 |      +27.4% |         7.73 / 25.79 |  57.34% | 0.31° |
+The vision worker publishes the existing 80 × 60 or 60 × 80 grid. It removes
+depth discontinuities and rejects foreground contradicted by at least two of
+the last six maps with no supporting view. The saved DA3 results have no
+confidence plane. Every retained value comes from the current frame.
+Only the release buildup worker integrates surfaces.
 
-After a gap, the worker now waits for visual matches to stored 3D points, checks
+Run the same benchmark driver with the original and current workers from
+`tools/live`, using the environment variables above. This uses the two saved
+reply directories, a local C++17 compiler and the named Git revisions.
+
+```bash
+release="$R/shape-5938d7f12"
+before="$R/before-36eed8ace"
+mkdir -p "$release" "$before/vision"
+for f in fusion.py fusion.cpp; do
+  git show "5938d7f12:tools/live/buildup/$f" > "$release/$f"
+done
+for f in worker.py track.py __init__.py; do
+  git show "36eed8ace:tools/live/vision/$f" > "$before/vision/$f"
+done
+cp vision/{bench,surface,tsdf}.py "$before/vision/"
+for rev in base final; do
+  modules="$PWD"
+  if [ "$rev" = base ]; then modules="$before:$PWD"; fi
+  for ori in land port; do
+    flags=()
+    if [ "$ori" = port ]; then flags+=(--portrait); fi
+    for mode in full gap; do
+      if [ "$mode" = gap ]; then flags+=(--gap 8 16); fi
+      dest="$R/tsdf-$rev-$ori-$mode"
+      PYTHONPATH="$modules" heavy uv run --group vision python -P -m vision.bench "$F" \
+        --pause --replay "$R/cache-$ori" --tsdf "$release/fusion.py" \
+        --views "$dest" --track "$dest.json" "${flags[@]}" > "$dest.out"
+    done
+  done
+done
+```
+
+`--tsdf` sends every exact timestamp pair from the estimated envelopes to a
+fresh 3 cm volume at weight 0.3, before any photo selection. The TSDF ignores
+depth beyond 4 m. The bench drains the final mesh, scores only vertices used by
+triangles against the same full LiDAR reference, and colors them by height in
+the two views. It does not simulate network or queue drops.
+
+**Portrait compatibility.** The Python wrapper at `5938d7f12` requires at
+least 64 columns and rejects every 60 × 80 grid. On that specific rejection,
+the bench rotates depth, pose and intrinsics together by 90° without resampling.
+`rotated_grids` counts these conversions. The portrait numbers below require
+that adapter. The release receiver needs to accept 60 columns for live portrait.
+
+| Office, before → after |      ATE cm |    Scale error | TSDF median cm |   TSDF p90 cm | LiDAR within 10 cm |
+| ---------------------- | ----------: | -------------: | -------------: | ------------: | -----------------: |
+| Landscape              |   7.9 → 7.9 |   +9.3 → +8.5% |    6.68 → 5.71 | 32.05 → 34.45 |     24.10 → 26.73% |
+| Portrait               | 15.5 → 15.3 | +25.5 → +26.0% |    4.29 → 5.34 | 15.36 → 15.01 |     31.46 → 32.94% |
+| Landscape gap          |  27.4 → 8.8 | +40.4 → +11.3% |   25.63 → 6.60 | 64.06 → 32.67 |      7.49 → 24.35% |
+| Portrait gap           | 36.9 → 12.8 | +73.2 → +27.4% |   11.74 → 5.99 | 28.03 → 18.71 |     18.02 → 27.17% |
+
+After a gap, the worker waits for visual matches to stored 3D points, checks
 their pose, gravity and relative depth, then resumes in the original world.
-Checking absolute depth alone placed 73 and 58 post-gap cameras. Fitting a common
-scale to check their shape recovered 103 and 113, respectively. While waiting,
-the page hears `lost` with an unchanged count. The geometry packets remain v1.
-The level correction assumes the sender has normalized the accelerometer sign.
-
-Dense 100 × 56 packets gave mixed coverage. Five shared frames raised full-walk
-ATE to 21.2 and 23.5 cm. Both experiments were dropped. The worker still sends
-80 × 60 (transposed for portrait), using up to six prior depth maps to average
-agreeing rays and reject unsupported foreground before transmission. Portrait
-scale is still weak. These are estimated surfaces on one real scene.
+The page hears `lost` with an unchanged count while waiting and `good` on
+resumption. The worker placed 103 landscape and 113 portrait poses after the
+gap. Full-walk median tilt fell from 4.24° to 0.29° and 5.83° to 0.27°.
+Portrait scale and incomplete coverage remain weak. The only scene is the office.
