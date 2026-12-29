@@ -28,6 +28,8 @@ Missing mesh raises unbilled `no_guide`. Adapters expose `name`, `max_photos`,
 Send only anonymous model inputs. Keep identifiers, capture times, repository references,
 names, metadata and original image headers out of provider requests.
 
+For `Atlas(job.id, job.deadline)`, enable account purging and set `WORLDLABS_API_KEY` on the worker. Set `ATLAS_USD_PER_PICTURE` there to the current rate card's credits for one 1280×720 RGB view divided by 1,000. Atlas requires both a key and a positive price.
+
 ## HTTP
 
 Under `/api/v1/scenes/{scene_id}/draw`, `DRAW_VIEW=off` (default) gives 404.
