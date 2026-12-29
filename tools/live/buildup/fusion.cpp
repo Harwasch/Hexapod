@@ -259,7 +259,10 @@ struct Volume {
                     if (sdf < -band) continue;
                     Sample &s = data[(k*b+j)*b+i];
                     if (s.trusted && !trusted) continue;
-                    float vote = trusted ? weight : std::min(.49f, weight*gain);
+                    // A boosted frame may not turn a weak observation into a
+                    // strong one. Allow close medium hits their own unit-frame gain.
+                    float cap = std::max(.49f, gain);
+                    float vote = trusted ? weight : std::min(cap, weight*gain);
                     if (sdf > band) {
                         if (!s.weight) continue;
                         float carve = trusted ? 2*weight : .5f*vote;

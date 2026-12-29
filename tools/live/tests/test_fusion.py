@@ -390,12 +390,38 @@ def observe(volume, mm, high, n=1, weight=1.0):
         volume.integrate(POSE, (3, 4, 0.5, 0.5), grid, weight, np.full_like(grid, high, bool))
 
 
-@pytest.mark.parametrize("mm,high", [(1800, False), (3890, True), (5900, True)])
+@pytest.mark.parametrize("mm", [1200, 1800, 2000])
+def test_close_medium_needs_three_looks_and_yields_to_one_trusted_hit(mm):
+    volume = Fusion()
+    observe(volume, mm, False, 2)
+    assert not volume.dirty(1)
+    observe(volume, mm, False)
+    scene = {}
+    assert drain(volume, scene)
+    # One trusted hit resets the provisional history. Only the second
+    # trusted hit can bring this patch back.
+    observe(volume, mm, True)
+    drain(volume, scene)
+    assert not scene
+    observe(volume, mm, True)
+    assert drain(volume, scene)
+
+
+@pytest.mark.parametrize("mm,high", [(2002, False), (3890, True), (5900, True)])
 def test_provisional_needs_repeated_agreement(mm, high):
     volume = Fusion()
     observe(volume, mm, high, 4)
     assert not volume.dirty(1)
     observe(volume, mm, high, 20)
+    assert volume.dirty(1)
+
+
+@pytest.mark.parametrize("mm, high, hidden", [(1800, False, 2), (2200, False, 4), (4000, True, 4)])
+def test_heavy_frame_does_not_bypass_provisional_cap(mm, high, hidden):
+    volume = Fusion()
+    observe(volume, mm, high, hidden, weight=8)
+    assert not volume.dirty(1)
+    observe(volume, mm, high, weight=8)
     assert volume.dirty(1)
 
 
@@ -417,7 +443,7 @@ def test_provisional_range_and_falloff():
                 return n
         return None
 
-    for high, close, far, beyond in [(True, 3600, 5900, 6100), (False, 1200, 2400, 2600)]:
+    for high, close, far, beyond in [(True, 3600, 5900, 6100), (False, 2100, 2400, 2600)]:
         assert 4 < delay(close, high) < delay(far, high)
         assert delay(beyond, high) is None
 
@@ -426,11 +452,15 @@ def test_provisional_cannot_move_or_carve_even_minimally_trusted_surface():
     volume = Fusion()
     observe(volume, 1700, True, 2)
     scene = {}
-    assert drain(volume, scene)
+    protected = drain(volume, scene)
+    assert protected
     for mm, high in [(1740, False), (2200, False), (4200, True)]:
         observe(volume, mm, high, 30)
         changes = drain(volume, scene)
         assert all(key[2] * 0.18 < -2 for key in changes)
+    # Even the stronger clear rays inside 2 m must leave every trusted key alone.
+    observe(volume, 1950, False, 30)
+    assert protected.isdisjoint(drain(volume, scene))
 
 
 @pytest.mark.parametrize("mm", [1740, 2200])
@@ -447,7 +477,9 @@ def test_trusted_look_displaces_saturated_provisional(mm):
 
 def test_provisional_clear_look_is_weak_but_eventually_removes_foreground():
     volume = Fusion()
-    observe(volume, 1700, False, 22)
+    # Three close looks build 2.85 units. At 2.3 m a clear ray
+    # subtracts about 0.043, so four looks preserve it and 24 remove it.
+    observe(volume, 1700, False, 3)
     scene = {}
     drain(volume, scene)
     before = set(scene)
