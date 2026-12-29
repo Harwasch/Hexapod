@@ -28,17 +28,21 @@ def test_recording_cannot_change_a_pose_or_a_rejection(capsys):
     assert capsys.readouterr() == ("", "")
 
 
-async def test_worker_records_suppressed_repeats_without_changing_writes():
+async def test_worker_records_suppressed_repeats_without_changing_writes(monkeypatch):
+    import asyncio
     from unittest.mock import AsyncMock, MagicMock
 
     from link import ms
     from register.worker import Placement
 
+    clock = [0.0]
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: clock[0])
     worker = Placement()
     writer = MagicMock(request=AsyncMock(return_value=[]))
     roster = [{"id": "camera", "kind": "tapo"}]
     await worker.tick(writer, roster)
     for n in range(2):
+        clock[0] = n * 60.0
         worker.offer("camera", np.zeros((180, 320), np.uint8), ms() + n)
         await worker.tick(writer, roster)
         if n == 0:

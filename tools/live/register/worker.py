@@ -1,6 +1,7 @@
 """Recheck mounts independently of the change engine's measured-floor requirement."""
 
 import asyncio
+from dataclasses import dataclass
 from typing import Any
 
 import aiohttp
@@ -18,6 +19,33 @@ from register.retrieval import shortlist
 FIXED_KINDS = {"camera", "rtsp", "onvif", "tapo"}
 #: Seconds between two reports of one camera's placement checks.
 REPORT_S = 60.0
+RETRY_S = 60.0
+MAX_RETRY_S = 15 * 60.0
+
+
+@dataclass
+class Retry:
+    after: float
+    delay: float
+    anchor: np.ndarray | None
+    mono: bool
+
+    def changed(self, burst: Burst) -> bool:
+        if self.mono != burst.monochrome:
+            return True
+        if self.anchor is burst.anchor:
+            return False
+        # A gap or a worker timeout can replace the burst without a pan.
+        # Compare the two small stationary anchors using the burst motion test.
+        if (
+            self.anchor is None
+            or burst.anchor is None
+            or self.anchor.shape != burst.anchor.shape
+            or burst.shifted(self.anchor)
+        ):
+            return True
+        self.anchor = burst.anchor
+        return False
 
 
 def moved(
@@ -55,6 +83,8 @@ class Placement:
     def __init__(self) -> None:
         self.attempts: asyncio.Queue[tuple[str, dict]] = asyncio.Queue(maxsize=16)
         self.reported: dict[str, float] = {}
+        self.retry: dict[str, Retry] = {}
+        self.versions: set[int] = set()
         self.active: set[str] = set()
         self.latest: dict[str, Burst] = {}
         self.photos = PhotoCache()
@@ -87,6 +117,7 @@ class Placement:
             self.lenses[sid] = k
 
     def leave(self, sid: str) -> None:
+        self.retry.pop(sid, None)
         self.latest.pop(sid, None)
         self.daylight.pop(sid, None)
         self.fixed.pop(sid, None)
@@ -135,13 +166,19 @@ class Placement:
             del self.manual[stale]
         for stale in self.daylight.keys() - self.active:
             del self.daylight[stale]
+        for stale in self.retry.keys() - self.active:
+            del self.retry[stale]
         if not mounts:
+            self.versions.clear()
             self.photos = PhotoCache()
             return
         phones = {s["id"] for s in roster if s["kind"] == "phone"}
         tapos = {sid for sid, s in mounts.items() if s["kind"].lower() == "tapo"}
         await self.photos.scan(writer, phones, rank=bool(tapos))
-        versions = sorted(self.photos.rows)
+        if self.versions != self.photos.rows.keys():
+            self.versions = set(self.photos.rows)
+            self.retry.clear()
+        versions = sorted(self.versions)
         if len(versions) > 12:
             versions = [versions[i] for i in np.linspace(0, len(versions) - 1, 12, dtype=int)]
         for sid, sensor in mounts.items():
@@ -149,11 +186,25 @@ class Placement:
             if tapo and len(self.photos.index) < len(self.photos.rows):
                 continue
             burst = self.latest.get(sid)
-            if burst is None or (sample := burst.take(ms())) is None:
+            if burst is None:
+                continue
+            prior = sensor.get("calibration")
+            retry = self.retry.get(sid)
+            if retry:
+                if (
+                    sid in self.forced
+                    or (prior and prior["method"] == "manual")
+                    or retry.changed(burst)
+                ):
+                    del self.retry[sid]
+                    retry = None
+                elif asyncio.get_running_loop().time() < retry.after:
+                    # Leave the current sample dirty. A new scan can use it immediately.
+                    continue
+            if (sample := burst.take(ms())) is None:
                 continue
             image, count = sample
             anchor_frame = burst.anchor
-            prior = sensor.get("calibration")
             forced = sid in self.forced or bool(
                 prior
                 and prior.get("resolution")
@@ -224,6 +275,14 @@ class Placement:
                     if self.attempts.full():
                         self.attempts.get_nowait()
                     self.attempts.put_nowait((sid, trace.payload(result)))
+            # Suppressing a duplicate history write must still delay the next solve.
+            if result["registration"] == "lost":
+                delay = min(MAX_RETRY_S, 2 * retry.delay) if retry else RETRY_S
+                self.retry[sid] = Retry(
+                    asyncio.get_running_loop().time() + delay, delay, anchor_frame, mono
+                )
+            else:
+                self.retry.pop(sid, None)
             # Publish a full-window refinement once, even if the early pose
             # was already close enough to pass the drift check.
             full = count == WINDOW and result["registration"] == "registered"
@@ -256,7 +315,7 @@ class Placement:
 
     async def send_attempt(self, writer: Writer, every: float = 0) -> None:
         sid, body = await self.attempts.get()
-        # A camera that cannot be placed is tried again every few seconds, with the same answer.
+        # Scan or view changes can trigger several solves within one minute.
         clock = asyncio.get_running_loop().time()
         if clock - self.reported.get(sid, -every) < every:
             return

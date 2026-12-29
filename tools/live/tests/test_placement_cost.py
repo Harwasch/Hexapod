@@ -100,3 +100,83 @@ async def test_mixed_camera_types_share_sift_without_changing_either_depth_mask(
         assert np.array_equal(result.xyz, target.xyz)
         assert np.array_equal(result.patches.world, target.patches.world)
     assert spy.call_count == 1
+
+
+async def test_failures_back_off_independently_and_success_clears_history(monkeypatch):
+    import asyncio
+
+    from link import ms
+    from register import worker
+
+    clock = [0.0]
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: clock[0])
+    writer, _ = fake_writer(0)
+    place = worker.Placement()
+    roster = [{"kind": "tapo", "id": sid} for sid in ("first", "second")]
+    await place.tick(writer, roster)
+    calls = []
+    stable = np.zeros((180, 320), np.uint8)
+    began = ms()
+
+    def solve(refs, image, *args, **kwargs):
+        calls.append((clock[0], int(image[100, 100])))
+        success = image[100, 100] or clock[0] == 180
+        return {
+            "registration": "registered" if success else "lost",
+            "method": "T2/radial",
+            "reason": None if success else "Uncertain geometry",
+        }
+
+    monkeypatch.setattr(worker, "locate", solve)
+
+    for i, now in enumerate((0, 4, 59, 60, 64, 179, 180, 181, 184, 241)):
+        clock[0] = float(now)
+        for j, sensor in enumerate(roster):
+            place.offer(sensor["id"], stable + j, began + i)
+        await place.tick(writer, roster)
+    assert [t for t, v in calls if not v] == [0, 60, 180, 181, 241]
+    assert len([t for t, v in calls if v]) == 10
+    assert place.attempts.qsize() == len(calls)
+    for n in range(9):
+        clock[0] += 1000
+        place.offer("first", stable, began + 11 + n)
+        await place.tick(writer, roster)
+    assert place.retry["first"].delay == 900
+    place.leave("first")
+    assert "first" not in place.retry
+
+
+async def test_only_new_scan_or_changed_view_wakes_failed_camera(monkeypatch):
+    from link import ms
+    from register import photos, worker
+
+    place = worker.Placement()
+    roster = [{"id": "tap", "kind": "tapo"}, {"id": "phone", "kind": "phone"}]
+    writer, rows = fake_writer(1)
+    monkeypatch.setattr(photos, "unpack", MagicMock(side_effect=ValueError))
+    await place.tick(writer, roster)
+    still = np.zeros((180, 320), np.uint8)
+    t = ms()
+    place.offer("tap", still, t)
+    await place.tick(writer, roster)
+    # A transport gap resets the burst, but the view did not change.
+    place.offer("tap", still, t + 1500)
+    await place.tick(writer, roster)
+    assert place.attempts.qsize() == 1
+    rows[0]["version"] += 1
+    await place.tick(writer, roster)
+    assert place.attempts.qsize() == 2
+    rows.append(dict(rows[0], version=3, layer="mesh"))
+    place.offer("tap", still, t + 1510)
+    await place.tick(writer, roster)
+    assert place.attempts.qsize() == 2
+    place.offer("tap", still + 150, t + 1520)
+    await place.tick(writer, roster)
+    assert place.attempts.qsize() == 3
+    assert place.retry["tap"].delay == 60
+    rows.clear()
+    place.offer("tap", still + 150, t + 1530)
+    await place.tick(writer, roster)
+    assert place.attempts.qsize() == 4
+    await place.tick(writer, [])
+    assert not place.retry
