@@ -124,9 +124,39 @@ header {
   height: 68px;
   background: linear-gradient(#0e0f0f 62%, #0e0f0f00);
 }
+/* the main thing to do, no louder than the name across from it */
+nav .pill {
+  position: relative;
+  min-height: 36px;
+  padding: 0 14px 0 11px;
+  border-radius: 18px;
+  font-size: 15px;
+  color: var(--ink);
+  background: #0e0f0f;
+  box-shadow: inset 0 0 0 1.5px #f5f4f066;
+  transition:
+    color 0.2s,
+    background 0.2s;
+}
+nav .pill:hover {
+  color: #0e0f0f;
+  background: var(--ink);
+}
 nav .pill svg {
-  width: 20px;
-  margin-right: 8px;
+  width: 18px;
+  margin-right: 7px;
+  stroke: var(--live);
+  stroke-width: 2;
+}
+nav .pill:hover svg {
+  stroke: currentColor;
+}
+/* small to look at, still a finger wide */
+nav .pill::after,
+#how button::after {
+  content: "";
+  position: absolute;
+  inset: -5px 0;
 }
 .buying nav .pill {
   visibility: hidden;
@@ -254,6 +284,35 @@ nav {
   line-height: 1.02;
   text-wrap: balance;
 }
+.hero em {
+  position: relative;
+  display: inline-block;
+  font-style: normal;
+}
+.hero em svg {
+  position: absolute;
+  left: -2%;
+  bottom: -0.1em;
+  width: 104%;
+  height: 0.16em;
+  overflow: visible;
+  fill: none;
+  stroke: var(--live);
+  stroke-width: clamp(3px, 0.075em, 6px);
+  stroke-linecap: round;
+  animation: underline 0.7s 0.3s cubic-bezier(0.5, 0, 0.2, 1) backwards;
+}
+.hero em path {
+  vector-effect: non-scaling-stroke;
+}
+@keyframes underline {
+  from {
+    clip-path: inset(-20px 104% -20px -6px);
+  }
+  to {
+    clip-path: inset(-20px -6px -20px -6px);
+  }
+}
 .scene {
   position: relative;
   flex: 1;
@@ -303,13 +362,31 @@ nav {
   font-weight: 500;
 }
 #how {
-  display: flex;
-  gap: 18px;
-  width: min(720px, 100% - 40px);
-  margin: 0 auto;
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-self: flex-start;
+  margin: 0 0 14px max(20px, 50% - 360px);
+  padding: 3px;
+  border-radius: 17px;
+  background: var(--up);
+}
+#how::before {
+  content: "";
+  position: absolute;
+  inset: 3px 50% 3px 3px;
+  border-radius: 14px;
+  background: #343939;
+  transition: transform 0.25s cubic-bezier(0.3, 0.8, 0.2, 1);
+}
+#how:has([data-h="hand"][aria-pressed="true"])::before {
+  transform: translateX(100%);
 }
 #how button {
-  min-height: 44px;
+  position: relative;
+  min-height: 28px;
+  padding: 0 13px;
+  font-size: 14px;
   font-weight: 500;
   color: var(--mute);
   transition: color 0.3s;
@@ -1880,6 +1957,9 @@ footer a:hover {
 @media (prefers-reduced-motion: reduce) {
   #wires .pulse {
     display: none;
+  }
+  .hero em svg {
+    animation: none;
   }
   * {
     transition: none !important;
