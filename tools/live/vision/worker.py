@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import io
 import json
 import logging
@@ -33,7 +34,7 @@ import cv2
 import numpy as np
 from livekit import rtc
 
-from buildup.budget import Budget, GpuMeter, sensor_kind
+from buildup.budget import Budget, GpuMeter, Lease, sensor_kind
 from buildup.geometry import COLORS, decoded_rgb
 from buildup.worker import Camera, VideoPairing, yuv_planes
 from link import join, post
@@ -71,9 +72,6 @@ READY_TOPIC = "vision"
 #: pair an estimate with its frame (tools/live/buildup). About a cold GPU's start.
 HOLD_MS = 20_000
 
-#: How long a call waits when other people's scans have every GPU.
-BUSY_WAIT_S = 15.0
-
 Remote = Callable[[list[bytes], bool], Awaitable[bytes]]
 
 
@@ -102,6 +100,8 @@ class Browser:
     track: Track = field(default_factory=Track)
     focals: list[float] = field(default_factory=list)
     busy: bool = False
+    # Cameras placed so far, for the page's guide.
+    placed: int = 0
     # Seconds this page has had the GPU kept up without scanning, and when its scan began.
     idled: float = 0.0
     scan_began: float | None = None
@@ -200,9 +200,15 @@ class Vision:
             logger.warning("Vision GPU did not start (%s)", type(error).__name__)
             await self.tell(sid, None)
 
-    async def tell(self, sid: str, up: bool | None) -> None:
+    async def follow(self, sid: str, b: Browser, track: str) -> None:
+        """Tell the person walking how it goes: pictures placed so far, and whether the last
+        window still fitted on ("good") or not ("lost")."""
+        with contextlib.suppress(Exception):  # only a hint: never costs the window
+            await self.tell(sid, True, placed=b.placed, track=track)
+
+    async def tell(self, sid: str, up: bool | None, **more: object) -> None:
         await self.room.local_participant.publish_data(
-            json.dumps({"ready": up}).encode(),
+            json.dumps({"ready": up, **more}).encode(),
             topic=READY_TOPIC,
             reliable=True,
             destination_identities=["sensor:" + sid],
@@ -328,6 +334,7 @@ class Vision:
         if not placed:
             if b.track.cameras:
                 b.track.cameras.clear()  # lost the overlap: start again from the next window
+                await self.follow(sid, b, "lost")
             return
         for stamp, c2w, d in placed:
             portrait = next(k.portrait for k in keys if k.ms == stamp)
@@ -338,6 +345,8 @@ class Vision:
             )
             await self.publish(sid, pose, reliable=False)
             await self.publish(sid, depth_packet)
+        b.placed += len(placed)
+        await self.follow(sid, b, "good")
 
     async def publish(self, sid: str, packet: Packet, *, reliable: bool = True) -> None:
         """One estimate for the named sensor on `geometry.v1` (protocol v1.10): its own
@@ -397,15 +406,6 @@ async def run(scene: str, remote: Remote) -> None:
     await stopped.wait()
 
 
-async def reserved(budget: Budget, wait: float = BUSY_WAIT_S, pause: float = 0.5) -> None:
-    """The budget's yes for one call. Waits its turn while others have every GPU."""
-    until = time.monotonic() + wait
-    while not await budget.allowed():
-        if budget.state != "busy" or time.monotonic() >= until:
-            raise RuntimeError("Live GPU budget closed")
-        await asyncio.sleep(pause)
-
-
 def modal_remote(scene: str) -> Callable[[], Awaitable[Remote]]:
     """The deployed L4 class (`modal deploy infra/modal/live_vision.py`), metered
     against the live GPU budget. Without the budget's yes no call is made."""
@@ -419,24 +419,20 @@ def modal_remote(scene: str) -> Callable[[], Awaitable[Remote]]:
         token = os.getenv("VISION_MODAL_TOKEN_ID"), os.getenv("VISION_MODAL_TOKEN_SECRET")
         client = await modal.Client.from_credentials.aio(*token) if all(token) else None
         vision = modal.Cls.from_name(app, "Vision", client=client)()
-        budget, meter = Budget(scene), GpuMeter()
-        # One call at a time from this room: a budget holds one reservation.
+        lease, meter = Lease(Budget(scene)), GpuMeter()
+        # One call at a time from this room: a scan's windows follow each other.
         turn = asyncio.Lock()
 
         async def remote(jpegs: list[bytes], metric: bool) -> bytes:
-            async with turn:
-                return await call(jpegs, metric)
-
-        async def call(jpegs: list[bytes], metric: bool) -> bytes:
-            await reserved(budget)
-            began = time.monotonic()
-            try:
-                result: bytes = await vision.window.remote.aio(jpegs, metric, False)
-            except Exception as error:
-                await budget.settle(meter.finish(began, time.monotonic()))
-                raise RuntimeError("Vision accelerator unavailable") from error
-            await budget.settle(meter.finish(began, time.monotonic()))
-            return result
+            async with turn, lease:
+                began = time.monotonic()
+                try:
+                    result: bytes = await vision.window.remote.aio(jpegs, metric, False)
+                except Exception as error:
+                    raise RuntimeError("Vision accelerator unavailable") from error
+                finally:
+                    lease.spend(meter.finish(began, time.monotonic()))
+                return result
 
         return remote
 
