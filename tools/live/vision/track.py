@@ -198,13 +198,20 @@ class Track:
         *,
         up: np.ndarray | None = None,
         metres: float | None = None,
+        anchor: tuple[int, np.ndarray] | None = None,
     ) -> list[tuple[int, np.ndarray, np.ndarray]]:
         """Place one window; return its new cameras (stamp, c2w, depth in metres).
 
         `up` is gravity's up in each window frame's first camera axes, `metres` the
         window's metres per model unit. A window that shares no camera with the track,
-        once the track exists, is dropped: the caller starts a fresh overlap."""
-        if not self.cameras:
+        once the track exists, needs a visually verified camera in that track."""
+        if anchor is not None:
+            if metres is None:
+                return []
+            i, prior = anchor
+            rotation = prior[:3, :3] @ c2w[i][:3, :3].T
+            sim = Sim3(metres, rotation, prior[:3, 3] - metres * rotation @ c2w[i][:3, 3])
+        elif not self.cameras:
             if metres is None:
                 return []
             rotation = level(c2w[0][:3, :3] @ up) if up is not None else np.eye(3)
@@ -228,7 +235,7 @@ class Track:
             placed = sim.apply(camera)
             if stamp not in self.cameras:
                 out.append((stamp, placed, d * sim.scale))
-            self.cameras[stamp] = placed
+                self.cameras[stamp] = placed
         # Keep only what the next overlap can use.
         for old in sorted(self.cameras)[:-64]:
             del self.cameras[old]

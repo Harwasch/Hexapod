@@ -39,6 +39,7 @@ from buildup.geometry import COLORS, decoded_rgb
 from buildup.worker import Camera, VideoPairing, yuv_planes
 from link import join, post
 from protocol import Packet
+from vision.relock import Anchor, Features, recognize
 from vision.track import Track, camera_up, depth_grid, gl_from_w2c, metric_scale, pose7
 
 logger = logging.getLogger(__name__)
@@ -98,6 +99,7 @@ class Browser:
     color: str = "bt601-video"
     last_key: int = 0
     track: Track = field(default_factory=Track)
+    anchors: deque[Anchor] = field(default_factory=lambda: deque(maxlen=32))
     focals: list[float] = field(default_factory=list)
     busy: bool = False
     # Cameras placed so far, for the page's guide.
@@ -126,7 +128,12 @@ class Browser:
             return None
         stride = min(MAX_STRIDE, len(self.pending) // STEP)
         taken = [self.pending.popleft() for _ in range(stride * STEP)]
-        return self.tail + taken[stride - 1 :: stride]
+        fresh = taken[stride - 1 :: stride]
+        # A long outage leaves valid stamps but no reason to believe the new
+        # pictures see the same scene. Don't feed stale anchors to the model.
+        if self.tail and fresh[0].ms - self.tail[-1].ms > STEP * KEY_MS * MAX_STRIDE:
+            return fresh
+        return self.tail + fresh
 
     def hold(self) -> None:
         """Keep the newest HOLD_MS of what waited for the GPU to start."""
@@ -328,14 +335,42 @@ class Vision:
                 frames = raw * (b.lens(lens, w, h) * max(size) / 300)
             resized = np.stack([cv2.resize(m.astype(np.float32), (w, h)) for m in frames])
             metres = metric_scale(depth[: len(resized)], resized)
+        stamps = [k.ms for k in keys]
+        anchor = None
+        if b.track.cameras:
+            shared = [i for i, t in enumerate(stamps) if t in b.track.cameras]
+            start = shared[-1] + 1 if shared else 0
+            if start == len(keys):
+                return
+            # A fast turn can separate the new views even when the first
+            # three stamps are shared. Require visual proof across that cut.
+            if shared:
+                relative = cameras[start - 1][:3, :3].T @ cameras[start][:3, :3]
+                if np.trace(relative) < 1 + 2 * np.cos(np.deg2rad(50)):
+                    shared = []
+            if not shared:
+                if not b.anchors or metres is None:
+                    return
+                for i in (start, len(keys) - 1):
+                    f = Features.read(keys[i].jpeg, depth[i] * metres, lens[i])
+                    if f is not None:
+                        recovered = await asyncio.to_thread(recognize, b.anchors, f, keys[i].up)
+                        if recovered is not None:
+                            anchor = (i, recovered)
+                            break
+                if anchor is None:
+                    return
         placed = b.track.add(
-            [k.ms for k in keys], cameras, list(depth), up=keys[0].up, metres=metres
+            stamps, cameras, list(depth), up=keys[0].up, metres=metres, anchor=anchor
         )
         if not placed:
-            if b.track.cameras:
-                b.track.cameras.clear()  # lost the overlap: start again from the next window
-                await self.follow(sid, b, "lost")
+            await self.follow(sid, b, "lost")
             return
+        # Remember the final view only, keeping memory bounded across a long walk.
+        _, pose, last = placed[-1]
+        features = Features.read(keys[-1].jpeg, last, lens[-1])
+        if features is not None:
+            b.anchors.append(Anchor.make(features, pose))
         for stamp, c2w, d in placed:
             portrait = next(k.portrait for k in keys if k.ms == stamp)
             gw, gh, mm = depth_grid(d, portrait)
