@@ -37,6 +37,7 @@ class Replay:
                     "version": i,
                     "class": "keyframe",
                     "layer": "photo",
+                    "provenance": "observed",
                     "pose": pose,
                     "evidenceRefs": ["phone"],
                 }

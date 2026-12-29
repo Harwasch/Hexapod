@@ -5,7 +5,13 @@ import numpy as np
 
 def fake_writer(count):
     rows = [
-        {"version": i, "class": "keyframe", "layer": "photo", "evidenceRefs": ["phone"]}
+        {
+            "version": i,
+            "class": "keyframe",
+            "layer": "photo",
+            "provenance": "observed",
+            "evidenceRefs": ["phone"],
+        }
         for i in range(count)
     ]
     writer = MagicMock(request=AsyncMock(), elements=AsyncMock(return_value=rows), scene="scene")
@@ -19,6 +25,50 @@ def fake_writer(count):
 
     writer.http.get.side_effect = response
     return writer, rows
+
+
+async def test_placement_keeps_phone_photos_and_skips_estimated_browser_frames(monkeypatch):
+    from register import photos, worker
+
+    writer, rows = fake_writer(92)
+    for i, row in enumerate(rows):
+        sensor = "phone" if i < 61 else "removed"
+        suffix = "start0" if i in (0, 61) else f"p{i:08d}"
+        row.update(id=f"kf:{sensor}:{suffix}", evidenceRefs=[sensor, f"scan-{sensor}"])
+    rows.append(dict(rows[0], id="kf:fixed:1", version=92, evidenceRefs=["fixed"]))
+    rows.append(
+        dict(
+            rows[0],
+            id="kf:browser:2",
+            version=93,
+            provenance="inferred",
+            evidenceRefs=["browser", "estimated:true"],
+        )
+    )
+    roster = [
+        {"kind": "phone", "id": "phone"},
+        {"kind": "browser", "id": "browser"},
+        {"kind": "tapo", "id": "fixed"},
+    ]
+    monkeypatch.setattr(photos, "unpack", lambda row, data: MagicMock(rgb=data))
+    monkeypatch.setattr(photos, "describe", lambda rgb: np.ones((1, 32), np.uint8))
+    place = worker.Placement()
+    for _ in range(8):
+        await place.tick(writer, roster)
+    assert set(place.photos.index) == set(range(92))
+    assert writer.http.get.call_count == 92
+
+
+async def test_placement_requires_observed_provenance_and_no_estimate_marker():
+    from register.photos import PhotoCache
+
+    writer, rows = fake_writer(4)
+    rows[1]["provenance"] = "inferred"
+    rows[2]["evidenceRefs"].extend(["scan", "estimated:true"])
+    del rows[3]["provenance"]
+    cache = PhotoCache()
+    await cache.scan(writer, excluded=set(), rank=False)
+    assert set(cache.rows) == {0}
 
 
 async def test_only_shortlisted_photos_are_prepared_and_features_survive_eviction(monkeypatch):

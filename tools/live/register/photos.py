@@ -64,14 +64,16 @@ class PhotoCache:
 
     async def scan(self, writer: Writer, *, excluded: set[str], rank: bool) -> None:
         elements = await writer.elements()
-        # A scan outlives its roster entry. Elements carry no sensor kind, but
-        # buildup.worker requires depth, which fixed RGB feeds don't publish.
+        # A scan outlives its roster entry. Builder.add can also publish
+        # estimated browser geometry, which cannot anchor a camera.
         self.rows = {
             e["version"]: e
             for e in elements
             if e["class"] == "keyframe"
             and e["layer"] == "photo"
+            and e.get("provenance") == "observed"
             and e["evidenceRefs"]
+            and "estimated:true" not in e["evidenceRefs"]
             and e["evidenceRefs"][0] not in excluded
         }
         for version in self.index.keys() - self.rows.keys():

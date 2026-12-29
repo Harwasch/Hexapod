@@ -120,6 +120,7 @@ async def test_worker_indexes_photos_from_removed_phones_but_excludes_fixed_came
         {
             "class": "keyframe",
             "layer": "photo",
+            "provenance": "observed",
             "evidenceRefs": ["phone"],
             "pose": f.pose,
             "version": i,
