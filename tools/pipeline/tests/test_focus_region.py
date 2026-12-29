@@ -104,7 +104,7 @@ def built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shift: float) -> Cont
     centre = looked_at(tmp_path / "poses", lidar, 0) + shift
     ctx = Context(tmp_path)
 
-    def fill(*_: Any) -> dict[str, float]:
+    def fill(*_: Any, threads: int = 1) -> dict[str, float]:
         ctx.steps.append(["fill"])
         return {}
 

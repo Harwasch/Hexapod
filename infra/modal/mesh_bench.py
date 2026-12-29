@@ -72,7 +72,7 @@ else:
 
 SECRET = modal.Secret.from_name("twin-object-storage")
 DATA = Path("/data")
-#: The production recipe's surface (recipes/photo-mesh.yaml), then Focus area's settings.
+#: The production recipe's surface (recipes/photo-mesh.yaml) before `areas`, then Focus area's settings.
 CURRENT = {
     "fill_lidar": True,
     "surface_triangles": 1_000_000,
@@ -108,6 +108,8 @@ VARIANTS = {
         "true_scale": True,
         "point_spacing": 4,
     },
+    # The surface in four parts side by side (surface_areas.py): today's recipe.
+    "areas": {**CURRENT, "areas": 4},
     # No photo depth: the phone's LiDAR surface, painted with the photos. CPU only.
     "quick": {"fill_lidar": True, "refine": False, "true_scale": True, "surface": "lidar"},
     # Focus area on the same photos and cameras: the whole room then cropped, or only the
