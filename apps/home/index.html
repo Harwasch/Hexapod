@@ -9,6 +9,7 @@
     <meta name="color-scheme" content="dark" />
     <!-- Kept out of search until Harrison says the page is ready to promote. infra/home/_headers says it too. -->
     <meta name="robots" content="noindex" />
+    <link rel="preconnect" href="https://twin-web-f57.pages.dev" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link
       rel="preload"
@@ -413,26 +414,6 @@
       </section>
     </main>
 
-    <main id="scan" hidden aria-label="Scan your space">
-      <canvas
-        id="k-view"
-        role="img"
-        aria-label="What the phone sees while it scans: grey turns to full colour"
-      ></canvas>
-      <a class="ico" href="#home" aria-label="Close"
-        ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></a
-      ><span class="soon">Preview</span>
-      <div id="shoot">
-        <b id="far" role="status">Move slowly</b
-        ><button id="rec" aria-label="Start scanning">
-          <svg viewBox="0 0 88 88" aria-hidden="true">
-            <circle cx="44" cy="44" r="40" />
-            <circle id="ring" cx="44" cy="44" r="40" pathLength="100" /></svg
-          ><i></i></button
-        ><a class="pill big" id="made" href="#home" hidden>Done</a>
-      </div>
-    </main>
-
     <main id="drone-scan" class="buy" hidden aria-label="Order a drone scan">
       <div class="show">
         <canvas id="k-ship" role="img" aria-label="The drone over the place it will scan"></canvas>
@@ -506,13 +487,6 @@
           ></b>
         </button>
       </div>
-      <div id="code" hidden>
-        <h2>Scan with your phone</h2>
-        <svg id="qr" role="img" aria-label="QR code that opens the scanning page"></svg>
-      </div>
-      <button class="ico" id="again" aria-label="Back" hidden>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5" /></svg>
-      </button>
     </dialog>
 
     <main id="help-scan" class="help" hidden>

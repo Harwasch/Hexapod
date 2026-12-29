@@ -1,7 +1,6 @@
 import { checkout } from "./checkout.js";
 import { file } from "./files.js";
 import { fetchMesh } from "./mesh.js";
-import { qr } from "./qr.js";
 import { reel } from "./reel.js";
 
 // Every other place's own movement, loaded when someone picks it.
@@ -94,7 +93,8 @@ let W = use(PLACES[FIRST]),
 const anew = []; // what has to start again when another place is picked
 
 // ---------- pages inside the page
-const PAGES = ["home", "scan", "drone-scan", "help-scan", "help-fix", "help-delete"],
+const SCANNER = "https://twin-web-f57.pages.dev/scan";
+const PAGES = ["home", "drone-scan", "help-scan", "help-fix", "help-delete"],
   TABS = [
     ["help-scan", "Scan well"],
     ["help-fix", "Fix a scan"],
@@ -108,6 +108,8 @@ all("[data-tabs]").forEach((t) => {
 });
 let first = true;
 function route() {
+  // The scanning page's earlier address, which QR codes on this page used to carry.
+  if (location.hash === "#scan") return location.replace(SCANNER);
   const h = location.hash.slice(1),
     page = PAGES.includes(h) ? h : "home",
     was = PAGES.find((p) => !$(p).hidden);
@@ -117,11 +119,9 @@ function route() {
   $("places").hidden = page !== "home";
   slide();
   show(page.startsWith("help") ? "living" : chosen);
-  document.body.classList.toggle("full", page === "scan");
   document.body.classList.toggle("buying", page === "drone-scan");
   if (page === "drone-scan" && was !== page) openCheckout();
   if ($("pick").open) $("pick").close();
-  if (page === "scan" && was !== page) rescan();
   if (page !== was || (h === page && !first)) scrollTo({ top: 0, behavior: "instant" });
   first = false;
 }
@@ -1693,28 +1693,16 @@ $("del").onclick = (e) => {
 };
 del(0);
 
-// ---------- scan your space: phone or drone.
-// SCANNER is the web app's scanning page, https://twin-web-f57.pages.dev/scan. It isn't live yet; once it is,
-// put its address here and every device opens it in this tab. That page starts scanning on a phone and shows
-// the one QR code anywhere else. Until then a phone opens the preview below, and a computer shows a code to it.
-const SCANNER = "";
-if (!SCANNER) $("qr").outerHTML = qr(new URL("#scan", location.href).href);
-const SCAN = SCANNER || "#scan",
-  chooser = $("pick"),
-  handheld =
-    /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
-    (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
-let going = 0;
+// ---------- scan your space: phone or drone. The phone goes to the web app's scanning page in this tab, which starts
+// scanning on a phone and shows the QR code for one anywhere else
+const chooser = $("pick");
+let going = 0,
+  gone = false; // off to the scanner: the 3D here stops, so the next page opens sooner
 const both2 = [$("by-phone"), $("by-drone")];
-const face = (code) => {
+const face = () => {
   clearTimeout(going);
   going = 0;
-  both2.forEach((b, i) => {
-    b.classList.toggle("on", code && !i);
-    b.classList.toggle("off", code && !!i);
-  });
-  chooser.classList.toggle("asked", code);
-  $("code").hidden = $("again").hidden = !code;
+  both2.forEach((b) => b.classList.remove("on", "off"));
 };
 const leave = (i, to) => {
   if (going) return;
@@ -1722,6 +1710,7 @@ const leave = (i, to) => {
   both2[1 - i].classList.add("off");
   going = setTimeout(
     () => {
+      gone = to === SCANNER;
       location.assign(to);
     },
     calm ? 0 : 380,
@@ -1729,24 +1718,17 @@ const leave = (i, to) => {
 }; // the picked half fills the screen, then the next page opens
 all("[data-scan]").forEach((b) => {
   b.onclick = () => {
-    face(false);
+    face();
     chooser.showModal();
   };
 });
-chooser.addEventListener("close", () => face(false));
-addEventListener("pageshow", (e) => e.persisted && chooser.close());
+chooser.addEventListener("close", face);
+addEventListener("pageshow", (e) => {
+  gone = false;
+  if (e.persisted) chooser.close();
+});
 $("shut").onclick = () => chooser.close();
-$("again").onclick = () => {
-  face(false);
-  both2[0].focus();
-};
-both2[0].onclick = () => {
-  if (SCANNER || handheld) leave(0, SCAN);
-  else if (!chooser.classList.contains("asked")) {
-    face(true);
-    $("again").focus();
-  }
-};
+both2[0].onclick = () => leave(0, SCANNER);
 both2[1].onclick = () => leave(1, "#drone-scan");
 // copies what was just drawn into the canvas on the page
 const stamp = (v, w, h) => v.ctx.drawImage(glc, 0, glc.height - h, w, h, 0, 0, w, h);
@@ -2103,72 +2085,6 @@ control(
   }),
 );
 
-// ---------- the scanning page, for now a drawn preview: a slow sweep over the chosen place, in colour where the phone has looked
-let me = null,
-  mine = "wait";
-function rescan() {
-  me = null;
-  mine = "wait";
-  $("rec").className = "";
-  $("rec").hidden = false;
-  $("rec").setAttribute("aria-label", "Start scanning");
-  $("made").hidden = true;
-  $("far").textContent = "Move slowly";
-  $("ring").style.strokeDasharray = "0 100";
-}
-const over = new Orbit({
-  az: 0.72,
-  el: 0.6,
-  d: 8.4,
-  to: [2.4, 2.35, 0.85],
-  idle: 0.08,
-  lim: { el: [0.12, 1.3], d: [3.5, 13], az: [-1e9, 1e9] },
-});
-control(
-  view("k-view", ["dec", "drone"], (v, w, h, dt) => {
-    if (!v.need.every(ready)) return;
-    if (!me)
-      me = filming(
-        new Drone.Scan(E, W, "hand", air, null, { name: "me", size: 1024 }),
-        w / h,
-        w < h ? 0.95 : 0.8,
-      );
-    if (mine === "go") {
-      me.step(dt || 0.001);
-      const p = Math.min(100, Math.round((me.t / LAP) * 100));
-      if (v.p !== p) {
-        v.p = p;
-        $("far").textContent = p + "%";
-        $("ring").style.strokeDasharray = p + " 100";
-      }
-      if (me.t > LAP + 0.5) {
-        mine = "done";
-        me.finish();
-        $("rec").hidden = true;
-        $("made").hidden = false;
-        $("far").textContent = "Your digital twin is ready";
-      }
-    }
-    if (mine === "done") {
-      over.step(dt);
-      E.draw("dec", over.cam(w / h, [0, 0.04], fit(w, h, 1.5)), { cov: "me" });
-    } else
-      E.draw("dec", viewProj(me.eye, V.add(me.eye, me.f), me.fov, w / h, 0.3, 40), {
-        cov: "me",
-        dim: 0.5,
-      });
-  }),
-  over,
-);
-$("rec").onclick = () => {
-  if (mine === "wait") {
-    mine = "go";
-    $("rec").className = "on";
-    $("rec").setAttribute("aria-label", "Scanning");
-  }
-};
-anew.push(rescan);
-
 // ---------- another place: the old one stays until the new one is here, then everything starts again in it
 const picks = all("#reel button"),
   ring = reel(picks[0].parentNode, calm, (b) => b.onclick());
@@ -2252,7 +2168,7 @@ function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.05, (now - (frame.l || now)) / 1000);
   frame.l = now;
-  if (document.hidden) return;
+  if (document.hidden || gone) return;
   let busy = 0;
   const t0 = performance.now();
   views.forEach((v) => {

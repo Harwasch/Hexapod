@@ -787,9 +787,6 @@ h2 .soon {
   cursor: default;
   background: var(--ink);
 }
-#made {
-  padding: 0 34px;
-}
 .join {
   text-align: center;
 }
@@ -830,8 +827,7 @@ dialog {
   max-height: none;
   overflow: hidden;
 }
-#shut,
-#again {
+#shut {
   position: absolute;
   top: 14px;
   z-index: 3;
@@ -839,9 +835,6 @@ dialog {
 }
 #shut {
   right: 16px;
-}
-#again {
-  left: 16px;
 }
 #ways2 {
   position: absolute;
@@ -918,121 +911,6 @@ dialog {
 }
 #ways2 > :focus-visible {
   outline-offset: -5px;
-}
-#code {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  right: 0;
-  width: 52%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  animation: come 0.7s 0.25s both cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-@keyframes come {
-  from {
-    opacity: 0;
-    transform: translateX(40px);
-  }
-}
-#code h2 {
-  font-size: clamp(30px, 3.8vw, 56px);
-  text-align: center;
-  margin: 0 0 36px;
-  max-width: 8em;
-}
-#qr {
-  display: block;
-  width: min(320px, 34vw);
-  height: auto;
-  aspect-ratio: 1;
-  background: #fff;
-  border-radius: 26px;
-}
-#scan {
-  position: fixed;
-  inset: 0;
-  z-index: 20;
-  background: var(--bg);
-}
-#scan > canvas {
-  position: absolute;
-  inset: 0;
-}
-#scan > .ico {
-  position: absolute;
-  left: 10px;
-  top: 10px;
-  filter: drop-shadow(0 1px 4px #000);
-}
-#scan > .soon {
-  position: absolute;
-  right: 18px;
-  top: 19px;
-}
-#shoot {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  display: grid;
-  justify-items: center;
-  gap: 16px;
-  padding: 80px 20px 40px;
-  background: linear-gradient(#0e0f0f00, #0e0f0fd9);
-  pointer-events: none;
-}
-#shoot > * {
-  pointer-events: auto;
-}
-#shoot b {
-  font-size: 20px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  text-shadow: 0 1px 6px #000;
-}
-#rec {
-  position: relative;
-  width: 88px;
-  height: 88px;
-  display: grid;
-  place-items: center;
-}
-#rec svg {
-  position: absolute;
-  inset: 0;
-  transform: rotate(-90deg);
-}
-#rec circle {
-  fill: none;
-  stroke: #fff;
-  stroke-width: 4;
-}
-#ring {
-  stroke: var(--live) !important;
-  stroke-width: 6 !important;
-  stroke-dasharray: 0 100;
-}
-#rec i {
-  width: 66px;
-  height: 66px;
-  border-radius: 33px;
-  background: var(--rec);
-  transition: all 0.3s;
-}
-#rec.on i {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-}
-#rec.on circle:first-child {
-  stroke: #ffffff55;
-}
-.full header,
-.full footer {
-  display: none;
 }
 .buying footer {
   display: none;
@@ -1874,14 +1752,6 @@ footer a:hover {
   #ways2 b {
     padding: 70px 22px 20px;
     font-size: 38px;
-  }
-  #code {
-    width: auto;
-    left: 0;
-    background: #0e0f0fd9;
-  }
-  #qr {
-    width: min(280px, 64vw);
   }
 }
 @media (max-width: 820px) {

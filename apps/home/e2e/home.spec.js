@@ -236,18 +236,26 @@ test("opens every place", async ({ page }, info) => {
   }
 });
 
-test("offers the phone scan: a QR code on a computer, the page itself on a phone", async ({
-  page,
-}, info) => {
+test("the scan button opens the real scanner in this tab, on every device", async ({ page }) => {
+  const scanner = "https://twin-web-f57.pages.dev/scan";
+  await page.route(scanner, (r) =>
+    r.fulfill({ contentType: "text/html", body: "<h1>Scanner</h1>" }),
+  );
   await page.goto("/");
   await page.locator("nav [data-scan]").click();
   await page.locator("#by-phone").click();
-  if (info.project.name === "phone") {
-    await expect(page).toHaveURL(/#scan$/);
-    // Grey until it films; then the colour comes in.
-    await page.locator("#rec").click();
-    await drawn(page, "k-view");
-  } else await expect(page.locator("#qr")).toBeVisible();
+  await expect(page).toHaveURL(scanner, { timeout: 30_000 });
+  // Back again, the choice is closed and works a second time.
+  await page.goBack();
+  await expect(page.locator("#pick")).toBeHidden();
+  await page.locator("nav [data-scan]").click();
+  await expect(page.locator("#by-drone")).toBeVisible();
+  await page.locator("#shut").click();
+  // An address this page's own QR code used to carry.
+  await page.goto("/help");
+  await page.goto("/#scan");
+  await expect(page).toHaveURL(scanner, { timeout: 30_000 });
+  page.faults = page.faults.filter((f) => f !== scanner);
 });
 
 test("previews the drone deposit while no payment account is connected", async ({ page }) => {
