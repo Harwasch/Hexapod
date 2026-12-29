@@ -4,6 +4,7 @@ import LiveSplat
 /// A whole anchor or a self-contained range of triangles. The worst case for
 /// a range is three unique vertices per triangle, including boundary vertices.
 struct MeshBatch {
+  static let limit = 16_384
   struct ID: Hashable {
     let anchor: UUID
     let firstFace: Int?
@@ -14,10 +15,10 @@ struct MeshBatch {
 
   static func batches(anchor: UUID, vertices: Int, faces: Int) -> [Self] {
     guard vertices > 0, faces > 0 else { return [] }
-    if vertices <= MeshBudget.limit && faces <= vertices * 4 {
+    if vertices <= limit && faces <= vertices * 4 {
       return [Self(id: ID(anchor: anchor, firstFace: nil), faces: nil, vertexCost: vertices)]
     }
-    let step = MeshBudget.limit / 3
+    let step = limit / 3
     return stride(from: 0, to: faces, by: step).map { start in
       let range = start..<min(start + step, faces)
       return Self(id: ID(anchor: anchor, firstFace: start), faces: range, vertexCost: range.count * 3)
@@ -44,31 +45,5 @@ struct MeshBatch {
         classification: triangle.classification)
     }
     return (indices, faces)
-  }
-}
-
-/// Preserve the next turn by identity even when ARFrame reorders its anchors.
-struct MeshBudget {
-  static let limit = 16_384
-  private var order: [MeshBatch.ID] = []
-  /// Vertex cost per turn. The coverage fade refresh uses its own, larger instance.
-  let limit: Int
-  init(limit: Int = MeshBudget.limit) { self.limit = limit }
-
-  mutating func take(_ batches: [MeshBatch]) -> [MeshBatch] {
-    let live = Dictionary(batches.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-    order.removeAll { live[$0] == nil }
-    var queued = Set(order)
-    order.append(contentsOf: batches.map(\.id).filter { queued.insert($0).inserted })
-    var remaining = limit
-    var selected: [MeshBatch] = []
-    for id in order {
-      guard let batch = live[id], batch.vertexCost <= remaining else { break }
-      remaining -= batch.vertexCost
-      selected.append(batch)
-    }
-    order.removeFirst(selected.count)
-    order.append(contentsOf: selected.map(\.id))
-    return selected
   }
 }

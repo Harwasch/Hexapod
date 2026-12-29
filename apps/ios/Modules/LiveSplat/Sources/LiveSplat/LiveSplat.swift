@@ -140,8 +140,7 @@ public final class DefaultLiveSplatRenderer: LiveSplatRenderer, LiveSplatPrefere
   public private(set) var status: LiveSplatStatus = .stopped
   public private(set) var splats: [Gaussian] = []
   public private(set) var coverage = CoverageGrid()
-  public var coverageFraction: Double { liveCoverage ?? coverage.fraction }
-  private var liveCoverage: Double?
+  public var coverageFraction: Double { coverage.fraction }
   public private(set) var latestFrame: SplatFrame?
   public private(set) var displayTransform: [Double] = [1, 0, 0, 1, 0, 0]
   private(set) var sessionGeneration: UInt64 = 0
@@ -167,7 +166,6 @@ public final class DefaultLiveSplatRenderer: LiveSplatRenderer, LiveSplatPrefere
     splats = []
     latestFrame = nil
     coverage = CoverageGrid()
-    liveCoverage = nil
     epoch = 0
     status = .scanPreview
     preferenceChanged()
@@ -185,7 +183,6 @@ public final class DefaultLiveSplatRenderer: LiveSplatRenderer, LiveSplatPrefere
     guard status != .stopped else { return }
     latestFrame = nil
     coverage = CoverageGrid()
-    liveCoverage = nil
   }
   public func ingest(_ frame: SplatFrame) {
     guard status != .stopped, latestFrame.map({ frame.timestamp > $0.timestamp }) ?? true else {
@@ -272,7 +269,6 @@ public final class DefaultLiveSplatRenderer: LiveSplatRenderer, LiveSplatPrefere
         coverage: preference.coverageColoursEnabled)
       return value
     }
-    public func pollSummary() { liveCoverage = processor?.coverageFraction ?? 0 }
   #endif
   public func exportPLY(to captureBundleFolder: URL) throws -> URL {
     guard status == .stopped else { throw LiveSplatError.exportWhileRunning }

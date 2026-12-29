@@ -26,10 +26,7 @@ import simd
 @MainActor @Observable final class CameraModel: PushToTalkControl {
   private(set) var cameraReady = false
   private(set) var isTalking = false
-  private(set) var recording = false {
-    didSet { if recording != oldValue { scanGuidance = ScanGuidance() } }
-  }
-  private(set) var scanGuidance = ScanGuidance()
+  private(set) var recording = false
   /// The slow-down cue while recording: predicted motion blur (CaptureCamera, MotionBlurMeter).
   private(set) var motionLevel = MotionBlurMeter.Level.steady
   private(set) var failed = false
@@ -236,13 +233,11 @@ import simd
   }
   private(set) var stillCount = 0
   private(set) var surfaceCredit = 0.0
-  private(set) var blurred = false
   func shutter() { recorder.mesh?.shutter() }
   var splatEnabled: Bool {
     if modelMode { return false }
     return (liveSplat as? DefaultLiveSplatRenderer)?.preference.previewEnabled ?? (liveSplat != nil)
   }
-  var coverage: Double { usesLiveCapture ? scanCoverage : (liveSplat?.coverageFraction ?? 0) }
   var answerEntities: [EntitySchema.Entity] { presentation.entities }
   var answerConnecting: Bool { presentation.isConnecting }
 
@@ -410,12 +405,11 @@ import simd
         recordingStarted = start
         stillCount = 0
         surfaceCredit = 0
-        blurred = false
         (overlay as? RealityAnswerOverlay)?.setScanning(true)
         liveSplat?.start()
         showingMesh = false
         installedSplat = false
-        if frameFeed.camera.usesMesh, let view = arView, let worker = recorder.worker {
+        if let view = arView, let worker = recorder.worker {
           recorder.mesh = MeshScan(size: view.bounds.size, session: modelMode ? view.session : nil,
             ingress: recorder.ingress, worker: worker)
           if let mesh = recorder.mesh { ModelQueue.shared.trackCamera(mesh) }
@@ -587,8 +581,7 @@ import simd
     installedSplat = true
     do {
       let processor = try renderer.preparePreview()
-      // Coverage-only mode computes guidance but the old draw pass is gated
-      // by enabled. Show coloured depth discs if reconstruction is unavailable.
+      // Both optional preview styles use the same world-space veil.
       if !splatEnabled { processor.setStyle(splat: false, coverage: true) }
       processor.setActive(true, enabled: true)
       processor.setViewport(
@@ -630,13 +623,9 @@ import simd
     if recording {
       if let renderer = liveSplat as? DefaultLiveSplatRenderer, let view = arView {
         let mesh = recorder.mesh
-        if modelMode {
-          stillCount = mesh?.stillCount ?? 0
-          surfaceCredit = mesh?.credit ?? 0
-          blurred = mesh?.blurred ?? false
-        }
+        if modelMode { stillCount = mesh?.stillCount ?? 0 }
+        surfaceCredit = mesh?.credit ?? 0
         mesh?.resize(view.bounds.size, orientation: view.window?.windowScene?.interfaceOrientation ?? .portrait)
-        mesh?.setDrawn(!splatEnabled)
         let useMesh = !splatEnabled && mesh?.ready == true
         if showingMesh != useMesh || (!useMesh && !installedSplat &&
           (splatEnabled || capturePhase.elapsed(at: Date()) > 2)) {
@@ -652,20 +641,11 @@ import simd
         renderer.processor?.setViewport(
           view.bounds.size, orientation: view.window?.windowScene?.interfaceOrientation ?? .portrait
         )
-        renderer.pollSummary()
-        scanCoverage = renderer.coverageFraction
-        let blur: Double = motionLevel == .steady ? 0 : motionLevel == .slowDown ? 1 : 2
-        let completed = scanGuidance.update(
-          showingMesh ? mesh?.guidance : renderer.processor?.guidanceSample, blur: blur,
-          now: ProcessInfo.processInfo.systemUptime)
-        if completed != 0 {
-          UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.45)
-        }
+        if !useMesh { renderer.processor?.setCoverage(mesh?.cleared) }
       }
       return
     }
   }
-  private var scanCoverage = 0.0
 
   /// Lightweight camera uniforms only. Surface rasterization happens on the GPU each display frame.
   func displayTick() {
@@ -839,9 +819,6 @@ import simd
       do {
         try await FixtureSplatPreview.seed(renderer: renderer, directory: directory)
         try Task.checkCancellation()
-        if let reference = renderer as? DefaultLiveSplatRenderer {
-          scanGuidance = FixtureSplatPreview.guidance(renderer: reference)
-        }
         previewGeneration += 1
       } catch is CancellationError {} catch {
         failed = true
