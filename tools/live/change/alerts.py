@@ -144,10 +144,8 @@ class Alerts:
         roster: list[Message] = []
         on = False
         try:
-            async with writer.http.get(writer.scene + "/sensors") as response:
-                response.raise_for_status()
-                roster = await response.json()
-                on = response.headers.get("X-Live-Alerts") == "on"
+            roster, headers = await writer.sensors()
+            on = headers.get("X-Live-Alerts") == "on"
         finally:
             # No clear yes, no stills.
             self.calibrate(roster, on)

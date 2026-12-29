@@ -753,7 +753,6 @@ h2 .soon {
   margin-bottom: 14px;
 }
 .also {
-  margin: clamp(72px, 9vw, 130px) 0 clamp(22px, 2.6vw, 38px);
   font-size: clamp(26px, 2.8vw, 40px);
   letter-spacing: -0.025em;
 }
@@ -1643,7 +1642,7 @@ footer a:hover {
   .kinds {
     display: block;
     position: relative;
-    height: clamp(440px, 100svh - 164px, max(500px, 60vw));
+    height: clamp(440px, 100svh - 186px, max(500px, 60vw));
   }
   .kinds li {
     position: absolute;
@@ -1881,5 +1880,169 @@ footer a:hover {
   * {
     transition: none !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* Every section fits one screen: the words take what they need and the 3D fills the rest. A section is at least as tall
+   as the window, up to where the 3D would only get empty space round it; in a very low window it scrolls as before. */
+#home {
+  --head: 68px; /* the part of the header that stays */
+}
+#home section:not(.join) {
+  display: flex;
+  flex-direction: column;
+  min-height: clamp(560px, 100svh, 1180px);
+  padding: calc(var(--head) + clamp(14px, 3.4svh, 44px)) 0 clamp(16px, 3.4svh, 44px);
+}
+#home section h2:not(.join h2) {
+  flex: none;
+  max-width: none;
+  margin-bottom: clamp(12px, 2.6svh, 32px);
+}
+#home section:has(.vs) > .in,
+#home section:has(.proc) > .in {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+#home section:has(#net) {
+  justify-content: center;
+}
+#home .also {
+  font-size: clamp(26px, 2.8vw, 40px);
+  letter-spacing: -0.025em;
+}
+#home .stage {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+#home .stage > canvas:first-child,
+#home .vs .pic canvas,
+#home .proc .pic canvas {
+  position: absolute;
+  inset: 0;
+}
+#home .vs {
+  flex: 1;
+}
+#home .vs > div,
+#home .proc li {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+#home .vs .pic,
+#home .proc .pic {
+  flex: 1;
+  aspect-ratio: auto;
+  min-height: 0;
+}
+#home .proc {
+  flex: 1;
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: clamp(16px, 3.2svh, 40px) clamp(20px, 2.4vw, 36px);
+}
+#home .proc p {
+  font-size: clamp(20px, min(2.7vw, 3.4svh), 34px);
+  margin-bottom: 10px;
+}
+@media (min-width: 821px) {
+  /* four steps in a row, so each 3D is seen whole */
+  #home .proc {
+    flex: none;
+    margin-block: auto;
+    grid-template: auto / repeat(4, minmax(0, 1fr));
+  }
+  #home .proc p {
+    display: grid;
+    align-items: end;
+    min-height: 2.16em;
+    font-size: clamp(19px, 1.9vw, 27px);
+    margin-bottom: 16px;
+  }
+  #home .proc .pic {
+    flex: none;
+    aspect-ratio: 1/1.15;
+  }
+  #home .ways li {
+    font-size: clamp(15px, 1.25vw, 19px);
+  }
+  #home section h2:not(.join h2, .also) {
+    font-size: clamp(38px, min(5.6vw, 8.6svh), 76px);
+  }
+  #home .ways li {
+    padding-top: clamp(12px, 2.2svh, 22px);
+  }
+  #home .vs h3 {
+    margin-bottom: clamp(10px, 1.6svh, 16px);
+  }
+  #home .ways svg {
+    width: clamp(32px, 5svh, 48px);
+    margin-bottom: 8px;
+  }
+}
+@media (max-width: 860px) {
+  #home {
+    --head: 52px;
+  }
+}
+@media (max-width: 820px) {
+  #home section:not(.join) {
+    min-height: clamp(560px, 100svh, 120vw + 300px);
+  }
+  #home .vs,
+  #home .proc {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 14px;
+  }
+  #home .vs h3 {
+    font-size: clamp(19px, 5vw, 32px);
+    margin: 4px 0 12px;
+    white-space: nowrap;
+    letter-spacing: -0.035em;
+  }
+  #home .ways {
+    flex-direction: column;
+    border-top: 2px solid var(--line);
+    padding-top: 6px;
+  }
+  #home .ways li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 46px;
+    padding: 0;
+    border: 0;
+    text-align: left;
+    font-size: clamp(15px, 2.4vw, 19px);
+  }
+  #home .ways svg {
+    flex: none;
+    width: 28px;
+    margin: 0;
+  }
+  #home .proc p {
+    display: grid;
+    align-items: end;
+    min-height: 2.16em;
+    font-size: clamp(17px, 3.4vw, 28px);
+  }
+  #home .proc .pic {
+    border-radius: 16px;
+  }
+  /* the two cameras stand under the 3D here */
+  #home .stage.tall {
+    --eyes: calc((100vw - 58px) / 3 + 42px);
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+  }
+  #home .stage.tall > canvas {
+    height: calc(100% - var(--eyes));
+  }
+  #home .stage.tall .tags {
+    height: auto;
+    bottom: var(--eyes);
   }
 }

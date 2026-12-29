@@ -273,12 +273,14 @@ async def test_only_an_explicit_roster_grant_starts_detection(monkeypatch, decis
             assert not r.pending and "b" not in r.cameras
             if r.people:
                 assert "b" in r.people.watches
+                writer.known = None
                 response.json.side_effect = TimeoutError()
                 with pytest.raises(TimeoutError):
                     await r.refresh(writer)
                 assert r.people is None
                 response.json.side_effect = None
             response.headers = {}
+            writer.known = None
             await r.refresh(writer)
             assert r.people is None
     finally:
