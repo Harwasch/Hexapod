@@ -67,13 +67,17 @@ def fuse(
 
 
 def fuse_depth(
-    frames: Iterable[tuple[scan.Frame, np.ndarray]], voxel: float, weight: float = 1.0
+    frames: Iterable[tuple[scan.Frame, np.ndarray] | tuple[scan.Frame, np.ndarray, np.ndarray]],
+    voxel: float,
+    weight: float = 1.0,
 ) -> Replay:
     replay = Replay()
     volume = Fusion(voxel)
-    for frame, mm in frames:
+    for item in frames:
+        frame, mm = item[:2]
+        sure = item[2] if len(item) == 3 else None
         start = perf_counter()
-        volume.integrate(frame.pose, frame.k, mm, weight)
+        volume.integrate(frame.pose, frame.k, mm, weight, sure)
         while changes := volume.dirty(256):
             for key, v, f in changes:
                 # Exactly Packet.encode's add/update and remove sizes, before transport.

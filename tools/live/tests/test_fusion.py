@@ -513,3 +513,22 @@ def test_piece_grows_across_keys_and_does_not_blink_on_threshold():
         assert sum(map(len, small.values())) < 24
         assert patch(4).keys() == big.keys()
     assert not patch(0, True)
+
+
+def test_provisional_replay_preserves_medium_and_splits_reach(tmp_path, capsys):
+    from bench import provisional_bench as bench
+    from bench import room, scan
+
+    room.bundle(tmp_path)
+    frame = scan.frames(tmp_path)[0]
+    mm, sure, *_ = bench.message(frame)
+    assert np.any((mm > 0) & ~sure)
+    assert np.array_equal(mm, frame.read(128, False) & 65534)
+    assert np.array_equal(sure, frame.read(128, True) > 0)
+    assert bench.split(np.array([False, True, True]), np.array([True, True, False])) == (
+        2 / 3,
+        1 / 2,
+        1,
+    )
+    bench.run(tmp_path)
+    assert "0/6 over" in capsys.readouterr().out
