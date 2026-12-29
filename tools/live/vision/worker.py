@@ -345,31 +345,34 @@ class Vision:
             metres = metric_scale(depth[: len(resized)], resized)
         stamps = [k.ms for k in keys]
         anchor = None
-        if b.track.cameras:
-            shared = [i for i, t in enumerate(stamps) if t in b.track.cameras]
-            start = shared[-1] + 1 if shared else 0
-            if start == len(keys):
+        shared = [i for i, t in enumerate(stamps) if t in b.track.cameras]
+        start = shared[-1] + 1 if shared else 0
+        if start == len(keys):
+            return
+        # Don't use a good match on one side of a fast turn to vouch for
+        # unrelated pictures on the other. A cut at the overlap boundary can
+        # be recovered by recognizing the new side alone.
+        for i in range(1, len(keys)):
+            relative = cameras[i - 1][:3, :3].T @ cameras[i][:3, :3]
+            if (
+                np.trace(relative) < 1 + 2 * np.cos(np.deg2rad(50))
+                or stamps[i] - stamps[i - 1] > STEP * KEY_MS * MAX_STRIDE
+            ):
+                if i != start:
+                    return
+                shared = []
+        if b.track.cameras and not shared:
+            if not b.anchors or metres is None:
                 return
-            # A fast turn can separate the new views even when the first
-            # three stamps are shared. Require visual proof across that cut.
-            if shared:
-                relative = cameras[start - 1][:3, :3].T @ cameras[start][:3, :3]
-                if np.trace(relative) < 1 + 2 * np.cos(np.deg2rad(50)):
-                    shared = []
-            if not shared:
-                if not b.anchors or metres is None:
-                    return
-                for i in (start, len(keys) - 1):
-                    f = await asyncio.to_thread(
-                        Features.read, keys[i].jpeg, depth[i] * metres, lens[i]
-                    )
-                    if f is not None:
-                        recovered = await asyncio.to_thread(recognize, b.anchors, f, keys[i].up)
-                        if recovered is not None:
-                            anchor = (i, recovered)
-                            break
-                if anchor is None:
-                    return
+            for i in (start, len(keys) - 1):
+                f = await asyncio.to_thread(Features.read, keys[i].jpeg, depth[i] * metres, lens[i])
+                if f is not None:
+                    recovered = await asyncio.to_thread(recognize, b.anchors, f, keys[i].up)
+                    if recovered is not None:
+                        anchor = (i, recovered)
+                        break
+            if anchor is None:
+                return
         # Transform each observation out of its own moving camera before taking
         # the median. One bad accelerometer sample cannot flip the whole scan.
         ups = [

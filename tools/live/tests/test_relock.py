@@ -141,3 +141,19 @@ async def test_return_with_consistent_shape_but_changed_metric_scale() -> None:
     np.savez(data, **arrays)
     await vision.place("bench", b, keys(100_000, 11), data.getvalue())
     assert 100_000 in sink.poses
+
+
+async def test_turn_in_middle_of_window_cannot_carry_unrelated_pictures() -> None:
+    sink, b = Sink(), Browser()
+    vision = Vision(sink, None)  # type: ignore[arg-type]
+    first = keys(0, 11)
+    await vision.place("bench", b, first, reply())
+    # One nominally shared view, then a sudden cut between the new pictures.
+    next_keys = [first[-1], *keys(1700, 12)[:4]]
+    data = io.BytesIO()
+    with np.load(io.BytesIO(reply())) as original:
+        arrays = dict(original)
+    arrays["extrinsics"][2:, :, :3] @= np.diag([-1.0, 1.0, -1.0])
+    np.savez(data, **arrays)
+    await vision.place("bench", b, next_keys, data.getvalue())
+    assert len(sink.poses) == STEP
