@@ -281,7 +281,7 @@ def _scale(poses, document, lidar):
     phone = {}
     for name, row in zip(document["frames"], document["arkit"], strict=True):
         phone[name["name"]] = capture_bundle.world_to_camera(
-            capture_bundle.matrix(row["transform"], 4)
+            capture_bundle.matrix(row.get("phoneTransform", row["transform"]), 4)
         )
 
     class Phone:
@@ -322,7 +322,7 @@ def _alignment(model, document, capture, directory):
 
     log = capture.frames
     kept = [round(f["timestamp"], 6) for f in document["arkit"]]
-    phone = document.get("phoneTransforms") or [f["transform"] for f in document["arkit"]]
+    phone = [f.get("phoneTransform", f["transform"]) for f in document["arkit"]]
     first = next(i for i, f in enumerate(log) if f["transform"] == phone[0])
     start = log[first]["timestamp"]
     at = {round(f["timestamp"] - start, 6): i for i, f in enumerate(log)}
@@ -443,9 +443,9 @@ def _download(prefix, target):
 def repath(volume_id, meta, upload, segments=""):
     """The frame log with the phone's path put right (true_path.py), kept on the volume."""
     sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
+    import arkit_ingest
     import capture_bundle
     import fill_depth
-    import true_path
 
     work = Path("/tmp/path")
     _download(meta, work / "meta")
@@ -456,27 +456,34 @@ def repath(volume_id, meta, upload, segments=""):
     capture_bundle.unpack(archive, work / "bundle", parts)
     source = work / "meta/frames_meta.json"
     document = json.loads(source.read_text())
-    rows, names = document["arkit"], [f["name"] for f in document["frames"]]
+    names = [f["name"] for f in document["frames"]]
+    capture = capture_bundle.read_bundle(work / "bundle")
     began = time.monotonic()
-    planes = fill_depth.kept_lidar(work / "bundle", rows, names)
-    changes, report = true_path.find(rows, planes, [Path(name).stem for name in names])
-    document["phoneTransforms"] = [row["transform"] for row in rows]
-    document["arkit"] = true_path.carry(rows, changes)
+    rows, report = arkit_ingest.correct_path(capture)
+    took = round(time.monotonic() - began, 1)
+    # The run's rows are the log's own, renumbered.
+    at = {json.dumps(row["transform"]): n for n, row in enumerate(capture.frames)}
+    for row in document["arkit"]:
+        new = rows[at[json.dumps(row["transform"])]]
+        row.update({key: new[key] for key in ("transform", "phoneTransform") if key in new})
     source.write_text(json.dumps(document))
+    fill_depth.save_lidar(work / "bundle", document["arkit"], names, work / "lidar.npz")
     with modal.Volume.from_id(volume_id).batch_upload(force=True) as batch:
         batch.put_file(str(source), "/repath/frames_meta.json")
-    return {"seconds": round(time.monotonic() - began, 1), **report}
+        batch.put_file(str(work / "lidar.npz"), "/repath/lidar.npz")
+    return {"seconds": took, **report}
 
 
 def _meta(volume_id, meta, target):
-    """The run's own frame log, or the one `repath` left when `meta` is empty."""
+    """The run's own frame log, or what `repath` left (LiDAR too) when `meta` is empty."""
     if meta:
         return _download(meta, target)
     target.mkdir(parents=True, exist_ok=True)
-    with (target / "frames_meta.json").open("wb") as handle:
-        for chunk in modal.Volume.from_id(volume_id).read_file("repath/frames_meta.json"):
-            handle.write(chunk)
-    return 1
+    for name in ("frames_meta.json", "lidar.npz"):
+        with (target / name).open("wb") as handle:
+            for chunk in modal.Volume.from_id(volume_id).read_file(f"repath/{name}"):
+                handle.write(chunk)
+    return 2
 
 
 @app.function(
@@ -512,7 +519,10 @@ def repose(volume_id, frames, meta, scale_limit=0.0, solve=True, pairs=""):
             return given.get(key, default)
 
         def input(self, key):
-            return root / ("meta/frames_meta.json" if key == "frames_meta.json" else key)
+            return root / (f"meta/{key}" if key != "frames" else key)
+
+        def has_input(self, key):
+            return self.input(key).exists()
 
         def output(self, key):
             (root / "out" / key).mkdir(parents=True, exist_ok=True)

@@ -10,6 +10,7 @@ import struct
 import subprocess
 import tempfile
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -20,9 +21,12 @@ from PIL import Image
 import arkit_refine
 import capture_bundle as bundle
 import colmap4
+import fill_depth
 import frame_meta
 import sfm
 import tracked_pairs
+import true_path
+import true_scale
 from contracts import StageContext, StageOutcome
 from global_sfm import KEEP
 
@@ -50,7 +54,10 @@ def _coverage(capture: bundle.Bundle, indices: list[int]) -> None:
         raise ValueError("too few distinct viewpoints")
 
 
-def _phone_photos(ctx: StageContext, capture: bundle.Bundle, frames: Path) -> list[int] | None:
+def _phone_photos(
+    ctx: StageContext, capture: bundle.Bundle, frames: Path, told: bundle.Bundle
+) -> list[int] | None:
+    """`told`: the scan as the phone wrote it, which its photos must match."""
     if ctx.recipe != "photo-mesh" or capture.manifest["version"] != 1:
         ctx.log("normalize: video (not a v1 photo-mesh scan)")
         return None
@@ -71,7 +78,7 @@ def _phone_photos(ctx: StageContext, capture: bundle.Bundle, frames: Path) -> li
             seen: set[int] = set()
             digests: set[str] = set()
             for path in paths:
-                index, digest, jpeg = bundle.phone_photo(path, capture)
+                index, digest, jpeg = bundle.phone_photo(path, told)
                 if index in seen or digest in digests:
                     raise ValueError("duplicate phone photo or frame index")
                 seen.add(index)
@@ -100,6 +107,44 @@ def _phone_photos(ctx: StageContext, capture: bundle.Bundle, frames: Path) -> li
     return indices
 
 
+#: The frames a path is measured on: the same for every step that corrects this scan's path,
+#: so that they all get the same one.
+PATH_FRAMES, PATH_MOVE_M, PATH_TURN_DEG = 350, 0.05, 5.0
+#: The whole frame log on the corrected path, beside the unpacked bundle.
+TRUE_LOG = "true-path.json"
+
+
+def correct_path(capture: bundle.Bundle) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The scan's frame log with the phone's path put right (`true_path.py`), and the report.
+
+    A changed row keeps the phone's own pose as `phoneTransform`. Whatever goes wrong here
+    leaves the phone's path: a scan was built from that before this step existed."""
+    rows = capture.frames
+    try:
+        chosen = select_frames(
+            rows, PATH_FRAMES, min_move_m=PATH_MOVE_M, min_turn_deg=PATH_TURN_DEG
+        )
+        kept, names = [rows[i] for i in chosen], [str(i) for i in chosen]
+        lidar = fill_depth.kept_lidar(capture.directory, kept, names)
+        changes, report = true_path.find(kept, lidar, names)
+        if not changes:
+            return rows, report
+        moved = true_path.carry(rows, changes)
+        for row, old in zip(moved, rows, strict=True):
+            row["phoneTransform"] = old["transform"]
+        return moved, report
+    except Exception as error:
+        return rows, {"corrected": False, "reason": f"{type(error).__name__}: {error}"[:300]}
+
+
+def true_log(directory: Path) -> list[dict[str, Any]]:
+    """Every recorded frame of an unpacked bundle, on the path `normalize` used."""
+    saved = directory / TRUE_LOG
+    if saved.is_file():
+        return list(json.loads(saved.read_text()))
+    return bundle.read_bundle(directory).frames
+
+
 def normalize(ctx: StageContext) -> StageOutcome:
     archive, segments = bundle.bundle_input(ctx.input("upload"))
     directory = ctx.work_dir / "capture-bundle"
@@ -109,7 +154,17 @@ def normalize(ctx: StageContext) -> StageOutcome:
     if not capture.manifest.get("video"):
         raise ValueError("this capture has no video stream")
     frames = ctx.output("frames")
-    chosen = _phone_photos(ctx, capture, frames)
+    measured: dict[str, Any] = {}
+    told = capture
+    if bool(ctx.param("true_path", False)):
+        # Before any photo is chosen: a focus area is told on the corrected path too.
+        rows, report = correct_path(capture)
+        ctx.log("true path: " + json.dumps(report))
+        measured["truePath"] = json.dumps(report)
+        if report["corrected"]:
+            capture = replace(capture, frames=rows)
+            (directory / TRUE_LOG).write_text(json.dumps(rows))
+    chosen = _phone_photos(ctx, capture, frames, told)
     photos = chosen is not None
     if chosen is None:
         chosen, suffix = _video(ctx, capture, frames)
@@ -164,15 +219,16 @@ def normalize(ctx: StageContext) -> StageOutcome:
     )
     if photos:
         return StageOutcome(
-            metrics={"frames": len(images), "select": "phone-photos"},
+            metrics={"frames": len(images), "select": "phone-photos", **measured},
             summary=f"{len(images)} live phone photos",
         )
     if chosen is None:
         return StageOutcome(
-            metrics={"frames": len(images), "select": "all"}, summary="All bundle frames"
+            metrics={"frames": len(images), "select": "all", **measured},
+            summary="All bundle frames",
         )
     return StageOutcome(
-        metrics={"frames": len(images), "of": len(capture.frames), "select": "bounded"},
+        metrics={"frames": len(images), "of": len(capture.frames), "select": "bounded", **measured},
         summary=f"{len(images)} of {len(capture.frames)} bundle frames",
     )
 
@@ -474,7 +530,71 @@ def _solve(
             vocab_tree=sfm.vocab_tree_path(),
         )
     )
+    told = [{**r, "transform": r.get("phoneTransform", r["transform"])} for r in tracked]
+    if told != tracked and ctx.has_input(fill_depth.LIDAR):
+        choice = _photos_say(ctx, tracked, told, suffix, database)
+        ctx.log("true path against the photos: " + json.dumps(choice))
+        if not choice["corrected"]:
+            tracked[:] = told
+            shutil.rmtree(seed)
+            seed_model(database, tracked, seed, suffix)
     return _refined(ctx, tracked, out, suffix, database, seed)
+
+
+#: The corrected path may cost this share of the matched observations, and may be this much
+#: further (share of depth) from the LiDAR than the phone's own path, before it is dropped.
+FEWER, FURTHER = 0.85, 0.01
+
+
+def _photos_say(
+    ctx: StageContext,
+    tracked: list[dict[str, Any]],
+    told: list[dict[str, Any]],
+    suffix: str,
+    database: Path,
+) -> dict[str, Any]:
+    """Whether the photos, which had no part in it, bear the corrected path out.
+
+    A big moving thing can bend the LiDAR's path. The room's own points then come out at a
+    depth the LiDAR denies, or are matched in fewer photos. Both paths are tried on them."""
+    with np.load(ctx.input(fill_depth.LIDAR)) as file:
+        lidar = {key: file[key] for key in file.files if not key.startswith("~")}
+    found: dict[str, Any] = {}
+    for name, rows in (("true", tracked), ("phone", told)):
+        seed, out = ctx.work_dir / f"path-{name}-seed", ctx.work_dir / f"path-{name}"
+        for directory in (seed, out):
+            shutil.rmtree(directory, ignore_errors=True)
+            directory.mkdir()
+        seed_model(database, rows, seed, suffix)
+        threads = int(ctx.param("threads", 4))
+        argv = sfm.point_triangulator_argv(database, ctx.input("frames"), seed, out, threads)
+        ctx.run([*argv, "--Mapper.fix_existing_images", "1"])
+        found[name] = _against_lidar(out, lidar)
+    true, phone = found["true"], found["phone"]
+    found["corrected"] = bool(
+        true["observations"] >= FEWER * phone["observations"]
+        and (true["off"] is None or phone["off"] is None or true["off"] <= phone["off"] + FURTHER)
+    )
+    return found
+
+
+def _against_lidar(poses: Path, lidar: true_scale.Lidar) -> dict[str, Any]:
+    """The matched observations of a model, and how far off the LiDAR its photos' depth is."""
+    model = sfm.read_model(poses)
+    points = sfm.read_points3d(poses / "points3D.bin")
+    rows, _, whose = true_scale.observed(
+        points, list(model.images), {c.id: c for c in model.cameras}, lidar
+    )
+    ratio = np.log(rows[:, 1] / rows[:, 0]) if len(rows) else np.zeros(0)
+    photos = [
+        abs(float(np.median(ratio[whose == n])))
+        for n in np.unique(whose)
+        if np.count_nonzero(whose == n) >= 20
+    ]
+    return {
+        "observations": len(points.track),
+        "off": round(float(np.median(photos)), 4) if photos else None,
+    }
 
 
 def _refined(

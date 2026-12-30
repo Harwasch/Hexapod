@@ -44,6 +44,9 @@ FAILED_WORDS: dict[str, str] = {
     "meshing": "Mesh failed",
     "texturing": "Texturing failed",
 }
+#: What a model refused for its bent room says: another build would come out the same
+#: (`surface-fit`, tools/pipeline/mesh_lods.py).
+SCAN_AGAIN = "Scan again"
 ALIGNING_STAGES = {"normalize", "pose", "georeference", "align", "mask"}
 MESH_IMPLS = {"textured_mesh", "textured_mesh_lods", "quick_mesh_lods"}
 TEXTURE_PHASES = {"texture", "materials", "export"}
@@ -187,7 +190,9 @@ def job_progress(db: Session, job: Job) -> s.StepProgress:
         return s.StepProgress(
             step="failed",
             failed_step=where,
-            error=FAILED_WORDS[where],
+            error=SCAN_AGAIN
+            if "quality gate surface-fit" in (job.error or "")
+            else FAILED_WORDS[where],
             updated_at=updated,
         )
     current = _unfinished(steps)

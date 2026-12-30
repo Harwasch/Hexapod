@@ -168,6 +168,11 @@ def test_progress_walks_the_step_bar(client: TestClient, db: Session) -> None:
     rows[2].metrics = {}
     db.commit()
     assert progress(client, place, scan)["error"] == "Mesh failed"
+    job.error = "stage 'mesh' failed: quality gate surface-fit: measured 0.4, limit 0.55 -- bent"
+    db.commit()
+    assert progress(client, place, scan)["error"] == "Scan again"
+    job.error = None
+    db.commit()
     rows[1].status, rows[2].status = RunStatus.ERROR, RunStatus.NOT_STARTED
     db.commit()
     assert progress(client, place, scan)["error"] == "Alignment failed"

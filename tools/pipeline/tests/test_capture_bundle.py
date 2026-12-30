@@ -492,7 +492,7 @@ def test_a_corrected_path_reaches_every_reader_of_the_frame_log(
     )
     meta = json.loads((out / "frames_meta.json").read_text())
     now = np.array([row["transform"][3] for row in meta["arkit"]])
-    phone = np.array([row[3] for row in meta["phoneTransforms"]])
+    phone = np.array([row["phoneTransform"][3] for row in meta["arkit"]])
     times = np.array([row["timestamp"] for row in meta["arkit"]])
     assert len(now) == 10
     np.testing.assert_allclose(now - phone, times / last, atol=1e-6)
@@ -1108,3 +1108,48 @@ def test_bad_depth_rejected_even_if_inventory_size_matches(tmp_path: Path, bad: 
     make_bundle(directory, [row], payloads=files)
     with pytest.raises(ValueError, match="depth"):
         bundle.read_bundle(directory)
+
+
+@pytest.mark.parametrize(
+    ("true", "phone", "corrected"),
+    [
+        # observations matched, and how far the photos' depth is from the LiDAR
+        ((90, 0.01), (85, 0.12), True),
+        ((100, 0.40), (100, 0.01), False),  # a moving wall stretched the path
+        ((60, 0.01), (100, 0.02), False),  # shaken cameras lose their matches
+        ((90, None), (100, None), True),
+    ],
+)
+def test_the_photos_can_refuse_a_corrected_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, true: Any, phone: Any, corrected: bool
+) -> None:
+    said = [{"observations": n, "off": off} for n, off in (true, phone)]
+    monkeypatch.setattr(arkit_ingest, "_against_lidar", lambda poses, lidar: said.pop(0))
+    seeded: list[Any] = []
+    monkeypatch.setattr(
+        arkit_ingest, "seed_model", lambda db, rows, out, suffix: seeded.append(rows)
+    )
+    ctx = pose_context(tmp_path, [])
+    ctx.run = lambda argv: None
+    with (tmp_path / "lidar.npz").open("wb") as handle:
+        np.savez(handle, none=np.zeros(1))
+    choice = arkit_ingest._photos_say(ctx, [{"a": 1}], [{"a": 2}], ".jpg", tmp_path / "db")
+    assert choice["corrected"] is corrected
+    assert seeded == [[{"a": 1}], [{"a": 2}]]
+
+
+def test_a_failed_path_correction_leaves_the_phones_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import true_path
+
+    def broken(*_: Any) -> Any:
+        raise np.linalg.LinAlgError("singular")
+
+    monkeypatch.setattr(true_path, "find", broken)
+    records = [moving(i, 0.1 * i) for i in range(16)]
+    out = normalized_bundle(
+        tmp_path, records, impl="phone_frames", true_path=True, lidar_between=True, max_frames=10
+    )
+    meta = json.loads((out / "frames_meta.json").read_text())
+    assert len(meta["arkit"]) == 10 and "phoneTransform" not in meta["arkit"][0]
