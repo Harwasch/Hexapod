@@ -532,3 +532,25 @@ async def test_room_uses_roster_and_only_full_mesh_reaches_archive(
 
     monkeypatch.setattr(worker, "serve", inspect)
     await worker.run("scene")
+
+
+@pytest.mark.asyncio
+async def test_photos_waiting_to_be_saved_stay_bounded() -> None:
+    from buildup.worker import PHOTOS_WAITING, Builder
+
+    saved = asyncio.Event()
+
+    class Slow:
+        async def commit(self, element: dict, blob: bytes, expected: int = 0) -> int:
+            await saved.wait()
+            return 1
+
+    builder = Builder(Slow(), None)  # type: ignore[arg-type]
+    tasks = []
+    while builder.room():
+        tasks.append(asyncio.create_task(builder.add(example())))
+        await asyncio.sleep(0)
+    assert len(tasks) == PHOTOS_WAITING
+    saved.set()
+    await asyncio.gather(*tasks)
+    assert builder.room() and len(builder.pending["phone"]) == PHOTOS_WAITING
