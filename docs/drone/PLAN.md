@@ -31,8 +31,8 @@ Pure logic is Swift (or C++ behind a C header) that builds and tests on Linux. A
 | E     | `apps/api`, `apps/web/src/scene/drone`, `tools/live`                     | Sensor kind `drone`, light preview in, full files matched to the flight log, live marker, path, view cone and filling 3D.                                                                                                                                                |
 | F     | `tools/drone/e2e`                                                        | A whole simulated scan through the real modules into a local place, recorded as a video. Runs last.                                                                                                                                                                      |
 
-`DroneKit/Drone.swift` is the contract. Change it only by a small commit on `claude/feat-drone-scan` that every track
-merges. Each track works on `codex/feat-drone-<letter>` in its own worktree and touches only what it owns.
+`DroneKit/Drone.swift` is the contract with an aircraft and `DroneKit/Seams.swift` the one between tracker, explorer, guard
+and screens. Change them only by a small commit on `claude/feat-drone-scan` that every track merges. Each track works on `codex/feat-drone-<letter>` in its own worktree and touches only what it owns.
 
 ## Decisions
 

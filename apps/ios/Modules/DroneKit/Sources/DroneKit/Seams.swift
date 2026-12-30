@@ -1,0 +1,141 @@
+import Foundation
+
+// What the tracker, the explorer, the guard and the screens hand each other. Same frames as
+// Drone.swift, except cameras: a camera pose is x right, y up, z back, so it looks along -Z.
+// Depth is metres along the optical axis. Every time is the phone's monotonic clock.
+
+/// One decoded picture, already corrected for the lens. Row-major, no padding.
+public struct CameraFrame: Sendable, Equatable {
+  public var time: Double
+  public var width, height: Int
+  public var luma: [UInt8]
+  /// Interleaved RGB, when a caller needs colour. Tracking uses luma only.
+  public var rgb: [UInt8]?
+  public var lens: Lens
+  public init(time: Double, width: Int, height: Int, luma: [UInt8], rgb: [UInt8]? = nil, lens: Lens) {
+    (self.time, self.width, self.height) = (time, width, height)
+    (self.luma, self.rgb, self.lens) = (luma, rgb, lens)
+  }
+}
+
+/// Depth seen from one pose. A value that is not finite and above zero is unknown, never clear.
+public struct DepthView: Sendable, Equatable {
+  public var time: Double
+  public var width, height: Int
+  public var metres: [Float]
+  public var lens: Lens
+  public var camera: Pose
+  /// One standard deviation as a fraction of depth, by the maker's own honest estimate.
+  public var relativeError: Double
+  public init(time: Double, width: Int, height: Int, metres: [Float], lens: Lens, camera: Pose,
+    relativeError: Double)
+  {
+    (self.time, self.width, self.height) = (time, width, height)
+    (self.metres, self.lens, self.camera, self.relativeError) = (metres, lens, camera, relativeError)
+  }
+}
+
+/// The iPhone's LiDAR scan of the place, in the world frame everything else uses.
+public struct SpinScan: Sendable {
+  public struct Keyframe: Sendable {
+    public var picture: CameraFrame
+    public var depth: DepthView
+    public init(picture: CameraFrame, depth: DepthView) { (self.picture, self.depth) = (picture, depth) }
+  }
+  public var vertices: [SIMD3<Float>]
+  /// Three indices a triangle, counter-clockwise from the side that was seen.
+  public var triangles: [UInt32]
+  public var keyframes: [Keyframe]
+  /// The drone as it stands on the ground.
+  public var launch: Pose
+  public init(vertices: [SIMD3<Float>], triangles: [UInt32], keyframes: [Keyframe], launch: Pose) {
+    (self.vertices, self.triangles) = (vertices, triangles)
+    (self.keyframes, self.launch) = (keyframes, launch)
+  }
+}
+
+/// Where the person said the drone may go.
+public struct ScanSpace: Sendable, Equatable, Codable {
+  /// Closed outline seen from above, world x and z.
+  public var outline: [SIMD2<Double>]
+  public var floor, ceiling: Double
+  public var throughDoorways: Bool
+  public init(outline: [SIMD2<Double>], floor: Double, ceiling: Double, throughDoorways: Bool) {
+    (self.outline, self.floor, self.ceiling) = (outline, floor, ceiling)
+    self.throughDoorways = throughDoorways
+  }
+}
+
+public struct PoseEstimate: Sendable, Equatable {
+  public enum State: String, Sendable, Codable { case searching, locked, weak, lost }
+  /// When the picture behind it arrived, not when the answer was ready.
+  public var time: Double
+  public var state: State
+  /// The airframe, body to world. Nil unless locked or weak.
+  public var body: Pose?
+  public var camera: Pose?
+  /// World axes, metres per second.
+  public var velocity: SIMD3<Double>?
+  /// One standard deviation of position, metres.
+  public var error: Double
+  /// 0...1. Speed scales with it; it must fall before the pose goes wrong, not after.
+  public var confidence: Double
+  public init(time: Double, state: State, body: Pose? = nil, camera: Pose? = nil,
+    velocity: SIMD3<Double>? = nil, error: Double = .infinity, confidence: Double = 0)
+  {
+    (self.time, self.state, self.body, self.camera) = (time, state, body, camera)
+    (self.velocity, self.error, self.confidence) = (velocity, error, confidence)
+  }
+}
+
+public protocol DroneTracking: Sendable {
+  func begin(scan: SpinScan, profile: DroneProfile) async throws
+  func track(_ frame: CameraFrame, telemetry: Telemetry?) async -> PoseEstimate
+  /// The newest depth good enough for the map, or nil. Each is returned once.
+  func takeDepth() async -> DepthView?
+}
+
+/// Only space that has been seen empty counts. Unknown, solid and outside the limits are all closed.
+public protocol FreeSpace: Sendable {
+  /// Metres the airframe's box can travel from `start` along the unit `direction`, up to `limit`.
+  /// Zero when it does not fit where it is.
+  func freeTravel(from start: SIMD3<Double>, along direction: SIMD3<Double>,
+    halfExtents: SIMD3<Double>, limit: Double) -> Double
+}
+
+/// What the explorer wants. The guard decides what the aircraft gets.
+public struct FlightWish: Sendable, Equatable {
+  public enum Phase: String, Sendable, Codable { case hover, turn, explore, goHome, land, done }
+  public var phase: Phase
+  /// World axes, metres per second.
+  public var velocity: SIMD3<Double>
+  /// Radians per second, clockwise seen from above.
+  public var turn: Double
+  public var gimbalPitch: Double?
+  public init(phase: Phase, velocity: SIMD3<Double> = .zero, turn: Double = 0,
+    gimbalPitch: Double? = nil)
+  {
+    (self.phase, self.velocity, self.turn, self.gimbalPitch) = (phase, velocity, turn, gimbalPitch)
+  }
+}
+
+public struct ScanProgress: Sendable, Equatable, Codable {
+  /// Share of the reachable surface found so far that is seen from two angles, 0...1.
+  public var coverage: Double
+  public var secondsLeft: Double?
+  /// World points still to fly, nearest first.
+  public var path: [SIMD3<Double>]
+  public init(coverage: Double = 0, secondsLeft: Double? = nil, path: [SIMD3<Double>] = []) {
+    (self.coverage, self.secondsLeft, self.path) = (coverage, secondsLeft, path)
+  }
+}
+
+public protocol DroneExploring: Sendable {
+  /// `resume` is what `saved()` gave when the last battery ended.
+  func begin(scan: SpinScan, space: ScanSpace, profile: DroneProfile, resume: Data?) async throws
+  func observe(_ depth: DepthView) async
+  func wish(pose: PoseEstimate, telemetry: Telemetry, now: Double) async -> FlightWish
+  func freeSpace() async -> any FreeSpace
+  func progress() async -> ScanProgress
+  func saved() async throws -> Data
+}
