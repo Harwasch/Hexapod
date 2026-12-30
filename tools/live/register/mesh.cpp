@@ -141,7 +141,8 @@ int bound(float x, int size) {
 } // namespace
 
 extern "C" void splat(int w, int h, const float *m, const float *depth, const float *inv,
-                      const unsigned char *image, float *z, unsigned char *rgb, Stop stop) {
+                      const unsigned char *image, float least, float *z, unsigned char *rgb,
+                      Stop stop) {
     int pixels = 0;
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
@@ -155,7 +156,8 @@ extern "C" void splat(int w, int h, const float *m, const float *depth, const fl
                 return m[r]*u+m[r+1]*v+m[r+2]+m[r+3]*d;
             };
             const float s = project(8, x+.5f, y+.5f, inv[i]), distance = depth[i]*s;
-            if (!(distance > 0)) continue;
+            // s is the depth in the target over the depth in the photo.
+            if (!(distance > 0) || s < least) continue;
             float left = std::floor(project(0, x+.5f, y+.5f, inv[i])/s);
             float top = std::floor(project(4, x+.5f, y+.5f, inv[i])/s);
             float right = left+1, bottom = top+1;

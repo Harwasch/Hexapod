@@ -31,6 +31,7 @@ from draw.contract import (
     Picture,
     Render,
 )
+from draw.reliable import TOLERANCE, reliable
 from draw.steps import budget
 from register.mesh import Stop, checkpoint, native, stopped
 from vision.worker import modal_client
@@ -125,6 +126,8 @@ def _splat(photo: ContextPhoto, camera: Camera, z: np.ndarray, rgb: np.ndarray) 
         depth.ctypes.data,
         inv.ctypes.data,
         image.ctypes.data,
+        # Closer to the target than its own distance error, a point may be behind it.
+        TOLERANCE if photo.depth_source == "estimated" else 0,
         z.ctypes.data,
         rgb.ctypes.data,
         Stop(stopped.get()),
@@ -184,9 +187,11 @@ def package(bundle: DrawBundle) -> dict[str, bytes]:
 
     shape = (len(path), height, width)
     guide = np.empty((*shape, 5), np.float32)
+    # Unreliable points stay empty in the guide. The reference photos are unchanged.
+    trusted = reliable(live)
     for frame, camera in zip(guide, path, strict=True):
         checkpoint()
-        render = _live_guide(live, camera) if live else bundle.render(camera)
+        render = _live_guide(trusted, camera) if live else bundle.render(camera)
         frame[..., :3] = render.rgb.astype(np.float32) / 255
         frame[..., 3] = render.depth
         frame[..., 4] = render.opacity

@@ -151,7 +151,18 @@ def native() -> ct.CDLL:
         Stop,
     ]
     lib.raster.restype = None
-    lib.splat.argtypes = [ct.c_int, ct.c_int, ptr, ptr, ptr, ptr, ptr, ptr, Stop]
+    lib.splat.argtypes = [
+        ct.c_int,
+        ct.c_int,
+        ptr,
+        ptr,
+        ptr,
+        ptr,
+        ct.c_float,
+        ptr,
+        ptr,
+        Stop,
+    ]
     lib.splat.restype = None
     return lib
 

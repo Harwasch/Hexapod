@@ -11,6 +11,10 @@ the last PNG at the exact requested camera.
 
 With live photos, project only their RGB and planar depth into all four cameras.
 The nearest surface wins. Unseen pixels have zero RGB, depth and opacity.
+Estimated live depth is unreliable at edges, so leave a point empty when its
+surface is steeper than 85° to the ray, when more live cameras see at least 10%
+past it than see it, or when it lands closer to the viewpoint than 10% of its
+measured distance. Sensor depth is kept and can still outvote an estimate.
 Never fill from the scan. Scan-only bundles still render the textured mesh
 at each camera and fail unbilled without it.
 
