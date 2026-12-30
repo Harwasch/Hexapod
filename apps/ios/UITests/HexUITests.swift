@@ -135,7 +135,7 @@ import XCTest
 
   // The smoke run exports all nine boards. Freeze the prompt and catalog at the
   // fixture boundary so XCTest can wait on content instead of racing animations.
-  private func reviewBoards() {
+  func testReviewBoards() {
     launch("yard-small", boards: ["-uiTestPlace", "-uiTestBuilding"])
     visible("places.new")
     openCamera(cameraTimeout: 60)
@@ -213,7 +213,14 @@ import XCTest
   }
 
   func testScanWarnings() {
-    launch("yard-small", boards: ["-uiTestScanWarnings"])
+    // Keep the single-scan states separate from the longer Activity and scan selection tour.
+    launch("yard-small", boards: ["-uiTestScanWarnings", "-uiTestPlaceStates"])
+    visible("places.hero")
+    checkPlaceBoards([
+      ("Studio", "On phone"), ("Landing", "Uploading 50%"), ("Attic", "Building"),
+      ("Den", "Failed"), ("Hall", "Ready"), ("Loft", "Offline"),
+      ("Alcove", "Incomplete"),
+    ])
     openCamera()
     tap("home.place", shot: "Change place")
     tap("picker.new", shot: "Ready to record")
@@ -231,7 +238,6 @@ import XCTest
   }
 
   func testRecordUploadAndOpenCapture() {
-    reviewBoards()
     launchFixture()
     startRecording(shot: "Recording")
     visible("scan.stop")
@@ -382,12 +388,12 @@ import XCTest
     waitFor(NSPredicate(format: "label == %@", "0"), on: count)
     tap("expert.Time", shot: "Expert time")
     tap("expert.Events", shot: "Expert events")
-    let tabs = app.scrollViews["expert.tabs"].firstMatch
-    if !app.buttons["expert.Camera"].firstMatch.isHittable { tabs.swipeLeft() }
+    let events = app.buttons["expert.Events"].firstMatch
+    if !app.buttons["expert.Camera"].firstMatch.isHittable { events.swipeLeft() }
     tap("expert.Camera", shot: "Expert camera")
     tap("expert.grip", shot: "Expert full sheet")
     tap("expert.grip", shot: "Expert half height")
-    tabs.swipeLeft()
+    if !app.buttons["expert.Export"].firstMatch.isHittable { events.swipeLeft() }
     tap("expert.Scan", shot: "Expert scan")
     tap("expert.Improve", shot: "Select area")
     canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -425,11 +431,10 @@ import XCTest
     XCTAssertFalse(app.buttons["Simulate"].exists)
     screenshot("No scans")
     tap("place.back", shot: "Place collection")
-    let boards = [
-      ("Studio", "On phone"), ("Landing", "Uploading 50%"), ("Attic", "Building"),
-      ("Den", "Failed"), ("Hall", "Ready"), ("Loft", "Offline"),
-      ("Alcove", "Incomplete"), ("Workshop", "Several scans"), ("Library", "Cloud"),
-    ]
+    checkPlaceBoards([("Workshop", "Several scans"), ("Library", "Cloud")])
+  }
+
+  private func checkPlaceBoards(_ boards: [(String, String)]) {
     for (name, state) in boards {
       let button = app.buttons[name].firstMatch
       scrollUntilHittable(button)

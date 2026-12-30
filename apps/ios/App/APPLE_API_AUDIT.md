@@ -617,3 +617,16 @@ No plist, entitlement, framework dependency or package change.
   use the latter directly. The UI flow reuses XCUIElement normalized coordinates
   from the time ruler. Check projected dots against mesh touches, horizontal
   tab scrolling, switch accessibility and ShareLink presentation on the Mac.
+
+## Preview cleanup and smoke tests (iOS 26, Swift 6)
+
+- HexApp starts a detached background task with URL values. Cleanup uses
+  [cachesDirectory](https://developer.apple.com/documentation/foundation/url/cachesdirectory)
+  (16), [contentsOfDirectory](<https://developer.apple.com/documentation/foundation/filemanager/contentsofdirectory(atpath:)>)
+  (2), URL resource flags (8) and [removeItem](<https://developer.apple.com/documentation/foundation/filemanager/removeitem(at:)>)
+  (4). HomeScreen calls cleanup only after successful deletion. The startup
+  sweep retains freed scans and skips unreadable inventories.
+- Fixture resets use [removeObject](<https://developer.apple.com/documentation/foundation/userdefaults/removeobject(forkey:)>)
+  (2) for the testing key. PlaceScreen uses the existing HStack (13) for
+  independent actions. The Expert test uses the existing XCUIElement swipe
+  on the Events button. No new target, resource or entitlement is required.

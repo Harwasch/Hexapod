@@ -115,6 +115,8 @@ private func preview(_ step: String, share: Double? = nil, stage: String? = nil,
   #expect(ScanPreviewGeometry(directory: directory, cache: cache).mesh == reduced)
   try FileManager.default.removeItem(at: files.meshURL)
   #expect(ScanPreviewGeometry(directory: directory, cache: cache).mesh == nil)
+  ScanPreviewGeometry.removePreviews(for: directory.lastPathComponent, cache: cache)
+  #expect(!FileManager.default.fileExists(atPath: copy.path))
 }
 
 @Test func afterStopOnlyShowsThisScansPublishedVersions() async throws {
@@ -168,4 +170,46 @@ private func preview(_ step: String, share: Double? = nil, stage: String? = nil,
   #expect(copy.faces.allSatisfy { $0.classification == 1 })
   #expect(try ScanMesh(data: copy.encoded()) == copy)
   #expect(ScanPreviewGeometry.reduced(ScanMesh()) == nil)
+}
+
+@Test func afterStopWaitsForLocalStorageBeforeFetchingModels() throws {
+  var archive = try UploadState(name: "Room", totalBytes: 100)
+  func publication(_ step: String, _ stage: String?) -> BuildStatus.Stage? {
+    let remote = ScanProgress(step: step, fraction: 1, failedStep: nil, error: nil, stage: stage, improve: nil)
+    return AfterStop(upload: UploadPresentation(archive, starting: true, waiting: false),
+      started: true, offline: false, issue: nil, server: remote).publication
+  }
+  #expect(publication("meshing", "first") == nil)
+  #expect(publication("meshing", "final") == nil)
+  #expect(publication("ready", nil) == nil)
+  archive.storedInCloud = true
+  #expect(publication("aligning", "aligning") == nil)
+  #expect(publication("meshing", "first") == .first)
+  #expect(publication("meshing", "final") == .final)
+  #expect(publication("ready", nil) == .ready)
+  #expect(publication("failed", "final") == nil)
+}
+
+@Test func afterStopRemovesOnlyDeletedAndOrphanedPreviewFiles() throws {
+  let fm = FileManager.default
+  let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? fm.removeItem(at: root) }
+  let captures = root.appendingPathComponent("Captures")
+  let cache = root.appendingPathComponent("Caches")
+  let folder = cache.appendingPathComponent("ScanPreviews-v1")
+  let freed = captures.appendingPathComponent("room-1")
+  try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+  try fm.createDirectory(at: freed, withIntermediateDirectories: true)
+  try JSONEncoder().encode(StoredScan(captureID: UUID(), bytes: 100))
+    .write(to: freed.appendingPathComponent(StoredScan.file))
+  let orphan = UUID().uuidString + "-10-42.0.ply"
+  let kept = ["room-1-10-42.0.ply", "other.ply", "room-10-42.0.txt"]
+  for name in kept + [orphan, "room-10-42.0.ply", "room-20-43.5.ply"] {
+    try Data([1]).write(to: folder.appendingPathComponent(name))
+  }
+  ScanPreviewGeometry.removePreviews(for: "room", cache: cache)
+  #expect(try fm.contentsOfDirectory(atPath: folder.path).sorted() == (kept + [orphan]).sorted())
+  ScanPreviewGeometry.removeOrphans(captures: captures, cache: cache)
+  #expect(try fm.contentsOfDirectory(atPath: folder.path).sorted() == kept.sorted())
+  #expect(StoredScan.read(freed) != nil)
 }

@@ -442,6 +442,7 @@ private struct CaptureQualityBadge: View {
           if FileManager.default.fileExists(atPath: results.path) { try FileManager.default.removeItem(at: results) }
           try VideoRecovery(directory: capture.local.directory).removeEvidence()
           try FileManager.default.removeItem(at: capture.local.directory)
+          ScanPreviewGeometry.removePreviews(for: capture.local.id, cache: .cachesDirectory)
           deleted = true
         } catch { deleteFailed = true }
       }

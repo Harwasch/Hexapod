@@ -10,9 +10,20 @@ struct AfterStop: Equatable {
 
   let status: BuildStatus
   let action: Action?
+  private let stored: Bool
+
+  // A streamed scan can reach the builder before this phone finishes sending its archive.
+  var publication: BuildStatus.Stage? {
+    guard stored, !status.failed else { return nil }
+    switch status.stage {
+    case .first, .final, .ready: return status.stage
+    case .upload, .align: return nil
+    }
+  }
 
   init(upload: UploadPresentation, started: Bool, offline: Bool, issue: String?,
     server: ScanProgress?, submissionFailed: Bool = false) {
+    stored = upload.phase == .stored
     if upload.canRetry, let issue {
       action = issue == "Sign in" ? .signIn : issue == "Location needed" ? .pickPlace : .retry
     } else { action = nil }

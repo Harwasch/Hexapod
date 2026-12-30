@@ -114,3 +114,13 @@ import Testing
   #expect(HistoryIssue(APIError.invalidResponse) == .retry)
   #expect(HistoryIssue(DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: ""))) == .retry)
 }
+
+@Test @MainActor func localViewerRetryIsIndependentOfSignIn() {
+  let viewer = PlaceViewer()
+  #expect(!viewer.needsRetry(issue: .signIn, offline: false, unavailable: true))
+  viewer.failed = true
+  #expect(viewer.needsRetry(issue: .signIn, offline: false, unavailable: false))
+  viewer.failed = false
+  #expect(viewer.needsRetry(issue: .retry, offline: false, unavailable: false))
+  #expect(viewer.needsRetry(issue: nil, offline: true, unavailable: false))
+}

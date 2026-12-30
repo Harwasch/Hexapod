@@ -6,7 +6,12 @@ enum ExpertTab: String, CaseIterable {
   case view = "View", measure = "Measure", time = "Time", events = "Events"
   case camera = "Camera", scan = "Scan", improve = "Improve", export = "Export"
 
-  static let preference = LaunchMode.current.isUITest ? "testing.expert" : "place.expert"
+  private static let testingPreference = "testing.expert"
+  static let preference = LaunchMode.current.isUITest ? testingPreference : "place.expert"
+
+  static func resetForTesting(_ mode: LaunchMode, defaults: UserDefaults = .standard) {
+    if mode.resetCaptures { defaults.removeObject(forKey: testingPreference) }
+  }
 
   static func available(view: Bool, mesh: Bool, time: Bool, events: Bool,
     camera: Bool, scan: Bool, improve: Bool, export: Bool) -> [Self] {

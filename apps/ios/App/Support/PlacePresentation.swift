@@ -157,6 +157,10 @@ struct PlaceStatus: Equatable {
   var failed = false
   var loading = true
 
+  func needsRetry(issue: HistoryIssue?, offline: Bool, unavailable: Bool) -> Bool {
+    failed || (issue != .signIn && (offline || issue == .retry || unavailable))
+  }
+
   func layer(available: [Layer]) -> Layer {
     if let choice, available.contains(choice) { return choice }
     return available.last ?? .mesh

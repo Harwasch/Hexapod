@@ -166,17 +166,20 @@ import SwiftUI
             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
         }
         if place.simulated || lineData.simulated || stills.contains(where: { $0.picture.simulated }) || UIFixtureLaunch.active { SimulatedTag() }
-        if issue == .signIn {
-          HistorySignIn(registry: registry, reload: reload)
-        } else if offline || issue == .retry || row?.serverUnavailable == true || viewer.failed {
-          Button {
-            connectionRetry += 1
-            if viewer.failed { viewer.retry += 1 }
-            Task { await reload() }
-          } label: {
-            Label("Retry", systemImage: "arrow.clockwise")
-              .padding(.horizontal, 16).frame(minHeight: 44).cameraGlass()
-          }.accessibilityIdentifier("place.retry")
+        HStack(spacing: 8) {
+          if issue == .signIn {
+            HistorySignIn(registry: registry, reload: reload)
+          }
+          if viewer.needsRetry(issue: issue, offline: offline, unavailable: row?.serverUnavailable == true) {
+            Button {
+              connectionRetry += 1
+              if viewer.failed { viewer.retry += 1 }
+              Task { await reload() }
+            } label: {
+              Label("Retry", systemImage: "arrow.clockwise")
+                .padding(.horizontal, 16).frame(minHeight: 44).cameraGlass()
+            }.accessibilityIdentifier("place.retry")
+          }
         }
         Spacer()
         if !expertOpen { dock }

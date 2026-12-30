@@ -35,10 +35,10 @@ enum ScanReadout {
     if hot { values.append("Too hot") }
     if trackingLost { values.append("Tracking lost") }
     // One frame interval is the longest integration at the session's
-    // configured cadence. A high ISO alone can just mean a fast shutter.
+    // configured cadence. Allow 2% for readings just short of that interval.
     if let fps, fps > 0, let iso = exposure?.iso, let shutter = exposure?.durationS,
       iso.isFinite, shutter.isFinite, iso >= ExposurePlan.noiseCeilingISO,
-      shutter >= 1 / Double(fps) { values.append("Too dark") }
+      shutter >= 0.98 / Double(fps) { values.append("Too dark") }
     if let motion { values.append(motion) }
     return values
   }

@@ -87,6 +87,39 @@ struct ScanPreviewGeometry: Sendable {
   let mesh: ScanMesh?
   let path: ScanPath
   static let faceLimit = 18000
+  private static let folder = "ScanPreviews-v1"
+
+  static func removePreviews(for id: String, cache: URL) {
+    clean(cache) { $0 == id }
+  }
+
+  static func removeOrphans(captures: URL, cache: URL) {
+    // Freeing an upload leaves the capture directory. Only deletion removes it.
+    let names: Set<String>
+    do { names = Set(try FileManager.default.contentsOfDirectory(atPath: captures.path)) }
+    catch let error as CocoaError where error.code == .fileReadNoSuchFile { names = [] }
+    catch { return } // A locked phone can make the inventory temporarily unreadable.
+    clean(cache) { !names.contains($0) }
+  }
+
+  private static func clean(_ cache: URL, removing: (String) -> Bool) {
+    let fm = FileManager.default
+    let directory = cache.appendingPathComponent(folder)
+    guard let info = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+      info.isDirectory == true, info.isSymbolicLink == false,
+      let names = try? fm.contentsOfDirectory(atPath: directory.path) else { return }
+    for name in names where name.hasSuffix(".ply") {
+      // Read the size and timestamp from the right. Scan ids can contain dashes.
+      let key = name.dropLast(4)
+      guard let stamp = key.lastIndex(of: "-"), Double(key[key.index(after: stamp)...]) != nil,
+        let size = key[..<stamp].lastIndex(of: "-"), Int(key[key.index(after: size)..<stamp]) != nil,
+        removing(String(key[..<size])) else { continue }
+      let file = directory.appendingPathComponent(name)
+      guard let entry = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+        entry.isRegularFile == true, entry.isSymbolicLink == false else { continue }
+      try? fm.removeItem(at: file)
+    }
+  }
 
   private static func mapped(_ file: URL, limit: Int) -> Data? {
     guard let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
@@ -107,7 +140,7 @@ struct ScanPreviewGeometry: Sendable {
       let size = info.fileSize, (1...ScanMesh.maximumEncodedBytes).contains(size) else { return nil }
     let stamp = info.contentModificationDate?.timeIntervalSince1970 ?? 0
     let key = "\(directory.lastPathComponent)-\(size)-\(stamp).ply"
-    let target = cache?.appendingPathComponent("ScanPreviews-v1").appendingPathComponent(key)
+    let target = cache?.appendingPathComponent(folder).appendingPathComponent(key)
     if let target, let copy = mapped(target, limit: 2 << 20),
       let mesh = try? ScanMesh(data: copy), mesh.faces.count <= faceLimit { return mesh }
     guard !Task.isCancelled, let bytes = try? Data(contentsOf: source, options: .alwaysMapped),
@@ -116,6 +149,8 @@ struct ScanPreviewGeometry: Sendable {
     if let target, !Task.isCancelled {
       try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
       try? mesh.encoded().write(to: target, options: .atomic)
+      // Deletion may have raced a reduction already reading the mapped mesh.
+      if !FileManager.default.fileExists(atPath: source.path) { try? FileManager.default.removeItem(at: target) }
     }
     return mesh
   }

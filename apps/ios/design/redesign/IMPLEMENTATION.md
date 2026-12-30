@@ -14,7 +14,7 @@ The boards use a 390 × 844 pt canvas. The app uses device imagery and the UI te
 | PlaceDetail  | `PlaceDetailScreen`, `ScanViewer`                           | The viewer uses available 3D data and a poster while reconstruction owns the renderer. Tap a visit for replay, recovery, sharing and deletion. Rescan requests the same scene subject to server matching.                                                                    |
 | Settings     | `SettingsScreen`                                            | Fast and Keep improving off preserve the existing opt-in defaults. Live stream controls room video. Place matching and archive uploads remain separate. The extra group retains preview and model settings. Long-press the title for eligible debug and TestFlight controls. |
 
-The smoke tests attach all nine board names in `testRecordUploadAndOpenCapture` and `testSettingsLiveSplatToggle`. The forced states require the Debug yard-small fixture. SwiftUI rendering and screenshot comparison require Xcode and the iOS simulator.
+The smoke tests attach all nine board names in `testReviewBoards` and `testSettingsLiveSplatToggle`. The forced states require the Debug yard-small fixture. SwiftUI rendering and screenshot comparison require Xcode and the iOS simulator.
 
 ## Simple flow (2026-12)
 

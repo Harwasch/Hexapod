@@ -120,3 +120,17 @@ import Testing
   #expect(offer("ready", [quote], running: true) == nil)
   #expect(offer("ready", [quote])?.options == [quote])
 }
+
+@Test func expertResetOnlyClearsTheFixturePreferenceOnRequest() throws {
+  let name = UUID().uuidString
+  let defaults = try #require(UserDefaults(suiteName: name))
+  defer { defaults.removePersistentDomain(forName: name) }
+  defaults.set(true, forKey: "place.expert")
+  defaults.set(true, forKey: "testing.expert")
+  let flags = ["-uiTestFixture", "yard-small"]
+  ExpertTab.resetForTesting(LaunchMode(arguments: flags), defaults: defaults)
+  #expect(defaults.bool(forKey: "testing.expert"))
+  ExpertTab.resetForTesting(LaunchMode(arguments: flags + ["-uiTestResetCaptures"]), defaults: defaults)
+  #expect(!defaults.bool(forKey: "testing.expert"))
+  #expect(defaults.bool(forKey: "place.expert"))
+}

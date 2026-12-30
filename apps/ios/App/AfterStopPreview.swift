@@ -41,11 +41,7 @@
     }
 
     private var publication: BuildStatus.Stage? {
-      guard drawing != .hidden, feed != nil, !state.status.failed else { return nil }
-      switch state.status.stage {
-      case .first, .final, .ready: return state.status.stage
-      case .upload, .align: return nil
-      }
+      drawing != .hidden && feed != nil ? state.publication : nil
     }
 
     var body: some View {

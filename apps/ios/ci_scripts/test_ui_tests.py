@@ -88,7 +88,7 @@ class UITestWorkflowTests(unittest.TestCase):
     def test_smoke_filters_select_existing_flows_and_full_runs_everything(self):
         destination = 'platform=iOS Simulator,id=fixture'
         source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
-        methods = ['testRecordUploadAndOpenCapture', 'testScanWarnings', 'testPlaceStates', 'testExpert', 'testSettingsLiveSplatToggle']
+        methods = ['testRecordUploadAndOpenCapture', 'testReviewBoards', 'testScanWarnings', 'testPlaceStates', 'testExpert', 'testSettingsLiveSplatToggle']
         for method in methods:
             start = source.index(f'func {method}()')
             flow = source[start:swift_group_end(source, source.index('{', start))]
@@ -271,7 +271,7 @@ esac
                     self.assertEqual(calls[-2], 'simctl bootstatus fixture -b')
                     self.assertIn('test-without-building -xctestrun', calls[-1])
                     self.assertIn('-destination platform=iOS Simulator,id=fixture', calls[-1])
-                    self.assertEqual(calls[-1].count('-only-testing:'), 5)
+                    self.assertEqual(calls[-1].count('-only-testing:'), 6)
 
     def test_wait_fails_if_the_background_process_dies_without_reporting(self):
         steps = self.workflow['jobs']['ui-tests']['steps']
@@ -507,8 +507,8 @@ esac
             start = source.index('{', source.index(f'func {name}()'))
             return source[start:swift_group_end(source, start)]
 
-        self.assertIn('reviewBoards()', body('testRecordUploadAndOpenCapture'))
-        shots = body('reviewBoards') + body('testSettingsLiveSplatToggle')
+        self.assertNotIn('reviewBoards()', body('testRecordUploadAndOpenCapture'))
+        shots = body('testReviewBoards') + body('testSettingsLiveSplatToggle')
         boards = (ROOT / 'apps/ios/design/redesign/reference').glob('*.png')
         expected = {board.stem for board in boards}
         self.assertEqual(len(expected), 9)
@@ -525,8 +525,17 @@ esac
     def test_place_boards_are_isolated_and_wait_for_the_native_viewer(self):
         ios = ROOT / 'apps/ios'
         source = (ios / 'UITests/HexUITests.swift').read_text()
-        start = source.index('{', source.index('func testPlaceStates()'))
-        flow = source[start:swift_group_end(source, start)]
+
+        def body(name):
+            start = source.index('{', source.index(f'func {name}('))
+            return source[start:swift_group_end(source, start)]
+
+        states, warnings = body('testPlaceStates'), body('testScanWarnings')
+        self.assertIn('checkPlaceBoards([', states)
+        self.assertIn('checkPlaceBoards([', warnings)
+        self.assertNotIn('"Several scans"', warnings)
+        self.assertNotIn('"Incomplete"', states)
+        flow = states + warnings + body('checkPlaceBoards')
         for state in ('No places', 'Account signed out', 'No scans', 'On phone', 'Uploading 50%',
                       'Building', 'Failed', 'Ready', 'Offline', 'Incomplete', 'Several scans', 'Cloud'):
             self.assertIn(f'"{state}"', flow)
@@ -593,6 +602,8 @@ esac
         self.assertIn('controls?.picked(hit)', viewer)
         self.assertIn('pick.require(toFail: focus)', viewer)
         self.assertIn('func testExpert()', tests)
+        self.assertIn('app.buttons["expert.Events"].firstMatch', tests)
+        self.assertNotIn('app.scrollViews["expert.tabs"]', tests)
         self.assertIn('visible("expert.file.mesh.ply")', tests)
         for shot in ('Measured distance', 'Measured height', 'Measured area', 'Expert improve quote',
                      'Expert time', 'Expert events', 'Expert scan', 'Expert camera', 'Expert export', 'Remembered Expert'):
@@ -619,6 +630,15 @@ esac
         self.assertIn('still.picture.name', tray)
         self.assertNotRegex(tray, r'(?i)\blive\b|teal|LiveDot|PlaceCaption')
 
+    def test_private_preview_cleanup_and_fixture_reset_are_wired(self):
+        app = ROOT / 'apps/ios/App'
+        home = (app / 'HomeScreen.swift').read_text()
+        self.assertRegex(home, r'try FileManager.default.removeItem\(at: capture.local.directory\)\s+'
+                               r'ScanPreviewGeometry.removePreviews\(for: capture.local.id,')
+        startup = (app / 'HexApp.swift').read_text()
+        self.assertIn('ExpertTab.resetForTesting(LaunchMode.current)', startup)
+        self.assertRegex(startup, r'Task.detached\(priority: .background\) \{\s+ScanPreviewGeometry.removeOrphans')
+
     def test_readouts_use_held_exposure_and_classify_history_errors(self):
         app = ROOT / 'apps/ios/App'
         preview = (app / 'FeaturePointPreview.swift').read_text()
@@ -626,6 +646,9 @@ esac
         self.assertIn('feed.camera.exposure(frame)', preview)
         home = (app / 'HomeScreen.swift').read_text()
         self.assertIn('HistoryIssue(error)', home)
+        place = (app / 'PlaceScreen.swift').read_text()
+        self.assertIn('if viewer.needsRetry(', place)
+        self.assertNotIn('else if viewer.needsRetry(', place)
         self.assertNotIn('.id(route.scanID)', home)
         self.assertIn('SettingsScreen(registry: registry, showAccount: true)', (app / 'PlacesGallery.swift').read_text())
 
@@ -640,6 +663,7 @@ esac
             self.assertIn('AfterStopPreview(capture: capture, state: preview, viewer: viewer', source)
         self.assertIn('ScanMeshRenderer(device: device, viewer: true)', preview)
         self.assertIn('NativeMesh.download(feed: feed, version: next)', preview)
+        self.assertIn('state.publication', preview)
         self.assertIn('local.surface == .thumbnail', preview)
         self.assertIn('metal.preferredFramesPerSecond = 30', turntable)
         self.assertIn('metal.isPaused = !turn', turntable)

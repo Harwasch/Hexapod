@@ -58,6 +58,8 @@ import Testing
   let held = ExposurePlan.plan(meteredDurationS: 1.0 / 30, meteredISO: 1600,
     minDurationS: 0.001, maxDurationS: 1, minISO: 25, maxISO: 3200)
   #expect(held.shortfallEV == 0 && dark(held.durationS, held.iso))
+  #expect(dark(0.033333, 1600))
+  #expect(!dark(0.032, 1600))
   #expect(!dark(1.0 / 120, 1600))
   #expect(!dark(1.0 / 30, 800))
   #expect(!dark(nil, 2000) && !dark(0.05, nil))
