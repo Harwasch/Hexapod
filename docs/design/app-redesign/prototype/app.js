@@ -610,11 +610,22 @@ let activeCam = -1,
   changed = false,
   flight = 0,
   flightCam = 0;
-const dates = ["Mar 4", "Jul 9", "Dec 28"];
+const isLive = (p = current) => !p.status || p.status === "Live";
+const scanDates = (p = current) => [
+  "Mar 4",
+  "Jul 9",
+  p.status === "3 days ago" ? "Dec 27" : "Dec 28",
+];
+const endLabel = () => (isLive() ? "Live" : scanDates()[2]);
+function statusText(p) {
+  return isLive(p)
+    ? dot
+    : p.status + (p.status.startsWith("Building") ? '<i class="progress"></i>' : "");
+}
 let zoomDay = null;
 const past = () => scrub < 1;
 const dayIndex = () => Math.min(2, Math.floor(scrub * 3));
-const tileDate = () => (past() ? "<small>" + dates[dayIndex()] + "</small>" : dot);
+const tileDate = () => (past() ? "<small>" + scanDates()[dayIndex()] + "</small>" : dot);
 
 function datedKey() {
   if (!past() || !["living", "factory"].includes(current.id)) return current.model;
@@ -834,7 +845,7 @@ function openCamera(i) {
 }
 paths.door = "M4 21h16M7 21V3h11v18M14 12h.5";
 paths.motion = "M12 9a3 3 0 1 0 0-6 3 3 0 1 0 0 6zm-6 12v-3a6 6 0 0 1 12 0v3";
-const events = [
+const liveEvents = [
   [0.12, "Door opened"],
   [0.29, "Scan"],
   [0.44, "Scan"],
@@ -851,15 +862,15 @@ function phoneActions() {
 }
 function timeline() {
   return `<section class="dock glass">
-<div class="history">
+<div class="history">${isLive() ? "" : '<span class="last-scan">' + endLabel() + "</span>"}
 <div class="detail">${button("alerts", "Tell me when…", "bell")}<div class="names">${feeds.map((f) => `<span>${f.name}</span>`).join("")}</div></div>
 <div class="track" role="slider" tabindex="0" aria-label="Time line" aria-valuemin="0" aria-valuemax="100">
-<div class="rails">${feeds.map(() => "<i></i>").join("")}</div>
+<div class="rails">${feeds.map(() => "<i></i>").join("") || "<i></i>"}</div>
 <div class="marks"></div>
 <div class="handle"><span></span></div>
 <div class="hours"></div>
 </div></div>
-<nav>${button("live", dot + "Live", "", "go-live")}${phoneActions()}${button("simulate", "Simulate", "box")}</nav></section>`;
+<nav>${button("live", (isLive() ? dot : "") + endLabel(), "", "go-live")}${phoneActions()}${button("simulate", "Simulate", "box")}</nav></section>`;
 }
 function updateTime() {
   const t = $(".track");
@@ -868,7 +879,14 @@ function updateTime() {
   $(".dock").classList.toggle("open", expanded);
   $(".go-live").setAttribute("aria-pressed", !past() && !simulation);
   $("[data-act=simulate]").setAttribute("aria-pressed", simulation);
-  const date = dates[dayIndex()];
+  const events = isLive()
+    ? liveEvents
+    : [
+        [0, "Scan"],
+        [0.5, "Scan"],
+        [1, "Scan"],
+      ];
+  const date = scanDates()[dayIndex()];
   const stamp = String(Math.floor(scrub * 72) % 24).padStart(2, "0") + ":00";
   const zoomed = zoomDay !== null;
   const heading = $(".date");
@@ -880,7 +898,7 @@ function updateTime() {
   );
   heading.setAttribute("aria-expanded", zoomed);
   t.setAttribute("aria-valuenow", Math.round(scrub * 100));
-  t.setAttribute("aria-valuetext", past() ? date + " " + stamp : "Live");
+  t.setAttribute("aria-valuetext", past() ? date + " " + stamp : endLabel());
   document.querySelectorAll(".feed span").forEach((el, i) => {
     el.innerHTML = tileDate() + feeds[i].name;
   });
@@ -897,14 +915,18 @@ function updateTime() {
       })
       .join("");
     $(".hours").innerHTML = (
-      zoomed ? ["00:00", "08:00", "16:00", zoomDay === 2 ? "Live" : "23:00"] : [...dates, "Live"]
+      zoomed
+        ? ["00:00", "08:00", "16:00", isLive() && zoomDay === 2 ? "Live" : "23:00"]
+        : isLive()
+          ? [...scanDates(), "Live"]
+          : scanDates()
     )
       .map((label, i) => '<span data-tick="' + i + '">' + label + "</span>")
       .join("");
   }
   const handle = $(".handle");
   handle.style.left = offset(scrub) * 100 + "%";
-  const event = events.findLast(([x]) => Math.abs(offset(scrub) - offset(x)) < 0.035);
+  const event = expanded && events.findLast(([x]) => Math.abs(offset(scrub) - offset(x)) < 0.035);
   handle.firstChild.textContent = event?.[1] || "";
   if (event) t.setAttribute("aria-valuetext", date + " " + stamp + ", " + event[1]);
   handle.classList.toggle("end", offset(scrub) > 0.5);
@@ -952,11 +974,11 @@ function wireTime() {
 }
 function place() {
   zoomDay = null;
-  feeds = current.feeds ??= defaultFeeds.slice();
+  feeds = current.feeds ??= isLive() ? defaultFeeds.slice() : [];
   canvas.tabIndex = 0;
   canvas.setAttribute("aria-label", current.name);
   document.body.classList.toggle("no-feeds", !camerasShown);
-  main.innerHTML = `<header class="place-head"><div>${backButton()}<h1>${escapeText(current.name)}</h1>${dot}</div><div>${scanButton()}${button("more", "", "more", "glass round")}</div></header>
+  main.innerHTML = `<header class="place-head"><div>${backButton()}<div class="identity"><h1>${escapeText(current.name)}</h1>${isLive() ? dot : '<span class="status">' + statusText(current) + "</span>"}</div></div><div>${scanButton()}${button("more", "", "more", "glass round")}</div></header>
 <button class="date" data-act="zoom-time"></button>
 ${button("centre", "Centre", "centre", "glass centre")}
 ${cameraTiles()}${timeline()}`;
@@ -985,6 +1007,7 @@ dialog.onsubmit = (e) => {
   }
   if (e.target.dataset.form === "report") toast("Reported");
   if (e.target.dataset.form === "camera") {
+    if (!isLive() && !room?.userData.photo) current.status = "Live";
     feeds.push({
       name:
         $("dialog input")
@@ -1053,7 +1076,8 @@ function act(a) {
     invalidate();
   }
   if (a === "alerts") form("Tell me when…", "Save", "alert", alertText);
-  if (a === "add-camera") form("Camera", "Add", "camera", "Window");
+  if (a === "add-camera" && room?.userData.photo) startScan();
+  else if (a === "add-camera") form("Camera", "Add", "camera", "Window");
 }
 document.addEventListener("click", (e) => {
   const el = e.target.closest("button");
@@ -1115,12 +1139,11 @@ let places = catalog.slice(0, 4),
   scrollTop = 0,
   transition;
 function card(p, i) {
-  const status = p.status || "Live";
   return `<article>
 <button class="pick" data-act="pick-${i}">
 <div class="preview"></div>
 <div class="caption"><strong>${escapeText(p.name)}</strong>
-<span>${status === "Live" ? dot : ""}${status}${status.startsWith("Building") ? '<i class="progress"></i>' : ""}</span></div>
+<span>${statusText(p)}${isLive(p) ? "Live" : ""}</span></div>
 </button>${button("options-" + i, "", "more", "options round glass")}</article>`;
 }
 function showPlaces() {
@@ -1212,6 +1235,7 @@ async function enterPlace(i) {
   const mesh = await getModel(p.model);
   if (!gallery) return;
   current = p;
+  camerasShown = true;
   scrollTop = $(".collection").scrollTop;
   const from = cardPose(i);
   gallery = false;
@@ -1449,7 +1473,6 @@ function startBuild() {
     $(".meter i").style.width = t * 100 + "%";
     if (t === 1) {
       clearInterval(buildTimer);
-      current.status = "Live";
       buildTimer = setTimeout(finishBuild, 1500);
     }
   }
@@ -1881,7 +1904,7 @@ function improve() {
   );
 }
 function scans(p) {
-  return (p.scans ??= dates.slice().reverse());
+  return (p.scans ??= scanDates(p).reverse());
 }
 function listScans() {
   sheet(

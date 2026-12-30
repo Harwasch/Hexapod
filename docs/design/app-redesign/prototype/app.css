@@ -1339,11 +1339,6 @@ dialog h2:focus {
     bottom: 0;
   }
 }
-.photo .feeds,
-.photo .leaders,
-.photo [data-act="cameras"] {
-  visibility: hidden;
-}
 .leaders:not(:has(+ .feeds.ready)),
 .leaders[hidden] {
   display: none;
@@ -1373,11 +1368,14 @@ dialog h2:focus {
   min-width: 44px;
   text-align: center;
 }
+.hours span:nth-child(2):nth-last-child(2) {
+  left: 50%;
+}
 .hours span:nth-child(2) {
   left: 33.33%;
   transform: translateX(-50%);
 }
-.hours span:nth-child(3) {
+.hours span:nth-child(3):not(:last-child) {
   left: 66.67%;
   transform: translateX(-50%);
 }
@@ -1641,5 +1639,57 @@ aside button:hover {
   }
   .gallery-head .scan {
     bottom: 13px;
+  }
+}
+.identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.identity:has(.status) {
+  flex-direction: column;
+  align-items: start;
+  gap: 1px;
+}
+.status {
+  font-size: 13px;
+  color: var(--mute);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 4px;
+}
+.sim .status {
+  display: none;
+}
+.last-scan {
+  display: none;
+}
+.history:has(.last-scan) .rails i {
+  background: #aaa79e;
+}
+@media (max-width: 699px), (max-height: 500px) and (max-width: 950px) {
+  .identity {
+    gap: 10px;
+  }
+  .status {
+    margin-left: 0;
+  }
+  .dock:not(.open) .history:has(.last-scan) {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .history:has(.last-scan) .track {
+    flex: 1;
+  }
+  body:not(.sim) .dock:not(.open) .last-scan {
+    display: block;
+    order: 2;
+    color: var(--mute);
+    font-size: 13px;
+  }
+  .feeds:has(.add:only-child) {
+    justify-content: center;
   }
 }
