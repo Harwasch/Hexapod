@@ -27,6 +27,12 @@ MAX_PHASES = 60
 #: The most of a log read at once; a longer gap is skipped over to its end.
 MAX_READ = 4_000_000
 
+#: Runs several times side by side in one log (tools/pipeline/surface_areas.py), so its counters
+#: jump between the runs and say nothing: it is one phase, by the clock.
+SIDE_BY_SIDE = "ReconstructMesh"
+#: Counters only that tool prints: the log can reach the reader without the tool's own line.
+ONLY_THERE = {"Points inserted", "Points weighted"}
+
 _COUNT = re.compile(r"([A-Za-z][A-Za-z -]*?)\s*\[(\d+)/(\d+)\]")
 _PERCENT = re.compile(r"([A-Za-z][A-Za-z -]*?) \d+ \((\d+(?:\.\d+)?)%")
 _DURATION = re.compile(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)")
@@ -77,6 +83,11 @@ class StageTrack:
         self.since = now
 
     def _count(self, counter: str, fraction: float, now: float) -> None:
+        if counter in ONLY_THERE and self._tool != SIDE_BY_SIDE:
+            self._tool, self._counter = SIDE_BY_SIDE, None
+            self._open(SIDE_BY_SIDE, now)
+        if self._tool == SIDE_BY_SIDE:
+            return
         fraction = min(1.0, max(0.0, fraction))
         # The same counter from the start again is the tool's next pass.
         again = self.fraction is not None and fraction < self.fraction - 0.5
@@ -91,7 +102,10 @@ class StageTrack:
 
     def line(self, line: str, now: float) -> None:
         if line.startswith("$ "):
-            self._tool, self._counter, self._duration = tool_name(line[2:]), None, 0.0
+            tool = tool_name(line[2:])
+            if tool == SIDE_BY_SIDE == self._tool:
+                return
+            self._tool, self._counter, self._duration = tool, None, 0.0
             self._open(self._tool, now)
         elif self._tool == "ffmpeg":
             if found := _DURATION.search(line):

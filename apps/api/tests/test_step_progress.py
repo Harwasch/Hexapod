@@ -79,6 +79,24 @@ def test_a_repeated_counter_is_its_next_pass_and_ffmpeg_reads_its_clock() -> Non
     assert len(track.spent) == MAX_PHASES
 
 
+def test_a_tool_running_side_by_side_is_one_phase() -> None:
+    """As a real build of 2026-12-30 logged it: two of its areas' counters in turn, 35 "passes"."""
+    track = StageTrack(0.0)
+    track.line("$ DensifyPointCloud dense.mvs", 1)
+    track.line("Fused depth-maps 9 (100%, 48s)", 50)
+    for now in range(60, 100, 2):  # the tool's own line did not arrive
+        track.line("Points inserted 900 (90.00%, 9s, ETA 1s)...", now)
+        track.line("Points weighted 100 (10.00%, 1s, ETA 9s)...", now)
+        track.line("$ ReconstructMesh dense.mvs", now)
+    assert (track.name, track.fraction) == ("ReconstructMesh", None)
+    track.line("$ TextureMesh dense.mvs", 110)
+    track.line("Decimated faces 5 (50.00%, 1s, ETA 1s)...", 112)
+    assert (track.name, track.fraction) == ("TextureMesh: Decimated faces", 0.5)
+    names = [name for name, _ in track.spent]
+    assert names[-2:] == ["ReconstructMesh", "TextureMesh"] and len(names) == 6
+    assert ["ReconstructMesh", 50] in track.spent
+
+
 STAGES = [
     ("normalize", "phone_frames"),
     ("pose", "colmap"),
