@@ -3,7 +3,8 @@ import Foundation
 
 enum Room {
   static let lens = Lens(fx: 0.65, fy: 312 / 270, cx: 0.5, cy: 0.5, calibrated: true)
-  static let profile = DroneProfile(model: "Simulated", simulated: true,
+  static let profile = DroneProfile(
+    model: "Simulated", simulated: true,
     halfExtents: .init(repeating: 0.1), lens: lens, gimbalRange: -1.4...0.4,
     fullStick: nil, flightSeconds: 300)
   static func pose(_ x: Double = 0, _ z: Double = 0, yaw: Double = 0, y: Double = 1.3) -> Pose {
@@ -38,17 +39,19 @@ enum Room {
         let a = t == side ? p.z : p.x
         let b = t == floor ? p.z : p.y
         func grain(_ scale: Double) -> UInt8 {
-          var n = UInt32(truncatingIfNeeded: Int((a * scale).rounded(.down))) &* 2654435769
-          n ^= UInt32(truncatingIfNeeded: Int((b * scale).rounded(.down))) &* 2246822519
-          n = (n ^ (n >> 16)) &* 3266489917
+          var n = UInt32(truncatingIfNeeded: Int((a * scale).rounded(.down))) &* 2_654_435_769
+          n ^= UInt32(truncatingIfNeeded: Int((b * scale).rounded(.down))) &* 2_246_822_519
+          n = (n ^ (n >> 16)) &* 3_266_489_917
           return UInt8(n >> 26)
         }
         pixels[y * w + x] = 30 + 2 * grain(7) + grain(23)
         depths[y * w + x] = Float(t)
       }
     }
-    return .init(picture: CameraFrame(time: time, width: w, height: h, luma: pixels, lens: lens),
-      depth: DepthView(time: time, width: w, height: h, metres: depths, lens: lens,
+    return .init(
+      picture: CameraFrame(time: time, width: w, height: h, luma: pixels, lens: lens),
+      depth: DepthView(
+        time: time, width: w, height: h, metres: depths, lens: lens,
         camera: camera, relativeError: 0.01))
   }
 }
