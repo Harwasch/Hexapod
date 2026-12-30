@@ -166,7 +166,7 @@ function show(id) {
   }
   if (id === "swap" && !resume) button("Swap battery", () => show("battery"), "panel");
   if (id === "ready") {
-    const b = button(action, () => {}, "slide");
+    const b = button(action, next, "slide");
     b.innerHTML += "<b>" + icon("M5 12h14M12 5l7 7-7 7") + "</b>";
     b.setAttribute("aria-label", "Take off, slide right or activate");
     b.onclick = (e) => {
