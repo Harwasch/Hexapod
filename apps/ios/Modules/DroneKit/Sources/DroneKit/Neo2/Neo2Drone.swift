@@ -2,7 +2,13 @@ import Foundation
 
 /// A single connection owner. The public initializer is always bench locked. Even direct calls
 /// through the Drone protocol cannot arm this uncalibrated model or send a movement command.
-public actor Neo2Drone: Drone {
+public actor Neo2Drone: Drone, MotionRevoking {
+  private let journal: RecoveryJournal
+  private var unresolved: Bytes?
+  private var recovering = false
+  private let owner = UUID()
+  private let gate = SendGate()
+  nonisolated func revokeMotion() { gate.revoke(stop: true) }
   public nonisolated let profile: DroneProfile
   private let ble: any Neo2BLE
   private let udp: any Neo2UDP
@@ -21,6 +27,8 @@ public actor Neo2Drone: Drone {
   private var started: Double?
   private var ready = false
   private var landing = false
+  private var landAccepted = false
+  private var touchdown = Touchdown()
   private var lifted = false
   private var nextSticks = 0.0
   private var input = StickInput()
@@ -34,6 +42,7 @@ public actor Neo2Drone: Drone {
   private var now: Double { ProcessInfo.processInfo.systemUptime }
 
   public init(ble: any Neo2BLE, udp: any Neo2UDP) {
+    journal = .device
     self.ble = ble
     self.udp = udp
     service = Service(identity: identity)
@@ -47,6 +56,7 @@ public actor Neo2Drone: Drone {
   #if os(Linux) && DEBUG
   // Test target only. No such initializer on Apple platforms or in release builds.
   init(loopbackBLE: any Neo2BLE, loopbackUDP: any Neo2UDP) {
+    journal = RecoveryJournal(file: nil)
     ble = loopbackBLE
     udp = loopbackUDP
     service = Service(identity: identity)
@@ -54,37 +64,52 @@ public actor Neo2Drone: Drone {
       halfExtents: SIMD3(0.14, 0.06, 0.14),
       lens: Lens(fx: 0.55, fy: 0.98, cx: 0.5, cy: 0.5, calibrated: true),
       gimbalRange: (-Double.pi / 6)...0,
-      fullStick: Sticks(right: 1, up: 0.8, forward: 1, turn: 1), flightSeconds: 720)
+      fullStick: StickCalibration(right: 1, up: 0.8, forward: 1, turn: 1, braking: 0.6, takeOffExcursion: 1.2), flightSeconds: 720)
   }
   #endif
 
   public var rawProximity: Data? { observations.ring }
 
   public func connect() -> AsyncStream<DroneEvent> {
-    guard events == nil else {
+    guard events == nil, RadioOwner.shared.acquire(owner) else {
       return AsyncStream { $0.yield(.link(.lost("Already connected"))); $0.finish() }
+    }
+    do { unresolved = try journal.pending() }
+    catch {
+      RadioOwner.shared.release(owner)
+      return AsyncStream { $0.yield(.link(.lost("Recovery data"))); $0.finish() }
     }
     let (stream, output) = AsyncStream.makeStream(of: DroneEvent.self, bufferingPolicy: .bufferingNewest(2))
     events = output
+    beginSession()
+    return stream
+  }
+
+  private func beginSession() {
+    gate.reset()
+    recovering = unresolved != nil
+    if recovering { revokeMotion() }
     connection = UUID()
     wire = SWUDP()
-    service = Service(identity: identity)
-    observations = Observations()
+    service = Service(identity: identity, expectedPeer: unresolved)
+    observations = Observations(order: observations.order)
+    touchdown = Touchdown()
     decoder = DUMLStream()
     video = HEVC()
     ready = false
-    landing = false
+    landing = recovering
+    landAccepted = false
     lifted = false
+    takeOffAt = recovering ? now : nil
     started = nil
     input = StickInput()
     nextSticks = 0
     nextAck = 0
     let id = connection
     deadline = now + 25
-    output.yield(.link(.searching))
+    events?.yield(.link(.searching))
     reader = Task { await self.open(id) }
     timer = Task { await self.watch(id) }
-    return stream
   }
 
   private func open(_ id: UUID) async {
@@ -137,7 +162,7 @@ public actor Neo2Drone: Drone {
           if wire.flags == nil {
             if time >= nextSyn {
               nextSyn = time + 0.25
-              try await udp.send(Data(wire.syn))
+              try await gate.ticket(until: now + 0.65).send(Data(wire.syn), via: udp)
             }
           } else {
             try await tick(time)
@@ -155,10 +180,11 @@ public actor Neo2Drone: Drone {
   private var nextAck = 0.0
 
   private func tick(_ time: Double) async throws {
-    if ready && !service.ready(time) {
+    if ready && (!service.ready(time) || (unresolved != nil
+      && time - (observations.latest?.receivedAt ?? started ?? time) > 2)) {
       ready = false
       input = StickInput()
-      events?.yield(.link(.lost("Route stale")))
+      throw DroneFailure.notConnected
     }
     if service.ready(time), time >= nextSticks {
       nextSticks = nextSticks > time - 0.05 ? nextSticks + 0.05 : time + 0.05
@@ -166,21 +192,23 @@ public actor Neo2Drone: Drone {
       if sample?.flight != .landing && sample?.flight != .grounded && (lifted || sample?.motorsOn == true) {
         let value = input.value(at: time, telemetry: sample, profile: profile, landing: landing)
         let packet = DUML.sticks(value, numbers.next())
-        try await send(service.wrap(packet))
+        let expiry = value == .neutral ? time + 0.05 : min(time + 0.05, input.time + 0.25)
+        do { try await send(service.wrap(packet), moving: value != .neutral, expiry: expiry) }
+        catch DroneFailure.timedOut { /* Discard an expired or revoked tick. */ }
       }
     }
     for message in service.tick(time) { try await send(message) }
     if time >= nextAck {
       nextAck = time + 0.02
-      try await udp.send(Data(wire.qos()))
+      try await gate.ticket(until: now + 0.65).send(Data(wire.qos()), via: udp)
     }
   }
 
-  private func send(_ packet: DUML) async throws {
+  private func send(_ packet: DUML, moving: Bool = false, expiry: Double? = nil) async throws {
     try Task.checkCancellation()
     let bytes = wire.qos(packet.encode())
     guard !bytes.isEmpty else { throw DroneFailure.unsupported }
-    try await udp.send(Data(bytes))
+    try await gate.ticket(until: expiry ?? now + 0.65, moving: moving).send(Data(bytes), via: udp)
   }
 
   private func receive(_ bytes: Bytes, at time: Double) async throws {
@@ -209,17 +237,29 @@ public actor Neo2Drone: Drone {
 
   private func process(_ bytes: Bytes, arrival: Double) async throws {
     for outer in decoder.ingest(bytes) {
-      let (responses, inner) = service.handle(outer, now: arrival)
+      let (responses, inner) = service.handle(outer, now: now)
       for reply in responses { try await send(reply) }
       guard let p = inner else { continue }
       if let request = commands[p.seq], p.replies(to: request.packet), arrival >= request.sent,
         let status = p.body.first, request.response == nil {
         commands[p.seq]?.response = status
       }
-      if let sample = observations.receive(p, at: arrival) {
-        if sample.flight == .landing || sample.batteryCritical {
+      if var sample = observations.receive(p, at: arrival) {
+        if sample.motorsOn == true && unresolved == nil {
+          unresolved = service.peer
+          recovering = true
+          try journal.mark(service.peer)
+        }
+        if recovering { sample.landingDemanded = true }
+        if sample.flight == .landing || sample.landingDemanded || sample.batteryCritical {
+          revokeMotion()
           landing = true
           input = StickInput()
+        }
+        if touchdown.observe(sample), unresolved != nil, (0...0.5).contains(now - sample.receivedAt),
+          lifted || now - (takeOffAt ?? now) >= 8 {
+          try journal.clear()
+          unresolved = nil
         }
         if sample.motorsOn == true { lifted = true }
         events?.yield(.telemetry(sample))
@@ -235,7 +275,8 @@ public actor Neo2Drone: Drone {
     let sent = now
     commands[packet.seq] = Pending(packet: packet, sent: sent)
     defer { if connection == id { commands[packet.seq] = nil } }
-    try await send(service.wrap(packet))
+    let launch = packet.set == 3 && packet.id == 42 && packet.body == [1]
+    try await send(service.wrap(packet), moving: launch, expiry: sent + (launch ? 0.2 : 0.25))
     while now - sent < 0.65 {
       guard connection == id else { throw DroneFailure.notConnected }
       if let result = commands[packet.seq]?.response {
@@ -255,23 +296,37 @@ public actor Neo2Drone: Drone {
       let level = sample.batteryPercent, level > 20, !sample.batteryCritical else {
       throw DroneFailure.refused("Take-off locked")
     }
+    try journal.mark(service.peer)
+    unresolved = service.peer
+    touchdown = Touchdown()
     takeOffAt = now
     try await request(.action(.takeOff, numbers.next()))
   }
 
   public func land() async throws {
+    revokeMotion()
     landing = true
     input = StickInput()
     try await request(.action(.land, numbers.next()))
+    landAccepted = true
+  }
+
+  public func confirmLanding() async throws {
+    guard landing, landAccepted, FlightGuardCore.eligible(profile), let t = observations.fresh(now),
+      t.flight == .landing, t.motorsOn == true, let at = t.confirmationRequestedAt,
+      (0...0.5).contains(now - at) else { throw DroneFailure.refused("No confirmation requested") }
+    try await request(.action(.confirmLanding, numbers.next()))
   }
 
   public func forceLand() async throws {
-    guard landing, FlightGuardCore.eligible(profile), let t = observations.fresh(now),
-      t.flight == .flying, t.motorsOn == true else { try await land(); return }
+    guard landing, landAccepted, FlightGuardCore.eligible(profile), let t = observations.fresh(now),
+      t.confirmationRequestedAt == nil, t.flight == .flying || t.flight == .landing,
+      t.motorsOn == true else { throw DroneFailure.refused("Protected landing") }
     try await request(.action(.forceLand, numbers.next()))
   }
 
   public func setSticks(_ value: Sticks) {
+    if value == .neutral { gate.revoke(stop: false) }
     input = StickInput(sticks: value, time: now)
   }
 
@@ -300,8 +355,9 @@ public actor Neo2Drone: Drone {
   }
 
   public func disconnect() async throws {
+    guard unresolved == nil else { throw DroneFailure.refused("Land first") }
     if lifted || takeOffAt != nil || observations.latest != nil {
-      guard let sample = observations.fresh(now), sample.flight == .grounded, sample.motorsOn == false,
+      guard touchdown.confirmed, let sample = observations.fresh(now), sample.flight == .grounded, sample.motorsOn == false,
         lifted || takeOffAt == nil || now - (takeOffAt ?? now) >= 8 else {
         throw DroneFailure.refused("Land first")
       }
@@ -311,10 +367,12 @@ public actor Neo2Drone: Drone {
 
   private func lost(_ reason: String) async {
     events?.yield(.link(.lost(reason)))
-    await close()
+    await close(retry: unresolved != nil)
   }
 
-  private func close() async {
+  private func close(retry: Bool = false) async {
+    gate.reset()
+    revokeMotion()
     connection = UUID()
     reader?.cancel()
     timer?.cancel()
@@ -325,8 +383,18 @@ public actor Neo2Drone: Drone {
     takeOffAt = nil
     await udp.close()
     await ble.close()
+    if retry {
+      // Keep the stream, owner and original watchdog alive across transport generations.
+      let id = connection
+      reader = Task {
+        try? await Task.sleep(for: .milliseconds(300))
+        if id == connection && !Task.isCancelled { beginSession() }
+      }
+      return
+    }
     events?.finish()
     events = nil
+    RadioOwner.shared.release(owner)
   }
 }
 
@@ -339,7 +407,7 @@ struct StickInput {
   func value(at now: Double, telemetry: Telemetry?, profile: DroneProfile, landing: Bool) -> Sticks {
     guard (0..<0.25).contains(now - time), !landing, FlightGuardCore.eligible(profile),
       let telemetry, (0...0.5).contains(now - telemetry.receivedAt), telemetry.flight == .flying,
-      telemetry.motorsOn == true, telemetry.landingReason == nil, !telemetry.batteryCritical,
+      telemetry.motorsOn == true, telemetry.landingReason == nil, !telemetry.landingDemanded, !telemetry.batteryCritical,
       let percent = telemetry.batteryPercent, (0...100).contains(percent), percent > 20,
       [sticks.forward, sticks.turn, sticks.up, sticks.right].allSatisfy({ (-1...1).contains($0) })
     else { return .neutral }
