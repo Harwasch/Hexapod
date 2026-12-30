@@ -6,9 +6,12 @@ function makeRoom() {
   function sample(x, y, z, c, f = 1) {
     const glow = Math.exp(-((x - 1) ** 2 + (z + 2) ** 2) * 0.32);
     // Diffuse window light and contact shadows on the floor.
-    const shadow = y < 0.04 ? 0.34 * Math.exp(-2 * ((x + 0.42) ** 2 + z*z))
-      + 0.42 * Math.exp(-4 * (x + 1.91) ** 2)
-      + 0.24 * Math.exp(-5 * (z + 1.9) ** 2) : 0;
+    const shadow =
+      y < 0.04
+        ? 0.34 * Math.exp(-2 * ((x + 0.42) ** 2 + z * z)) +
+          0.42 * Math.exp(-4 * (x + 1.91) ** 2) +
+          0.24 * Math.exp(-5 * (z + 1.9) ** 2)
+        : 0;
     const light = f * (0.85 + 0.12 * rand() + 0.26 * glow - shadow);
     const shade = (n) => Math.min(255, (n & 255) * light) | 0;
     points.push(
@@ -27,8 +30,8 @@ function makeRoom() {
         k = [d, w, h][a];
       for (let i = 0; i < u; i += step)
         for (let j = 0; j < v; j += step) {
-          const s = Math.min(u,i + step * (0.35 + 0.3 * rand())),
-            t = Math.min(v,j + step * (0.35 + 0.3 * rand()));
+          const s = Math.min(u, i + step * (0.35 + 0.3 * rand())),
+            t = Math.min(v, j + step * (0.35 + 0.3 * rand()));
           for (const l of k ? [0, k] : [0]) {
             const b = [s, t, l, s, t];
             sample(
@@ -48,7 +51,7 @@ function makeRoom() {
     iron = 0x302d29;
   // Planks, plaster, a tall bank of windows and oak trim.
   for (let i = 0; i < 26; i++)
-    box(-2.6 + i * 0.2, 0, -2.2, 0.20, 0, 4.4, [0xc99972, 0xae805d, 0xdea57b, 0xcd9768][i % 4]);
+    box(-2.6 + i * 0.2, 0, -2.2, 0.2, 0, 4.4, [0xc99972, 0xae805d, 0xdea57b, 0xcd9768][i % 4]);
   box(-2.6, 0, -2.2, 5.2, 2.8, 0, 0xeadbc3);
   box(-2.6, 0, -2.2, 0, 2.8, 4.4, 0xbdada0);
   box(-2.6, 0, -2.18, 5.2, 0.09, 0.04, linen);
@@ -129,41 +132,50 @@ function makeRoom() {
   return new Float32Array(points);
 }
 
-function renderRoom(canvas, { yaw, tilt, scale, fill=1, eye, centre, cx, cy }) {
-  const w = canvas.width, h = canvas.height;
+function renderRoom(canvas, { yaw, tilt, scale, fill = 1, eye, centre, cx, cy }) {
+  const w = canvas.width,
+    h = canvas.height;
   const ctx = canvas.getContext("2d");
   const image = ctx.createImageData(w, h),
     pixels = new Uint32Array(image.data.buffer);
   const zbuf = new Float32Array(w * h).fill(-Infinity);
-  const c = Math.cos(yaw), s = Math.sin(yaw),
-    u = Math.sin(tilt), v = Math.cos(tilt);
+  const c = Math.cos(yaw),
+    s = Math.sin(yaw),
+    u = Math.sin(tilt),
+    v = Math.cos(tilt);
   const [ox, oy, oz] = eye || centre || [0, 0, 0];
   const points = (renderRoom.points ??= makeRoom());
   for (let i = 0; i < points.length; i += 6) {
-    const fraction = points[i+5];
+    const fraction = points[i + 5];
     if (!eye && fraction < 0) break;
-    const x = points[i] - ox, y = points[i + 1] - oy, z = points[i + 2] - oz;
-    const a = x * c - z * s, b = z * c + x * s;
+    const x = points[i] - ox,
+      y = points[i + 1] - oy,
+      z = points[i + 2] - oz;
+    const a = x * c - z * s,
+      b = z * c + x * s;
     const depth = b * v + y * u;
     if (eye && depth > -0.15) continue;
     const k = eye ? scale / -depth : scale;
-    const px = cx + k * a, py = cy + k * (b * u - y * v);
-    if (px < -120 || py < -120 || px > w+120 || py > h+120) continue;
+    const px = cx + k * a,
+      py = cy + k * (b * u - y * v);
+    if (px < -120 || py < -120 || px > w + 120 || py > h + 120) continue;
     // Retain the phone scan as a solid, muted underlay beyond the discovery front.
     const pending = fraction > fill;
     const edge = pending && fraction < fill + 0.032;
-    let color = points[i+3];
+    let color = points[i + 3];
     if (pending) {
-      const grey = 30 + ((color & 255) + ((color >> 8)&255) + (color >> 16)) * 0.13 | 0;
-      color = edge && points[i+4]<0.23 ? 0xd6e6eb : grey * 0x010101;
+      const grey = (30 + ((color & 255) + ((color >> 8) & 255) + (color >> 16)) * 0.13) | 0;
+      color = edge && points[i + 4] < 0.23 ? 0xd6e6eb : grey * 0x010101;
     }
     color |= 0xff000000;
-    const n = edge ? 2 : Math.max(3,Math.ceil(k * (eye ? 0.05 : 0.038)));
-    const l = Math.floor(px-n/2), top = Math.floor(py-n/2);
-    const end = Math.min(w,l+n), bottom = Math.min(h,top+n);
-    for (let dy = Math.max(0,top); dy < bottom; dy++) {
-      let off = dy*w+Math.max(0,l);
-      for (const limit=dy*w+end;off<limit;off++) {
+    const n = edge ? 2 : Math.max(3, Math.ceil(k * (eye ? 0.05 : 0.038)));
+    const l = Math.floor(px - n / 2),
+      top = Math.floor(py - n / 2);
+    const end = Math.min(w, l + n),
+      bottom = Math.min(h, top + n);
+    for (let dy = Math.max(0, top); dy < bottom; dy++) {
+      let off = dy * w + Math.max(0, l);
+      for (const limit = dy * w + end; off < limit; off++) {
         if (depth > zbuf[off]) {
           zbuf[off] = depth;
           pixels[off] = color;
@@ -173,8 +185,8 @@ function renderRoom(canvas, { yaw, tilt, scale, fill=1, eye, centre, cx, cy }) {
   }
   ctx.putImageData(image, 0, 0);
   return (x, y, z) => [
-    (cx + scale * ((x-ox) * c - (z-oz) * s)) / 2,
-    (cy + scale * (((z-oz) * c + (x-ox) * s) * u - (y-oy) * v)) / 2,
+    (cx + scale * ((x - ox) * c - (z - oz) * s)) / 2,
+    (cy + scale * (((z - oz) * c + (x - ox) * s) * u - (y - oy) * v)) / 2,
   ];
 }
 

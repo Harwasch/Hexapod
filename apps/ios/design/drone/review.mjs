@@ -21,6 +21,11 @@ try {
     for (const id of await p.evaluate("Object.keys(screens)")) {
       await p.evaluate('show("' + id + '")');
       await p.screenshot({ path: dir + "/" + id + ".png" });
+      if (id === "space") {
+        await p.getByRole("switch").click();
+        await p.waitForTimeout(250);
+        await p.screenshot({ path: dir + "/doorways.png" });
+      }
     }
     await p.goto(url + "?still&large&reduce#explore");
     await p.screenshot({ path: dir + "/accessible.png" });
