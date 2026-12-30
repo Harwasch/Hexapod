@@ -37,6 +37,7 @@ public struct FlightGuardCore: Sendable {
 
   public let profile: DroneProfile
   private let cap: Double
+  private var touchdown = Touchdown()
   private var lastTime = -Double.infinity
   private var lastMotion: Telemetry?
   private var lastPicture = -Double.infinity
@@ -77,8 +78,9 @@ public struct FlightGuardCore: Sendable {
     }
     let ground = motion && t.flight == .grounded && t.motorsOn == false
       && abs(t.height ?? .infinity) <= 0.1 && (t.velocity?.length ?? .infinity) <= 0.1
-    let down = ground && (start == nil || (airborne && t.receivedAt > (start ?? time))
-      || time - (start ?? time) >= 8)
+    let confirmed = motion && touchdown.observe(t)
+    let down = ground && ((!airborne && start == nil)
+      || (confirmed && (airborne || time - (start ?? time) >= 8)))
     let flying = motion && t.flight == .flying && t.motorsOn == true
 
     if command == .stop { landing = .stopped }
@@ -229,6 +231,40 @@ public struct FlightGuardCore: Sendable {
       repeats += 1
     }
     return decision
+  }
+}
+
+/// Ground must persist across independent reports. A repeated frame, a telemetry gap or
+/// an implausibly sudden drop to zero cannot end a sortie.
+struct Touchdown: Sendable {
+  private var last: Telemetry?
+  private var since: Double?
+  private var count = 0
+  private var earliest = -Double.infinity
+  private(set) var confirmed = false
+
+  mutating func observe(_ t: Telemetry) -> Bool {
+    guard t.receivedAt.isFinite else { return false }
+    if let last, !t.newer(than: last) { return confirmed && t == last }
+    if let last, !(0...0.5).contains(t.receivedAt - last.receivedAt) {
+      since = nil
+      count = 0
+    }
+    last = t
+    confirmed = false
+    guard t.flight == .grounded, t.motorsOn == false, abs(t.height ?? .infinity) <= 0.1,
+      (t.velocity?.length ?? .infinity) <= 0.1 else {
+      since = nil
+      count = 0
+      if let h = t.height, h.isFinite, h > 0.1 {
+        earliest = max(earliest, t.receivedAt + (h - 0.1) / 2)
+      }
+      return false
+    }
+    since = since ?? t.receivedAt
+    count += 1
+    confirmed = count >= 3 && t.receivedAt - (since ?? t.receivedAt) >= 0.5 && t.receivedAt >= earliest
+    return confirmed
   }
 }
 

@@ -137,7 +137,10 @@ func isolatedNeoFlight() async throws {
     await pilot.stop()
   }
   try await reports.until { $0.landed }
-  try await Task.sleep(for: .milliseconds(120))
+  for _ in 0..<100 {
+    if await pilot.decision?.landed == true { break }
+    try await Task.sleep(for: .milliseconds(30))
+  }
   #expect(await pilot.decision?.landed == true)
   if scenario == "stall" { #expect(await reports.force) }
   try await aircraft.disconnect()

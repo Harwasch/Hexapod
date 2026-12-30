@@ -71,7 +71,9 @@ struct Fixture {
   f.telemetry.height = 0
   #expect(!f.step(5).landed)
   f.telemetry.motorsOn = false
-  #expect(f.step(6).landed)
+  #expect(!f.step(6).landed)
+  #expect(!f.step(6.25).landed)
+  #expect(f.step(6.5).landed)
   #expect(f.step(7, .takeOff).landed)
 }
 
@@ -146,7 +148,9 @@ struct Fixture {
   #expect(!f.step(1.1, .stop, motion: 1).landed)
   #expect(!f.step(1.2).landed)
   f.telemetry.height = 0
-  #expect(f.step(1.3).landed)
+  #expect(!f.step(1.3).landed)
+  #expect(!f.step(1.6).landed)
+  #expect(f.step(1.9).landed)
 }
 
 @Test func outdoorVectorAndStaleMotion() {
@@ -215,4 +219,23 @@ struct Fixture {
   f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero)
   f.space.distance = 2
   #expect(f.step(1, .takeOff).reason == .blocked)
+}
+
+@Test func repeatedGroundCannotEndSupervision() {
+  var proof = Touchdown()
+  var t = Telemetry(receivedAt: 0, flight: .flying, motorsOn: true, height: 3, velocity: .zero)
+  _ = proof.observe(t)
+  t.flight = .grounded
+  t.motorsOn = false
+  t.height = 0
+  for i in 1...5 {
+    t.receivedAt = Double(i) / 4
+    #expect(!proof.observe(t))
+    #expect(!proof.observe(t))
+  }
+  t.receivedAt = 1.5
+  #expect(proof.observe(t))
+  t.motorsOn = true
+  t.receivedAt = 1.6
+  #expect(!proof.observe(t))
 }

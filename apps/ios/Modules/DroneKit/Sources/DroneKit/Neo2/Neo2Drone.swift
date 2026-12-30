@@ -21,6 +21,7 @@ public actor Neo2Drone: Drone {
   private var started: Double?
   private var ready = false
   private var landing = false
+  private var touchdown = Touchdown()
   private var lifted = false
   private var nextSticks = 0.0
   private var input = StickInput()
@@ -70,6 +71,7 @@ public actor Neo2Drone: Drone {
     wire = SWUDP()
     service = Service(identity: identity)
     observations = Observations()
+    touchdown = Touchdown()
     decoder = DUMLStream()
     video = HEVC()
     ready = false
@@ -221,6 +223,7 @@ public actor Neo2Drone: Drone {
           landing = true
           input = StickInput()
         }
+        _ = touchdown.observe(sample)
         if sample.motorsOn == true { lifted = true }
         events?.yield(.telemetry(sample))
       }
@@ -301,7 +304,7 @@ public actor Neo2Drone: Drone {
 
   public func disconnect() async throws {
     if lifted || takeOffAt != nil || observations.latest != nil {
-      guard let sample = observations.fresh(now), sample.flight == .grounded, sample.motorsOn == false,
+      guard touchdown.confirmed, let sample = observations.fresh(now), sample.flight == .grounded, sample.motorsOn == false,
         lifted || takeOffAt == nil || now - (takeOffAt ?? now) >= 8 else {
         throw DroneFailure.refused("Land first")
       }
