@@ -18,14 +18,22 @@ typedef struct {
   double fx, fy, cx, cy;
 } DTLens;
 typedef struct {
+  DTVec velocity;
+  double altitude, pitch, gimbal;
+} DTPrior;
+typedef struct {
   DTPose pose;
   double error, confidence;
   int support;
+  double relative;
+  DTPose body;
+  DTVec velocity;
+  int hasVelocity;
 } DTResult;
 DTState *dt_create(void);
 void dt_free(DTState *);
 int dt_add(DTState *, DTLens, const uint8_t *, DTLens, const float *, DTPose, double);
-DTResult dt_track(DTState *, DTLens, const uint8_t *, double);
+DTResult dt_track(DTState *, DTLens, const uint8_t *, double, DTPrior, float *, int, int);
 void dt_reset(DTState *);
 #ifdef __cplusplus
 }

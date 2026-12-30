@@ -1,5 +1,6 @@
 import DroneKit
 import DroneTrack
+import Foundation
 import Testing
 
 @Test func registration() async throws {
@@ -63,4 +64,90 @@ import Testing
   #expect(await tracker.track(f, telemetry: nil).state == .lost)
   f = Room.view(Room.pose(0.08), 1.4).picture
   #expect(await tracker.track(f, telemetry: nil).state == .locked)
+}
+
+@Test func parallaxRequiredAndConsumedOnce() async throws {
+  let tracker = DroneTracker()
+  try await tracker.begin(scan: Room.scan([Room.view(Room.pose(), 0)]), profile: Room.profile)
+  var maps = 0
+  for i in 0...25 {
+    let view = Room.view(Room.pose(Double(i) * 0.03), Double(i) / 12)
+    _ = await tracker.track(view.picture, telemetry: nil)
+    if let map = await tracker.takeDepth() {
+      maps += 1
+      #expect(i > 3)
+      #expect(map.time == view.picture.time)
+      #expect(map.metres.contains(0))
+      #expect(map.relativeError > 0 && map.relativeError < 0.2)
+      #expect(await tracker.takeDepth() == nil)
+      var residuals = [Double]()
+      for (j, d) in map.metres.enumerated() where d > 0 {
+        let col = (2 * (j % map.width) + 1) * view.depth.width / (2 * map.width)
+        let row = (2 * (j / map.width) + 1) * view.depth.height / (2 * map.height)
+        let z = view.depth.metres[row * view.depth.width + col]
+        residuals.append(Double(abs(z - d) / z))
+      }
+      #expect(residuals.count >= 16)
+      #expect(residuals.sorted()[residuals.count / 2] < map.relativeError)
+    }
+  }
+  #expect(maps >= 2 && maps <= 6)
+}
+
+@Test func hostileInputCannotCarryALock() async throws {
+  let key = Room.view(Room.pose(), 0)
+  let tracker = DroneTracker()
+  try await tracker.begin(scan: Room.scan([key]), profile: Room.profile)
+  let poison = Telemetry(
+    receivedAt: 0, flight: .flying, height: .nan, velocity: [.infinity, 0, 0],
+    attitude: [.nan, .nan, .nan], gimbalPitch: .infinity)
+  let first = await tracker.track(key.picture, telemetry: poison)
+  #expect(first.state == .locked && first.body == first.camera)
+  var f = Room.view(Room.pose(0.01), 0.1).picture
+  let stale = Telemetry(
+    receivedAt: -1, flight: .flying, height: 1.39, velocity: [1, 1, 1], gimbalPitch: -0.25)
+  let second = await tracker.track(f, telemetry: stale)
+  #expect(second.body == second.camera && second.velocity != nil)
+  f.time = .nan
+  #expect(await tracker.track(f, telemetry: nil).state == .lost)
+  f.time = 1
+  f.width = .max
+  #expect(await tracker.track(f, telemetry: nil).camera == nil)
+  f.width = 480
+  f.lens.fx = .nan
+  #expect(await tracker.track(f, telemetry: nil).camera == nil)
+  f.lens = Room.lens
+  f.luma.removeLast()
+  #expect(await tracker.track(f, telemetry: nil).camera == nil)
+  var broken = key
+  broken.depth.metres = broken.depth.metres.map { _ in .nan }
+  await #expect(throws: DroneFailure.self) {
+    try await tracker.begin(scan: Room.scan([broken]), profile: Room.profile)
+  }
+  #expect(await tracker.track(key.picture, telemetry: nil).camera == nil)
+}
+
+private func verifyGimbal(_ result: PoseEstimate) throws {
+  let body = try #require(result.body)
+  let camera = try #require(result.camera)
+  #expect(abs(body.rotation.x) < 0.01)
+  #expect(abs(camera.rotation.x - sin(-0.3)) < 0.01)
+  #expect(result.state == .locked)
+}
+
+// Keep SIMD construction outside the Swift 6.2 Linux async task frame.
+@inline(never)
+private func pitchedKey(_ tilt: Double) -> SpinScan.Keyframe {
+  var key = Room.view(Room.pose(), 0)
+  key.depth.camera.rotation = SIMD4(sin(tilt / 2), 0, 0, cos(tilt / 2))
+  return key
+}
+
+@Test func gimbalIsNotBodyPitch() async throws {
+  let tracker = DroneTracker()
+  let key = pitchedKey(-0.6)
+  try await tracker.begin(scan: Room.scan([key]), profile: Room.profile)
+  let telemetry = Telemetry(receivedAt: 0, flight: .flying, attitude: .zero, gimbalPitch: -0.6)
+  let result = await tracker.track(key.picture, telemetry: telemetry)
+  try verifyGimbal(result)
 }

@@ -47,6 +47,31 @@ struct Image {
     auto p = pixels.data() + j * k.w + i;
     return (p[0] * (1 - u) + p[1] * u) * (1 - v) + (p[k.w] * (1 - u) + p[k.w + 1] * u) * v;
   }
+  // Grid maxima can select different phases of identical tiles and make
+  // even a nearest-neighbour ratio appear unique. Check image periodicity
+  // independently of the detector, including one-axis repeats.
+  bool periodic() const {
+    auto repeated = [&](int length, int increment) {
+      for (int period = 6; period <= length / 2; period++) {
+        double total = 0, residual = 0;
+        int dx = increment == 1 ? period : 0, dy = increment == 1 ? 0 : period;
+        for (int y = 2; y < k.h - dy - 2; y += 11)
+          for (int x = 2; x < k.w - dx - 2; x += 13) {
+            auto a = pixels.data() + y * k.w + x;
+            auto b = a + period * increment;
+            for (int step : {2, 2 * k.w}) {
+              int u = a[step] - a[-step], v = b[step] - b[-step];
+              total += u * u + v * v;
+              residual += (u - v) * (u - v);
+            }
+          }
+        if (total > 10000 && residual < 0.09 * total)
+          return true;
+      }
+      return false;
+    };
+    return repeated(k.w, 1) || repeated(k.h, k.w);
+  }
   Features corners(bool reflected = false) const {
     // A fixed BRIEF pattern on smoothed luma. Spatial quotas keep a moving
     // patch or a single textured object from dominating the pose.
