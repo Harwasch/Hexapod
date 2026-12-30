@@ -66,7 +66,7 @@ def check(name):
             "reconnect": ["Radio silent", "Residual motion", "Rejoined"],
             "frozen": ["Gauge frozen"],
             "ground": ["False ground"],
-            "suspend": ["Residual motion", "Still airborne without watchdog"],
+            "suspend": ["Residual motion", "Still airborne without watchdog", "Rejoined"],
         }
         if any(marker not in report for marker in markers.get(name, [])):
             raise RuntimeError("Missing fault evidence")
