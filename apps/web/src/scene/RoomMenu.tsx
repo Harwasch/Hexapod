@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { Ellipsis, X, Grid2X2, Ruler } from "lucide-react";
-import { NavigationChoice } from "./NavigationChoice";
+import { Ellipsis, X } from "lucide-react";
 import type { useRoomTools } from "./useRoomTools";
 import { PlaceActions } from "./PlaceMenu";
 
@@ -67,25 +66,7 @@ export function RoomMenu({
             Expert
             <span />
           </button>
-          {tools.expert ? (
-            <div role="group" aria-label="Expert">
-              <button role="switch" aria-checked={tools.scale} onClick={tools.toggleScale}>
-                <Ruler />
-                Scale
-                <span />
-              </button>
-              <button role="switch" aria-checked={tools.grid} onClick={tools.toggleGrid}>
-                <Grid2X2 />
-                Grid
-                <span />
-              </button>
-              <NavigationChoice />
-              {improve}
-              <hr />
-            </div>
-          ) : (
-            improve
-          )}
+          {improve}
           {children}
           <hr />
           <PlaceActions

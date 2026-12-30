@@ -12,13 +12,14 @@ export function useRoomTools(
   const [expert, setExpert] = useState(() => localStorage.getItem("places.expert") === "on");
   const toggleExpert = useCallback(() => {
     setExpert(!expert);
+    show(expert ? null : "expert");
     if (expert) {
       session?.view.grid(false);
       setScale(false);
       setGrid(false);
     }
     localStorage.setItem("places.expert", expert ? "off" : "on");
-  }, [expert, session]);
+  }, [expert, session, show]);
   useEffect(() => {
     function keys(event: KeyboardEvent) {
       if (
@@ -32,12 +33,12 @@ export function useRoomTools(
         document.querySelector("dialog[open]")
       )
         return;
-      toggleExpert();
-      show("menu");
+      if (expert && !document.querySelector(".expert")) show("expert");
+      else toggleExpert();
     }
     document.addEventListener("keydown", keys);
     return () => document.removeEventListener("keydown", keys);
-  }, [toggleExpert, show]);
+  }, [toggleExpert, show, expert]);
   return {
     expert,
     toggleExpert,

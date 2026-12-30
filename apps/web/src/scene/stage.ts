@@ -335,7 +335,11 @@ export function stage(
   layersByName.Splat.group.visible = false;
   let measured: number[] | undefined;
   function bounds() {
-    const group = (review ?? layersByName).Mesh.group;
+    const active = review ?? layersByName;
+    // A finished scan may only have the textured GLB, including UVs. Its
+    // triangles are measured surfaces, unlike the fallback photo depth grids.
+    const model = active.Photo.group.children.find((child) => child.name === "mesh-lod");
+    const group = active.Photo.group.visible && model?.children.length ? model : active.Mesh.group;
     // A replacement anchor or LOD has a new node even when the count is unchanged.
     const previous = measured;
     if (
@@ -352,7 +356,7 @@ export function stage(
       const geometry = node.geometry as T.BufferGeometry;
       // Only the fallback keyframe depth grids carry photo UVs. Their noisy
       // depth must not fabricate room planes or alter the inferred floor.
-      if (geometry.hasAttribute("uv")) return;
+      if (group !== model && geometry.hasAttribute("uv")) return;
       if (!geometry.boundingBox) geometry.computeBoundingBox();
       if (geometry.boundingBox)
         box.union(geometry.boundingBox.clone().applyMatrix4(node.matrixWorld));

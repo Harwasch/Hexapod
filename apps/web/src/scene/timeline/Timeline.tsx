@@ -1,3 +1,7 @@
+import { createPortal } from "react-dom";
+import { HistoryTools } from "../expert/HistoryTools";
+import type { Outlet } from "../expert/Expert";
+import { AlertRows } from "./AlertRows";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Pause, Play } from "lucide-react";
 import { useStore } from "zustand";
@@ -41,6 +45,7 @@ export function Timeline({
   setOpen,
   suspended,
   onCursor,
+  outlet,
   onDeleted,
 }: {
   session: Session;
@@ -53,6 +58,7 @@ export function Timeline({
   suspended: boolean;
   onCursor: (t: number | null) => void;
   /** A scan was deleted, so its Undo can be offered. */
+  outlet?: Outlet | null;
   onDeleted: (scan: string) => void;
 }) {
   const store = session.state.store;
@@ -226,8 +232,35 @@ export function Timeline({
         (s) => s.stoppedAt && Date.parse(s.startedAt) <= at && at <= Date.parse(s.stoppedAt),
       )
     : undefined;
+  const scanOptions = (scan: (typeof scans)[number]) =>
+    !isBrowserSession() && (
+      <ScanOptions
+        key={scan.id}
+        session={session}
+        scan={scan}
+        place={place}
+        onMoved={() => seek(null)}
+        onDelete={() => setDeleting(scan.id)}
+      />
+    );
   return (
     <footer className="line" ref={footer} data-open={open} data-past={past}>
+      {outlet &&
+        createPortal(
+          <HistoryTools
+            section={outlet.section}
+            scans={scans}
+            events={shown}
+            at={at}
+            seek={seek}
+            options={scanOptions}
+            open={() => setOpen(true)}
+          >
+            <AlertRows alerts={alerts} marks={marks} hidden={hidden} show={show} />
+            <EventList events={[...shown].reverse()} sensors={sensors} pick={(m) => seek(m.t, m)} />
+          </HistoryTools>,
+          outlet.node,
+        )}
       <div className="line-dock" data-open={open} hidden={suspended && !open}>
         <button
           className="line-grip"
@@ -269,21 +302,9 @@ export function Timeline({
           }}
           onNear={() => session.prepare(at)}
           card={(point) => (
-            <Card session={session} axis={axis} lanes={sources} sensors={sensors} point={point} />
+            <Card session={session} lanes={sources} sensors={sensors} point={point} />
           )}
-          options={
-            scan &&
-            !isBrowserSession() && (
-              <ScanOptions
-                key={scan.id}
-                session={session}
-                scan={scan}
-                place={place}
-                onMoved={() => seek(null)}
-                onDelete={() => setDeleting(scan.id)}
-              />
-            )
-          }
+          options={scan && scanOptions(scan)}
         />
         {open && choosing && (
           <div className="line-menu event-choice" ref={chooser} role="group" aria-label="Events">

@@ -22,6 +22,7 @@ const RADII = [1, 2, 4] as const;
  * minutes). Focus area builds around what the view orbits, at a chosen radius.
  */
 export function AfterStop({
+  inline = false,
   scene,
   keep,
   scan,
@@ -29,6 +30,7 @@ export function AfterStop({
   centre,
   onStarted,
 }: {
+  inline?: boolean;
   scene: string;
   keep: ReactNode;
   scan?: string | null;
@@ -36,7 +38,8 @@ export function AfterStop({
   centre: () => [number, number, number];
   onStarted: () => void;
 }) {
-  const { ref, open, setOpen } = usePopover<HTMLElement>();
+  const { ref, open: expanded, setOpen } = usePopover<HTMLElement>();
+  const open = inline || expanded;
   const [options, setOptions] = useState<ImproveOption[] | null>(null);
   const [area, setArea] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -79,21 +82,23 @@ export function AfterStop({
 
   return (
     <section ref={ref} className="after-stop" aria-label="Improve scan">
-      <button
-        className="primary"
-        aria-expanded={open}
-        disabled={busy}
-        onClick={() => {
-          setOptions(null);
-          setOpen(!open);
-          setArea(false);
-          setError(false);
-        }}
-      >
-        {busy ? <Spinner /> : <Sparkles />}
-        Improve
-        <ChevronDown />
-      </button>
+      {!inline && (
+        <button
+          className="primary"
+          aria-expanded={open}
+          disabled={busy}
+          onClick={() => {
+            setOptions(null);
+            setOpen(!open);
+            setArea(false);
+            setError(false);
+          }}
+        >
+          {busy ? <Spinner /> : <Sparkles />}
+          Improve
+          <ChevronDown />
+        </button>
+      )}
       {open && keep}
       {open && ready && (
         <div className="prices" role="group" aria-label="Improve">

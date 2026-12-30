@@ -138,7 +138,11 @@ for (const mode of ["live", "stopped", "simulator"]) {
     await menu.tap();
     await expect(page.getByRole("switch", { name: "Expert" })).not.toBeChecked();
     if (!track) await expect(page.locator(".after-stop")).toBeVisible();
-    await page.getByRole("switch", { name: "Walls" }).tap();
+    const walls = page.getByRole("switch", { name: "Walls" });
+    await expect(walls).not.toBeChecked();
+    await walls.tap();
+    await expect(page.locator(".stage")).toHaveAttribute("data-cutaway", "false");
+    await walls.tap();
     await expect(page.locator(".stage")).toHaveAttribute("data-cutaway", "true");
     await expect(page.getByRole("button", { name: "Reset camera" })).toHaveCount(0);
     await page.keyboard.press("Escape");
@@ -595,8 +599,15 @@ test("Back dismisses the active tray and Expert follows the browser", async ({ p
   await expect(expert).not.toBeChecked();
   await page.keyboard.press("Escape");
   await page.keyboard.press("e");
+  const dock = page.getByRole("group", { name: "Expert", exact: true });
+  await expect(dock).toBeVisible();
+  await expect(timeline).toBeHidden();
+  await back.tap();
+  await expect(dock).toBeHidden();
+  await menu.tap();
   await expect(expert).toBeChecked();
   await page.reload();
+  await expect(dock).toBeVisible();
   await menu.tap();
   await expect(expert).toBeChecked();
   await expert.tap();

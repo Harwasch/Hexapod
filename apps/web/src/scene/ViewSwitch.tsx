@@ -1,3 +1,4 @@
+import { day } from "./timeline/times";
 import { Box, Video } from "lucide-react";
 import type { ReactNode } from "react";
 import type { usePanels } from "./usePanels";
@@ -22,11 +23,7 @@ export function ViewSwitch({
   children?: ReactNode;
 }) {
   const { mobile, show, panel } = sheet;
-  const label = live
-    ? "Live"
-    : date
-      ? new Date(date).toLocaleDateString(undefined, { month: "short", day: "numeric" })
-      : "Place";
+  const label = live ? "Live" : date ? day(Date.parse(date)) : "Place";
   const back = (
     <button
       className="return-place"

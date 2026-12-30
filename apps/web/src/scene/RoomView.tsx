@@ -19,6 +19,7 @@ import { ScanStatus } from "./ScanStatus";
 import { useScanProgress } from "./useScanProgress";
 import { ScaleBar } from "./ScaleBar";
 import { useSettings } from "@/state/settings";
+import { Expert, type Section } from "./expert/Expert";
 import { useRoomTools } from "./useRoomTools";
 import { RoomMenu } from "./RoomMenu";
 import { committed } from "./layers/agent";
@@ -77,9 +78,7 @@ export default function RoomView({
   });
   const [on, setOn] = useState<LayerName[]>(defaults);
   const [cursor, setCursor] = useState<number | null>(null);
-  // Off by default: a cut refits as the mesh grows during a scan, and walls
-  // vanishing toward the camera read as lost mesh. One tap turns it on.
-  const [cut, setCut] = useState(false);
+  const [cut, setCut] = useState(true);
   const [placing, setPlacing] = useState<string>();
   const [deleting, setDeleting] = useState(false);
   // Here and not in the timeline: deleting the newest scan starts a new timeline.
@@ -99,7 +98,7 @@ export default function RoomView({
       onFailure,
     );
     setSession(session);
-    session.view.cutaway(false);
+    session.view.cutaway(true);
     session.view.grid(false);
     show(session, defaults);
     if (import.meta.env.DEV)
@@ -188,7 +187,7 @@ export default function RoomView({
     const next = layersFor(simulator ? "Photo" : "Agent model");
     if (session) show(session, next);
     setOn(next);
-    close();
+    if (panel !== "expert") close();
   }
   function back(event: MouseEvent<HTMLAnchorElement>) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -228,6 +227,47 @@ export default function RoomView({
       <AddDevice {...add} more={more} onOpen={close} />
     </div>
   );
+  const [section, select] = useState<Section>("View");
+  const [outlet, setOutlet] = useState<HTMLDivElement | null>(null);
+  const expert = panel === "expert";
+  const walls = (
+    <button
+      className="cutaway"
+      aria-label="Walls"
+      role="switch"
+      aria-checked={!cut}
+      onClick={() => {
+        session?.view.cutaway(!cut);
+        setCut(!cut);
+      }}
+    >
+      <Map />
+      Walls
+      <span />
+    </button>
+  );
+  const improve = (inline: boolean) =>
+    session &&
+    !history && (
+      <AfterStop
+        inline={inline}
+        key={model.scene.scanId}
+        keep={improvement.control}
+        scene={model.scene.id}
+        scan={model.scene.scanId}
+        progress={progress}
+        centre={() => session.view.centre()}
+        onStarted={() => {
+          close();
+          refresh();
+        }}
+      />
+    );
+  function layer(name: LayerName) {
+    const enabled = on.includes(name);
+    session?.view.visible(name, !enabled);
+    setOn(enabled ? on.filter((n) => n !== name) : [...on, name]);
+  }
   const controls = !(first && mobile) && (
     <ViewSwitch
       sheet={sheet}
@@ -244,6 +284,7 @@ export default function RoomView({
   return (
     <div
       className="room"
+      data-tools={expert ? (mobile ? "sheet" : "dock") : undefined}
       data-panel={typeof panel === "string" ? panel : camera ? "camera" : undefined}
       data-sim={simulator}
       data-first={first}
@@ -271,40 +312,11 @@ export default function RoomView({
           open={panel === "menu"}
           show={() => open("menu")}
           close={close}
-          improve={
-            session &&
-            !history && (
-              <AfterStop
-                key={model.scene.scanId}
-                keep={improvement.control}
-                scene={model.scene.id}
-                scan={model.scene.scanId}
-                progress={progress}
-                centre={() => session.view.centre()}
-                onStarted={() => {
-                  close();
-                  refresh();
-                }}
-              />
-            )
-          }
+          improve={improve(false)}
           onDelete={() => setDeleting(true)}
         >
           {first && <AddDevice {...add} coded />}
-          <button
-            className="cutaway"
-            aria-label="Walls"
-            role="switch"
-            aria-checked={!cut}
-            onClick={() => {
-              session?.view.cutaway(!cut);
-              setCut(!cut);
-            }}
-          >
-            <Map />
-            Walls
-            <span />
-          </button>
+          {walls}
           {moved && (
             <button
               className="reset"
@@ -412,11 +424,11 @@ export default function RoomView({
       </main>
       <DeviceSheet sheet={sheet} count={count} first={first} simulator={simulator}>
         {simulator && owner && (
-          <div className="model-tools" hidden={panel !== "model"}>
+          <div className="model-tools" hidden={panel !== "model" && panel !== "robot"}>
             <AgentCard id={model.scene.id} />
           </div>
         )}
-        <div className="camera-list" hidden={panel === "model"}>
+        <div className="camera-list" hidden={panel === "model" || panel === "robot"}>
           {session &&
             groups.map(({ primary: s, members }) => (
               <SensorPanel
@@ -443,7 +455,40 @@ export default function RoomView({
           {!history && owner && !camera && <AddDevice {...add} camera coded={first} />}
         </div>
       </DeviceSheet>
-      {controls}
+      {expert && (
+        <Expert
+          sheet={sheet}
+          cameras={
+            !history || count > 0 ? (
+              <>
+                {groups
+                  .filter(({ primary }) => !history || replays.has(primary.id))
+                  .map(({ primary }) => (
+                    <button key={primary.id} onClick={() => open({ camera: primary.id })}>
+                      {primary.name}
+                    </button>
+                  ))}
+                {mobile && <button onClick={() => open("cameras")}>Cameras</button>}
+                {!history && owner && <AddDevice {...add} camera coded={first} />}
+              </>
+            ) : null
+          }
+          tools={tools}
+          online={online && !(first && mobile)}
+          owner={owner}
+          simulator={simulator}
+          history={history}
+          on={on}
+          layer={layer}
+          walls={walls}
+          toggle={toggle}
+          improve={improve(true)}
+          outlet={setOutlet}
+          section={section}
+          select={select}
+        />
+      )}
+      {!(mobile && expert) && controls}
       {session && online && !(first && mobile) && model.scene && (
         <Timeline
           key={model.scene.scanId}
@@ -453,7 +498,8 @@ export default function RoomView({
           live={recording && arriving}
           open={panel === "timeline"}
           setOpen={(value) => open(value ? "timeline" : null)}
-          suspended={simulator && panel !== "timeline"}
+          outlet={outlet && expert ? { node: outlet, section } : null}
+          suspended={(mobile && expert) || (simulator && panel !== "timeline")}
           onCursor={setCursor}
           onDeleted={setUndo}
         />

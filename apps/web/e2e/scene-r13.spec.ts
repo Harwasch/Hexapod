@@ -332,7 +332,7 @@ test("a place opens coarse first, with photos, despite a server clock ahead, and
   await expect(stage).toHaveAttribute("data-keyframes", "2");
   const photos = requests.filter((r) => /^[12](@|$)/.test(r));
   expect(photos.slice(0, 2).sort()).toEqual(["1@256", "2@256"]);
-  await expect(stage).toHaveAttribute("data-cutaway", "false");
+  await expect(stage).toHaveAttribute("data-cutaway", "true");
   await shot(page, "coarse-mesh-photos");
   await expect(stage).toHaveAttribute("data-mesh-lod", "2");
   await pickView(page, "Shape");
@@ -366,7 +366,9 @@ test("cutaway hides the near wall and ceiling, and orbit, pan and zoom move the 
   await expect(stage).toHaveAttribute("data-mesh", "2");
   await page.getByRole("button", { name: "Place menu" }).click();
   const button = page.getByRole("switch", { name: "Walls" });
-  // Off by default; one tap cuts the near walls and ceiling.
+  // Bring the walls back for the whole-room reference.
+  await expect(button).not.toBeChecked();
+  await button.click();
   await expect(button).toBeChecked();
   await page.keyboard.press("Escape");
   await page.waitForTimeout(300);

@@ -9,9 +9,7 @@ const shots = process.env.CUTAWAY_SHOTS;
 test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: shots ? 2 : 1 });
 
 // The real Office place: one corner of a room, so no floor in the mesh.
-test("cutaway, off by default, opens the camera-facing walls and ceiling of the Office corner", async ({
-  page,
-}) => {
+test("cutaway opens the camera-facing walls and ceiling of the Office corner", async ({ page }) => {
   test.skip(!hasOffice(), "Needs the Office prod copy");
   test.setTimeout(120000);
   const errors: string[] = [];
@@ -93,23 +91,28 @@ test("cutaway, off by default, opens the camera-facing walls and ceiling of the 
       },
       [a.toString("base64"), b.toString("base64")] as const,
     );
-  // Off by default: walls vanishing toward the camera read as lost mesh.
-  await expect(button).toHaveAttribute("aria-checked", "true");
-  await expect(stage).toHaveAttribute("data-cutaway", "false");
-  const off = await shot("office-cutaway-off");
-  await cut();
+  // The switch changes before WebGL presents the next frame. Compare the
+  // initial cut with the restored walls before toggling it again.
   await expect(button).toHaveAttribute("aria-checked", "false");
-  // The two walls the phone saw and the ceiling above them, from the mesh.
+  await expect(stage).toHaveAttribute("data-cutaway", "true");
   await expect(stage).toHaveAttribute("data-walls", "2");
   await expect(stage).toHaveAttribute("data-ceiling", /^1\.[34]\d$/);
   const on = await shot("office-cutaway-on");
-  const opened = await differ(on, off);
-  expect(opened).toBeGreaterThan(0.02);
   await cut();
   await expect(button).toHaveAttribute("aria-checked", "true");
-  const restored = await differ(await shot("restored"), off);
-  expect(restored).toBeLessThan(Math.min(0.01, opened / 5));
+  await expect(stage).toHaveAttribute("data-cutaway", "false");
+  let opened = 0;
+  await expect
+    .poll(async () => {
+      opened = await differ(on, await shot("office-cutaway-off"));
+      return opened;
+    })
+    .toBeGreaterThan(0.02);
   await cut();
+  await expect(button).toHaveAttribute("aria-checked", "false");
+  await expect
+    .poll(async () => differ(await shot("restored"), on))
+    .toBeLessThan(Math.min(0.01, opened / 5));
   // Orbit while enabled. Only one of the two walls still faces the camera.
   await canvas.focus();
   for (let i = 0; i < 4; i++) await page.keyboard.press("Shift+ArrowLeft");

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, CloudOff, Focus, LoaderCircle, Smartphone, X } from "lucide-react";
+import { Check, CloudOff, Focus, Map, LoaderCircle, Smartphone, X } from "lucide-react";
 import { join, type Sensor } from "./room";
 import { accountHeaders, SceneError, type Failure } from "./api";
 import { eye, framing } from "./framing";
@@ -114,6 +114,7 @@ export default function GuestView({
   const [error, setError] = useState("");
   const id = initial.scene.id;
   const scanned = still !== undefined;
+  const [walls, setWalls] = useState(false);
   const [code, setCode] = useState(!scanned && !initial.scene.version);
 
   useEffect(() => {
@@ -135,7 +136,7 @@ export default function GuestView({
       onFailure,
     );
     setRoom(session);
-    session.view.cutaway(false);
+    session.view.cutaway(true);
     show(session, defaults);
     return () => session.dispose();
   }, [initial, onFailure]);
@@ -262,6 +263,21 @@ export default function GuestView({
         )}
         <span className="guest-gap" />
         {sending && <Doing sending={sending} build={build} />}
+        {shown && (
+          <button
+            className="guest-round"
+            aria-label="Walls"
+            title="Walls"
+            role="switch"
+            aria-checked={walls}
+            onClick={() => {
+              room?.view.cutaway(walls);
+              setWalls(!walls);
+            }}
+          >
+            <Map />
+          </button>
+        )}
         {shown && held && (
           <button
             className="guest-round"

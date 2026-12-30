@@ -9,12 +9,23 @@ function subscribe(change: () => void) {
   return () => compact?.removeEventListener("change", change);
 }
 
-type Panel = "menu" | "timeline" | "cameras" | "model" | "draw" | "scenes" | { camera: string };
+type Panel =
+  | "expert"
+  | "menu"
+  | "timeline"
+  | "cameras"
+  | "robot"
+  | "model"
+  | "draw"
+  | "scenes"
+  | { camera: string };
 
 /** The dock, menu and camera tray all dismiss to the same place. */
 export function usePanels(simulator: boolean) {
   const mobile = useSyncExternalStore(subscribe, () => compact?.matches ?? false);
-  const [panel, setPanel] = useState<Panel | null>(null);
+  const [panel, setPanel] = useState<Panel | null>(() =>
+    localStorage.getItem("places.expert") === "on" ? "expert" : null,
+  );
   const opener = useRef<HTMLElement | null>(null);
   const show = useCallback((next: Panel | null) => {
     if (

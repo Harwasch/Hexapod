@@ -1,3 +1,4 @@
+import { clock, stamp } from "./times";
 import type { Span } from "./axis";
 import type { Mark } from "./marks";
 
@@ -69,17 +70,8 @@ const steps = [
 ];
 const dates = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const month = new Intl.DateTimeFormat(undefined, { month: "short" });
-const pad = (v: number) => String(v).padStart(2, "0");
-export function time(t: number, seconds = true) {
-  const d = new Date(t);
-  return pad(d.getHours()) + ":" + pad(d.getMinutes()) + (seconds ? ":" + pad(d.getSeconds()) : "");
-}
-export function exact(t: number, full: Span) {
-  const d = new Date(t);
-  const years = new Date(full.start).getFullYear() !== new Date(full.end).getFullYear();
-  return dates.format(d) + (years ? " " + String(d.getFullYear()) : "") + "  " + time(t);
-}
-
+export const time = (t: number, seconds = true) => clock(t, seconds);
+export const exact = (t: number) => stamp(t, true);
 /** Step through local calendar boundaries. A month is never approximated as 30 days. */
 export function ticks(view: Span, width: number) {
   const spacing = width < 450 ? 56 : 80;

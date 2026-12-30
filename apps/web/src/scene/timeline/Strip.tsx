@@ -33,7 +33,7 @@ function Overview({
       aria-valuemin={full.start}
       aria-valuemax={full.end - size}
       aria-valuenow={view.start}
-      aria-valuetext={exact(view.start, full) + " – " + exact(view.end, full)}
+      aria-valuetext={exact(view.start) + " – " + exact(view.end)}
       onKeyDown={(e) => {
         const shifts: Record<string, number> = {
           Home: full.start,
@@ -158,7 +158,7 @@ export function Strip({
   const x = project(view, at) * width;
   const off = x < 0 || x > width;
   const left = clamp(x + 156 < width ? x + 6 : x - 150, 0, Math.max(0, width - 150));
-  const label = exact(at, axis);
+  const label = exact(at);
   const first = day(view.start),
     last = day(view.end);
   const scans = rows.find((r) => r.id === "scans");

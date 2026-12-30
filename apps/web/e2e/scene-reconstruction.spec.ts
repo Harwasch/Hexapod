@@ -140,9 +140,13 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
   await expect(stage).toHaveAttribute("data-mesh-visible", "true");
   await expect(stage).toHaveAttribute("data-mesh", "2");
   // The Mesh layer is displaying photo depth fallback, not stored room planes.
-  // The cut (off by default) fits walls only while on; keep it on from here.
+  // The depth fallback still has no wall planes after restoring and cutting again.
   await page.getByRole("button", { name: "Place menu" }).click();
-  await page.getByRole("switch", { name: "Walls" }).click();
+  const walls = page.getByRole("switch", { name: "Walls" });
+  await expect(walls).not.toBeChecked();
+  await walls.click();
+  await expect(stage).toHaveAttribute("data-cutaway", "false");
+  await walls.click();
   await page.keyboard.press("Escape");
   await expect(stage).toHaveAttribute("data-cutaway", "true");
   await expect(stage).toHaveAttribute("data-walls", "0");

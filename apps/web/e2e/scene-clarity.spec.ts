@@ -143,7 +143,10 @@ test("Ready offers Improve: priced options, a focus area, then the bar follows t
       .getByRole("group", { name: "Expert", exact: true })
       .getByRole("button", { name: "Improve", exact: true }),
   ).toBeVisible();
-  await region.getByRole("button", { name: /Improve/ }).click();
+  await page
+    .getByRole("group", { name: "Expert", exact: true })
+    .getByRole("button", { name: "Improve", exact: true })
+    .click();
   const panel = region.getByRole("group", { name: "Improve" });
   await expect(panel.getByRole("button")).toHaveText([
     "More detail$1–325 min",

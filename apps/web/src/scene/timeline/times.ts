@@ -1,10 +1,14 @@
-const sameDay = (a: number, b: number) => new Date(a).toDateString() === new Date(b).toDateString();
-const MINUTES = { hour: "numeric", minute: "2-digit" } as const;
-
-export function day(t: number, now = Date.now()) {
-  return sameDay(t, now)
-    ? "Today"
-    : new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+const dates = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+const older = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
+export function date(t: number, now = Date.now()) {
+  return (new Date(t).getFullYear() === new Date(now).getFullYear() ? dates : older).format(t);
 }
-export const clock = (t: number, seconds = false) =>
-  new Date(t).toLocaleTimeString(undefined, seconds ? { ...MINUTES, second: "2-digit" } : MINUTES);
+export function day(t: number, now = Date.now()) {
+  return new Date(t).toDateString() === new Date(now).toDateString() ? "Today" : date(t, now);
+}
+const pad = (value: number) => String(value).padStart(2, "0");
+export function clock(t: number, seconds = false) {
+  const d = new Date(t);
+  return pad(d.getHours()) + ":" + pad(d.getMinutes()) + (seconds ? ":" + pad(d.getSeconds()) : "");
+}
+export const stamp = (t: number, seconds = false) => date(t) + ", " + clock(t, seconds);

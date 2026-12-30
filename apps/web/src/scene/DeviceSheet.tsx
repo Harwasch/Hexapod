@@ -19,7 +19,7 @@ export function DeviceSheet({
 }) {
   const { panel, mobile, close } = sheet;
   const detail = panel !== null && typeof panel === "object";
-  const model = panel === "model";
+  const model = panel === "model" || panel === "robot";
   const tray = panel === "cameras";
   const open = detail || model || tray;
   const panelRef = useRef<HTMLDivElement>(null);
@@ -27,9 +27,9 @@ export function DeviceSheet({
     if (!open) return;
     const node = panelRef.current;
     node?.querySelector<HTMLButtonElement>(".sheet-handle")?.focus({ preventScroll: true });
-    if (model && robotRun.getState().to)
+    if (panel === "robot" || (model && robotRun.getState().to))
       node?.querySelector(".robot-card")?.scrollIntoView({ block: "nearest" });
-  }, [open, model, detail]);
+  }, [open, model, detail, panel]);
   const visible = open || (!simulator && !first && !mobile);
   // The phone tray is modal. Back, the shade and Escape return to the dock.
   useLayoutEffect(() => {

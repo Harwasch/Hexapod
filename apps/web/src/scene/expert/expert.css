@@ -1,0 +1,262 @@
+.room[data-tools] {
+  --dock: clamp(280px, 21vw, 352px);
+  --sheet: min(42.5dvh, 480px);
+}
+.expert {
+  position: absolute;
+  z-index: 6;
+  background: var(--raised);
+  display: flex;
+  flex-direction: column;
+  font-size: var(--type-small);
+  animation: open-tools 0.2s ease;
+}
+@keyframes open-tools {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+.room[data-tools="dock"] .expert {
+  inset: 0 0 56px auto;
+  width: var(--dock);
+  border-left: 1px solid var(--line);
+}
+.room[data-tools="dock"] .room-head {
+  right: calc(var(--dock) + var(--edge));
+}
+.room[data-tools="dock"] .room-stage .stage {
+  right: var(--dock);
+  bottom: 56px;
+}
+.room[data-tools="dock"] .device-sheet[data-mode="tiles"] {
+  inset: 60px 16px auto auto;
+  width: calc(var(--dock) - 32px);
+  transform: none;
+  max-height: 142px;
+}
+.room[data-tools="dock"]:has(.device-sheet:not([hidden]) .camera-list > :not([hidden]))
+  .tool-sections {
+  margin-top: 48px;
+}
+.room[data-tools="dock"]:has(.device-sheet:not([hidden]) .camera-list > article:not([hidden]))
+  .tool-sections {
+  margin-top: 142px;
+}
+.room[data-tools="dock"] .camera-list {
+  display: grid;
+  --tile: calc((var(--dock) - 38px) / 2);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.room[data-tools="dock"] .camera-list article[data-expanded="false"] {
+  width: 100%;
+}
+.room[data-tools="dock"] .camera-list .add-device {
+  grid-column: 1/-1;
+  justify-content: start;
+}
+.expert header {
+  padding: 0 6px 0 18px;
+  flex: none;
+  height: 60px;
+}
+.expert h2 {
+  margin: 0;
+  font-size: var(--type-label);
+}
+.expert kbd {
+  font: inherit;
+  color: var(--mute);
+}
+.expert header button:last-child {
+  margin-left: auto;
+  justify-content: center;
+}
+.expert header svg {
+  width: 18px;
+}
+.tool-sections {
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.tool-sections > div {
+  border-top: 1px solid var(--line);
+}
+.tool-name {
+  border-radius: 0;
+  width: 100%;
+  padding: 0 16px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.tool-body button[role="switch"] span {
+  width: 24px;
+  padding: 2px;
+}
+.tool-body button[role="switch"] span::after {
+  width: 10px;
+  height: 10px;
+}
+.tool-name svg {
+  width: 15px;
+}
+.tool-name[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.tool-name kbd {
+  margin-left: auto;
+  font-weight: 400;
+}
+.tool-body {
+  padding: 0 16px 12px;
+}
+.tool-body button:not(.segments button, .radii button) {
+  width: 100%;
+  padding: 0;
+  text-align: left;
+}
+.tool-body :is(button, .navigation-choice, select, input) {
+  font-size: inherit;
+}
+.tool-body :is(input, select) {
+  max-width: 100%;
+  min-height: 44px;
+  background: var(--ground);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0 8px;
+}
+.tool-body select {
+  width: 100%;
+}
+.tool-body button[role="switch"] span {
+  margin-left: auto;
+  flex: none;
+}
+.tool-body .cutaway svg {
+  display: none;
+}
+.tool-body :is(.navigation-choice, .tool-read, form, .tool-layer) {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 44px;
+  gap: 6px;
+}
+.tool-body form button {
+  max-width: max-content;
+}
+.tool-body .prices {
+  position: static;
+  width: auto;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  border: 0;
+}
+.tool-body .prices button {
+  gap: 4px;
+}
+.tool-body .scan-options {
+  position: relative;
+}
+.tool-body .scan-options .line-menu {
+  position: static;
+  width: auto;
+  max-height: none;
+  transform: none;
+}
+.tool-body em {
+  margin-left: auto;
+  font-style: normal;
+  text-align: right;
+}
+.tool-body [aria-label^="Jump to"] svg {
+  flex: none;
+  width: 16px;
+}
+.room:not(:has(.draw-available)) [data-tool="Draw"] {
+  display: none;
+}
+.room[data-tools="sheet"] .expert {
+  inset: auto 0 0;
+  height: var(--sheet);
+  border-top: 1px solid var(--line);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.room[data-tools="sheet"] .room-stage .stage {
+  bottom: var(--sheet);
+}
+.room[data-tools="sheet"] .room-stage .scale {
+  bottom: calc(var(--sheet) + 12px);
+}
+.room[data-tools="sheet"] .expert[data-full="true"] {
+  height: 100%;
+  z-index: 12;
+  padding-top: env(safe-area-inset-top);
+}
+.room[data-tools="sheet"] .expert header {
+  height: 46px;
+  border-bottom: 1px solid var(--line);
+}
+.expert .grow {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  justify-content: center;
+  width: 28%;
+}
+.grow i {
+  width: 36px;
+  height: 4px;
+  border-radius: var(--round);
+  background: var(--mute);
+}
+.room[data-tools="sheet"] .tool-sections {
+  display: flex;
+  flex: none;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--line);
+  padding: 0 10px;
+}
+.room[data-tools="sheet"] .tool-sections > div {
+  border: 0;
+}
+.room[data-tools="sheet"] .tool-name {
+  border-radius: 0;
+  padding: 0 10px;
+  color: var(--mute);
+  font-weight: 500;
+}
+.room[data-tools="sheet"] .tool-name[aria-expanded="true"] {
+  color: var(--ink);
+  box-shadow: inset 0 -2px;
+}
+.room[data-tools="sheet"] .tool-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+  flex: 1;
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .room[data-tools="sheet"] .expert {
+    inset: 0 0 0 auto;
+    width: 42%;
+    height: auto;
+    border-left: 1px solid var(--line);
+  }
+  .room[data-tools="sheet"] .expert[data-full="true"] {
+    width: 100%;
+  }
+  .room[data-tools="sheet"] .room-stage .stage {
+    inset: 0 42% 0 0;
+  }
+  .room[data-tools="sheet"] .room-stage .scale {
+    bottom: 12px;
+  }
+  .room[data-tools="sheet"] .room-head {
+    right: calc(42% + var(--edge));
+  }
+}

@@ -368,7 +368,6 @@ test("the place menu turns on Blender navigation: buttons, keys and trackpad", a
   await changed();
   // It is this browser's choice: still on after a reload.
   await page.reload();
-  await page.getByRole("button", { name: "Place menu" }).click();
   await expect(page.getByRole("button", { name: "Blender", exact: true })).toHaveAttribute(
     "aria-pressed",
     "true",

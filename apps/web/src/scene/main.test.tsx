@@ -1,3 +1,4 @@
+import { stamp } from "./timeline/times";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Profiler } from "react";
 import { afterEach, expect, test, vi } from "vitest";
@@ -599,7 +600,7 @@ test("an offline phone has a last-seen chip and no visible video", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Enlarge Phone" }));
   expect(screen.getByLabelText("Last seen")).toHaveAttribute(
     "title",
-    new Date(scene.createdAt).toLocaleString(),
+    stamp(Date.parse(scene.createdAt)),
   );
   expect(document.querySelector("video")).not.toBeVisible();
   expect(screen.getByText("Mbit/s")).not.toBeVisible();
@@ -824,7 +825,7 @@ test("a place's thumbnail is read once per tab and shown at once on Back", async
   expect(request.mock.calls.filter(([url]) => url.endsWith("/thumbnail/4"))).toHaveLength(1);
 });
 
-test("a place opens with the cutaway off, so no wall looks lost", async () => {
+test("a place opens cut away, and Walls brings the near walls back", async () => {
   setup("#one");
   render(<App />);
   await screen.findByRole("heading", { name: scene.name });
@@ -832,9 +833,13 @@ test("a place opens with the cutaway off, so no wall looks lost", async () => {
   const session = vi.mocked(join).mock.results[0]?.value as {
     view: { cutaway: ReturnType<typeof vi.fn> };
   };
-  expect(session.view.cutaway).not.toHaveBeenCalledWith(true);
+  expect(session.view.cutaway).toHaveBeenLastCalledWith(true);
   fireEvent.click(screen.getByRole("button", { name: "Place menu" }));
-  expect(screen.getByRole("switch", { name: "Walls" })).toBeChecked();
+  const walls = screen.getByRole("switch", { name: "Walls" });
+  expect(walls).not.toBeChecked();
+  fireEvent.click(walls);
+  expect(walls).toBeChecked();
+  expect(session.view.cutaway).toHaveBeenLastCalledWith(false);
 });
 
 test("a browser without WebGL2 gets one clear message, not a blank place", async () => {
@@ -866,6 +871,7 @@ test("the place menu switches to Blender navigation, and this browser remembers 
   expect(view.poseGuides).toHaveBeenLastCalledWith(false);
   fireEvent.click(expert);
   expect(expert).toBeChecked();
+  expect(screen.getByRole("group", { name: "Expert" })).toBeVisible();
   expect(view.poseGuides).toHaveBeenLastCalledWith(true);
   expect(screen.getByRole("button", { name: "Map" }).getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "Blender" }));

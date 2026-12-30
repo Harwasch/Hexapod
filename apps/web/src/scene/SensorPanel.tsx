@@ -1,3 +1,4 @@
+import { stamp } from "./timeline/times";
 import {
   useEffect,
   useLayoutEffect,
@@ -232,15 +233,8 @@ export function SensorPanel({
       {cursor === null && (
         <div className="last-seen" hidden={enlarged || (!expanded && !offline)}>
           <i aria-label={fresh ? "Online" : "Offline"} className={fresh ? "online" : ""} />
-          <time title={last?.toLocaleString()} aria-label="Last seen">
-            {fresh
-              ? "Live"
-              : (last?.toLocaleString(undefined, {
-                  month: "short",
-                  day: "numeric",
-                  hour: "numeric",
-                  minute: "2-digit",
-                }) ?? "—")}
+          <time title={last && stamp(last.getTime())} aria-label="Last seen">
+            {fresh ? "Live" : last ? stamp(last.getTime()) : null}
           </time>
         </div>
       )}
