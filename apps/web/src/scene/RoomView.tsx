@@ -13,6 +13,8 @@ import { LiveDot } from "./LiveDot";
 import { AddDevice, FirstDevice } from "./AddDevice";
 import { AgentCard } from "./AgentCard";
 import { AfterStop } from "./AfterStop";
+import { current, finished, fractionOf, phaseOf } from "./progress";
+import { useScanTrace } from "./ScanTrace";
 import { ScanStatus } from "./ScanStatus";
 import { useScanProgress } from "./useScanProgress";
 import { ScaleBar } from "./ScaleBar";
@@ -147,7 +149,7 @@ export default function RoomView({
     : groups.length;
   const arriving = model.sensors.some((s) => s.fresh);
   const recording = !!model.scene.scanId && !model.scene.stoppedAt;
-  const empty = !model.sensors.length && !model.scene.version;
+  const empty = !model.sensors.length && !model.scene.version && !model.scene.scanId;
   // Known only once connected: until then a place full of sensors also counts none.
   const first = online && !history && empty && !isBrowserSession();
   const simulator = on.includes("Agent model");
@@ -200,7 +202,17 @@ export default function RoomView({
     session?.view.poseGuides(tools.expert || !!placing);
   }, [session, tools.expert, placing]);
   const add = { id: model.scene.id, paired: model.sensors.some((s) => s.bridge), arriving };
-  const scan = !first && !simulator && !history && owner && <AddDevice {...add} onOpen={close} />;
+  const job = progress && current(progress);
+  const busy = !!job && !finished(job);
+  useScanTrace(
+    session,
+    model.scene.scanId,
+    online && !history && !simulator && busy ? phaseOf(job) : null,
+    job ? fractionOf(job) : null,
+  );
+  const scan = !first && !simulator && !history && owner && (
+    <AddDevice {...add} more={busy} onOpen={close} />
+  );
   const controls = !(first && mobile) && (
     <ViewSwitch
       sheet={sheet}
@@ -244,23 +256,25 @@ export default function RoomView({
           open={panel === "menu"}
           show={() => open("menu")}
           close={close}
+          improve={
+            session &&
+            !history && (
+              <AfterStop
+                key={model.scene.scanId}
+                keep={improvement.control}
+                scene={model.scene.id}
+                scan={model.scene.scanId}
+                progress={progress}
+                centre={() => session.view.centre()}
+                onStarted={() => {
+                  close();
+                  refresh();
+                }}
+              />
+            )
+          }
           onDelete={() => setDeleting(true)}
         >
-          {session && !history && (
-            <AfterStop
-              key={model.scene.scanId}
-              keep={improvement.control}
-              scene={model.scene.id}
-              scan={model.scene.scanId}
-              progress={progress}
-              centre={() => session.view.centre()}
-              onStarted={() => {
-                close();
-                refresh();
-              }}
-            />
-          )}
-
           {first && <AddDevice {...add} coded />}
           <button
             className="cutaway"

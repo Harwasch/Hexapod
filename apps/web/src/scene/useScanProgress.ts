@@ -12,7 +12,11 @@ const RETRY_MS = 5000;
  * `null` while unknown, and for good where the API has no progress route (404).
  */
 export function useScanProgress(scene: string, scan: string | null | undefined, stopped: boolean) {
-  const [progress, setProgress] = useState<ScanProgress | null>(null);
+  const [reading, setProgress] = useState<{
+    scene: string;
+    scan: string;
+    progress: ScanProgress;
+  } | null>(null);
   const [round, setRound] = useState(0);
   const refresh = useCallback(() => setRound((n) => n + 1), []);
   useEffect(() => {
@@ -27,7 +31,7 @@ export function useScanProgress(scene: string, scan: string | null | undefined, 
       try {
         const next = await readProgress(scene, id, request.signal);
         if (request.signal.aborted) return;
-        setProgress(next);
+        setProgress({ scene, scan: id, progress: next });
         if (!finished(current(next)) || !finished(next))
           timer = setTimeout(() => void tick(), PROGRESS_POLL_MS);
         else if (next.failedStep === "uploading")
@@ -48,5 +52,7 @@ export function useScanProgress(scene: string, scan: string | null | undefined, 
       clearTimeout(timer);
     };
   }, [scene, scan, stopped, round]);
+  const progress =
+    stopped && reading?.scene === scene && reading.scan === scan ? reading.progress : null;
   return { progress, refresh };
 }

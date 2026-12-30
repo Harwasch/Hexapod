@@ -133,7 +133,7 @@ function Sending({ fraction, retry }: { fraction: number; retry: () => void }) {
         <CloudOff />
       </button>
     );
-  const pct = Math.round(fraction * 100);
+  const pct = Math.floor(fraction * 100);
   return (
     <div className="cap-sending" role="progressbar" aria-valuenow={pct} aria-label="Uploading">
       <svg viewBox="0 0 36 36">
@@ -184,7 +184,8 @@ export function Capture() {
   const [walks] = useState(() => handheld());
   const visit = guest || fresh || walks;
   // The last picture, once a scan is over and its 3D takes the screen.
-  const [after, setAfter] = useState<string | null>(null);
+  const [after, setAfter] = useState<{ still: string; poses: number[][] } | null>(null);
+  const poses = useRef<number[][]>([]);
   const [wide] = useState(() => fresh && !handheld());
   const [carried] = useState(() => new Carried());
   const video = useRef<HTMLVideoElement>(null);
@@ -404,6 +405,7 @@ export function Capture() {
             if (r && geometry?.pose && geometry.k) {
               size.current = [w, h];
               const t = (Date.now() - r.startedAt) / 1000;
+              poses.current.push(geometry.pose.slice());
               seeds.current.push({ t, c2w: matrix(geometry.pose), k: geometry.k });
             }
           },
@@ -428,6 +430,7 @@ export function Capture() {
     }
     const media = s && xrScan.current ? s.canvas.captureStream(FPS) : stream.current;
     seeds.current = [];
+    poses.current = [];
     if (media) recorder.current = Recorder.start(media);
     if (recorder.current && video.current)
       felt.current = new MotionLog(
@@ -479,7 +482,7 @@ export function Capture() {
       // Nobody watches a camera that was stopped, while its last pictures still get placed.
       void s?.hide();
       window.setTimeout(() => void s?.close(), LINGER_MS);
-      setAfter(picture);
+      setAfter({ still: picture, poses: poses.current });
     }
     await send().catch(() => undefined);
   }
@@ -539,8 +542,17 @@ export function Capture() {
     );
   if (after !== null)
     return (
-      <Suspense fallback={<div className="cap">{after && <img src={after} alt="" />}</div>}>
-        <AfterScan access={access} guest={guest} still={after} sent={sent} finish={send} />
+      <Suspense
+        fallback={<div className="cap">{after.still && <img src={after.still} alt="" />}</div>}
+      >
+        <AfterScan
+          access={access}
+          guest={guest}
+          still={after.still}
+          poses={after.poses}
+          sent={sent}
+          finish={send}
+        />
       </Suspense>
     );
   if (problem === "idle")

@@ -81,6 +81,7 @@ export function AfterStop({
         aria-expanded={open}
         disabled={busy}
         onClick={() => {
+          setOptions(null);
           setOpen(!open);
           setArea(false);
           setError(false);
@@ -101,7 +102,7 @@ export function AfterStop({
                 aria-expanded={option.needsFocus ? area : undefined}
                 onClick={() => (option.needsFocus ? setArea(!area) : void start(option))}
               >
-                {option.label}
+                {option.id === "area" ? "Improve an area" : option.label}
                 <span>{dollars(option.usd)}</span>
                 <span>{String(option.minutes)} min</span>
               </button>

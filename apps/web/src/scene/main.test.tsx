@@ -678,7 +678,7 @@ test("an expired browser exchange stops polling without replacing a credential",
   expect(screen.getByLabelText("Write token")).toBeVisible();
 });
 
-test("after Stop the step bar follows the build, then Improve starts one priced job", async () => {
+test("after Stop the status follows the build, then Improve starts one priced job", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const request = setup("#one");
   const stopped = { ...scene, scanId: "a", stoppedAt: scene.createdAt, quality: null };
@@ -700,6 +700,8 @@ test("after Stop the step bar follows the build, then Improve starts one priced 
         options: [
           { id: "detail", label: "More detail", usd: [1, 3], minutes: 25 },
           { id: "area", label: "Focus area", usd: [1, 4], minutes: 30, needsFocus: true },
+          { id: "texture", label: "Missing price", minutes: 12 },
+          { id: "texture", label: "Missing duration", usd: [1, 2] },
         ],
       });
     if (url.endsWith("/scans/a/improve")) {
@@ -717,7 +719,8 @@ test("after Stop the step bar follows the build, then Improve starts one priced 
   Object.assign(session.view, { centre: () => [1, 0.5, -2] });
   act(() => update(scene.name, [], "Online", stopped));
   const bar = await screen.findByRole("status", { name: "Uploading 42%" });
-  expect(bar).toHaveTextContent("Uploading 42%Aligning photosFirst modelFinal modelReady");
+  expect(bar.textContent).toBe("Uploading");
+  expect(screen.getByRole("button", { name: "Scan more" })).toBeVisible();
   // No quality choice, and nothing to improve before the scan is built.
   expect(screen.queryByRole("button", { name: /High|Max|Fast/ })).toBeNull();
   expect(screen.queryByRole("button", { name: /Improve/ })).toBeNull();
@@ -738,7 +741,8 @@ test("after Stop the step bar follows the build, then Improve starts one priced 
   expect(await within(panel).findByRole("button", { name: /More detail/ })).toHaveTextContent(
     "More detail$1–325 min",
   );
-  fireEvent.click(within(panel).getByRole("button", { name: /Focus area/ }));
+  expect(within(panel).queryByText(/Missing price|Missing duration/)).toBeNull();
+  fireEvent.click(within(panel).getByRole("button", { name: /Improve an area/ }));
   fireEvent.click(within(panel).getByRole("button", { name: "4 m" }));
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0]!.body).toEqual({ option: "area", focus: { center: [1, 0.5, -2], radiusM: 4 } });

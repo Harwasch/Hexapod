@@ -1,14 +1,11 @@
-import { useEffect, useState } from "react";
-import { Check, CircleAlert, LoaderCircle } from "lucide-react";
-import { bar, current, fractionOf, label, type ScanProgress } from "./progress";
+import { useEffect, useId, useState } from "react";
+import { Check, CircleAlert } from "lucide-react";
+import { current, fractionOf, label, progressWord, stagesOf, type ScanProgress } from "./progress";
 
 /** How long a finished build keeps its "Ready" after it last changed. */
 const READY_SHOW_MS = 10 * 60000;
 
-/**
- * The place's one status line: Live or Waiting for phone while a scan records, then the step
- * bar of its build (or of an Improve job), failures in words. Labels only.
- */
+/** A single line over the live scene. Keep the detailed reading for hover and speech. */
 export function ScanStatus({
   online,
   history,
@@ -27,6 +24,7 @@ export function ScanStatus({
   empty: boolean;
   progress: ScanProgress | null;
 }) {
+  const description = useId();
   const job = progress && current(progress);
   const readyUntil = job?.step === "ready" ? Date.parse(job.updatedAt) + READY_SHOW_MS : Number.NaN;
   const [now, setNow] = useState(Date.now);
@@ -58,34 +56,36 @@ export function ScanStatus({
           Ready
         </div>
       ) : null;
-    const { steps, at } = bar(job);
     const fraction = fractionOf(job);
+    const words = label(job);
+    const stages = stagesOf(job);
+    const complete = job.step === "uploading" && fraction === 1;
+    const paused = job.pace === "waiting" || job.pace === "restarting";
     return (
-      <div
-        role="status"
-        className="scan-status"
-        data-step={job.step}
-        data-pace={job.pace ?? undefined}
-        aria-label={label(job)}
-      >
-        <ol>
-          {steps.map((step, i) => (
-            <li key={step} data-state={i < at ? "done" : i === at ? "current" : "next"}>
-              {i < at || (i === 0 && fraction === 1) ? (
-                <Check aria-hidden />
-              ) : i === at ? (
-                <LoaderCircle className="spin" aria-hidden />
-              ) : null}
-              {i === at ? label(job) : step}
-              {i === at && fraction !== null && !(i === 0 && fraction === 1) && (
-                <span className="scan-meter" aria-hidden>
-                  <i style={{ transform: `scaleX(${fraction})` }} />
-                </span>
-              )}
-            </li>
-          ))}
-        </ol>
-      </div>
+      <>
+        {stages && (
+          <span hidden id={description}>
+            {stages}
+          </span>
+        )}
+        <div
+          role="status"
+          className="scan-status"
+          data-step={job.step}
+          data-pace={job.pace ?? undefined}
+          aria-label={words}
+          title={words}
+          aria-describedby={stages ? description : undefined}
+        >
+          {complete && <Check aria-hidden />}
+          {progressWord(job)}
+          {!complete && !paused && fraction !== null && (
+            <span className="scan-meter" aria-hidden>
+              <i style={{ transform: `scaleX(${fraction})` }} />
+            </span>
+          )}
+        </div>
+      </>
     );
   }
   if (recording && arriving) return null;

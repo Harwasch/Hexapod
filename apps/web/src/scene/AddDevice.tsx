@@ -89,6 +89,7 @@ export function AddDevice({
   coded = false,
   camera = false,
   onOpen,
+  more = false,
 }: {
   id: string;
   paired: boolean;
@@ -98,6 +99,7 @@ export function AddDevice({
   coded?: boolean;
   camera?: boolean;
   onOpen?: () => void;
+  more?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [picked, setKind] = useState<"Phone" | "Camera">("Phone");
@@ -121,6 +123,7 @@ export function AddDevice({
     <>
       <button
         className={camera || coded ? "add-device" : "scan primary"}
+        data-more={more || undefined}
         onClick={() => {
           onOpen?.();
           setOpen(true);
@@ -144,7 +147,7 @@ export function AddDevice({
             >
               <path d="M3 8V4a1 1 0 0 1 1-1h4m8 0h4a1 1 0 0 1 1 1v4m0 8v4a1 1 0 0 1-1 1h-4m-8 0H4a1 1 0 0 1-1-1v-4M7 9l5-3 5 3v6l-5 3-5-3zM7 9l5 3 5-3m-5 3v6" />
             </svg>
-            Scan
+            {more ? "Scan more" : "Scan"}
           </>
         )}
       </button>

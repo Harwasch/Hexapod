@@ -12,12 +12,14 @@ export default function AfterScan({
   access,
   guest,
   still,
+  poses,
   sent,
   finish,
 }: {
   access: Access;
   guest: boolean;
   still: string;
+  poses: number[][];
   sent: number | null;
   finish: () => Promise<void>;
 }) {
@@ -55,7 +57,7 @@ export default function AfterScan({
       window.clearTimeout(timer);
     };
   }, [access.placeId, attempt, lost]);
-  const sending = useMemo(() => ({ fraction: sent ?? 1, finish }), [sent, finish]);
+  const sending = useMemo(() => ({ fraction: sent ?? 1, finish, poses }), [sent, finish, poses]);
   if (!snapshot) return <div className="cap">{still && <img src={still} alt="" />}</div>;
   return (
     <GuestView initial={snapshot} guest={mine} still={still} sending={sending} onFailure={lost} />
