@@ -88,7 +88,7 @@ class UITestWorkflowTests(unittest.TestCase):
     def test_smoke_filters_select_existing_flows_and_full_runs_everything(self):
         destination = 'platform=iOS Simulator,id=fixture'
         source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
-        methods = ['testRecordUploadAndOpenCapture', 'testPlaceStates', 'testSettingsLiveSplatToggle']
+        methods = ['testRecordUploadAndOpenCapture', 'testScanWarnings', 'testPlaceStates', 'testSettingsLiveSplatToggle']
         for method in methods:
             start = source.index(f'func {method}()')
             flow = source[start:swift_group_end(source, source.index('{', start))]
@@ -271,7 +271,7 @@ esac
                     self.assertEqual(calls[-2], 'simctl bootstatus fixture -b')
                     self.assertIn('test-without-building -xctestrun', calls[-1])
                     self.assertIn('-destination platform=iOS Simulator,id=fixture', calls[-1])
-                    self.assertEqual(calls[-1].count('-only-testing:'), 3)
+                    self.assertEqual(calls[-1].count('-only-testing:'), 4)
 
     def test_wait_fails_if_the_background_process_dies_without_reporting(self):
         steps = self.workflow['jobs']['ui-tests']['steps']
@@ -532,6 +532,9 @@ esac
             self.assertIn(f'"{state}"', flow)
         self.assertIn('visible("viewer.canvas")', flow)
         self.assertIn('rows.element(boundBy: 1).isSelected', flow)
+        self.assertIn('rows.element(boundBy: other).tap()', flow)
+        self.assertIn('rows.element(boundBy: other).isSelected', flow)
+        self.assertIn('rows.element(boundBy: selected).isSelected', flow)
         for state in ('Bare activity line', 'Earlier scan in time', 'Playback', 'Year', 'Row choices'):
             self.assertIn(f'"{state}"', flow)
         self.assertLess(flow.index('visible("activity.past")'), flow.index('screenshot("Earlier scan in time")'))
@@ -572,6 +575,22 @@ esac
         self.assertIn('if LaunchMode.current.isUITest || capture.cloudReady || capture.local.upload?.uploadComplete != true { return }', gallery)
         self.assertIn('if LaunchMode.current.isUITest || capture.cloudReady { return }', home)
         self.assertIn('if LaunchMode.current.isUITest { return }', camera)
+
+    def test_phone_stills_have_time_and_no_live_treatment(self):
+        tray = (ROOT / 'apps/ios/App/PlaceDock.swift').read_text().split('struct CameraTray:')[1].split('struct PlaceDock:')[0]
+        self.assertIn('still.picture.date.formatted', tray)
+        self.assertIn('still.picture.name', tray)
+        self.assertNotRegex(tray, r'(?i)\blive\b|teal|LiveDot|PlaceCaption')
+
+    def test_readouts_use_held_exposure_and_classify_history_errors(self):
+        app = ROOT / 'apps/ios/App'
+        preview = (app / 'FeaturePointPreview.swift').read_text()
+        self.assertNotIn('shortfall', preview)
+        self.assertIn('feed.camera.exposure(frame)', preview)
+        home = (app / 'HomeScreen.swift').read_text()
+        self.assertIn('HistoryIssue(error)', home)
+        self.assertNotIn('.id(route.scanID)', home)
+        self.assertIn('SettingsScreen(registry: registry, showAccount: true)', (app / 'PlacesGallery.swift').read_text())
 
     def test_stop_uses_the_native_place_and_keeps_the_recording_boundary(self):
         ios = ROOT / 'apps/ios'
@@ -635,7 +654,7 @@ esac
             (home, r'Image\(systemName: "iphone"\)\.accessibilityLabel\("Phone splat"\)\s*\.accessibilityIdentifier\(TrainingID.phoneBadge\)'),
             (home, r'Image\(systemName: "cloud.fill"\)\.accessibilityLabel\("Cloud splat"\)\s*\.accessibilityIdentifier\(TrainingID.cloudBadge\)'),
             ((ios / 'App/PlaceScreen.swift').read_text(),
-             r'Button \{\s*clock.live\([^\n]+\s*route.open\(place, scan: capture.id\)\s*\}[\s\S]*?\.accessibilityIdentifier\("capture.row.'),
+             r'Button \{\s*if route.scanID != capture.id \{\s*presentViewer = PlaceViewer\(\)\s*refreshed = nil\s*\}\s*clock.live\([^\n]+\s*route.open\(place, scan: capture.id\)\s*\}[\s\S]*?\.accessibilityIdentifier\("capture.row.'),
             (camera, r'Button\(action: record\)[\s\S]*?\.accessibilityIdentifier\(model.recording \? "scan.stop" : "home.record"\)'),
             # Train on phone lives in scan options; the post-scan screen has no sparkle button.
             (home, r'Button \{ operation.active = \.training \}[\s\S]*?\.accessibilityIdentifier\(TrainingID.start\)'),

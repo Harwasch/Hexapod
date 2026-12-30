@@ -1,3 +1,4 @@
+import Capture
 import Foundation
 import Testing
 @testable import AppSupport
@@ -22,9 +23,9 @@ import Testing
   #expect(ScanReadout.coverage(.nan, measured: true) == nil)
   #expect(ScanReadout.coverage(0.78, measured: true) == 78)
   #expect(ScanReadout.warnings(motion: nil, trackingLost: false, hot: false,
-    shortfall: nil, remaining: nil).isEmpty)
+    exposure: nil, fps: nil, remaining: nil).isEmpty)
   #expect(ScanReadout.warnings(motion: "Slow down", trackingLost: true, hot: true,
-    shortfall: 1, remaining: 500 << 20) == ["Low storage", "Too hot", "Tracking lost", "Too dark", "Slow down"])
+    exposure: CaptureExposure(durationS: 1.0 / 30, iso: 1600), fps: 30, remaining: 500 << 20) == ["Low storage", "Too hot", "Tracking lost", "Too dark", "Slow down"])
 }
 
 @Test func scanFootprintAccumulatesOnlyMeasuredCellsAndBoundsWork() {
@@ -47,4 +48,20 @@ import Testing
   #expect(!ScanReadout.canImprove(scene: nil, networked: true, ready: true, failed: false))
   #expect(!ScanReadout.canImprove(scene: scene, networked: false, ready: true, failed: false))
   #expect(!ScanReadout.canImprove(scene: scene, networked: true, ready: true, failed: true))
+}
+
+@Test func darknessNeedsBothMeasuredLimits() {
+  func dark(_ duration: Double?, _ iso: Double?, _ fps: Int? = 30) -> Bool {
+    ScanReadout.warnings(motion: nil, trackingLost: false, hot: false,
+      exposure: CaptureExposure(durationS: duration, iso: iso), fps: fps, remaining: nil).contains("Too dark")
+  }
+  let held = ExposurePlan.plan(meteredDurationS: 1.0 / 30, meteredISO: 1600,
+    minDurationS: 0.001, maxDurationS: 1, minISO: 25, maxISO: 3200)
+  #expect(held.shortfallEV == 0 && dark(held.durationS, held.iso))
+  #expect(!dark(1.0 / 120, 1600))
+  #expect(!dark(1.0 / 30, 800))
+  #expect(!dark(nil, 2000) && !dark(0.05, nil))
+  #expect(!dark(.infinity, 2000) && !dark(0.04, .nan))
+  #expect(!dark(0.04, 2000, 0) && !dark(0.04, 2000, nil))
+  #expect(dark(1.0 / 60, 1800, 60))
 }

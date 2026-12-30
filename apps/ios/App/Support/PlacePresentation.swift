@@ -1,5 +1,20 @@
 import Foundation
+import Networking
 import Observation
+
+enum HistoryIssue {
+  case offline, signIn, retry
+
+  init(_ error: any Error) {
+    if case APIError.httpStatus(401) = error { self = .signIn; return }
+    switch (error as? URLError)?.code {
+    case .userAuthenticationRequired: self = .signIn
+    case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff:
+      self = .offline
+    default: self = .retry
+    }
+  }
+}
 
 /// Keep the scan that was tapped across a server merge, including a change
 /// from a standalone scan to a named place. A disappearing scan closes its tools.

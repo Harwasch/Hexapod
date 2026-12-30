@@ -21,13 +21,14 @@ import UIKit
     return nil
   }
 
-  func sample(_ feed: CameraFrameFeed) -> (points: [SIMD3<Float>], lost: Bool) {
+  func sample(_ feed: CameraFrameFeed) -> (points: [SIMD3<Float>], lost: Bool, exposure: CaptureExposure?) {
     if session?.delegate !== feed, let window = marker?.window {
       session = find(window, feed: feed)
     }
-    guard let frame = session?.currentFrame else { return ([], false) }
-    guard case .normal = frame.camera.trackingState else { return ([], true) }
-    return (frame.rawFeaturePoints?.points ?? [], false)
+    guard let frame = session?.currentFrame else { return ([], false, nil) }
+    let exposure = feed.camera.exposure(frame)
+    guard case .normal = frame.camera.trackingState else { return ([], true, exposure) }
+    return (frame.rawFeaturePoints?.points ?? [], false, exposure)
   }
 }
 
@@ -72,7 +73,7 @@ import UIKit
           if LaunchMode.current.usesFixtureProviders,
             ProcessInfo.processInfo.arguments.contains("-uiTestScanWarnings") {
             warnings = ScanReadout.warnings(motion: "Slow down", trackingLost: true, hot: true,
-              shortfall: 1, remaining: 100 << 20)
+              exposure: CaptureExposure(durationS: 1.0 / 30, iso: 1600), fps: 30, remaining: 100 << 20)
           }
         #endif
         return
@@ -95,7 +96,7 @@ import UIKit
         }
         guard !Task.isCancelled else { return }
         warnings = ScanReadout.warnings(motion: nil, trackingLost: sample.lost, hot: hot,
-          shortfall: model.frameFeed.camera.settings.1.shortfallEV, remaining: remaining)
+          exposure: sample.exposure, fps: model.frameFeed.camera.settings.0?.framesPerSecond, remaining: remaining)
         count += 1
         do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
       }

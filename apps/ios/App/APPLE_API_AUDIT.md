@@ -558,3 +558,25 @@ No plist, entitlement, framework dependency or package change.
   boundary. SceneKit conversion, [SCNView](https://developer.apple.com/documentation/scenekit/scnview)
   (8, deprecated in 26) and orbit handoff stay on the main actor. Check both
   published versions, their framing and memory use on a device.
+
+## Scan warnings and place recovery (30 December 2026)
+
+- FeaturePointPreview reads the current frame through CaptureCamera.exposure.
+  [ARCamera.exposureDuration](https://developer.apple.com/documentation/arkit/arcamera/exposureduration)
+  (13), [device ISO](https://developer.apple.com/documentation/avfoundation/avcapturedevice/iso)
+  (8) and the configured [frames per second](https://developer.apple.com/documentation/arkit/arconfiguration/videoformat-swift.class/framespersecond)
+  (11.3) already feed the recorder. The inset takes a value copy before any
+  suspension. The threshold is the noise ceiling and a full frame interval.
+  No exposure lock, format, device property or session delegate is changed.
+- HistoryIssue distinguishes [URL errors](https://developer.apple.com/documentation/foundation/urlerror/code)
+  (8) from the Networking module's HTTP status and invalid response.
+  HistorySignIn opens the existing expanded account via
+  [NavigationLink](https://developer.apple.com/documentation/swiftui/navigationlink)
+  and reloads on [disappearance](<https://developer.apple.com/documentation/swiftui/view/ondisappear(perform:)>)
+  (13). The place owns the sheet across scan changes. The per-scan viewer
+  and PlaceRefresh's keyed task (15) follow the selected capture.
+- ScanTurntableSource holds immutable Sendable fields. LiveSplat declares
+  ScanMeshRenderer and ScanMeshBuffers as unchecked Sendable and RoomCutaway
+  as Sendable, as required by the existing ViewerScene. The source is built
+  once in a background task. Only the main-actor surface calls render. The
+  compiler relies on those existing unchecked conformances for Metal state.

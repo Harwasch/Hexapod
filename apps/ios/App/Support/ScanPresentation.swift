@@ -1,3 +1,4 @@
+import Capture
 import Foundation
 
 /// One stage at a time. Never count a stage as an equal fraction of a job,
@@ -28,12 +29,16 @@ enum ScanReadout {
   }
 
   static func warnings(motion: String?, trackingLost: Bool, hot: Bool,
-    shortfall: Double?, remaining: Int64?) -> [String] {
+    exposure: CaptureExposure?, fps: Int?, remaining: Int64?) -> [String] {
     var values = [String]()
     if let remaining, remaining >= 0, remaining < 512 << 20 { values.append("Low storage") }
     if hot { values.append("Too hot") }
     if trackingLost { values.append("Tracking lost") }
-    if let shortfall, shortfall.isFinite, shortfall > 0 { values.append("Too dark") }
+    // One frame interval is the longest integration at the session's
+    // configured cadence. A high ISO alone can just mean a fast shutter.
+    if let fps, fps > 0, let iso = exposure?.iso, let shutter = exposure?.durationS,
+      iso.isFinite, shutter.isFinite, iso >= ExposurePlan.noiseCeilingISO,
+      shutter >= 1 / Double(fps) { values.append("Too dark") }
     if let motion { values.append(motion) }
     return values
   }

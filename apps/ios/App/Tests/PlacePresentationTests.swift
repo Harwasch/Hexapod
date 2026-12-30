@@ -1,3 +1,4 @@
+import Networking
 import Foundation
 import Testing
 @testable import AppSupport
@@ -23,7 +24,11 @@ import Testing
     #expect(workshop.canvas(selected: old.id, available: { _ in true })?.id == old.id)
     #expect(FileManager.default.fileExists(atPath: ScanSidecars(capture: old.local.directory).meshURL.path))
     var route = PlaceRoute()
+    route.open(workshop)
+    route.showScans(workshop)
+    #expect(route.sheetOpen && route.scanID != old.id)
     route.open(workshop, scan: old.id)
+    #expect(!route.sheetOpen && route.scanID == old.id && route.placeID == workshop.id)
     route.panel = .more
     route.panel = .scans
     route.panel = .actions(old.id)
@@ -97,4 +102,15 @@ import Testing
   #expect(place.caption(newest) { $0.id == newest.id ? ready : build } == build)
   let failed = PlaceStatus("Failed")
   #expect(place.caption(newest) { $0.id == newest.id ? failed : build } == failed)
+}
+
+@Test func historyIssuesDistinguishNetworkAccountAndServer() {
+  #expect(HistoryIssue(URLError(.notConnectedToInternet)) == .offline)
+  #expect(HistoryIssue(URLError(.networkConnectionLost)) == .offline)
+  #expect(HistoryIssue(URLError(.userAuthenticationRequired)) == .signIn)
+  #expect(HistoryIssue(APIError.httpStatus(401)) == .signIn)
+  #expect(HistoryIssue(APIError.httpStatus(500)) == .retry)
+  #expect(HistoryIssue(URLError(.cannotParseResponse)) == .retry)
+  #expect(HistoryIssue(APIError.invalidResponse) == .retry)
+  #expect(HistoryIssue(DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: ""))) == .retry)
 }

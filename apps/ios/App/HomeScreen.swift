@@ -43,7 +43,7 @@ enum UIFixtureLaunch {
   @State private var route = PlaceRoute()
   @Namespace private var zoom
   @Environment(\.accessibilityReduceMotion) private var reduced
-  @State private var offline = false
+  @State private var historyIssue: HistoryIssue?
   @State private var lastTile: ScanPlace.ID?
   @State private var activeScenes: Set<UUID> = []
   @State private var unavailable = false
@@ -54,7 +54,7 @@ enum UIFixtureLaunch {
   @Environment(\.scenePhase) private var phase
   @Environment(\.dismiss) private var dismiss
   private var disconnected: Bool {
-    offline || (!LaunchMode.current.isUITest && CaptureUploadQueue.shared.offline)
+    historyIssue == .offline || (!LaunchMode.current.isUITest && CaptureUploadQueue.shared.offline)
   }
   private var motion: Animation? {
     reduced || LaunchMode.current.isUITest ? nil : .timingCurve(1.0 / 3, 0, 2.0 / 3, 1, duration: 0.36)
@@ -69,14 +69,16 @@ enum UIFixtureLaunch {
     Group {
       if let place = places.first(where: { $0.id == route.placeID }) {
         PlaceScreen(registry: registry, place: place, route: $route, zoom: zoom,
-          live: live(place), offline: disconnected || unavailable, canScan: canScan,
+          live: live(place), offline: disconnected, canScan: canScan,
+          issue: unavailable ? .retry : historyIssue,
           back: { withAnimation(motion) { route = PlaceRoute() } },
           scan: { scan(place.target) }, reload: { await reload() })
-          .id(route.scanID)
+          .id(place.id)
       } else {
         PlacesGallery(registry: registry, places: places, zoom: zoom, lastTile: lastTile,
-          loaded: loaded, unavailable: unavailable, offline: disconnected, home: home,
-          canScan: canScan, settings: settings, pair: pair, back: { dismiss() },
+          loaded: loaded, unavailable: unavailable || historyIssue == .retry,
+          offline: disconnected, home: home,
+          canScan: canScan, needsSignIn: historyIssue == .signIn, settings: settings, pair: pair, back: { dismiss() },
           live: live, scan: { scan(nil) }, reload: { await reload() },
           open: { place in
             lastTile = place.id
@@ -185,11 +187,11 @@ enum UIFixtureLaunch {
         remote = try await PhoneHistory.fetch(configuration: registry.configuration, local: next)
       } catch {
         guard !Task.isCancelled, reading == read else { return }
-        offline = (error as? URLError)?.code != .userAuthenticationRequired
+        historyIssue = HistoryIssue(error)
         return
       }
       guard !Task.isCancelled, reading == read else { return }
-      offline = false
+      historyIssue = nil
       history = remote
       let configuration = registry.configuration
       Task.detached(priority: .utility) { PhoneHistoryCache.save(remote, in: base, for: configuration) }
@@ -844,7 +846,8 @@ private struct ReconstructionStatus: View {
   @State private var storage = ""
   @State private var showStorage = false
 
-  init(registry: PieceRegistry, scanFromStorage: ((ScanTarget?) -> Void)? = nil) {
+  init(registry: PieceRegistry, scanFromStorage: ((ScanTarget?) -> Void)? = nil, showAccount: Bool = false) {
+    _account = State(initialValue: showAccount)
     self.scanFromStorage = scanFromStorage
     self.registry = registry
     _splat = ObservedObject(wrappedValue: registry.liveSplatPreference)

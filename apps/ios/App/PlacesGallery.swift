@@ -6,7 +6,7 @@ import SwiftUI
   let places: [ScanPlace]
   let zoom: Namespace.ID
   let lastTile: ScanPlace.ID?
-  let loaded, unavailable, offline, home, canScan: Bool
+  let loaded, unavailable, offline, home, canScan, needsSignIn: Bool
   let settings, pair: (() -> Void)?
   let back: () -> Void
   let live: (ScanPlace) -> Bool
@@ -19,7 +19,9 @@ import SwiftUI
       let size = geometry.size
       VStack(spacing: 0) {
         header
-        if unavailable || offline {
+        if needsSignIn {
+          HistorySignIn(registry: registry, reload: reload)
+        } else if unavailable || offline {
           Button { Task { await reload() } } label: {
             Label(offline ? "Offline" : "Retry", systemImage: "arrow.clockwise").frame(minHeight: 44)
           }.accessibilityLabel("Reload captures")
@@ -181,8 +183,14 @@ import SwiftUI
   @Binding var refreshed: CaptureRow?
   @Environment(\.scenePhase) private var phase
 
+  private struct Read: Equatable {
+    let id: String?
+    let revision, retry: Int
+  }
+
   func body(content: Content) -> some View {
-    content.task(id: phase == .active ? [CaptureUploadQueue.shared.uploadRevision, retry] : nil) {
+    let key = Read(id: row?.id, revision: CaptureUploadQueue.shared.uploadRevision, retry: retry)
+    return content.task(id: phase == .active ? key : nil) {
       guard phase == .active, var capture = row, !capture.local.interrupted else { return }
       #if DEBUG
         if PlaceBoards.enabled { return }
@@ -256,5 +264,20 @@ struct PlacePlaceholder: View {
       Image(systemName: "icloud").font(.largeTitle).foregroundStyle(HexStyle.mute)
         .accessibilityLabel("Cloud")
     }
+  }
+}
+
+@MainActor struct HistorySignIn: View {
+  let registry: PieceRegistry
+  let reload: @MainActor () async -> Void
+
+  var body: some View {
+    NavigationLink {
+      SettingsScreen(registry: registry, showAccount: true)
+        .onDisappear { Task { await reload() } }
+    } label: {
+      Label("Sign in", systemImage: "person.crop.circle")
+        .padding(.horizontal, 16).frame(minHeight: 44).cameraGlass()
+    }.accessibilityIdentifier("places.signIn")
   }
 }

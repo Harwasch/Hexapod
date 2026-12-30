@@ -210,7 +210,9 @@ import XCTest
     tap("build.resume", shot: "Recording resumed")
     visible("scan.stop")
     app.terminate()
+  }
 
+  func testScanWarnings() {
     launch("yard-small", boards: ["-uiTestScanWarnings"])
     openCamera()
     tap("home.place", shot: "Change place")
@@ -219,6 +221,7 @@ import XCTest
     XCTAssertFalse(app.descendants(matching: .any)["scan.stop"].exists)
     tap("home.record", shot: "Start in chosen place")
     visible("scan.warnings")
+    XCTAssertTrue(app.staticTexts["scan.warnings"].firstMatch.label.contains("Too dark"))
     visible("scan.inset")
     waitUntilReady(app.buttons["scan.stop"])
     screenshot("Recording warnings")
@@ -396,6 +399,9 @@ import XCTest
         tap("place.cameras", shot: "Camera pictures")
         let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "place.picture."))
         waitUntilReady(cards.firstMatch)
+        XCTAssertTrue(cards.firstMatch.label.contains("Shelf"))
+        XCTAssertFalse(cards.firstMatch.label.contains("Live"))
+        XCTAssertFalse((cards.firstMatch.value as? String ?? "").isEmpty)
         cards.firstMatch.tap()
         visible("place.grip")
         screenshot("Last picture")
@@ -407,11 +413,18 @@ import XCTest
         waitUntilReady(rows.firstMatch)
         XCTAssertEqual(rows.count, 2)
         screenshot("Scan selection")
-        rows.element(boundBy: 1).tap()
+        let selected = rows.element(boundBy: 1).isSelected ? 1 : 0
+        let other = 1 - selected
+        XCTAssertTrue(rows.element(boundBy: selected).isSelected)
+        XCTAssertFalse(rows.element(boundBy: other).isSelected)
+        rows.element(boundBy: other).tap()
+        waitFor(NSPredicate(format: "exists == false"), on: rows.firstMatch)
         visible("viewer.canvas")
         tap("place.more", shot: "Earlier visit")
         tap("place.scans", shot: "Selected visit")
-        XCTAssertTrue(rows.element(boundBy: 1).isSelected)
+        waitUntilReady(rows.firstMatch)
+        XCTAssertTrue(rows.element(boundBy: other).isSelected)
+        XCTAssertFalse(rows.element(boundBy: selected).isSelected)
         let actions = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "capture.options."))
         waitUntilReady(actions.firstMatch)
         actions.firstMatch.tap()

@@ -7,6 +7,7 @@ import SwiftUI
   @Binding var route: PlaceRoute
   let zoom: Namespace.ID
   let live, offline, canScan: Bool
+  let issue: HistoryIssue?
   let back, scan: () -> Void
   let reload: @MainActor () async -> Void
   @State private var connectionRetry = 0
@@ -80,7 +81,9 @@ import SwiftUI
             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
         }
         if place.simulated || lineData.simulated || stills.contains(where: { $0.picture.simulated }) || UIFixtureLaunch.active { SimulatedTag() }
-        if offline || row?.serverUnavailable == true || viewer.failed {
+        if issue == .signIn {
+          HistorySignIn(registry: registry, reload: reload)
+        } else if offline || issue == .retry || row?.serverUnavailable == true || viewer.failed {
           Button {
             connectionRetry += 1
             if viewer.failed { viewer.retry += 1 }
@@ -353,6 +356,10 @@ import SwiftUI
     let status = capture.placeStatus
     return HStack(spacing: 8) {
       Button {
+        if route.scanID != capture.id {
+          presentViewer = PlaceViewer()
+          refreshed = nil
+        }
         clock.live(now: lineEnd)
         route.open(place, scan: capture.id)
       } label: {
