@@ -33,7 +33,7 @@ public struct AreaProposal: Sendable, Equatable, Codable, Identifiable {
       guard length(a - b) > epsilon else { return false }
       if abs(cross(a, b, c)) <= epsilon && ((a - b) * (c - b)).sum() >= 0 { return false }
       twiceArea += cross(p[0], a, b)
-      for j in (i + 2)..<p.count where i != 0 || j != p.count - 1 {
+      for j in p.indices.dropFirst(i + 2) where i != 0 || j != p.count - 1 {
         if intersects(a, b, p[j], p[(j + 1) % p.count]) { return false }
       }
     }
