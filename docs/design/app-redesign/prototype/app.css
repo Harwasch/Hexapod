@@ -104,3 +104,39 @@ body:has(.open) .feeds{bottom:250px}
 .enlarged{animation:enter .32s .12s both}
 #world{transition:filter .32s}
 .hide{display:none}
+.gallery #world{background:transparent;pointer-events:none}
+.gallery-head{position:fixed;left:0;right:0;top:0;z-index:2;padding:var(--top) var(--pad) 18px;background:linear-gradient(var(--bg) 65%,transparent)}
+.brand{gap:9px;font-size:24px;letter-spacing:-.05em;font-weight:650}
+.account{font-size:17px}
+.collection{position:fixed;inset:0;overflow-y:auto;scrollbar-width:none;padding:calc(var(--top) + 64px) var(--pad) 68px}
+.grid{max-width:1620px;margin:auto;display:grid;grid-template-columns:repeat(3,1fr);gap:42px 20px}
+article{position:relative;height:clamp(310px,calc(50dvh - 105px),500px)}
+article:first-child{grid-area:1/1/3/3;height:auto}
+.pick{width:100%;height:100%;display:flex;flex-direction:column;border-radius:20px;gap:10px;padding:0}
+.pick:hover,.options:hover{background:none}
+.pick:active{transform:none}
+.preview{width:100%;height:calc(100% - 58px);max-height:50vw;flex-shrink:0}
+.caption{display:flex;flex-direction:column;align-items:center;gap:4px}
+.caption strong{font-size:17px;font-weight:600;letter-spacing:-.025em}
+.caption span{display:flex;gap:7px;align-items:center;font-size:13px;color:var(--mute);font-weight:500}
+.progress{display:block;height:2px;width:48px;background:linear-gradient(to right,var(--ink) 60%,#494c4b 60%);border-radius:12px}
+article:first-child .caption strong{font-size:24px}
+article:first-child .caption span{font-size:15px}
+.options{position:absolute;right:10%;bottom:0;opacity:0;transition:opacity .2s}
+article:hover .options,.options:focus-visible{opacity:1}
+.solo{grid-template-columns:1fr;grid-template-rows:calc(100dvh - 160px)}
+.solo article:first-child{grid-area:auto}
+.gallery aside{background:var(--bg);width:100%;text-align:center;bottom:0;padding:5px}
+.place-head,.dock,.feeds,.caption{animation:appear .32s both}
+@keyframes appear{from{opacity:0}to{opacity:1}}
+@media(max-width:900px){
+.grid{grid-template-columns:repeat(2,1fr);gap:32px 12px}
+article{height:clamp(190px,40vw,360px)}
+article:first-child{grid-area:1/1/2/3;height:clamp(280px,75vw,56dvh)}
+article:first-child .preview{max-height:74vw}
+}
+@media(min-width:901px){
+article:first-child .preview{max-height:min(44vw,68dvh)}
+.caption strong{font-size:24px}
+.caption span{font-size:15px}
+}

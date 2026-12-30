@@ -133,6 +133,8 @@ function draw(time){
 delta=clamp(time-lastFrame,10,48);lastFrame=time
  frame=0
  renderer.clear()
+ if(transition){drawTransition(time);return}
+ if(gallery){drawGallery();return}
  if(!room)return
  drawPlace(time)
  document.body.dataset.ready='true'
@@ -161,7 +163,6 @@ canvas.onwheel=e=>{if(activeCam>=0)return;moved();orbit.zoom=clamp(orbit.zoom*Ma
 canvas.onkeydown=e=>{
 if(!e.key.startsWith("Arrow"))return;moved()
 if(e.key==='ArrowRight')orbit.yaw+=.16
-moved()
 if(e.key==='ArrowLeft')orbit.yaw-=.16
 if(e.key==='ArrowDown')orbit.pitch=Math.max(.12,orbit.pitch-.1)
 if(e.key==='ArrowUp')orbit.pitch=Math.min(1.48,orbit.pitch+.1)
@@ -397,6 +398,9 @@ dialog.onsubmit=e=>{
  dialog.close()
 }
 function act(a){
+ if(a.startsWith("pick-"))enterPlace(+a.slice(5))
+ if(a==="Back")leavePlace()
+ if(a.startsWith("options-")){current=places[+a.slice(8)];act("more")}
  if(a.startsWith('view-'))openCamera(+a.split('-')[1])
  if(a==='exit-camera')openCamera(-1)
  if(a==='Close')dialog.close()
@@ -421,8 +425,119 @@ document.addEventListener('keydown',e=>{
  else if(expanded){expanded=false;updateTime()}
  }
 })
+
+const brand=`<div class="brand"><svg viewBox="0 0 26 26" width="26" height="26" aria-hidden="true"><path d="M13 2 23 7.5v11L13 24 3 18.5v-11z" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"/><path d="M13 13 23 7.5v11L13 24z" fill="currentColor"/></svg>Teloverse</div>`
+const catalog=[current,...['factory','garden','warehouse','farm','store','construction','depot','lumberyard','substation','recovery','living'].map((id,i)=>({
+ id,model:id+'-dec',name:['Factory','Garden','Warehouse','Farm','Store','Construction site','Depot','Lumberyard','Substation','Recovery centre','Studio'][i],
+ status:['Building 60%','2 days ago','Live','3 days ago'][i%4]
+}))]
+let places=catalog.slice(0,3),gallery=false,scrollTop=0,transition
+function card(p,i){
+const status=p.status||'Live'
+return `<article>
+<button class="pick" data-act="pick-${i}">
+<div class="preview"></div>
+<div class="caption"><strong>${escapeText(p.name)}</strong>
+<span>${status==='Live'?dot:''}${status}${status.startsWith('Building')?'<i class="progress"></i>':''}</span></div>
+</button>${button('options-'+i,'','more','options round glass')}</article>`
+}
+function showPlaces(){
+ gallery=true
+ document.body.className='gallery'
+ canvas.tabIndex=-1
+ main.innerHTML=`<header class="gallery-head">${brand}<div>${scanButton()}${button('account','H','','round glass account')}</div></header>
+ <section class="collection" aria-label="Places"><div class="grid ${places.length===1?'solo':''}">${places.map(card).join('')}</div></section>`
+ const collection=$('.collection')
+ collection.scrollTop=scrollTop
+ collection.onscroll=invalidate
+ let hold
+ document.querySelectorAll('.pick').forEach((el,i)=>{
+ const p=places[i]
+ p.view={...natural,pitch:p.id==='living'?.44:.51}
+ const menu=e=>{e.preventDefault();clearTimeout(hold);act('options-'+i)}
+ el.oncontextmenu=menu
+ el.onpointerdown=e=>{if(e.pointerType==='touch')hold=setTimeout(()=>menu(e),520)}
+ el.onpointerup=el.onpointercancel=()=>clearTimeout(hold)
+ el.onpointermove=e=>{
+ if(e.pointerType==='touch')return
+ const r=el.getBoundingClientRect()
+ p.view.yaw=natural.yaw+((e.x-r.left)/r.width-.5)*.76
+ invalidate()
+ }
+ el.onpointerleave=()=>{p.view.yaw=natural.yaw;invalidate()}
+ })
+ invalidate()
+}
+function bounds(el){
+ const r=el.getBoundingClientRect()
+ const hero=width>900&&el.closest("article").matches(":first-child")
+ const s=Math.min(r.width*(hero?.78:.94),r.height*(hero?1.04:1.15))
+ return {w:s,h:s,x:r.left+r.width*.51,y:r.top+r.height*.455}
+}
+function drawGallery(){
+ let ready=true
+ document.querySelectorAll('.preview').forEach((el,i)=>{
+ const box=bounds(el)
+ if(box.y-box.h/2>height||box.y+box.h/2<0)return
+ const p=places[i],m=models.get(p.model)
+ if(!m){getModel(p.model);ready=false;return}
+ renderRoom(m,p.view,box)
+ })
+ if(ready)document.body.dataset.ready='true'
+}
+function tween(a,b,t){
+ return Object.fromEntries(Object.keys(a).map(k=>[k,T.MathUtils.lerp(a[k],b[k],t)]))
+}
+function drawTransition(time){
+ const {from,to,start,mesh}=transition
+ const t=motion.matches?1:clamp((time-start)/360,0,1)
+ const ease=t*t*(3-2*t)
+ renderRoom(mesh,tween(from.view,to.view,ease),tween(from.box,to.box,ease))
+ if(t===1)transition=null
+ invalidate()
+}
+function cardPose(i){
+ const el=document.querySelectorAll('.preview')[i]
+ return {view:{...places[i].view},box:bounds(el)}
+}
+function setHash(name){history.replaceState(null,'','#'+name)}
+async function enterPlace(i){
+ if(dialog.open||!gallery)return
+ const p=places[i]
+ const mesh=await getModel(p.model)
+ if(!gallery)return
+ current=p
+ scrollTop=$('.collection').scrollTop
+ const from=cardPose(i)
+ gallery=false;changed=false
+ orbit={...natural}
+ room=mesh;scrub=1;expanded=false;flight=0;activeCam=-1
+ document.body.className=''
+ canvas.tabIndex=0
+ canvas.setAttribute('aria-label',p.name)
+ setHash('place')
+ place()
+ transition={from,to:{box:stage(),view:orbit},start:performance.now(),mesh}
+ invalidate()
+}
+function leavePlace(){
+ const from={box:stage(),view:orbit},i=places.indexOf(current)
+ setHash('places')
+ showPlaces()
+ if(i>=0&&room)transition={from,to:cardPose(i),mesh:room,start:performance.now()}
+}
 function route(){
- const name=location.hash.slice(1)
+ const name=location.hash.slice(1)||'places'
+ dialog.close()
+ transition=null
+ document.body.className=''
+ if(['places','one','twelve','empty'].includes(name)){
+ places=catalog.slice(0,({one:1,twelve:12,empty:0})[name]??3)
+ scrollTop=0;showPlaces();return
+ }
+ gallery=false
+ current=catalog[0]
+ canvas.tabIndex=0
  scrub=name==='past'?.44:1
  expanded=name==='past'
  activeCam=name==='camera'?1:-1
