@@ -82,12 +82,48 @@ struct Routes {
   /// Score a stratified set of reachable poses by ray marching into the map.
   /// Unknown next to free is a frontier, never a translation target. Existing
   /// surfaces earn gain only for a fresh angle at a usable distance.
-  func best(survey: Survey, visited: [Point]) -> Viewpoint? {
+  func best(survey: Survey, visited: [Point], seconds: Double = .infinity) -> Viewpoint? {
+    // First rank reachable neighbourhoods. Charge the checked path both
+    // ways before spending time on yaw and gimbal search.
+    var areas = [Key: Double]()
+    let mission = map.mission
+    let detail = mission?.detail ?? .standard
+    let scale = detail == .fine ? 0.72 : detail == .overview ? 1.4 : 1
+    for (i, k) in nodes.enumerated() where i % max(1, nodes.count / 512) == 0 {
+      let p = point(k)
+      let cost = Double(costs[k] ?? 0) * Self.spacing / 0.22
+      guard 2 * cost + 50 <= seconds else { continue }
+      let area = Key(p).tile
+      let texture = survey.texture[area] ?? 0.6
+      let baseline = visited.reduce(4.0) { min($0, ($1 - p).length) }
+      var priority = 1.0
+      if let mission {
+        priority = 0.1
+        for a in mission.scan {
+          let rank = mission.order.firstIndex(of: a.id) ?? mission.order.count
+          let weight = 1 / Double(1 + rank)
+          if a.includes(p) {
+            priority = max(priority, weight)
+          } else {
+            let distance = a.outline.reduce(10000.0) {
+              min($0, (($1 - p.flat) * ($1 - p.flat)).sum())
+            }
+            priority = max(priority, weight / (1 + sqrt(distance)))
+          }
+        }
+      }
+      let gain = priority * baseline * (0.5 + texture) / (35 + cost)
+      areas[area] = max(areas[area] ?? 0, gain)
+    }
+    let shortlist = Set(
+      areas.keys.sorted {
+        areas[$0] == areas[$1] ? $0 < $1 : areas[$0]! > areas[$1]!
+      }.prefix(8))
     var best: Viewpoint?
     for (index, k) in nodes.enumerated() where index % max(1, nodes.count / 128) == 0 {
       let p = point(k)
       let distance = visited.reduce(10.0) { min($0, ($1 - p).length) }
-      guard distance >= 1.05 else { continue }
+      guard shortlist.contains(Key(p).tile), distance >= 1.05 * scale else { continue }
       var total = 0.0
       var peak = 0.0
       var yaw = 0.0
@@ -109,6 +145,14 @@ struct Routes {
             } else {
               gain = 1
             }
+            // Contiguous solid neighbours provide a lower bound on size.
+            if state == .solid {
+              if !map.scans(key.centre) { gain = 0 }
+              let extent = Key.neighbours.filter { map.state(key + $0) == .solid }.count
+              let standoff = (1.2 + 0.48 * Double(extent)) * scale
+              gain *= min(1, standoff / r, 2 * r / standoff)
+              if tilt < -0.5 { gain *= 1.25 }
+            }
             gain *= min(1, 3 / r)
             break
           }
@@ -128,7 +172,10 @@ struct Routes {
         map.fits(p, box + Point(repeating: 0.20))
         ? 1.0
         : map.fits(p, box + Point(repeating: 0.10)) ? 0.73 : 0.24
-      let score = total * min(2.2, distance) * comfort / (1 + 0.055 * cost)
+      let area = Key(p).tile
+      let score =
+        total * min(2.2, distance) * comfort * sqrt(areas[area] ?? 0)
+        / (1 + 0.055 * cost)
       if score > (best?.score ?? 0) {
         best = .init(position: p, yaw: yaw, pitch: pitch, score: score)
       }

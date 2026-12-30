@@ -47,3 +47,43 @@ import Testing
   w.movePerson(to: nil)
   #expect(w.clearance(at: centre, halfExtents: box) > 0)
 }
+
+@Test func industrialAndSlopingSites() throws {
+  let factory = SimulatedWorld(site: .factory)
+  #expect(factory.space.outline[2] - factory.space.outline[0] == .init(110, 66))
+  let w = SimulatedWorld(site: .property)
+  let size = w.space.outline[2] - w.space.outline[0]
+  #expect(abs(size.x * size.y - 8093.7128448) < 0.001)
+  let eye = SimulatedWorld.pose(at: .init(8, 2, 0), yaw: 0, pitch: -.pi / 2)
+  let depth = w.depth(camera: eye, width: 1, height: 1)
+  #expect(abs(Double(depth.metres[0]) - (2 - w.groundHeight(x: 8))) < 1e-5)
+  let wire = try #require(w.boxes.first { $0.finish == .wire })
+  let mid = (wire.low + wire.high) / 2
+  #expect(w.clearance(at: mid, halfExtents: .zero) == 0)
+  let blind = w.depth(
+    camera: SimulatedWorld.pose(at: mid + SIMD3(0, 0, 1), yaw: 0), width: 1, height: 1)
+  #expect(blind.metres == [0])
+  #expect(throws: DroneFailure.self) { try w.launching(at: .init(.nan, 0)) }
+  #expect(try w.launching(at: .init(-10, 0)).launch.position.y < 0)
+}
+
+@Test func simulatedSafetyEvidenceAndEnvironmentalFaults() async throws {
+  let w = SimulatedWorld(site: .courtyard)
+  let drone = SimulatedDrone(world: w)
+  _ = await drone.connect()
+  let start = await drone.advance(by: 0.5)
+  try await drone.takeOff()
+  let up = await drone.advance(by: 4)
+  #expect((up.telemetry.sourceOrder ?? 0) > (start.telemetry.sourceOrder ?? 0))
+  await drone.inject(.gpsJump)
+  await drone.inject(.gust)
+  let shifted = await drone.advance(by: 0.5)
+  #expect(shifted.gps.position.x > 10)
+  #expect(shifted.truth.velocity.x > 0.1)
+  #expect((shifted.estimate().body?.position.x ?? 100) < 1)
+  try await drone.land()
+  await drone.inject(.vehicle)
+  #expect(await drone.advance(by: 2).truth.body.position.y > 0.9)
+  let down = await drone.advance(by: 6)
+  #expect(!down.contact && down.flight == .grounded)
+}

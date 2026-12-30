@@ -32,6 +32,10 @@ struct FlightBudget {
 }
 
 public actor DroneExplorer: DroneExploring {
+  private var plan: MissionPlan?
+  private var routeHome = [Point]()
+  private var exhaustion = Double.infinity
+  private var lastOrder: UInt64?
   private var survey: Survey?
   private var profile: DroneProfile?
   private var launch: Pose?
@@ -45,7 +49,8 @@ public actor DroneExplorer: DroneExploring {
   private var aligned = false
   private var returning = false, landing = false
   private var rescanUntil = 0.0
-  private var retracing = false
+  private var inspectingPad = false
+  private var reacquireUntil = 0.0
   private var started: Double?
   private var lastTime = -Double.infinity
   private var lastTelemetry = -Double.infinity
@@ -57,24 +62,51 @@ public actor DroneExplorer: DroneExploring {
 
   public init() {}
 
+  public func configure(mission: Mission, aircraftCeiling: Double, legalCeiling: Double)
+    async throws
+  {
+    let next = try MissionPlan(mission, aircraft: aircraftCeiling, legal: legalCeiling)
+    if let plan, survey != nil && !landing {
+      guard next.ceiling <= plan.ceiling, mission.mayFly == plan.mission.mayFly,
+        mission.avoid == plan.mission.avoid, mission.launches == plan.mission.launches
+      else { throw DroneFailure.refused("Flight limits changed") }
+    }
+    plan = next
+    survey?.volume.mission = mission
+    survey?.volume.limit = next.ceiling
+    target = nil
+    path = []
+    pitches = []
+  }
+
+  public func returnBudget() async -> ReturnBudget {
+    guard survey != nil, !routeHome.isEmpty else { return .noKnownWayHome }
+    return .seconds(returnSeconds)
+  }
+
   public func begin(scan: SpinScan, space: ScanSpace, profile: DroneProfile, resume: Data?) throws {
     survey = nil
     guard space.valid, scan.launch.sane, space.allows(scan.launch.position.flat, margin: 0.25),
-      abs(scan.launch.position.y - space.floor) <= 0.3, profile.halfExtents.sane,
+      scan.launch.position.y >= space.floor, scan.launch.position.y + 1.5 < space.ceiling,
+      plan?.accepts(scan.launch.position) != false, profile.halfExtents.sane,
       profile.halfExtents.min() > 0, profile.halfExtents.max() <= 1,
       profile.flightSeconds.isFinite, profile.flightSeconds > 0,
       profile.gimbalRange.lowerBound.isFinite, profile.gimbalRange.upperBound.isFinite,
       scan.keyframes.count <= 512
     else { throw DroneFailure.refused("Scan limits") }
     var fresh = Survey(volume: Volume(space: space, launch: scan.launch.position))
+    fresh.volume.mission = plan?.mission
+    fresh.volume.limit = plan?.ceiling ?? space.ceiling
     for f in scan.keyframes { fresh.observe(f.depth, spin: true) }
     try fresh.volume.mesh(scan)
-    guard !fresh.volume.exhausted else { throw DroneFailure.refused("Volume limit") }
     visited = []
     if let resume {
       guard resume.count <= 24_000_000 else { throw DroneFailure.refused("Resume size") }
       let data = try JSONDecoder().decode(Checkpoint.self, from: resume)
-      guard data.version == 1, data.space == space, data.launch == scan.launch,
+      guard data.version == 1, data.space == space,
+        data.launch == scan.launch
+          || (plan?.accepts(data.launch.position) == true
+            && plan?.mission.launches.isEmpty == false),
         data.visited.count <= 1024, data.visited.allSatisfy({ $0.sane }),
         data.sightings.count <= 150_000,
         data.sightings.values.allSatisfy({ abs($0.direction.length - 1) < 1e-5 })
@@ -93,11 +125,15 @@ public actor DroneExplorer: DroneExploring {
     lastPose = nil
     rejectedAt = nil
     budget = nil
-    returnSeconds = 0
+    returnSeconds = 12
+    routeHome = [home]
+    exhaustion = .infinity
+    lastOrder = nil
     returning = false
     landing = false
     rescanUntil = 0
-    retracing = false
+    inspectingPad = false
+    reacquireUntil = 0
     started = nil
     path = []
     target = nil
@@ -114,6 +150,11 @@ public actor DroneExplorer: DroneExploring {
       Checkpoint(
         version: 1, launch: launch, space: survey.volume.space,
         sightings: survey.sightings, visited: visited))
+  }
+
+  public func simulatePageLoss(at p: SIMD3<Double>) {
+    guard profile?.simulated == true, p.sane else { return }
+    survey?.volume.evidence.close(Key(p).tile)
   }
 
   public func freeSpace() -> any FreeSpace {
@@ -164,12 +205,16 @@ public actor DroneExplorer: DroneExploring {
     guard t.receivedAt >= lastTelemetry, (0...0.5).contains(now - t.receivedAt) else {
       return hover
     }
+    if let order = t.sourceOrder, let old = lastOrder, order < old { return hover }
+    lastOrder = t.sourceOrder ?? lastOrder
     lastTelemetry = t.receivedAt
-    if t.flight == .landing || t.batteryCritical || t.landingReason != nil { return land() }
+    if t.landingDemanded || t.flight == .landing || t.batteryCritical || t.landingReason != nil {
+      return land()
+    }
     guard t.flight == .flying, t.motorsOn == true else { return hover }
     survey?.volume.ground = false
     guard let survey, let percent = t.batteryPercent, (0...100).contains(percent),
-      (0...0.5).contains(now - pose.time), pose.state == .locked,
+      (0...0.5).contains(now - pose.time), pose.usableLock,
       (0.5...1).contains(pose.confidence),
       (0...0.12).contains(pose.error), let body = pose.body, body.sane,
       pose.velocity?.sane != false
@@ -199,12 +244,51 @@ public actor DroneExplorer: DroneExploring {
       target = .init(position: p, yaw: body.yaw, pitch: 0, score: 0)
     }
     let reserve = max(15, 0.2 * profile.flightSeconds)
-    let remaining = profile.flightSeconds * percent / 100 - reserve
+    exhaustion = min(exhaustion, now + profile.flightSeconds * percent / 100)
+    let remaining = exhaustion - now - reserve
     budget = max(0, remaining)
-    returnSeconds = max(returnSeconds, (p - home).length / 0.22 + 12)
+    // Follow a checked polyline, including intermediate turns. Revalidate
+    // after every map change. A path to the nearer side of a door is not home.
+    if routeHome.count > 1, (p-routeHome[0]).length < 0.11,
+      map.clear(p,routeHome[1],box) { routeHome.removeFirst() }
+    if let first = routeHome.first, map.clear(p, first, box),
+      zip(routeHome, routeHome.dropFirst()).allSatisfy({ map.clear($0, $1, box) })
+    {
+      returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12
+    } else if map.clear(p, home, box) {
+      routeHome = [home]
+      returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12
+    } else {
+      routeHome = Routes(map: map, box: box, from: p, home: home).path(to: home)
+      if routeHome.isEmpty { return .init(phase: .hover, gimbalPitch: -1.48) }
+      returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12
+    }
+    if pose.confidence < 0.65 || pose.error > 0.08 {
+      if reacquireUntil == 0 { reacquireUntil = now + 1.5 }
+      if now < reacquireUntil {
+        let familiar = visited.last ?? home
+        let bearing = atan2(familiar.x-p.x,p.z-familiar.z)
+        return .init(phase: .turn,turn: max(-0.6,min(0.6,wrapped(bearing-body.yaw))),gimbalPitch: -0.45)
+      }
+      headHome()
+    } else { reacquireUntil = 0 }
     if remaining <= returnSeconds + 15 { headHome() }
+    if returning, (p-home).length < 0.06 || inspectingPad {
+      inspectingPad = true
+      if case .clear = map.landingShaft(at: p,halfExtents: Point(repeating: profile.halfExtents.length + 0.08 + 2*pose.error)) {
+        return land()
+      }
+      if now - sinceProgress > 3, map.nearestLandingSpot(from: p,halfExtents: box) != nil {
+        // Request discretionary landing. Guard selects and rechecks any diversion.
+        return land()
+      }
+      return .init(phase: .hover,gimbalPitch: profile.gimbalRange.lowerBound)
+    }
     if now - sinceProgress > 10 {
-      if returning && map.canLand(p, box) { return land() }
+      if returning {
+        if case .clear = map.landingShaft(at: p,halfExtents: box) { return land() }
+        return .init(phase: .hover,gimbalPitch: profile.gimbalRange.lowerBound)
+      }
       headHome()
       sinceProgress = now
     }
@@ -221,7 +305,7 @@ public actor DroneExplorer: DroneExploring {
       if !aligned {
         let delta = wrapped(view.yaw - body.yaw)
         if abs(delta) > 0.2 {
-          return .init(phase: .turn, turn: max(-1, min(1, delta * 2)), gimbalPitch: pitches[0])
+          return .init(phase: .turn, turn: max(-0.8, min(0.8, delta * 2)), gimbalPitch: pitches[0])
         }
         aligned = true
       }
@@ -238,7 +322,7 @@ public actor DroneExplorer: DroneExploring {
         sweep = 0
       }
       if let tilt = pitches.first {
-        return .init(phase: visited.isEmpty ? .turn : .explore, turn: 1, gimbalPitch: tilt)
+        return .init(phase: visited.isEmpty ? .turn : .explore, turn: 0.81, gimbalPitch: tilt)
       }
       visited.append(p)
       target = nil
@@ -250,41 +334,13 @@ public actor DroneExplorer: DroneExploring {
       return .init(phase: .turn, turn: 0.9, gimbalPitch: tilt)
     }
     if path.isEmpty || !map.clear(p, path[0], box) {
-      let routes = Routes(map: map, box: box, from: p, home: home)
-      var back = routes.path(to: home)
-      if back.isEmpty {
-        // A newly occupied threshold can split the map. Move only as far as
-        // verified clearance permits, then rescan from the nearer shore.
-        if !returning {
-          retracing = true
-          target = nil
-          path = []
-        }
-        let nearest = routes.nodes.map { routes.point($0) }.min {
-          ($0 - home).length < ($1 - home).length
-        }
-        if let nearest, (nearest - home).length < (p - home).length - 0.25 {
-          back = routes.path(to: nearest)
-        }
-        if back.isEmpty && now - sinceProgress > 7 {
-          headHome()
-          let pads = routes.nodes.map { routes.point($0) }.filter { map.canLand($0, box) }
-          if let pad = pads.min(by: { ($0 - home).length < ($1 - home).length }) {
-            back = routes.path(to: pad)
-          }
-        }
-        if back.isEmpty {
-          path = []
-          rescanUntil = now + 0.5
-          return .init(phase: .turn, turn: 0.9, gimbalPitch: -0.12)
-        }
-      } else {
-        retracing = false
-      }
-      returnSeconds = FlightBudget.travel(from: p, path: back) + 12
       if remaining < returnSeconds + 50 { headHome() }
-      if !returning && !retracing {
-        if let next = routes.best(survey: survey, visited: visited) {
+      if !returning {
+        let routes = Routes(map: map, box: box, from: p, home: home)
+        path = []
+        if let next = routes.best(
+          survey: survey, visited: visited, seconds: remaining - returnSeconds)
+        {
           target = next
           path = routes.path(to: next.position)
         }
@@ -296,7 +352,7 @@ public actor DroneExplorer: DroneExploring {
           headHome()
         }
       }
-      if returning || retracing { path = back }
+      if returning { path = routeHome }
       closest = .infinity
     }
     guard let node = path.first else { return hover }
@@ -310,16 +366,23 @@ public actor DroneExplorer: DroneExploring {
       path.removeFirst()
       closest = .infinity
       if returning && path.isEmpty {
-        if (p - home).length < 0.06 && map.canLand(p, box) { return land() }
+        if (p - home).length < 0.06 {
+          if case .clear = map.landingShaft(at: p, halfExtents: box) { return land() }
+          sinceProgress = now
+          return .init(phase: .hover, gimbalPitch: -1.48)
+        }
         rescanUntil = now + 0.5
         return .init(phase: .turn, turn: 0.9, gimbalPitch: -1.2)
       }
       return hover
     }
-    let heading = atan2(delta.x, -delta.z)
-    let velocity = delta * min(0.42 / distance, 1.45)
+    // Hold yaw for the final approach. Small cross-track errors otherwise
+    // make the estimated bearing oscillate and repeatedly trigger braking.
+    let heading = hypot(delta.x,delta.z) < 0.6 ? body.yaw : atan2(delta.x, -delta.z)
+    let speed = map.speedLimit(at: p, along: delta / distance)
+    let velocity = delta * min(speed * pose.confidence / distance, 1.45)
     return .init(
       phase: returning ? .goHome : .explore, velocity: velocity,
-      turn: max(-1, min(1, wrapped(heading - body.yaw) * 2)), gimbalPitch: -0.12)
+      turn: max(-0.8, min(0.8, wrapped(heading - body.yaw) * 1.5)), gimbalPitch: -0.12)
   }
 }
