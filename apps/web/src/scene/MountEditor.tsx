@@ -10,14 +10,16 @@ export function MountEditor({
   session,
   sensor,
   close,
+  draft,
 }: {
   session: Session;
   sensor: Sensor;
   close: () => void;
+  draft: { current: number[] | null };
 }) {
   const [initial] = useState(sensor);
   const [rotate, setRotate] = useState(false);
-  const [changed, setChanged] = useState(false);
+  const [changed, setChanged] = useState(() => !!draft.current);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const editor = useRef<TransformControls | null>(null);
@@ -27,7 +29,10 @@ export function MountEditor({
       const marker = camera();
       const mount = marker.frustum;
       const cal = initial.calibration;
-      if (cal?.registration === "registered" || cal?.method === "manual") {
+      if (draft.current) {
+        mount.position.fromArray(draft.current);
+        mount.quaternion.fromArray(draft.current, 3).normalize();
+      } else if (cal?.registration === "registered" || cal?.method === "manual") {
         mount.position.fromArray(cal.pose);
         mount.quaternion.fromArray(cal.pose, 3).normalize();
       } else {
@@ -45,7 +50,10 @@ export function MountEditor({
       // Put the picker at the mount immediately, including for a centre drag.
       group.updateMatrixWorld(true);
       controls.addEventListener("change", context.invalidate);
-      controls.addEventListener("objectChange", () => setChanged(true));
+      controls.addEventListener("objectChange", () => {
+        draft.current = [...mount.position.toArray(), ...mount.quaternion.toArray()];
+        setChanged(true);
+      });
       return {
         group,
         dispose() {
@@ -59,7 +67,7 @@ export function MountEditor({
       };
     });
     return remove;
-  }, [initial, session]);
+  }, [initial, session, draft]);
   async function save() {
     const object = editor.current?.object;
     if (!object) return;

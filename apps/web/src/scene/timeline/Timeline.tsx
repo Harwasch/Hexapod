@@ -269,6 +269,7 @@ export function Timeline({
             pins={pins}
             session={session}
             section={outlet.section}
+            simulator={outlet.simulator}
             scans={scans}
             events={shown}
             at={at}

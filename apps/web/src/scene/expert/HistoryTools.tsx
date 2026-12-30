@@ -22,6 +22,7 @@ export function HistoryTools({
   pins,
   session,
   section,
+  simulator,
   scans,
   at,
   events,
@@ -33,6 +34,7 @@ export function HistoryTools({
   session: ReturnType<typeof join>;
   pins: Pins;
   section: Section;
+  simulator: boolean;
   scans: Scan[];
   at: number;
   events: Mark[];
@@ -46,9 +48,10 @@ export function HistoryTools({
   if (section === "Time")
     return (
       <Compare
+        key={String(simulator)}
         pins={pins}
         session={session}
-        dates={[
+        dates={simulator ? [] : [
           ...new Set(scans.flatMap((s) => (s.stoppedAt ? [Date.parse(s.stoppedAt)] : []))),
         ].sort((a, b) => a - b)}
       >

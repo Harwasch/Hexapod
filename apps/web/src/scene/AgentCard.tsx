@@ -25,15 +25,17 @@ function missing(error: unknown) {
   return error instanceof SceneError && error.status === 404;
 }
 
-export function AgentCard({ id }: { id: string }) {
+type Props = { id: string; onMissing?: (missing: boolean) => void };
+
+export function AgentCard({ id, onMissing }: Props) {
   return (
     <RunPanel key={id} id={id}>
-      <SimulatorCard id={id} />
+      <SimulatorCard id={id} onMissing={onMissing} />
     </RunPanel>
   );
 }
 
-function SimulatorCard({ id }: { id: string }) {
+function SimulatorCard({ id, onMissing }: Props) {
   const base = sceneBase(id) + "/agent";
   const [status, setStatus] = useState<AgentStatus>();
   const [hasSwitch, setHasSwitch] = useState(false);
@@ -44,6 +46,11 @@ function SimulatorCard({ id }: { id: string }) {
   // Before the first status: still reading, or the read failed (it retries on its own).
   const [unreachable, setUnreachable] = useState(false);
   const [missingAgent, setMissingAgent] = useState(false);
+  useEffect(() => {
+    if (!missingAgent || status) return;
+    onMissing?.(true);
+    return () => onMissing?.(false);
+  }, [missingAgent, status, onMissing]);
   useEffect(() => {
     if (busy) return;
     const controller = new AbortController();

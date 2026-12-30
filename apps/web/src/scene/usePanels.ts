@@ -47,6 +47,11 @@ export function usePanels(simulator: boolean, expert: boolean, disableExpert: ()
       if (
         event.key === "Escape" &&
         !event.defaultPrevented &&
+        !(
+          panel === "expert" &&
+          event.target instanceof Element &&
+          event.target.closest("input, textarea, select, [contenteditable]")
+        ) &&
         !document.querySelector("dialog[open], .line-menu")
       )
         dismiss();

@@ -19,7 +19,11 @@ function extent(points: readonly Vector3[], axis: "x" | "y" | "z") {
 /** Fit in camera space. Each point sets a minimum eye distance on each of
  * the four sides of the perspective frustum. Balance opposite sides, then
  * centre the shorter dimension at the resulting distance. */
-export function surfaceFrame(points: readonly Vector3[], aspect: number): Framing | null {
+export function surfaceFrame(
+  points: readonly Vector3[],
+  aspect: number,
+  horizontalFill = FILL,
+): Framing | null {
   if (!points.length || aspect <= 0) return null;
   const x = extent(points, "x"),
     y = extent(points, "y"),
@@ -54,7 +58,7 @@ export function surfaceFrame(points: readonly Vector3[], aspect: number): Framin
     }
     return { centre: (low + high) / 2, reach: (high - low) / 2 };
   }
-  const horizontal = SLOPE * aspect;
+  const horizontal = (SLOPE * aspect * horizontalFill) / FILL;
   const distance = Math.max(
     near + 0.3,
     edges("x", horizontal).reach / horizontal,

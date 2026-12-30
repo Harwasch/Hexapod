@@ -174,6 +174,7 @@ export default function RoomView({
   const { reset, moved } = useRoomFraming(host, session, mobile);
   const owner = !isBrowserSession();
   const camera = panel && typeof panel === "object" ? panel.camera : undefined;
+  const [missingAgent, setMissingAgent] = useState(false);
   const [hasModel, setHasModel] = useState(() => initial.elements.some(committed));
   useEffect(() => {
     if (!session || !simulator) return;
@@ -194,11 +195,12 @@ export default function RoomView({
   }, [session, simulator]);
   useEffect(() => {
     if (
+      (missingAgent && (panel === "model" || panel === "robot")) ||
       (panel === "timeline" && !online) ||
       (camera && !groups.some((group) => group.primary.id === camera))
     )
       close();
-  }, [camera, close, groups, online, panel]);
+  }, [camera, close, groups, online, panel, missingAgent]);
   if (!camera && placing) setPlacing(undefined);
   function toggle() {
     const next = layersFor(simulator ? "Photo" : "Agent model");
@@ -437,7 +439,7 @@ export default function RoomView({
       <DeviceSheet sheet={sheet} count={count} first={first} simulator={simulator}>
         {simulator && owner && (
           <div className="model-tools" hidden={panel !== "model" && panel !== "robot"}>
-            <AgentCard id={model.scene.id} />
+            <AgentCard id={model.scene.id} onMissing={setMissingAgent} />
           </div>
         )}
         <div className="camera-list" hidden={panel === "model" || panel === "robot"}>
@@ -487,7 +489,7 @@ export default function RoomView({
                       <Video />
                       <span>{primary.name}</span>
                       <em>
-                        {mobile && primary.simulated && "Simulated · "}
+                        {primary.simulated && "Simulated · "}
                         {history
                           ? "Replay"
                           : primary.fresh
@@ -517,7 +519,7 @@ export default function RoomView({
           }
           tools={tools}
           online={online && !(first && mobile)}
-          owner={owner}
+          agent={owner && !missingAgent}
           simulator={simulator}
           history={history}
           on={on}
@@ -540,7 +542,7 @@ export default function RoomView({
           live={recording && arriving}
           open={panel === "timeline"}
           setOpen={(value) => open(value ? "timeline" : null)}
-          outlet={outlet && expert ? { node: outlet, section } : null}
+          outlet={outlet && expert ? { node: outlet, section, simulator } : null}
           suspended={(mobile && expert) || (simulator && panel !== "timeline")}
           onCursor={setCursor}
           onDeleted={setUndo}

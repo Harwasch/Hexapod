@@ -5,7 +5,7 @@ import { eye, framing, type Framing } from "./framing";
 import type { join } from "./room";
 import { modelPrefix, type Element } from "./store";
 
-function measure(node: HTMLDivElement, elements: Element[]) {
+function measure(node: HTMLDivElement, elements: Element[], fill?: number) {
   if (!node.clientHeight || !node.clientWidth) return null;
   const aspect = node.clientWidth / node.clientHeight;
   // A place may have only a committed simulator model.
@@ -22,7 +22,7 @@ function measure(node: HTMLDivElement, elements: Element[]) {
       aspect,
     );
   if (!view) return null;
-  view.distance *= aspect < 1 ? 1.25 : 1.32;
+  view.distance *= aspect < 1 ? 1.25 / (fill ?? 1) : 1.32;
   return view;
 }
 
@@ -69,14 +69,11 @@ export function useRoomFraming(
       if (growing && session.state.store.getState().review) return;
       const aspect = node.clientWidth / node.clientHeight;
       if (!aspect || !Number.isFinite(aspect)) return;
-      if (!mobile) {
-        const measured = surfaceFrame(sample(session.view.liveSurface()), aspect);
-        if (measured) return draw(measured);
-        // Leave the default orbit until the mesh arrives on a landscape screen.
-        if (aspect >= 1 && !last) return;
-      }
-      const { elements } = session.state.at(Infinity);
-      const view = measure(node, elements);
+      const fill = mobile ? Math.max(0.5, 1 - 32 / node.clientWidth) : undefined;
+      const measured = surfaceFrame(sample(session.view.liveSurface()), aspect, fill);
+      // Leave the default orbit until the mesh arrives on a landscape screen.
+      if (!measured && !mobile && aspect >= 1 && !last) return;
+      const view = measured ?? measure(node, session.state.at(Infinity).elements, fill);
       if (!view) return;
       const from = last;
       if (!growing || !from) return draw(view);
@@ -120,7 +117,7 @@ export function useRoomFraming(
     let surface = session.view.liveSurface();
     const unwatch = session.view.watchFrame(() => {
       const rows = session.view.liveSurface();
-      if (mobile || manual.current || surface === rows) return;
+      if (manual.current || surface === rows) return;
       const first = !surface.length;
       surface = rows;
       if (!rows.length) return;
@@ -129,7 +126,8 @@ export function useRoomFraming(
     });
     const unsubscribe = session.state.store.subscribe((next, prev) => {
       if (
-        (!mobile && (surface.length > 0 || node.clientWidth >= node.clientHeight)) ||
+        surface.length > 0 ||
+        (!mobile && node.clientWidth >= node.clientHeight) ||
         manual.current ||
         timer !== undefined ||
         (next.elements === prev.elements && next.asked === prev.asked)

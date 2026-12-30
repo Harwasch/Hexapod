@@ -50,6 +50,12 @@ export function SensorPanel({
   /** This device's colour on the timeline. */
   tint: string;
 }) {
+  // The sensor survives closing the camera or visiting the past. Only Save
+  // and Cancel end an adjustment.
+  const draft = useRef<number[] | null>(null);
+  useLayoutEffect(() => {
+    if (expanded && cursor === null && !editing && draft.current) edit(true);
+  }, [expanded, cursor, editing, edit]);
   const ref = useRef<HTMLVideoElement>(null);
   const [frame, setFrame] = useState<{ track: Sensor["track"]; width: number; height: number }>();
   const size = frame && s.track && frame.track === s.track ? frame : { width: 0, height: 0 };
@@ -111,19 +117,22 @@ export function SensorPanel({
     if (cursor === null) return;
     const frame = frames.current.findLast((f) => f.ms <= cursor);
     const canvas = replay.current;
-    if (!frame || cursor - frame.ms >= 1500 || !canvas || !s.replayable) return;
+    if (!frame || cursor - frame.ms >= 1500 || !canvas || !s.replayable || hidden) {
+      if (expanded) dismiss();
+      return;
+    }
     canvas.width = frame.image.width;
     canvas.height = frame.image.height;
     canvas.getContext("2d")?.drawImage(frame.image, 0, 0);
     setPicture(cursor);
-  }, [cursor, s.replayable]);
+  }, [cursor, s.replayable, hidden, expanded, dismiss]);
   const available = cursor !== null && picture === cursor;
   useLayoutEffect(() => {
     if (!available) return;
     reportReplay?.(s.id, true);
     return () => reportReplay?.(s.id, false);
   }, [s.id, available, reportReplay]);
-  const { ref: panel, open: details, setOpen: setDetails } = usePopover<HTMLElement>();
+  const { ref: panel, open: details, setOpen: setDetails } = usePopover<HTMLElement>(".device-sheet");
   useEffect(() => {
     if (!expanded) setDetails(false);
   }, [expanded, setDetails]);
@@ -246,7 +255,15 @@ export function SensorPanel({
             !isBrowserSession() &&
             (s.kind !== "browser" || s.fixed === true) &&
             (editing ? (
-              <MountEditor session={session} sensor={s} close={() => edit(false)} />
+              <MountEditor
+                session={session}
+                sensor={s}
+                draft={draft}
+                close={() => {
+                  draft.current = null;
+                  edit(false);
+                }}
+              />
             ) : (
               <button
                 onClick={() => {

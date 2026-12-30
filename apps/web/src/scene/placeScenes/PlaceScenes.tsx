@@ -101,9 +101,17 @@ export function PlaceScenes({
     };
   }, [session, refresh]);
 
+  const visible = !!shown.choices.length || (active && at === null);
   useEffect(() => {
-    overlay.current?.select(active || shown.choices.length ? selected : null);
-  }, [selected, scenes, active, shown]);
+    const layer = overlay.current;
+    layer?.select(visible ? selected : null);
+    if (visible || !selected) return;
+    drag.current = null;
+    layer?.preview(selected, null);
+    setTarget(null);
+    setFailed(false);
+    setSelected(null);
+  }, [selected, scenes, visible]);
 
   const loose = new Set(shown.choices.filter((c) => !c.aligned).map((c) => c.key));
   const apart = loose.has(shown.current ?? "");

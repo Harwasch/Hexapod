@@ -132,6 +132,12 @@
 .tool-body select {
   width: 100%;
 }
+.tool-body button[role="switch"] {
+  color: var(--ink);
+}
+.tool-body .navigation-choice {
+  padding-inline: 0;
+}
 .tool-body button[role="switch"] span {
   margin-left: auto;
   flex: none;

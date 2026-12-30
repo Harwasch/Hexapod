@@ -23,6 +23,7 @@ const keys = {
 };
 export type Section = keyof typeof keys;
 export interface Outlet {
+  simulator: boolean;
   section: Section;
   node: HTMLDivElement;
 }
@@ -48,7 +49,7 @@ export function Expert({
   sheet,
   tools,
   online,
-  owner,
+  agent,
   simulator,
   history,
   on,
@@ -66,7 +67,7 @@ export function Expert({
   sheet: ReturnType<typeof usePanels>;
   tools: ReturnType<typeof useRoomTools>;
   online: boolean;
-  owner: boolean;
+  agent: boolean;
   simulator: boolean;
   history: boolean;
   on: LayerName[];
@@ -120,7 +121,7 @@ export function Expert({
     ...(improve && { Improve: improve }),
     Simulate: <button onClick={toggle}>{simulator ? "Return to place" : "Simulate"}</button>,
     ...(simulator &&
-      owner && {
+      agent && {
         Model: <button onClick={() => show("model")}>Model and robot</button>,
         Robot: <button onClick={() => show("robot")}>Robot</button>,
       }),

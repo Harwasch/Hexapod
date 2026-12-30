@@ -1348,6 +1348,12 @@ canvas[data-pressed]:focus-visible {
   overflow: auto;
   scrollbar-width: thin;
 }
+@media (min-width: 1001px) {
+  .room:not([data-tools="dock"]) .device-sheet[data-mode="tiles"][data-count="0"] {
+    top: calc(var(--top) + 60px);
+    transform: none;
+  }
+}
 .camera-list {
   display: flex;
   gap: 14px;

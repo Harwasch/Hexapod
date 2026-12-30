@@ -361,3 +361,59 @@ for (const access of ["owner", "browser", "visitor"] as const) {
     }
   });
 }
+
+test("the details X closes the live picture in one press",async({page})=>{
+  const {state}=await place(page,{track:true});
+  await page.goto("/scene.html#"+state.scene.id);
+  await page.locator(".camera-open").click();
+  const dialog=page.getByRole("dialog",{name:"Camera",exact:true});
+  await expect(dialog.locator("[data-enlarged]")).toBeVisible();
+  await dialog.getByRole("button",{name:"Sensor details"}).click();
+  await expect(dialog.locator(".sensor-detail")).toBeVisible();
+  await dialog.getByRole("button",{name:"Close panel"}).click();
+  await expect(dialog).toBeHidden();
+});
+
+test("Play closes a camera without replay and keeps an unsaved adjustment",async({page})=>{
+  const {state,sensor}=await place(page,{stopped:true});
+  sensor.kind="camera";
+  await page.goto("/scene.html#"+state.scene.id);
+  const open=page.locator(".camera-open");
+  await open.click();
+  await page.getByText("Adjust camera").click();
+  const canvas=page.locator(".stage canvas[data-placing]");
+  await expect(canvas).toBeVisible();
+  const box=(await canvas.boundingBox())!;
+  const x=box.x+box.width/2, y=box.y+box.height/2;
+  await page.mouse.move(x,y);
+  await page.mouse.down();
+  await page.mouse.move(x+50,y+20,{steps:4});
+  await page.mouse.up();
+  const save=page.getByText("Save pose");
+  await expect(save).toBeEnabled();
+  await page.getByRole("button",{name:"Play",exact:true}).click();
+  await expect(page.locator(".stage")).not.toHaveAttribute("data-at","now");
+  await expect(page.getByRole("dialog",{name:"Camera",exact:true})).toBeHidden();
+  await page.getByRole("slider",{name:"Time",exact:true}).press("End");
+  await expect(page.locator(".stage")).toHaveAttribute("data-at","now");
+  await open.click();
+  await expect(save).toBeEnabled();
+  await page.getByText("Cancel",{exact:true}).click();
+  await page.getByText("Adjust camera").click();
+  await expect(save).toBeDisabled();
+});
+
+test("a place without cameras offers Camera at the top of the column",async({page})=>{
+  const {state,scans}=await place(page,{stopped:true});
+  await page.route("**/snapshot*",route=>route.fulfill({json:{scene:state.scene,sensors:[],elements:[],events:[],scans}}));
+  await page.route("**/sensors",route=>route.fulfill({json:[]}));
+  await page.goto("/scene.html#"+state.scene.id);
+  const button=page.locator(".camera-list .add-device");
+  await expect(button).toBeVisible();
+  await expect(page.locator(".camera-open")).toHaveCount(0);
+  const head=(await page.locator(".room-head").boundingBox())!;
+  const box=(await button.boundingBox())!;
+  expect(box.y-head.y-head.height).toBeGreaterThanOrEqual(0);
+  expect(box.y-head.y-head.height).toBeLessThan(32);
+  expect(box.x+box.width).toBeCloseTo(head.x+head.width,0);
+});
