@@ -8,7 +8,7 @@ export function Registration({ sensor }: { sensor: Sensor }) {
   return (
     <div className="registration" data-registration={state}>
       <i />
-      {manual ? "Manual" : state === "lost" ? "Not sure" : state}
+      {manual ? "Placed" : state === "lost" ? "Not sure" : state}
       {cal && !manual && (!!sensor.bridge || cal.method.startsWith("T2/")) && (
         <span>{Math.round(cal.quality * 100)}%</span>
       )}

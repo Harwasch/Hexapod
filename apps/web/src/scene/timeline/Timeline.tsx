@@ -243,7 +243,7 @@ export function Timeline({
         <div className="line-side">
           {past && (
             <button className="now" onClick={() => seek(null)}>
-              {arriving && <i className="red pulse" />} Now
+              {arriving && <i className="live-dot pulse" />} Now
             </button>
           )}
           {(!past || e > 0.5) && (

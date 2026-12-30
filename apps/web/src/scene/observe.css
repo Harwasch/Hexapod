@@ -2,8 +2,8 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 13px;
-  color: #b7c0cd;
+  font-size: var(--type-small);
+  color: var(--mute);
   text-transform: capitalize;
   margin-top: 10px;
   font-variant-numeric: tabular-nums;
@@ -13,19 +13,19 @@
   text-transform: none;
 }
 .registration i {
-  background: #6b7380;
+  background: var(--mute);
 }
 .registration[data-registration="registered"] i {
-  background: #0a5cff;
+  background: var(--ink);
 }
 .registration[data-registration="drift"] i {
-  background: #ffb400;
+  background: var(--ink);
 }
 .mount-editor,
 .placement-status {
   margin-top: 8px;
-  font-size: 13px;
-  color: #b7c0cd;
+  font-size: var(--type-small);
+  color: var(--mute);
 }
 .mount-editor div {
   display: flex;
@@ -34,9 +34,9 @@
 }
 .mount-editor button,
 .placement-status button {
-  color: white;
-  border-radius: 7px;
-  background: #283647;
+  color: var(--ink);
+  border-radius: var(--radius);
+  background: var(--line);
   padding: 6px 9px;
 }
 .mount-editor button:disabled {
@@ -50,5 +50,5 @@
   margin-top: 6px;
 }
 .registration[data-registration="lost"] i {
-  background: #ffb400;
+  background: var(--ink);
 }

@@ -258,7 +258,7 @@ export default function RoomView({
               sensor={s}
               session={session}
               cursor={cursor}
-              tint={colours.get(s.id) ?? "#5898ff"}
+              tint={colours.get(s.id) ?? "--camera-1"}
             />
           ))}
       </DeviceSheet>

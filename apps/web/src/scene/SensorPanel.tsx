@@ -121,7 +121,7 @@ export function SensorPanel({
       data-sensor={s.name}
     >
       <h3>
-        {phone ? <Smartphone color={tint} /> : <Video color={tint} />}
+        {phone ? <Smartphone color={`var(${tint})`} /> : <Video color={`var(${tint})`} />}
         <span className="device-name" title={s.name}>
           {s.name}
         </span>
@@ -172,10 +172,10 @@ export function SensorPanel({
       )}
       {cursor === null && (
         <div className="last-seen">
-          <i aria-label={fresh ? "Online" : "Offline"} className={fresh ? "green" : ""} />
+          <i aria-label={fresh ? "Online" : "Offline"} className={fresh ? "online" : ""} />
           <time title={last?.toLocaleString()} aria-label="Last seen">
             {fresh
-              ? "Now"
+              ? "Live"
               : (last?.toLocaleString(undefined, {
                   month: "short",
                   day: "numeric",

@@ -388,7 +388,7 @@ test("a folded visit stays accessible under the surviving place", async () => {
   render(<App />);
   const list = await screen.findByRole("list");
   expect(within(list).getAllByRole("listitem")).toHaveLength(1);
-  expect(list).toHaveTextContent("2 visits");
+  expect(list).toHaveTextContent("2 scans");
   expect(list.querySelector('a[href="scene.html#old"]')).toHaveTextContent("December");
 });
 
@@ -675,7 +675,7 @@ test("an expired browser exchange stops polling without replacing a credential",
   expect(screen.getByLabelText("Write token")).toBeVisible();
 });
 
-test("after Stop the step bar follows the build, then Higher quality starts one priced job", async () => {
+test("after Stop the step bar follows the build, then Improve starts one priced job", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const request = setup("#one");
   const stopped = { ...scene, scanId: "a", stoppedAt: scene.createdAt, quality: null };
@@ -717,7 +717,7 @@ test("after Stop the step bar follows the build, then Higher quality starts one 
   expect(bar).toHaveTextContent("Uploading 42%Aligning photosFirst modelFinal modelReady");
   // No quality choice, and nothing to improve before the scan is built.
   expect(screen.queryByRole("button", { name: /High|Max|Fast/ })).toBeNull();
-  expect(screen.queryByRole("button", { name: /Higher quality/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Improve/ })).toBeNull();
   progress = { ...job("meshing", 0.3), improve: null };
   await act(() => vi.advanceTimersByTimeAsync(2000));
   expect(screen.getByRole("status", { name: "Final model 30%" })).toBeVisible();
@@ -729,8 +729,8 @@ test("after Stop the step bar follows the build, then Higher quality starts one 
   const settled = reads();
   await act(() => vi.advanceTimersByTimeAsync(10000));
   expect(reads()).toBe(settled);
-  fireEvent.click(screen.getByRole("button", { name: /Higher quality/ }));
-  const panel = await screen.findByRole("group", { name: "Higher quality" });
+  fireEvent.click(screen.getByRole("button", { name: /Improve/ }));
+  const panel = await screen.findByRole("group", { name: "Improve" });
   expect(await within(panel).findByRole("button", { name: /More detail/ })).toHaveTextContent(
     "More detail$1–325 min",
   );
@@ -738,13 +738,13 @@ test("after Stop the step bar follows the build, then Higher quality starts one 
   fireEvent.click(within(panel).getByRole("button", { name: "4 m" }));
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0]!.body).toEqual({ option: "area", focus: { center: [1, 0.5, -2], radiusM: 4 } });
-  // The bar now follows the Higher quality job; its button waits for it.
+  // The bar now follows the Improve job; its button waits for it.
   expect(await screen.findByRole("status", { name: "Aligning photos" })).toBeVisible();
-  expect(screen.queryByRole("button", { name: /Higher quality/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Improve/ })).toBeNull();
   progress = { ...job("ready"), improve: { ...job("failed"), failedStep: "texturing" } };
   await act(() => vi.advanceTimersByTimeAsync(2000));
   expect(screen.getByRole("status")).toHaveTextContent("Texturing failed");
-  expect(screen.getByRole("button", { name: /Higher quality/ })).toBeVisible();
+  expect(screen.getByRole("button", { name: /Improve/ })).toBeVisible();
 });
 
 test("an API without the progress route shows no bar and stops asking", async () => {
@@ -763,7 +763,7 @@ test("an API without the progress route shows no bar and stops asking", async ()
   await act(() => vi.advanceTimersByTimeAsync(10000));
   expect(request.mock.calls.filter(([url]) => url.endsWith("/progress"))).toHaveLength(1);
   expect(screen.queryByRole("status")).toBeNull();
-  expect(screen.queryByRole("button", { name: /Higher quality/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Improve/ })).toBeNull();
 });
 
 test("phone-authorized browsers only see the place actions they can use", async () => {

@@ -455,7 +455,8 @@ test("Simulator stays legible without a published model", async ({ page }) => {
           .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
         return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
       };
-      return (luminance(foreground) + 0.05) / (luminance(background) + 0.05);
+      const ratio = (luminance(foreground) + 0.05) / (luminance(background) + 0.05);
+      return Math.max(ratio, 1 / ratio);
     });
   for (const [width, height] of [
     [390, 663],

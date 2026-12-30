@@ -13,8 +13,8 @@
   position: absolute;
   inset: auto 0 0;
   height: var(--scan-strip);
-  background: #000;
-  color: #64e4d7;
+  background: var(--ground);
+  color: var(--ink);
   pointer-events: none;
 }
 .scan-guide-cue {
@@ -25,11 +25,12 @@
   justify-content: center;
   align-items: center;
   gap: 8px;
-  font-size: 17px;
+  font-size: var(--type-label);
   font-weight: 600;
 }
 .scan-guide-cue[data-warning] {
-  color: #ffcf4a;
+  text-decoration: underline;
+  text-underline-offset: 4px;
 }
 .scan-guide-cue svg {
   width: 23px;
@@ -73,7 +74,7 @@
   left: 50%;
   transform: translateX(-50%);
   border: 6px solid transparent;
-  border-top: 8px solid white;
+  border-top: 8px solid var(--ink);
 }
 @media (orientation: landscape) {
   .cap.walks {
