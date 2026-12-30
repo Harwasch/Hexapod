@@ -72,13 +72,12 @@ class Look:
     middle: F64
 
 
-def look(record: Mapping[str, Any], depth: npt.NDArray[Any], sure: npt.NDArray[Any]) -> Look:
+def look(depth: npt.NDArray[Any], sure: npt.NDArray[Any], focal: F64, middle: F64) -> Look:
+    """`focal` and `middle` in LiDAR pixels."""
     depth = depth.astype(np.float32)
     good = fill_depth.trusted(depth, sure)
     height, width = depth.shape
-    k = bundle.matrix(record["intrinsics"], 3)
-    size = np.array([width / record["imageWidth"], height / record["imageHeight"]])
-    focal, middle = np.array([k[0, 0], k[1, 1]]) * size, np.array([k[0, 2], k[1, 2]]) * size
+    # The lens's curve is left out: it moves a LiDAR pixel by less than its own size.
     x, y = np.meshgrid(np.arange(width) + 0.5, np.arange(height) + 0.5)
     points = np.dstack(
         [(x - middle[0]) / focal[0] * depth, (y - middle[1]) / focal[1] * depth, depth]
@@ -93,6 +92,14 @@ def look(record: Mapping[str, Any], depth: npt.NDArray[Any], sure: npt.NDArray[A
     good &= length > 0
     normals /= np.maximum(length, 1e-12)[..., None]
     return Look(points, normals, good, focal, middle)
+
+
+def _look(record: Mapping[str, Any], depth: npt.NDArray[Any], sure: npt.NDArray[Any]) -> Look:
+    k = bundle.matrix(record["intrinsics"], 3)
+    size = np.array([depth.shape[1] / record["imageWidth"], depth.shape[0] / record["imageHeight"]])
+    return look(
+        depth, sure, np.array([k[0, 0], k[1, 1]]) * size, np.array([k[0, 2], k[1, 2]]) * size
+    )
 
 
 def _spread(pairs: npt.NDArray[np.int64], most: int) -> npt.NDArray[np.int64]:
@@ -277,6 +284,14 @@ def _apart(looks: Sequence[Look], turns: F64, centres: F64, pairs: Pairs) -> dic
     }
 
 
+def surfaces(looks: Sequence[Look], turns: F64, centres: F64) -> dict[str, float]:
+    """How well the LiDAR surfaces of neighbouring and returning cameras lie on each other.
+
+    A scan whose parts were solved apart shows here whatever its photos say."""
+    soon, back = _pairs(centres, turns, np.arange(len(looks), dtype=np.float64))
+    return _apart(looks, turns, centres, soon[::HELD_OUT] + back[::HELD_OUT])
+
+
 def find(
     records: Sequence[Mapping[str, Any]],
     lidar: Mapping[str, npt.NDArray[Any]],
@@ -297,7 +312,7 @@ def find(
     if len(seen) < MIN_FRAMES:
         return [], {**report, "reason": "too few frames with LiDAR"}
     looks = [
-        look(records[i], lidar[f"{names[i]}.depth"], lidar[f"{names[i]}.confidence"]) for i in seen
+        _look(records[i], lidar[f"{names[i]}.depth"], lidar[f"{names[i]}.confidence"]) for i in seen
     ]
     poses = [bundle.world_to_camera(bundle.matrix(records[i]["transform"], 4)) for i in seen]
     turns = np.array([r for r, _ in poses])

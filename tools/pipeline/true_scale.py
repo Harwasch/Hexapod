@@ -29,6 +29,7 @@ import numpy.typing as npt
 
 import fill_depth
 import sfm
+import true_path
 
 F64 = npt.NDArray[np.float64]
 Lidar = Mapping[str, npt.NDArray[Any]]
@@ -50,14 +51,9 @@ REACH = (0.3, 0.2, 0.12, 0.08, 0.06, 0.06, 0.06)
 
 
 @dataclass(frozen=True)
-class View:
+class View(true_path.Look):
     """One frame's LiDAR as camera-space points and unit normals, and its camera."""
 
-    points: F64
-    normals: F64
-    good: npt.NDArray[np.bool_]
-    focal: F64
-    middle: F64
     rotation: F64
     shift: F64
 
@@ -68,28 +64,14 @@ class View:
 
 def _view(image: sfm.Image, camera: sfm.Camera, lidar: Lidar) -> View:
     stem = Path(image.name).stem
-    depth = lidar[f"{stem}.depth"].astype(np.float32)
-    good = fill_depth.trusted(depth, lidar[f"{stem}.confidence"])
-    height, width = depth.shape
+    depth = lidar[f"{stem}.depth"]
     p = dict(zip(camera.param_names, camera.params, strict=True))
-    size = np.array([width / camera.width, height / camera.height])
+    size = np.array([depth.shape[1] / camera.width, depth.shape[0] / camera.height])
     focal = np.array([p.get("fx", p.get("f", 0.0)), p.get("fy", p.get("f", 0.0))]) * size
-    middle = np.array([p["cx"], p["cy"]]) * size
-    # The lens's curve is left out: it moves a LiDAR pixel by less than its own size.
-    x, y = np.meshgrid(np.arange(width) + 0.5, np.arange(height) + 0.5)
-    points = np.dstack(
-        [(x - middle[0]) / focal[0] * depth, (y - middle[1]) / focal[1] * depth, depth]
-    ).astype(np.float64)
-    normals = np.cross(
-        np.roll(points, -2, 1) - np.roll(points, 2, 1),
-        np.roll(points, -2, 0) - np.roll(points, 2, 0),
+    seen = true_path.look(
+        depth, lidar[f"{stem}.confidence"], focal, np.array([p["cx"], p["cy"]]) * size
     )
-    length = np.linalg.norm(normals, axis=2)
-    good[:2] = good[-2:] = False
-    good[:, :2] = good[:, -2:] = False
-    good &= length > 0
-    normals /= np.maximum(length, 1e-12)[..., None]
-    return View(points, normals, good, focal, middle, image.rotation, np.asarray(image.tvec))
+    return View(**vars(seen), rotation=image.rotation, shift=np.asarray(image.tvec))
 
 
 def path_factor(views: list[View]) -> tuple[float, int] | None:
@@ -186,6 +168,10 @@ def measure(poses: Path, lidar: Lidar) -> dict[str, Any]:
     path = path_factor(views)
     if path is not None and path[1] >= MIN_PAIRS:
         report["path"], report["pairs"] = round(path[0], 4), path[1]
+    if len(views) > 1:
+        report["surfaces"] = true_path.surfaces(
+            views, np.array([v.rotation for v in views]), np.array([v.centre for v in views])
+        )
     points = sfm.read_points3d(poses / "points3D.bin")
     if len(points) == 0:
         # Cameras straight from the phone's tracking come without points.
