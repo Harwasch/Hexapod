@@ -1,6 +1,25 @@
 import * as T from "three";
 import { CEILING_BAND, fit, type Room, type Surface } from "../cutaway";
 import type { Layer } from "../layers/layer";
+
+/** Fit a stored scene immediately. While packets are arriving, let the picture
+ * paint before moving the camera. A depth-only stream must still get a fit. */
+export function measurementDue() {
+  let start: number | undefined;
+  let measured = -Infinity;
+  return (now: number, streaming: boolean, painted: boolean) => {
+    if (!streaming) {
+      start = undefined;
+      measured = -Infinity;
+      return true;
+    }
+    start ??= now;
+    if ((!painted && now - start < 1500) || now - measured < 500) return false;
+    measured = now;
+    return true;
+  };
+}
+
 export function roomBounds(onSurface?: (surfaces: Surface[]) => void) {
   let measured: number[] | undefined;
   let room: Room | null = null;
@@ -8,7 +27,14 @@ export function roomBounds(onSurface?: (surfaces: Surface[]) => void) {
     // A finished scan may only have the textured GLB, including UVs. Its
     // triangles are measured surfaces, unlike the fallback photo depth grids.
     const model = active.Photo.group.children.find((child) => child.name === "mesh-lod");
-    const group = active.Photo.group.visible && model?.children.length ? model : active.Mesh.group;
+    // The Photo layer already resolves each anchor. Building the hidden grey
+    // mesh as well would allocate a second copy and its wireframe per chunk.
+    const anchors = active.Photo.group.userData.mesh as T.Group | undefined;
+    const group = active.Photo.group.visible
+      ? model?.children.length
+        ? model
+        : (anchors ?? active.Mesh.group)
+      : active.Mesh.group;
     // A replacement anchor or LOD has a new node even when the count is unchanged.
     const previous = measured;
     if (
@@ -25,7 +51,7 @@ export function roomBounds(onSurface?: (surfaces: Surface[]) => void) {
       const geometry = node.geometry as T.BufferGeometry;
       // Only the fallback keyframe depth grids carry photo UVs. Their noisy
       // depth must not fabricate room planes or alter the inferred floor.
-      if (group !== model && geometry.hasAttribute("uv")) return;
+      if (group !== model && (node.userData.depthGrid || geometry.hasAttribute("uv"))) return;
       if (!geometry.boundingBox) geometry.computeBoundingBox();
       if (geometry.boundingBox)
         box.union(geometry.boundingBox.clone().applyMatrix4(node.matrixWorld));

@@ -142,8 +142,11 @@ test("the live mesh shows the photo that sees it, and reads that photo's full fr
   await vi.waitFor(() => expect(stats.realFull).toBe("1"));
   expect(calls).toContain("1");
   expect(stats.photoLevel).toBe("coarse");
+  // Selecting a photo must not start moving the camera before the first draw.
+  expect(layer.group.userData.photoPainted).toBeUndefined();
   // Live surfaces may leave where a photo is drawn, and only there.
   drawVisible(layer.group);
+  expect(layer.group.userData.photoPainted).toBe(true);
   layer.frame?.(Infinity);
   expect(layer.shows?.(piece(0, 0, -2), "a", 9)).toBe(true);
   expect(layer.shows?.(piece(0, 0, 5), "a", 9)).toBe(false);

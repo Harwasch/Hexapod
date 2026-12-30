@@ -25,7 +25,7 @@ import { drawCamera } from "./draw/camera";
 import { frameBudget } from "./frameBudget";
 import { axes, flatCamera, fade, type Axis } from "./expert/optics";
 import { surface } from "./expert/measure";
-import { roomBounds } from "./expert/bounds";
+import { roomBounds, measurementDue } from "./expert/bounds";
 import { comparison, type Instant } from "./expert/comparison";
 import { gpuBytes, gpuCap } from "./gpuMemory";
 
@@ -158,6 +158,8 @@ export function stage(
   const watchers = new Set<() => void>();
   /** When a scan last sent something to draw. */
   let streamed = -Infinity;
+  const due = measurementDue();
+  let pendingBounds = false;
   /** Overlays drawn after the built-in layers (placeScenes/overlay.ts). */
   const extras = new Set<Layer>();
   function projectLive(refreshOnly: boolean) {
@@ -196,9 +198,10 @@ export function stage(
       const active = review ?? layersByName;
       for (const [name, l] of Object.entries(active)) {
         if (compare && name === "Photo") continue;
-        // mesh.frame skips hidden layers. Still resolve the current anchors for
-        // Photo and Agent cuts, including during a seek with Mesh switched off.
-        const resolveHidden = name === "Mesh" && cut && !l.group.visible;
+        // Only the simulator needs separate anchors for its wall cut. Photo
+        // has its own, including when inspecting a past instant.
+        const resolveHidden =
+          name === "Mesh" && cut && !active.Photo.group.visible && !l.group.visible;
         if (resolveHidden) l.group.visible = true;
         l.frame?.(name === "Live" ? time : head);
         if (resolveHidden) l.group.visible = false;
@@ -213,7 +216,14 @@ export function stage(
         else delete host.dataset.waking;
       }
 
-      if (cut) bounds();
+      const streaming = at === null && active.Photo.group.visible && now - streamed < QUIET_MS;
+      const painted = !!active.Photo.group.userData.photoPainted;
+      // Let the compositor spend its first live frames on the incoming photo.
+      const warming = phase === "pose" || phase === "coarse";
+      const awaiting = !painted && (streaming || warming);
+      host.toggleAttribute("data-awaiting-photo", awaiting);
+      pendingBounds = cut && !due(now, streaming, painted);
+      if (cut && !pendingBounds) bounds();
       cutaway.update(cut, camera.position, room);
       surfaces.group.visible = at === null && active.Photo.group.visible;
       surfaces.hide(state.at(head).shown.hidden);
@@ -237,6 +247,7 @@ export function stage(
           restore.forEach((reset) => reset());
         }
       } else renderer.render(scene, view);
+      if (awaiting && active.Photo.group.userData.photoPainted) invalidate();
       frames.forEach((update) => update());
       draw.painted();
       // Pending scans have no world position. Show their measured triangles
@@ -280,7 +291,8 @@ export function stage(
         used = gpuBytes(scene) + (compare?.bytes() ?? 0);
         host.dataset.gpuMb = String(Math.round(used / 2 ** 20));
         // Re-evaluate paused layers even if the pixel ratio stayed fixed.
-        if (wasOver !== gpuOver()) invalidate();
+        if (pendingBounds || host.hasAttribute("data-awaiting-photo") || wasOver !== gpuOver())
+          invalidate();
         if (budget.rest()) invalidate();
       }, 250);
       const drawn = Date.now();
@@ -358,7 +370,9 @@ export function stage(
     if (!review) liveSurface = rows;
   });
   function bounds() {
-    room = inferRoom(review ?? layersByName);
+    const next = inferRoom(review ?? layersByName);
+    if (room === next && host.dataset.floor !== undefined) return;
+    room = next;
     floor = room?.floor ?? grid.position.y;
     host.dataset.floor = floor.toFixed(2);
     if (room?.ceiling == null) delete host.dataset.ceiling;
@@ -571,6 +585,7 @@ export function stage(
     },
     // Transient previews never enter the replay journal.
     previewMesh(id: string, p: Chunk) {
+      streamed = performance.now();
       layersByName.Mesh.previewMesh?.(id, p);
       layersByName.Photo.previewMesh?.(id, p);
     },

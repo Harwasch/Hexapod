@@ -838,16 +838,36 @@ article h3 > svg {
 .scan-status[data-step="waiting"] {
   color: var(--mute);
 }
-/* Pulses only while data arrives; the reduced-motion rule above stops it. */
+/* A moving shadow rerasterizes the header and timeline on every live frame.
+   Scale and fade a separate ring without repainting either surface. */
 i.pulse {
+  position: relative;
+  box-shadow: none;
+}
+i.pulse::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: inherit;
+  pointer-events: none;
+  opacity: 0;
   animation: pulse 1.4s ease-out infinite;
 }
+/* The first pose can arrive well before the first mesh. Show the tile
+   immediately and keep the canvas at its final size through that handoff. */
+.room:has(.stage[data-awaiting-photo]) i.pulse::after,
+.room:has(.stage[data-awaiting-photo]) .camera-list article {
+  animation: none;
+}
 @keyframes pulse {
-  0% {
-    box-shadow: 0 0 0 0 var(--live);
+  from {
+    transform: scale(1);
+    opacity: 1;
   }
-  100% {
-    box-shadow: 0 0 0 7px transparent;
+  to {
+    transform: scale(2.75);
+    opacity: 0;
   }
 }
 .prices .price-row > button {
@@ -1155,6 +1175,14 @@ canvas[data-pressed]:focus-visible {
   backdrop-filter: blur(20px);
   box-shadow: var(--shadow);
 }
+/* The desktop header sits above the canvas. Avoid sampling the same
+   background for its buttons on every live video frame. */
+@media (min-width: 1001px) and (min-height: 501px) {
+  .room[data-sim="false"] .room-head .round {
+    backdrop-filter: none;
+    box-shadow: none;
+  }
+}
 .round,
 .room .scan {
   display: flex;
@@ -1366,9 +1394,8 @@ canvas[data-pressed]:focus-visible {
 .camera-list article[data-expanded="false"] {
   aspect-ratio: 5/3;
   border-radius: var(--radius);
-  overflow: hidden;
+  /* The preview already clips the video. Avoid nesting two rounded masks. */
   background: var(--raised);
-  isolation: isolate;
 }
 .camera-list article[data-expanded="false"] h3 {
   position: absolute;
@@ -1379,6 +1406,7 @@ canvas[data-pressed]:focus-visible {
   margin: 0;
   gap: 7px;
   padding: 24px 10px 10px;
+  border-radius: 0 0 var(--radius) var(--radius);
   background: linear-gradient(transparent, var(--shade));
   font-size: var(--type-small);
   text-shadow: 0 1px 4px var(--ground);
@@ -1479,7 +1507,7 @@ canvas[data-pressed]:focus-visible {
 .room[data-panel="timeline"] .stage {
   bottom: calc(55px + var(--lift, 0px));
 }
-.room:not([data-sim="true"]) .stage {
+.room:not([data-sim="true"]) .stage:not([data-awaiting-photo]) {
   transition: bottom 0.25s ease;
 }
 

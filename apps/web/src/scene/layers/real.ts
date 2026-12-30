@@ -441,6 +441,8 @@ function realWith(context: Context, past = false) {
         const { material } = skinned;
         const surface = new T.Mesh(part, material);
         surface.userData.pick = true;
+        // Splitting a fallback grid into projection cells drops its UVs.
+        if (geometry.hasAttribute("uv")) surface.userData.depthGrid = true;
         node.add(surface);
         const s = samples(part, node.matrix);
         part.computeBoundingSphere();
@@ -577,6 +579,8 @@ function realWith(context: Context, past = false) {
         };
         surface.onAfterRender = () => {
           if (!stats.photoAt && cell.chosen.length) stats.photoAt = String(Date.now());
+          if (cell.chosen.length && !group.userData.photoPainted)
+            group.userData.photoPainted = true;
         };
         cells.add(cell);
         owned.push({ cell, material, geometry: part });

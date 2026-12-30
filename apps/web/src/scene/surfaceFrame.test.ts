@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { sample } from "./cardFrame";
-import { roomBounds } from "./expert/bounds";
+import { roomBounds, measurementDue } from "./expert/bounds";
 import {
   BoxGeometry,
   Mesh,
@@ -63,6 +63,43 @@ it("uses metric positions from a packed scan without treating texture coordinate
     [3, 0, 1],
     [-2, 3, 1],
   ]);
+});
+
+it("gives the first live photo priority over framing, without starving a mesh-only scan", () => {
+  const due = measurementDue();
+  expect(due(0, false, false)).toBe(true); // stored place
+  expect(due(50, true, false)).toBe(false);
+  expect(due(1200, true, false)).toBe(false);
+  expect(due(1250, true, true)).toBe(true);
+  expect(due(1350, true, true)).toBe(false);
+  expect(due(1750, true, true)).toBe(true);
+  expect(due(1760, false, true)).toBe(true); // seek or final frame
+  expect(due(2000, true, false)).toBe(false);
+  expect(due(3500, true, false)).toBe(true);
+});
+
+it("measures Photo's own anchors without building the hidden wireframe or fitting depth grids", () => {
+  const photo = new Group();
+  const anchors = new Group();
+  photo.userData.mesh = anchors;
+  photo.add(anchors);
+  const anchor = new Mesh(new BoxGeometry(4, 2, 3).deleteAttribute("uv"));
+  anchor.userData.pick = true;
+  anchor.position.y = 1;
+  const depth = new Mesh(new BoxGeometry(80, 40, 30).deleteAttribute("uv"));
+  depth.userData.pick = true;
+  depth.userData.depthGrid = true;
+  anchors.add(new Group().add(anchor), new Group().add(depth));
+  let points: Vector3[] = [];
+  const infer = roomBounds((rows) => {
+    points = sample(rows);
+  });
+  const layers = { Photo: { group: photo }, Mesh: { group: new Group() } };
+  infer(layers);
+  expect(new Box3().setFromPoints(points).getSize(new Vector3()).toArray()).toEqual([4, 2, 3]);
+  photo.visible = false;
+  infer(layers);
+  expect(points).toHaveLength(0);
 });
 
 it("keeps the scan above a desk when the built model has no ceiling", () => {
