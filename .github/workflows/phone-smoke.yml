@@ -8,9 +8,9 @@ on:
         type: string
         default: ""
       check:
-        description: "upload = phone key smoke (writes a test upload); before/access = read-only release check; web = public pages; sim = robot physics of each place; models = every finished model downloads whole; requests = recent API requests, routes and statuses only; unfinished = what storage holds of unfinished uploads; guest = a visitor's scan at /scan in a real browser with a made-up camera (uses one of the day's visitor scans)"
+        description: "upload = phone key smoke (writes a test upload); before/access = read-only release check; web = public pages; sim = robot physics of each place; models = every finished model downloads whole; requests = recent API requests, routes and statuses only; unfinished = what storage holds of unfinished uploads; guest = a visitor's scan at /scan in a real browser with a made-up camera (uses one of the day's visitor scans); draw = the live services' Modal login reaches WorldVerse and its inbox (no GPU)"
         type: choice
-        options: [upload, before, access, web, sim, models, requests, unfinished, guest]
+        options: [upload, before, access, web, sim, models, requests, unfinished, guest, draw]
         default: upload
 
 permissions:
@@ -42,6 +42,15 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           BUCKET: ${{ vars.R2_BUCKET || 'twin-assets' }}
         run: python3 scripts/unfinished_uploads.py "$BUCKET"
+      # The same login scene_room.py stages on the live services as VISION_MODAL_TOKEN_*.
+      - name: WorldVerse within reach
+        if: inputs.check == 'draw'
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+        run: |
+          pip install --quiet "modal>=1,<2"
+          python3 scripts/draw_reach.py | tee -a "$GITHUB_STEP_SUMMARY"
       - name: A visitor's scan
         if: inputs.check == 'guest'
         run: |
@@ -66,7 +75,7 @@ jobs:
           retention-days: 3
           if-no-files-found: ignore
       - name: Phone upload, Ask and scope refusals
-        if: ${{ !contains(fromJSON('["requests","unfinished","guest"]'), inputs.check) }}
+        if: ${{ !contains(fromJSON('["requests","unfinished","guest","draw"]'), inputs.check) }}
         env:
           PHONE_API_TOKEN: ${{ secrets.PHONE_API_TOKEN }}
           API_WRITE_TOKEN: ${{ inputs.check != 'upload' && secrets.API_WRITE_TOKEN || '' }}
