@@ -12,7 +12,10 @@ protocol UnmeteredTransport: Sendable {
 
 struct DroneArchiveQueue {
   let transport: any UnmeteredTransport
-  let scene, sensor, scan: UUID
+  let scene: UUID
+  let sensor: UUID?
+  let scan: UUID
+  var registration: Data? = nil
 
   private struct Match: Encodable {
     let scanId, sensorId: UUID
@@ -72,9 +75,21 @@ struct DroneArchiveQueue {
       if state.uploadComplete { return }
     }
     try await check()
+    let assigned: UUID
+    if let sensor {
+      assigned = sensor
+    } else if let registration {
+      struct Reply: Decodable { let sensorId: UUID }
+      let data = try await transport.api(
+        "POST", path: "scenes/" + scene.uuidString + "/drone", body: registration)
+      assigned = try decoder.decode(Reply.self, from: data).sensorId
+      try await check()
+    } else {
+      throw UploadError.invalidState
+    }
     let reply = try await transport.api(
       "POST", path: "scenes/" + scene.uuidString + "/drone/match",
-      body: json.encode(Match(scanId: scan, sensorId: sensor, clips: proofs)))
+      body: json.encode(Match(scanId: scan, sensorId: assigned, clips: proofs)))
     let matched = try decoder.decode(Matched.self, from: reply)
     guard matched.clips == checked else { throw DroneImportError.unmatched }
     let capture = matched.captureId.uuidString

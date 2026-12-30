@@ -2,6 +2,7 @@
   import CoreImage
   import DroneKit
   import Foundation
+  import ImageIO
   import Synchronization
   import VideoToolbox
 
