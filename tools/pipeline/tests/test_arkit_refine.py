@@ -235,3 +235,28 @@ def test_short_baseline_gauge_cpu(tmp_path: Path, lens: bool, seed: int) -> None
         timeout=180,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+@pytest.mark.parametrize("walked", [False, True])
+def test_a_scan_made_on_the_spot_stays_level(walked: bool) -> None:
+    """The solve can turn the whole room while a hand's width of positions hardly notices."""
+    rng = np.random.default_rng(1)
+
+    def turn(vector: Any) -> Any:
+        size = np.linalg.norm(vector)
+        x, y, z = vector / size
+        k = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+        return np.eye(3) + np.sin(size) * k + (1 - np.cos(size)) * k @ k
+
+    reach = 2.0 if walked else 0.12
+    phone = rng.uniform(-reach, reach, (60, 3))
+    facing = np.array([turn(np.array([0.2, 0.1 * n, 0.01])) for n in range(1, 61)])
+    room = turn(np.radians(4.5) * np.array([0.8, 0.5, 0.3]) / np.linalg.norm([0.8, 0.5, 0.3]))
+    # A walk's positions turn with the room; the spot's stay where the phone said.
+    centres = (phone @ room if walked else phone) + rng.normal(0, 0.003, phone.shape)
+    turns = np.array([turn(rng.normal(0, 0.005, 3)) @ r @ room for r in facing])
+    scale, rotation, _ = arkit_refine.settle(centres, turns, phone, facing)
+    assert arkit_refine.angle(rotation @ room.T) < 0.4
+    assert scale == pytest.approx(1, abs=0.01)
+    _, by_position, _ = arkit_refine.align(centres, phone)
+    assert (arkit_refine.angle(by_position @ room.T) < 0.4) is walked

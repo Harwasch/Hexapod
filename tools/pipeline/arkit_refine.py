@@ -34,6 +34,8 @@ MAX_SCALE_DELTA = 0.015
 MAX_DROPPED = 0.1
 SCALE_REASON = f"Sim3 scale differs from ARKit by >={MAX_SCALE_DELTA:.1%}"
 POSITION_PRIOR_SIGMA_M = 0.03
+#: How far (radians) one photo's heading may differ from the phone's; about 1 degree.
+TURN_SIGMA = 0.0175
 # pycolmap 4.2's 95% chi-square threshold for a 3D whitened position residual.
 POSITION_PRIOR_LOSS_SCALE = float(np.sqrt(7.815))
 
@@ -70,6 +72,23 @@ def align(source: F64, target: F64) -> tuple[float, F64, F64]:
     scale = float(np.sum(values * signs) / np.sum(a * a))
     translation = target.mean(0) - scale * rotation @ source.mean(0)
     return scale, rotation, translation
+
+
+def settle(
+    centres: F64, turns: F64, phone_centres: F64, phone_turns: F64
+) -> tuple[float, F64, F64]:
+    """`align` that also lays the cameras' headings on the phone's; turns are world to camera.
+
+    Positions a hand's width apart do not hold a room level: a scan made by turning on the
+    spot came out tilted by 4 degrees, and was refused for it or left standing askew."""
+    align(centres, phone_centres)
+    a, b = centres - centres.mean(0), phone_centres - phone_centres.mean(0)
+    pull = b.T @ a / POSITION_PRIOR_SIGMA_M**2
+    pull += np.einsum("nki,nkj->ij", phone_turns, turns) / TURN_SIGMA**2
+    u, _, vt = np.linalg.svd(pull)
+    rotation = (u * [1.0, 1.0, np.linalg.det(u @ vt)]) @ vt
+    scale = float(np.sum(b * (a @ rotation.T)) / np.sum(a * a))
+    return scale, rotation, phone_centres.mean(0) - scale * rotation @ centres.mean(0)
 
 
 def stats(values: F64) -> dict[str, float]:
@@ -401,7 +420,11 @@ def refine(
         raise ValueError("refinement lost ARKit frames")
     source_centres = np.array([model.images[i].projection_center() for i in ids])
     target_centres = np.array([original.images[i].projection_center() for i in ids])
-    scale, rotation, translation = align(source_centres, target_centres)
+    headings = [
+        np.array([m.images[i].cam_from_world().rotation.matrix() for i in ids])
+        for m in (model, original)
+    ]
+    scale, rotation, translation = settle(source_centres, headings[0], target_centres, headings[1])
     report["sim3"] = {
         "scale": scale,
         "rotation": rotation.tolist(),
