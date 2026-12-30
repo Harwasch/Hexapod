@@ -100,6 +100,10 @@ private func runHome(_ id: Int, _ path: String, _ limit: Int) async throws {
     var errors = [Double]()
     var worst = 0.0
     var confident = 0
+    if let door = world.doorway, id != 3 {
+      #expect(frames.contains { $0.video.body.position.z < door.z - 1.5 })
+    }
+    var seenLock = false
     var lost = false
     var regained = false
     var rss = residentKB()
@@ -122,7 +126,9 @@ private func runHome(_ id: Int, _ path: String, _ limit: Int) async throws {
         worst = max(worst, e)
         confident += 1
       }
-      if elapsed >= 3.1 && elapsed <= 3.6 && result.state == .lost { lost = true }
+      if elapsed < 3.1 && result.state == .locked { seenLock = true }
+      if seenLock && elapsed >= 3.1 && elapsed <= 3.6 && result.state == .lost { lost = true }
+      if (3.6..<3.9).contains(elapsed) { #expect(result.state == .lost && result.body == nil) }
       if lost && elapsed >= 3.9 && result.state == .locked { regained = true }
       lastError = e
       rows +=
@@ -135,7 +141,8 @@ private func runHome(_ id: Int, _ path: String, _ limit: Int) async throws {
     let log = FlightLog()
     print(
       "home", id, flight, frames.count, "poses", errors.count, "confident", confident, "worst",
-      worst, "return", lastError, "people", sensor.people)
+      worst, "return", lastError, "people", sensor.people, "median/p95",
+      log.percentile(errors, 0.5), log.percentile(errors, 0.95))
     if limit == .max {
       #expect(lost && regained)
       #expect(log.percentile(errors, 0.5) < 0.05)

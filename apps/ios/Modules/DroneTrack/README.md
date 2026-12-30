@@ -39,7 +39,16 @@ when pictures stop entirely. This actor runs only when called.
   fixed landmarks from nearby views. It refines three poses and shared
   depths in a sliding window. The immutable spin supplies metric scale and
   closes loops. Unanchored motion spends a bounded drift allowance. Re-lock
-  requires registration against the spin again.
+  after a gap requires registration against the spin again.
+- With fresh body speeds and attitude, a bounded motion prior predicts
+  where to search even across a visual loss. It uses changes in heading,
+  a nominal 80 ms video lag relative to telemetry, and the rotating mount.
+  Visual hovers estimate zero-speed and height offsets. Pairs of spin
+  registrations constrain the speed scale. Large jumps or disagreement
+  discard the prior or veto a candidate. A prior alone cannot produce a
+  pose. When only short-baseline epipolar matches survive, rotation is
+  refined against the image pair and translation depends on the speed
+  integral. These estimates are always weak and cannot publish depth.
 - Velocity, altitude and gimbal are optional. Arrival age, physical bounds
   and visual consistency gate their use. The drone's yaw is never world yaw.
 - Depth is sparse. A patch must have texture, a unique peak along its
@@ -71,6 +80,33 @@ each home. It includes luma noise, quantisation, block offsets, exposure changes
 depth retrieval. They exclude rendering and spin indexing. CSV rows include
 all losses, with missing estimates written as NaN. Score positions directly in
 world metres without fitting a transform to the answer.
+
+### Whole-home flights
+
+Set `LONG_OUT` to an existing directory and use `--filter longFlights` with
+the command above. Optional `HOMES=16` selects homes 1 and 6. `LIMIT` runs
+a diagnostic prefix and skips full-route scoring. Leave it unset for tests.
+On Linux, put `taskset -c <available CPU>` before `swift` for one-core timing.
+
+Each route uses SimulatedDrone dynamics, the explorer's initial sweep, then
+alternating waypoint passes at up to 0.5 m/s with a varying gimbal. FlightGuard
+gets exact geometry and truth so the aircraft completes the same route even
+if localization fails. The tracker only gets the initial spin, pictures and
+biased telemetry. This is a replay test. It does not measure autonomous
+coverage, avoidance of people or landing under tracker control.
+
+Four routes cross open doorways. Home 3's panel stays shut. Home 6 climbs
+over stairs and repeats on three batteries with a single tracker. Home 7
+is a separate yard. The 9 cm forward camera samples delayed exposures at
+10 Hz, with a frozen interval, moving people in the video, block artefacts,
+noise, brightness changes and 0.4% focal error. CSV files pair each body
+estimate with the exposure-time position. Report availability separately
+from errors over returned poses. Return error uses the final airborne
+sample before descent. RSS includes the test process and simulator, sampled
+every 50 frames. The sliding window retains at most twelve observations in
+addition to the spin and current tracking pair.
+
+### Recorded pictures
 
 The optional real replay uses J. Sturm et al.,
 [TUM RGB-D Benchmark](https://cvg.cit.tum.de/data/datasets/rgbd-dataset),
