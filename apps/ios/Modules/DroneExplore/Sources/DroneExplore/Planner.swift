@@ -24,7 +24,7 @@ struct Routes {
     self.box = box
     self.start = start
     anchor = home
-    guard map.fits(start, box) else { return }
+    guard map.fits(start, box, checkBelow: false) else { return }
     let offset = ((start - home) / Self.spacing).rounded(.toNearestOrAwayFromZero)
     let first = Key(Int32(offset.x), Int32(offset.y), Int32(offset.z))
     var seen = Set<Key>()

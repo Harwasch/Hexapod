@@ -27,6 +27,7 @@ public actor DroneExplorer: DroneExploring {
   private var aligned = false
   private var returning = false, landing = false
   private var rescanUntil = 0.0
+  private var retracing = false
   private var started: Double?
   private var lastTime = -Double.infinity
   private var lastTelemetry = -Double.infinity
@@ -78,6 +79,7 @@ public actor DroneExplorer: DroneExploring {
     returning = false
     landing = false
     rescanUntil = 0
+    retracing = false
     started = nil
     path = []
     target = nil
@@ -226,7 +228,7 @@ public actor DroneExplorer: DroneExploring {
     }
 
     if now < rescanUntil {
-      let tilt = (p - home).length < 0.20 ? -1.45 : -0.12
+      let tilt = (p - home).length < 0.20 || !map.fits(p, box) ? -1.45 : -0.12
       return .init(phase: .turn, turn: 0.9, gimbalPitch: tilt)
     }
     if path.isEmpty || !map.clear(p, path[0], box) {
@@ -235,7 +237,11 @@ public actor DroneExplorer: DroneExploring {
       if back.isEmpty {
         // A newly occupied threshold can split the map. Move only as far as
         // verified clearance permits, then rescan from the nearer shore.
-        headHome()
+        if !returning {
+          retracing = true
+          target = nil
+          path = []
+        }
         let nearest = routes.nodes.map { routes.point($0) }.min {
           ($0 - home).length < ($1 - home).length
         }
@@ -243,6 +249,7 @@ public actor DroneExplorer: DroneExploring {
           back = routes.path(to: nearest)
         }
         if back.isEmpty && now - sinceProgress > 7 {
+          headHome()
           let pads = routes.nodes.map { routes.point($0) }.filter { map.canLand($0, box) }
           if let pad = pads.min(by: { ($0 - home).length < ($1 - home).length }) {
             back = routes.path(to: pad)
@@ -253,6 +260,8 @@ public actor DroneExplorer: DroneExploring {
           rescanUntil = now + 0.5
           return .init(phase: .turn, turn: 0.9, gimbalPitch: -0.12)
         }
+      } else {
+        retracing = false
       }
       var distance = 0.0
       var last = p
@@ -262,14 +271,14 @@ public actor DroneExplorer: DroneExploring {
       }
       returnSeconds = distance / 0.22 + Double(back.count) * 2 + 12
       if remaining < returnSeconds + 50 { headHome() }
-      if !returning {
+      if !returning && !retracing {
         if let next = routes.best(survey: survey, visited: visited) {
           target = next
           path = routes.path(to: next.position)
         }
         if path.isEmpty { headHome() }
       }
-      if returning { path = back }
+      if returning || retracing { path = back }
       closest = .infinity
     }
     guard let node = path.first else { return hover }
