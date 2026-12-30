@@ -119,4 +119,7 @@ import Testing
   #expect(map.clear(a, b, h))
   map.mark(Key(Point(0, 0.46, 0)), solid: true)
   #expect(!map.clear(a, b, h))
+  let above = Point(0, 1.5, 0)
+  #expect(!map.clear(a, above, h))
+  #expect(map.clear(above, b, h))
 }

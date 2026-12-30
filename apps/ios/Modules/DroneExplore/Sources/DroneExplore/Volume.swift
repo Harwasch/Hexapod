@@ -112,22 +112,24 @@ struct Volume: FreeSpace {
 
   // A forced LAND can interrupt any segment. Also avoid flying directly
   // above furniture or steps even when there is clearance at cruise height.
-  private func hazardBelow(_ lo: Key, _ hi: Key) -> Bool {
+  private func hazardBelow(_ lo: Key, _ hi: Key, leaving: (Key, Key)? = nil) -> Bool {
     let bottom = Key(Point(0, space.floor, 0)).y + 2
     guard bottom < lo.y else { return false }
     if lo.y - bottom > 128 { return true }
     for x in lo.x...hi.x {
       for z in lo.z...hi.z {
+        if let (a, b) = leaving, x >= a.x, x <= b.x, z >= a.z, z <= b.z { continue }
         for y in bottom..<lo.y where state(Key(x, y, z)) == .solid { return true }
       }
     }
     return false
   }
 
-  func fits(_ p: Point, _ h: Point) -> Bool {
+  func fits(_ p: Point, _ h: Point, checkBelow: Bool = true) -> Bool {
     let lo = Key(p - h)
     let hi = Key(p + h)
-    guard !exhausted, p.y - h.y > space.floor, p.y + h.y < space.ceiling, !hazardBelow(lo, hi)
+    guard !exhausted, p.y - h.y > space.floor, p.y + h.y < space.ceiling,
+      !checkBelow || !hazardBelow(lo, hi)
     else { return false }
     for x in lo.x...hi.x {
       for z in lo.z...hi.z {
@@ -154,7 +156,9 @@ struct Volume: FreeSpace {
       if (!lift && l.y <= space.floor) || r.y >= space.ceiling { return d }
       let lo = Key(l)
       let hi = Key(r)
-      if !lift && hazardBelow(lo, hi) { return d }
+      // If a new obstacle appears below us, retain the ability to turn
+      // and leave. Never add another obstructed column to the footprint.
+      if !lift && hazardBelow(lo, hi, leaving: (Key(p - h), Key(p + h))) { return d }
       for x in lo.x...hi.x {
         for z in lo.z...hi.z {
           for y in lo.y...hi.y where !open(Key(x, y, z), lifting: lift) { return d }
@@ -167,6 +171,7 @@ struct Volume: FreeSpace {
 
   func clear(_ a: Point, _ b: Point, _ h: Point) -> Bool {
     let d = (b - a).length
+    guard fits(b, h) else { return false }
     if d < 1e-7 { return fits(a, h) }
     return freeTravel(from: a, along: (b - a) / d, halfExtents: h, limit: d) == d
   }
