@@ -98,7 +98,7 @@ test("the store draws one scene, keeps a choice until the next scan, and goes ba
   expect(ids()).toEqual(["mesh:s-a:1", "kf:s-b:9"]);
   expect(state.at(Infinity).all).toHaveLength(3);
   // Lined up since: everything is drawn.
-  state.load({ ...snapshot, scans: scans.map((s) => ({ ...s, placement: "locked" })) as Scan[] });
+  state.load({ ...snapshot, scans: scans.map((s) => ({ ...s, placement: "locked" })) });
   expect(ids()).toHaveLength(3);
   // The next scan is shown even after a choice made before it.
   const next = scan("d", 9, { ...apart, sceneGroup: "next", stoppedAt: null });
