@@ -31,6 +31,8 @@ import fill_depth
 
 F64 = npt.NDArray[np.float64]
 Pairs = list[tuple[int, int]]
+#: When (s, on the log's clock), the turn and the shift of the world there.
+Changes = list[tuple[float, F64, F64]]
 
 #: Cameras this near and facing alike see the same surfaces.
 FAR_M, FACING = 1.5, 0.6
@@ -96,7 +98,7 @@ def look(record: Mapping[str, Any], depth: npt.NDArray[Any], sure: npt.NDArray[A
 def _spread(pairs: npt.NDArray[np.int64], most: int) -> npt.NDArray[np.int64]:
     if len(pairs) <= most:
         return pairs
-    return pairs[np.unique(np.linspace(0, len(pairs) - 1, most).astype(int))]
+    return np.asarray(pairs[np.unique(np.linspace(0, len(pairs) - 1, most).astype(int))])
 
 
 def _pairs(centres: F64, turns: F64, times: F64) -> tuple[Pairs, Pairs]:
@@ -275,22 +277,25 @@ def _apart(looks: Sequence[Look], turns: F64, centres: F64, pairs: Pairs) -> dic
     }
 
 
-def correct(
+def find(
     records: Sequence[Mapping[str, Any]],
     lidar: Mapping[str, npt.NDArray[Any]],
     names: Sequence[str],
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """`records` (a frame log, normally tracked) with their `transform` put right.
+) -> tuple[Changes, dict[str, Any]]:
+    """What `carry` needs to put right the `transform` of `records`, a frame log.
 
     `lidar[f"{name}.depth"]` and `.confidence` are the planes of the frame called `name`.
-    The first frame that has LiDAR keeps its place and heading. Returns the records, changed
-    or not, and a report whose `reason` says why not.
+    The first frame that has LiDAR keeps its place and heading. No changes when the path is
+    left alone; then the report's `reason` says why.
     """
-    records = [dict(r) for r in records]
     report: dict[str, Any] = {"corrected": False, "reason": None}
-    seen = [i for i, name in enumerate(names) if f"{name}.depth" in lidar]
+    seen = [
+        i
+        for i, (row, name) in enumerate(zip(records, names, strict=True))
+        if f"{name}.depth" in lidar and row.get("trackingState", "normal") == "normal"
+    ]
     if len(seen) < MIN_FRAMES:
-        return records, {**report, "reason": "too few frames with LiDAR"}
+        return [], {**report, "reason": "too few frames with LiDAR"}
     looks = [
         look(records[i], lidar[f"{names[i]}.depth"], lidar[f"{names[i]}.confidence"]) for i in seen
     ]
@@ -326,20 +331,30 @@ def correct(
         after=after,
     )
     if after["pairs"] < MIN_PAIRS:
-        return records, {**report, "reason": "too few pairs of frames see the same surfaces"}
+        return [], {**report, "reason": "too few pairs of frames see the same surfaces"}
     if after["medianM"] > BETTER * before["medianM"] or after["within2cm"] < before["within2cm"]:
-        return records, {**report, "reason": "the phone's own path fits its LiDAR as well"}
+        return [], {**report, "reason": "the phone's own path fits its LiDAR as well"}
     changes = []
     for k in range(len(seen)):
         turn = new_turns[k].T @ turns[k]
         changes.append((times[k], turn, new_centres[k] - turn @ centres[k]))
-    return carry(records, changes), {**report, "corrected": True}
+    return changes, {**report, "corrected": True}
 
 
-def carry(
-    records: Sequence[Mapping[str, Any]], changes: Sequence[tuple[float, F64, F64]]
-) -> list[dict[str, Any]]:
-    """`records` moved by `changes` (time, world turn, world shift), blended in between."""
+def correct(
+    records: Sequence[Mapping[str, Any]],
+    lidar: Mapping[str, npt.NDArray[Any]],
+    names: Sequence[str],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """`records` with their `transform` put right, or as they are, and `find`'s report."""
+    changes, report = find(records, lidar, names)
+    return carry(records, changes), report
+
+
+def carry(records: Sequence[Mapping[str, Any]], changes: Changes) -> list[dict[str, Any]]:
+    """`records` moved by `changes`, blended in between; as they are when there are none."""
+    if not changes:
+        return [dict(r) for r in records]
     times = np.array([t for t, _, _ in changes])
     out = []
     for record in records:

@@ -71,7 +71,6 @@ def test_a_path_short_by_parts_is_put_right(short: tuple[float, float]) -> None:
     fixed, report = true_path.correct(records, lidar, [str(n) for n in range(FRAMES)])
 
     off = np.linalg.norm(centres(fixed) - true, axis=1)
-    print(report, wrong.max(), off.max(), np.median(off))
     assert report["corrected"], report
     assert np.median(off) < 0.015 and off.max() < 0.04 < wrong.max()
 
@@ -79,7 +78,6 @@ def test_a_path_short_by_parts_is_put_right(short: tuple[float, float]) -> None:
 def test_a_good_path_stays_as_it_is() -> None:
     records, lidar, _ = walk(halves(1.0, 1.0))
     fixed, report = true_path.correct(records, lidar, [str(n) for n in range(FRAMES)])
-    print(report)
     assert not report["corrected"] and fixed == records
 
 
@@ -93,6 +91,5 @@ def test_frames_between_the_measured_ones_move_with_them() -> None:
     records, lidar, true = walk(halves(0.7, 0.9))
     names = [str(n) if n % 2 == 0 or n == FRAMES - 1 else "none" for n in range(FRAMES)]
     fixed, report = true_path.correct(records, lidar, names)
-    print(report)
     assert report["corrected"]
     assert np.linalg.norm(centres(fixed) - true, axis=1).max() < 0.05

@@ -28,6 +28,8 @@ stages:
       min_turn_deg: 5.0
       # Every LiDAR frame, not only those of the kept photos, for the quick build.
       lidar_between: true
+      # The phone's path put right part by part from its LiDAR, before anything uses it.
+      true_path: true
       threads: 8
     gpu:
       # Decoding a 4K movie took the worker's own small machine two minutes. This one
