@@ -295,3 +295,16 @@ private struct Generator {
   }
   #expect(moves > 300 && closures == 700)
 }
+
+@Test func missionInvalidPressCannotBeResurrectedAfterFreshTelemetry() throws {
+  var f = Fixture()
+  f.prime()
+  _ = f.step(0)
+  let base = try required(f.core.mission)
+  let draft = base.proposingAddition(rectangle("more", x: -15...15))
+  let shown = try required(f.core.previewMission(draft, at: 1.05))
+  #expect(f.core.confirmByPersonPress(shown, current: draft, using: testControls, at: 1.6) == nil)
+  _ = f.step(0.65)
+  #expect(f.core.confirmByPersonPress(shown, current: draft, using: testControls, at: 1.7) == nil)
+  #expect(f.core.mission == base)
+}
