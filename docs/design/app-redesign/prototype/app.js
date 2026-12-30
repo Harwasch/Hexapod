@@ -1958,7 +1958,9 @@ function placeMenu() {
       row("share", "Share", "share") +
       "<hr>" +
       row("walls", "Walls", "walls", walls) +
-      row("mouse", "Mouse controls", "mouse") +
+      (phone.matches || matchMedia("(pointer: coarse)").matches
+        ? ""
+        : row("mouse", "Mouse controls", "mouse")) +
       row("scans", "Scans", "scan") +
       "<hr>" +
       row("rename", "Rename", "rename") +
