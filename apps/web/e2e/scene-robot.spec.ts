@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { expectSceneSelect } from "./sceneSelect";
 
 /**
  * The Simulator's robot card: pick a robot, tap a start and a goal on the model, Run, and read
@@ -132,12 +133,15 @@ test("a robot drives to a tapped goal and reports how it went", async ({ page })
   await expect(card).toBeVisible({ timeout: 20_000 });
   await expect(card.getByText("Simulated")).toBeVisible();
   await expect(card.getByRole("radio", { name: /Pick up/ })).toBeDisabled();
+  const chooser = card.getByRole("combobox", { name: "Robot" });
+  await expectSceneSelect(chooser);
   const run = card.getByRole("button", { name: "Run" });
   await expect(run).toBeDisabled();
 
   await chooseSpots(page);
   await expect(run).toBeEnabled();
   await run.click();
+  await expect(chooser).toBeDisabled();
   // Three tries at real speed are 38 s at best, and 72 s measured with five browsers drawing in
   // software on four cores.
   const result = card.getByLabel("Result");

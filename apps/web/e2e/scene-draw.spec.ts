@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import type { components } from "@twin/contracts";
 import { place, progress } from "./clarityFixture";
+import { expectSceneSelect } from "./sceneSelect";
 
 type Job = components["schemas"]["DrawJob"];
 type Request = components["schemas"]["DrawRequest"];
@@ -169,7 +170,10 @@ for (const [width, height] of [
     await button("Back to 3D").click();
     await button("WorldVerse").click();
     await expect(button("Atlas 1")).toHaveCount(0);
-    await page.getByRole("combobox", { name: "Hidden camera" }).selectOption(sensor.id);
+    const camera = page.getByRole("combobox", { name: "Hidden camera" });
+    await expectSceneSelect(camera);
+    await camera.selectOption(sensor.id);
+    await expectSceneSelect(camera);
     await button("Draw this view").click();
     await expect(page.getByRole("slider", { name: "Real photo / WorldVerse" })).toBeVisible();
     expect(requests[1]).toMatchObject({ hiddenSensorId: sensor.id, model: "worldverse" });

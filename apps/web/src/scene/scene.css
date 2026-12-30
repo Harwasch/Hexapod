@@ -31,6 +31,32 @@ a {
   border-radius: var(--radius);
   padding: 9px 12px;
 }
+/* Keep the native picker without Safari's square button behind the field. */
+:where(.robot-card, .tool-body, .line-menu, .draw-sensor) select {
+  -webkit-appearance: none;
+  appearance: none;
+  --arrow-inset: 11px;
+  padding-right: 32px;
+  background-image:
+    linear-gradient(45deg, transparent 38%, var(--mute) 40% 60%, transparent 62%),
+    linear-gradient(-45deg, transparent 38%, var(--mute) 40% 60%, transparent 62%);
+  background-size: 6px 6px;
+  background-position:
+    right calc(var(--arrow-inset) + 6px) center,
+    right var(--arrow-inset) center;
+  background-repeat: no-repeat;
+}
+/* Preserve the measured native heights where the layout lets the picker
+   size itself. Draw and the Expert rows already set their own heights. */
+:is(.robot-card, .line-menu) select {
+  min-height: 39px;
+}
+/* WebKit adds eight pixels to the native field. */
+@supports (-webkit-hyphens: auto) {
+  :is(.robot-card, .line-menu) select {
+    min-height: 47px;
+  }
+}
 button:hover,
 a:hover {
   color: var(--ink);
@@ -967,12 +993,16 @@ i.pulse::after {
 }
 .robot-card select {
   width: 100%;
-  padding: 8px 10px;
+  padding-block: 8px;
+  padding-left: 10px;
   font: inherit;
   color: var(--ink);
-  background: var(--ground);
+  background-color: var(--ground);
   border: 1px solid var(--line);
   border-radius: var(--radius);
+}
+.robot-card select:disabled {
+  opacity: 0.55;
 }
 .robot-jobs,
 .robot-spots {

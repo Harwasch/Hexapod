@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { expectSceneSelect } from "./sceneSelect";
 import { days } from "./lineFixture";
 
 test("Expert shares the stage, alerts and scan history, and keys leave input alone", async ({
@@ -42,12 +43,14 @@ test("Expert shares the stage, alerts and scan history, and keys leave input alo
   await page.keyboard.press("a");
   const scan = dock.getByRole("combobox", { name: "Scan date" });
   await expect(page.getByRole("button", { name: "Show scan" }).locator("svg")).toBeVisible();
+  await expectSceneSelect(scan);
   await scan.selectOption(scans[0]!.id);
   await expect(stage).toHaveAttribute("data-at", String(Date.parse(scans[0]!.stoppedAt)));
   await expect(scan.locator("option:checked")).toHaveText(/, \d\d:\d\d$/);
   await expect(dock.getByRole("button", { name: "Delete scan" })).toBeVisible();
   await dock.getByRole("button", { name: "Move scan" }).click();
   await expect(dock.getByLabel("Destination")).toBeVisible();
+  await expectSceneSelect(dock.getByLabel("Destination"));
   await dock.getByRole("button", { name: "Cancel" }).click();
   await scan.blur();
   await page.keyboard.press("t");
@@ -171,6 +174,8 @@ test("Compare reuses one history read, moves both marks and restores the previou
   await expect(page.getByLabel("Split", { exact: true })).toHaveValue("49");
   await page.getByLabel("Split", { exact: true }).fill("20");
   await expect(handle).toHaveValue("20");
+  await expectSceneSelect(page.getByLabel("Left date"));
+  await expectSceneSelect(page.getByLabel("Right date"));
   await page.getByLabel("Left date").selectOption(at);
   await page.getByLabel("Right date").selectOption(String(Date.parse(scans[0]!.stoppedAt)));
   await expect(canvas).toHaveAttribute("data-compare", "ready");

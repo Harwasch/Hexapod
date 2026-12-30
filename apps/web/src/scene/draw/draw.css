@@ -60,7 +60,7 @@ main:has(.stage canvas[inert]) .reset {
   color: inherit;
   font: inherit;
   font-size: var(--type-small);
-  background: var(--raised);
+  background-color: var(--raised);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   padding-left: 36px;
@@ -71,7 +71,7 @@ main:has(.stage canvas[inert]) .reset {
   color: var(--ink);
 }
 .draw-sensor[data-active="true"] select {
-  background: var(--line);
+  background-color: var(--line);
   border-color: var(--ink);
 }
 .draw-history {
@@ -187,10 +187,14 @@ main:has(.stage canvas[inert]) .reset {
     flex-basis: 100%;
     justify-content: safe center;
   }
+  .draw-sensor svg {
+    left: 5px;
+    width: 18px;
+  }
   .draw-sensor select {
-    appearance: none;
+    --arrow-inset: 4px;
     width: 44px;
-    padding: 0;
+    padding: 0 16px 0 24px;
     color: transparent;
   }
   .draw-sensor option {
