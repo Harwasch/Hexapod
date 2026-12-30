@@ -210,8 +210,23 @@ export default function RoomView({
     online && !history && !simulator && busy ? phaseOf(job) : null,
     job ? fractionOf(job) : null,
   );
-  const scan = !first && !simulator && !history && owner && (
-    <AddDevice {...add} more={busy} onOpen={close} />
+  const status = (
+    <ScanStatus
+      online={online}
+      history={history}
+      recording={recording}
+      arriving={arriving}
+      empty={empty}
+      progress={progress}
+    />
+  );
+  const canScan = !first && !simulator && !history && owner;
+  const more = canScan && online && busy;
+  const scan = canScan && (
+    <div className="scan-action" data-progress={more || undefined}>
+      {more && status}
+      <AddDevice {...add} more={more} onOpen={close} />
+    </div>
   );
   const controls = !(first && mobile) && (
     <ViewSwitch
@@ -343,14 +358,7 @@ export default function RoomView({
             resume={() => open("draw")}
           />
         )}
-        <ScanStatus
-          online={online}
-          history={history}
-          recording={recording}
-          arriving={arriving}
-          empty={empty}
-          progress={progress}
-        />
+        {!more && status}
         {model.status === "Offline" ? (
           <Offline onRetry={() => location.reload()} />
         ) : (

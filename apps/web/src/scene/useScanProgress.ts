@@ -7,7 +7,7 @@ export const PROGRESS_POLL_MS = 2000;
 const RETRY_MS = 5000;
 
 /**
- * The stopped scan's progress, read every 2 s while a build or a Make it better job runs and
+ * The stopped scan's progress, read every 2 s while a build or an improvement runs and
  * not at all once both are ready or failed. `refresh` starts it again (after a new job).
  * `null` while unknown, and for good where the API has no progress route (404).
  */

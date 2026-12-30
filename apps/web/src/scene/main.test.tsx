@@ -695,6 +695,8 @@ test("after Stop the status follows the build, then Improve starts one priced jo
     if (url.endsWith("/scans/a/progress")) return json(progress);
     if (/browser-camera|pairing/.test(url))
       return Promise.resolve(new Response(null, { status: 404 }));
+    if (url.endsWith("/scans/a/improve-options") && posts.length)
+      return Promise.resolve(new Response(null, { status: 404 }));
     if (url.endsWith("/scans/a/improve-options"))
       return json({
         options: [
@@ -746,7 +748,7 @@ test("after Stop the status follows the build, then Improve starts one priced jo
   fireEvent.click(within(panel).getByRole("button", { name: "4 m" }));
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0]!.body).toEqual({ option: "area", focus: { center: [1, 0.5, -2], radiusM: 4 } });
-  // The bar now follows the Improve job; its button waits for it.
+  // The status now follows the Improve job; its button waits for it.
   expect(await screen.findByRole("status", { name: "Aligning photos" })).toBeVisible();
   expect(screen.queryByRole("button", { name: /Improve/ })).toBeNull();
   progress = { ...job("ready"), improve: { ...job("failed"), failedStep: "texturing" } };
@@ -754,6 +756,10 @@ test("after Stop the status follows the build, then Improve starts one priced jo
   expect(screen.getByRole("status")).toHaveTextContent("Texturing failed");
   fireEvent.click(screen.getByRole("button", { name: "Place menu" }));
   expect(screen.getByRole("button", { name: /Improve/ })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Improve" }));
+  expect(screen.getByRole("switch", { name: "Keep improving" })).toBeVisible();
+  await waitFor(() => expect(document.querySelector(".prices-busy")).toBeNull());
+  expect(screen.queryByRole("button", { name: /Improve an area/ })).toBeNull();
 });
 
 test("an API without the progress route shows no bar and stops asking", async () => {

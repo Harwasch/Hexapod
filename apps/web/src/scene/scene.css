@@ -729,7 +729,26 @@ article h3 > svg {
   color: var(--mute);
 }
 
-/* The scan's one status line: Live, Waiting for phone, or its build's steps. */
+/* Keep the action beside the reading while a scan builds. */
+.scan-action {
+  display: contents;
+}
+.scan-action[data-progress] {
+  display: flex;
+  position: fixed;
+  top: calc(var(--top) + 54px);
+  left: 50%;
+  transform: translateX(-50%);
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+.room .scan-action .scan-status {
+  position: relative;
+  inset: auto;
+  transform: none;
+  height: 44px;
+}
 .scan-status {
   position: absolute;
   z-index: 4;
@@ -1150,7 +1169,13 @@ canvas[data-pressed]:focus-visible {
   border-top: 1px solid var(--veil);
   margin: 8px 0;
 }
-.room-menu :is(.menu-body > button, .after-stop > button, .legal-links a) {
+.room-menu
+  :is(
+    .menu-body > button,
+    .menu-body > [role="group"] > button,
+    .after-stop > button,
+    .legal-links a
+  ) {
   width: 100%;
   min-height: 46px;
   gap: 14px;
@@ -1498,7 +1523,7 @@ canvas[data-pressed]:focus-visible {
   }
   .room-controls .scan[data-more] {
     width: 100px;
-    height: 48px;
+    height: 44px;
   }
   .room-controls .scan[data-more] svg {
     display: none;
@@ -1607,7 +1632,8 @@ canvas[data-pressed]:focus-visible {
     max-height: calc(100% - var(--top) - 52px);
     width: auto;
   }
-  .room .scan-status {
+  .room .scan-status,
+  .scan-action[data-progress] {
     left: 23%;
     top: auto;
     bottom: 4px;

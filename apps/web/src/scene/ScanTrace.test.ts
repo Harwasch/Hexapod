@@ -6,7 +6,7 @@ const iso = (n: number) => new Date(n * 1000).toISOString();
 const scan = { sensorId: "phone", startedAt: iso(1), stoppedAt: iso(5) } as NonNullable<
   Snapshot["scans"]
 >[number];
-function photo(n: number, id = "phone") {
+function photo(n: number, id = "phone"): Element {
   return {
     id: "kf:" + id + ":" + String(n),
     layer: "photo",
@@ -15,8 +15,10 @@ function photo(n: number, id = "phone") {
     version: n,
     createdAt: iso(n),
     supersededAt: null,
-    evidenceRefs: [],
-  } as Element;
+    evidenceRefs: [id],
+    bounds: [0, 0, 0, 5, 2, 2],
+    provenance: "observed",
+  };
 }
 
 test("only current photos from the right phone and visit, in capture order", () => {

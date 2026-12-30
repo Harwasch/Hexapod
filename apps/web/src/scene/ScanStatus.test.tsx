@@ -1,5 +1,6 @@
-import { render, screen } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { render, renderHook, screen, waitFor } from "@testing-library/react";
+import { expect, test, vi } from "vitest";
+import { useScanProgress } from "./useScanProgress";
 import { ScanStatus } from "./ScanStatus";
 import { dollars, fractionOf, label, type ScanProgress } from "./progress";
 
@@ -166,4 +167,22 @@ test("a build's stage shows its own fraction, time left and pace", () => {
   );
   expect(screen.getByRole("status")).toHaveAccessibleDescription("Aligning photos, Final model");
   expect(screen.getByRole("status")).toHaveAccessibleName("Final model 70% · 3\u00a0min\u00a0left");
+});
+
+test("a second scan waits for its own reading", async () => {
+  vi.stubGlobal("fetch", (url: string) =>
+    url.endsWith("/one/progress")
+      ? Promise.resolve(Response.json(at("ready")))
+      : new Promise<Response>(() => undefined),
+  );
+  try {
+    const { result, rerender } = renderHook((scan: string) => useScanProgress("room", scan, true), {
+      initialProps: "one",
+    });
+    await waitFor(() => expect(result.current.progress?.step).toBe("ready"));
+    rerender("two");
+    expect(result.current.progress).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

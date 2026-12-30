@@ -107,7 +107,7 @@ class Uploader {
     onProgress(file.size);
   }
 
-  /** For the place's step bar on other screens. An upload never waits for it or fails by it. */
+  /** For the place's status on other screens. An upload never waits for it or fails by it. */
   report(confirmedBytes: number, bytesPerSecond: number | null, fraction: number) {
     void fetch(`${apiBase}/captures/${this.captureId}/upload-progress`, {
       method: "POST",

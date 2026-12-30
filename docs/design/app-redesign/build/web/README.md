@@ -35,3 +35,11 @@ The `after/` pictures are the starting point for step 3. The `step-3/` series ad
 Activity counts each visible event once at its start. Recording spans have separate rows. Drag Activity to zoom to an interval, the ruler to seek and the other rows to pan. Use the wheel or pinch to zoom. Double tap or choose Fit to see the whole period. Rows controls visibility and order. Events lists individual jumps. On a phone the time controls are in the open timeline's menu. The place menu nests Keep improving under Improve and shows Centre after the view moves.
 
 The scope check above was repeated for the timeline. Neither the 33 globe specs nor the seven worlds specs import the changed code. The unchanged pages have no dependency on the timeline, room, guest or capture styles or scripts.
+
+## After a scan
+
+The nine pictures in `after-scan/` show a simulated walk in the same room. The test supplied the poses, the upload acknowledgements and the stages. The browser shows the part of the path confirmed so far during upload. The next stages have the uploaded path and their own frame counts. The frames indicate the share reported for the stage. The service does not identify the individual photos it processed. There is no fill between readings. An unknown fraction has no meter or lit frames.
+
+Scan more uses the existing phone and camera dialog in a place. After a browser scan, the owner can open the scan or scan more in the same place. A visitor keeps the save and sign-in flow and can start again. The place menu and its Expert group share Improve. Keep improving is there throughout. Improve an area needs a ready build, a price and a duration.
+
+The second import check found the same entry and spec boundaries. No additional route, room model or fixture ships with the website.

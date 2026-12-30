@@ -56,7 +56,31 @@ test("after Stop one word follows the build; failures are words", async ({ page 
     "transform",
     "matrix(0.42, 0, 0, 1, 0, 0)",
   );
-  await page.getByRole("button", { name: "Scan more" }).click();
+  const more = page.getByRole("button", { name: "Scan more" });
+  await expect(more).toBeVisible();
+  for (const [width, height] of [
+    [390, 844],
+    [844, 390],
+    [1440, 900],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await expect
+      .poll(async () => {
+        const word = await status.boundingBox();
+        const button = await more.boundingBox();
+        return (
+          !!word &&
+          !!button &&
+          button.height >= 44 &&
+          word.y === button.y &&
+          word.x >= 0 &&
+          word.x + word.width <= button.x &&
+          button.x + button.width <= width
+        );
+      })
+      .toBe(true);
+  }
+  await more.click();
   await expect(page.getByRole("dialog", { name: "Add device" })).toBeVisible();
   await page.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("button", { name: "Place menu" }).click();
