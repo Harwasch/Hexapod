@@ -81,6 +81,13 @@ def test_a_good_path_stays_as_it_is() -> None:
     assert not report["corrected"] and fixed == records
 
 
+def test_a_path_the_solve_can_put_right_itself_stays_as_it_is() -> None:
+    records, lidar, _ = walk(halves(0.975, 0.975))
+    fixed, report = true_path.correct(records, lidar, [str(n) for n in range(FRAMES)])
+    assert report["movedM"]["median"] < true_path.LEAVE_M
+    assert not report["corrected"] and fixed == records
+
+
 def test_a_scan_without_lidar_stays_as_it_is() -> None:
     records, _, _ = walk(halves(0.7, 0.9))
     fixed, report = true_path.correct(records, {}, [str(n) for n in range(FRAMES)])

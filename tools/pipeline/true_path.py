@@ -60,6 +60,10 @@ TURN_RAD, TILT_RAD = np.radians(0.03), np.radians(0.4)
 LEAST, MOST = 0.6, 1.9
 #: The held-out pairs' median distance must fall to this share of what it was.
 BETTER = 0.9
+#: A path out by less than this (median, m) is left to the camera solve, which moves cameras
+#: that far by itself. Measured: a scan from one spot, out by 3 cm, lost a third of its
+#: matched points to the correction; one out by 12 cm gained.
+LEAVE_M = 0.05
 MIN_FRAMES, MIN_PAIRS = 10, 30
 
 
@@ -351,6 +355,8 @@ def find(
         return [], {**report, "reason": "too few pairs of frames see the same surfaces"}
     if after["medianM"] > BETTER * before["medianM"] or after["within2cm"] < before["within2cm"]:
         return [], {**report, "reason": "the phone's own path fits its LiDAR as well"}
+    if float(np.median(moved)) < LEAVE_M:
+        return [], {**report, "reason": "the camera solve puts so little right by itself"}
     changes = []
     for k in range(len(seen)):
         turn = new_turns[k].T @ turns[k]
