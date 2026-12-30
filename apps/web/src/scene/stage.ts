@@ -66,7 +66,6 @@ export function stage(
   const budget = frameBudget(fullRatio);
   let restTimer: ReturnType<typeof setTimeout> | undefined;
   function applyRatio() {
-    renderer.setPixelRatio(budget.ratio);
     host.dataset.pixelRatio = String(budget.ratio);
   }
   // GPU memory, measured at rest; layers read it through context.gpu.
@@ -177,6 +176,7 @@ export function stage(
         }
         gl.deleteSync(fence);
       }
+      if (renderer.getPixelRatio() !== budget.ratio) renderer.setPixelRatio(budget.ratio);
       const time = at ?? Date.now();
       // The live head is the latest belief, whatever this laptop's clock says.
       // A server clock ahead of ours must not hide fresh photos or chunks.

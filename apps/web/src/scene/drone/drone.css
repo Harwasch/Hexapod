@@ -1,0 +1,175 @@
+.flight-panel {
+  --flight: #a7aca8;
+  color: #f5f4f0;
+}
+.flight-panel[data-signal="live"] {
+  --flight: #3fd0c9;
+}
+.flight-panel h3 > svg {
+  color: var(--flight);
+  width: 20px;
+  height: 20px;
+}
+.flight-panel h3 small {
+  margin-left: auto;
+}
+.flight-panel .preview,
+.flight-panel dialog {
+  background: #0e0f0f;
+  border-radius: 12px;
+  border: 1px solid #2d3030;
+  overflow: hidden;
+}
+.flight-panel .preview,
+.flight-panel dialog[open] {
+  display: grid;
+  place-items: center;
+}
+.flight-panel img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.flight-panel:is([data-signal="stale"], [data-signal="lost"]) img {
+  opacity: 0.42;
+  filter: grayscale(0.85);
+}
+#root .flight-panel .drone-expand {
+  width: 100%;
+  height: 100%;
+  padding: 8px;
+  position: absolute;
+  inset: 0;
+  justify-content: flex-end;
+  align-items: flex-end;
+  color: white;
+  background: linear-gradient(145deg, transparent 70%, #0008);
+}
+#root .flight-panel .drone-expand:hover {
+  background: #ffffff0a;
+}
+.drone-readout,
+.flight-panel .drone-battery,
+.flight-panel .drone-readout strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.drone-readout {
+  margin-top: 12px;
+  width: 100%;
+}
+.drone-readout strong::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--flight);
+}
+.flight-panel .drone-battery {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  position: static;
+  background: none;
+  padding: 0;
+}
+.drone-battery i {
+  background: transparent;
+  display: flex;
+  position: relative;
+  width: 22px;
+  height: 12px;
+  border: 1px solid;
+  border-radius: 3px;
+  padding: 1px;
+}
+.drone-battery i::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 100%;
+  margin-left: 2px;
+  width: 2px;
+  height: 4px;
+  border-radius: 1px;
+  background: currentColor;
+}
+.drone-battery b {
+  background: currentColor;
+  border-radius: 1px;
+  padding: 0;
+  color: inherit;
+}
+.flight-panel dialog {
+  padding: 0;
+  width: min(92vw, 980px);
+  border-radius: 20px;
+  color: inherit;
+}
+.flight-panel dialog img {
+  max-height: 72dvh;
+}
+.flight-panel dialog::backdrop {
+  background: #0e0f0fc9;
+}
+.flight-panel dialog .drone-readout {
+  padding: 8px 14px;
+  margin: 0;
+  background: #191b1b;
+}
+.drone-compact {
+  display: none;
+}
+@media (max-width: 1000px) {
+  .device-sheet:not([role]) .flight-panel .drone-compact {
+    display: flex;
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    background: linear-gradient(#000a, transparent);
+    padding: 5px 7px 12px;
+  }
+  .drone-compact small,
+  .drone-compact .drone-battery {
+    font-size: 11px;
+    background: none;
+    margin-left: 0;
+    color: white;
+    padding: 0;
+  }
+  .drone-compact .drone-battery {
+    margin-left: auto;
+  }
+  .drone-compact .drone-battery i {
+    display: none;
+  }
+  .device-sheet:not([role]) article.flight-panel[data-picture] > .drone-readout {
+    display: flex;
+    margin: 0;
+    padding: 5px 8px;
+    background: #191b1b;
+  }
+  .device-sheet:not([role]) .drone-readout > .drone-battery {
+    display: none;
+  }
+  .device-sheet:not([role]) article.flight-panel > dialog[open] {
+    display: grid;
+  }
+}
+
+body:has(.flight-panel) .scan-status[data-step="waiting"] {
+  display: none;
+}
+.flight-panel .drone-readout strong {
+  background: transparent;
+  padding: 0;
+}
+
+#root:has(.flight-panel[data-signal="live"]) :is(.room-head, .scan-status[data-step="live"]) i.red {
+  background: #3fd0c9;
+  box-shadow: 0 0 0 3px #3fd0c925;
+}
