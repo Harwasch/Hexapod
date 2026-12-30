@@ -101,7 +101,7 @@ test("approve the matching bridge, then drag and save an uncertain camera", asyn
     await expect(card.getByText("Save pose")).toBeEnabled();
     await card.getByText("Rotate").click();
     await card.getByText("Save pose").click();
-    await expect(card.getByText("Manual")).toBeVisible();
+    await expect(card.getByText("Placed")).toBeVisible();
     await expect(canvas).toHaveCount(0);
     const history = (await (await request.get(calibration, { headers })).json()) as {
       method: string;

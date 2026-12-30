@@ -34,13 +34,13 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   gap: 28px;
   padding: 0 24px 0 36px;
   border-top: 1px solid var(--line);
-  background: #15181e;
+  background: var(--raised);
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
 #root .line-dock[data-open="true"] {
-  box-shadow: 0 -12px 36px #06091080;
+  box-shadow: 0 -12px 36px var(--shade);
 }
 #root .line button {
   justify-content: center;
@@ -64,12 +64,12 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   width: 34px;
   height: 4px;
   margin-top: 9px;
-  border-radius: 2px;
-  background: #657386;
+  border-radius: var(--radius);
+  background: var(--mute);
   transition: background-color 0.16s ease;
 }
 #root .line-grip:hover::after {
-  background: #e9edf2;
+  background: var(--ink);
 }
 
 #root .track {
@@ -90,9 +90,9 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   pointer-events: none;
 }
 #root .track:has(input:focus-visible) {
-  outline: 2px solid #8ab7ff;
+  outline: 2px solid var(--ink);
   outline-offset: -2px;
-  border-radius: 8px;
+  border-radius: var(--radius);
 }
 #root .track > canvas {
   position: absolute;
@@ -109,8 +109,8 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   gap: 5px;
   height: 16px;
   margin-top: -8px;
-  color: #b7c4d6;
-  font-size: 12px;
+  color: var(--mute);
+  font-size: var(--type-small);
   font-weight: 500;
   white-space: nowrap;
   pointer-events: none;
@@ -127,12 +127,12 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   height: 28px;
   margin: -14px 0 0 -14px;
   padding: 0;
-  border-radius: 50%;
-  background: #e9edf2;
-  color: #15181e;
+  border-radius: var(--round);
+  background: var(--ink);
+  color: var(--ground);
   box-shadow:
-    0 0 0 3px #15181e,
-    0 2px 10px #000a;
+    0 0 0 3px var(--raised),
+    0 2px 10px var(--shade);
   cursor: grab;
 }
 #root .knob[hidden] {
@@ -147,17 +147,17 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   content: "";
   position: absolute;
   inset: -8px;
-  border-radius: 50%;
+  border-radius: var(--round);
 }
 #root .knob.live {
-  background: #e6261f;
-  color: white;
+  background: var(--live);
+  color: var(--ground);
 }
 #root .knob.live::after {
   content: "";
   position: absolute;
   inset: 0;
-  border-radius: 50%;
+  border-radius: var(--round);
   animation: pulse 1.4s ease-out infinite;
 }
 
@@ -165,10 +165,10 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   position: absolute;
   z-index: 3;
   padding: 0;
-  border-radius: 50%;
-  background: #46566c;
-  color: #e9edf2;
-  box-shadow: 0 0 0 2px #15181e;
+  border-radius: var(--round);
+  background: var(--line);
+  color: var(--ink);
+  box-shadow: 0 0 0 2px var(--raised);
   transform: translate(-50%, -50%);
 }
 #root .mark svg {
@@ -177,38 +177,38 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   stroke-width: 2.4;
 }
 #root .mark.people {
-  background: #e9edf2;
-  color: #15181e;
+  background: var(--ink);
+  color: var(--ground);
 }
 #root .mark.alerts {
-  background: #ff8f5c;
-  color: #15181e;
+  background: var(--ink);
+  color: var(--ground);
 }
 #root .mark[data-later] {
-  background: #303b4a;
-  color: #9ca6b5;
+  background: var(--line);
+  color: var(--mute);
 }
 #root .mark.people[data-later] {
-  background: #7d8794;
-  color: #15181e;
+  background: var(--mute);
+  color: var(--ground);
 }
 #root .mark.alerts[data-later] {
-  background: #8a5a45;
-  color: #15181e;
+  background: var(--mute);
+  color: var(--ground);
 }
 #root .mark:is([data-on], :hover, :focus-visible) {
   z-index: 5;
-  background: #5a6d88;
-  color: white;
-  box-shadow: 0 0 0 2px #8ab7ff;
+  background: var(--line);
+  color: var(--ink);
+  box-shadow: 0 0 0 2px var(--ink);
 }
 #root .mark.people:is([data-on], :hover, :focus-visible) {
-  background: white;
-  color: #15181e;
+  background: var(--ink);
+  color: var(--ground);
 }
 #root .mark.alerts:is([data-on], :hover, :focus-visible) {
-  background: #ffa87e;
-  color: #15181e;
+  background: var(--ink);
+  color: var(--ground);
 }
 #root .mark[data-fanned] {
   z-index: 4;
@@ -224,10 +224,10 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   z-index: 3;
   height: 32px;
   margin-top: -16px;
-  border: 1px solid #354253;
-  border-radius: 16px;
-  background: #26303d;
-  box-shadow: 0 3px 16px #000a;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--line);
+  box-shadow: 0 3px 16px var(--shade);
   transform: translateX(-50%);
 }
 
@@ -240,18 +240,18 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
 #root .line-card {
   width: 216px;
   overflow: hidden;
-  border: 1px solid #354253;
-  border-radius: 14px;
-  background: #1d2530;
-  box-shadow: 0 12px 36px #06091090;
-  color: #e4eaf3;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--raised);
+  box-shadow: 0 12px 36px var(--shade);
+  color: var(--ink);
   pointer-events: none;
 }
 #root .line-card img {
   display: block;
   width: 100%;
   height: 132px;
-  background: #090c10;
+  background: var(--ground);
   object-fit: cover;
 }
 #root .line-card div {
@@ -262,11 +262,11 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
 #root .line-card strong {
   padding: 0;
   background: none;
-  font-size: 14px;
+  font-size: var(--type-body);
 }
 #root .line-card span {
-  color: #b7c4d6;
-  font-size: 12px;
+  color: var(--mute);
+  font-size: var(--type-small);
 }
 #root .line-when {
   display: flex;
@@ -275,20 +275,20 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   height: 36px;
   padding: 0 14px;
   border: 1px solid var(--line);
-  border-radius: 19px;
-  background: #151b23ed;
-  color: #e4eaf3;
-  font-size: 14px;
+  border-radius: var(--round);
+  background: var(--glass);
+  color: var(--ink);
+  font-size: var(--type-body);
   font-weight: 600;
   white-space: nowrap;
 }
 #root .line-when strong {
   padding: 0;
   background: none;
-  font-size: 14px;
+  font-size: var(--type-body);
 }
 #root .line-when strong + time {
-  color: #b7c4d6;
+  color: var(--mute);
   font-weight: 500;
 }
 #root .scan-options {
@@ -299,7 +299,7 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   width: 40px;
   height: 34px;
   padding: 0;
-  border-radius: 19px;
+  border-radius: var(--round);
   background: none;
 }
 
@@ -317,18 +317,18 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   width: 100%;
   height: 34px;
   padding: 0;
-  background: #e9edf2;
-  color: #15181e;
+  background: var(--ink);
+  color: var(--ground);
 }
 #root .line-show > button {
   width: 44px;
   height: 34px;
   padding: 0;
-  background: #292e36;
+  background: var(--line);
 }
 #root .line-show > button[aria-expanded="true"] {
-  background: #334662;
-  color: white;
+  background: var(--line);
+  color: var(--ink);
 }
 #root .line-show > button {
   position: relative;
@@ -341,9 +341,9 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   place-items: center;
   width: 20px;
   height: 20px;
-  border-radius: 50%;
-  background: #ffcb80;
-  color: #101318;
+  border-radius: var(--round);
+  background: var(--ink);
+  color: var(--ground);
 }
 #root .line-show > button i svg {
   width: 13px;
@@ -355,10 +355,10 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   z-index: 9;
   min-width: max-content;
   padding: 8px;
-  border: 1px solid #354253;
-  border-radius: 14px;
-  background: #1d2530;
-  box-shadow: 0 12px 36px #06091090;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--raised);
+  box-shadow: 0 12px 36px var(--shade);
 }
 #root .scan-options .line-menu {
   right: -4px;
@@ -376,13 +376,13 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   width: 100%;
   padding: 9px 12px;
   background: none;
-  color: #e4eaf3;
+  color: var(--ink);
 }
 #root .line-menu button:hover {
-  background: #303c4b;
+  background: var(--line);
 }
 #root .line-menu .delete-scan {
-  color: #ff8581;
+  color: var(--ink);
 }
 #root .line-menu b {
   flex: 1;
@@ -390,13 +390,13 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   overflow: hidden;
   background: none;
   color: inherit;
-  font-size: 14px;
+  font-size: var(--type-body);
   font-weight: 600;
   text-align: left;
   text-overflow: ellipsis;
 }
 #root .line-menu em {
-  color: var(--muted);
+  color: var(--mute);
   font-style: normal;
 }
 #root .line-menu form {
@@ -406,26 +406,26 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
 #root .line-menu select {
   max-width: 200px;
   padding: 8px;
-  border: 1px solid #354253;
-  border-radius: 8px;
-  background: #0d1118;
-  color: #e4eaf3;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--ground);
+  color: var(--ink);
   font: inherit;
 }
 #root .line-menu form button {
   width: auto;
-  background: var(--blue);
-  color: white;
+  background: var(--ink);
+  color: var(--ground);
 }
 #root .line-show .line-menu form {
   gap: 6px;
   padding: 4px;
-  border: 1px solid #354253;
-  border-radius: 10px;
-  background: #11171f;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--ground);
 }
 #root .line-show .line-menu form:focus-within {
-  border-color: #8ab7ff;
+  border-color: var(--ink);
 }
 #root .line-menu input {
   flex: 1;
@@ -434,12 +434,12 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   border: 0;
   outline: 0;
   background: none;
-  color: white;
+  color: var(--ink);
   font: inherit;
-  font-size: 14px;
+  font-size: var(--type-body);
 }
 #root .line-menu input::placeholder {
-  color: var(--muted);
+  color: var(--mute);
 }
 #root .line-menu form button:disabled {
   opacity: 0.5;
@@ -447,17 +447,17 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
 #root .line-menu form .remove {
   padding: 9px;
   background: none;
-  color: #ff8581;
+  color: var(--ink);
 }
 #root .line-menu > p {
   margin: 8px 12px 0;
-  color: #ffcb80;
-  font-size: 13px;
+  color: var(--ink);
+  font-size: var(--type-small);
 }
 #root .line-menu hr {
   margin: 6px 0;
   border: 0;
-  border-top: 1px solid #36404e;
+  border-top: 1px solid var(--line);
 }
 #root .alert-row {
   display: flex;
@@ -468,7 +468,7 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   min-width: 0;
 }
 #root .alert-row .name[aria-pressed="true"] {
-  background: #303c4b;
+  background: var(--line);
 }
 #root .alert-row b {
   white-space: nowrap;
@@ -480,10 +480,10 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
 }
 #root .alert-row .bell {
   padding: 9px;
-  color: #7b8695;
+  color: var(--mute);
 }
 #root .alert-row .bell[aria-pressed="true"] {
-  color: #ff8f5c;
+  color: var(--ink);
 }
 #root .line-news {
   position: fixed;
@@ -494,31 +494,31 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   align-items: center;
   max-width: calc(100% - 32px);
   padding: 4px;
-  border: 1px solid #354253;
-  border-radius: 14px;
-  background: #1d2530;
-  box-shadow: 0 12px 36px #06091090;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--raised);
+  box-shadow: 0 12px 36px var(--shade);
 }
 #root .line-news button {
   background: none;
-  color: var(--muted);
+  color: var(--mute);
 }
 #root .line-news .open {
   gap: 12px;
   min-width: 0;
-  color: #ff8f5c;
+  color: var(--ink);
   text-align: left;
 }
 #root .line-news span {
-  color: #b7c4d6;
-  font-size: 12px;
+  color: var(--mute);
+  font-size: var(--type-small);
 }
 #root .line-news strong {
   display: block;
   padding: 0;
   background: none;
-  color: #e9edf2;
-  font-size: 14px;
+  color: var(--ink);
+  font-size: var(--type-body);
   font-weight: 600;
 }
 #root > .scene-undo {
@@ -534,7 +534,7 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   }
   #root .line-when {
     height: 44px;
-    border-radius: 22px;
+    border-radius: var(--round);
   }
   #root .scan-options > button {
     width: 44px;
@@ -542,7 +542,7 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   }
   #root .line-menu input {
     /* Smaller, and an iPhone zooms the page in. */
-    font-size: 16px;
+    font-size: var(--type-label);
   }
   #root :is(.line-menu, .line-news) button {
     min-width: 44px;
@@ -555,7 +555,7 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   }
   #root > .line {
     margin-bottom: calc(8px + env(safe-area-inset-bottom));
-    box-shadow: 0 calc(8px + env(safe-area-inset-bottom)) #15181e;
+    box-shadow: 0 calc(8px + env(safe-area-inset-bottom)) var(--raised);
   }
   #root .line-dock {
     container-type: size;
@@ -577,7 +577,7 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
     height: 10px;
     margin: 5px 0 0;
     background: none;
-    border-radius: 1px;
+    border-radius: var(--radius);
     border: solid currentColor;
     border-width: 2px 2px 0 0;
     transform: rotate(-45deg);
@@ -602,7 +602,7 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
     position: absolute;
     width: 44px;
     height: 44px;
-    border-radius: 50%;
+    border-radius: var(--round);
     top: 50%;
     left: 50%;
     transform: translate(-50%, -50%);

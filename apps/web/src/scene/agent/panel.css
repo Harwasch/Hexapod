@@ -5,7 +5,7 @@
 #root .agent-runs .agent-choice {
   justify-content: space-between;
   text-align: left;
-  color: #e4eaf3;
+  color: var(--ink);
 }
 .agent-choice .agent-detail {
   display: block;
@@ -14,14 +14,14 @@
 }
 .agent-runs button:disabled {
   cursor: default;
-  color: var(--muted);
+  color: var(--mute);
   background: transparent;
 }
 .agent-runs .agent-ask:last-child {
   margin-bottom: 0;
 }
 .agent-runs .agent-ask > button:not(.agent-choice) {
-  color: #e4eaf3;
+  color: var(--ink);
 }
 .agent-runs .agent-history {
   margin-top: 8px;
@@ -32,7 +32,7 @@
   font-weight: 600;
 }
 .agent-runs .agent-choice:disabled > span {
-  color: var(--muted);
+  color: var(--mute);
 }
 .agent-runs dl div {
   flex-wrap: wrap;
@@ -52,10 +52,10 @@
 }
 .agent-snippet pre {
   margin: 0;
-  background: #11171f;
-  border-radius: 9px;
+  background: var(--ground);
+  border-radius: var(--radius);
   padding: 8px;
-  font: 12px monospace;
+  font: var(--type-small) var(--font);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

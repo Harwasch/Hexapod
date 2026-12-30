@@ -18,6 +18,14 @@ test("a recording scan says Live only while its phone sends, else Waiting for ph
   await expect(status).toHaveAttribute("data-step", "live");
   await expect(status).toHaveText("Live");
   await expect(status.locator("i.pulse")).toHaveCount(1);
+  await expect(status.locator("i.pulse")).toHaveCSS("background-color", "rgb(63, 208, 201)");
+  await expect(page.locator("html")).toHaveCSS("background-color", "rgb(14, 15, 15)");
+  await expect(status).toHaveCSS("font-family", /Instrument Sans/);
+  expect(
+    await page.evaluate(
+      async () => (await document.fonts.load('500 15px "Instrument Sans"')).length,
+    ),
+  ).toBeGreaterThan(0);
   // The timeline's handle pulses with it.
   await expect(page.locator(".knob")).toHaveAttribute("data-arriving", "true");
   await shot(page, "live");
@@ -52,7 +60,7 @@ test("after Stop the step bar walks the build; failures are words", async ({ pag
   ]);
   // No quality choice and nothing to improve while it builds.
   await expect(page.getByRole("button", { name: /^(Fast|High|Max)/ })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /Higher quality/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Improve/ })).toHaveCount(0);
   await shot(page, "uploading");
   state.progress = progress("meshing", 0.5, {
     stages: ["aligning", "first", "final"],
@@ -82,7 +90,7 @@ test("after Stop the step bar walks the build; failures are words", async ({ pag
   expect(errors).toEqual([]);
 });
 
-test("Ready offers Higher quality: priced options, a focus area, then the bar follows the job", async ({
+test("Ready offers Improve: priced options, a focus area, then the bar follows the job", async ({
   page,
 }) => {
   test.setTimeout(120000);
@@ -98,8 +106,8 @@ test("Ready offers Higher quality: priced options, a focus area, then the bar fo
   await expect(status).toHaveText("Ready");
   await shot(page, "ready");
   const region = page.getByRole("region", { name: "Improve scan" });
-  await region.getByRole("button", { name: /Higher quality/ }).click();
-  const panel = region.getByRole("group", { name: "Higher quality" });
+  await region.getByRole("button", { name: /Improve/ }).click();
+  const panel = region.getByRole("group", { name: "Improve" });
   await expect(panel.getByRole("button")).toHaveText([
     "More detail$1–325 min",
     "Sharper texture$0.5–1.512 min",
@@ -123,7 +131,7 @@ test("Ready offers Higher quality: priced options, a focus area, then the bar fo
   await expect(region).toBeHidden();
   state.progress = { ...state.progress, improve: progress("ready") };
   await expect(status).toHaveText("Ready");
-  await expect(region.getByRole("button", { name: /Higher quality/ })).toBeVisible();
+  await expect(region.getByRole("button", { name: /Improve/ })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
