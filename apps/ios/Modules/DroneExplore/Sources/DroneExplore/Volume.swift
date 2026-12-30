@@ -189,6 +189,8 @@ struct Volume: FreeSpace {
     else { return 0 }
     let lift = ground && (p - launch).length < 0.04 && v.y > 0.999999
     var d = 0.0
+    var previous: (Key,Key)?
+    let within = permitted(p,p + v*limit,h)
     while d < limit {
       let next = min(limit, d + Key.size / 2)
       let a = p + v * d
@@ -196,20 +198,30 @@ struct Volume: FreeSpace {
       let l = Point(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z)) - h
       let r = Point(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z)) + h
       if (!lift && l.y <= space.floor) || r.y >= min(space.ceiling, self.limit)
-        || !permitted(a, b, h)
+        || (!within && !permitted(a, b, h))
       {
         return d
       }
       let lo = Key(l)
       let hi = Key(r)
+      if let (l,r) = previous, l == lo, r == hi { d = next; continue }
       // If a new obstacle appears below us, retain the ability to turn
       // and leave. Never add another obstructed column to the footprint.
       if !lift && hazardBelow(lo, hi, leaving: (Key(p - h), Key(p + h))) { return d }
       for x in lo.x...hi.x {
         for z in lo.z...hi.z {
-          for y in lo.y...hi.y where !open(Key(x, y, z), lifting: lift) { return d }
+          // Adjacent swept prisms overlap. Read only the faces that
+          // entered this segment. Snapshot evidence is immutable.
+          var bottom = lo.y, top = hi.y
+          if let (l,r) = previous, x >= l.x, x <= r.x, z >= l.z, z <= r.z {
+            if lo.y < l.y { top = min(top,l.y-1) }
+            else if hi.y > r.y { bottom = max(bottom,r.y+1) }
+            else { continue }
+          }
+          for y in bottom...top where !open(Key(x,y,z),lifting: lift) { return d }
         }
       }
+      previous = (lo,hi)
       d = next
     }
     return limit

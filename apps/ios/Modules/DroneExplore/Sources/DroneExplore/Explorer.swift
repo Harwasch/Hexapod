@@ -67,7 +67,7 @@ public actor DroneExplorer: DroneExploring {
   {
     let next = try MissionPlan(mission, aircraft: aircraftCeiling, legal: legalCeiling)
     if let plan, survey != nil && !landing {
-      guard next.ceiling <= plan.ceiling, mission.mayFly == plan.mission.mayFly,
+      guard next.ceiling <= plan.ceiling, mission.mayFly.starts(with: plan.mission.mayFly),
         mission.avoid == plan.mission.avoid, mission.launches == plan.mission.launches
       else { throw DroneFailure.refused("Flight limits changed") }
     }

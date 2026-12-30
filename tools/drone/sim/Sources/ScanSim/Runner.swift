@@ -55,16 +55,15 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
 {
   let drone = SimulatedDrone(world: world)
   let explorer = DroneExplorer()
-  var guardCore = FlightGuardCore(profile: drone.profile)
+  let controls = MissionControls(aircraftCeiling: 15,legalCeiling: 12,tieError: 0)
+  var guardCore = FlightGuardCore(profile: drone.profile,controls: controls)
   var noise = NoiseModel(seed: world.seed)
   var surface = Surface(world)
   var scene = Scene(boxes: world.boxes.map { [$0.low, $0.high] }, seed: world.seed)
-  if world.home >= 8 {
+  do {
     let proposal = AreaProposal(
       id: "site", name: "Site", source: .walked, outline: world.space.outline, error: 0.08)
-    guard let area = proposal.confirmedByPersonPress(shown: proposal, at: 0) else {
-      throw DroneFailure.refused("Invalid site")
-    }
+    let area = Area(proposal)
     let avoid = world.boxes.filter { $0.finish == .wire }.compactMap { box in
       let a = box.low.x - 2
       let b = box.high.x + 2
@@ -73,11 +72,14 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
       let strip = AreaProposal(
         id: "wire", name: "Wire", source: .drawn,
         outline: [.init(a, c), .init(b, c), .init(b, d), .init(a, d)], error: 0.2)
-      return strip.confirmedByPersonPress(shown: strip, at: 0)
+      return Area(strip)
     }
-    let mission = Mission(
+    let draft = Mission(
       scan: [area], mayFly: [area], avoid: avoid, launches: [world.launch.position],
       heightLimit: world.space.ceiling)
+    guard let shown = guardCore.previewMission(draft, at: 0),
+      let mission = guardCore.confirmByPersonPress(shown,current: draft,using: controls,at: 0.1)
+    else { throw DroneFailure.refused("Invalid site") }
     try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
   }
   try await explorer.begin(

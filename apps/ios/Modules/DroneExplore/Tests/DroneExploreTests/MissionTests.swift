@@ -34,3 +34,20 @@ import Testing
     try await e.configure(mission: m, aircraftCeiling: 3, legalCeiling: 3)
   }
 }
+
+@Test func stageOnlyWithinSightAndReserve() throws {
+  let p = AreaProposal(
+    id: "site", name: "site", source: .walked,
+    outline: [.init(-6, -3), .init(6, -3), .init(6, 3), .init(-6, 3)], error: 0.1)
+  let a = try #require(p.confirmedByPersonPress(shown: p, at: 0))
+  let m = Mission(
+    scan: [a], mayFly: [a], launches: [.init(-4, 0, 0), .init(4, 0, 0)], heightLimit: 5)
+  let profile = SimulatedWorld.profile
+  let plan = try LaunchPlan(mission: m, profile: profile, sightRadius: 3.5) { _, end in end.z < 1 }
+  #expect(Set(plan.batteries.map(\.launch)).count == 2)
+  #expect(!plan.unserved.isEmpty)
+  for section in plan.batteries {
+    #expect(section.seconds <= profile.flightSeconds * 0.8)
+    #expect(section.stations.allSatisfy { $0.z < 1 })
+  }
+}
