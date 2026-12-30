@@ -1,6 +1,6 @@
 // Reserving a drone scan: a refundable deposit by Apple Pay, Google Pay or card, all through Stripe.
-// While no Stripe account is connected the page shows a preview: its buttons open no payment sheet,
-// it has no field to type a card number into, and nothing is sent.
+// First a few questions, sent to us through functions/request.js. While no Stripe account is connected
+// that is all: no pay buttons, and the last page says the deposit is still to come.
 import { DEPOSIT } from "../functions/price.js";
 
 const $ = (id) => document.getElementById(id);
@@ -17,32 +17,84 @@ const looks = {
   },
 };
 
-/** `film(n)`: 0 while it is being decided, 2 once it is paid. Returns what opens the page anew. */
+// What we ask, by where the scan is.
+const ACRES = ["Under 1 acre", "1–10 acres", "Over 10 acres"];
+export const ASK = {
+  Outside: { kind: ["Yard", "Farm", "Building site", "Open land", "Other"], size: ACRES },
+  Inside: {
+    kind: ["Home", "Office", "Shop", "Warehouse", "Other"],
+    size: ["Under 2,000 sq ft", "2,000–10,000 sq ft", "Over 10,000 sq ft"],
+  },
+  Both: { kind: ["Home", "Business", "Farm", "Building site", "Other"], size: ACRES },
+};
+
+/** `film(n)`: 0 while it is being decided, 2 once it is sent. Returns what opens the page anew. */
 export function checkout(film) {
   let pay = null; // how the card form pays
   let opened = null;
+  let paying = false; // whether there is an account to pay into
+  let sent = ""; // the request that last went off, so going back and on doesn't send it twice
+  const form = $("order");
   const say = (text) => {
     $("trouble").textContent = text;
   };
   const busy = (on) => {
-    $("next").disabled = on;
+    $("next").disabled = $("send").disabled = on;
   };
+  // 0 the questions, 1 how to pay, 2 done
   const face = (n) => {
     film(n === 2 ? 2 : 0);
     $("checkout").hidden = n === 2;
     $("paid").hidden = n !== 2;
-    $("card").hidden = n !== 1;
-    $("by-card").hidden = n === 1;
-    $("order").classList.toggle("filling", n === 1);
+    $("ask").hidden = n !== 0;
+    $("pay").hidden = n !== 1;
+    card(false);
+    form.classList.toggle("asking", n === 0);
     say("");
     busy(false);
   };
-  const paid = () => {
-    face(2);
-    $("order").reset();
-    scrollTo({ top: 0, behavior: "instant" });
-    $("paid").firstElementChild.focus({ preventScroll: true });
+  const card = (on) => {
+    $("card").hidden = !on;
+    $("by-card").hidden = on;
+    form.classList.toggle("filling", on);
   };
+  const done = (paid) => {
+    face(2);
+    $("done").textContent = paid ? "Your spot is reserved" : "Request sent";
+    $("unpaid").hidden = paid;
+    form.reset();
+    offer();
+    sent = "";
+    scrollTo({ top: 0, behavior: "instant" });
+    $("done").focus({ preventScroll: true });
+  };
+
+  const choose = (name, all) => {
+    const box = $(`q-${name}`);
+    const was = form.elements[name]?.value;
+    box.querySelectorAll("label").forEach((l) => l.remove());
+    all.forEach((text, i) => {
+      const label = document.createElement("label");
+      const radio = Object.assign(document.createElement("input"), {
+        type: "radio",
+        name,
+        value: text,
+        required: true,
+        defaultChecked: name === "where" && i === 0,
+      });
+      if (text === was) radio.checked = true;
+      label.append(radio, text);
+      box.append(label);
+    });
+  };
+  const offer = () => {
+    const { kind, size } = ASK[form.elements.where.value];
+    choose("kind", kind);
+    choose("size", size);
+  };
+  choose("where", Object.keys(ASK));
+  offer();
+  $("q-where").onchange = offer;
 
   const price = new Intl.NumberFormat("en-US", {
     style: "currency",
@@ -51,21 +103,42 @@ export function checkout(film) {
   }).format(DEPOSIT.amount / 100);
   $("cost").textContent = price;
   $("next").textContent = `Pay ${price}`;
-  $("by-card").onclick = () => {
-    face(1);
-    $("o-mail").focus({ preventScroll: true });
-  };
-  $("order").onsubmit = (e) => {
-    e.preventDefault();
-    if (pay && !$("card").hidden && !$("next").disabled) void pay();
-  };
+  $("unpaid").textContent = `We’ll email you to arrange the ${price} deposit.`;
+  $("by-card").onclick = () => card(true);
+  $("edit").onclick = () => face(0);
 
-  const preview = () => {
-    const apple = CSS.supports("-webkit-appearance", "-apple-pay-button");
-    $("apple").hidden = !apple;
-    $("google").hidden = apple;
-    $("apple").onclick = $("google").onclick = pay = paid;
-    $("o-card").hidden = false;
+  const request = async () => {
+    const all = Object.fromEntries(new FormData(form));
+    const body = JSON.stringify(all);
+    busy(true);
+    say("");
+    try {
+      if (body !== sent) {
+        const r = await fetch("/request", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body,
+        });
+        if (r.status === 400) return say("Please check your email address.");
+        if (!r.ok) throw new Error(`request: ${r.status}`);
+        sent = body;
+      }
+      if (!paying) return done(false);
+      face(1);
+      $("edit").firstElementChild.textContent = `${all.kind} · ${all.size}`;
+      scrollTo({ top: 0, behavior: "instant" });
+    } catch (e) {
+      console.warn(e);
+      say("That didn’t go through. Please try again.");
+    } finally {
+      busy(false);
+    }
+  };
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    if ($("send").disabled || $("next").disabled) return;
+    if (!$("ask").hidden) void request();
+    else if (pay && !$("card").hidden) void pay();
   };
 
   const connect = async (key) => {
@@ -116,7 +189,7 @@ export function checkout(film) {
         if (error) say(error.message);
         else {
           orders.clear();
-          paid();
+          done(true);
         }
       } catch (e) {
         console.warn(e);
@@ -143,29 +216,32 @@ export function checkout(film) {
         fields: { billingDetails: { email: "never" } },
       })
       .mount("#stripe-card");
-    pay = () => settle(typed, $("o-mail").value.trim());
+    pay = () => settle(typed, form.elements.email.value.trim());
   };
 
   const ready = async () => {
     const r = await fetch("/deposit");
     const { key } = r.headers.get("Content-Type")?.includes("json") ? await r.json() : {};
-    $("trial").hidden = !!key && !key.startsWith("pk_test");
-    $("trial-paid").hidden = $("trial").hidden;
-    if (key) await connect(key);
-    else preview();
-    $("by-card").disabled = false;
+    // A test key takes no money, so it is only for us, at /?test#drone-scan. Everyone else sends a
+    // request and is never told a spot was paid for.
+    paying =
+      !!key && (!key.startsWith("pk_test") || new URLSearchParams(location.search).has("test"));
+    if (paying) await connect(key);
+    $("send").textContent = paying ? "Continue" : "Send request";
+    busy(false);
   };
   return () => {
     face(0);
+    busy(!opened);
     // Back from a bank's own page, which Stripe opens for the few cards that need one.
     if (new URLSearchParams(location.search).get("redirect_status") === "succeeded") {
       history.replaceState(null, "", `/${location.hash}`);
-      paid();
+      done(true);
     }
     opened ??= ready().catch((e) => {
       console.warn(e);
       opened = null;
-      say("Payment didn't load. Please try again.");
+      say("This page didn’t load. Please reload it.");
     });
   };
 }

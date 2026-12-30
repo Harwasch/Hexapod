@@ -39,7 +39,7 @@ describe("the drone scan deposit", () => {
     const f = stripe(200, { client_secret: "cs", id: "pi" });
     const r = await ask({ email: "a@b.co", amount: 1 });
     expect(await r.json()).toEqual({ secret: "cs" });
-    expect(f.mock.calls[0][1].body.get("amount")).toBe("5000");
+    expect(f.mock.calls[0][1].body.get("amount")).toBe("10000");
     expect(f.mock.calls[0][1].body.get("receipt_email")).toBe("a@b.co");
   });
 
