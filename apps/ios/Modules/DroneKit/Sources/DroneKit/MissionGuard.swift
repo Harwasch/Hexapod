@@ -8,7 +8,7 @@ public final class MissionControls: Sendable {
   public init(aircraftCeiling: Double, legalCeiling: Double, tieError: Double) {
     ceiling = aircraftCeiling.isFinite && legalCeiling.isFinite
       ? min(aircraftCeiling, legalCeiling) : -.infinity
-    self.tieError = tieError
+    self.tieError = tieError.isFinite && tieError >= 0 ? tieError : .infinity
   }
 }
 
@@ -77,7 +77,7 @@ struct MissionGuard: Sendable {
         guard vertices <= 8192, local.insert(area.id).inserted,
           area.id.utf8.count <= 256, area.name.utf8.count <= 1024,
           ids[area.id] == nil || ids[area.id] == area.proposal,
-          mission != nil || area.confirmedAt == nil, area.proposal.isValid
+          mission != nil || area.confirmedAt == nil, area.confirmedAt != nil || area.proposal.isValid
         else { return nil }
         ids[area.id] = area.proposal
       }
@@ -108,7 +108,7 @@ struct MissionGuard: Sendable {
       result.mayFly.count == current.mayFly.count, result.avoid.count == current.avoid.count
     else { return nil }
     if mission == nil {
-      let parcels = result.mayFly.filter { $0.source == .parcel }
+      let parcels = (result.mayFly + result.scan).filter { $0.source == .parcel }
       if !parcels.isEmpty {
         parcel = Mission(scan: parcels, mayFly: parcels, heightLimit: result.heightLimit)
       }

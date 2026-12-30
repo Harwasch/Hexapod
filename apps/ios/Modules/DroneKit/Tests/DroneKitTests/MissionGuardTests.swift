@@ -2,6 +2,8 @@ import Foundation
 import Testing
 @testable import DroneKit
 
+private func required<T>(_ value: T?) throws -> T { try #require(value) }
+
 func rectangle(_ id: String = "yard", x: ClosedRange<Double> = -10...10,
   z: ClosedRange<Double> = -10...10, error: Double = 0,
   source: AreaProposal.Source = .drawn) -> AreaProposal
@@ -32,19 +34,19 @@ func testCore(_ profile: DroneProfile = testProfile,
   let draft = testDraft()
   var a = FlightGuardCore(profile: testProfile, controls: testControls)
   var b = a
-  let ticket = try #require(a.previewMission(draft, at: 1))
+  let ticket = try required(a.previewMission(draft, at: 1))
   let stranger = MissionControls(aircraftCeiling: 10, legalCeiling: 10, tieError: 0)
   #expect(b.confirmByPersonPress(ticket, current: draft, using: testControls, at: 2) == nil)
   #expect(a.confirmByPersonPress(ticket, current: draft, using: stranger, at: 2) == nil)
   #expect(a.confirmByPersonPress(ticket, current: testDraft(height: 11), using: testControls, at: 2) == nil)
   #expect(a.confirmByPersonPress(ticket, current: draft, using: testControls, at: 2) == nil)
-  let stale = try #require(a.previewMission(draft, at: 3))
+  let stale = try required(a.previewMission(draft, at: 3))
   #expect(a.confirmByPersonPress(stale, current: draft, using: testControls, at: 64) == nil)
-  let moved = try #require(a.previewMission(draft, at: 65))
+  let moved = try required(a.previewMission(draft, at: 65))
   let change = testDraft(rectangle(x: -10...11))
   #expect(a.confirmByPersonPress(moved, current: change, using: testControls, at: 66) == nil)
-  let fresh = try #require(a.previewMission(draft, at: 67))
-  let mission = try #require(a.confirmByPersonPress(fresh, current: draft, using: testControls, at: 68))
+  let fresh = try required(a.previewMission(draft, at: 67))
+  let mission = try required(a.confirmByPersonPress(fresh, current: draft, using: testControls, at: 68))
   #expect(a.confirmByPersonPress(fresh, current: draft, using: testControls, at: 69) == nil)
   let replay = try JSONDecoder().decode(Mission.self, from: JSONEncoder().encode(mission))
   #expect(b.previewMission(replay, at: 69) == nil)
@@ -116,13 +118,13 @@ func testCore(_ profile: DroneProfile = testProfile,
   f.wish.velocity = [1, 0, 0]
   let before = f.step(0).sticks.right
   #expect(before > 0 && before < 0.5)
-  let accepted = try #require(f.core.mission)
+  let accepted = try required(f.core.mission)
   let addition = accepted.proposingAddition(rectangle("gate", x: -1...2))
   let bad = Mission(scan: addition.scan, mayFly: addition.mayFly, heightLimit: 1000)
   #expect(f.core.previewMission(bad, at: 1.01) == nil)
-  let shown = try #require(f.core.previewMission(addition, at: 1.02))
+  let shown = try required(f.core.previewMission(addition, at: 1.02))
   #expect(f.step(0.05).sticks.right == before)
-  let widened = try #require(f.core.confirmByPersonPress(shown, current: addition,
+  let widened = try required(f.core.confirmByPersonPress(shown, current: addition,
     using: testControls, at: 1.06))
   #expect(widened.heightLimit == initial.heightLimit && widened.avoid == initial.avoid)
   #expect(f.step(0.1).sticks.right > before)
@@ -197,7 +199,7 @@ func testCore(_ profile: DroneProfile = testProfile,
   var f = Fixture(core: testCore(draft: testDraft(avoid: [rectangle("line", x: 2...3)])))
   f.prime()
   _ = f.step(0)
-  let base = try #require(f.core.mission)
+  let base = try required(f.core.mission)
   let add = base.proposingAddition(rectangle("more", x: 1...20))
   for changed in [
     Mission(scan: add.scan, mayFly: add.mayFly, heightLimit: add.heightLimit),
@@ -218,10 +220,10 @@ func testCore(_ profile: DroneProfile = testProfile,
   f.prime()
   f.wish.velocity = [1,0,0]
   let initial = f.step(0).sticks.right
-  let base = try #require(f.core.mission)
+  let base = try required(f.core.mission)
   let more = base.proposingAddition(rectangle("annex", x: -1...10))
-  let ticket = try #require(f.core.previewMission(more, at: 1.1))
-  _ = try #require(f.core.confirmByPersonPress(ticket, current: more, using: controls, at: 1.2))
+  let ticket = try required(f.core.previewMission(more, at: 1.1))
+  _ = try required(f.core.confirmByPersonPress(ticket, current: more, using: controls, at: 1.2))
   #expect(f.step(0.3).sticks.right == initial)
   f.wish.velocity = [0,1,0]
   let climb = f.step(0.4).sticks.up
@@ -292,4 +294,17 @@ private struct Generator {
     #expect(stop.y + 0.05 + margin < height)
   }
   #expect(moves > 300 && closures == 700)
+}
+
+@Test func missionInvalidPressCannotBeResurrectedAfterFreshTelemetry() throws {
+  var f = Fixture()
+  f.prime()
+  _ = f.step(0)
+  let base = try required(f.core.mission)
+  let draft = base.proposingAddition(rectangle("more", x: -15...15))
+  let shown = try required(f.core.previewMission(draft, at: 1.05))
+  #expect(f.core.confirmByPersonPress(shown, current: draft, using: testControls, at: 1.6) == nil)
+  _ = f.step(0.65)
+  #expect(f.core.confirmByPersonPress(shown, current: draft, using: testControls, at: 1.7) == nil)
+  #expect(f.core.mission == base)
 }
