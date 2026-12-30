@@ -167,10 +167,12 @@ _DRAW_OWNER = [
     ("GET", _DRAW_JOB + "/picture"),
     ("GET", _DRAW_JOB + "/real-photo"),
 ]
-_OWNER_ONLY = _compile([*_BRIDGE_MANAGEMENT, *_RUN_OWNER, _ATTEMPTS, *_DRAW_OWNER])
+_MISSION = ("POST", _SCENE + "/mission")
+_OWNER_ONLY = _compile([_MISSION, *_BRIDGE_MANAGEMENT, *_RUN_OWNER, _ATTEMPTS, *_DRAW_OWNER])
 _PLACEMENT = _compile([_CALIBRATE])
 
 CUSTOMER_ROUTES = [
+    _MISSION,
     _ATTEMPTS,
     *_DRAW_OWNER,
     *_RUN_OWNER,

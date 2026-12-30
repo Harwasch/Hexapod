@@ -226,7 +226,11 @@ def test_the_sweeps_below_cover_every_published_operation(locked: TestClient) ->
     assert published - walked == set()
 
 
-def test_signed_out_reaches_only_public_routes(locked: TestClient, world: World) -> None:
+def test_signed_out_reaches_only_public_routes(
+    locked: TestClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Exercise authentication on the mission route. Off returns 404 before parsing any body.
+    monkeypatch.setattr(get_settings(), "drone_scans", "on")
     leaks = []
     for method, path, _ in routes(locked):
         if path.startswith("/v1/"):
