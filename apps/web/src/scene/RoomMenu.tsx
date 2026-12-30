@@ -1,9 +1,10 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Ellipsis, X } from "lucide-react";
 import type { useRoomTools } from "./useRoomTools";
-import { PlaceActions } from "./PlaceMenu";
+import { PlaceActions, PlaceLinks } from "./PlaceMenu";
 
 export function RoomMenu({
+  place,
   tools,
   name,
   open,
@@ -13,6 +14,7 @@ export function RoomMenu({
   improve,
   children,
 }: {
+  place: string;
   tools: ReturnType<typeof useRoomTools>;
   name: string;
   open: boolean;
@@ -72,6 +74,7 @@ export function RoomMenu({
               onDelete();
             }}
           />
+          <PlaceLinks place={place} />
         </div>
       </dialog>
     </div>

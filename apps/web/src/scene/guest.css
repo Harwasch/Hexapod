@@ -31,8 +31,12 @@
   gap: 10px;
   pointer-events: none;
 }
-.guest-top > :is(a, button, span, .account-menu) {
+.guest-top > :is(a, button, span, .place-menu) {
   pointer-events: auto;
+}
+.guest-menu .place-options {
+  left: auto;
+  right: 0;
 }
 .guest-top > .guest-gap {
   flex: 1;

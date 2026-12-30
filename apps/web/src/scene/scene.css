@@ -914,6 +914,19 @@ i.pulse {
   height: 26px;
   color: var(--ink);
 }
+.place-links {
+  gap: 0;
+  justify-content: space-evenly;
+}
+.place-links a {
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
+  padding: 0 6px;
+  font-size: var(--type-small);
+  font-weight: 500;
+}
+.place-links:not(:first-child),
 .legal-links:not(:first-child) {
   border-top: 1px solid var(--line);
   padding-top: 4px;

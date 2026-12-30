@@ -1,6 +1,6 @@
 /**
- * Report and policy links in the account menu, shared places included (launch legal pack, item
- * 6). They are the web app's own /report, /privacy and /terms pages, the same ones the iPhone
+ * Report and policy links in every place menu and the account menu, including shared places
+ * and visitor scans. They open the web app's /report, /privacy and /terms pages, the same ones the iPhone
  * app opens; a build may point them elsewhere with VITE_REPORT_URL, VITE_PRIVACY_URL and
  * VITE_TERMS_URL (public values).
  */

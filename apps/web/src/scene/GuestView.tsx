@@ -1,4 +1,5 @@
 import { AccountFrame } from "./AccountFrame";
+import { GuestMenu } from "./PlaceMenu";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, CloudOff, Focus, Map, LoaderCircle, Smartphone, X } from "lucide-react";
 import { join, type Sensor } from "./room";
@@ -302,6 +303,7 @@ export default function GuestView({
             <Focus />
           </button>
         )}
+        <GuestMenu place={id} />
         <AccountFrame place={id} />
       </div>
       {!shown &&

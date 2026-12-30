@@ -143,7 +143,7 @@ test("Places promotes live, then newest scan, and shows only the server's stage 
   expect(list.getByText("Live")).toBeVisible();
 });
 
-test("Places dates the latest scan and keeps policy links in the account frame", async () => {
+test("Places dates the latest scan and keeps policies in both the card and account menus", async () => {
   const request = setup();
   const stoppedAt = new Date().toISOString();
   request.mockImplementation((url) =>
@@ -157,8 +157,16 @@ test("Places dates the latest scan and keeps policy links in the account frame",
   const card = await screen.findByRole("link", { name: /Studio/ });
   expect(card.querySelector("time")).toHaveTextContent("Today");
   expect(card.querySelector("time")).toHaveAttribute("datetime", stoppedAt);
-  fireEvent.click(screen.getByRole("button", { name: "Options for Studio" }));
+  const options = screen.getByRole("button", { name: "Options for Studio" });
   expect(screen.queryByRole("link", { name: "Privacy" })).toBeNull();
+  fireEvent.click(options);
+  for (const name of ["Report", "Privacy", "Terms"])
+    expect(screen.getByRole("link", { name })).toBeVisible();
+  expect(screen.getByRole("link", { name: "Report" })).toHaveAttribute(
+    "href",
+    expect.stringContaining("/report?place=one"),
+  );
+  fireEvent.click(options);
   fireEvent.click(screen.getByRole("button", { name: "Account" }));
   for (const name of ["Report", "Privacy", "Terms"])
     expect(screen.getByRole("link", { name })).toBeVisible();
@@ -873,6 +881,10 @@ test("a phone-authorized browser can read the scan count without delete access",
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: "Options for Studio" }));
   expect(screen.getByText("2 scans")).toBeVisible();
+  expect(screen.getByRole("link", { name: "Report" })).toHaveAttribute(
+    "href",
+    expect.stringContaining("/report?place=one"),
+  );
   expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
 });
 

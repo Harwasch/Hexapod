@@ -316,3 +316,48 @@ test("Walls stays centred over a guest scan", async ({ page }) => {
     expect(Math.abs(icon.x + icon.width / 2 - button.x - button.width / 2)).toBeLessThan(1);
   }
 });
+
+for (const access of ["owner", "browser", "visitor"] as const) {
+  test("place menu ends with one row of policies for " + access, async ({ page }) => {
+    const { state } = await place(page, { browser: access === "browser" });
+    const { id } = state.scene;
+    await page.addInitScript(
+      ({ access, id }) => {
+        if (access === "visitor")
+          localStorage.setItem(
+            "worldops.guest",
+            JSON.stringify({ placeId: id, key: "fixture", until: Date.now() + 60000 }),
+          );
+      },
+      { access, id },
+    );
+    await page.goto("/scene.html#" + id);
+    const menu = page.getByRole("button", { name: "Place menu" });
+    for (const [width, height] of [
+      [390, 844],
+      [1440, 900],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await menu.click();
+      if (access === "browser")
+        await expect(page.getByRole("button", { name: "Delete place" })).toHaveCount(0);
+      const links = page.getByRole("link", { name: /^(Report|Privacy|Terms)$/ });
+      await expect(links).toHaveText(["Report", "Privacy", "Terms"]);
+      await expect(links.first()).toHaveAttribute(
+        "href",
+        new RegExp("/report\\?place=" + id + "$"),
+      );
+      const boxes = await links.evaluateAll((nodes) =>
+        nodes.map((node) => {
+          const { y, width, height } = node.getBoundingClientRect();
+          return { y, width, height };
+        }),
+      );
+      expect(new Set(boxes.map((b) => b.y)).size).toBe(1);
+      for (const b of boxes) expect(Math.min(b.width, b.height)).toBeGreaterThanOrEqual(44);
+      await expect(links.last()).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press("Escape");
+      await expect(menu).toBeFocused();
+    }
+  });
+}

@@ -450,6 +450,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
           return (
             <PlaceMenu
               key={scene.id}
+              place={scene.id}
               name={scene.name}
               count={scene.visitCount}
               visits={

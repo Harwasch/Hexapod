@@ -1,16 +1,19 @@
 import { Ellipsis, Trash2 } from "lucide-react";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { legalLinks } from "./legal";
 import { isBrowserSession } from "./api";
 import { usePopover } from "./usePopover";
 
 /** Keep a real link for navigation, with the same menu on hold, right click and More. */
 export function PlaceMenu({
+  place,
   name,
   children,
   visits,
   count,
   onDelete,
 }: {
+  place: string;
   name: string;
   children: ReactNode;
   visits?: ReactNode;
@@ -26,13 +29,20 @@ export function PlaceMenu({
     start.current = null;
   };
   useEffect(() => () => clearTimeout(timer.current), []);
-  if (isBrowserSession() && !count)
-    return (
-      <li>
-        <div className="place-card">{children}</div>
-        {visits}
-      </li>
-    );
+  useLayoutEffect(() => {
+    if (!open) return;
+    const options = ref.current?.querySelector<HTMLElement>(".place-options");
+    const trigger = options?.previousElementSibling;
+    if (!options || !trigger) return;
+    // Even a narrow card at the left edge has room for the whole policy row.
+    const align = () => {
+      const right = trigger.getBoundingClientRect().right;
+      options.style.right = String(Math.min(0, right - options.offsetWidth - 8)) + "px";
+    };
+    align();
+    window.addEventListener("resize", align);
+    return () => window.removeEventListener("resize", align);
+  }, [open, ref]);
   function show() {
     cancel();
     setOpen(true);
@@ -99,6 +109,7 @@ export function PlaceMenu({
                   onDelete();
                 }}
               />
+              <PlaceLinks place={place} />
             </div>
           )}
         </div>
@@ -122,5 +133,39 @@ export function PlaceActions({ name, onDelete }: { name?: string; onDelete: () =
         Delete
       </button>
     </>
+  );
+}
+
+export function PlaceLinks({ place }: { place: string }) {
+  return (
+    <nav className="place-links" aria-label="Report and policies">
+      {legalLinks(place).map(({ label, href }) => (
+        <a key={label} href={href} target="_blank" rel="noopener noreferrer">
+          {label}
+        </a>
+      ))}
+    </nav>
+  );
+}
+
+/** The visitor has no editing actions, but the same place-specific report link. */
+export function GuestMenu({ place }: { place: string }) {
+  const { ref, open, setOpen } = usePopover<HTMLDivElement>();
+  return (
+    <div ref={ref} className="place-menu guest-menu">
+      <button
+        className="guest-round"
+        aria-label="Place menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <Ellipsis />
+      </button>
+      {open && (
+        <div className="place-options">
+          <PlaceLinks place={place} />
+        </div>
+      )}
+    </div>
   );
 }

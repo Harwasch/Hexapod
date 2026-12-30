@@ -318,6 +318,7 @@ export default function RoomView({
         <div className="head-space" />
         {simulator ? <span className="sim-label">Simulated</span> : !mobile && scan}
         <RoomMenu
+          place={model.scene.id}
           tools={tools}
           name={model.name}
           open={panel === "menu"}

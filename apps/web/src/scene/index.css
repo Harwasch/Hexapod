@@ -131,9 +131,6 @@
   row-gap: 5px;
   height: var(--row);
 }
-.place-card:not(:has(.place-menu)) {
-  grid-template-columns: 0 minmax(0, 1fr) 0;
-}
 .place-link {
   display: grid;
   grid-area: 1/1/4/4;

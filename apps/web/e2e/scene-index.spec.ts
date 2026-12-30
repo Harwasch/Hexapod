@@ -631,3 +631,29 @@ test("Undo stays clear of Scan after deleting a place, including the last one", 
     }
   }
 });
+
+test("a card's place menu ends with one row of policies in reach", async ({ page }) => {
+  await operator(page);
+  const rows = Array.from({ length: 4 }, (_, i) => ({
+    id: randomUUID(),
+    name: "Room " + String(i),
+    version: 0,
+    createdAt: new Date(Date.now() - i * 1000).toISOString(),
+  }));
+  await page.route("**/api/v1/**", (route) =>
+    route.fulfill({ json: route.request().url().endsWith("/scenes") ? rows : [] }),
+  );
+  await page.goto("/scene.html");
+  for (const [width, height] of [
+    [360, 640],
+    [1440, 900],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await page.getByRole("button", { name: "Options for Room 1" }).click();
+    const links = page.locator(".place-options a");
+    await expect(links).toHaveText(["Report", "Privacy", "Terms"]);
+    await expect(links.first()).toHaveAttribute("href", new RegExp("place=" + rows[1]!.id + "$"));
+    for (const link of await links.all()) await expect(link).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Escape");
+  }
+});

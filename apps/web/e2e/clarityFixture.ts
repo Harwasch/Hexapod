@@ -59,7 +59,7 @@ export interface Progress {
 
 const MIN = 60000;
 
-export async function place(page: Page, { track = false, stopped = false } = {}) {
+export async function place(page: Page, { track = false, stopped = false, browser = false } = {}) {
   const now = Date.now();
   const iso = (ms: number) => new Date(ms).toISOString();
   const sensor = {
@@ -136,9 +136,15 @@ export async function place(page: Page, { track = false, stopped = false } = {})
       revises: null,
     },
   ];
-  await page.addInitScript((writeToken) => {
-    localStorage.setItem("twin.settings.v1", JSON.stringify({ state: { writeToken }, version: 3 }));
-  }, randomUUID());
+  await page.addInitScript(
+    (writeToken) => {
+      localStorage.setItem(
+        "twin.settings.v1",
+        JSON.stringify({ state: { writeToken }, version: 3 }),
+      );
+    },
+    (browser ? "hex_browser_" : "") + randomUUID(),
+  );
   await page.route(/\/livekit-client\.js(\?|$)/, (route) =>
     route.fulfill({ contentType: "text/javascript", body: livekit(sensor.id, track) }),
   );
