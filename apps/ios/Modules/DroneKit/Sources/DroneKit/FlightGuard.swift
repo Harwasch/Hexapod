@@ -7,7 +7,7 @@ public struct FlightGuardCore: Sendable {
   public enum Action: Sendable { case none, takeOff, land, confirmLanding, forceLand }
   public enum Reason: Sendable {
     case stopped, operatorLand, aircraft, silent, stale, blocked, battery, locked
-    case grounded, takingOff, takeOffTimeout, explorer, landed
+    case grounded, takingOff, takeOffTimeout, explorer, landed, recovering
   }
   public struct Decision: Sendable, Equatable {
     public let reason: Reason
@@ -39,6 +39,9 @@ public struct FlightGuardCore: Sendable {
 
   public let profile: DroneProfile
   private var boundary: MissionGuard
+  private var inside: SIMD3<Double>?
+  private var outsideAt: Double?
+  private var reentering = false
   private var touchdown = Touchdown()
   private var lastTime = -Double.infinity
   private var lastMotion: Telemetry?
@@ -310,11 +313,47 @@ public struct FlightGuardCore: Sendable {
       landing = .battery
       return descend(time, t, down: false, canPush: false)
     }
-    if let seeking {
-      if clear {
-        landing = seeking
-        return descend(time, t, down: down, canPush: flying, clear: true)
+    if let seeking, clear {
+      landing = seeking
+      return descend(time, t, down: down, canPush: flying, clear: true)
+    }
+    let currentBox = box + SIMD3(0, discrepancy, 0)
+    if flying && (!boundary.allows(position, position, box: currentBox) || high >= ceiling) {
+      // Ignore every planner axis and gimbal command until back inside. Stop before
+      // choosing a route and require a second independently fresh position and motion.
+      if outsideAt == nil { outsideAt = time }
+      let settled = measured.allSatisfy { $0.length <= 0.03 }
+      guard let since = outsideAt, t.receivedAt > since, pose.time > since,
+        settled || reentering else { return Decision(reason: .recovering) }
+      if seeking == nil, agrees, mapCeiling.isFinite, high < ceiling,
+        let end = boundary.entry(from: position, box: currentBox, previous: inside, space: space) {
+        let distance = (end - position).length
+        let inward = (end - position) / distance
+        let localLimit = space.speedLimit(at: position, along: inward)
+        let rate = min(0.25, localLimit, full.right, full.forward, full.up) * pose.confidence
+        let a = reaction * brake
+        let speed = min(rate, sqrt(a * a + 2 * brake * distance) - a)
+        if localLimit.isFinite, speed > 0, seconds > reserve + distance / speed + 3,
+          measured.allSatisfy({ v in
+            v.length <= 0.03 || ((v * inward).sum() >= v.length * cos(0.1) && stop(v.length) <= distance)
+          }) {
+          reentering = true
+          let local = body.rotation.inverseRotate(inward * speed)
+          return Decision(reason: .recovering, sticks: Sticks(right: local.x / full.right,
+            up: local.y / full.up, forward: -local.z / full.forward, turn: 0))
+        }
       }
+      reentering = false
+      guard settled, clear else { return Decision(reason: .recovering, needsHelp: true) }
+      landing = .recovering
+      return descend(time, t, down: false, canPush: flying, clear: true)
+    }
+    if flying {
+      outsideAt = nil
+      reentering = false
+      inside = position
+    }
+    if let seeking {
       guard let diversion, !blocked, seconds > reserve + diversion / returnSpeed + 3,
         travel(direction, diversion) >= diversion else {
         return Decision(reason: seeking, landing: true, needsHelp: true)
