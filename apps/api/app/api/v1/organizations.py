@@ -15,8 +15,8 @@ from sqlalchemy import Select, delete, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep
-from app.api.gate import lock_member
-from app.api.v1.account import SignedIn
+from app.api.gate import LINK_PREFIX, lock_member
+from app.api.v1.account import SignedIn, own_place
 from app.models.account import (
     Account,
     AuditEvent,
@@ -26,11 +26,12 @@ from app.models.account import (
     PlaceShare,
 )
 from app.models.base import utcnow
+from app.models.scene import Scene
 from app.schemas import organizations as schema
 from app.services import audit, invite_mail, place_keys, usage
 from app.services import organizations as teams
 from app.services.entitlements import limits
-from app.services.errors import ConflictError, ForbiddenError, NotFoundError
+from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
 
 router = APIRouter(tags=["organizations"])
 
@@ -321,32 +322,110 @@ def accept_invite(
 
 
 @router.get("/places/{scene_id}/shares")
-def shares(caller: SignedIn, scene_id: UUID) -> list[schema.PlaceShareRead]:
-    raise NotFoundError("organization", "")
+def shares(caller: SignedIn, scene_id: UUID, db: DbSession) -> list[schema.PlaceShareRead]:
+    own_place(db, caller, scene_id)
+    return [
+        schema.PlaceShareRead.model_validate(row)
+        for row in db.scalars(
+            select(PlaceShare).where(
+                PlaceShare.scene_id == scene_id, PlaceShare.account_id == caller.owner_id
+            )
+        )
+    ]
 
 
 @router.post("/places/{scene_id}/shares")
 def share_place(
-    caller: SignedIn, scene_id: UUID, value: schema.ShareByEmail
+    caller: SignedIn, scene_id: UUID, value: schema.ShareByEmail, db: DbSession
 ) -> schema.PlaceShareRead:
-    raise NotFoundError("organization", "")
+    org = lock_member(db, caller)
+    own_place(db, caller, scene_id)
+    row = db.scalar(
+        select(PlaceShare).where(
+            PlaceShare.scene_id == scene_id,
+            PlaceShare.account_id == org.id,
+            PlaceShare.email == value.email,
+        )
+    )
+    if not row:
+        row = PlaceShare(scene_id=scene_id, account_id=org.id, email=value.email)
+        db.add(row)
+    row.role = value.role
+    db.flush()
+    audit.record(db, org.id, "share.granted", row.id, role=row.role)
+    db.commit()
+    return schema.PlaceShareRead.model_validate(row)
 
 
 @router.post("/places/{scene_id}/links")
 def create_link(
-    caller: SignedIn, scene_id: UUID, value: schema.LinkInput
+    caller: SignedIn, scene_id: UUID, value: schema.LinkInput, db: DbSession, response: Response
 ) -> schema.IssuedShareLink:
-    raise NotFoundError("organization", "")
+    org = lock_member(db, caller)
+    own_place(db, caller, scene_id)
+    if not org.settings.get("linksAllowed", True):
+        raise ForbiddenError("Links disabled.")
+    if value.expires_at <= utcnow():
+        raise InvalidInputError("Expiry must be in the future.")
+    secret = secrets.token_urlsafe(32)
+    row = PlaceShare(
+        scene_id=scene_id,
+        account_id=org.id,
+        role="viewer",
+        expires_at=value.expires_at,
+        token_hash=place_keys.digest(secret),
+    )
+    db.add(row)
+    db.flush()
+    audit.record(db, org.id, "link.created", row.id)
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return schema.IssuedShareLink(
+        **schema.PlaceShareRead.model_validate(row).model_dump(), token=secret
+    )
 
 
 @router.delete("/places/{scene_id}/shares/{share_id}", status_code=204)
-def revoke_share(caller: SignedIn, scene_id: UUID, share_id: UUID) -> None:
-    raise NotFoundError("organization", "")
+def revoke_share(caller: SignedIn, scene_id: UUID, share_id: UUID, db: DbSession) -> None:
+    org = lock_member(db, caller)
+    own_place(db, caller, scene_id)
+    row = db.get(PlaceShare, share_id)
+    if not row or row.scene_id != scene_id or row.account_id != org.id:
+        raise NotFoundError("share", share_id)
+    db.delete(row)
+    audit.record(db, org.id, "share.revoked", share_id)
+    db.commit()
 
 
 @router.post("/shares/open")
-def open_link(value: schema.RedeemToken) -> schema.SharedSession:
-    raise NotFoundError("organization", "")
+def open_link(value: schema.RedeemToken, db: DbSession, response: Response) -> schema.SharedSession:
+    match = PlaceShare.token_hash == place_keys.digest(value.token.get_secret_value())
+    owner = db.scalar(select(PlaceShare.account_id).where(match))
+    if not owner:
+        raise NotFoundError("link", "")
+    org = teams.locked(db, owner)
+    row = db.scalar(
+        select(PlaceShare)
+        .join(Scene)
+        .where(
+            match,
+            PlaceShare.account_id == org.id,
+            Scene.owner_id == org.id,
+            Scene.deleted_at.is_(None),
+            PlaceShare.expires_at > utcnow(),
+        )
+        .with_for_update()
+    )
+    if not row or not org.settings.get("linksAllowed", True):
+        raise NotFoundError("link", "")
+    session = LINK_PREFIX + secrets.token_urlsafe(32)
+    row.token_hash = None
+    row.session_hash = place_keys.digest(session)
+    audit.record(db, org.id, "link.opened", row.id)
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    assert row.expires_at
+    return schema.SharedSession(scene_id=row.scene_id, bearer=session, expires_at=row.expires_at)
 
 
 def events(

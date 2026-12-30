@@ -16,6 +16,7 @@ from app.config import Settings
 from app.main import create_app
 from app.models.account import (
     Account,
+    AuditEvent,
     Membership,
     OrganizationInvite,
     Person,
@@ -300,6 +301,111 @@ def test_entitlements_and_suspension(api: TestClient, db: Session) -> None:
         ).status_code
         == 403
     )
+
+
+def test_shares_and_links(api: TestClient, db: Session) -> None:
+    a = team(api, login(api, "a"))
+    b = login(api, "b")
+    unverified = login(api, "b", False)
+    owner = UUID(a["X-Organization"])
+    place = Scene(owner_id=owner, name="Garden")
+    other = Scene(owner_id=owner, name="Private")
+    db.add_all([place, other])
+    db.commit()
+    path = V + f"/places/{place.id}"
+    read = V + f"/scenes/{place.id}"
+    share = path + "/shares"
+    assert (
+        api.post(share, headers=a, json={"email": "b@example.com", "role": "admin"}).status_code
+        == 422
+    )
+    for role in ("viewer", "editor"):
+        r = api.post(share, headers=a, json={"email": "b@example.com", "role": role})
+        assert r.status_code == 200, r.text
+        assert api.get(read, headers=unverified).status_code == 404
+        assert api.get(read, headers=b).is_success
+        assert str(place.id) not in api.get(V + "/scenes", headers=b).text
+        assert api.get(V + f"/scenes/{other.id}", headers=b).status_code == 404
+        assert api.get(share, headers=b).status_code == 404
+        assert api.get(path + "/keys", headers=b).status_code == 404
+        assert api.get(read, headers=b | {"X-Organization": str(owner)}).status_code == 404
+        assert api.patch(read, headers=b, json={"keepImproving": True}).is_success == (
+            role == "editor"
+        )
+        assert api.delete(share + "/" + r.json()["id"], headers=a).status_code == 204
+        assert api.get(read, headers=b).status_code == 404
+
+    def link() -> Response:
+        return api.post(
+            path + "/links",
+            headers=a,
+            json={"expiresAt": (utcnow() + timedelta(hours=1)).isoformat()},
+        )
+
+    def redeem(secret: str) -> Response:
+        return api.post(V + "/shares/open", json={"token": secret})
+
+    data = link().json()
+    secret = data["token"]
+    assert len(secret) == 43 and secret not in api.get(share, headers=a).text
+    opened = redeem(secret)
+    assert opened.status_code == 200, opened.text
+    h = bearer(opened.json()["bearer"])
+    assert redeem(secret).status_code == 404
+    assert api.get(read, headers=h).is_success
+    assert api.get(V + "/scenes", headers=h).status_code in (403, 404)
+    assert api.get(V + f"/scenes/{other.id}", headers=h).status_code in (403, 404)
+    assert api.patch(read, headers=h, json={"keepImproving": True}).status_code in (403, 404)
+    assert api.delete(share + "/" + data["id"], headers=a).is_success
+    assert api.get(read, headers=h).status_code in (401, 404)
+    data = link().json()
+    db.execute(
+        update(PlaceShare).where(PlaceShare.id == UUID(data["id"])).values(expires_at=utcnow())
+    )
+    db.commit()
+    assert redeem(data["token"]).status_code == 404
+    data = link().json()
+    assert api.patch(V + "/organization", headers=a, json={"linksAllowed": False}).is_success
+    assert link().status_code == 403
+    assert redeem(data["token"]).status_code == 404
+
+
+def test_activity_is_scoped_and_content_free(api: TestClient, db: Session, sent: list[str]) -> None:
+    a = login(api, "a")
+    home = profile(api, a)["organization"]["id"]
+    t = team(api, a)
+    place = Scene(owner_id=UUID(t["X-Organization"]), name="Private")
+    db.add(place)
+    db.commit()
+    path = V + f"/places/{place.id}"
+    issue(api, t, "z")
+    key = api.post(
+        path + "/keys", headers=t, json={"label": "Private", "scopes": ["place:read"]}
+    ).json()
+    assert api.delete(path + "/keys/" + key["id"], headers=t).is_success
+    grant = api.post(path + "/support", headers=t, json={"reason": "Private"}).json()
+    assert api.delete(path + "/support/" + grant["id"], headers=t).is_success
+    assert api.delete(path, headers=t).is_success
+    log = api.get(V + "/activity", headers=t)
+    assert log.status_code == 200
+    for sensitive in (sent[-1], key["key"], "Private", "z@example.com"):
+        assert sensitive not in log.text
+    actions = {e["action"] for e in log.json()}
+    assert {
+        "key.issued",
+        "key.revoked",
+        "support.granted",
+        "support.revoked",
+        "place.deleted",
+        "invite.sent",
+    } <= actions
+    filtered = api.get(V + "/activity?action=key.issued", headers=t).json()
+    assert len(filtered) == 1 and filtered[0]["actorId"] == profile(api, t)["id"]
+    csv = api.get(V + "/activity.csv?action=key.issued", headers=t)
+    assert csv.headers["content-type"].startswith("text/csv")
+    assert "key.issued" in csv.text and "key.revoked" not in csv.text
+    assert key["id"] not in api.get(V + "/activity", headers=a | {"X-Organization": home}).text
+    assert db.scalar(select(AuditEvent).where(AuditEvent.target_id == UUID(key["id"])))
 
 
 def test_every_operation_by_role_and_place(

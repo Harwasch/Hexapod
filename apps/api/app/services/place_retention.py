@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import utcnow
 from app.models.scene import Element, Revision, Scene, SceneEvent, SceneScan, Sensor
-from app.services import agent_runs, blob_store, full_delete
+from app.services import agent_runs, audit, blob_store, full_delete
 from app.services.errors import ConflictError, GoneError
 from app.storage import ObjectStorage
 
@@ -25,6 +25,7 @@ RETENTION = timedelta(days=7)
 
 def delete_place(db: Session, place: Scene, now: datetime | None = None) -> None:
     now = now or utcnow()
+    audit.record(db, place.owner_id, "place.deleted", place.id)
     place.deleted_at = now
     agent_runs.cancel_place(db, place.id)
     # The place takes its live visits with it. Visits deleted earlier keep
@@ -38,6 +39,8 @@ def delete_place(db: Session, place: Scene, now: datetime | None = None) -> None
 def delete_scan(db: Session, scan: SceneScan, now: datetime | None = None) -> None:
     if not scan.stopped_at:
         raise ConflictError("Stop the scan before deleting it")
+    if "audit" in db.info:
+        audit.record(db, db.get_one(Scene, scan.scene_id).owner_id, "scan.deleted", scan.id)
     scan.deleted_at = now or utcnow()
 
 
@@ -57,6 +60,7 @@ def restore_place(db: Session, place: Scene, now: datetime | None = None) -> Non
         )
     ):
         scan.deleted_at = None
+    audit.record(db, place.owner_id, "place.restored", place.id)
     place.deleted_at = None
 
 
@@ -64,6 +68,7 @@ def restore_scan(db: Session, place: Scene, scan: SceneScan, now: datetime | Non
     if place.deleted_at is not None:
         raise ConflictError("Restore the place first")
     restorable(scan.deleted_at, now or utcnow())
+    audit.record(db, place.owner_id, "scan.restored", scan.id)
     scan.deleted_at = None
 
 
