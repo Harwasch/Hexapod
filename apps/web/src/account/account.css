@@ -196,11 +196,6 @@
   width: 100%;
   height: 46px;
 }
-.tv-account input[type="checkbox"] {
-  width: 44px;
-  height: 44px;
-  accent-color: var(--ink);
-}
 .tv-account .tv-row label {
   flex: none;
 }
@@ -232,7 +227,15 @@
   padding-inline: 9px;
 }
 .tv-account .tv-logout {
+  display: flex;
   margin: 30px 0 0 -14px;
+}
+.tv-account button:not(.tv-row) + .tv-logout:not(.tv-delete) {
+  margin-left: 0;
+  display: inline-flex;
+}
+.tv-account .tv-panel > .tv-row + button:has(+ .tv-logout) {
+  margin-left: -14px;
 }
 .tv-account .tv-toggle span {
   display: flex;
@@ -287,7 +290,7 @@
   margin-top: 8px;
 }
 .tv-account summary::after {
-  content: "+";
+  content: "+" / "";
   font-size: var(--type-label);
   width: 22px;
   text-align: center;
@@ -299,11 +302,11 @@
   display: none;
 }
 .tv-account details[open] summary::after {
-  content: "−";
+  content: "−" / "";
 }
 .tv-account details + button,
 .tv-account .tv-body > button,
-.tv-account .tv-panel > button:not(.tv-row, .tv-toggle) {
+.tv-account .tv-panel > button:not(.tv-row, .tv-toggle, .tv-logout) {
   margin-block-start: 16px;
 }
 .tv-account .tv-solo form {
@@ -330,9 +333,6 @@
 }
 .tv-account .tv-state button {
   margin-left: auto;
-}
-.tv-account .tv-notice:not(:empty) {
-  margin-bottom: 16px;
 }
 .tv-account.tv-confirm {
   padding: 28px;
@@ -384,7 +384,7 @@
     color: var(--ink);
   }
   .tv-account nav button::after {
-    content: "›";
+    content: "›" / "";
     margin-left: auto;
     color: var(--mute);
     font-size: var(--type-title);
@@ -395,16 +395,13 @@
   }
   .tv-account .tv-body:has(nav) {
     display: flex;
-    flex-direction: column-reverse;
+    flex-direction: column;
   }
   .tv-account h1 {
     margin-bottom: 24px;
   }
   .tv-account .tv-person {
     margin-bottom: 26px;
-  }
-  .tv-account .tv-row > div:first-child {
-    flex-basis: 100%;
   }
   .tv-account .tv-row {
     padding-block: 12px;
@@ -435,4 +432,66 @@
     border-radius: var(--round);
     background: var(--mute);
   }
+}
+.tv-account h1:focus-visible {
+  outline: none;
+}
+.tv-account .tv-toggle span::after {
+  content: none;
+}
+.tv-account .tv-row:has(input[type="checkbox"]) label {
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  cursor: pointer;
+}
+.tv-account input[type="checkbox"] {
+  padding: 0;
+  width: 44px;
+  height: 44px;
+  cursor: pointer;
+  appearance: none;
+  border: none;
+  background: transparent;
+  display: grid;
+  place-items: center;
+}
+.tv-account .tv-solo .tv-row a {
+  padding: 0;
+}
+.tv-account .tv-notice:not(:empty) {
+  color: var(--ink);
+  font-size: var(--type-body);
+  margin-bottom: 16px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--ground);
+  padding-block: 12px;
+}
+@media (max-width: 800px) {
+  .tv-account .tv-row > div:first-child {
+    flex: 1 1 160px;
+  }
+  .tv-account .tv-row:has(select, button + button) > div:first-child {
+    flex-basis: 100%;
+  }
+  .tv-account form label:has([type="datetime-local"]) {
+    flex-basis: 250px;
+  }
+}
+.tv-account input[type="checkbox"]::before {
+  content: "";
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--mute);
+  border-radius: var(--radius);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.tv-account input[type="checkbox"]:checked::before {
+  content: "✓";
+  background: var(--ink);
+  color: var(--ground);
 }

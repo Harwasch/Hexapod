@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore, type ComponentProps } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import {
   Building2,
   CircleUser,
@@ -47,8 +47,16 @@ const icons = {
 };
 type Screen = keyof typeof icons;
 type View = Awaited<ReturnType<typeof shared>>;
+function Thumbnail({ blob, name }: { blob: Blob; name: string }) {
+  const ref = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    const url = URL.createObjectURL(blob);
+    if (ref.current) ref.current.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [blob]);
+  return <img ref={ref} alt={name} />;
+}
 function Preview({ view }: { view: View }) {
-  const [url, setUrl] = useState("");
   const [expired, setExpired] = useState(false);
   useEffect(() => {
     const timer = setInterval(() => {
@@ -56,50 +64,74 @@ function Preview({ view }: { view: View }) {
     }, 1000);
     return () => clearInterval(timer);
   }, [view]);
-  useEffect(
-    () => () => {
-      if (url) URL.revokeObjectURL(url);
-    },
-    [url],
-  );
   if (expired) return <State state="Expired" />;
   return (
     <Load
       read={async () => {
         const scene = await view.scene();
-        if (scene.thumbnailVersion != null) {
-          const blob = await view.thumbnail(scene.thumbnailVersion);
-          setUrl(URL.createObjectURL(blob));
-        }
-        return scene;
+        const blob =
+          scene.thumbnailVersion == null ? null : await view.thumbnail(scene.thumbnailVersion);
+        return { name: scene.name, blob };
       }}
     >
-      {(scene) => (
+      {({ name, blob }) => (
         <>
-          <h2>{scene.name}</h2>
-          {url ? <img alt={scene.name} src={url} /> : <p>No preview</p>}
+          <h2>{name}</h2>
+          {blob ? <Thumbnail blob={blob} name={name} /> : <p>No preview</p>}
         </>
       )}
     </Load>
   );
 }
+function Landing({
+  receipt,
+  session,
+  signIn,
+  select,
+}: {
+  receipt: NonNullable<ReturnType<typeof current>>;
+  session: string;
+  signIn: () => void;
+  select: Workspace["select"];
+}) {
+  const [view, setView] = useState<View>();
+  const invite = receipt.kind === "invite";
+  return (
+    <Page heading={invite ? "Accept invite" : "Shared place"} close={discard}>
+      {() =>
+        view ? (
+          <Preview view={view} />
+        ) : (
+          <Receipt
+            invite={invite}
+            token={receipt.token}
+            session={session}
+            signIn={signIn}
+            select={select}
+            setView={setView}
+          />
+        )
+      }
+    </Page>
+  );
+}
 function Receipt({
+  setView,
   invite,
   token,
   session,
   signIn,
   select,
 }: {
+  setView: (view: View) => void;
   invite: boolean;
   token: string;
   session: string;
   signIn: () => void;
   select: Workspace["select"];
 }) {
-  const [view, setView] = useState<View>();
   const act = useAction();
   if (!token) return <State state="Unavailable" />;
-  if (view) return <Preview view={view} />;
   if (!invite)
     return (
       <button
@@ -132,8 +164,14 @@ function Receipt({
 
 function Entry(props: Props) {
   const session = useSyncExternalStore(onAccountChange, customerToken);
+  // A different session must never inherit a previous modal, including an outstanding confirmation.
+  const [owner, setOwner] = useState({ session, version: 0 });
+  if (owner.session !== session) {
+    setOwner({ session, version: owner.version + 1 });
+    return null;
+  }
   return (
-    <Gate signedIn={!!session} {...props}>
+    <Gate key={owner.version} signedIn={!!session} {...props}>
       <Session {...props} session={session} />
     </Gate>
   );
@@ -142,30 +180,26 @@ function Session({ session, ...props }: Props & { session: string }) {
   const receipt = useSyncExternalStore(subscribe, current);
   const flags = enabled();
   const [screen, go] = useState<Screen>();
+  const tenant = useRef<string>(undefined);
   async function select(id?: string) {
     if (id) await client(session, id).profile();
+    tenant.current = id;
     forgetPrefetched();
     await forgetCards();
     discard();
     go(undefined);
     props.changed();
   }
-  if (receipt) {
-    const invite = receipt.kind === "invite";
+  if (receipt)
     return (
-      <Page heading={invite ? "Accept invite" : "Shared place"} close={discard}>
-        {() => (
-          <Receipt
-            invite={invite}
-            token={receipt.token}
-            session={session}
-            signIn={props.signIn}
-            select={select}
-          />
-        )}
-      </Page>
+      <Landing
+        key={receipt.id}
+        receipt={receipt}
+        session={session}
+        signIn={props.signIn}
+        select={select}
+      />
     );
-  }
   if (!customerSignIn) return null;
   if (!session)
     return (
@@ -194,7 +228,8 @@ function Session({ session, ...props }: Props & { session: string }) {
             <Load
               key={revision}
               read={async () => {
-                const profile = await client(session).profile();
+                const profile = await client(session, tenant.current).profile();
+                tenant.current ??= profile.organization.id;
                 const api = client(session, profile.organization.id);
                 const limits = await api.limits();
                 return { profile, api, limits, allowed: access(profile.organization, limits) };
@@ -218,21 +253,6 @@ function Session({ session, ...props }: Props & { session: string }) {
                 );
                 return (
                   <>
-                    <nav aria-label="Settings">
-                      {nav.map((key) => {
-                        const Icon = icons[key];
-                        return (
-                          <button
-                            key={key}
-                            aria-current={screen === key ? "page" : undefined}
-                            onClick={() => go(key)}
-                          >
-                            <Icon aria-hidden />
-                            {key}
-                          </button>
-                        );
-                      })}
-                    </nav>
                     <div className="tv-panel">
                       {!pages[screen] ? (
                         <State state="Unavailable" />
@@ -259,6 +279,21 @@ function Session({ session, ...props }: Props & { session: string }) {
                         />
                       )}
                     </div>
+                    <nav aria-label="Settings">
+                      {nav.map((key) => {
+                        const Icon = icons[key];
+                        return (
+                          <button
+                            key={key}
+                            aria-current={screen === key ? "page" : undefined}
+                            onClick={() => go(key)}
+                          >
+                            <Icon aria-hidden />
+                            {key}
+                          </button>
+                        );
+                      })}
+                    </nav>
                   </>
                 );
               }}

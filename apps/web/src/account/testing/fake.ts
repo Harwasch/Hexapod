@@ -196,7 +196,7 @@ export function fixture(mode: string) {
     if (path.endsWith("/links")) return Response.json({ token: "a".repeat(43), expiresAt });
     if (path.endsWith("/shares"))
       return Response.json(
-        empty
+        empty || mode === "unshared"
           ? []
           : [
               { id: "one", role: "viewer", email: "river@example.com" },

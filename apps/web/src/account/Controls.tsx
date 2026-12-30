@@ -135,6 +135,11 @@ export function Page({
   useLayoutEffect(() => {
     page.current?.querySelector("h1")?.focus();
   }, [heading, revision, online]);
+  useEffect(() => {
+    const cancel = () => setConfirm(undefined);
+    window.addEventListener("offline", cancel);
+    return () => window.removeEventListener("offline", cancel);
+  }, []);
   function execute(action: Action) {
     if (running.current || !navigator.onLine) return;
     running.current = true;
@@ -151,12 +156,11 @@ export function Page({
         else refresh((n) => n + 1);
       })
       .catch((error: unknown) => {
+        if (!active.current) return;
+        const stale = error instanceof Refused && [401, 403, 404, 409].includes(error.status);
         setFailed(true);
-        setStatus(
-          error instanceof Refused && [403, 404, 409].includes(error.status)
-            ? "No longer available"
-            : "Couldn’t complete",
-        );
+        setStatus(stale ? "No longer available" : "Couldn’t complete");
+        if (stale) refresh((n) => n + 1);
       })
       .finally(() => {
         running.current = false;

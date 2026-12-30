@@ -20,7 +20,8 @@ export function enabled() {
 }
 
 // Run before the scene router reads location. Keep the receipt across an in-page sign-in.
-let receipt: ReturnType<typeof receive> = null;
+let sequence = 0;
+let receipt: (NonNullable<ReturnType<typeof receive>> & { id: number }) | null = null;
 const listeners = new Set<() => void>();
 export const current = () => receipt;
 export function subscribe(listener: () => void) {
@@ -35,7 +36,7 @@ function capture() {
   if (!enabled().organizations) return;
   const next = receive();
   if (next) {
-    receipt = next;
+    receipt = { ...next, id: ++sequence };
     listeners.forEach((f) => f());
   }
 }

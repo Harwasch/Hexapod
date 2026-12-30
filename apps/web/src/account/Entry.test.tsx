@@ -153,3 +153,114 @@ it.each(["deletion", "terms"])("requires %s before settings", async (mode) => {
   expect(screen.queryByText("Account")).toBeNull();
   expect(screen.queryByLabelText("Close")).toBeNull();
 });
+it("keeps the selected tenant pinned across navigation", async () => {
+  await open();
+  const fetch = vi.fn(fixture("owner").fetch);
+  vi.stubGlobal("fetch", fetch);
+  click("Activity");
+  await screen.findByText("Export CSV");
+  for (const [, init] of fetch.mock.calls)
+    expect(new Headers(init?.headers).get("X-Organization")).toBe("lake");
+});
+it("never follows external terms destinations", async () => {
+  const fake = fixture("terms");
+  fake.services.privacy!.pending = () =>
+    Promise.resolve({ terms: [{ document: "Terms", version: "1", path: "//example.com" }] });
+  Object.assign(runtime, { env: fake.env, services: fake.services });
+  render(<AccountEntry {...props} />);
+  await screen.findByText("Unavailable");
+  expect(screen.queryByRole("link")).toBeNull();
+});
+it("requires confirmation before turning off all links", async () => {
+  const fake = await open();
+  click("Team");
+  fireEvent.click(await screen.findByRole("switch", { name: "Allow links" }));
+  expect(fake.writes).toHaveLength(0);
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+  expect(fake.writes).toHaveLength(0);
+});
+it("does not offer removing an independent recovery passkey behind enforced login", async () => {
+  const fake = fixture("owner");
+  const security = fake.services.security!;
+  const read = security.read.bind(security);
+  security.read = async (id) => {
+    const data = await read(id);
+    data.policy!.requireCompany = true;
+    return data;
+  };
+  Object.assign(runtime, { env: fake.env, services: fake.services });
+  vi.stubGlobal("fetch", fake.fetch);
+  render(<AccountEntry {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Account" }));
+  await screen.findByText("sky@example.com");
+  click("Security");
+  await screen.findByText("Passkeys");
+  expect(screen.queryByRole("button", { name: "Remove Personal phone" })).toBeNull();
+});
+it("drops stale member controls after a rejected concurrent change", async () => {
+  await open();
+  click("Team");
+  await screen.findByText("Members");
+  vi.stubGlobal("fetch", fixture("refused").fetch);
+  click("Remove Jules Park");
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Remove" }));
+  await screen.findByText("No longer available");
+  expect(screen.queryByRole("button", { name: "Remove Jules Park" })).toBeNull();
+});
+it("keeps actions off when optional switches are disabled with adapters installed", async () => {
+  const fake = fixture("terms");
+  Object.assign(runtime, { env: { VITE_ORGANIZATIONS: "true" }, services: fake.services });
+  vi.stubGlobal("fetch", fake.fetch);
+  render(<AccountEntry {...props} />);
+  click("Account");
+  await screen.findByText("sky@example.com");
+  expect(screen.queryByText(/Plan|Security|Privacy|New terms/)).toBeNull();
+});
+it("asks once for deletion with the impact and time", async () => {
+  const fake = await open();
+  const request = vi.spyOn(fake.services.privacy!, "change");
+  click("Privacy");
+  fireEvent.click(await screen.findByRole("button", { name: "Delete account" }));
+  const question = screen.getByRole("alertdialog");
+  expect(question).toHaveTextContent(/personal places.*2099/);
+  expect(request).not.toHaveBeenCalled();
+  fireEvent.click(within(question).getByRole("button", { name: "Confirm" }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith("lake", { type: "delete" }));
+});
+it("uses a selected place and never writes an issued secret to the DOM", async () => {
+  const fake = await open();
+  click("Share place");
+  await screen.findByLabelText("Email");
+  fireEvent.change(screen.getByLabelText("Place"), { target: { value: "shed" } });
+  fireEvent.change(await screen.findByLabelText("Expires"), {
+    target: { value: "2099-01-01T12:30" },
+  });
+  click("Create link");
+  await screen.findByText("Copy link");
+  expect(fake.writes).toEqual([{ method: "POST", path: "/places/shed/links" }]);
+  expect(document.body.innerHTML).not.toContain("a".repeat(43));
+  expect(location.hash).toBe("");
+});
+it("retains a redeemed link offline without replaying it on reconnect", async () => {
+  const fake = fixture("owner");
+  Object.assign(runtime, { env: fake.env });
+  vi.stubGlobal("fetch", fake.fetch);
+  history.replaceState(null, "", "/#link/" + "z".repeat(43));
+  window.dispatchEvent(new Event("hashchange"));
+  render(<AccountEntry {...props} />);
+  click("Open place");
+  await screen.findByText("West garden");
+  const online = vi.spyOn(navigator, "onLine", "get");
+  try {
+    online.mockReturnValue(false);
+    fireEvent(window, new Event("offline"));
+    await screen.findByText("Offline");
+    online.mockReturnValue(true);
+    fireEvent(window, new Event("online"));
+    await screen.findByText("West garden");
+    expect(fake.writes).toEqual([{ method: "POST", path: "/shares/open" }]);
+  } finally {
+    online.mockRestore();
+    click("Close");
+  }
+});

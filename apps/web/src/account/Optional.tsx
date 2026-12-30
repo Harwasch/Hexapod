@@ -134,7 +134,7 @@ function SecurityPage({ workspace, service }: { workspace: Workspace; service: S
             {data.passkeys.map((key) => (
               <div className="tv-row" key={key.id}>
                 {key.name}
-                {allowed.write && (
+                {allowed.write && (!policy?.requireCompany || key.removable) && (
                   <button
                     aria-label={"Remove " + key.name}
                     onClick={() =>
@@ -270,7 +270,7 @@ function PrivacyPage({
                   key={part}
                   onClick={() => act({ run: () => service.download(part), after: () => undefined })}
                 >
-                  Part {i + 1}
+                  Download {i + 1}
                 </button>
               ))}
             {allowed.write && job?.state !== "Preparing" && (
@@ -381,7 +381,7 @@ function PrivacyPage({
             )}
             {allowed.write && deletion && !ownsFounder() && (
               <button
-                className="tv-logout"
+                className="tv-logout tv-delete"
                 onClick={() =>
                   change(
                     { type: "delete" },
