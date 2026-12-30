@@ -59,7 +59,19 @@ export async function readImproveOptions(scene: string, scan: string, signal: Ab
     signal,
   );
   if (!Array.isArray(body.options)) throw unknown();
-  return body.options as ImproveOption[];
+  return (body.options as ImproveOption[]).filter(
+    (option) =>
+      option &&
+      typeof option.label === "string" &&
+      option.label.length > 0 &&
+      Array.isArray(option.usd) &&
+      option.usd.length === 2 &&
+      option.usd.every(Number.isFinite) &&
+      option.usd[0] >= 0 &&
+      option.usd[0] <= option.usd[1] &&
+      Number.isFinite(option.minutes) &&
+      option.minutes >= 0,
+  );
 }
 
 export async function improve(
@@ -101,28 +113,49 @@ const named: Record<Stage, string> = {
   final: "Final model",
 };
 
-/** The step bar: the upload, the build's own stages, then Ready; and where `job` is in it. */
-export function bar(job: Pick<JobProgress, "step" | "stage" | "stages">) {
-  const stages = job.stages ?? (["aligning", "first", "final"] as const);
+export function phaseOf(job: Pick<JobProgress, "step" | "stage">) {
+  if (job.step === "uploading") return "Uploading";
   const stage = stageOf(job);
-  return {
-    steps: ["Uploading", ...stages.map((each) => named[each]), "Ready"],
-    at: stage ? stages.indexOf(stage) + 1 : job.step === "ready" ? stages.length + 1 : 0,
-  };
+  if (stage === "aligning") return "Aligning";
+  return stage ? "Building" : null;
 }
+
+export function progressWord(job: JobProgress) {
+  if (job.pace === "waiting") return "Waiting";
+  if (job.pace === "restarting") return "Restarting";
+  if (job.step === "uploading" && fractionOf(job) === 1) return "Uploaded";
+  return phaseOf(job) ?? label(job);
+}
+
+/** Only describe the stages the server has scheduled. */
+export function stagesOf(job: JobProgress) {
+  return job.stages?.map((each) => named[each]).join(", ");
+}
+
 function stageOf(job: Pick<JobProgress, "step" | "stage">): Stage | null {
   if (job.stage) return job.stage;
   if (job.step === "aligning") return "aligning";
   return job.step === "meshing" || job.step === "texturing" ? "final" : null;
 }
 
-/** 0-1 within the step the bar is at, or null when nobody can tell. */
-export function fractionOf(job: Pick<JobProgress, "fraction" | "stage" | "stageFraction">) {
-  const value = job.stage ? (job.stageFraction ?? null) : job.fraction;
-  return value === null || !Number.isFinite(value) ? null : Math.min(1, Math.max(0, value));
+/** A stage's own share, never the whole-job estimate in its place. */
+export function fractionOf(
+  job: Pick<JobProgress, "fraction" | "stage" | "stageFraction" | "confirmedBytes" | "totalBytes">,
+) {
+  const value = job.stage ? job.stageFraction : job.fraction;
+  if (value == null || !Number.isFinite(value)) return null;
+  const { confirmedBytes, totalBytes } = job;
+  const limit =
+    !job.stage &&
+    confirmedBytes != null &&
+    totalBytes != null &&
+    totalBytes > 0 &&
+    Number.isFinite(confirmedBytes)
+      ? confirmedBytes / totalBytes
+      : 1;
+  return Math.max(0, Math.min(1, value, limit));
 }
 
-// Unbroken, for the two-line bar of a narrow screen.
 const left = (seconds: number) =>
   (seconds < 60
     ? `${Math.max(1, Math.ceil(seconds))}\u00a0s`
@@ -165,8 +198,7 @@ export function label(
   const fraction = fractionOf(job);
   // Like the phone, reserve 100% for the final acknowledged byte.
   if (!stage && fraction === 1) return "Uploaded";
-  const cap = !stage && fraction !== null && fraction < 1 ? 99 : 100;
-  const text = fraction === null ? name : `${name} ${Math.min(cap, Math.round(fraction * 100))}%`;
+  const text = fraction === null ? name : `${name} ${Math.floor(fraction * 100)}%`;
   if (stage) {
     if (job.pace === "slow") return text + " · slow";
     return job.remainingS == null ? text : `${text} · ${left(job.remainingS)}`;
@@ -187,7 +219,7 @@ export function label(
   return `${text} · ${speed} MB/s · ${left(seconds)}`;
 }
 
-/** The job the bar follows: a running Make it better job, else the scan's own build. */
+/** Follow the latest improvement when there is one. */
 export function current(progress: ScanProgress): JobProgress {
   return progress.improve ?? progress;
 }

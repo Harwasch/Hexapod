@@ -69,7 +69,8 @@ test("saving asks who it is for, and waits for the upload", async () => {
   const view = render(
     <GuestView initial={initial} guest={guest} still="" sending={sending} onFailure={vi.fn()} />,
   );
-  expect(screen.getByRole("progressbar")).toHaveTextContent("Uploading 40%");
+  expect(screen.getByRole("progressbar", { name: "Uploading 40%" })).toHaveTextContent("Uploading");
+  expect(screen.getByRole("link", { name: "Scan more" })).toHaveAttribute("href", "/scan");
   fireEvent.click(screen.getByText(SAVE));
   expect(screen.getByText("Save your scan")).toBeInTheDocument();
   expect(claim).not.toHaveBeenCalled();
@@ -114,4 +115,30 @@ test("a scan already saved from the other screen lets go of its key", async () =
   fireEvent.click(screen.getByText(SAVE));
   await waitFor(() => expect(replace).toHaveBeenCalledWith("/scene.html#p1"));
   expect(forget).toHaveBeenCalledOnce();
+});
+
+test("an owner can return to the same scan without putting the key in the link", () => {
+  const finish = vi.fn();
+  const view = render(
+    <GuestView
+      initial={initial}
+      guest={null}
+      still=""
+      sending={{ fraction: 0, finish }}
+      onFailure={vi.fn()}
+    />,
+  );
+  expect(screen.getByRole("status", { name: "Uploading" })).not.toHaveAttribute("aria-valuenow");
+  expect(screen.queryByRole("link", { name: "Scan more" })).toBeNull();
+  view.rerender(
+    <GuestView
+      initial={initial}
+      guest={null}
+      still=""
+      sending={{ fraction: 1, finish }}
+      onFailure={vi.fn()}
+    />,
+  );
+  expect(screen.getByRole("link", { name: "Scan more" })).toHaveAttribute("href", "/scan#p1");
+  expect(screen.getByRole("button", { name: "Open scan" })).toBeEnabled();
 });

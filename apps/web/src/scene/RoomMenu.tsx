@@ -12,6 +12,7 @@ export function RoomMenu({
   show,
   close,
   onDelete,
+  improve,
   children,
 }: {
   tools: ReturnType<typeof useRoomTools>;
@@ -21,6 +22,7 @@ export function RoomMenu({
   show: () => void;
   close: () => void;
   onDelete: () => void;
+  improve: ReactNode;
   children: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -65,8 +67,8 @@ export function RoomMenu({
             Expert
             <span />
           </button>
-          {tools.expert && (
-            <>
+          {tools.expert ? (
+            <div role="group" aria-label="Expert">
               <button role="switch" aria-checked={tools.scale} onClick={tools.toggleScale}>
                 <Ruler />
                 Scale
@@ -78,8 +80,11 @@ export function RoomMenu({
                 <span />
               </button>
               <NavigationChoice />
+              {improve}
               <hr />
-            </>
+            </div>
+          ) : (
+            improve
           )}
           {children}
           <hr />

@@ -58,11 +58,12 @@
   font-weight: 600;
 }
 .guest-doing {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
   height: 44px;
-  padding: 0 16px 0 10px;
+  padding: 0 16px;
   border-radius: var(--round);
   background: var(--glass);
   color: var(--ink);
@@ -73,18 +74,6 @@
 .guest-doing svg {
   width: 26px;
   height: 26px;
-}
-.guest-doing svg:has(circle) {
-  transform: rotate(-90deg);
-}
-.guest-doing circle {
-  fill: none;
-  stroke: var(--veil);
-  stroke-width: 4;
-}
-.guest-doing circle.on {
-  stroke: var(--ink);
-  transition: stroke-dasharray 0.3s linear;
 }
 .guest-bottom {
   position: absolute;

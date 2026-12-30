@@ -4,9 +4,9 @@ import { matrix, recordingName, SEED_FORMAT, seedFile, uploadRecording } from ".
 
 const { sent } = vi.hoisted(() => ({ sent: [] as Blob[] }));
 vi.mock("@/api/putPart", () => ({
-  putPart: (_url: string, blob: Blob, options: { onProgress: (n: number) => void }) => {
+  putPart: (_url: string, blob: Blob, options: { onProgress?: (n: number) => void }) => {
     sent.push(blob);
-    options.onProgress(blob.size);
+    options.onProgress?.(blob.size);
     return Promise.resolve("etag" + String(sent.length));
   },
 }));
@@ -78,7 +78,10 @@ describe("a recording's upload", () => {
       seeds: [{ t: 0, c2w: matrix([0, 0, 0, 0, 0, 0, 1]), k: [1, 1, 0.5, 0.5] }],
       width: 1280,
       height: 720,
-      onProgress: (f) => progress.push(f),
+      onProgress: (f) => {
+        if (f === 1) expect(calls.at(-1)?.path).toMatch(/complete$/);
+        progress.push(f);
+      },
     });
     expect(calls[0]).toMatchObject({
       path: "/places/place/browser-camera/sensor/recordings",
@@ -98,7 +101,8 @@ describe("a recording's upload", () => {
     const last = calls.at(-1);
     expect(last?.path).toBe("/captures/capture/files/file/complete");
     expect(last?.body.parts).toHaveLength(2);
-    expect(progress.at(-1)).toBe(1);
+    expect(progress).toEqual([4 / 5, 1]);
+    expect(progress.filter((f) => f === 1)).toHaveLength(1);
     // One report within 2 s, of the recording alone.
     expect(reports).toEqual([{ confirmedBytes: 4, bytesPerSecond: null, fraction: 4 / 5 }]);
   });

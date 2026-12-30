@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { SceneError } from "./api";
 import { usePopover } from "./usePopover";
 import { ChevronDown, Sparkles } from "lucide-react";
 import { Busy, Failed, Spinner } from "./Status";
@@ -48,8 +49,10 @@ export function AfterStop({
       .then((rows) => {
         if (!request.signal.aborted) setOptions(rows);
       })
-      .catch(() => {
-        if (!request.signal.aborted) setError(true);
+      .catch((reason: unknown) => {
+        if (request.signal.aborted) return;
+        if (reason instanceof SceneError && [404, 405].includes(reason.status)) setOptions([]);
+        else setError(true);
       });
     return () => request.abort();
   }, [open, scene, scan, ready]);
@@ -81,6 +84,7 @@ export function AfterStop({
         aria-expanded={open}
         disabled={busy}
         onClick={() => {
+          setOptions(null);
           setOpen(!open);
           setArea(false);
           setError(false);
@@ -101,7 +105,7 @@ export function AfterStop({
                 aria-expanded={option.needsFocus ? area : undefined}
                 onClick={() => (option.needsFocus ? setArea(!area) : void start(option))}
               >
-                {option.label}
+                {option.id === "area" ? "Improve an area" : option.label}
                 <span>{dollars(option.usd)}</span>
                 <span>{String(option.minutes)} min</span>
               </button>

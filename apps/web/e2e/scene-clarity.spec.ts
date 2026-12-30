@@ -41,7 +41,7 @@ test("no phone in the room reads Waiting for phone, not No sensors", async ({ pa
   await expect(page.getByText("No sensors")).toHaveCount(0);
 });
 
-test("after Stop the step bar walks the build; failures are words", async ({ page }) => {
+test("after Stop one word follows the build; failures are words", async ({ page }) => {
   test.setTimeout(120000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -50,18 +50,52 @@ test("after Stop the step bar walks the build; failures are words", async ({ pag
   await page.goto("/scene.html#" + state.scene.id);
   const status = page.locator(".scan-status");
   await expect(status).toHaveAttribute("data-step", "uploading");
-  await expect(status.locator('li[data-state="current"]')).toHaveText("Uploading 42%");
-  await expect(status.locator("li")).toHaveText([
-    "Uploading 42%",
-    "Aligning photos",
-    "First model",
-    "Final model",
-    "Ready",
-  ]);
+  await expect(status).toHaveText("Uploading");
+  await expect(status).toHaveAccessibleName("Uploading 42%");
+  await expect(status.locator(".scan-meter i")).toHaveCSS(
+    "transform",
+    "matrix(0.42, 0, 0, 1, 0, 0)",
+  );
+  const more = page.getByRole("button", { name: "Scan more" });
+  await expect(more).toBeVisible();
+  for (const [width, height] of [
+    [390, 844],
+    [844, 390],
+    [1440, 900],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await expect
+      .poll(async () => {
+        const word = await status.boundingBox();
+        const button = await more.boundingBox();
+        return (
+          !!word &&
+          !!button &&
+          button.height >= 44 &&
+          word.y === button.y &&
+          word.x >= 0 &&
+          word.x + word.width <= button.x &&
+          button.x + button.width <= width
+        );
+      })
+      .toBe(true);
+  }
+  await more.click();
+  await expect(page.getByRole("dialog", { name: "Add device" })).toBeVisible();
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Place menu" }).click();
+  await page.getByRole("button", { name: "Improve", exact: true }).click();
+  await expect(page.getByRole("button", { name: /Improve an area/ })).toHaveCount(0);
+  expect(state.reads.some((path) => path.endsWith("/improve-options"))).toBe(false);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
   // No quality choice and nothing to improve while it builds.
   await expect(page.getByRole("button", { name: /^(Fast|High|Max)/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Improve/ })).toHaveCount(0);
   await shot(page, "uploading");
+  state.progress = progress("aligning", null);
+  await expect(status).toHaveText("Aligning");
+  await expect(status.locator(".scan-meter")).toHaveCount(0);
   state.progress = progress("meshing", 0.5, {
     stages: ["aligning", "first", "final"],
     stage: "final",
@@ -69,14 +103,9 @@ test("after Stop the step bar walks the build; failures are words", async ({ pag
     remainingS: 290,
     pace: "running",
   });
-  await expect(status.locator('li[data-state="current"]')).toHaveText(
-    "Final model 30% · 5\u00a0min\u00a0left",
-  );
-  await expect(status.locator('li[data-state="done"]')).toHaveText([
-    "Uploading",
-    "Aligning photos",
-    "First model",
-  ]);
+  await expect(status).toHaveText("Building");
+  await expect(status).toHaveAccessibleName("Final model 30% · 5\u00a0min\u00a0left");
+  await expect(status).toHaveAccessibleDescription("Aligning photos, First model, Final model");
   await shot(page, "processing");
   state.progress = progress("failed", null, { failedStep: "meshing", error: "Too few photos" });
   await expect(status).toHaveAttribute("data-step", "failed");
@@ -100,21 +129,28 @@ test("Ready offers Improve: priced options, a focus area, then the bar follows t
   state.progress = progress("texturing", 0.8);
   await page.goto("/scene.html#" + state.scene.id);
   const status = page.locator(".scan-status");
-  await expect(status.locator('li[data-state="current"]')).toHaveText("Final model 80%");
+  await expect(status).toHaveAccessibleName("Final model 80%");
   state.progress = progress("ready");
   await expect(status).toHaveAttribute("data-step", "ready");
   await expect(status).toHaveText("Ready");
   await shot(page, "ready");
   await page.getByRole("button", { name: "Place menu" }).click();
+  const expert = page.getByRole("switch", { name: "Expert" });
+  await expert.click();
   const region = page.getByRole("region", { name: "Improve scan" });
+  await expect(
+    page
+      .getByRole("group", { name: "Expert", exact: true })
+      .getByRole("button", { name: "Improve", exact: true }),
+  ).toBeVisible();
   await region.getByRole("button", { name: /Improve/ }).click();
   const panel = region.getByRole("group", { name: "Improve" });
   await expect(panel.getByRole("button")).toHaveText([
     "More detail$1–325 min",
     "Sharper texture$0.5–1.512 min",
-    "Focus area$1–430 min",
+    "Improve an area$1–430 min",
   ]);
-  await panel.getByRole("button", { name: /Focus area/ }).click();
+  await panel.getByRole("button", { name: /Improve an area/ }).click();
   await expect(panel.getByRole("group", { name: "Radius" }).getByRole("button")).toHaveText([
     "1 m",
     "2 m",
@@ -128,7 +164,7 @@ test("Ready offers Improve: priced options, a focus area, then the bar follows t
   // The view's orbit centre, in scene metres.
   expect(post?.body).toEqual({ option: "area", focus: { center: [0, 0.9, 0], radiusM: 2 } });
   await expect(status).toHaveAttribute("data-step", "aligning");
-  await expect(status.locator('li[data-state="current"]')).toHaveText("Aligning photos");
+  await expect(status).toHaveAccessibleName("Aligning photos");
   await expect(region).toBeHidden();
   state.progress = { ...state.progress, improve: progress("ready") };
   await expect(status).toHaveText("Ready");

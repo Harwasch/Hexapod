@@ -729,7 +729,26 @@ article h3 > svg {
   color: var(--mute);
 }
 
-/* The scan's one status line: Live, Waiting for phone, or its build's steps. */
+/* Keep the action beside the reading while a scan builds. */
+.scan-action {
+  display: contents;
+}
+.scan-action[data-progress] {
+  display: flex;
+  position: fixed;
+  top: calc(var(--top) + 54px);
+  left: 50%;
+  transform: translateX(-50%);
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+.room .scan-action .scan-status {
+  position: relative;
+  inset: auto;
+  transform: none;
+  height: 44px;
+}
 .scan-status {
   position: absolute;
   z-index: 4;
@@ -754,94 +773,26 @@ article h3 > svg {
   height: 16px;
   flex-shrink: 0;
 }
-/* How far the running step is, under its words. */
-.scan-status li[data-state="current"] {
-  position: relative;
-}
-.scan-status .scan-meter {
+.scan-meter {
   position: absolute;
-  right: 8px;
-  bottom: -5px;
-  left: 8px;
+  right: 14px;
+  bottom: 4px;
+  left: 14px;
   height: 2px;
   overflow: hidden;
   border-radius: var(--radius);
   background: var(--veil);
 }
-.scan-status .scan-meter i {
+.scan-meter i {
   display: block;
   width: 100%;
   height: 100%;
   border-radius: 0;
   background: var(--ink);
   transform-origin: left;
-  transition: transform 0.6s linear;
-}
-.scan-status[data-pace="slow"] li[data-state="current"],
-.scan-status[data-pace="restarting"] li[data-state="current"] {
-  color: var(--ink);
-}
-.scan-status[data-pace="slow"] .scan-meter i,
-.scan-status[data-pace="restarting"] .scan-meter i {
-  background: var(--ink);
-}
-.scan-status[data-step="ready"] svg {
-  color: var(--ink);
-}
-.scan-status[data-step="failed"] {
-  color: var(--ink);
-  border-color: var(--line);
 }
 .scan-status[data-step="waiting"] {
   color: var(--mute);
-}
-.scan-status ol {
-  display: flex;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.scan-status li {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 8px;
-}
-.scan-status li + li {
-  border-left: 1px solid var(--line);
-}
-.scan-status li[data-state="done"] {
-  color: var(--mute);
-  font-weight: 500;
-}
-.scan-status li[data-state="done"] svg {
-  color: var(--ink);
-}
-.scan-status li[data-state="next"] {
-  color: var(--mute);
-  font-weight: 500;
-}
-.scan-status li[data-state="current"] svg {
-  color: var(--ink);
-}
-/* Room for Events beside it: a finished step is its tick, a later one waits. */
-@media (max-width: 1500px) {
-  .scan-status li[data-state="done"] {
-    gap: 0;
-    font-size: 0;
-  }
-  .scan-status li[data-state="next"] {
-    display: none;
-  }
-}
-@media (max-width: 1000px) {
-  .scan-status li[data-state="done"] {
-    display: none;
-  }
-  .scan-status li + li {
-    border: none;
-  }
 }
 /* Pulses only while data arrives; the reduced-motion rule above stops it. */
 i.pulse {
@@ -1218,7 +1169,13 @@ canvas[data-pressed]:focus-visible {
   border-top: 1px solid var(--veil);
   margin: 8px 0;
 }
-.room-menu :is(.menu-body > button, .after-stop > button, .legal-links a) {
+.room-menu
+  :is(
+    .menu-body > button,
+    .menu-body > [role="group"] > button,
+    .after-stop > button,
+    .legal-links a
+  ) {
   width: 100%;
   min-height: 46px;
   gap: 14px;
@@ -1564,6 +1521,13 @@ canvas[data-pressed]:focus-visible {
     gap: 2px;
     box-shadow: var(--shadow);
   }
+  .room-controls .scan[data-more] {
+    width: 100px;
+    height: 44px;
+  }
+  .room-controls .scan[data-more] svg {
+    display: none;
+  }
   .room-controls .scan svg {
     width: 26px;
     height: 26px;
@@ -1668,7 +1632,8 @@ canvas[data-pressed]:focus-visible {
     max-height: calc(100% - var(--top) - 52px);
     width: auto;
   }
-  .room .scan-status {
+  .room .scan-status,
+  .scan-action[data-progress] {
     left: 23%;
     top: auto;
     bottom: 4px;

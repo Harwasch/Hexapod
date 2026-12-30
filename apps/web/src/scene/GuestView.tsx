@@ -4,7 +4,8 @@ import { join, type Sensor } from "./room";
 import { accountHeaders, SceneError, type Failure } from "./api";
 import { eye, framing } from "./framing";
 import { claimGuest, forgetGuest, guestUsable, keepGuest, type Guest } from "./guest";
-import { fractionOf, label, type ScanProgress } from "./progress";
+import { useScanTrace } from "./ScanTrace";
+import { fractionOf, phaseOf, label, progressWord, type ScanProgress } from "./progress";
 import { useScanProgress } from "./useScanProgress";
 import { PhoneCode } from "./PhoneCode";
 import { SignIn } from "./SignIn";
@@ -22,6 +23,8 @@ type Room = ReturnType<typeof join>;
 export interface Sending {
   /** Share stored, 1 when done, below 0 when it stopped. */
   fraction: number;
+  /** The recording phone can know its poses before the upload is assigned a sensor. */
+  poses?: number[][];
   /** Resolves once everything is stored, trying again if it had stopped. */
   finish: () => Promise<void>;
 }
@@ -41,9 +44,13 @@ function refused(reason: unknown): string {
 function Doing({ sending, build }: { sending: Sending; build: ScanProgress | null }) {
   if (sending.fraction < 0)
     return (
-      <button className="guest-doing" onClick={() => void sending.finish()}>
+      <button
+        className="guest-doing"
+        aria-label="Try upload again"
+        onClick={() => void sending.finish().catch(() => undefined)}
+      >
         <CloudOff aria-hidden />
-        Try upload again
+        Retry
       </button>
     );
   const up = sending.fraction < 1;
@@ -54,24 +61,24 @@ function Doing({ sending, build }: { sending: Sending; build: ScanProgress | nul
         Uploaded
       </span>
     );
-  const step = up || !build ? ({ step: "uploading", failedStep: null } as const) : build;
-  const words = label({ ...step, fraction: up ? sending.fraction : (build?.fraction ?? null) });
-  const fraction = up ? sending.fraction : build && fractionOf(build);
-  const pct = Math.round((fraction ?? 0) * 100);
+  const job = up ? null : build;
+  const fraction = job ? fractionOf(job) : sending.fraction > 0 ? sending.fraction : null;
+  const words = label(job ?? { step: "uploading", fraction, failedStep: null });
+  const pct = fraction === null ? undefined : Math.floor(fraction * 100);
   return (
-    <span className="guest-doing" role="progressbar" aria-valuenow={pct} aria-label={words}>
-      <svg viewBox="0 0 36 36" aria-hidden="true">
-        <circle cx="18" cy="18" r="15" />
-        <circle
-          cx="18"
-          cy="18"
-          r="15"
-          className="on"
-          pathLength={100}
-          strokeDasharray={`${String(pct)} 100`}
-        />
-      </svg>
-      {words}
+    <span
+      className="guest-doing"
+      role={pct === undefined ? "status" : "progressbar"}
+      aria-valuenow={pct}
+      aria-label={words}
+      title={job?.error ?? words}
+    >
+      {job ? progressWord(job) : "Uploading"}
+      {fraction !== null && (
+        <span className="scan-meter" aria-hidden>
+          <i style={{ transform: `scaleX(${fraction})` }} />
+        </span>
+      )}
     </span>
   );
 }
@@ -181,6 +188,14 @@ export default function GuestView({
   const { progress } = useScanProgress(id, scene.scanId, !guest && sending?.fraction === 1);
   const build = progress && Date.parse(progress.updatedAt) >= opened ? progress : null;
 
+  const sendingNow = !!sending && sending.fraction >= 0 && sending.fraction < 1;
+  useScanTrace(
+    room,
+    build ? scene.scanId : null,
+    build ? phaseOf(build) : sendingNow ? "Uploading" : null,
+    build ? fractionOf(build) : sendingNow && sending.fraction > 0 ? sending.fraction : null,
+    sendingNow ? sending.poses : undefined,
+  );
   const finish = sending?.finish;
   const save = useCallback(async () => {
     if (!guest) return;
@@ -270,14 +285,27 @@ export default function GuestView({
       <div className="guest-bottom">
         {error && <p role="alert">{error}</p>}
         {!guest ? (
-          <button
-            className="guest-main"
-            disabled={!!sending && sending.fraction < 1}
-            onClick={() => location.assign(placeUrl(id))}
-          >
-            <Check />
-            Open scan
-          </button>
+          <>
+            <button
+              className="guest-main"
+              disabled={!!sending && sending.fraction < 1}
+              onClick={() => location.assign(placeUrl(id))}
+            >
+              <Check />
+              Open scan
+            </button>
+            {scanned && sending?.fraction === 1 && (
+              <a
+                href={"/scan#" + encodeURIComponent(id)}
+                className="guest-again"
+                onClick={(event) => {
+                  if (event.currentTarget.href === location.href) location.reload();
+                }}
+              >
+                Scan more
+              </a>
+            )}
+          </>
         ) : saveable ? (
           <>
             <button
@@ -291,7 +319,7 @@ export default function GuestView({
             </button>
             {scanned && step !== "saving" && (
               <a className="guest-again" href="/scan">
-                Scan again
+                Scan more
               </a>
             )}
           </>

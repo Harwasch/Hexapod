@@ -1,7 +1,8 @@
-import { render, screen } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { render, renderHook, screen, waitFor } from "@testing-library/react";
+import { expect, test, vi } from "vitest";
+import { useScanProgress } from "./useScanProgress";
 import { ScanStatus } from "./ScanStatus";
-import { dollars, label, type ScanProgress } from "./progress";
+import { dollars, fractionOf, label, type ScanProgress } from "./progress";
 
 const base = { online: true, history: false, recording: false, arriving: false, empty: false };
 const at = (step: ScanProgress["step"], extra: Partial<ScanProgress> = {}): ScanProgress => ({
@@ -29,17 +30,36 @@ test("recording: leave Live to the strip, show Waiting for phone when data stops
   expect(screen.queryByRole("status")).toBeNull();
 });
 
-test("the step bar marks done, current and next steps", () => {
-  render(<ScanStatus {...base} progress={at("meshing", { fraction: 0.5 })} />);
-  const bar = screen.getByRole("status", { name: "Final model 50%" });
-  const states = [...bar.querySelectorAll("li")].map((li) => [li.textContent, li.dataset.state]);
-  expect(states).toEqual([
-    ["Uploading", "done"],
-    ["Aligning photos", "done"],
-    ["First model", "done"],
-    ["Final model 50%", "current"],
-    ["Ready", "next"],
-  ]);
+test("one word follows each real step, including builds without stage data", () => {
+  const { rerender } = render(
+    <ScanStatus {...base} progress={at("uploading", { fraction: 0.42 })} />,
+  );
+  for (const [step, word, detail] of [
+    ["uploading", "Uploading", "Uploading 50%"],
+    ["aligning", "Aligning", "Aligning photos 50%"],
+    ["meshing", "Building", "Final model 50%"],
+    ["texturing", "Building", "Final model 50%"],
+    ["ready", "Ready", "Ready"],
+  ] as const) {
+    rerender(<ScanStatus {...base} progress={at(step, { fraction: 0.5 })} />);
+    const status = screen.getByRole("status");
+    expect(status.textContent).toBe(word);
+    if (step !== "ready") expect(status).toHaveAccessibleName(detail);
+  }
+});
+test("never leads confirmed bytes or the current stage", () => {
+  expect(fractionOf(at("uploading", { fraction: 0.98, confirmedBytes: 20, totalBytes: 100 }))).toBe(
+    0.2,
+  );
+  expect(
+    fractionOf(at("uploading", { fraction: null, confirmedBytes: 20, totalBytes: 100 })),
+  ).toBeNull();
+  expect(label(at("meshing", { stage: "first", stageFraction: 0.999, fraction: 0.9 }))).toBe(
+    "First model 99%",
+  );
+  expect(label(at("meshing", { stage: "final", stageFraction: null, fraction: 0.9 }))).toBe(
+    "Final model",
+  );
 });
 
 test("Preparing stands in the first slot; failures are words; history and offline hide it", () => {
@@ -128,13 +148,10 @@ test("a build's stage shows its own fraction, time left and pace", () => {
     }),
   ).toBeVisible();
   expect(container.querySelector(".scan-meter i")).toHaveStyle({ transform: "scaleX(0.4)" });
-  expect([...container.querySelectorAll("li")].map((li) => li.textContent)).toEqual([
-    "Uploading",
-    "Aligning photos",
-    "First model 40% · 3\u00a0min\u00a0left",
-    "Final model",
-    "Ready",
-  ]);
+  expect(screen.getByRole("status")).toHaveAccessibleDescription(
+    "Aligning photos, First model, Final model",
+  );
+  expect(screen.getByRole("status").textContent).toBe("Building");
   expect(label({ ...job, remainingS: 20 })).toBe("First model 40% · 20\u00a0s\u00a0left");
   expect(label({ ...job, remainingS: null })).toBe("First model 40%");
   expect(label({ ...job, remainingS: null, pace: "slow" })).toBe("First model 40% · slow");
@@ -151,6 +168,24 @@ test("a build's stage shows its own fraction, time left and pace", () => {
       progress={{ ...job, stages: ["aligning", "final"], stage: "final", stageFraction: 0.7 }}
     />,
   );
-  expect(container.querySelectorAll("li")).toHaveLength(4);
-  expect(container.querySelector('li[data-state="current"]')).toHaveTextContent("Final model 70%");
+  expect(screen.getByRole("status")).toHaveAccessibleDescription("Aligning photos, Final model");
+  expect(screen.getByRole("status")).toHaveAccessibleName("Final model 70% · 3\u00a0min\u00a0left");
+});
+
+test("a second scan waits for its own reading", async () => {
+  vi.stubGlobal("fetch", (url: string) =>
+    url.endsWith("/one/progress")
+      ? Promise.resolve(Response.json(at("ready")))
+      : new Promise<Response>(() => undefined),
+  );
+  try {
+    const { result, rerender } = renderHook((scan: string) => useScanProgress("room", scan, true), {
+      initialProps: "one",
+    });
+    await waitFor(() => expect(result.current.progress?.step).toBe("ready"));
+    rerender("two");
+    expect(result.current.progress).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

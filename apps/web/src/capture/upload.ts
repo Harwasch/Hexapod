@@ -92,10 +92,10 @@ class Uploader {
       for (const part of window.parts) {
         const start = (part.partNumber - 1) * window.partSize;
         const blob = file.slice(start, start + window.partSize);
-        const etag = await putPart(part.url, blob, {
-          signal: this.signal,
-          onProgress: (loaded) => onProgress(start + loaded),
-        });
+        const etag = await putPart(part.url, blob, { signal: this.signal });
+        // The transfer event fires before storage acknowledges the part. Reserve
+        // the last byte for the multipart completion response.
+        if (start + blob.size < file.size) onProgress(start + blob.size);
         parts.push({ partNumber: part.partNumber, etag });
       }
       if (window.nextPartNumber === null || !window.parts.length) break;
@@ -104,9 +104,10 @@ class Uploader {
       });
     }
     await this.post(`/files/${row.id}/complete`, { parts });
+    onProgress(file.size);
   }
 
-  /** For the place's step bar on other screens. An upload never waits for it or fails by it. */
+  /** For the place's status on other screens. An upload never waits for it or fails by it. */
   report(confirmedBytes: number, bytesPerSecond: number | null, fraction: number) {
     void fetch(`${apiBase}/captures/${this.captureId}/upload-progress`, {
       method: "POST",
@@ -151,22 +152,20 @@ export async function uploadRecording(u: Upload): Promise<void> {
     ...(u.motion ? [u.motion] : []),
     new File([u.recording], recordingName(u.recording.type), { type: u.recording.type }),
   ];
-  const total = files.reduce((sum, f) => sum + f.size, 0) || 1;
   const uploader = new Uploader(token, captureId, u.signal);
-  let done = 0;
   for (const file of files) {
     const began = performance.now();
     let last = began - REPORT_MS;
     await uploader.file(file, (n) => {
-      u.onProgress(Math.min(1, (done + n) / total));
+      // Confirmed recording bytes are the same share other screens receive.
+      if (file !== files.at(-1)) return;
+      const fraction = Math.min(1, n / (file.size || 1));
+      u.onProgress(fraction);
       const now = performance.now();
-      // The poses are a moment; the recording is what a person waits for.
-      if (file !== files.at(-1) || now - last < REPORT_MS) return;
+      if (now - last < REPORT_MS || fraction === 1) return;
       last = now;
       const seconds = (now - began) / 1000;
-      uploader.report(n, seconds >= 1 ? n / seconds : null, Math.min(1, n / (file.size || 1)));
+      uploader.report(n, seconds >= 1 ? n / seconds : null, fraction);
     });
-    done += file.size;
   }
-  u.onProgress(1);
 }
