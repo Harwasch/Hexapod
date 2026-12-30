@@ -19,7 +19,7 @@ struct HEVC {
   /// The Neo can leave start-code bytes unescaped inside declared SEI payloads. Count RBSP
   /// bytes, excluding emulation prevention, and admit prefixes only between messages. Some
   /// firmware counts the final 0x80 inside the last payload (latinovicb HANDOFF).
-  private struct SEI {
+  fileprivate struct SEI {
     enum Phase { case type, size, content, end }
     var phase = Phase.type
     var left = 0
@@ -131,5 +131,55 @@ struct HEVC {
     hasSlice = false
     keyframe = false
     parameters.removeAll()
+  }
+}
+
+
+/// VideoToolbox format parameters and big-endian length-prefixed slices. Share the stream
+/// parser's SEI state so metadata cannot manufacture a new parameter set in the decoder.
+public struct HEVCSample: Sendable {
+  public let parameters: [Int: Data]
+  public let payload: Data
+
+  public init?(_ data: Data) {
+    guard (6...8_388_608).contains(data.count) else { return nil }
+    let bytes = Array(data)
+    var params = [Int: Data]()
+    var slices = Data()
+    var start = 0, zeros = 0, count = 0
+    var sei: HEVC.SEI?
+
+    func finish(_ end: Int) -> Bool {
+      let n = end - start
+      guard n >= 3, bytes[start] & 0x81 == 0, bytes[start + 1] & 7 != 0 else { return false }
+      let type = Int(bytes[start] >> 1)
+      if (32...34).contains(type) {
+        guard n <= 65535 else { return false }
+        params[type] = Data(bytes[start..<end])
+      } else if type < 32 {
+        withUnsafeBytes(of: UInt32(n).bigEndian) { slices.append(contentsOf: $0) }
+        slices.append(contentsOf: bytes[start..<end])
+      }
+      return true
+    }
+    for (i, b) in bytes.enumerated() {
+      if b == 0 { zeros += 1; continue }
+      while zeros > 0 && (b != 1 || zeros > 3 || sei?.atBoundary == false) {
+        if i - zeros >= start + 2 { sei?.feed(0) }
+        zeros -= 1
+      }
+      if b == 1 && zeros >= 2 {
+        guard start == 0 || finish(i - zeros), count < 1024 else { return nil }
+        count += 1
+        start = i + 1
+        sei = nil
+      } else if start == 0 { return nil }
+      else if i == start && [39, 40].contains(b >> 1) { sei = HEVC.SEI() }
+      else if i >= start + 2 { sei?.feed(b) }
+      zeros = 0
+    }
+    guard start > 0, finish(bytes.count - zeros) else { return nil }
+    parameters = params
+    payload = slices
   }
 }

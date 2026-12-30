@@ -43,6 +43,10 @@ private actor Socket: Neo2BLE, Neo2UDP {
 
   func write(_ message: Data) throws { try send(message) }
 
+  func send(_ data: Data, submission: Neo2Submission) throws {
+    try submission.submit { try send(data) }
+  }
+
   func send(_ data: Data) throws {
     let n = data.withUnsafeBytes { Glibc.send(fd, $0.baseAddress, $0.count, 0) }
     if n != data.count { throw DroneFailure.notConnected }
@@ -76,6 +80,7 @@ private actor Reports {
       telemetry = sample
       if sample.flight == .flying { tookOff = true }
       if sample.flight == .grounded && tookOff { landed = true }
+      if sample.flight == .flying { landed = false }
       if (sample.velocity?.z ?? 0) < -0.1 { moved = true }
       if sample.recording == true { recorded = true }
       if sample.batteryCritical { critical = true }
@@ -103,7 +108,7 @@ private actor Reports {
           error: 0.02, confidence: 1)
         let wish = FlightWish(phase: sample.flight == .flying ? .explore : .hover,
           velocity: SIMD3(0, 0, -0.35), gimbalPitch: -Double.pi / 18)
-        await pilot.update(wish: wish, pose: pose, pictureAt: video.receivedAt, space: Corridor())
+        await pilot.update(wish: wish, pose: pose, pictureAt: video.receivedAt, space: Corridor(seen: video.receivedAt), returnBudget: .seconds(5))
         if await pilot.decision?.action == .forceLand { force = true }
       }
       try? await Task.sleep(for: .milliseconds(30))
@@ -123,7 +128,7 @@ func isolatedNeoFlight() async throws {
   try await reports.until { $0.video != nil && $0.telemetry?.flight == .grounded }
   #expect(await reports.links.contains(.confirmOnDrone))
   #expect(await reports.links.contains(.ready))
-  try await Task.sleep(for: .milliseconds(80))
+  try await Task.sleep(for: .milliseconds(600))
   try await pilot.takeOff()
   try await reports.until { $0.tookOff && $0.moved && ($0.telemetry?.gimbalPitch ?? 0) < -0.1 }
   await #expect(throws: DroneFailure.self) { try await aircraft.disconnect() }
@@ -131,15 +136,31 @@ func isolatedNeoFlight() async throws {
   try await reports.until { $0.recorded }
   if scenario == "battery" {
     try await reports.until { $0.critical }
+  } else if scenario == "suspend" {
+    // Stop this entire Linux test process, including both watchdogs. The jail harness resumes it.
+    _ = Glibc.raise(SIGSTOP)
+    await pilot.stop()
+  } else if scenario == "reconnect" {
+    try await reports.until({ $0.links.filter { $0 == .ready }.count >= 2 }, seconds: 14)
+    await #expect(throws: DroneFailure.self) { try await aircraft.takeOff() }
   } else {
+    if scenario == "ground" {
+      try await Task.sleep(for: .milliseconds(400))
+      #expect(await pilot.decision?.landed == false)
+      await #expect(throws: DroneFailure.self) { try await aircraft.disconnect() }
+    }
+    if scenario == "frozen" { try await Task.sleep(for: .seconds(7)) }
     try await pilot.setRecording(false)
     try await reports.until { $0.telemetry?.recording == false }
     await pilot.stop()
   }
   try await reports.until { $0.landed }
-  try await Task.sleep(for: .milliseconds(120))
+  for _ in 0..<100 {
+    if await pilot.decision?.landed == true { break }
+    try await Task.sleep(for: .milliseconds(30))
+  }
   #expect(await pilot.decision?.landed == true)
-  if scenario == "stall" { #expect(await reports.force) }
+  if scenario == "stall" || scenario == "protected" { #expect(await reports.force) }
   try await aircraft.disconnect()
 }
 

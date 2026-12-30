@@ -51,7 +51,8 @@ struct Service {
   private let nonce = UInt16.random(in: 1...65535)
   private var forwarding: UInt32 = 1
   private var numbers = SequenceNumbers()
-  private var peer: Bytes = []
+  private let expectedPeer: Bytes?
+  private(set) var peer: Bytes = []
   private var peerHash: UInt32 = 0
   private var generation: UInt16?
   private var seen = -Double.infinity
@@ -72,7 +73,10 @@ struct Service {
   private var receivedDevice = false
   private(set) var failed = false
 
-  init(identity: NeoIdentity) { self.identity = identity }
+  init(identity: NeoIdentity, expectedPeer: Bytes? = nil) {
+    self.identity = identity
+    self.expectedPeer = expectedPeer
+  }
 
   var committed: Bool { completionAck && peerCompleted && modes == target && !failed }
   func ready(_ now: Double) -> Bool { committed && peerReady && (0..<2).contains(now - seen) }
@@ -125,10 +129,14 @@ struct Service {
       b[1...3].elementsEqual([0, 0, 36]), b[4] != 0, now >= seen else { return }
     let id = Bytes(b[1...23])
     let serial = id.dropFirst(3).prefix(while: { $0 != 0 })
-    guard id.dropFirst(3 + serial.count).allSatisfy({ $0 == 0 }), peer.isEmpty || peer == id else { return }
+    guard id.dropFirst(3 + serial.count).allSatisfy({ $0 == 0 }) else { return }
     var expected: UInt64 = 0
     for byte in Bytes(serial) + [95, 48] { expected = (expected * 256 + UInt64(byte)) % 0xffff_fffb }
     guard expected == hash, Self.validModes(Bytes(b[24...26]) + Bytes(b[52...53])) else { return }
+    guard (expectedPeer == nil || id == expectedPeer), peer.isEmpty || peer == id else {
+      failed = true
+      return
+    }
     if let generation, generation != b.word(49) { failed = true; return }
     generation = b.word(49)
     peer = id
