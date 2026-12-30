@@ -38,7 +38,7 @@ class PackageRunnerTests(unittest.TestCase):
     def test_apple_inventory_counts_functions_once_and_omits_host_and_device_cases(self):
         counts = packages.apple_inventory(packages.IOS)
         self.assertEqual({name: n for name, n in counts.items() if n}, {
-            'ARAnswer': 3, 'Capture': 1, 'LiveSplat': 17, 'Networking': 1, 'Perception': 2, 'Voice': 1, 'App': 4,
+            'ARAnswer': 3, 'Capture': 1, 'LiveSplat': 18, 'Networking': 1, 'Perception': 2, 'Voice': 1, 'App': 4,
         })
         self.assertEqual([sum(counts[name] for name in group) for group in packages.SHARDS.values()], [22, 7])
 
