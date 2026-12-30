@@ -99,3 +99,11 @@ import Testing
     }
   }
 }
+
+@Test func saveEnoughToRetraceTheDetourAfterTheSweep() {
+  // Two 2.2 m legs with a turn each cost 24 s in each direction.
+  let detour = FlightBudget.travel(from: .zero, path: [.init(2.2, 0, 0), .init(2.2, 0, 2.2)])
+  #expect(detour == 24)
+  #expect(!FlightBudget.canSurvey(remaining: 105, returnSeconds: 20, detour: detour))
+  #expect(FlightBudget.canSurvey(remaining: 120, returnSeconds: 20, detour: detour))
+}
