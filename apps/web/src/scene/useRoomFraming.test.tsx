@@ -59,7 +59,7 @@ function setup(width: number, height: number, span: number) {
   renderHook(() => useRoomFraming(host, session, width < 700));
   return {
     look,
-    simulate(span: number) {
+    simulate: (span: number) => {
       room.dataset.sim = "true";
       rows = surface(span);
       frame();

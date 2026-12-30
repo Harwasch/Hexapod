@@ -39,16 +39,21 @@ export function ScanStatus({
   if (job) {
     if (job.step === "failed")
       return (
-        <div
-          role="status"
-          className="scan-status"
-          data-step="failed"
-          aria-description={label(job)}
-          title={job.error ?? undefined}
-        >
-          <CircleAlert aria-hidden />
-          {progressWord(job)}
-        </div>
+        <>
+          <span hidden id={description}>
+            {label(job)}
+          </span>
+          <div
+            role="status"
+            className="scan-status"
+            data-step="failed"
+            aria-describedby={description}
+            title={job.error ?? undefined}
+          >
+            <CircleAlert aria-hidden />
+            {progressWord(job)}
+          </div>
+        </>
       );
     if (job.step === "ready")
       return readyUntil > now ? (
