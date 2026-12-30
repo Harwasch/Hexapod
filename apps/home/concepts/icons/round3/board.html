@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Earthling</title>
+    <style>
+      body {
+        margin: 0;
+        background: #0c0e10;
+      }
+      main {
+        display: grid;
+        grid-template-columns: repeat(6, 232px);
+        width: max-content;
+        margin: auto;
+      }
+      article {
+        position: relative;
+        height: 208px;
+        display: flex;
+        gap: 22px;
+        align-items: center;
+        justify-content: center;
+      }
+      article:not(:nth-child(6n)) {
+        box-shadow: 1px 0 #282a2c;
+      }
+      article:nth-child(n + 7)::before {
+        content: "";
+        position: absolute;
+        inset: 0 0 auto;
+        height: 1px;
+        background: #282a2c;
+      }
+      b {
+        position: absolute;
+        left: 16px;
+        top: 14px;
+        color: #aaa9a6;
+        font: 13px monospace;
+      }
+      aside {
+        display: grid;
+        gap: 24px;
+        justify-items: center;
+      }
+    </style>
+  </head>
+  <body>
+    <main></main>
+    <script>
+      const main = document.querySelector("main");
+      for (let i = 1; i <= 24; i++) {
+        const number = String(i).padStart(2, "0");
+        const cell = document.createElement("article");
+        const label = document.createElement("b");
+        label.textContent = number;
+        const samples = document.createElement("aside");
+        function mark(size) {
+          const image = new Image(size, size);
+          image.src = number + ".svg";
+          image.alt = "";
+          return image;
+        }
+        samples.append(mark(32), mark(16));
+        cell.append(label, mark(128), samples);
+        main.append(cell);
+      }
+    </script>
+  </body>
+</html>
