@@ -77,3 +77,13 @@ def test_two_batteries_preserve_video_and_camera_order(tmp_path) -> None:
             ] == [0, 1, 2, 3, 4, 10, 11, 12, 13, 14]
     with pytest.raises(ValueError, match="changed"):
         bundle(dest, clips, answers[::-1], started, "Simulated")
+
+
+def test_factory_and_property_are_measured_and_fit_the_preview_budget() -> None:
+    for site in ("factory", "property"):
+        for i in (0, 8, 17):
+            frame = picture("sensor", i, 0, i * 1000, site)
+            assert len(json.dumps(frame, allow_nan=False)) <= 180_000
+            raw = base64.b64decode(frame["previewBase64"], validate=True)
+            mm = np.frombuffer(raw, "<u2", 80 * 60, 24)
+            assert np.count_nonzero((mm >= 150) & (mm <= 10000)) > 500
