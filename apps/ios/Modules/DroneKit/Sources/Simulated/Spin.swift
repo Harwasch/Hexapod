@@ -1,0 +1,60 @@
+import DroneKit
+import Foundation
+
+extension SimulatedWorld {
+  /// A handheld sweep, including floor and ceiling tilts. Use an odd decimation
+  /// so each range sample has exactly the same ray as its source colour pixel.
+  public func spinScan(range: Double = 5, rgb: Bool = true) -> SpinScan {
+    var scan = SpinScan(vertices: [], triangles: [], keyframes: [], launch: launch)
+    var rng = Noise(state: seed)
+    let lens = Self.lens
+    let w = 96
+    let h = 54
+    for tilt in [0.0, -0.86, 0.86] {
+      for i in 0..<8 {
+        let yaw = Double(i) * Double.pi / 4
+        let pose = Self.pose(at: V(0.10 * sin(yaw), 1.38, -0.10 * cos(yaw)), yaw: yaw, pitch: tilt)
+        let cam = Camera(pose)
+        let time = Double(scan.keyframes.count) * 0.5
+        let (view, faces) = raster(pose, lens, 480, 270, time, rgb, true)
+        var indices = [UInt32](repeating: .max, count: w * h)
+        var values = [Float](repeating: 0, count: w * h)
+        for y in 0..<h {
+          for x in 0..<w {
+            let j = y * w + x
+            let k = (5 * y + 2) * 480 + 5 * x + 2
+            let d = Double(view.depth.metres[k])
+            guard d > 0, faces[k] >= 0, rng.sample() > -0.90 else { continue }
+            let material = boxes[faces[k] / 3].finish
+            if material == .glass && rng.sample() < 0.65 { continue }
+            let u = ((Double(x) + 0.5) / Double(w) - lens.cx) / lens.fx
+            let v = ((Double(y) + 0.5) / Double(h) - lens.cy) / lens.fy
+            let ray = cam.look + cam.right * u + cam.down * v
+            guard d * (ray * ray).sum().squareRoot() <= min(5, range), range.isFinite else {
+              continue
+            }
+            let z = d * (1 + 0.012 * rng.sample())
+            values[j] = Float(z)
+            indices[j] = UInt32(scan.vertices.count)
+            scan.vertices.append(SIMD3<Float>(cam.origin + ray * z))
+            if x > 0 && y > 0 {
+              func triangle(_ a: Int, _ b: Int, _ c: Int) {
+                guard min(values[a], values[b], values[c]) > 0,
+                  max(values[a], values[b], values[c]) - min(values[a], values[b], values[c]) < 0.12
+                else { return }
+                scan.triangles.append(contentsOf: [indices[a], indices[b], indices[c]])
+              }
+              triangle(j - w - 1, j - 1, j)
+              triangle(j - w - 1, j, j - w)
+            }
+          }
+        }
+        let depth = DepthView(
+          time: time, width: w, height: h, metres: values, lens: lens,
+          camera: pose, relativeError: 0.008)
+        scan.keyframes.append(.init(picture: view.picture, depth: depth))
+      }
+    }
+    return scan
+  }
+}
