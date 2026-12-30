@@ -87,6 +87,8 @@ export function AddDevice({
   paired,
   arriving = false,
   coded = false,
+  camera = false,
+  onOpen,
 }: {
   id: string;
   paired: boolean;
@@ -94,11 +96,13 @@ export function AddDevice({
   arriving?: boolean;
   /** The panel already shows the phone's code, so only cameras are added here. */
   coded?: boolean;
+  camera?: boolean;
+  onOpen?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [picked, setKind] = useState<"Phone" | "Camera">("Phone");
-  const kind = coded ? "Camera" : picked;
-  const offer = useOffer(id, open && !coded);
+  const kind = coded || camera ? "Camera" : picked;
+  const offer = useOffer(id, open && kind === "Phone");
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (open) dialog.current?.showModal?.();
@@ -115,9 +119,34 @@ export function AddDevice({
   }
   return (
     <>
-      <button className="add-device" onClick={() => setOpen(true)}>
-        <Plus />
-        Device
+      <button
+        className={camera || coded ? "add-device" : "scan primary"}
+        onClick={() => {
+          onOpen?.();
+          setOpen(true);
+        }}
+        aria-haspopup="dialog"
+      >
+        {camera || coded ? (
+          <>
+            <Plus />
+            Camera
+          </>
+        ) : (
+          <>
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M3 8V4a1 1 0 0 1 1-1h4m8 0h4a1 1 0 0 1 1 1v4m0 8v4a1 1 0 0 1-1 1h-4m-8 0H4a1 1 0 0 1-1-1v-4M7 9l5-3 5 3v6l-5 3-5-3zM7 9l5 3 5-3m-5 3v6" />
+            </svg>
+            Scan
+          </>
+        )}
       </button>
       {open && (
         <dialog
@@ -128,7 +157,7 @@ export function AddDevice({
         >
           <div className="device-head">
             <div className="segments">
-              {!coded && (
+              {!coded && !camera && (
                 <button aria-pressed={kind === "Phone"} onClick={() => setKind("Phone")}>
                   <Smartphone />
                   Phone

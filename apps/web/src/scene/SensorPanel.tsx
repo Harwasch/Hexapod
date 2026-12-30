@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { Maximize2, Aperture, Pin, SlidersHorizontal, Smartphone, Video, Wifi } from "lucide-react";
+import { useEffect, useEffectEvent, useRef, useState, type CSSProperties } from "react";
+import { Aperture, Pin, SlidersHorizontal, Smartphone, Video, Wifi } from "lucide-react";
 import { presets, type Level } from "@twin/live";
 import type { join, Sensor } from "./room";
 import { display } from "./orientation";
@@ -8,10 +8,15 @@ import { isBrowserSession } from "./api";
 import { isCamera } from "./devices";
 import { MountEditor } from "./MountEditor";
 import { Registration } from "./Observe";
+import { CameraSpot } from "./CameraSpot";
+import { calibrated } from "./layers/liveLens";
 import { Busy } from "./Status";
 type Session = ReturnType<typeof join>;
 export function SensorPanel({
-  picture,
+  spots,
+  dismiss,
+  enlarge,
+  expanded,
   editing,
   edit,
   sensor: s,
@@ -21,7 +26,10 @@ export function SensorPanel({
   hidden,
   tint,
 }: {
-  picture?: (button: HTMLButtonElement) => void;
+  spots: boolean;
+  dismiss: () => void;
+  enlarge: () => void;
+  expanded: boolean;
   editing: boolean;
   edit: (active: boolean) => void;
   sensor: Sensor;
@@ -100,6 +108,16 @@ export function SensorPanel({
     if (frame && cursor - frame.ms < 1500) context?.drawImage(frame.image, 0, 0);
   }, [cursor]);
   const { ref: panel, open: details, setOpen: setDetails } = usePopover<HTMLElement>();
+  useEffect(() => {
+    if (!expanded) setDetails(false);
+  }, [expanded, setDetails]);
+  // A calibration is immutable within its version. Sensor stats refresh much
+  // more often, and must never restart a flight.
+  const calibration = s.calibration;
+  const visit =
+    expanded && !editing && cursor === null && calibrated(calibration) ? calibration : null;
+  const fly = useEffectEvent(() => (visit ? session.view.visit(visit.pose) : undefined));
+  useEffect(() => fly(), [visit?.version, session, s.id]);
   const fresh = s.fresh;
   const offline = !fresh && cursor === null;
   const seen = Math.max(
@@ -111,22 +129,39 @@ export function SensorPanel({
   );
   const last = seen ? new Date(seen) : undefined;
   const phone = s.color === 0xffb400;
+  const enlarged = expanded && !editing && !details && !offline && !!aspect;
+
   return (
     <article
       ref={panel}
       className={offline ? "offline-device" : undefined}
-      data-picture={picture ? true : undefined}
+      data-expanded={expanded}
+      data-enlarged={enlarged || undefined}
       hidden={hidden}
       data-level={s.level}
       data-sensor={s.name}
     >
+      {spots && !hidden && cursor === null && calibrated(calibration) && (
+        <CameraSpot
+          session={session}
+          name={s.name}
+          pose={calibration.pose}
+          tile={panel}
+          enlarge={enlarge}
+        />
+      )}
       <h3>
-        {phone ? <Smartphone color={`var(${tint})`} /> : <Video color={`var(${tint})`} />}
+        {(!expanded || enlarged) && fresh && cursor === null && (
+          <i className="live-dot" aria-label="Live" />
+        )}
+        {expanded &&
+          !enlarged &&
+          (phone ? <Smartphone color={`var(${tint})`} /> : <Video color={`var(${tint})`} />)}
         <span className="device-name" title={s.name}>
           {s.name}
         </span>
         {s.simulated && <small>Simulated</small>}
-        {cursor === null && (
+        {expanded && cursor === null && (
           <button
             className="sensor-toggle"
             title="Sensor details"
@@ -143,8 +178,11 @@ export function SensorPanel({
         hidden={offline || (cursor === null && !size.width)}
         data-rotation={rotation}
         style={aspect ? ({ "--aspect": aspect } as CSSProperties) : undefined}
-        data-portrait={size.height > size.width || rotation === 90 || rotation === 270}
+        data-portrait={!!aspect && aspect < 1}
       >
+        {expanded && (
+          <button className="close-preview" aria-label="Close picture" onClick={dismiss} />
+        )}
         <video
           ref={ref}
           muted
@@ -155,23 +193,22 @@ export function SensorPanel({
         {cursor !== null && <canvas ref={replay} width="240" height="135" />}
         {cursor !== null && <span>{s.bridge ? "Live only" : "Replay"}</span>}
       </div>
-      {picture && !!size.width && (
-        <button
-          className="camera-open"
-          aria-label={"Enlarge " + s.name}
-          aria-haspopup="dialog"
-          onClick={(event) => picture(event.currentTarget)}
-        >
-          {s.simulated && <small>Simulated</small>}
-          <Maximize2 />
-        </button>
-      )}
+      <button
+        hidden={expanded}
+        className="camera-open"
+        aria-label={"Enlarge " + s.name}
+        aria-haspopup="dialog"
+        onClick={(event) => {
+          event.currentTarget.focus();
+          enlarge();
+        }}
+      />
       {/* The track is here, its first frame not yet: hold the preview's place. */}
       {!offline && cursor === null && !!s.track && !size.width && (
         <Busy label="Waiting for video" className="preview-wait" />
       )}
       {cursor === null && (
-        <div className="last-seen">
+        <div className="last-seen" hidden={enlarged || (!expanded && !offline)}>
           <i aria-label={fresh ? "Online" : "Offline"} className={fresh ? "online" : ""} />
           <time title={last?.toLocaleString()} aria-label="Last seen">
             {fresh
@@ -186,7 +223,7 @@ export function SensorPanel({
         </div>
       )}
       {!phone && cursor === null && (
-        <div className="placement-status">
+        <div className="placement-status" hidden={!expanded || enlarged}>
           <Registration sensor={s} />
           {!hidden &&
             isCamera(s.kind) &&
@@ -206,7 +243,7 @@ export function SensorPanel({
             ))}
         </div>
       )}
-      {cursor === null && (
+      {expanded && cursor === null && (
         <div className="sensor-detail" hidden={!details}>
           <div className="rate">
             <Wifi />

@@ -76,6 +76,13 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
           expect(response.status()).toBe(401);
           expectedMisses.set(url.href, 401);
         }
+        // This operator has no founder-only Draw access. A different missing
+        // resource or an unexpected error must still fail the console check.
+        if (url.pathname === "/api/v1/scenes/" + scene + "/draw/status") {
+          expect(response.status()).toBe(404);
+          expect(await response.json()).toMatchObject({ detail: "draw " + scene + " not found" });
+          expectedMisses.set(url.href, 404);
+        }
         if (url.pathname === cameraOffer) {
           expect(response.status()).toBe(404);
           expect(await response.json()).toMatchObject({
@@ -134,16 +141,21 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     });
     await shot("buildup");
     await captureUX(page, "live-place");
+    await page.locator(".camera-open").first().click();
     const detail = page.getByRole("button", { name: "Sensor details" }).first();
     await detail.click();
     await captureUX(page, "sensor-detail");
     await detail.click();
+    await page.getByRole("button", { name: "Close panel" }).click();
     const offer = page.waitForResponse((r) => new URL(r.url()).pathname === cameraOffer);
-    await page.getByRole("button", { name: "Device" }).click();
+    await page.getByRole("button", { name: "Scan", exact: true }).click();
     await offer;
     await captureUX(page, "add-device");
     await expect(page.getByRole("button", { name: /^Browser/ })).toHaveCount(0);
-    await page.getByRole("button", { name: "Camera", exact: true }).click();
+    await page
+      .getByRole("dialog", { name: "Add device" })
+      .getByRole("button", { name: "Camera", exact: true })
+      .click();
     await expect(page.getByRole("button", { name: "Pair Tapo" })).toBeVisible();
     await page.getByRole("button", { name: "Close" }).click();
     const scanTime = Date.now();
@@ -152,6 +164,7 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
       await page.mouse.down();
       await page.mouse.move(548, 448, { steps: 18 });
       await page.mouse.up();
+      await page.getByRole("button", { name: "Place menu" }).click();
       await page.getByRole("button", { name: "Reset camera" }).click();
     }
     await expect
@@ -169,7 +182,7 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     const menu = page.getByRole("button", { name: "Place menu" });
     await menu.click();
     await page.getByRole("switch", { name: "Keep improving" }).click();
-    await menu.click();
+    await page.keyboard.press("Escape");
     // No quality choice after Stop: the server builds on its own. A phone on an older app
     // still asks for High, and the API keeps accepting it.
     await expect(page.getByRole("button", { name: /^(Fast|High|Max)/ })).toHaveCount(0);
@@ -202,6 +215,7 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     await expect(stage).toHaveAttribute("data-movers", /person/);
     await expect(stage).toHaveAttribute("data-movers", /pet/);
     await expect(stage).toHaveAttribute("data-moved", "1");
+    await page.getByRole("button", { name: "Expand timeline" }).click();
     await expect(page.getByRole("button", { name: "Jump to Chair moved" })).toBeVisible();
     await shot("reality-live");
     const changed = async () =>

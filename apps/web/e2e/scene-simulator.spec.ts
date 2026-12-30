@@ -53,13 +53,14 @@ test("two views; Simulator edits stay local until Save", async ({ page }) => {
   const edits = await serve(page);
   await page.goto("/scene.html#" + scene.id);
   const nav = page.locator("nav[aria-label=View]");
-  await expect(nav.getByRole("button")).toHaveText(["Scan", "Simulator"]);
-  await expect(nav.getByRole("button", { name: "Scan" })).toHaveAttribute("aria-pressed", "true");
+  await expect(nav.getByRole("button", { name: "Simulate" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Scan", exact: true })).toBeVisible();
+  await expect(page.locator(".stage")).toHaveAttribute("data-photo-visible", "true");
   for (const gone of ["Real", "Shape", "Model", "Trail", "Live"])
     await expect(nav.getByRole("button", { name: gone, exact: true })).toHaveCount(0);
 
   const stage = page.locator(".stage");
-  await nav.getByRole("button", { name: "Simulator" }).click();
+  await nav.getByRole("button", { name: "Simulate" }).click();
   await expect(stage).toHaveAttribute("data-agent-model-visible", "true");
   await expect(stage).toHaveAttribute("data-photo-visible", "false");
   await expect(stage).toHaveAttribute("data-agent-committed", "1");
@@ -105,7 +106,7 @@ test("two views; Simulator edits stay local until Save", async ({ page }) => {
   await expect(stage).toHaveAttribute("data-sim-unsaved", "0");
   expect(edits).toHaveLength(1);
 
-  await nav.getByRole("button", { name: "Scan" }).click();
+  await nav.getByRole("button", { name: "Return to place" }).click();
   await expect(stage).toHaveAttribute("data-photo-visible", "true");
   await expect(inspector).toBeHidden();
   expect(errors).toEqual([]);
@@ -122,7 +123,7 @@ test.describe("on a phone", () => {
     await serve(page);
     await page.goto("/scene.html#" + scene.id);
     const stage = page.locator(".stage");
-    await page.locator("nav[aria-label=View]").getByRole("button", { name: "Simulator" }).click();
+    await page.locator("nav[aria-label=View]").getByRole("button", { name: "Simulate" }).click();
     await expect(stage).toHaveAttribute("data-agent-committed", "1");
     await expect(page.getByRole("status", { name: "Connecting" })).toBeVisible();
 
@@ -151,8 +152,8 @@ test.describe("on a phone", () => {
 
     // Every control on the small stage can be reached: nothing covers the hidden list.
     const undo = (await page.getByRole("button", { name: "Undo", exact: true }).boundingBox())!;
-    const cutaway = (await page.getByRole("button", { name: "Cutaway" }).boundingBox())!;
-    expect(undo.y + undo.height).toBeLessThanOrEqual(cutaway.y);
+    const back = (await page.getByRole("button", { name: "Return to place" }).boundingBox())!;
+    expect(undo.y + undo.height).toBeLessThanOrEqual(back.y);
     // Chromium drops a tap that lands within moments of a drag, faster than any finger.
     const list = page.locator(".sim-hidden summary");
     await expect(async () => {

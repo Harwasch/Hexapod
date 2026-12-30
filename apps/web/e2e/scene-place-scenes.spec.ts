@@ -164,6 +164,8 @@ test("an approximate scene draws faint in its ring, slides when placed, and is n
   await expect(stage).toHaveAttribute("data-mesh", "2");
   await expect(stage).toHaveAttribute("data-place-rings", "1");
   await expect(stage).toHaveAttribute("data-place-faint", "1");
+  await page.getByRole("button", { name: "Place menu" }).click();
+  await page.getByRole("button", { name: "Scenes", exact: true }).click();
   const chip = page.getByRole("button", { name: "Scene 2" });
   await expect(chip).toHaveAttribute("data-placement", "approximate");
   await shot(page, "approximate");

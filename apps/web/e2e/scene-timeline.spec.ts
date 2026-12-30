@@ -328,6 +328,7 @@ test("the place menu turns on Blender navigation: buttons, keys and trackpad", a
   const canvas = stage.locator("canvas");
   await expect(stage).toHaveAttribute("data-mesh", String(CHUNKS), { timeout: 60_000 });
   await page.getByRole("button", { name: "Place menu" }).click();
+  await page.getByRole("switch", { name: "Expert" }).click();
   await page.getByRole("button", { name: "Blender", exact: true }).click();
   if (process.env.TIMELINE_SHOTS) {
     await page.waitForTimeout(400);

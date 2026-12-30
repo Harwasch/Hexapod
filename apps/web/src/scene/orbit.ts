@@ -218,13 +218,19 @@ export function orbit(
     };
   }
   /** Glide to a view, the short way round, continuing from where a glide under way leads. */
-  function go(change: Partial<View>) {
+  function go(next: Partial<View>) {
     const from = view();
-    const to = { ...(glide?.to ?? from), ...change };
+    const to = { ...(glide?.to ?? from), ...next };
     to.pitch = T.MathUtils.clamp(to.pitch, POLE - Math.PI / 2, Math.PI / 2 - POLE);
     to.yaw =
       from.yaw + T.MathUtils.euclideanModulo(to.yaw - from.yaw + Math.PI, 2 * Math.PI) - Math.PI;
     glide = { from, to, began: performance.now() };
+    if (globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      gliding(glide.began + GLIDE_MS);
+      aim();
+      change();
+      return;
+    }
     wake();
   }
   function gliding(time: number) {
@@ -497,6 +503,25 @@ export function orbit(
       glide = undefined;
       coast.yaw = coast.pitch = coast.zoom = 0;
       coast.pan.set(0, 0, 0);
+    },
+    /** Visit a registered camera without changing the saved Home position. */
+    visit(pose: number[]) {
+      const previous = view();
+      const position = new T.Vector3().fromArray(pose);
+      const back = new T.Vector3(0, 0, 1).applyQuaternion(
+        new T.Quaternion().fromArray(pose, 3).normalize(),
+      );
+      this.stop();
+      go({
+        target: position.sub(back),
+        yaw: Math.atan2(back.x, back.z),
+        pitch: Math.asin(T.MathUtils.clamp(back.y, -1, 1)),
+        reach: 1,
+      });
+      return () => {
+        this.stop();
+        go(previous);
+      };
     },
     /** Blender turns about the centre of the view, so that centre moves onto what is seen there. */
     navigation(next: Navigation) {

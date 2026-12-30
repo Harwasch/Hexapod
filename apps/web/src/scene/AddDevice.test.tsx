@@ -13,7 +13,7 @@ test.each([null, { test: true, guest: false }, { test: false, guest: false }])(
     vi.stubGlobal("fetch", posted);
     try {
       render(<AddDevice id="room" paired={false} />);
-      fireEvent.click(screen.getByText("Device"));
+      fireEvent.click(screen.getByText("Scan"));
       // jsdom lacks showModal. Mirror the browser opening the mounted dialog
       // so its buttons participate in accessible role queries.
       const dialog = screen.getByRole("dialog", { hidden: true });
@@ -40,7 +40,7 @@ test("the phone's dialog closes once the phone sends", async () => {
   const request = vi.spyOn(api, "browserCamera").mockResolvedValue(null);
   vi.stubGlobal("fetch", () => Promise.resolve(new Response("", { status: 503 })));
   const view = render(<AddDevice id="room" paired={false} />);
-  fireEvent.click(screen.getByText("Device"));
+  fireEvent.click(screen.getByText("Scan"));
   await act(() => Promise.resolve());
   expect(screen.getByRole("dialog", { hidden: true })).toBeInTheDocument();
   view.rerender(<AddDevice id="room" paired={false} arriving />);
@@ -52,7 +52,7 @@ test("the phone's dialog closes once the phone sends", async () => {
 test("with the code in the panel, the dialog adds cameras and asks for no second code", () => {
   const request = vi.spyOn(api, "browserCamera").mockResolvedValue(null);
   render(<AddDevice id="room" paired={false} coded />);
-  fireEvent.click(screen.getByText("Device"));
+  fireEvent.click(screen.getByText("Camera"));
   expect(screen.queryByText("Phone")).toBeNull();
   expect(screen.getByText("Pair Tapo")).toBeInTheDocument();
   expect(request).not.toHaveBeenCalled();

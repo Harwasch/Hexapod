@@ -135,15 +135,20 @@ async function serve(page: Page, mode: "paid" | "free" | "off" = "paid") {
   await page.goto(base + "/scene.html#" + scene.id);
   await page
     .getByRole("navigation", { name: "View" })
-    .getByRole("button", { name: "Simulator" })
+    .getByRole("button", { name: "Simulate" })
     .click();
+  await page.getByRole("button", { name: "Place menu" }).click();
+  await page.getByRole("button", { name: "Model and robot" }).click();
   await expect(card(page)).toBeVisible();
   return state;
 }
 
 async function reopen(page: Page) {
-  await page.getByRole("button", { name: "Scan", exact: true }).click();
-  await page.getByRole("button", { name: "Simulator", exact: true }).click();
+  await page.getByRole("button", { name: "Close panel" }).click();
+  await page.getByRole("button", { name: "Return to place", exact: true }).click();
+  await page.getByRole("button", { name: "Simulate", exact: true }).click();
+  await page.getByRole("button", { name: "Place menu" }).click();
+  await page.getByRole("button", { name: "Model and robot" }).click();
 }
 
 async function shot(page: Page, state: string) {

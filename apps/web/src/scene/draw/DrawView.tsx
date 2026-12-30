@@ -7,14 +7,30 @@ import { History, Picture } from "./Picture";
 import { useDraw } from "./useDraw";
 import "./draw.css";
 
-export function DrawView({ place, view }: { place: string; view: DrawCamera }) {
+export function DrawView({
+  place,
+  view,
+  active = true,
+  resume,
+}: {
+  active?: boolean;
+  resume?: () => void;
+  place: string;
+  view: DrawCamera;
+}) {
   const draw = useDraw(place);
   const { status, camera, result, progress, problem, model, back } = draw;
   const [painted, setPainted] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const start = useRef<HTMLButtonElement>(null);
   const id = result?.id;
-  const enabled = !!status;
+  const initial = useRef(true);
+  useLayoutEffect(() => {
+    if (!status || !initial.current) return;
+    initial.current = false;
+    if (progress && !active) resume?.();
+  }, [status, active, progress, resume]);
+  const enabled = !!status && active;
   useLayoutEffect(() => {
     if (!enabled || !camera) return;
     if (!id) return view.show(camera);
@@ -26,6 +42,7 @@ export function DrawView({ place, view }: { place: string; view: DrawCamera }) {
   }, [view, camera, id, back, enabled]);
 
   if (!status) return null;
+  if (!active) return <span hidden className="draw-available" />;
   return (
     <>
       {result && painted === id && (

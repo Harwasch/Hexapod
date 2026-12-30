@@ -5,12 +5,6 @@ h2,
 h3 {
   margin: 0;
 }
-#root {
-  display: grid;
-  height: 100dvh;
-  grid-template-columns: minmax(0, 1fr) 314px;
-  grid-template-rows: 70px minmax(0, 1fr) 66px;
-}
 header,
 nav,
 button,
@@ -21,7 +15,6 @@ h3,
 footer,
 .rate,
 .preview span,
-.logo,
 .scale {
   display: flex;
   align-items: center;
@@ -47,29 +40,6 @@ svg {
   width: 17px;
   height: 17px;
   stroke-width: 1.8;
-}
-header,
-footer {
-  grid-column: 1/-1;
-  padding: 0 24px;
-  gap: 16px;
-  background: var(--raised);
-}
-header {
-  border-bottom: 1px solid var(--line);
-}
-header a {
-  padding: 7px;
-}
-.logo {
-  background: var(--line);
-  padding: 7px;
-  border-radius: var(--radius);
-  color: var(--ink);
-}
-.logo svg {
-  width: 21px;
-  height: 21px;
 }
 h1 {
   font-size: var(--type-title);
@@ -98,24 +68,6 @@ i.online {
   box-shadow: 0 0 12px color-mix(in srgb, var(--live) 28%, transparent);
   background: var(--live);
 }
-nav {
-  margin-left: auto;
-  gap: 5px;
-}
-nav button[aria-pressed="true"] {
-  background: var(--line);
-  color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--line);
-}
-nav button[aria-pressed="true"] svg {
-  color: var(--ink);
-}
-main {
-  position: relative;
-  background: var(--stage);
-  min-height: 0;
-  overflow: hidden;
-}
 .stage {
   position: absolute;
   inset: 0;
@@ -123,30 +75,6 @@ main {
 .stage canvas {
   display: block;
   touch-action: none;
-}
-.reset,
-.scale {
-  position: absolute;
-  bottom: 22px;
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 10px;
-  color: var(--mute);
-}
-.reset {
-  right: 22px;
-}
-.scale {
-  left: 22px;
-  font-size: var(--type-small);
-}
-aside {
-  padding: 22px;
-  background: var(--raised);
-  border-left: 1px solid var(--line);
-  overflow: auto;
-  scrollbar-width: thin;
 }
 h2 {
   font-size: var(--type-label);
@@ -163,13 +91,6 @@ small {
 }
 small {
   margin-left: auto;
-}
-article {
-  margin-top: 20px;
-}
-article + article {
-  border-top: 1px solid var(--line);
-  padding-top: 20px;
 }
 h3 {
   font-size: var(--type-body);
@@ -244,20 +165,6 @@ video {
   background: var(--ink);
   color: var(--ground);
 }
-footer {
-  border-top: 1px solid var(--line);
-  font-variant-numeric: tabular-nums;
-}
-footer > svg {
-  color: var(--mute);
-}
-footer button {
-  background: var(--line);
-  padding: 8px 15px;
-}
-footer button[aria-pressed="true"] {
-  color: var(--ink);
-}
 input[type="range"] {
   flex: 1;
   min-width: 10px;
@@ -283,10 +190,6 @@ input::-webkit-slider-thumb {
   inset: 0;
   width: 100%;
   height: 100%;
-}
-#root {
-  position: relative;
-  --rail: 314px;
 }
 .scene-status {
   position: absolute;
@@ -343,61 +246,11 @@ canvas:focus-visible {
 article {
   animation: reveal 0.18s ease-out;
 }
-@media (min-width: 1001px) {
-  aside[data-count="3"] {
-    padding: 14px 18px;
-  }
-  aside[data-count="3"] article {
-    margin-top: 10px;
-  }
-  aside[data-count="3"] article + article {
-    padding-top: 10px;
-  }
-  aside[data-count="3"] h3,
-  aside[data-count="3"] .rate {
-    margin: 0 0 6px;
-  }
-  aside[data-count="3"] .rate,
-  aside[data-count="3"] .registration {
-    margin-top: 5px;
-  }
-  aside[data-count="3"] .preview {
-    aspect-ratio: 2.65;
-  }
-  aside[data-count="3"] .levels button {
-    padding: 5px 0;
-  }
-}
-.reset,
-.cutaway {
-  position: absolute;
-  bottom: 22px;
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 10px;
-  color: var(--mute);
-}
-.cutaway {
-  right: 74px;
-}
-.cutaway[aria-pressed="true"] {
-  color: var(--ground);
-  background: var(--ink);
-  border-color: var(--ink);
-}
 .delete-place {
   padding: 7px;
 }
 .delete-place:hover {
   color: var(--ink);
-}
-/* Upright portrait phones: the browser applied WebRTC rotation metadata, or
-   an older phone sent its landscape sensor buffer and we turn it here. */
-.preview[data-portrait="true"] {
-  aspect-ratio: 9/16;
-  width: 56%;
-  margin: 0 auto;
 }
 .preview[data-rotation="90"] video,
 .preview[data-rotation="270"] video,
@@ -407,8 +260,8 @@ article {
   inset: auto;
   top: 50%;
   left: 50%;
-  width: 177.78%;
-  height: 56.25%;
+  width: calc(100% / var(--aspect, 0.5625));
+  height: calc(100% * var(--aspect, 0.5625));
   transform: translate(-50%, -50%) rotate(var(--turn));
 }
 .preview[data-rotation="90"] {
@@ -606,23 +459,10 @@ button[role="switch"][aria-checked="true"] span {
   background: var(--ink);
   justify-content: flex-end;
 }
-.scale {
-  pointer-events: auto;
-  background: var(--glass);
-  border: none;
-  font-variant-numeric: tabular-nums;
-}
 .scale span {
   height: 7px;
   border: solid currentColor;
   border-width: 0 2px 2px;
-}
-.after-stop {
-  position: absolute;
-  bottom: 22px;
-  left: 50%;
-  transform: translateX(-50%);
-  white-space: nowrap;
 }
 .primary {
   background: var(--ink);
@@ -631,16 +471,6 @@ button[role="switch"][aria-checked="true"] span {
 .primary:hover {
   background: var(--ink);
   color: var(--ground);
-}
-.after-stop .primary {
-  font-size: var(--type-body);
-  padding: 13px 17px;
-  box-shadow: 0 5px 22px var(--shade);
-  border-radius: var(--radius-lg);
-}
-.after-stop .primary span {
-  font-size: var(--type-small);
-  color: var(--ink);
 }
 .prices {
   margin-bottom: 8px;
@@ -653,12 +483,6 @@ button[role="switch"][aria-checked="true"] span {
 [role="alert"] {
   color: var(--ink);
   font-size: var(--type-small);
-}
-.add-device {
-  float: right;
-  padding: 4px 6px;
-  gap: 4px;
-  color: var(--ink);
 }
 .add-visit {
   margin: auto;
@@ -681,9 +505,6 @@ button[role="switch"][aria-checked="true"] span {
   font-weight: 600;
 }
 /* A new place: the code stands where its sensors will be. */
-.first-device {
-  margin-top: 28px;
-}
 .first-device .pair-code {
   gap: 16px;
   margin: 0;
@@ -761,24 +582,7 @@ article h3 small {
   color: var(--mute);
   margin-top: 8px;
 }
-.offline-device {
-  background: var(--raised);
-  border-radius: var(--radius);
-  padding: 8px 12px;
-  border: none;
-  min-width: 190px;
-}
-.offline-device h3 {
-  margin-bottom: 0;
-}
-.offline-device .last-seen {
-  margin: 0 0 4px 26px;
-}
 .sensor-detail {
-  position: absolute;
-  top: 34px;
-  right: 0;
-  z-index: 3;
   width: 100%;
   padding: 12px;
 }
@@ -929,7 +733,7 @@ article h3 > svg {
 .scan-status {
   position: absolute;
   z-index: 4;
-  top: 16px;
+  top: calc(var(--top) + 54px);
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -1031,12 +835,6 @@ article h3 > svg {
     display: none;
   }
 }
-@media (max-width: 1200px) {
-  .scan-status {
-    left: 16px;
-    transform: none;
-  }
-}
 @media (max-width: 1000px) {
   .scan-status li[data-state="done"] {
     display: none;
@@ -1080,11 +878,6 @@ i.pulse {
   display: flex;
   justify-content: center;
   padding: 8px;
-}
-.after-stop {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
 }
 .stage[data-context-lost="true"] canvas {
   opacity: 0.35;
@@ -1201,554 +994,826 @@ i.pulse {
   border-radius: var(--round);
   background: var(--ink);
 }
-
-/* The model's two tools say what they do: an icon with one word under it. */
-.reset,
-.cutaway {
-  flex-direction: column;
-  gap: 4px;
-  width: 64px;
-  padding: 8px 0 6px;
-  font-size: var(--type-small);
-}
-.cutaway {
-  right: 94px;
-}
-.place-scenes {
-  bottom: 88px;
-}
-
-/* Fingers: every control is at least 44 px. */
-@media (max-width: 1000px), (pointer: coarse) {
-  #root button,
-  #root .place-options a,
-  header > a {
-    min-width: 44px;
-    min-height: 44px;
-    justify-content: center;
-  }
-  #root :is(.place-options, .prices) button {
-    justify-content: flex-start;
-  }
-  #root :is(button[role="switch"], .prices .price-row > button) {
-    justify-content: space-between;
-  }
-}
 /* A press is not keyboard focus: no ring around the whole model. */
 canvas[data-pressed]:focus-visible {
   outline: none;
 }
 
-.device-sheet {
-  display: contents;
+#root {
+  position: relative;
+  min-height: 100dvh;
 }
-
-@media (max-width: 1000px) {
-  #root:has(> .room-head) {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr) auto;
-    --edge: clamp(12px, 3.6vw, 22px);
-    --bottom: calc(var(--edge) + var(--lift, 0px));
-    --tools: calc(var(--bottom) + 64px);
-    --rim: 1px solid var(--veil);
+.room {
+  --edge: clamp(24px, 3vw, 60px);
+  --top: max(32px, env(safe-area-inset-top));
+  --bottom: max(20px, env(safe-area-inset-bottom));
+  --tile: clamp(160px, 14vw, 244px);
+  --rail: calc(var(--tile) + 2 * var(--edge));
+  position: fixed;
+  inset: 0;
+  overflow: clip;
+  background: var(--stage);
+}
+.room [hidden] {
+  display: none !important;
+}
+.room :is(button, summary, .room-menu a) {
+  min-width: 44px;
+  min-height: 44px;
+}
+.room :is(button, a) {
+  touch-action: manipulation;
+}
+.room-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.room-stage .stage {
+  right: var(--rail);
+  bottom: 18%;
+}
+.room[data-sim="true"] .stage,
+.room[data-first="true"] .stage {
+  right: 0;
+  bottom: 0;
+}
+.room:not(:has(.camera-open)) .stage {
+  right: 0;
+}
+.room-stage:has(.draw-bar) {
+  top: calc(var(--top) + 52px);
+}
+.room[data-panel="draw"] .room-stage:has(.draw-bar) .stage {
+  inset: 0;
+  transition: none;
+}
+.room-stage .place-scenes {
+  bottom: calc(84px + var(--lift, 0px));
+  left: var(--edge);
+  right: auto;
+  max-width: 90%;
+  overflow: auto;
+}
+.room-stage .scale {
+  position: absolute;
+  left: var(--edge);
+  bottom: calc(80px + var(--lift, 0px));
+  color: var(--mute);
+  font-size: var(--type-small);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.room:has(.draw-bar, .scenes-available) .place-scenes {
+  z-index: 2;
+}
+.room:not(:has(.draw-available)) .draw-open,
+.room:not(:has(.scenes-available)) .scenes-open {
+  display: none;
+}
+.room[data-panel="draw"]
+  :is(.device-sheet, .line-dock, .room-controls, .scan-status, .scan, .scale),
+.room[data-panel="scenes"] .scale {
+  display: none;
+}
+.room-head {
+  position: absolute;
+  top: var(--top);
+  left: var(--edge);
+  right: var(--edge);
+  z-index: 10;
+  gap: 12px;
+  pointer-events: none;
+}
+.room-head :is(a, button, dialog) {
+  pointer-events: auto;
+}
+.room-head h1,
+.menu-head h2 {
+  font-size: var(--type-title);
+  font-weight: 650;
+  letter-spacing: -0.05em;
+  text-shadow: 0 1px 6px var(--shade);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+}
+.head-space {
+  flex: 1;
+}
+.room .live-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+}
+.round,
+.sim-label,
+.picking,
+.model-start {
+  border-radius: var(--round);
+  background: var(--glass);
+  color: var(--ink);
+  backdrop-filter: blur(20px);
+  box-shadow: var(--shadow);
+}
+.round,
+.room .scan {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 44px;
+  padding: 0;
+}
+.round {
+  width: 44px;
+  flex: none;
+  border: 1px solid color-mix(in srgb, var(--ink) 9%, transparent);
+}
+.round svg {
+  height: 20px;
+  width: 20px;
+}
+.room-head .scan {
+  border-radius: var(--round);
+  padding-inline: 20px;
+}
+.scan svg {
+  width: 20px;
+  height: 20px;
+}
+.sim-label {
+  font-size: var(--type-small);
+  padding: 8px 12px;
+}
+.centre {
+  position: absolute;
+  left: var(--edge);
+  top: calc(var(--top) + 54px);
+  background: var(--glass);
+  color: var(--ink);
+  border-radius: var(--round);
+}
+.picking,
+.model-start {
+  position: absolute;
+  left: 50%;
+  bottom: 92px;
+  transform: translateX(-50%);
+}
+.model-start {
+  background: var(--ink);
+  color: var(--ground);
+}
+.room[data-sim="true"] .stage[data-agent-empty="true"] canvas {
+  opacity: 0.55;
+}
+.room-menu {
+  position: fixed;
+  margin: auto;
+  inset: 0;
+  max-height: calc(100dvh - var(--top) - 76px);
+  width: min(410px, 94vw);
+  padding: 0;
+  background: color-mix(in srgb, var(--raised) 96%, var(--line));
+  color: var(--ink);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--veil);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(24px);
+  scrollbar-width: thin;
+}
+@media (min-width: 950px) {
+  .room-menu {
+    inset: calc(var(--top) + 58px) var(--edge) auto auto;
+    margin: 0;
+    width: 322px;
   }
-  .room-head {
-    height: calc(54px + env(safe-area-inset-top));
-    padding: env(safe-area-inset-top) 6px 0;
-    gap: 6px;
-  }
-  .room-head .logo {
-    display: none;
-  }
-  .room-head h1 {
-    min-width: 0;
+  .menu-head h2 {
     font-size: var(--type-label);
   }
-  .room-head > i {
-    flex: none;
-    margin-left: 3px;
+}
+.room-menu[open],
+.device-sheet[role="dialog"] {
+  animation: reveal 0.2s ease-out;
+}
+.room-menu::backdrop {
+  background: color-mix(in srgb, var(--ground) 42%, transparent);
+  pointer-events: auto;
+}
+.menu-body {
+  padding: 15px;
+}
+.menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-left: 8px;
+  margin-bottom: 12px;
+}
+.room-menu hr {
+  border: none;
+  border-top: 1px solid var(--veil);
+  margin: 8px 0;
+}
+.room-menu :is(.menu-body > button, .after-stop > button, .legal-links a) {
+  width: 100%;
+  min-height: 46px;
+  gap: 14px;
+  color: var(--ink);
+  padding: 0 8px;
+  font: 500 var(--type-label) var(--font);
+  justify-content: flex-start;
+}
+.room-menu button[role="switch"] span {
+  margin-left: auto;
+  width: 38px;
+}
+.room-menu button[role="switch"] span::after {
+  width: 18px;
+  height: 18px;
+}
+.room-menu .after-stop > button {
+  background: transparent;
+}
+.room-menu .after-stop > button:hover {
+  background: var(--line);
+}
+.room-menu .after-stop > button svg:last-child {
+  margin-left: auto;
+}
+.room-menu .legal-links {
+  gap: 0;
+}
+.room-menu .legal-links a:not(:has(svg)) {
+  width: auto;
+  font-size: var(--type-small);
+  color: var(--mute);
+}
+.room-menu .navigation-choice {
+  padding-left: 8px;
+  flex-wrap: wrap;
+}
+.menu-body .prices {
+  padding: 4px;
+  box-shadow: none;
+}
+.menu-body .price-row > button {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.menu-body .prices .radii {
+  flex-wrap: wrap;
+}
+.first-device {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  max-height: calc(100% - 210px);
+  max-width: 90%;
+  overflow: auto;
+}
+.room-controls {
+  position: absolute;
+  right: var(--edge);
+  bottom: 6px;
+  z-index: 10;
+  display: flex;
+  gap: 8px;
+}
+.room-controls button {
+  justify-content: center;
+  white-space: nowrap;
+}
+.room-controls .return-place {
+  background: var(--raised);
+  color: var(--ink);
+  padding: 0 16px;
+}
+.room-controls button[data-layer="Agent model"] svg {
+  display: none;
+}
+.room[data-sim="true"] .room-controls {
+  bottom: var(--bottom);
+}
+.room[data-past="true"][data-sim="false"] .room-controls .return-place,
+.room[data-panel="timeline"] .room-controls {
+  display: none;
+}
+
+/* Tiles and enlarged views share one video element per sensor. */
+.device-sheet {
+  position: absolute;
+  z-index: 7;
+}
+.device-sheet[data-mode="tiles"],
+.device-sheet[data-mode="tray"] {
+  top: 46%;
+  transform: translateY(-50%);
+  right: var(--edge);
+  width: var(--tile);
+  max-height: calc(100% - 260px);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.camera-list {
+  display: flex;
+  gap: 14px;
+  flex-direction: column;
+}
+.camera-list article {
+  position: relative;
+  flex: none;
+}
+.camera-list article[data-expanded="false"] {
+  aspect-ratio: 5/3;
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--raised);
+  isolation: isolate;
+}
+.camera-list article[data-expanded="false"] h3 {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  margin: 0;
+  gap: 7px;
+  padding: 24px 10px 10px;
+  background: linear-gradient(transparent, var(--shade));
+  font-size: var(--type-small);
+  text-shadow: 0 1px 4px var(--ground);
+}
+.camera-list article[data-expanded="false"] .live-dot {
+  width: 6px;
+  height: 6px;
+}
+.camera-list article[data-expanded="false"] small {
+  position: absolute;
+  bottom: 100%;
+  left: 8px;
+  padding: 1px 4px;
+  background: var(--shade);
+  color: var(--ink);
+}
+.camera-list article[data-expanded="false"] .preview {
+  position: absolute;
+  inset: 0;
+  aspect-ratio: auto;
+}
+.camera-open {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border: 1px solid var(--veil);
+  padding: 0;
+}
+.camera-open:hover {
+  background: none;
+  border-color: var(--ink);
+}
+.add-device {
+  justify-content: center;
+  padding: 0;
+  white-space: nowrap;
+  gap: 5px;
+}
+.device-sheet:is([data-mode="detail"], [data-mode="model"]) {
+  right: var(--edge);
+  top: calc(var(--top) + 60px);
+  width: min(400px, 100% - 32px);
+  max-height: calc(100% - var(--top) - 140px);
+  padding: 14px;
+  border-radius: var(--radius-lg);
+  background: var(--glass);
+  border: 1px solid var(--veil);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.device-sheet[data-mode="detail"] h3 {
+  height: 44px;
+  margin-right: 44px;
+}
+.device-sheet[data-mode="detail"] .sheet-handle {
+  z-index: 4;
+  position: absolute;
+  right: 14px;
+  top: 14px;
+}
+.device-sheet[data-mode="model"] .sheet-handle {
+  margin: 0 0 6px auto;
+}
+.device-sheet[data-mode="detail"] .preview {
+  aspect-ratio: var(--aspect, 16/9);
+  margin: auto;
+  max-height: 40dvh;
+}
+.device-sheet[data-mode="detail"] video {
+  object-fit: contain;
+}
+.camera-list
+  article[data-expanded="false"]
+  .preview:is([data-rotation="90"], [data-rotation="270"])
+  :is(video, canvas) {
+  width: 60%;
+  height: 166.667%;
+}
+.room[data-panel="camera"] .device-sheet:has(.mount-editor) .preview {
+  max-height: 19dvh;
+}
+.room:has(.model-tools:empty) :is(.model-open, .model-start) {
+  display: none;
+}
+.room:has(.model-tools:not([hidden])) .room-controls {
+  display: none;
+}
+.room[data-panel="camera"] .stage {
+  right: min(430px, 40vw);
+}
+.room[data-panel="timeline"] .device-sheet[data-mode="tiles"] {
+  max-height: calc(100% - 280px - var(--lift, 0px));
+  top: calc(46% - var(--lift, 0px) / 2);
+}
+.room[data-panel="timeline"] .stage {
+  bottom: calc(18% + var(--lift, 0px));
+}
+.room:not([data-sim="true"]) .stage {
+  transition: bottom 0.25s ease;
+}
+
+@media (min-width: 701px) and (max-width: 1000px) and (min-height: 501px) {
+  .room {
+    --tile: clamp(156px, 22vw, 208px);
   }
-  .room-head .place-menu {
-    margin-left: auto;
+  .device-sheet[data-mode="tiles"] {
+    top: auto;
+    bottom: 22%;
+    left: var(--edge);
+    width: auto;
+    transform: none;
+    overflow-x: auto;
   }
-  .room-head :is(a, .place-menu > button) svg {
-    width: 20px;
-    height: 20px;
+  .camera-list {
+    flex-direction: row;
+    justify-content: safe center;
   }
-  .room-head .place-options {
-    left: auto;
+  .camera-list article[data-expanded="false"] {
+    width: var(--tile);
+  }
+  .room .room-stage .stage {
     right: 0;
-    z-index: 12;
+    bottom: 30%;
   }
-  .room-stage {
-    grid-area: 2 / 1;
+  .room[data-sim="true"] .stage {
+    bottom: 24%;
   }
-  .room-controls {
-    display: flex;
-    position: absolute;
-    bottom: var(--bottom);
-    left: 50%;
-    transform: translateX(-50%);
+  .room[data-panel="timeline"] .device-sheet[data-mode="tiles"] {
+    top: auto;
+    bottom: calc(9% + var(--lift, 0px));
+  }
+}
+
+@media (max-width: 700px), (max-height: 500px) and (max-width: 950px) {
+  .room {
+    --edge: max(16px, env(safe-area-inset-left));
+    --top: max(16px, env(safe-area-inset-top));
+    --tile: clamp(118px, 34vw, 178px);
+  }
+  .room[data-sim="true"] .sim-label {
+    padding: 6px;
+    background: none;
+  }
+  .room[data-sim="true"] .room-head {
+    gap: 7px;
+  }
+  .room-head {
     gap: 10px;
-    white-space: nowrap;
+    right: max(16px, env(safe-area-inset-right));
   }
-  .room-controls .segments,
-  .devices-open,
-  .room-stage :is(.reset, .cutaway) {
-    border: var(--rim);
-    box-shadow: var(--shadow);
-    background: var(--raised);
-    border-radius: var(--radius-lg);
+  .room-menu {
+    inset: auto 0 max(10px, env(safe-area-inset-bottom));
+    margin-inline: auto;
+    max-height: calc(100dvh - var(--top) - var(--bottom));
   }
-  .room-controls .segments {
-    margin: 0;
-    padding: 3px;
+  .room .room-stage .stage {
+    right: 0;
+    bottom: calc(136px + var(--bottom));
   }
-  .room-controls nav button {
-    gap: 7px;
-    border-radius: var(--radius);
-    padding: 0 13px;
-    color: var(--mute);
+  .room[data-panel="timeline"] .stage {
+    bottom: calc(158px + var(--bottom) + var(--lift, 0px));
   }
-  #root .room-controls nav button[aria-pressed="true"] {
-    background: var(--ink);
-    color: var(--ground);
+  .room[data-sim="true"] .room-stage .stage {
+    bottom: calc(54px + var(--bottom));
   }
-  .devices-open {
-    gap: 7px;
-    padding: 0 15px;
-    color: var(--ink);
-    font-variant-numeric: tabular-nums;
+  .room[data-panel="camera"] .room-stage .stage {
+    bottom: 48%;
   }
-  .devices-open svg {
-    width: 19px;
-    height: 19px;
-    color: var(--ink);
-  }
-  .room-stage :is(.reset, .cutaway) {
-    bottom: var(--tools);
-    padding: 0;
-    width: 46px;
-    height: 46px;
-    font-size: 0;
+  .room .room-controls {
+    left: var(--edge);
+    bottom: var(--bottom);
+    display: grid;
+    grid-template-columns: 1fr 68px 1fr;
     gap: 0;
+    pointer-events: none;
+  }
+  .room-controls button {
+    pointer-events: auto;
+    font-size: var(--type-small);
     color: var(--ink);
-    border-radius: var(--radius-lg);
+    flex-direction: column;
+    justify-self: center;
+    gap: 5px;
+    min-width: 70px;
+    padding: 6px;
   }
-  .room-stage :is(.reset, .cutaway) svg {
-    width: 20px;
-    height: 20px;
+  .room-controls button svg,
+  .room-controls button[data-layer="Agent model"] svg {
+    display: block;
+    height: 24px;
+    width: 24px;
+    stroke-width: 1.6;
   }
-  .room-stage .reset {
-    right: var(--edge);
+  .room-controls button.devices-open {
+    justify-self: start;
+    padding-inline: 0;
+    grid-column: 1;
   }
-  .room-stage .cutaway {
-    right: calc(var(--edge) + 54px);
+  .room-controls button[data-layer="Agent model"] {
+    justify-self: end;
+    grid-column: 3;
   }
-  .room-stage .cutaway[aria-pressed="true"] {
+  .room-controls .scan {
+    border-radius: var(--round);
+    grid-column: 2;
+    width: 68px;
+    height: 68px;
     color: var(--ground);
-    background: var(--ink);
+    gap: 2px;
+    box-shadow: var(--shadow);
+  }
+  .room-controls .scan svg {
+    width: 26px;
+    height: 26px;
+  }
+  .room-controls .return-place {
+    grid-column: 1/-1;
+    flex-direction: row;
+    font-size: var(--type-body);
+    border-radius: var(--round);
+    padding: 0 18px;
+    gap: 7px;
+  }
+  .room[data-past="true"] .room-controls {
+    height: 68px;
   }
   .room-stage .scale {
-    left: var(--edge);
-    bottom: calc(var(--tools) + 8px);
-    padding: 6px 8px;
-    color: var(--ink);
-    background: var(--shade);
+    bottom: calc(180px + var(--bottom) + var(--lift, 0px));
   }
   .room-stage .place-scenes {
-    bottom: calc(var(--tools) + 56px);
-    right: var(--edge);
-    max-width: calc(100% - 2 * var(--edge));
-    overflow: auto;
+    bottom: calc(170px + var(--bottom));
   }
-  .room-stage .scan-status {
-    top: var(--edge);
-    left: var(--edge);
-    max-width: calc(100% - 2 * var(--edge) - 166px);
-    line-height: 1.25;
-    padding: 9px 12px;
-    font-size: var(--type-small);
-    white-space: normal;
-    border: var(--rim);
-    background: var(--glass);
+  .device-sheet[data-mode="tray"] {
+    min-height: 148px;
+    width: auto;
     transform: none;
+    max-height: none;
+    inset: auto 0 0;
+    background: var(--ground);
+    border-top: 1px solid var(--line);
+    padding: 0 0 max(24px, var(--bottom));
   }
-  .room-stage .scan-status li {
-    padding: 0;
-  }
-  .room-stage .after-stop {
-    top: var(--edge);
-    bottom: auto;
-    left: auto;
-    right: var(--edge);
-    transform: none;
-    align-items: end;
-    z-index: 5;
-  }
-  .room-stage .after-stop .primary {
-    font-size: var(--type-small);
-    padding: 0 12px;
-    gap: 7px;
-  }
-  .room-stage .prices {
-    order: 1;
-    margin: 8px 0 0;
-    max-width: calc(100vw - 2 * var(--edge));
-    max-height: calc(100dvh - 270px);
-    overflow: auto;
-  }
-  .room-stage .prices .price-row > button {
-    gap: 8px;
-  }
-  #root:has([data-picture]) .after-stop {
-    left: var(--edge);
-    right: auto;
-    top: calc(var(--edge) + 46px);
-    align-items: start;
-  }
-  .room-stage .sim-save {
-    top: calc(var(--edge) + 54px);
-  }
-  .room-stage .agent-card,
-  .room-stage .sim-hidden {
-    bottom: calc(var(--tools) + 56px);
-    max-height: calc(100% - var(--tools) - 180px);
-    overflow: auto;
-  }
-  .room-stage .agent-card {
-    left: var(--edge);
-    padding: 8px;
-  }
-  .room-stage .agent-card h3,
-  .room-stage .sim-tools {
-    margin: 0;
-  }
-  .room-stage .sim-hidden {
-    right: var(--edge);
-    padding: 0 6px;
-  }
-  .room-stage .sim-hidden summary {
-    min-height: 44px;
-    min-width: 44px;
+  .device-sheet[data-mode="tray"] .sheet-handle {
+    width: 100%;
     justify-content: center;
   }
-
-  /* The same single pairing request serves the desktop rail and the empty stage.
-     Keep adding a camera available as a secondary action. */
-  #root:has(.device-sheet[data-first])
-    .room-stage
-    > :is(.scale, .cutaway, .reset, .scan-status, .place-scenes, .after-stop) {
-    display: none;
-  }
-  .device-sheet[data-first] aside {
-    position: relative;
-    grid-area: 2 / 1;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(min-content, 1fr) auto;
-    place-items: center;
-    gap: 10px;
-    padding: 12px var(--edge) calc(12px + env(safe-area-inset-bottom));
-    border: 0;
-    background: radial-gradient(ellipse, var(--glass), var(--glass));
-  }
-  .device-sheet[data-first] h2 {
-    display: none;
-  }
-  .device-sheet[data-first] .first-device {
-    margin: 0;
-    max-width: 100%;
-  }
-  .device-sheet[data-first] .pair-code {
-    grid-template-columns: minmax(0, 1fr);
-    padding: 18px;
-    background: var(--glass);
-    border: var(--rim);
-    border-radius: var(--round);
-    box-shadow: var(--shadow);
-  }
-  .device-sheet[data-first] .pair-qr {
-    max-width: min(100%, 100dvh - 260px);
-    height: auto;
-  }
-  .device-sheet[data-first] .pair-meta a {
-    min-height: 44px;
-    border-radius: var(--radius);
-    color: var(--ink);
-    background: var(--line);
-  }
-  .device-sheet[data-first] .add-device {
-    grid-row: 2;
-    color: var(--mute);
-    background: transparent;
-  }
-  .live-count {
-    color: var(--mute);
-    font-size: var(--type-small);
-    font-weight: 500;
-  }
-  /* With the sheet down only one camera peeks through. Keep every player attached. */
-  .device-sheet:not([role], [data-first]) aside {
-    display: contents;
-  }
-  .device-sheet:not([role], [data-first]) aside > :not([data-picture]),
-  .device-sheet:not([role]) article > :not(.preview, .camera-open),
-  .device-sheet[role] .camera-open {
-    display: none;
-  }
-  /* Fit the decoded shape, including 4:3 phones with a sideways sensor buffer. */
-  .device-sheet .preview[data-portrait="true"] {
-    aspect-ratio: var(--aspect, 9/16);
-  }
-  .device-sheet .preview:is([data-rotation="90"], [data-rotation="270"]) :is(video, canvas) {
-    width: calc(100% / var(--aspect, 9/16));
-    height: calc(100% * var(--aspect, 9/16));
-  }
-  .device-sheet:not([role]) article[data-picture] {
-    padding: 0;
-    margin: 0;
-    border: none;
-    overflow: hidden;
-    height: fit-content;
-    background: var(--glass);
-    position: absolute;
-    grid-area: 2 / 1;
-    right: var(--edge);
-    top: var(--edge);
-    width: clamp(118px, 32vw, 160px);
-    border-radius: var(--radius-lg);
-    box-shadow:
-      var(--shadow),
-      0 0 0 1px var(--veil);
-  }
-  .device-sheet:not([role]) article[data-picture]:has(.preview[data-portrait="true"]) {
-    width: clamp(80px, min(12dvh, 22vw), 116px);
-  }
-  .device-sheet:not([role]) article[data-picture]:has(.camera-open small) {
-    padding-bottom: 24px;
-  }
-  .device-sheet:not([role]) .preview {
-    width: 100%;
-    border-radius: 0;
-  }
-  .camera-open,
-  .camera-open:hover {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    align-items: end;
-    gap: 4px;
-    padding: 5px 7px;
-    background: none;
-    text-shadow: 0 1px 3px var(--ground);
-    color: var(--ink);
-  }
-  .camera-open:not(:has(small)) svg {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    filter: drop-shadow(0 1px 2px var(--ground));
-  }
-  article:has(.preview[data-portrait="true"]) .camera-open {
-    padding-inline: 4px;
-    gap: 2px;
-  }
-  .camera-open small {
-    margin: 0 auto 0 0;
-    padding: 0;
-    color: var(--ink);
-    background: transparent;
-    font-size: var(--type-small);
-  }
-  .camera-open svg {
-    width: 15px;
-    height: 15px;
-    flex: none;
-  }
-  html:has(.device-sheet[role]) {
-    overflow: hidden;
-    overscroll-behavior: none;
-  }
-  .device-sheet[role] {
-    display: grid;
-    position: fixed;
-    inset: 0;
-    z-index: 25;
-    justify-items: center;
-    align-items: end;
-  }
-  .sheet-shade,
-  .sheet-shade:hover {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    background: var(--shade);
-    border-radius: 0;
-    touch-action: none;
-  }
-  .device-sheet[role] aside {
-    position: relative;
-    width: min(100%, 500px);
-    max-height: min(86dvh, 100dvh - 48px);
-    padding: 0 16px calc(18px + env(safe-area-inset-bottom));
-    border: var(--rim);
-    border-bottom: none;
-    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-    background: var(--raised);
-    box-shadow: 0 -8px 48px var(--shade);
-    overscroll-behavior: contain;
-    animation: sheet-up 0.2s ease-out;
-  }
-  @keyframes sheet-up {
-    from {
-      transform: translateY(32px);
-      opacity: 0;
-    }
-  }
-  .sheet-handle,
-  .sheet-handle:hover {
-    position: sticky;
-    top: 0;
-    display: flex;
-    z-index: 4;
-    width: 100%;
-    padding: 0;
-    background: var(--raised);
-    border-radius: 0;
-  }
-  .sheet-handle:focus-visible {
-    outline: none;
-  }
-  .sheet-handle:focus-visible::after {
-    background: var(--ink);
-    box-shadow: 0 0 0 4px var(--line);
-  }
-  .sheet-handle::after {
+  .device-sheet[data-mode="tray"] .sheet-handle::before {
     content: "";
-    width: 42px;
-    height: 5px;
-    border-radius: var(--radius);
+    width: 38px;
+    height: 3px;
+    border-radius: var(--round);
     background: var(--mute);
   }
-  .device-sheet h2 {
-    min-height: 44px;
+  .device-sheet[data-mode="tray"] .camera-list {
+    flex-direction: row;
+    gap: 10px;
+    padding: 0 14px;
+    overflow-x: auto;
+    scrollbar-width: thin;
   }
-  .device-sheet .add-device {
-    padding-inline: 12px;
-    background: var(--line);
-    border-radius: var(--radius);
+  .camera-list article[data-expanded="false"] {
+    width: var(--tile);
   }
-  .device-sheet article {
-    margin-top: 12px;
-    border: var(--rim);
-    padding: 6px 12px 12px;
-    background: var(--raised);
-    border-radius: var(--radius-lg);
+  .camera-list .add-device {
+    flex: none;
+    font-size: var(--type-small);
   }
-  .device-sheet article h3 {
-    margin: 0 0 4px;
+  .device-sheet:is([data-mode="detail"], [data-mode="model"]) {
+    inset: auto 0 0;
+    width: 100%;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    max-height: calc(100% - var(--top) - 60px);
+    padding-bottom: var(--bottom);
   }
-  .device-sheet .sensor-detail {
-    position: static;
-    margin-top: 8px;
-    box-shadow: none;
+  .device-sheet:has(.mount-editor) {
+    max-height: 50%;
   }
-  /* Sort visually. Re-inserting an article would pause its video. */
-  .device-sheet[role] aside:has([data-picture]) {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+  .room[data-panel="camera"] .room-controls {
+    display: none;
   }
-  .device-sheet[role] :is(.sheet-handle, article) {
-    grid-column: 1 / -1;
+  .device-sheet[data-mode="detail"] .preview {
+    max-height: 34dvh;
   }
-  .device-sheet[role] .add-device {
-    grid-area: 2 / 2;
+  .room .scan-status {
+    max-width: calc(100vw - 24px);
+    font-size: var(--type-small);
   }
-  .device-sheet[role] article:not([data-picture]) {
-    order: 1;
-  }
-  .device-sheet[role] .preview[data-portrait="true"] {
-    width: min(100%, min(44dvh, 420px) * var(--aspect, 9/16));
-  }
-  .device-sheet :is(select, input:not([type="range"])) {
-    min-height: 44px;
-    font-size: var(--type-label);
-  }
-  .device-sheet .model-agent {
-    min-width: 0;
+  .room[data-panel="timeline"] .scale {
+    display: none;
   }
 }
-@media (max-width: 1000px) and (min-width: 720px) {
-  #root:has(> .room-head) {
-    --tools: var(--bottom);
+@media (max-height: 500px) and (max-width: 950px) {
+  .room {
+    --edge: max(16px, env(safe-area-inset-left));
+    --tile: clamp(118px, 17vw, 178px);
+  }
+  .room .room-stage .stage,
+  .room[data-sim="true"] .room-stage .stage,
+  .room[data-panel="timeline"] .room-stage .stage,
+  .room[data-panel="camera"] .room-stage .stage {
+    right: 56%;
+    transition: none;
+    bottom: 0;
+    top: 52px;
+  }
+  .room:not([data-sim="true"]) .room-controls {
+    left: 46%;
+    bottom: max(38px, env(safe-area-inset-bottom));
+  }
+  .room .device-sheet {
+    left: 44%;
+    max-height: calc(100% - var(--top) - 52px);
+    width: auto;
+  }
+  .room .scan-status {
+    left: 23%;
+    top: auto;
+    bottom: 4px;
+  }
+  .room-stage .scale {
+    bottom: 6px;
+  }
+  .room-stage .place-scenes {
+    bottom: 60px;
+  }
+  .room .first-device {
+    max-height: calc(100% - 72px);
+    top: 58%;
   }
 }
-@media (max-width: 1000px) and (max-height: 500px) {
-  #root:has(> .room-head) {
-    --edge: 10px;
-  }
-  .room-head {
-    height: 46px;
-  }
-  .device-sheet[role] article:not([hidden]):has(.preview[data-portrait="true"]:not([hidden])) {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-rows: auto 1fr;
-    column-gap: 16px;
-    padding-block: 10px;
-  }
-  .device-sheet[role] .preview[data-portrait="true"] {
-    grid-area: 1 / 1 / 3;
-    width: calc(min(50dvh, 86dvh - 150px) * var(--aspect, 9/16));
-  }
-  .device-sheet[role] .sensor-detail {
-    grid-column: 1 / -1;
-  }
-  .device-sheet[role] .last-seen {
-    align-self: start;
-  }
-  .device-sheet:not([role]) article[data-picture]:has(.preview[data-portrait="true"]) {
-    width: clamp(82px, 21dvh, 90px);
-  }
-  .room-stage .agent-card {
-    bottom: calc(var(--tools) + 50px);
-    max-height: calc(100% - var(--tools) - 54px);
-  }
-  .room-stage .sim-hidden {
-    max-height: 110px;
-  }
-  .room-stage .prices {
-    max-height: calc(100dvh - 220px);
-  }
+html:has(.room) {
+  overflow: hidden;
+}
+.sheet-shade,
+.sheet-shade:hover {
+  position: fixed;
+  inset: 0;
+  z-index: 6;
+  background: transparent;
+}
+.camera-list article[data-expanded="false"] .last-seen {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  margin: 0;
+  overflow: hidden;
+}
+.camera-list article[data-expanded="false"].offline-device small {
+  position: static;
+  padding: 0;
+}
+.camera-list article[data-expanded="false"].offline-device h3 {
+  flex-wrap: wrap;
+  padding-top: 0;
+}
+.device-sheet[data-mode="detail"] .preview[data-portrait="true"] {
+  width: min(100%, calc(34dvh * var(--aspect, 0.5625)));
+}
+.close-preview,
+.close-preview:hover {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  background: none;
+  cursor: zoom-out;
+}
+.camera-spot,
+.camera-spot svg {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  width: 100%;
+  height: 100%;
+}
+.camera-spot {
+  z-index: 3;
+}
+.camera-spot line {
+  stroke: var(--ink);
+  stroke-width: 1;
+  opacity: 0.32;
+}
+.camera-spot button {
+  position: absolute;
+  left: -22px;
+  top: -22px;
+  padding: 0;
+  width: 44px;
+  height: 44px;
+  justify-content: center;
+  pointer-events: auto;
+  background: none;
+}
+.camera-spot button:not([hidden])::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: var(--round);
+  background: var(--ink);
+  border: 1px solid var(--shade);
+  box-shadow: 0 1px 5px var(--ground);
+}
+.camera-spot button:hover::before {
+  width: 10px;
+  height: 10px;
+}
+.camera-spot button[hidden] {
+  display: none;
 }
 
-@media (pointer: coarse) and (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-  .device-sheet[data-first] .pair-code:has(a) {
-    background: none;
-    border: 0;
-    padding: 0;
-    box-shadow: none;
-  }
-  .device-sheet[data-first] .pair-meta a {
-    min-height: 56px;
-    padding-inline: 32px;
-    background: var(--ink);
-    color: var(--ground);
-    font-size: var(--type-label);
-    border-radius: var(--radius-lg);
-    box-shadow: 0 8px 32px var(--shade);
-  }
-  .device-sheet[data-first] .pair-meta a svg {
-    width: 22px;
-    height: 22px;
-  }
+/* The very same player opens over the camera's view. Details and placement
+   return to a side panel, leaving the room available for pointing. */
+.room:has([data-enlarged]) :is(.room-head, .room-controls, .line-dock, .scan-status, .scale) {
+  display: none;
 }
-/* In short landscape views, the expanded timeline lifts the tools beside a tall stream. */
-@media (min-width: 780px) and (max-width: 1000px) and (max-height: 500px) {
-  #root:has(.line-dock[data-open="true"]):has([data-picture] [data-portrait="true"])
-    .room-stage
-    :is(.reset, .cutaway) {
-    margin-right: 102px;
+.room:has([data-enlarged]) .room-stage .stage {
+  inset: 0;
+  transition: none;
+}
+.device-sheet[data-mode="detail"]:has([data-enlarged]) {
+  inset: 0;
+  width: fit-content;
+  height: fit-content;
+  margin: auto;
+  max-height: none;
+  padding: 0;
+  background: none;
+  box-shadow: 0 0 0 120vmax var(--shade);
+  border-color: var(--mute);
+  backdrop-filter: none;
+}
+.device-sheet:has([data-enlarged]) .sheet-handle,
+[data-enlarged] .sensor-toggle {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 4;
+  border-radius: var(--round);
+  background: var(--shade);
+  color: var(--ink);
+  justify-content: center;
+}
+[data-enlarged] .sensor-toggle {
+  right: 62px;
+  pointer-events: auto;
+}
+.device-sheet article[data-enlarged] h3 {
+  margin: 0;
+  position: absolute;
+  inset: 0;
+  height: auto;
+  align-items: end;
+  padding: 18px;
+  background: linear-gradient(transparent 75%, var(--shade));
+  z-index: 2;
+  pointer-events: none;
+}
+.device-sheet [data-enlarged] h3 i {
+  margin-bottom: 6px;
+}
+.device-sheet[data-mode="detail"] article[data-enlarged] .preview {
+  width: min(82vw, 148dvh, calc(76dvh * var(--aspect)));
+  max-height: none;
+  border-radius: 0;
+}
+@media (max-width: 700px), (max-height: 500px) and (max-width: 950px) {
+  .device-sheet[data-mode="detail"] article[data-enlarged] .preview {
+    width: min(90vw, calc(68dvh * var(--aspect)));
   }
 }

@@ -43,15 +43,9 @@
 }
 @media (max-width: 800px) {
   .agent-card {
-    bottom: 8px;
+    bottom: 14px;
     left: 8px;
     padding: 10px;
-  }
-}
-/* Above Cutaway and Reset, which would cover Undo. */
-@media (max-width: 600px) {
-  .agent-card {
-    bottom: 76px;
   }
 }
 .sim-tools {
@@ -111,14 +105,14 @@
 @media (max-width: 800px) {
   .sim-hidden {
     right: 10px;
-    bottom: 72px;
+    bottom: 14px;
     max-height: 120px;
   }
 }
 .sim-save {
   position: absolute;
   left: 50%;
-  top: 14px;
+  top: calc(var(--top) + 56px);
   transform: translateX(-50%);
   display: flex;
   align-items: center;

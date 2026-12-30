@@ -27,7 +27,7 @@ const stages = new Set([shell, "agent/big", "agent/small", "agent/movers"]);
 
 // Match the API's reserved publication IDs even on cached snapshots. Legacy
 // shell and UUID rows may cite exactly the same keyframes as a reviewed model.
-function committed(e: Entry) {
+export function committed(e: Entry) {
   return (
     e.id.startsWith(modelPrefix) &&
     e.id.length > modelPrefix.length &&
