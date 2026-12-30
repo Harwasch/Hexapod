@@ -261,7 +261,7 @@ async function loadModel(key) {
       }),
     );
     photo.position.copy(focus);
-    photo.userData = { key, photo: true };
+    photo.userData = { key, photo: true, bytes: data.byteLength };
     return photo;
   }
   if (framing) fitScan(framing, points);
@@ -346,7 +346,9 @@ color=(color-.36)*1.065+.376;
 if(h<=.001&&point.z<-.001)color=vec3(.21,.145,.10);
 
 color=exposed(color,point,mini);
-if(plain>.5){
+if(plain>2.5) color=floor(8.*pow(max(color,vec3(.0)),vec3(.89,.96,1.05)))/8.;
+else if(plain>1.5) color=mix(color,vec3(.98,.94,.86),.25)+.19*step(.6,color.r);
+else if(plain>.5){
  vec3 n=normalize(cross(dFdx(point),dFdy(point)));
  color=vec3(.75,.76,.75)*(.47+.49*abs(dot(n,normalize(vec3(.45,-.32,1.)))));
 }
@@ -354,7 +356,13 @@ gl_FragColor=vec4(color+lift*.18,mixAmount);
 }`,
   });
   const mesh = new T.Mesh(geo, material);
-  mesh.userData = { parts, key, framing, ground: framing ? footprint(framing, points) : null };
+  mesh.userData = {
+    parts,
+    key,
+    framing,
+    bytes: data.byteLength,
+    ground: framing ? footprint(framing, points) : null,
+  };
   return mesh;
 }
 
@@ -455,6 +463,7 @@ function draw(time) {
   lastFrame = time;
   frame = 0;
   renderer.clear();
+  if (transition || gallery || capturing || simulation) resetPose(room);
   if (transition) {
     drawTransition(time);
     return;
@@ -500,7 +509,10 @@ canvas.onpointerdown = (e) => {
   tapStart = fingers.size ? null : e;
   canvas.setPointerCapture(e.pointerId);
   fingers.set(e.pointerId, e);
-  if (simMesh && !(pro() && section === "Measure")) {
+  if (
+    simMesh &&
+    !(pro() && (section === "Measure" || (section === "Robot" && options.picking >= 0)))
+  ) {
     if (fingers.size === 1) pickItem(e);
     else cancelDrag();
   }
@@ -521,6 +533,8 @@ canvas.onpointerup = canvas.onpointercancel = (e) => {
     Math.hypot(tapStart.x - e.x, tapStart.y - e.y) < 4
   ) {
     if (section === "Measure") measureAt(e);
+    else if (section === "Robot" && options.picking >= 0) putTarget(e);
+    else if (!simulation && !room.userData.photo) pickScene(e);
   }
   tapStart = null;
   fingers.delete(e.pointerId);
@@ -860,6 +874,7 @@ function marks() {
     .filter(
       (m) =>
         m.t <= endTime() &&
+        (m.kind !== 5 || (alertText && showAlert)) &&
         visible(m.row) &&
         (camFilter < 0 || m.cam === camFilter) &&
         (kindFilter < 0 || m.kind === kindFilter),
@@ -975,7 +990,7 @@ function interior(cam) {
   camera.clearViewOffset();
   camera.aspect = 5 / 3;
   camera.zoom = 1;
-  camera.fov = 61;
+  camera.fov = cam.lens ?? 61;
   camera.position.fromArray(eye);
   camera.lookAt(...target);
   camera.updateProjectionMatrix();
@@ -1036,7 +1051,7 @@ function mounts(model) {
 }
 function paintTiles() {
   const tiles = [...document.querySelectorAll(".feed canvas")];
-  if (!tiles.length || tiles[0].dataset.key === room.userData.key) return;
+  if (!tiles.length || room.userData.photo || tiles[0].dataset.key === room.userData.key) return;
   const cut = room.material.uniforms.cut.value,
     save = cut.clone();
   cut.set(4, 4);
@@ -1045,7 +1060,7 @@ function paintTiles() {
     h = w * 0.6;
   renderer.setViewport(0, 0, w / scale, h / scale);
   tiles.forEach((target, i) => {
-    interior(mounts(room)[i]);
+    interior(placed(room)[i]);
     renderer.clear();
     renderInterior();
     const ctx = target.getContext("2d");
@@ -1072,11 +1087,12 @@ function leaders() {
   const radius = w * orbit.zoom;
   const cut = room.material.uniforms.cut.value;
   document.querySelectorAll(".feed").forEach((el, i) => {
-    const pin = mounts(room)[i],
+    const pin = placed(room)[i],
       path = svg.children[i * 2],
       point = path.nextElementSibling;
     const r = el.getBoundingClientRect();
     const hide =
+      drawing()?.hidden === i + 1 ||
       !pin.point ||
       cut[pin.side] < pin.point.z ||
       (row
@@ -1085,7 +1101,7 @@ function leaders() {
     point.style.display = hide ? "none" : "";
     path.style.display = !hide && el.matches(":hover,:focus-visible") ? "" : "none";
     if (hide) return;
-    const p = pin.point.clone().project(camera);
+    const p = pin.point.clone().applyMatrix4(room.matrixWorld).project(camera);
     const x = ((1 + p.x) * width) / 2,
       y = ((1 - p.y) * height) / 2;
     point.setAttribute("cx", x);
@@ -1108,12 +1124,14 @@ function drawPlace() {
     renderRoom(room, natural, stage());
     return;
   }
+  resetPose(room);
   paintTiles();
   const dest = activeCam >= 0 ? 1 : 0;
   flight += clamp(dest - flight, -delta / 360, delta / 360);
   if (motion.matches || expert || Math.abs(dest - flight) < 0.001) flight = dest;
   if (flight !== dest) invalidate();
   if (!flight) {
+    alignScan();
     drawExpert();
     leaders();
     return;
@@ -1122,7 +1140,7 @@ function drawPlace() {
   const t = flight * flight * (3 - 2 * flight);
   const framing = room.userData.framing;
   pose(orbit, stage(), framing);
-  const c = mounts(room)[flightCam];
+  const c = placed(room)[flightCam];
   const aim = (framing?.center ?? focus).clone().lerp(new T.Vector3(...c.target), t);
   camera.position.lerp(new T.Vector3(...c.eye), t);
   camera.lookAt(aim);
@@ -1135,7 +1153,11 @@ function drawPlace() {
     width,
     height,
   );
-  camera.fov = T.MathUtils.lerp(34, clamp(75 / Math.sqrt(width / height), 52, 86), t);
+  camera.fov = T.MathUtils.lerp(
+    34,
+    clamp(((c.lens ?? 61) * 1.23) / Math.sqrt(width / height), 30, 115),
+    t,
+  );
   camera.zoom = T.MathUtils.lerp((orbit.zoom * (framing?.zoom ?? 1) * stage().h) / height, 1, t);
   camera.updateProjectionMatrix();
   room.material.uniforms.cut.value.set(4, 4);
@@ -1520,7 +1542,9 @@ function preview() {
   if (!source) invalidate();
   if (source) target.getContext("2d").drawImage(source, 0, 0, target.width, target.height);
   frame.lastElementChild.textContent =
-    (selectedEvent && !expanded ? kinds[selectedEvent.kind] + " · " : "") +
+    (selectedEvent && !expanded
+      ? (selectedEvent.kind === 5 ? alertText : kinds[selectedEvent.kind]) + " · "
+      : "") +
     (source ? feeds[cam].name : "Scan") +
     "\u2002" +
     dateAt(cursor()) +
@@ -1566,6 +1590,13 @@ function updateTime() {
   document.body.style.setProperty("--edge", $(".dock").offsetHeight + "px");
   preview();
   syncTime();
+  if (
+    pro() &&
+    ["Scan", "Export", "Camera"].includes(section) &&
+    !peek &&
+    $(".expert")?.dataset.date !== String(cursor())
+  )
+    panel();
   if (swap || layoutChanged) invalidate();
 }
 function zoomAt(factor, x) {
@@ -1871,10 +1902,27 @@ function form(title, label, action, value = "") {
   $("dialog input").value = value;
   $("dialog input").focus();
 }
-let alertText = "Door after 9";
+let alertText = "Door after 9",
+  notify = true,
+  showAlert = true;
+function editAlert() {
+  form("Tell me when…", "Save", "alert", alertText);
+  if (alertText)
+    dialog.insertAdjacentHTML(
+      "beforeend",
+      row("notify", "Notify", "", notify) +
+        row("show-alert", "Show", "", showAlert) +
+        row("remove-alert", "Remove", "trash", ""),
+    );
+}
 dialog.onsubmit = (e) => {
   e.preventDefault();
-  if (e.target.dataset.form === "alert") alertText = $("dialog input").value;
+  if (e.target.dataset.form === "nudge") options.nudge = $("dialog input").value;
+  if (e.target.dataset.form === "alert") {
+    alertText = $("dialog input").value;
+    updateTime();
+    if (section === "Events") panel();
+  }
   if (e.target.dataset.form === "rename") {
     current.name = $("dialog input").value.trim() || current.name;
     refreshName();
@@ -1923,7 +1971,11 @@ function act(a) {
     current = places[+a.slice(8)];
     act("more");
   }
-  if (a.startsWith("view-")) openCamera(+a.split("-")[1]);
+  if (a.startsWith("view-")) {
+    const i = +a.split("-")[1];
+    if (pro()) selectCamera(i);
+    else openCamera(i);
+  }
   if (a === "exit-camera") openCamera(-1);
   if (a === "Close") dialog.close();
   if (a === "cameras") {
@@ -1980,7 +2032,21 @@ function act(a) {
     $(".centre").hidden = true;
     invalidate();
   }
-  if (a === "alerts") form("Tell me when…", "Save", "alert", alertText);
+  if (a === "alerts") editAlert();
+  if (a === "notify" || a === "show-alert" || a === "remove-alert") {
+    if (a === "remove-alert") {
+      alertText = "";
+      dialog.close();
+    } else {
+      if (a === "notify") notify = !notify;
+      else showAlert = !showAlert;
+      const el = dialog.querySelector('[data-act="' + a + '"]');
+      el.querySelector("i").classList.toggle("on");
+      el.setAttribute("aria-checked", el.querySelector("i").classList.contains("on"));
+    }
+    updateTime();
+    if (section === "Events") panel();
+  }
   if (a === "add-camera" && room?.userData.photo) startScan();
   else if (a === "add-camera") form("Camera", "Add", "camera", "Window");
 }
@@ -2457,6 +2523,8 @@ function resetSimulation() {
     attr.array.set(simMesh.userData.original);
     attr.needsUpdate = true;
   }
+  options.driving = false;
+  options.done = false;
   simRequest++;
   simulation = false;
   simMesh = null;
@@ -2593,6 +2661,7 @@ function drawSimulation(time) {
   const t = pro() ? options.run * 0.57 : motion.matches ? 0 : time * 0.00057;
   robot.position.set(2.78 + 1.22 * Math.sin(t), 0.72 + 0.28 * Math.cos(t), 0.014);
   robot.rotation.z = Math.atan2(-0.28 * Math.sin(t), 1.22 * Math.cos(t));
+  if (pro() && simMesh && (options.driving || options.done || section === "Robot")) drive();
   robot.scale.set(
     pro() && options.robot === 1 ? 1.55 : 1,
     1,
@@ -2797,6 +2866,10 @@ function undoMove() {
   if (pro()) panel();
 }
 function saveSim() {
+  (current.versions ??= []).push({
+    points: current.saved ?? simMesh.userData.original,
+    angles: current.turns,
+  });
   current.turns = { ...turns };
   current.saved = simMesh.geometry.attributes.position.array.slice();
   selected = null;
@@ -3121,6 +3194,10 @@ function menuAction(a) {
     dialog.close();
     toast("Moved");
     if (gallery) showPlaces();
+    else {
+      updateTime();
+      panel();
+    }
   }
 }
 async function copyLink() {
@@ -3178,7 +3255,20 @@ const prefs = () => ({
   running: !motion.matches,
   speed: 1,
   robot: 0,
+  camera: 0,
+  quality: 0,
+  method: 0,
+  area: 0,
   boxes: false,
+  job: 0,
+  cargo: 0,
+  picking: -1,
+  agent: true,
+  host: 0,
+  agentType: 0,
+  style: 0,
+  hiddenCamera: 0,
+  picture: -1,
 });
 let options = prefs(),
   expert = localStorage.getItem("expert") === "on",
@@ -3191,8 +3281,38 @@ const pro = () =>
   activeCam < 0;
 const hasModel = () => ["living", "factory"].includes(current.id);
 const groupsOfTools = () =>
-  simulation ? ["Simulate", "View", "Measure"] : ["View", "Measure", "Time", "Events"];
-const hotkey = { View: "V", Measure: "M", Time: "T", Events: "N", Simulate: "S" };
+  simulation
+    ? [
+        "Simulate",
+        ...(simMesh && objectNames().length ? ["Robot", "Model"] : []),
+        "View",
+        "Measure",
+      ]
+    : [
+        "View",
+        "Measure",
+        "Time",
+        "Events",
+        ...(feeds.length ? ["Camera"] : []),
+        "Scan",
+        "Improve",
+        "Export",
+        ...(room?.userData.photo ? [] : ["Draw"]),
+      ];
+const hotkey = {
+  Robot: "R",
+  Model: "B",
+  Draw: "D",
+  Camera: "C",
+  Scan: "A",
+  Improve: "I",
+  Export: "X",
+  View: "V",
+  Measure: "M",
+  Time: "T",
+  Events: "N",
+  Simulate: "S",
+};
 const knobs = new Map();
 function line(name, content) {
   return `<div class="param"><span>${name}</span><div>${content}</div></div>`;
@@ -3328,6 +3448,7 @@ function eventTool() {
   );
 }
 function activate(name) {
+  if (name === "Camera") options.savedMount = current.calibration?.[options.camera];
   section = name;
   if (!simulation && name !== "Time") options.compare = false;
   panel();
@@ -3351,11 +3472,18 @@ function panel() {
   if (!expert) return;
   knobs.clear();
   const tools = {
+    Robot: jobTool,
+    Model: modelTool,
+    Draw: drawingTool,
     View: viewTool,
     Measure: measureTool,
     Time: timeTool,
     Events: eventTool,
     Simulate: simTool,
+    Camera: cameraTool,
+    Scan: scanTool,
+    Improve: improveTool,
+    Export: exportTool,
   };
   const folds = groupsOfTools()
     .map((name) => {
@@ -3371,6 +3499,7 @@ function panel() {
   );
   $(".camline").append(tiles);
   const el = $(".expert");
+  el.dataset.date = cursor();
   el.scrollTop = scroll;
   el.onscroll = invalidate;
   if (focused) {
@@ -3392,6 +3521,25 @@ function panel() {
       return;
     }
     if (!key) return;
+    if (key === "picture") {
+      options.picture = n;
+      recallDrawing();
+      return;
+    }
+    if (key === "scanDate") {
+      const date = scans(current)[n];
+      const m = scanMarks().find((m) => dateAt(m.t) === date);
+      if (m) {
+        pause();
+        seek(m.t);
+        panel();
+      }
+      return;
+    }
+    if (key === "camera") {
+      selectCamera(n);
+      return;
+    }
     if (key === "kind") kindFilter = n - 1;
     else if (key === "cam") camFilter = n - 1;
     else if (key === "object") {
@@ -3473,6 +3621,8 @@ function control(a) {
     return;
   }
   if (!pro()) return;
+  selectedAction(a);
+  releaseAction(a);
   if (a.startsWith("option-")) {
     const key = a.slice(7);
     options[key] = !options[key];
@@ -3554,6 +3704,19 @@ grid.material.transparent = true;
 grid.material.opacity = 0.42;
 const comparing = () => pro() && !simulation && options.compare && hasModel();
 function drawExpert() {
+  if (drawing()) {
+    const x = splitPosition();
+    renderer.setScissorTest(true);
+    renderer.setScissor(0, 0, x, height);
+    renderRoom(room, orbit, stage());
+    renderer.setScissor(x, 0, width - x, height);
+    room.material.uniforms.plain.value = 2 + drawing().style;
+    renderer.render(room.userData.ground ?? shadow, camera);
+    renderer.render(room, camera);
+    room.material.uniforms.plain.value = 0;
+    renderer.setScissorTest(false);
+    return;
+  }
   if (!comparing()) {
     renderRoom(room, orbit, stage());
     return;
@@ -3584,7 +3747,7 @@ function project(v) {
 function measureAt(e) {
   const onFloor = floorAt(e);
   const model = simMesh || room,
-    cut = model.material.uniforms.cut?.value;
+    cut = model.material.uniforms?.cut?.value;
   const hit = ray
     .intersectObject(model)
     .find(({ point: p }) => !cut || !((p.x < 0.31 && p.z > cut.x) || (p.y > 4.42 && p.z > cut.y)));
@@ -3611,18 +3774,27 @@ function annotations() {
     scale.style.width = pixels * metres + "px";
   }
   const split = $("#split");
-  split.hidden = !comparing();
-  let html = "";
+  split.hidden = !comparing() && !drawing();
+  let html = cameraOutline();
   if (!split.hidden) {
     split.value = o.split;
     split.style.width = viewWidth() + "px";
     const x = splitPosition();
     html = `<path d="M${x} 0V${height}"/>`;
-    for (const [dir, i] of [
-      [-1, o.left],
-      [1, o.right],
-    ])
-      html += `<text x="${clamp(x + dir * 48, 40, viewWidth() - 40)}" y="${Math.max(94, box.y - box.h * 0.4)}">${scanDates()[i]}</text>`;
+    if (!drawing())
+      for (const [dir, i] of [
+        [-1, o.left],
+        [1, o.right],
+      ])
+        html += `<text x="${clamp(x + dir * 48, 40, viewWidth() - 40)}" y="${Math.max(94, box.y - box.h * 0.4)}">${scanDates()[i]}</text>`;
+  }
+  if (section === "Robot" && simMesh) {
+    const pts = routePoints().map(project);
+    html +=
+      '<polyline stroke-dasharray="4 4" points="' +
+      pts.join(" ") +
+      '"/>' +
+      pts.map(([x, y]) => '<circle r="4" cx="' + x + '" cy="' + y + '"/>').join("");
   }
   if (section === "Measure") {
     const pts = o.points,
@@ -3701,6 +3873,403 @@ function editObject(id, value) {
   selection.position.set(selected.center.x, selected.center.y, 0.025);
   invalidate();
 }
+// Poses use metres in the scan's local coordinate system and degrees in the inspector.
+function baseline(cam) {
+  const [x, y, z] = cam.eye,
+    v = new T.Vector3(...cam.target).sub(new T.Vector3(x, y, z));
+  return {
+    x,
+    y,
+    z,
+    yaw: T.MathUtils.radToDeg(Math.atan2(v.y, v.x)),
+    tilt: T.MathUtils.radToDeg(Math.atan2(v.z, Math.hypot(v.x, v.y))),
+    lens: 61,
+    delay: 125,
+    fps: 24,
+  };
+}
+function placed(model) {
+  return mounts(model).map((cam, i) => {
+    const p = current.calibration?.[i];
+    if (!p) return cam;
+    const eye = [p.x, p.y, p.z],
+      yaw = T.MathUtils.degToRad(p.yaw),
+      tilt = T.MathUtils.degToRad(p.tilt);
+    const target = [
+      p.x + Math.cos(yaw) * Math.cos(tilt),
+      p.y + Math.sin(yaw) * Math.cos(tilt),
+      p.z + Math.sin(tilt),
+    ];
+    return { eye, target, point: new T.Vector3(...eye), lens: p.lens };
+  });
+}
+function changedPose() {
+  const tile = $(".feed canvas");
+  if (tile) delete tile.dataset.key;
+  invalidate();
+}
+function rememberPose(undo) {
+  const stack = (current.history ??= []);
+  if (stack.at(-1)?.gesture !== gesture) stack.push({ gesture, undo });
+  if (stack.length > 40) stack.shift();
+  const b = $("[data-act=undo-pose]");
+  if (b) b.disabled = false;
+}
+function editPose(map, id, initial, key, value) {
+  const before = map[id];
+  if ((before ?? initial)[key] === value) return;
+  rememberPose(() => (map[id] = before));
+  map[id] = { ...(before ?? initial), [key]: value };
+  changedPose();
+}
+function poseRows(map, id, initial, spec) {
+  const data = map[id] ?? initial;
+  return spec
+    .map(([k, label, min, max, unit = "m", step = 0.01]) =>
+      line(
+        label,
+        knob("pose" + k, label, data[k], min, max, step, unit, initial[k], (v) =>
+          editPose(map, id, initial, k, v),
+        ),
+      ),
+    )
+    .join("");
+}
+const undoPose = () =>
+  `<button data-act="undo-pose" ${current.history?.length ? "" : "disabled"}>Undo</button>`;
+function cameraTool() {
+  if (!feeds.length) return button("add-camera", "Camera", "plus");
+  if (!room) return "";
+  const i = options.camera,
+    cam = mounts(room)[i];
+  if (!cam) return "";
+  const initial = baseline(cam);
+  const p = current.calibration?.[i] ?? initial;
+  const online = connected(i, cursor());
+  const last = online ? cursor() : recordings[i].findLast(([, b]) => b < cursor())?.[1];
+  const rate = ([2.4, 1, 2.4, 4.8][options.quality] * p.fps) / 24;
+  return (
+    line(
+      "Camera",
+      choose(
+        "camera",
+        "Camera",
+        feeds.map((f) => f.name),
+        i,
+      ),
+    ) +
+    line("Connection", online ? "Online" : "Offline") +
+    line("Last picture", last ? dateAt(last) + "\u2002" + clockAt(last - p.delay / 1000) : "—") +
+    line("Fit", i ? "96% · 1.8 px" : "98% · 1.2 px") +
+    line(
+      "Stream",
+      choose("quality", "Stream", ["Auto", "Low", "Medium", "High"], options.quality),
+    ) +
+    line("Rate", (online ? rate : 0).toFixed(2) + " Mbit/s") +
+    poseRows((current.calibration ??= {}), i, initial, [
+      ["x", "Position X", -1, 6],
+      ["y", "Position Y", -1, 6],
+      ["z", "Height", 0, 4],
+      ["yaw", "Direction", -180, 180, "°", 1],
+      ["tilt", "Tilt", -88, 88, "°", 1],
+      ["lens", "Lens", 20, 110, "°", 1],
+      ["delay", "Delay", 0, 2000, "ms", 1],
+      ["fps", "Frame rate", 1, 60, "fps", 1],
+    ]) +
+    line(
+      "",
+      button("enlarge", "Open") +
+        undoPose() +
+        button("save-pose", "Save") +
+        button("cancel-pose", "Cancel"),
+    )
+  );
+}
+const identityPose = { x: 0, y: 0, z: 0, yaw: 0 };
+function chosenScan() {
+  const sorted = scanMarks().sort((a, b) => a.t - b.t);
+  return sorted.findLast((m) => m.t <= cursor()) ?? sorted[0];
+}
+function scanTool() {
+  const m = chosenScan();
+  if (!m || !room || room.userData.photo) return button("scan", "Scan") + undoPose();
+  const modelKey = past() ? datedKey() : current.model;
+  const model = models.get(modelKey);
+  if (model?.userData.photo) return button("scan", "Scan");
+  if (!model) {
+    getModel(modelKey).then(() => {
+      if (section === "Scan" && pro()) panel();
+    });
+    return "";
+  }
+  const g = model.geometry,
+    tex = model.material.uniforms.picture.value.image;
+  const count = g.index ? g.index.count : g.attributes.position.count;
+  const date = dateAt(m.t),
+    dates = scans(current);
+  return (
+    line("Scan", choose("scanDate", "Scan date", dates, dates.indexOf(date))) +
+    line("Time", clockAt(m.t)) +
+    line("Length", Math.floor(m.length / 60) + " min " + (m.length % 60) + " s") +
+    line("Coverage", (model.userData.framing ? 68 : Math.round(89 + 10 * noise(m.t))) + "%") +
+    line("Triangles", (count / 3).toLocaleString("en-US")) +
+    line("Texture", tex.width + " × " + tex.height + " px") +
+    line("Size", (model.userData.bytes / 1e6).toFixed(2) + " MB") +
+    line("Alignment error", (model.userData.framing ? 3.6 : 0.5 + noise(m.t)).toFixed(1) + " cm") +
+    poseRows((current.offsets ??= {}), m.t, identityPose, [
+      ["x", "Position X", -4, 4],
+      ["y", "Position Y", -4, 4],
+      ["z", "Height", -3, 3],
+      ["yaw", "Turn", -180, 180, "°", 1],
+    ]) +
+    line("", undoPose() + button("transfer", "Move") + button("drop-scan", "Delete"))
+  );
+}
+function resetPose(mesh) {
+  if (!mesh || mesh.userData.photo) return;
+  mesh.position.set(0, 0, 0);
+  mesh.rotation.z = 0;
+  mesh.updateMatrixWorld();
+}
+function alignScan() {
+  if (!room || room.userData.photo || simulation || capturing) return;
+  const p = current.offsets?.[chosenScan()?.t] ?? identityPose;
+  const r = T.MathUtils.degToRad(p.yaw);
+  const center = room.userData.framing?.center ?? focus;
+  room.rotation.z = r;
+  room.position
+    .copy(center)
+    .applyAxisAngle(camera.up, r)
+    .negate()
+    .add(center)
+    .add(new T.Vector3(p.x, p.y, p.z));
+  room.updateMatrixWorld();
+}
+function pickScene(e) {
+  for (const [i, c] of [...document.querySelectorAll(".leaders circle")].entries()) {
+    const box = c.getBoundingClientRect();
+    if (box.width && Math.hypot(e.x - box.x - box.width / 2, e.y - box.y - box.height / 2) < 20) {
+      selectCamera(i);
+      return;
+    }
+  }
+  floorAt(e);
+  if (ray.intersectObject(room).length) activate("Scan");
+}
+function selectCamera(i) {
+  options.camera = i;
+  options.savedMount = current.calibration?.[i];
+  activate("Camera");
+}
+function cameraOutline() {
+  if (section !== "Camera" || !room || !feeds.length || room.userData.photo) return "";
+  const c = placed(room)[options.camera];
+  const eye = new T.Vector3(...c.eye),
+    aim = new T.Vector3(...c.target).sub(eye).normalize();
+  const a = project(eye.clone().applyMatrix4(room.matrixWorld)),
+    right = aim.clone().cross(camera.up).normalize(),
+    up = right.clone().cross(aim);
+  const h = Math.tan(((c.lens ?? 61) * Math.PI) / 360) * 0.75;
+  const corners = [
+    [-1, -1],
+    [1, -1],
+    [1, 1],
+    [-1, 1],
+  ].map(([x, y]) =>
+    project(
+      eye
+        .clone()
+        .addScaledVector(aim, 0.75)
+        .addScaledVector(right, (x * h * 5) / 3)
+        .addScaledVector(up, y * h)
+        .applyMatrix4(room.matrixWorld),
+    ),
+  );
+  return `<path d="M${corners.join("L")}Z${corners.map((b) => "M" + a + "L" + b).join("")}" opacity=".74"/>`;
+}
+function improveTool() {
+  const n = options.method,
+    factor = options.area ? [1, 0.2, 0.4, 0.7][options.area] : 1;
+  return (
+    line("Method", choose("method", "Method", ["Mesh", "Texture", "Model"], n)) +
+    line("Area", choose("area", "Area", ["Whole place", "1 m", "2 m", "4 m"], options.area)) +
+    line("Price", "$" + Math.ceil([3, 9, 15][n] * factor)) +
+    line("Time", Math.ceil([5, 20, 30][n] * factor) + " min") +
+    line("", button("order", "Improve"))
+  );
+}
+function exportTool() {
+  if (room?.userData.photo) return button("scan", "Scan");
+  return (
+    line("Source", dateAt(cursor())) +
+    line(
+      "Format",
+      button("file-glb", "GLB") + button("file-usdz", "USDZ") + button("file-ply", "PLY"),
+    )
+  );
+}
+function selectedAction(a) {
+  if (a === "enlarge") {
+    openCamera(options.camera);
+    return;
+  }
+  if (a === "undo-pose") {
+    current.history?.pop()?.undo();
+    changedPose();
+    updateTime();
+    panel();
+  }
+  if (a === "save-pose") {
+    options.savedMount = current.calibration?.[options.camera];
+    toast("Saved");
+  }
+  if (a === "cancel-pose") {
+    const i = options.camera,
+      before = current.calibration[i];
+    gesture++;
+    rememberPose(() => (current.calibration[i] = before));
+    current.calibration[i] = options.savedMount;
+    changedPose();
+    panel();
+  }
+  if (a === "transfer" || a === "drop-scan") {
+    const list = scans(current);
+    scanIndex = list.indexOf(dateAt(chosenScan().t));
+    if (a === "transfer") {
+      act("move");
+      return;
+    }
+    const i = scanIndex,
+      date = list.splice(i, 1)[0];
+    gesture++;
+    rememberPose(() => list.splice(i, 0, date));
+    updateTime();
+    panel();
+  }
+  if (a.startsWith("file-")) downloadModel(a.slice(5));
+}
+
+// Store a single ASCII USD layer, uncompressed and 64-byte aligned, in a USDZ archive.
+function usdArchive(text) {
+  const bytes = new TextEncoder().encode(text);
+  let crc = -1;
+  for (const b of bytes) {
+    crc ^= b;
+    for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  const name = new TextEncoder().encode("place.usda");
+  const size = bytes.length,
+    central = 64 + size,
+    tail = central + 46 + name.length;
+  const data = new Uint8Array(tail + 22),
+    v = new DataView(data.buffer);
+  const u16 = (i, n) => v.setUint16(i, n, true),
+    u32 = (i, n) => v.setUint32(i, n, true);
+  u32(0, 0x04034b50);
+  u16(4, 20);
+  u16(12, 0x21);
+  u32(14, ~crc);
+  u32(18, size);
+  u32(22, size);
+  u16(26, name.length);
+  const pad = 34 - name.length;
+  u16(28, pad);
+  data.set(name, 30);
+  u16(30 + name.length, 0x1986);
+  u16(32 + name.length, pad - 4);
+  data.set(bytes, 64);
+  u32(central, 0x02014b50);
+  u16(central + 4, 20);
+  data.set(data.subarray(4, 28), central + 6);
+  data.set(name, central + 46);
+  u32(tail, 0x06054b50);
+  u16(tail + 8, 1);
+  u16(tail + 10, 1);
+  u32(tail + 12, tail - central);
+  u32(tail + 16, central);
+  return data;
+}
+function meshFile(obj, format) {
+  const g = obj.geometry,
+    pos = g.attributes.position,
+    uv = g.attributes.uv,
+    idx = g.index.array;
+  const image = obj.material.uniforms.picture.value.image;
+  const atlas = document.createElement("canvas");
+  const w = (atlas.width = image.width),
+    h = (atlas.height = image.height);
+  const ctx = atlas.getContext("2d");
+  ctx.drawImage(image, 0, 0);
+  const pixels = ctx.getImageData(0, 0, w, h).data;
+  const points = [],
+    colors = [],
+    faces = [];
+  const usd = format === "usdz";
+  for (let i = 0; i < pos.count; i++) {
+    const p = [pos.getX(i), pos.getY(i), pos.getZ(i)];
+    const pixel =
+      4 *
+      (Math.min(h - 1, Math.floor(uv.getY(i) * h)) * w +
+        Math.min(w - 1, Math.floor(uv.getX(i) * w)));
+    const rgb = [...pixels.subarray(pixel, pixel + 3)];
+    if (usd) {
+      points.push("(" + p.join(",") + ")");
+      colors.push("(" + rgb.map((v) => Math.pow(v / 255, 2.2).toFixed(4)).join(",") + ")");
+    } else points.push([...p, ...rgb].join(" "));
+  }
+  if (usd)
+    return usdArchive(`#usda 1.0
+(
+ defaultPrim = "Place"
+ metersPerUnit = 1
+ upAxis = "Z"
+)
+def Mesh "Place"
+{
+ uniform token subdivisionScheme = "none"
+ uniform bool doubleSided = true
+ point3f[] points = [${points.join(",")}]
+ int[] faceVertexCounts = [${Array(idx.length / 3)
+   .fill(3)
+   .join(",")}]
+ int[] faceVertexIndices = [${idx.join(",")}]
+ color3f[] primvars:displayColor = [${colors.join(",")}] (
+  interpolation = "vertex"
+ )
+}
+`);
+  for (let i = 0; i < idx.length; i += 3)
+    faces.push("3 " + idx[i] + " " + idx[i + 1] + " " + idx[i + 2]);
+  return `ply
+format ascii 1.0
+element vertex ${pos.count}
+property float x
+property float y
+property float z
+property uchar red
+property uchar green
+property uchar blue
+element face ${faces.length}
+property list uchar int vertex_indices
+end_header
+${points.join("\n")}
+${faces.join("\n")}
+`;
+}
+async function downloadModel(format) {
+  const obj = simMesh ?? room;
+  if (!obj) return;
+  const payload =
+    format === "glb"
+      ? await (await fetch("./models/" + obj.userData.key + ".glb")).blob()
+      : new Blob([meshFile(obj, format)]);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(payload);
+  a.download = "place." + format;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
 function simTool() {
   if (!simMesh) return button("build-model", "Build model");
   const names = objectNames(),
@@ -3743,6 +4312,8 @@ function simTool() {
   }
   return (
     html +
+    (selected ? line("", button("hide-object", selected.center.z < 0 ? "Show" : "Hide")) : "") +
+    (edits.length ? line("", button("discard", "Discard")) : "") +
     line("Robot", choose("robot", "Robot", ["Vacuum", "Rover", "Off"], o.robot)) +
     line("Speed", optionNumber("speed", "Robot speed", 0.1, 16, 0.1, "×")) +
     line("Run time", optionNumber("run", "Run time", 0, 3600, 0.1, "s")) +
@@ -3780,4 +4351,220 @@ function fitScan(scan, points) {
   const fit = Math.min(1.89 / size.x, 1.49 / size.y);
   scan.zoom *= fit;
   scan.offset = { x: (-mid.x * fit) / 2, y: (mid.y * fit) / 2 + 0.04 };
+}
+
+// Additional release controls. Local jobs never contact a service.
+function drawingTool() {
+  const o = options,
+    pictures = (current.pictures ??= []),
+    active = pictures[o.picture];
+  return (
+    line("Model", choose("style", "Drawing model", ["Atlas", "WorldVerse"], o.style)) +
+    (feeds.length
+      ? line(
+          "Hidden camera",
+          choose(
+            "hiddenCamera",
+            "Hidden camera",
+            ["None", ...feeds.map((c) => c.name)],
+            o.hiddenCamera,
+          ),
+        )
+      : "") +
+    line("Simulated", button("draw-view", active ? "Retry" : "Draw this view")) +
+    (pictures.length
+      ? line(
+          "Earlier pictures",
+          choose(
+            "picture",
+            "Earlier pictures",
+            [...pictures.map((p, i) => (p.style ? "WorldVerse" : "Atlas") + " " + (i + 1)), "3D"],
+            active ? o.picture : pictures.length,
+          ),
+        )
+      : "") +
+    (active
+      ? line("Rating", choices(["Good", "Bad"], "rate", active.score)) +
+        line("Split", optionNumber("split", "Split", 0, 100, 1, "%")) +
+        line("", button("draw-back", "Back to 3D"))
+      : "")
+  );
+}
+const drawing = () =>
+  pro() && !simulation && section === "Draw" && current.pictures?.[options.picture];
+function recallDrawing() {
+  const pic = current.pictures[options.picture];
+  if (pic) {
+    orbit = { ...pic.view };
+    options.style = pic.style;
+    options.hiddenCamera = pic.hidden;
+    pause();
+    seek(pic.time);
+    moved();
+  }
+  panel();
+}
+function modelTool() {
+  const o = options;
+  return (
+    line("Enabled", toggle("agent", "Enabled")) +
+    (o.agent
+      ? line("Run on", choose("host", "Run on", ["Computer", "Cloud"], o.host)) +
+        line("Agent", choose("agentType", "Agent", ["Claude Code", "Codex"], o.agentType)) +
+        line(
+          "Simulated",
+          button("agent-job", o.jobActive ? "Stop" : o.started ? "Continue" : "Agree and start"),
+        ) +
+        (o.jobActive
+          ? line(o.host ? "$0.00 of $5" : "Local", button("terminal", "Open terminal")) +
+            line("Nudge", button("nudge", "Send"))
+          : "")
+      : "") +
+    (current.versions ?? [])
+      .map((v, i) => line("Version " + (i + 1), button("restore-version-" + i, "Restore")))
+      .join("")
+  );
+}
+function jobTool() {
+  const o = options;
+  return (
+    line("Job", choose("job", "Job", ["Drive", "Walk", "Pick up"], o.job)) +
+    (o.job === 2 ? line("Object", choose("cargo", "Job object", objectNames(), o.cargo)) : "") +
+    line("Set", choices(["Start", "Goal"], "target", o.picking)) +
+    line(
+      "Route",
+      routePoints()
+        .map((v) => v.x.toFixed(1) + ", " + v.y.toFixed(1))
+        .join(" → ") + " m",
+    ) +
+    line("Run", button("drive", o.driving ? "Stop" : "Start")) +
+    line("Time", optionNumber("run", "Run time", 0, 3600, 0.1, "s")) +
+    line("Speed", optionNumber("speed", "Robot speed", 0.1, 16, 0.1, "×")) +
+    line(
+      "Result",
+      o.miss ? button("miss", "Blocked · " + escapeText(o.miss)) : o.done ? "Done" : "—",
+    )
+  );
+}
+function routePoints() {
+  const o = options;
+  return [
+    o.from ?? new T.Vector3(1, 0.7, 0),
+    ...(o.job === 2 ? [objectGroup(objectNames()[o.cargo]).center.clone().setZ(0)] : []),
+    o.goal ?? new T.Vector3(4, 0.7, 0),
+  ];
+}
+function drive() {
+  const o = options,
+    pts = routePoints(),
+    a = pts[0],
+    b = pts.at(-1);
+  const u = Math.min(o.run / 6, 1);
+  const pos =
+    pts.length === 2 ? a.lerp(b, u) : u < 0.5 ? a.lerp(pts[1], u * 2) : pts[1].lerp(b, 2 * u - 1);
+  robot.position.copy(pos);
+  robot.position.z = o.job === 1 ? 0.04 * Math.abs(Math.sin(10 * o.run)) : 0.014;
+  robot.rotation.z = Math.atan2(b.y - a.y, b.x - a.x);
+  if (!o.driving) return;
+  for (const [name, box] of o.obstacles) {
+    if (o.job === 2 && name === objectNames()[o.cargo]) continue;
+
+    if (box.min.z < 0.2 && box.distanceToPoint(pos) < 0.12) {
+      o.miss = name;
+      break;
+    }
+  }
+  if (u >= 1 || o.miss) {
+    o.done = true;
+    o.driving = false;
+    o.running = false;
+    panel();
+  }
+}
+function releaseAction(a) {
+  const o = options,
+    n = Number(a.split("-").at(-1));
+  if (a === "draw-view") {
+    o.picture =
+      current.pictures.push({
+        view: { ...orbit },
+        style: o.style,
+        hidden: o.hiddenCamera,
+        time: cursor(),
+      }) - 1;
+    panel();
+  }
+  if (a === "draw-back") {
+    o.picture = -1;
+    panel();
+  }
+  if (a.startsWith("rate-")) {
+    drawing().score = n;
+    panel();
+  }
+  if (a === "agent-job") {
+    o.jobActive = !o.jobActive;
+    o.started = true;
+    panel();
+  }
+  if (a === "terminal")
+    sheet(
+      "Simulated",
+      line("Agent", o.agentType ? "Codex" : "Claude Code") +
+        line("Run", o.host ? "Cloud" : "Computer") +
+        line("Nudge", escapeText(o.nudge ?? "—")),
+    );
+  if (a === "nudge") form("Nudge", "Send", "nudge");
+  if (a.startsWith("restore-version-") || a === "discard") {
+    const v = current.versions?.[n] ?? {
+      points: current.saved ?? simMesh.userData.original,
+      angles: current.turns,
+    };
+    const attr = simMesh.geometry.attributes.position;
+    edits.push({ before: attr.array.slice(), turns: { ...turns } });
+    attr.array.set(v.points);
+    attr.needsUpdate = true;
+    turns = { ...v.angles };
+    simMesh.geometry.computeBoundingSphere();
+    selected = null;
+    highlight();
+    $(".sim-actions").hidden = false;
+    panel();
+  }
+  if (a === "hide-object") {
+    gesture++;
+    editObject("posz", selected.center.z < 0 ? selected.center.z + 10 : selected.center.z - 10);
+    selected = null;
+    highlight();
+    panel();
+  }
+  if (a.startsWith("target-")) {
+    o.picking = o.picking === n ? -1 : n;
+    panel();
+    focusForKeys("#world");
+  }
+  if (a === "drive") {
+    o.driving = !o.driving;
+    o.running = o.driving;
+    o.done = false;
+    o.miss = null;
+    o.picking = -1;
+    if (o.driving) {
+      o.obstacles = objectNames().map((n) => [n, objectGroup(n).box]);
+      o.run = 0;
+      if (o.robot === 2) o.robot = 0;
+    }
+    panel();
+  }
+  if (a === "miss") selectGroup(o.miss);
+}
+function putTarget(e) {
+  const p = floorAt(e);
+  if (p) {
+    options[options.picking ? "goal" : "from"] = p;
+    options.picking = -1;
+    options.done = false;
+    options.miss = null;
+    panel();
+  }
 }

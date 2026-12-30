@@ -2319,3 +2319,30 @@ nav button {
     max-width: 204px;
   }
 }
+
+.expert button:disabled {
+  color: var(--mute);
+  opacity: 0.72;
+  cursor: default;
+}
+.expert .number span {
+  min-width: 20px;
+}
+.expert .number input {
+  width: 52px;
+}
+.expert [data-number^="time"] {
+  width: 32px;
+}
+.expert .param select {
+  max-width: 136px;
+}
+.expert .group:has([data-act="fold-Camera"][aria-expanded="true"]) .param > span:empty {
+  display: none;
+}
+.expert .camline .feed {
+  padding: 0;
+}
+.expert .camline .feed:focus-visible {
+  outline-offset: -3px;
+}
