@@ -37,6 +37,7 @@ import numpy as np
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models.base import utcnow
 from app.models.scene import (
     PlaceLink,
@@ -46,6 +47,7 @@ from app.models.scene import (
     ScenePlacement,
     ScenePreview,
     SceneScan,
+    Sensor,
 )
 from app.schemas import scene as s
 from app.services import blob_store, keyframes
@@ -1036,6 +1038,10 @@ def _ms(row: s.ElementRead) -> int | None:
     return int(tail) if tail.isdigit() else None
 
 
+class ObservedView(View):
+    """A re-alignment view whose stored element reports observed range."""
+
+
 def scan_views(
     db: Session, place: UUID, scans: list[SceneScan], now: datetime
 ) -> dict[UUID, list[View]]:
@@ -1044,6 +1050,7 @@ def scan_views(
     A relocalized scan's views from before ARKit found the saved map are in another
     tracking frame, so they are left out.
     """
+    check = get_settings().place_check
     by_sensor = {str(x.sensor_id): x for x in scans}
     rows: dict[UUID, list[s.ElementRead]] = defaultdict(list)
     for row in visible_elements(db, place, now, now, layer="photo", class_name="keyframe"):
@@ -1070,7 +1077,14 @@ def scan_views(
                 patch = keyframes.cached(
                     (str(place), row.version), blob_store.read(preview), row.id, row.pose
                 )
-                views.append(View.read(row.pose, patch))
+                reader = View
+                if (
+                    check
+                    and row.provenance == "observed"
+                    and "estimated:true" not in row.evidence_refs
+                ):
+                    reader = ObservedView
+                views.append(reader.read(row.pose, patch))
             except (OSError, ValueError):
                 continue
         out[key] = views
@@ -1157,6 +1171,7 @@ class Comparison:
     sensors: dict[UUID, str] = field(default_factory=dict)
     candidates: list[Candidate] = field(default_factory=list)
     tried: list[dict[str, Any]] = field(default_factory=list)
+    contradictions: dict[UUID, list[list[int]]] = field(default_factory=dict)
 
 
 def _refused_and_existing(
@@ -1286,7 +1301,66 @@ def compare(
             np.linalg.inv(matrix(plan.poses[other])) @ fit.transform @ matrix(plan.poses[scan.id])
         )
         plan.candidates.append(Candidate(other, relative, vision_sigma(fit), dict(fit.stats)))
+    # Spend only what live left. A late failure discards the entire review.
+    if plan.candidates and get_settings().place_check:
+        try:
+            plan.contradictions = _check_pictures(db, plan, chosen, views, deadline)
+        except Exception:
+            log.warning("Picture check unavailable, keeping live comparison")
     return plan
+
+
+def _automatic(a: SceneScan, b: SceneScan) -> bool:
+    return (a.scene_group or a.id) != (b.scene_group or b.id) and all(
+        x.placement != "hand" and x.result not in ("confirmed", "moved") for x in (a, b)
+    )
+
+
+def _check_pictures(
+    db: Session,
+    plan: Comparison,
+    chosen: list[SceneScan],
+    views: dict[UUID, list[View]],
+    deadline: float,
+) -> dict[UUID, list[list[int]]]:
+    from app.services import place_check
+
+    until = min(deadline, time.monotonic() + place_check.BUDGET_S)
+    scan = chosen[0]
+    eligible = {x.id: x for x in chosen[1:] if _automatic(scan, x)}
+    if not any(c.other in eligible for c in plan.candidates):
+        return {}
+    if time.monotonic() >= until:
+        raise TimeoutError
+    # A failed optional read must not poison the live transaction.
+    with db.begin_nested():
+        phones = set(
+            db.scalars(
+                select(Sensor.id).where(Sensor.scene_id == plan.place_id, Sensor.kind == "phone")
+            )
+        )
+
+    def observed(x: SceneScan) -> list[View]:
+        return (
+            [v for v in views[x.id] if isinstance(v, ObservedView)] if x.sensor_id in phones else []
+        )
+
+    mine = observed(scan)
+    held = {}
+    for c in plan.candidates:
+        other = eligible.get(c.other)
+        if other is None or not mine:
+            continue
+        fit = matrix(other.pose) @ c.relative @ np.linalg.inv(matrix(scan.pose))
+        refs = observed(other)
+        if not refs:
+            continue
+        counts = place_check.check(mine, refs, fit, until)
+        if counts:
+            held[c.other] = counts
+    if time.monotonic() >= until:
+        raise TimeoutError
+    return held
 
 
 def changed_since(db: Session, place: UUID, plan: Comparison) -> set[UUID]:
@@ -1307,6 +1381,31 @@ def changed_since(db: Session, place: UUID, plan: Comparison) -> set[UUID]:
     return {owner[sensor] for sensor in found if sensor in owner}
 
 
+def _record_hold(
+    db: Session, scan: SceneScan, other: SceneScan, counts: list[list[int]], now: datetime
+) -> None:
+    # Under the place lock. One inactive row per unordered pair, even on retries
+    # from the other endpoint. It never participates in undo or graph edges.
+    reason = "picture-contradiction"
+    pair = (scan.id, other.id)
+    row = db.scalar(
+        select(PlaceLink).where(
+            PlaceLink.scene_id == scan.scene_id,
+            PlaceLink.removed_reason == reason,
+            PlaceLink.a_scan_id.in_(pair),
+            PlaceLink.b_scan_id.in_(pair),
+        )
+    )
+    if row is None:
+        row = PlaceLink(id=uuid4(), scene_id=scan.scene_id, kind="vision", removed_reason=reason)
+        db.add(row)
+    row.a_scan_id, row.b_scan_id = pair
+    row.created_at = row.removed_at = now
+    row.transform = pose_of(np.linalg.inv(matrix(other.pose)) @ matrix(scan.pose))
+    row.sigma_m, row.sigma_deg = scan.uncertainty_m or 0.0, scan.uncertainty_deg or 0.0
+    row.stats = {"reason": reason, "regions": counts}
+
+
 def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
     """The cheap half: lock the place, re-check what `compare` read, write the links that
     still hold and settle the place. The caller commits."""
@@ -1325,6 +1424,7 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
     refresh_relocalized(db, scan, plan.mine)
     refused, existing = _refused_and_existing(db, head.id, scan.id, scans)
     changed = changed_since(db, head.id, plan)
+    held: list[tuple[Candidate, SceneScan]] = []
     for candidate in plan.candidates:
         other = by_id.get(candidate.other)
         pair = frozenset((scan.id, candidate.other))
@@ -1335,6 +1435,14 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
             continue
         if list(other.pose) != plan.poses[other.id] or list(scan.pose) != plan.poses[scan.id]:
             # Moved between the read and the lock: its views may be torn; next re-align.
+            continue
+        if other.id in plan.contradictions and _automatic(scan, other):
+            if (
+                str(scan.sensor_id) != plan.sensors[scan.id]
+                or str(other.sensor_id) != plan.sensors[other.id]
+            ):
+                continue
+            held.append((candidate, other))
             continue
         link(
             db,
@@ -1349,7 +1457,30 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
             now,
         )
     scan.realigned_at = now
-    summary = settle(db, head, "realign", now, batch)
+    if held:
+        try:
+            with db.begin_nested():
+                summary = settle(db, head, "realign", now, batch)
+                for _, other in held:
+                    _record_hold(db, scan, other, plan.contradictions[other.id], now)
+        except Exception:
+            log.warning("Picture check audit unavailable, keeping live comparison")
+            for candidate, other in held:
+                link(
+                    db,
+                    head.id,
+                    scan,
+                    other,
+                    "vision",
+                    candidate.relative,
+                    candidate.sigma,
+                    candidate.stats,
+                    batch,
+                    now,
+                )
+            summary = settle(db, head, "realign", now, batch)
+    else:
+        summary = settle(db, head, "realign", now, batch)
     summary["compared"] = plan.tried
     return summary
 

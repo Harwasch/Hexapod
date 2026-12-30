@@ -452,6 +452,8 @@ class Settings(BaseSettings):
     # The Modal environment it is deployed in; None is the workspace's default. A test
     # copy uses its own (e.g. `staging`), never production's.
     build_modal_environment: str | None = None
+    # Check new automatic re-alignment links against observed surface appearance.
+    place_check: bool = True
     # Write finished models to object storage instead of their database row
     # (app/services/blob_store.py). Code older than migration 0059 cannot read such a
     # model, so turn it on only once a release that has it is staying.
