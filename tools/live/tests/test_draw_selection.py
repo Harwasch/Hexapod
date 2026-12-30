@@ -1,10 +1,10 @@
-"""Compare greedy choices with the original eager algorithm, including stable ties."""
+"""Compare greedy choices with an exhaustive reference, including stable ties."""
 
 from dataclasses import dataclass, replace
 
 import numpy as np
 
-from draw.build import choose, gap_indices, surface, visibility
+from draw.build import choose, surface, visibility
 from draw.contract import Camera, DrawError, SkippedSensor, render_depth
 from draw.frames import Frame, sharpness
 from register.mesh import Mesh
@@ -61,26 +61,69 @@ def eager(
         for raw in pool:
             frame = raw.upright()
             sharp = sharpness(frame.rgb)
-            for window in frame.windows():
+            for window in frame.windows(single=not len(points) and not frame.live):
                 seen = visibility(frame, window, points, mesh, scans)
                 if frame.live or not len(points) or seen.any():
                     result.append(Candidate(frame, window, seen, sharp))
         return result
 
-    history = candidates(scans)
-    quota = max((limit + 1) // 2, limit - len(history))
-    strict = strict_scans and live
-    groups = [(candidates(live), min(8, limit) if strict else quota)]
-    if not strict:
-        groups.append((history, limit))
-    for group, n in groups:
-        while group and len(chosen) < n:
-            best = group.pop(max(range(len(group)), key=lambda i: rank(group[i])))
+    current = candidates(live)
+
+    def take(n):
+        while current and len(chosen) < min(n, 8):
+            best = current.pop(max(range(len(current)), key=lambda i: rank(current[i])))
             chosen.append(best)
-            covered |= best.seen
-    if strict and len(chosen) < limit and not covered.all():
-        indices = gap_indices(covered, [c.seen for c in history])
-        chosen = [history[i] for i in indices[: limit - len(chosen)]] + chosen
+            covered[:] |= best.seen
+
+    take(limit if strict_scans else (limit + 1) // 2)
+    slots = limit - len(chosen)
+    history = candidates(scans)
+    strict = strict_scans and live
+    picked: list[Candidate] = []
+    if not len(points):
+        if not strict:
+            picked = sorted(history, key=lambda c: c.sharp, reverse=True)[:slots]
+    elif history:
+        # Dense reference. Recompute all gains at every iteration.
+        seen = np.stack([c.seen for c in history])
+        v = points - target.c2w[:3, 3]
+        d = np.linalg.norm(v, axis=1)
+        rays = np.stack([points - c.window.c2w[:3, 3] for c in history])
+        rays /= np.linalg.norm(rays, axis=2, keepdims=True)
+
+        def angle(a, b):
+            return np.rad2deg(np.arccos(np.clip((a * b).sum(-1), -1, 1)))
+
+        scores = np.zeros_like(seen, float)
+        for i, c in enumerate(history):
+            ids = c.seen
+            z = c.window.project(points[ids])[:, 2]
+            detail = np.minimum(1, c.window.fx * d[ids] / (target.fx * z))
+            scores[i, ids] = detail * (1 if c.sharp >= 12 else 0.5)
+        scores *= np.exp(-((angle(rays, v / d[:, None]) / 50) ** 2))
+        counts = np.zeros(len(points), int)
+        nearest = np.ones_like(scores)
+        overlap = (seen & covered).sum(1)
+        selected: list[int] = []
+        while len(picked) < slots:
+            weight = np.array([1, 0.5, 0.25, 0.08, 0.03, 0.01])[counts.clip(max=5)]
+            gains = (scores * weight * nearest).sum(1)
+            gains[selected] = 0
+            if strict:
+                gains[overlap > 0.05 * covered.sum()] = 0
+                gains[(seen & ~covered & (counts == 0)).sum(1) < 0.01 * len(points)] = 0
+            i = max(range(len(gains)), key=lambda i: (gains[i], -overlap[i]))
+            if not picked:
+                first = gains[i]
+            if gains[i] <= 0 or gains[i] < 0.01 * first:
+                break
+            picked.append(history[i])
+            selected.append(i)
+            counts += seen[i]
+            nearest = np.where(seen[i], np.minimum(nearest, angle(rays, rays[i]) / 10), nearest)
+    if not strict_scans:
+        take(limit - len(picked))
+    chosen = picked[::-1] + chosen
     used = {c.frame.sensor for c in chosen if c.frame.live}
     return chosen, [SkippedSensor(f.sensor, "over_limit") for f in live if f.sensor not in used]
 

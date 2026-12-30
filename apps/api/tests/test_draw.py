@@ -746,10 +746,11 @@ def test_purge_includes_the_scans_previous_sensors() -> None:
     scan = SceneScan(id=uuid4(), scene_id=uuid4(), sensor_id=uuid4())
     former = uuid4()
     moved = DrawView(id=uuid4(), scene_id=uuid4(), source_sensor_ids=[former])
-    # Preview keys, earlier sensor IDs from departures, related draws, library entries.
-    db.scalars.side_effect = [[], [str(former)], [moved], []]
+    db.execute.return_value.tuples.return_value = [(uuid4(), str(former))]  # departures
+    # Preview keys, related draws, library entries.
+    db.scalars.side_effect = [[], [moved], []]
     keys = full_delete.scan_copies(db, scan, [], [])
-    query = db.scalars.call_args_list[2].args[0]
+    query = db.scalars.call_args_list[1].args[0]
     assert scan.sensor_id and sorted([scan.sensor_id, former]) in query.compile().params.values()
     assert keys == {draw.key(moved, "picture"), draw.key(moved, "real-photo")}
     db.delete.assert_called_once_with(moved)
