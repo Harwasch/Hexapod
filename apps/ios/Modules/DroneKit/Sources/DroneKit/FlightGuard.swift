@@ -76,7 +76,7 @@ public struct FlightGuardCore: Sendable {
       if t.flight == .flying || t.flight == .landing { airborne = true }
     }
     let ground = motion && t.flight == .grounded && t.motorsOn == false
-      && abs(t.height ?? .infinity) <= 0.1 && (t.velocity?.length ?? 0) <= 0.1
+      && abs(t.height ?? .infinity) <= 0.1 && (t.velocity?.length ?? .infinity) <= 0.1
     let down = ground && (start == nil || (airborne && t.receivedAt > (start ?? time))
       || time - (start ?? time) >= 8)
     let flying = motion && t.flight == .flying && t.motorsOn == true
@@ -107,7 +107,7 @@ public struct FlightGuardCore: Sendable {
     let validFlight = flying || ground || (takingOff && motion && t.flight == .takingOff && t.motorsOn == true)
     guard validFlight, image, fresh(pose.time), pose.time <= pictureAt,
       let battery = t.batteryPercent, (0...100).contains(battery),
-      t.height?.isFinite == true, t.velocity?.valid != false, t.attitude?.valid != false,
+      t.height?.isFinite == true, t.velocity?.valid == true, t.attitude?.valid != false,
       t.gimbalPitch?.isFinite != false,
       pose.state == .locked || pose.state == .weak, (0.15...1).contains(pose.confidence),
       (0...0.3).contains(pose.error), pose.velocity?.valid != false,
@@ -223,7 +223,9 @@ public struct FlightGuardCore: Sendable {
       height = nil
       stalledSince = nil
     }
-    if now - lastLand >= 1 {
+    // Let an observed descent continue. Redeliver after a second without progress,
+    // including when motion evidence disappears altogether.
+    if now - lastLand >= 1 && (lastLand == -.infinity || now - (stalledSince ?? lastLand) >= 1) {
       decision.action = repeats >= 2 && now - (stalledSince ?? now) >= 2.5 ? .forceLand : .land
       lastLand = now
       repeats += 1
