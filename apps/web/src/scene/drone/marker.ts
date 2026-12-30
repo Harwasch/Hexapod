@@ -181,7 +181,7 @@ export function marker(
           camera.position.distanceTo(at.body.position) *
           Math.tan(T.MathUtils.degToRad(camera.fov / 2))) /
         Math.max(1, el.clientHeight);
-      craft.scale.setScalar(T.MathUtils.clamp(128 * metresPerPixel, 0.6, 4));
+      craft.scale.setScalar(Math.max(0.6, 108 * metresPerPixel));
       if (t < 1) invalidate();
     },
     dispose() {
