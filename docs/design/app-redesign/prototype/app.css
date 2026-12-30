@@ -2238,7 +2238,7 @@ nav button {
   display: none;
 }
 .event-list {
-  max-height: 248px;
+  max-height: clamp(84px, calc(100dvh - var(--frame) - var(--edge) - 218px), 248px);
   overflow: auto;
   scrollbar-width: thin;
   margin: 8px 0;
@@ -2440,9 +2440,6 @@ nav button {
   .expert input {
     font-size: 15px;
   }
-  .expert .event-list {
-    max-height: none;
-  }
   .expert .camline .feeds {
     display: flex;
     flex-wrap: nowrap;
@@ -2494,7 +2491,7 @@ nav button {
 }
 @media (max-width: 700px) and (orientation: portrait) {
   .advanced {
-    --half: calc((100% - var(--edge)) * 0.42);
+    --half: calc(96px + round(nearest, calc((100dvh - var(--frame)) * 0.42 - 96px), 44px));
   }
   .advanced .expert {
     height: var(--half);
@@ -2576,7 +2573,7 @@ nav button {
 }
 @media (max-width: 700px) and (orientation: portrait) and (max-height: 700px) {
   .advanced {
-    --half: calc((100% - var(--edge)) * 0.47);
+    --half: 272px;
   }
 }
 @media (max-width: 700px) and (orientation: portrait) {
@@ -2593,6 +2590,7 @@ body {
 }
 .expert {
   scroll-padding-bottom: 10px;
+  scroll-padding-top: 60px;
 }
 .expert.full {
   background: rgb(23 25 25 / 99.6%);
@@ -2609,11 +2607,153 @@ body {
 .advanced .expert.full {
   background: rgb(23 25 25 / 98%);
 }
-/* End a half sheet on a whole parameter row when it opens at a section. */
-@media (max-width: 700px) and (min-height: 710px) and (orientation: portrait) {
-  .advanced:not(.sim):has(.dock:not(.open)):has(
-      .fold[aria-expanded="true"]:not([data-act="fold-View"])
-    ) {
-    --half: calc(50px + round(nearest, calc((100% - var(--edge)) * 0.42 - 50px), 44px));
+/* Keep the final scan and needle inside the ruler even at the archive limit. */
+.archived .rail {
+  padding-right: 16px;
+}
+.comparing .dot,
+.comparing .clock,
+.comparing .mobile-cue,
+.comparing .peek {
+  display: none;
+}
+.comparing .go-live {
+  background: none;
+  color: var(--mute);
+}
+.compare-strip {
+  border-top: 1px solid #525957;
+  margin: 10px 10px;
+  width: min(31vw, 108px);
+  position: relative;
+}
+.compare-strip i {
+  position: absolute;
+  top: -3px;
+  width: 1px;
+  height: 5px;
+  background: #929c99;
+}
+.compare-strip .marked {
+  height: 15px;
+  top: -8px;
+  background: var(--ink);
+}
+.compare-strip .marked:after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -3px;
+  width: 7px;
+  height: 2px;
+  background: var(--ink);
+}
+.event-list {
+  position: relative;
+}
+.event-list button {
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: 0;
+  font-variant-numeric: tabular-nums;
+}
+.event-list [aria-current] {
+  background: #ffffff0f;
+  box-shadow: inset 2px 0 var(--ink);
+}
+.event-list button span:nth-child(2) {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+@media (min-width: 701px) and (orientation: portrait) and (min-height: 984px) {
+  body:not(.advanced) main > .feeds {
+    top: auto;
+    left: var(--pad);
+    right: var(--pad);
+    bottom: max(calc(var(--edge) + 18px), 22%);
+    width: auto;
+    transform: none;
+    flex-direction: row;
+    align-items: center;
+    justify-content: safe center;
+  }
+  body:not(.advanced) main > .feeds .feed {
+    width: clamp(156px, 22vw, 208px);
+  }
+}
+@media (max-width: 700px), (max-height: 500px) and (max-width: 950px) {
+  .expert {
+    scroll-padding-top: 90px;
+  }
+  .sections {
+    display: flex;
+    gap: 18px;
+    position: sticky;
+    top: 46px;
+    z-index: 1;
+    background: #171919;
+    padding: 0 16px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    box-shadow: inset 0 -1px #343737;
+  }
+  .expert .fold {
+    flex: none;
+    width: auto;
+    padding: 0;
+    min-width: 44px;
+    color: var(--mute);
+    justify-content: center;
+    font-weight: 500;
+    font-size: 14px;
+  }
+  .sections .fold svg {
+    display: none;
+  }
+  .sections .fold[aria-expanded="true"] {
+    color: var(--ink);
+    box-shadow: inset 0 -2px var(--ink);
+  }
+  .expert[data-section="Camera"] .camline {
+    display: block;
+  }
+  .expert .event-list {
+    margin: 0;
+    max-height: max(88px, calc(var(--half, 316px) - 184px));
+    scrollbar-width: none;
+  }
+  .expert.full .event-list {
+    max-height: calc(100dvh - var(--frame) - 256px);
+  }
+  .expert [data-number^="time"] {
+    width: 44px;
+  }
+  .expert .tool {
+    padding-top: 3px;
+  }
+  .expert .param:has([data-act="enlarge"]) > span {
+    display: none;
+  }
+  .expert .param:has([data-act="enlarge"]) > div {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .expert .sections {
+    mask-image: linear-gradient(
+      90deg,
+      transparent,
+      black 12px,
+      black calc(100% - 12px),
+      transparent
+    );
+  }
+  .expert .sections .fold:hover {
+    background: none;
+  }
+}
+@media (min-width: 701px) and (max-width: 1050px) and (min-height: 501px) {
+  .advanced.sim .sim-actions {
+    bottom: 80px;
   }
 }

@@ -361,6 +361,7 @@ gl_FragColor=vec4(color+lift*.18,mixAmount);
     key,
     framing,
     bytes: data.byteLength,
+    source: data,
     ground: framing ? footprint(framing, points) : null,
   };
   return mesh;
@@ -459,6 +460,12 @@ function stage() {
     const s = Math.min(areaW * 0.968, Math.max(90, free * 1.18));
     return { w: s, h: s, x: areaW * 0.504, y: top + free * 0.47 };
   }
+  // Portrait tablets have room for a horizontal camera row below the model.
+  if (!expert && height > width && height >= 940) {
+    const space = height - 484;
+    const s = Math.min(width * 0.92, space * 1.18);
+    return { w: s, h: s, x: width * 0.504, y: 80 + space * 0.47 };
+  }
   const w = width - Math.max(expert && width < 1100 ? 280 : 0, clamp(width * 0.2, 216, 290));
   // The open rows need a little more headroom at laptop heights.
   const space = height - 340;
@@ -508,7 +515,14 @@ function draw(time) {
   if (capturing) drawScan(time);
   else if (simulation) drawSimulation(time);
   else drawPlace(time);
-  if (expert) annotations();
+  if (expert) {
+    annotations();
+    if (section === "View")
+      document.querySelectorAll('[data-act^="axis-"]').forEach((b, i) => {
+        const pressed = String(i === axisIndex());
+        if (b.getAttribute("aria-pressed") !== pressed) b.setAttribute("aria-pressed", pressed);
+      });
+  }
   if (peek && !feeds.length && $(".peek canvas")) {
     const target = $(".peek canvas"),
       box = stage(),
@@ -565,7 +579,7 @@ canvas.onpointerup = canvas.onpointercancel = (e) => {
     e.type === "pointerup" &&
     Math.hypot(tapStart.x - e.x, tapStart.y - e.y) < 4
   ) {
-    if (phone.matches && !simulation && tapMount(e)) openTiles();
+    if (phone.matches && !pro() && !simulation && tapMount(e)) openTiles();
     else if (pro()) {
       if (section === "Measure") measureAt(e);
       else if (section === "Robot" && options.picking >= 0) putTarget(e);
@@ -1007,6 +1021,10 @@ function revealTime(t) {
   if (t < first || t > first + span) range(span, t - span * 0.5);
 }
 function seek(t, follow = true) {
+  if (comparing()) {
+    options.compare = false;
+    panel();
+  }
   scrub = clamp((Math.round(t) - start) / total(), 0, 1);
   if (follow) revealTime(cursor());
   updateTime();
@@ -1280,7 +1298,7 @@ function phoneActions() {
   );
 }
 function timeline() {
-  return `<section class="dock">
+  return `<section class="dock${isLive() ? "" : " archived"}">
  <div class="transport"><button data-act="play" aria-label="Play"></button></div>
  <div class="history">
  <div class="mobile-cue"></div><div class="strip"><div class="labels"></div>
@@ -1338,7 +1356,7 @@ function ink(ctx, x, y, w, h, color) {
   ctx.fillStyle = color;
   ctx.fillRect(Math.round(x), Math.round(y), w, h);
 }
-function ruler(ctx, w, h, exclude) {
+function ruler(ctx, w, h, exclude, markers = []) {
   const unit = span / w;
   const major = scales.find((s) => s / unit > (s < 60 ? 62 : phone.matches ? 36 : 55)) ?? 180 * day;
   const minor =
@@ -1360,7 +1378,12 @@ function ruler(ctx, w, h, exclude) {
       const len = Math.min(ctx.measureText(label).width, major / unit - 5);
       const x = Math.max(0, Math.min(a - len / 2, w - len));
       const fits = a >= len / 2 || x + len + 3 < (next - first) / unit - len / 2;
-      if (fits && x >= end && (x + len < exclude[0] - 3 || x > exclude[1] + 3)) {
+      if (
+        !markers.some((m) => x + len + 5 > m.left && x < m.right + 5) &&
+        fits &&
+        x >= end &&
+        (x + len < exclude[0] - 3 || x > exclude[1] + 3)
+      ) {
         ctx.fillStyle = "#bbc1be";
         ctx.fillText(label, x, expanded ? 14 : 11, len);
         end = x + len + 3;
@@ -1496,6 +1519,22 @@ function glyph(ctx, x, y, k) {
   ctx.strokeStyle = "#e2e6e4";
   ctx.stroke();
 }
+function compareTimes() {
+  const dates = scanDates();
+  return [options.left, options.right].map(
+    (i) => scanTimes().find((m) => dateAt(m.t) === dates[i]).t,
+  );
+}
+function compareMarkers(ctx, w, project) {
+  ctx.font = '600 13px "Instrument Sans"';
+  return compareTimes().map((t) => {
+    const x = project(t),
+      text = dateAt(t),
+      len = ctx.measureText(text).width;
+    const left = x + len + 8 > w ? x - len - 6 : x + 6;
+    return { x, text, left, right: left + len };
+  });
+}
 function renderAxis() {
   const c = $(".track");
   if (!c?.clientWidth) return;
@@ -1514,6 +1553,7 @@ function renderAxis() {
   const [ctx, w, h] = pixels(c);
   const list = marks(),
     project = (t) => ((t - first) * w) / span;
+  const markers = comparing() ? compareMarkers(ctx, w, project) : [];
   const off = cursor() < first ? -1 : cursor() > first + span ? 1 : 0;
   const px = clamp(Math.round(project(cursor())), 0, w - 1);
   const event = list.find((m) => m.t === cursor());
@@ -1564,11 +1604,12 @@ function renderAxis() {
       ctx,
       w,
       h,
-      phone.matches
+      phone.matches || comparing()
         ? [-10, -10]
         : off
           ? [left, left + len]
           : [Math.min(px, left), Math.max(px, left + len)],
+      markers,
     );
   const y = (name) => 29 + (names.indexOf(name) + 0.5) * labelHeight;
   if (expanded)
@@ -1597,18 +1638,29 @@ function renderAxis() {
     const x = project(m.t),
       end = project(m.t + m.length);
     if (x > w || end < 0) continue;
-    const length = Math.max(2, Math.ceil(end - x));
+    // A completed scan ends at the non-live limit. Keep its end fixed
+    // and give even a sub-pixel span a legible footprint beside the needle.
+    const terminal = !isLive() && m.t + m.length === endTime();
+    const length = Math.max(terminal ? 11 : 2, Math.ceil(end - x));
+    const left = terminal ? end - length : x;
     const size = expanded ? 10 : 7;
     const at = expanded ? y("Scans") : bare ? 20 : 24;
-    ink(ctx, clamp(x, -length, w - 2), at - size / 2, length, size, "#edece9");
-    if (length > 3) ink(ctx, x + 1, at - size / 2 + 1, length - 2, size - 2, "#777d79");
+    ink(ctx, clamp(left, -length, w - 2), at - size / 2, length, size, "#edece9");
+    if (length > 3) ink(ctx, left + 1, at - size / 2 + 1, length - 2, size - 2, "#777d79");
   }
   if (expanded) drawEvents(ctx, list, project, y, 9);
   if (selectionRange) {
     const [a, b] = selectionRange;
     ink(ctx, Math.min(a, b) * w, 0, Math.abs(b - a) * w, h, "#ffffff24");
   }
-  if (!off) {
+  if (markers.length) {
+    ctx.font = '600 13px "Instrument Sans"';
+    for (const m of markers) {
+      ink(ctx, m.x, 0, 1, h, "#efefea");
+      ink(ctx, m.x - 3, 0, 7, 2, "#efefea");
+      ctx.fillText(m.text, m.left, expanded ? 14 : 12);
+    }
+  } else if (!off) {
     const color = live ? "#3fd0c9" : "#f5f4f0";
     const head = bare ? (px < 85 || (px > w - 60 && px < w - 9) ? 16 : 5) : phone.matches ? 17 : 0;
     ink(ctx, px, head, 1, h - head - (bare ? 2 : 0), color);
@@ -1720,7 +1772,7 @@ function updateTime() {
   if (layoutChanged && expanded) fadeActions();
   $(".dock").classList.toggle("open", expanded);
   if (!isLive()) $(".go-live").setAttribute("aria-label", "Last scan, " + endLabel());
-  $(".go-live").setAttribute("aria-pressed", !past() && !simulation);
+  $(".go-live").setAttribute("aria-pressed", !past() && !simulation && !comparing());
   $("[data-act=simulate]").setAttribute("aria-pressed", simulation);
   t.setAttribute("aria-valuenow", cursor());
   t.setAttribute("aria-valuetext", date + " " + stamp);
@@ -1734,6 +1786,7 @@ function updateTime() {
   document.body.style.setProperty("--edge", $(".dock").offsetHeight + "px");
   preview();
   syncTime();
+  if (pro() && section === "Events") followEvent();
   if (
     pro() &&
     ["Scan", "Export", "Camera"].includes(section) &&
@@ -1760,7 +1813,7 @@ function openTiles() {
   pause();
   expanded = false;
   peek = null;
-  if (expert) toggleExpert(false);
+  if (expert) toggleExpert(false, false);
   camerasShown = true;
   document.body.classList.add("cameras");
   updateTime();
@@ -1850,6 +1903,11 @@ function wireTime() {
     seek(at, false);
   }
   track.onpointerdown = (e) => {
+    if (comparing()) {
+      const t = first + span * local(e);
+      seek(t);
+      return;
+    }
     pause();
     track.setPointerCapture(e.pointerId);
     hands.set(e.pointerId, e.clientX);
@@ -1892,6 +1950,7 @@ function wireTime() {
   track.onpointermove = (e) => {
     if (!hands.has(e.pointerId)) {
       if (
+        !comparing() &&
         (!phone.matches || expanded) &&
         !e.buttons &&
         (hover != null || $(".clock").disabled) &&
@@ -1948,6 +2007,7 @@ function wireTime() {
     }
   };
   $(".history").onwheel = (e) => {
+    if (comparing()) return;
     e.preventDefault();
     clearHover();
     if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
@@ -1999,6 +2059,10 @@ function wireTime() {
     )
       return;
     e.preventDefault();
+    if (comparing()) {
+      options.compare = false;
+      panel();
+    }
     clearHover();
     if (k === " ") {
       if (phone.matches) expanded = true;
@@ -2031,6 +2095,7 @@ function wireTime() {
   getModel(current.model);
 }
 addEventListener("resize", () => {
+  if ($(".expert")) panel();
   if (!phone.matches) {
     camerasShown = false;
     document.body.classList.remove("cameras");
@@ -2145,7 +2210,7 @@ function act(a) {
   if (a === "dismiss") dismiss();
   if (a === "Back") {
     if (phone.matches && $(".dock") && (camerasShown || expanded)) dismiss();
-    else if (phone.matches && pro()) toggleExpert(false);
+    else if (phone.matches && pro()) toggleExpert(false, false);
     else if (phone.matches && simulation) exitSimulation();
     else leavePlace();
   }
@@ -2192,6 +2257,10 @@ function act(a) {
     updateTime();
   }
   if (a === "live") {
+    if (comparing()) {
+      options.compare = false;
+      panel();
+    }
     pause();
     if (simulation) restorePlace();
     scrub = 1;
@@ -2332,14 +2401,20 @@ document.addEventListener("keydown", (e) => {
       focusForKeys('[data-act="fold-Robot"]');
       return;
     }
-    if (pro() && section && (!simulation || section !== "Simulate") && !expanded) {
+    if (
+      !phone.matches &&
+      pro() &&
+      section &&
+      (!simulation || section !== "Simulate") &&
+      !expanded
+    ) {
       const last = section;
       activate("");
       focusForKeys('[data-act="fold-' + last + '"]');
       return;
     }
     if (phone.matches && pro() && !simulation) {
-      toggleExpert(false);
+      toggleExpert(false, false);
       return;
     }
     if (simulation && selected) cancelDrag();
@@ -2479,6 +2554,7 @@ function cardPose(i) {
   return { view: { ...places[i].view }, box: bounds(el) };
 }
 function setHash(name) {
+  if (name === "place" && current.id !== "living" && catalog.includes(current)) name = current.id;
   history.replaceState(null, "", "#" + name);
 }
 async function enterPlace(i) {
@@ -2487,6 +2563,7 @@ async function enterPlace(i) {
   const mesh = await getModel(p.model);
   if (!gallery) return;
   current = p;
+  expert = localStorage.getItem("expert") === "on";
   options = prefs();
   section = "View";
   camerasShown = false;
@@ -2910,7 +2987,7 @@ const selection = new T.Mesh(
   new T.MeshBasicMaterial({ color: 0xf5f4f0, transparent: true, opacity: 0.96 }),
 );
 function drawSimulation(time) {
-  renderRoom(simMesh || room, orbit, phone.matches ? stage() : simBox);
+  renderRoom(simMesh || room, orbit, phone.matches || pro() || height > width ? stage() : simBox);
   if (!simMesh) return;
   if (simMesh.userData.rug) renderer.render(simMesh.userData.rug, camera);
   if (pro() && options.running) options.run = (options.run + delta * 0.001 * options.speed) % 3600;
@@ -3606,7 +3683,7 @@ const groupsOfTools = () =>
         "Measure",
         "Time",
         "Events",
-        ...(feeds.length ? ["Camera"] : []),
+        ...(feeds.length || phone.matches ? ["Camera"] : []),
         "Scan",
         "Improve",
         "Export",
@@ -3654,6 +3731,11 @@ function choices(names, action, on) {
     )
     .join("");
 }
+function axisIndex() {
+  if (orbit.pitch === Math.PI / 2) return 0;
+  if (orbit.pitch !== 0.001) return -1;
+  return orbit.yaw === 0 ? 1 : orbit.yaw === Math.PI / 2 ? 2 : -1;
+}
 function viewTool() {
   return (
     (simulation
@@ -3668,10 +3750,10 @@ function viewTool() {
           })
           .join("")) +
     line("Wireframe", toggle("wire", "Wireframe")) +
-    line("Walls", optionNumber("cut", "Wall height", 0, 3, 0.01, "m")) +
-    line("Lens", optionNumber("lens", "View lens", 20, 84, 1, "°")) +
+    line("Walls", optionNumber("cut", "Walls", 0, 3, 0.01, "m")) +
+    line("Lens", optionNumber("lens", "Lens", 20, 84, 1, "°")) +
     line("Projection", choices(["Perspective", "Flat"], "projection", +options.flat)) +
-    line("View", choices(["Top", "Front", "Side"], "axis", -1)) +
+    line("View", choices(["Top", "Front", "Side"], "axis", axisIndex())) +
     (matchMedia("(pointer:coarse)").matches
       ? ""
       : line("Mouse", choices(["Map", "Blender"], "nav", +options.blender))) +
@@ -3695,10 +3777,31 @@ function measureTool() {
 function dateInput(t) {
   return new Date(t * 1000).toISOString().slice(0, 10);
 }
+function comparisonStrip() {
+  const point = (t) => (100 * (t - start)) / total();
+  const pins = compareTimes();
+  return `<div class="compare-strip" aria-hidden="true">${scanTimes()
+    .map((m) => `<i class="${pins.includes(m.t) ? "marked" : ""}" style="left:${point(m.t)}%"></i>`)
+    .join("")}</div>`;
+}
 function timeTool() {
   const dates = scanDates();
   const t = cursor();
+  const compare = hasModel()
+    ? line(
+        "Compare",
+        (phone.matches && options.compare ? comparisonStrip() : "") + toggle("compare", "Compare"),
+      )
+    : "";
+  if (hasModel() && options.compare)
+    return (
+      compare +
+      line("Left", choose("left", "Left date", dates, options.left)) +
+      line("Right", choose("right", "Right date", dates, options.right)) +
+      line("Split", optionNumber("split", "Split", 0, 100, 1, "%"))
+    );
   return (
+    compare +
     line(
       "Date",
       `<input aria-label="Date" type="date" id="calendar" value="${dateInput(t)}" min="${dateInput(start)}" max="${dateInput(endTime())}">`,
@@ -3734,16 +3837,27 @@ function timeTool() {
       }),
     ) +
     line("Step", button("earlier", "−1 s") + button("later", "+1 s")) +
-    line("Event", button("previous", "Previous") + button("next", "Next")) +
-    (hasModel()
-      ? line("Compare", toggle("compare", "Compare")) +
-        (options.compare
-          ? line("Left", choose("left", "Left date", dates, options.left)) +
-            line("Right", choose("right", "Right date", dates, options.right)) +
-            line("Split", optionNumber("split", "Split", 0, 100, 1, "%"))
-          : "")
-      : "")
+    line("Event", button("previous", "Previous") + button("next", "Next"))
   );
+}
+function followEvent() {
+  const list = $(".event-list");
+  if (!list) return;
+  const currentTime = cursor();
+  const row =
+    Array.from(list.children).find((el) => Number(el.dataset.at) <= currentTime) ??
+    list.lastElementChild;
+  if (!row || row.hasAttribute("aria-current")) return;
+  list.querySelector("[aria-current]")?.removeAttribute("aria-current");
+  row.setAttribute("aria-current", "time");
+  const above = Math.max(0, Math.floor((list.clientHeight / row.offsetHeight - 1) / 2));
+  list.scrollTop = row.offsetTop - above * row.offsetHeight;
+  if (!phone.matches) {
+    const pane = $(".expert");
+    const bottom = list.offsetTop + list.clientHeight;
+    if (bottom > pane.scrollTop + pane.clientHeight)
+      pane.scrollTop = bottom - pane.clientHeight + 6;
+  }
 }
 function eventTool() {
   return (
@@ -3751,9 +3865,10 @@ function eventTool() {
     line("Camera", choose("cam", "Camera", ["All", ...feeds.map((f) => f.name)], camFilter + 1)) +
     `<div class="event-list">${
       marks()
+        .reverse()
         .map(
           (m) =>
-            `<button data-act="event-${m.t}"><span>${dateAt(m.t)}</span><span>${m.kind === 5 ? escapeText(alertText) : kinds[m.kind]}</span>${clockAt(m.t)}</button>`,
+            `<button data-at="${m.t}" data-act="event-${m.t}"><span>${dateAt(m.t)}</span><span>${m.kind === 5 ? escapeText(alertText) : kinds[m.kind]}</span>${clockAt(m.t)}</button>`,
         )
         .join("") || "No events"
     }</div>` +
@@ -3769,11 +3884,10 @@ function activate(name) {
   if (name === "Camera" && section !== "Camera")
     options.savedMount = current.calibration?.[options.camera];
   section = name;
-  if (!simulation && name !== "Time") options.compare = false;
-  panel();
+  if (name !== "Time") options.compare = false;
+  panel(true);
   const el = $(".fold[aria-expanded=true]");
   if (el) {
-    el.closest(".group").scrollIntoView({ block: phone.matches ? "start" : "nearest" });
     if (keyboard) {
       if (name === "Measure") canvas.focus({ preventScroll: true });
       else el.focus({ preventScroll: true });
@@ -3813,16 +3927,35 @@ function bindSheet() {
     moved = false;
   };
 }
-function panel() {
+function syncComparison() {
+  const active = comparing();
+  if (active && !options.priorRange) {
+    options.priorRange = [span, first];
+    pause();
+    peek = null;
+    range(total(), start);
+  } else if (!active && options.priorRange) {
+    range(...options.priorRange);
+    delete options.priorRange;
+  }
+  document.body.classList.toggle("comparing", active);
+  const live = $(".go-live");
+  if (!live) return;
+  live.setAttribute("aria-pressed", !past() && !simulation && !active);
+  renderAxis();
+}
+function panel(reveal = false) {
   const old = $(".expert"),
     tiles = $(".feeds");
   if (!tiles) return;
   const scroll = old?.scrollTop || 0;
+  const stripLeft = old?.querySelector(".sections")?.scrollLeft || 0;
   const focused = old?.contains(document.activeElement) ? document.activeElement.dataset : null;
   main.append(tiles);
   old?.remove();
   $(".overlay")?.remove();
   document.body.classList.toggle("advanced", expert);
+  syncComparison();
   invalidate();
   if (phone.matches)
     document.body.style.setProperty("--edge", ($(".dock")?.offsetHeight ?? 0) + "px");
@@ -3842,31 +3975,64 @@ function panel() {
     Improve: improveTool,
     Export: exportTool,
   };
-  const folds = groupsOfTools()
+  const names = groupsOfTools();
+  if (phone.matches && !names.includes(section)) section = names[0];
+  const currentTool =
+    section && names.includes(section) ? `<div class="tool">${tools[section]()}</div>` : "";
+  const folds = names
     .map((name) => {
       const open = section === name;
-      return `<section class="group"><button class="fold" data-act="fold-${name}" aria-expanded="${open}">${icon("down")}${name}<kbd>${hotkey[name]}</kbd></button>${open ? `<div class="tool">${tools[name]()}</div>` : ""}</section>`;
+      const label = `<button class="fold" data-act="fold-${name}" aria-expanded="${open}">${icon("down")}${name}<kbd>${hotkey[name]}</kbd></button>`;
+      return phone.matches
+        ? label
+        : `<section class="group">${label}${open ? currentTool : ""}</section>`;
     })
     .join("");
+  const cameras = '<div class="camline"></div>';
+  const body = phone.matches
+    ? `<div class="sections" role="group" aria-label="Sections">${folds}</div>${cameras}${currentTool}`
+    : cameras + folds;
   main.insertAdjacentHTML(
     "beforeend",
     `<div class="overlay"><svg id="annotations"></svg><div class="scale"></div><input type="range" id="split" min="0" max="100" value="${options.split}" aria-label="Compare split" hidden></div>
  <section class="expert" aria-label="Expert"><header><strong>Expert</strong><kbd>E</kbd><button class="sheet-size"></button>${button("expert-close", "", "close", "round")}</header>
- <div class="camline"></div>${folds}</section>`,
+ ${body}</section>`,
   );
   $(".camline").append(tiles);
   const el = $(".expert");
   bindSheet();
   el.dataset.date = cursor();
-  if (!old && phone.matches && ["Time", "Measure"].includes(section)) {
-    $(".fold[aria-expanded=true]")?.scrollIntoView({ block: "start" });
-  } else el.scrollTop = scroll;
+  el.dataset.section = section;
+  const active = el.querySelector(".fold[aria-expanded=true]");
+  const strip = el.querySelector(".sections");
+  if (strip) {
+    strip.scrollLeft = stripLeft;
+    if (active) {
+      const x = active.offsetLeft - strip.scrollLeft;
+      if (x < 8 || x + active.offsetWidth > strip.clientWidth - 8)
+        strip.scrollLeft = active.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2;
+    }
+  }
+  if (old?.dataset.section === section && !reveal) el.scrollTop = scroll;
+  else if (!strip && active) {
+    const group = active.closest(".group");
+    const top = group.offsetTop - el.querySelector("header").offsetHeight;
+    el.scrollTop = Math.max(
+      0,
+      Math.min(top, group.offsetTop + group.offsetHeight - el.clientHeight),
+    );
+  }
+  followEvent();
   el.onscroll = invalidate;
-  if (focused) {
+  if (focused && old.dataset.section === section) {
     const id = focused.act ? "act" : focused.choice ? "choice" : focused.number ? "number" : null;
     if (id)
       el.querySelector("[data-" + id + "='" + focused[id] + "']")?.focus({ preventScroll: true });
   }
+  $("#split").ondblclick = (e) => {
+    e.target.value = prefs().split;
+    e.target.oninput(e);
+  };
   $("#split").oninput = (e) => {
     options.split = Number(e.target.value);
     syncNumber("split", options.split);
@@ -3921,6 +4087,10 @@ function panel() {
     panel();
   };
   el.querySelectorAll("[data-number]").forEach(bindNumber);
+  if (section === "Events")
+    el.querySelector(".event-list")?.addEventListener("focusin", (e) => {
+      if (keyboard) e.target.scrollIntoView({ block: "nearest" });
+    });
 }
 function syncNumber(id, value) {
   const el = $('[data-number="' + id + '"]');
@@ -3938,9 +4108,15 @@ function bindNumber(input) {
     { min, max, step, reset, apply, fmt } = knobs.get(key);
   let origin,
     value,
+    dragged = false,
     initial = input.value;
   function write(n, typed = false) {
     if (!Number.isFinite(n)) return;
+    if (key === "run") {
+      options.running = false;
+      const play = $('[data-act="run"]');
+      if (play) play.textContent = "Play";
+    }
     n = clamp(n, min, max);
     if (!typed) input.value = fmt(n);
     apply(n);
@@ -3950,18 +4126,27 @@ function bindNumber(input) {
     if (input.validity.valid) write(input.valueAsNumber, true);
   };
   input.onchange = input.onblur = () => {
-    if (input.value !== initial) write(input.value === "" ? Number(initial) : input.valueAsNumber);
+    if (input.value !== initial) {
+      const v = input.valueAsNumber;
+      write(Number.isFinite(v) ? Number(fmt(v)) : Number(initial));
+    }
+    if (key.startsWith("time")) syncTime();
     initial = input.value;
   };
-  input.ondblclick = () => write(reset);
+  // A tap followed by a short touch drag can also emit a double click.
+  input.ondblclick = () => {
+    if (!dragged) write(reset);
+  };
   input.onpointerdown = (e) => {
     gesture++;
+    dragged = false;
     origin = e.clientX;
     value = Number(input.value);
     input.setPointerCapture(e.pointerId);
   };
   input.onpointermove = (e) => {
     if (!input.hasPointerCapture(e.pointerId) || Math.abs(e.clientX - origin) < 3) return;
+    dragged = true;
     if (options.full && phone.matches) {
       setSheet(false);
       input.scrollIntoView({ block: "center" });
@@ -3969,7 +4154,8 @@ function bindNumber(input) {
     write(value + Math.round((e.clientX - origin) / (e.shiftKey ? 8 : 2)) * step);
   };
 }
-function toggleExpert(value) {
+function toggleExpert(value, remember = true) {
+  if (!value) options.compare = false;
   if (value && phone.matches) {
     expanded = false;
     camerasShown = false;
@@ -3979,23 +4165,23 @@ function toggleExpert(value) {
     updateTime();
   }
   expert = value;
-  localStorage.setItem("expert", value ? "on" : "off");
+  if (remember) localStorage.setItem("expert", value ? "on" : "off");
   if (dialog.open) dialog.close();
   if (simulation) section = "Simulate";
   panel();
   if (phone.matches && $(".dock")) updateTime();
   if (!value && ["#expert", "#measure", "#compare", "#expert-simulate"].includes(location.hash))
     setHash(simulation ? "simulate" : "place");
-  focusForKeys(value ? ".fold" : "[data-act=more]");
+  focusForKeys(value ? ".fold[aria-expanded=true]" : "[data-act=more]");
 }
 function control(a) {
   if (a === "expert" || a === "expert-close") {
-    toggleExpert(!expert);
+    toggleExpert(!expert, a === "expert" || !phone.matches);
     return;
   }
   if (a.startsWith("fold-")) {
     const name = a.slice(5);
-    activate(section === name ? "" : name);
+    activate(!phone.matches && section === name ? "" : name);
     return;
   }
   if (!pro()) return;
@@ -4004,7 +4190,7 @@ function control(a) {
   if (a.startsWith("option-")) {
     const key = a.slice(7);
     options[key] = !options[key];
-    panel();
+    panel(key === "compare");
   }
   const n = +a.split("-")[1];
   if (a.startsWith("projection-") || a.startsWith("nav-")) {
@@ -4027,7 +4213,7 @@ function control(a) {
   if (a.startsWith("event-")) {
     pause();
     range(6 * hour, n - 3 * hour);
-    expanded = true;
+    expanded = !phone.matches;
     seek(n);
   }
   if (["previous", "next", "earlier", "later"].includes(a))
@@ -4165,13 +4351,14 @@ function annotations() {
     split.value = o.split;
     split.style.width = viewWidth() + "px";
     const x = splitPosition();
+    const captionX = clamp(x, 82, viewWidth() - 82);
     html = `<path d="M${x} ${phone.matches ? 66 : 83}V${height}"/>`;
     if (!drawing())
       for (const [dir, i] of [
         [-1, o.left],
         [1, o.right],
       ])
-        html += `<text x="${clamp(x + dir * 48, 40, viewWidth() - 40)}" y="${Math.max(94, box.y - box.h * 0.4)}">${scanDates()[i]}</text>`;
+        html += `<text x="${captionX + dir * 41}" y="${Math.max(phone.matches ? 78 : 94, box.y - box.h * 0.4)}">${scanDates()[i]}</text>`;
   }
   if (section === "Robot" && simMesh) {
     const pts = routePoints().map(project);
@@ -4309,6 +4496,8 @@ function editPose(map, id, initial, key, value) {
   if ((before ?? initial)[key] === value) return;
   rememberPose(() => (map[id] = before));
   map[id] = { ...(before ?? initial), [key]: value };
+  if (key === "delay" && $("#last-picture"))
+    $("#last-picture").textContent = lastPicture(id, value);
   if (key === "fps" && $("#bitrate"))
     $("#bitrate").textContent =
       (((connected(id, cursor()) ? [2.4, 1, 2.4, 4.8][options.quality] : 0) * value) / 24).toFixed(
@@ -4331,8 +4520,16 @@ function poseRows(map, id, initial, spec) {
 }
 const undoPose = () =>
   `<button data-act="undo-pose" ${current.history?.length ? "" : "disabled"}>Undo</button>`;
+function lastPicture(i, delay) {
+  const last = connected(i, cursor())
+    ? cursor()
+    : recordings[i].findLast(([, b]) => b < cursor())?.[1];
+  if (!last) return "—";
+  const t = last - delay / 1000;
+  return dateAt(t) + " " + clockAt(t);
+}
 function cameraTool() {
-  if (!feeds.length) return button("add-camera", "Camera", "plus");
+  if (!feeds.length) return "";
   if (!room) return "";
   const i = options.camera,
     cam = mounts(room)[i];
@@ -4340,7 +4537,7 @@ function cameraTool() {
   const initial = baseline(cam);
   const p = current.calibration?.[i] ?? initial;
   const online = connected(i, cursor());
-  const last = online ? cursor() : recordings[i].findLast(([, b]) => b < cursor())?.[1];
+
   const rate = ([2.4, 1, 2.4, 4.8][options.quality] * p.fps) / 24;
   return (
     line(
@@ -4353,7 +4550,7 @@ function cameraTool() {
       ),
     ) +
     line("Connection", online ? "Online" : "Offline") +
-    line("Last picture", last ? dateAt(last) + "\u2002" + clockAt(last - p.delay / 1000) : "—") +
+    line("Last picture", `<output id="last-picture">${lastPicture(i, p.delay)}</output>`) +
     line("Fit", i ? "96% · 1.8 px" : "98% · 1.2 px") +
     line(
       "Stream",
@@ -4387,7 +4584,7 @@ function chosenScan() {
 function scanTool() {
   const m = chosenScan();
   if (!m || !room || room.userData.photo) return button("scan", "Scan") + undoPose();
-  const modelKey = past() ? datedKey() : current.model;
+  const modelKey = hasModel() ? datedKey(dayIndex(m.t)) : current.model;
   const model = models.get(modelKey);
   if (model?.userData.photo) return button("scan", "Scan");
   if (!model) {
@@ -4505,9 +4702,10 @@ function improveTool() {
   );
 }
 function exportTool() {
-  if (room?.userData.photo) return button("scan", "Scan");
+  const scan = chosenScan();
+  if (!scan || room?.userData.photo) return button("scan", "Scan");
   return (
-    line("Source", dateAt(chosenScan()?.t ?? cursor())) +
+    line("Source", dateAt(scan.t)) +
     line(
       "Format",
       button("file-glb", "GLB") + button("file-usdz", "USDZ") + button("file-ply", "PLY"),
@@ -4663,11 +4861,12 @@ ${faces.join("\n")}
 `;
 }
 async function downloadModel(format) {
-  const obj = simMesh ?? room;
+  const scan = chosenScan();
+  const obj = simMesh ?? (scan && hasModel() ? await getModel(datedKey(dayIndex(scan.t))) : room);
   if (!obj) return;
   const payload =
     format === "glb"
-      ? await (await fetch("./models/" + obj.userData.key + ".glb")).blob()
+      ? new Blob([obj.userData.source], { type: "model/gltf-binary" })
       : new Blob([meshFile(obj, format)]);
   const a = document.createElement("a");
   a.href = URL.createObjectURL(payload);
@@ -4676,39 +4875,35 @@ async function downloadModel(format) {
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 
+const titleName = (name) => name.charAt(0).toUpperCase() + name.slice(1);
 function simTool() {
   if (!simMesh) return button("build-model", "Build model");
   const names = objectNames(),
     o = options;
   let html = line(
     "Object",
-    choose("object", "Object", ["Select", ...names], names.indexOf(selected?.name) + 1),
+    choose(
+      "object",
+      "Object",
+      ["Select", ...names.map(titleName)],
+      names.indexOf(selected?.name) + 1,
+    ),
   );
   if (selected) {
     const size = selected.box.getSize(new T.Vector3());
-    for (const a of ["x", "y", "z"]) {
-      const name = a.toUpperCase();
-      html += line(
-        "Size " + name,
-        knob("size" + a, "Size " + name, size[a], 0.01, 8, 0.01, "m", size[a], (v) =>
-          editObject("size" + a, v),
-        ),
-      );
-      html += line(
-        "Position " + name,
-        knob(
-          "pos" + a,
-          "Position " + name,
-          selected.center[a],
-          0,
-          6,
-          0.01,
-          "m",
-          selected.center[a],
-          (v) => editObject("pos" + a, v),
-        ),
-      );
-    }
+    for (const type of ["Position", "Size"])
+      for (const axis of ["x", "y", "z"]) {
+        const label = type + " " + axis.toUpperCase(),
+          isSize = type === "Size";
+        const id = (isSize ? "size" : "pos") + axis;
+        const value = isSize ? size[axis] : selected.center[axis];
+        html += line(
+          label,
+          knob(id, label, value, isSize ? 0.01 : 0, isSize ? 8 : 6, 0.01, "m", value, (v) =>
+            editObject(id, v),
+          ),
+        );
+      }
     html += line(
       "Turn",
       knob("turn", "Turn", turns[selected.name] ?? 0, -360, 360, 1, "°", 0, (v) =>
@@ -4718,7 +4913,9 @@ function simTool() {
   }
   return (
     html +
-    (selected ? line("", button("hide-object", selected.center.z < 0 ? "Show" : "Hide")) : "") +
+    (selected
+      ? line("Visibility", button("hide-object", selected.center.z < 0 ? "Show" : "Hide"))
+      : "") +
     (edits.length ? line("", button("discard", "Discard")) : "") +
     line("Robot", choose("robot", "Robot", ["Vacuum", "Rover", "Off"], o.robot)) +
     line("Speed", optionNumber("speed", "Robot speed", 0.1, 16, 0.1, "×")) +
@@ -4841,7 +5038,9 @@ function jobTool() {
   const o = options;
   return (
     line("Job", choose("job", "Job", ["Drive", "Walk", "Pick up"], o.job)) +
-    (o.job === 2 ? line("Object", choose("cargo", "Job object", objectNames(), o.cargo)) : "") +
+    (o.job === 2
+      ? line("Object", choose("cargo", "Job object", objectNames().map(titleName), o.cargo))
+      : "") +
     line("Set", choices(["Start", "Goal"], "target", o.picking)) +
     line(
       "Route",
