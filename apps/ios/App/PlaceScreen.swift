@@ -20,6 +20,8 @@ import SwiftUI
   @State private var data: ActivityData?
   @State private var activity: CameraActivity?
   @State private var rules: PlaceAlerts?
+  @AppStorage(ExpertTab.preference) private var expert = false
+  @State private var full = false
 
   private var viewer: PlaceViewer { datedViewer ?? presentViewer }
   private var feed: PlaceFeed? {
@@ -58,7 +60,90 @@ import SwiftUI
     }
   }
 
+  private var hasExpertTools: Bool {
+    row != nil || !lineData.lanes.isEmpty || snapshot?.sensors.contains(where: { $0.camera }) == true
+  }
+
+  private var expertOpen: Bool { route.panel == .expert && hasExpertTools }
+
+  private var expertRow: CaptureRow? {
+    if let cursor = clock.cursor {
+      let id = lineData.visit(at: cursor)?.local
+      return place.scans.first { $0.id == id }
+    }
+    if let canvas, canvas.id != row?.id { return canvas }
+    return row
+  }
+
   var body: some View {
+    GeometryReader { geometry in
+      let size = geometry.size
+      let side = size.width > size.height
+      let width = side ? (full ? size.width / 2 : min(280, size.width / 2)) : size.width
+      let height = side ? size.height : CGFloat(ExpertTab.height(Double(size.height), full: full))
+      ZStack(alignment: .bottomTrailing) {
+        stage
+          .padding(.bottom, expertOpen && !side ? CGFloat(ExpertTab.height(Double(size.height), full: false)) : 0)
+          .padding(.trailing, expertOpen && side ? width : 0)
+          .frame(width: size.width, height: size.height, alignment: .top)
+        if expertOpen {
+          tools.frame(width: width, height: height)
+            .transition(reduced ? AnyTransition.identity : AnyTransition.move(edge: side ? .trailing : .bottom))
+        }
+      }
+    }
+    .onChange(of: hasExpertTools, initial: true) { _, available in
+      if available { route.restoreExpert(enabled: expert) }
+      else if route.panel == .expert { route.closePanel() }
+    }
+    .onChange(of: route.panel) { _, panel in if panel != .expert { full = false } }
+    .buttonStyle(.plain)
+    .modifier(PlaceRefresh(row: selected, registry: registry, retry: connectionRetry, refreshed: $refreshed))
+    .task(id: phase == .active ? place.id : nil) {
+      guard phase == .active else { return }
+      await readPlace()
+    }
+    .onChange(of: place.timeline.map(\.id), initial: true) { _, _ in updateLine() }
+    .onChange(of: route.panel) { _, panel in
+      if panel != .activity { clock.pause(); clock.endInteraction() }
+    }
+    .onChange(of: clock.cursor == nil) { _, current in if current { datedViewer = nil } }
+    .onChange(of: route.scanID) { _, _ in clock.live(now: lineEnd) }
+    .task(id: phase == .active) {
+      guard phase == .active else { clock.pause(); return }
+      while !Task.isCancelled {
+        clock.refresh(now: lineEnd)
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+      }
+    }
+    .task(id: phase == .active ? place.id : nil) {
+      guard phase == .active, let feed else { return }
+      while !Task.isCancelled {
+        let spans = try? await feed.activity(ActivityScale())
+        guard !Task.isCancelled else { return }
+        if let spans { activity = spans; updateLine() }
+        do { try await Task.sleep(for: .seconds(live ? 5 : 15)) } catch { return }
+      }
+    }
+    .sheet(isPresented: Binding(get: { route.sheetOpen }, set: { if !$0 { route.dismissSheet() } })) {
+      NavigationStack { panel }
+        .presentationDetents(detents)
+        .presentationCornerRadius(HexStyle.large)
+        .presentationBackground(HexStyle.up)
+        .foregroundStyle(HexStyle.ink).tint(HexStyle.ink)
+    }
+  }
+
+  private var tools: some View {
+    let target = expertRow
+    return ExpertSheet(viewer: viewer, row: target, source: target.flatMap { source($0) },
+      data: lineData, clock: clock, cameras: (snapshot?.sensors ?? []).filter(\.camera),
+      pictures: stills, feed: offline || issue != nil ? nil : feed,
+      visibleModel: ModelQueue.shared.active == nil && (!past || datedViewer != nil),
+      close: { show(nil) }, openTime: { show(.activity) }, full: $full)
+  }
+
+  private var stage: some View {
     ZStack {
       HexStyle.bg.overlay {
         ZStack {
@@ -94,43 +179,9 @@ import SwiftUI
           }.accessibilityIdentifier("place.retry")
         }
         Spacer()
-        dock
+        if !expertOpen { dock }
       }.transition(AnyTransition.opacity.animation(
         reduced || LaunchMode.current.isUITest ? nil : .easeInOut(duration: 0.32)))
-    }.buttonStyle(.plain)
-    .modifier(PlaceRefresh(row: selected, registry: registry, retry: connectionRetry, refreshed: $refreshed))
-    .task(id: phase == .active ? place.id : nil) {
-      guard phase == .active else { return }
-      await readPlace()
-    }
-    .onChange(of: place.timeline.map(\.id), initial: true) { _, _ in updateLine() }
-    .onChange(of: route.panel) { _, panel in
-      if panel != .activity { clock.pause(); clock.endInteraction() }
-    }
-    .onChange(of: clock.cursor == nil) { _, current in if current { datedViewer = nil } }
-    .onChange(of: route.scanID) { _, _ in clock.live(now: lineEnd) }
-    .task(id: phase == .active) {
-      guard phase == .active else { clock.pause(); return }
-      while !Task.isCancelled {
-        clock.refresh(now: lineEnd)
-        do { try await Task.sleep(for: .seconds(1)) } catch { return }
-      }
-    }
-    .task(id: phase == .active ? place.id : nil) {
-      guard phase == .active, let feed else { return }
-      while !Task.isCancelled {
-        let spans = try? await feed.activity(ActivityScale())
-        guard !Task.isCancelled else { return }
-        if let spans { activity = spans; updateLine() }
-        do { try await Task.sleep(for: .seconds(live ? 5 : 15)) } catch { return }
-      }
-    }
-    .sheet(isPresented: Binding(get: { route.sheetOpen }, set: { if !$0 { route.dismissSheet() } })) {
-      NavigationStack { panel }
-        .presentationDetents(detents)
-        .presentationCornerRadius(HexStyle.large)
-        .presentationBackground(HexStyle.up)
-        .foregroundStyle(HexStyle.ink).tint(HexStyle.ink)
     }
   }
 
@@ -284,6 +335,22 @@ import SwiftUI
   }
 
   @ViewBuilder private var more: some View {
+    if hasExpertTools {
+      HStack(spacing: 4) {
+        Button {
+          expert = true
+          show(.expert)
+        } label: {
+          Text("Expert").font(.instrument(.label)).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .contentShape(Rectangle())
+        }.accessibilityIdentifier("expert.open")
+        Toggle("Expert", isOn: Binding(get: { expert }, set: { value in
+          expert = value
+          if value { show(.expert) }
+        })).labelsHidden().tint(HexStyle.mute).frame(minHeight: 44)
+          .accessibilityIdentifier("expert.enabled")
+      }.padding(.horizontal, 8)
+    }
     if !place.timeline.isEmpty {
       Button { route.showScans(place) } label: {
         line("Scans", "square.stack.3d.up", value: String(place.timeline.count))
@@ -295,33 +362,6 @@ import SwiftUI
     } else if let item = shares.first {
       ShareLink(item: item) { line("Share", "square.and.arrow.up") }
         .accessibilityLabel("Share").accessibilityIdentifier("place.share")
-    }
-    if ModelQueue.shared.active == nil {
-      if viewer.canCut {
-        Button {
-          viewer.cutaway.toggle()
-          route.panel = nil
-        } label: {
-          HStack {
-            line("Walls", "square.split.2x1")
-            Capsule().fill(viewer.cutaway ? HexStyle.line : HexStyle.ink).frame(width: 40, height: 24)
-              .overlay(alignment: viewer.cutaway ? .leading : .trailing) {
-                Circle().fill(viewer.cutaway ? HexStyle.ink : HexStyle.bg).padding(4)
-              }
-          }.contentShape(Rectangle())
-        }.accessibilityLabel("Cutaway").accessibilityValue(viewer.cutaway ? "On" : "Off")
-          .accessibilityIdentifier("viewer.cutaway")
-      }
-      if viewer.choices.count > 1 {
-        ForEach(viewer.choices, id: \.self) { layer in
-          let active = viewer.layer(available: viewer.choices) == layer
-          Button {
-            viewer.select(layer)
-            route.panel = nil
-          } label: { line(layer.rawValue, active ? "checkmark.circle" : "circle") }
-            .accessibilityAddTraits(active ? .isSelected : [])
-        }
-      }
     }
     if offline || place.timeline.isEmpty {
       Button {

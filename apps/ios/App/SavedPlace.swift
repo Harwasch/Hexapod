@@ -228,6 +228,8 @@
     let scanID: String
     let sceneID: UUID
     let focus: [Double]?
+    var preset: [ImproveOption]? = nil
+    var submitted: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var options: [ImproveOption] = []
     @State private var loading = true
@@ -272,6 +274,10 @@
           loading = true
           failed = false
           defer { loading = false }
+          if let preset {
+            options = preset
+            return
+          }
           do {
             options = try await SceneHTTP.improveOptions(scanID: scanID, sceneID: sceneID,
               configuration: configuration)
@@ -281,13 +287,14 @@
 
     private func send(_ option: ImproveOption) async {
       guard sending == nil else { return }
+      if LaunchMode.current.isUITest { submitted?(); return }
       sending = option.id
       defer { sending = nil }
       let area = option.needsFocus == true ? focus.map { ImproveFocus(center: $0, radiusM: radius) } : nil
       do {
         try await SceneHTTP.improve(option.id, focus: area, scanID: scanID, sceneID: sceneID,
           configuration: configuration)
-        dismiss()
+        if let submitted { submitted() } else { dismiss() }
       } catch { failed = true }
     }
   }

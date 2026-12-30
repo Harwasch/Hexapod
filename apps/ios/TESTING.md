@@ -243,18 +243,22 @@ xcrun xcresulttool export attachments --path apps/ios/build/HexUITests.xcresult 
   --output-path apps/ios/build/ui-screenshots
 ```
 
-All four smoke flows retain screenshots. The duration with the new place boards
+All five smoke flows retain screenshots. The duration with the new place boards
 still needs measurement on the simulator.
 
 - `testRecordUploadAndOpenCapture` launches the camera, records a fixture scan,
   checks the place chip, inset, timer and resume,
   waits for the saved mesh and upload, opens transfer details and checks the native viewer,
-  Walls, Centre, scan options, cancellation and deletion.
+  Walls in Expert, Centre, scan options, cancellation and deletion.
 - `testScanWarnings` checks the inset and warnings using simulated exposure readings.
 - `testPlaceStates` captures empty Places, signed out, no scans, on phone,
   uploading, building, failed, ready, offline, incomplete, several scans,
   camera pictures, the closed and open line, the earlier scan, playback,
-  year, row choices, a second selection and cloud history. Only the DEBUG yard provider with
+  year, row choices, a second selection and cloud history.
+- `testExpert` checks the simulated Workshop's half and full sheets, top view, distance,
+  height, area, undo, clear, time, events, camera, scan facts, an area quote,
+  export and the remembered preference. The quote stays inside the fixture
+  and the test never submits an improvement. Only the DEBUG yard provider with
   `-uiTestPlaceStates` uses these rooms. It builds the simulated meshes under
   UITest/PlaceBoards, separate from the fixture inventory and upload queue.
 - `testSettingsLiveSplatToggle` changes Live splat, reopens Settings to check the
@@ -262,7 +266,7 @@ still needs measurement on the simulator.
 
 For release validation, select **full_ui_tests** on the iOS workflow dispatch
 (default false) or run `FULL_UI_TESTS=true python3 apps/ios/ci_scripts/ui_tests.py`
-on macOS. This removes the test filters and includes all four smoke flows, the globe,
+on macOS. This removes the test filters and includes all five smoke flows, the globe,
 training, Ask, providers and sign-in.
 
 ### iOS workflow and package timing
@@ -295,7 +299,7 @@ python3 apps/ios/ci_scripts/ui_tests.py --products apps/ios/build/DerivedData/Bu
 ```
 
 This uses [Apple's test-without-building command](https://developer.apple.com/library/archive/technotes/tn2339/_index.html)
-with `-xctestrun` and four smoke filters. For the full suite use a `full_ui_tests=true`
+with `-xctestrun` and five smoke filters. For the full suite use a `full_ui_tests=true`
 artifact and set `FULL_UI_TESTS=true` to remove the filters. Only that artifact
 includes the embedded globe. The smoke archive omits `GlobeWeb` because no
 smoke flow opens the map. Both builds still check the real resources in the app.

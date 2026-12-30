@@ -253,9 +253,12 @@ import XCTest
     XCTAssertFalse(app.descendants(matching: .any)["viewer.center"].exists)
     screenshot("LiDAR mesh")
     tap("place.more", shot: "Place menu")
+    tap("expert.open", shot: "Expert view")
     tap("viewer.cutaway", shot: "Toggle cutaway")
     waitFor(NSPredicate(format: "value == %@", "Cutaway"), on: canvas)
     screenshot("Dollhouse")
+    tap("expert.close", shot: "Close Expert")
+    turnOffExpert()
     canvas.doubleTap()
     screenshot("Focus")
     canvas.swipeLeft()
@@ -329,6 +332,78 @@ import XCTest
     visible("result.orbit")
     XCTAssertFalse(app.descendants(matching: .any)["inplace.open"].exists)
     screenshot("Saved simulated result")
+  }
+
+  private func turnOffExpert() {
+    tap("place.more", shot: "Expert preference")
+    let enabled = app.switches["expert.enabled"].firstMatch
+    waitUntilReady(enabled)
+    XCTAssertEqual(enabled.value as? String, "1")
+    enabled.tap()
+    waitFor(NSPredicate(format: "value == %@", "0"), on: enabled)
+    tap("place.close", shot: "Simple controls")
+  }
+
+  func testExpert() {
+    launch("yard-small", boards: ["-uiTestPlaceStates"])
+    visible("places.hero")
+    let room = app.buttons["Workshop"].firstMatch
+    scrollUntilHittable(room)
+    waitUntilReady(room)
+    room.tap()
+    visible("viewer.canvas")
+    visible("place.cameras")
+    XCTAssertFalse(app.buttons["expert.close"].exists)
+    tap("place.more", shot: "Simple menu")
+    tap("expert.open", shot: "Expert half sheet")
+    tap("expert.axis.Top", shot: "Top view")
+    tap("expert.Measure", shot: "Measure")
+    let canvas = app.descendants(matching: .any)["viewer.canvas"].firstMatch
+    let count = app.staticTexts["expert.points"].firstMatch
+    func point(_ x: CGFloat, _ y: CGFloat, _ n: Int) {
+      canvas.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
+      waitFor(NSPredicate(format: "label == %@", String(n)), on: count)
+    }
+    point(0.42, 0.48, 1)
+    point(0.58, 0.48, 2)
+    screenshot("Measured distance")
+    tap("expert.mode.Height", shot: "Height")
+    point(0.42, 0.48, 1)
+    point(0.58, 0.48, 2)
+    screenshot("Measured height")
+    tap("expert.mode.Area", shot: "Area")
+    point(0.42, 0.48, 1)
+    point(0.58, 0.48, 2)
+    point(0.50, 0.55, 3)
+    screenshot("Measured area")
+    tap("expert.undo", shot: "Undo point")
+    waitFor(NSPredicate(format: "label == %@", "2"), on: count)
+    tap("expert.clear", shot: "Clear points")
+    waitFor(NSPredicate(format: "label == %@", "0"), on: count)
+    tap("expert.Time", shot: "Expert time")
+    tap("expert.Events", shot: "Expert events")
+    let tabs = app.scrollViews["expert.tabs"].firstMatch
+    if !app.buttons["expert.Camera"].firstMatch.isHittable { tabs.swipeLeft() }
+    tap("expert.Camera", shot: "Expert camera")
+    tap("expert.grip", shot: "Expert full sheet")
+    tap("expert.grip", shot: "Expert half height")
+    tabs.swipeLeft()
+    tap("expert.Scan", shot: "Expert scan")
+    tap("expert.Improve", shot: "Select area")
+    canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    visible("improve.radius")
+    screenshot("Expert improve quote")
+    tap("expert.Export", shot: "Expert export")
+    visible("expert.file.mesh.ply")
+    tap("expert.close", shot: "Expert hidden")
+    tap("place.back", shot: "Remember Expert")
+    scrollUntilHittable(room)
+    waitUntilReady(room)
+    room.tap()
+    visible("expert.close")
+    screenshot("Remembered Expert")
+    turnOffExpert()
+    visible("place.record")
   }
 
   func testPlaceStates() {

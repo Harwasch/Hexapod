@@ -42,7 +42,9 @@ import Testing
     contentsOf: ios.appendingPathComponent("App/PlaceScreen.swift"), encoding: .utf8)
   // The standalone globe viewer still dismisses itself. The place closes to Places.
   #expect(viewer.contains("viewer.close"))
-  for id in ["place.back", "place.more", "viewer.cutaway", "viewer.center"] {
+  let expert = try String(contentsOf: ios.appendingPathComponent("App/ExpertSheet.swift"), encoding: .utf8)
+  #expect(expert.contains("viewer.cutaway") && tests.contains("viewer.cutaway"))
+  for id in ["place.back", "place.more", "expert.open", "viewer.center"] {
     #expect(place.contains("\"\(id)\"") && tests.contains("\"\(id)\""))
   }
   for id in ["viewer.canvas", "viewer.screen"] {

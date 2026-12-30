@@ -21,14 +21,18 @@ enum HistoryIssue {
 struct PlaceRoute {
   enum Panel: Equatable {
     case more, scans, actions(String), share, timeOptions
-    case activity, cameras, picture(UUID)
+    case activity, cameras, picture(UUID), expert
   }
 
   var sheetOpen: Bool {
     switch panel {
     case .more, .scans, .actions, .share, .timeOptions: true
-    case .activity, .cameras, .picture, nil: false
+    case .activity, .cameras, .picture, .expert, nil: false
     }
+  }
+
+  mutating func restoreExpert(enabled: Bool) {
+    if enabled && panel == nil { panel = .expert }
   }
 
   mutating func dismissSheet() {
@@ -114,11 +118,34 @@ struct PlaceStatus: Equatable {
   private(set) var focus = 0
   private(set) var moved = false
 
+  private(set) var captureID: String?
+
+  func bind(capture: String) {
+    guard captureID != capture else { return }
+    captureID = capture
+    measurement.clear()
+    area = nil
+  }
+
+  var axis: ViewAxis?
+  var rendered = false
+  var picking: Pick?
+  var measurement = MeshMeasure()
+  var area: SIMD3<Float>?
+
+  func orient(_ value: ViewAxis) {
+    axis = value
+    moved = true
+    focus += 1
+  }
+
   func didMove() {
+    axis = nil
     if !moved { moved = true }
   }
 
   func centre() {
+    axis = nil
     moved = false
     focus += 1
   }
@@ -137,6 +164,8 @@ struct PlaceStatus: Equatable {
 
   func select(_ value: Layer) {
     choice = value
+    axis = nil
+    picking = nil
     moved = false
     retry = 0
     cutaway = false

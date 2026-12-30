@@ -31,6 +31,7 @@
         do {
           mesh = try await NativeMesh.download(feed: feed, version: version)
           controls.failed = mesh == nil
+          controls.rendered = mesh != nil
         } catch { if !Task.isCancelled { controls.failed = true } }
       }
     }
@@ -102,7 +103,8 @@
             rotate: poster && !reduceMotion && !LaunchMode.current.isUITest)
             .id(controls.focus).ignoresSafeArea()
         } else if let scene {
-          OrbitView(scene: scene, controls: placeViewer, cutaway: poster || controls.cutaway) {
+          OrbitView(scene: scene, controls: placeViewer, cutaway: poster || controls.cutaway,
+            markers: controls.markers, polygon: controls.picking == .measure && controls.measurement.mode == .area) {
             guard self.scene?.id == scene.id else { return }
             controls.failed = true
             let url = ScanSidecars(capture: capture.directory).meshURL
@@ -173,6 +175,10 @@
       }
       .foregroundStyle(HexStyle.ink)
       .accessibilityElement(children: .contain).accessibilityIdentifier("viewer.screen")
+      .onChange(of: capture.id, initial: true) { _, id in placeViewer?.bind(capture: id) }
+      .onChange(of: textured != nil || scene != nil, initial: true) { _, visible in
+        placeViewer?.rendered = visible
+      }
       .onChange(of: available, initial: true) { _, layers in placeViewer?.choices = layers }
       .onChange(of: shareURL, initial: true) { _, url in placeViewer?.shareURL = url }
       .onChange(of: textured == nil && scene?.room.slabs.isEmpty == false, initial: true) { _, value in
@@ -323,6 +329,7 @@
             orbit.center = SIMD3(sphere.center.x, sphere.center.y, sphere.center.z)
             orbit.distance = max(0.1, sphere.radius * 3)
             orbit.pitch = 0.32
+            controls?.axis?.apply(to: &orbit)
           }
           let camera = SCNCamera()
           camera.fieldOfView = 55
@@ -446,6 +453,8 @@
     let scene: ViewerScene
     let controls: PlaceViewer?
     let cutaway: Bool
+    let markers: [SIMD3<Float>]
+    let polygon: Bool
     let onFailure: @MainActor () -> Void
     func makeCoordinator() -> Coordinator { Coordinator(scene: scene, onFailure: onFailure) }
     func makeUIView(context: Context) -> MTKView {
@@ -471,11 +480,19 @@
         target: controller, action: #selector(Coordinator.focus(_:)))
       focus.numberOfTapsRequired = 2
       for gesture in [orbit, pan, zoom, focus] { view.addGestureRecognizer(gesture) }
+      controller.prepare(view, axis: controls?.axis)
+      if case .mesh = scene.content, controls != nil {
+        let pick = UITapGestureRecognizer(target: controller, action: #selector(Coordinator.pick(_:)))
+        pick.require(toFail: focus)
+        view.addGestureRecognizer(pick)
+      }
       return view
     }
     func updateUIView(_ view: MTKView, context: Context) {
       context.coordinator.controls = controls
       context.coordinator.cutaway = cutaway
+      context.coordinator.markers = markers
+      context.coordinator.polygon = polygon
       view.setNeedsDisplay()
     }
     static func dismantleUIView(_ view: MTKView, coordinator: Coordinator) {
@@ -495,6 +512,46 @@
       private let focal: Float = 1.9
       private var revision = 0
       private var draws = 0
+      private let stroke = CAShapeLayer()
+      private let dots = CAShapeLayer()
+      var markers: [SIMD3<Float>] = []
+      var polygon = false
+
+      func prepare(_ view: MTKView, axis: ViewAxis?) {
+        axis?.apply(to: &orbit)
+        guard case .mesh = scene.content else { return }
+        stroke.fillColor = nil
+        stroke.strokeColor = UIColor(HexStyle.ink).cgColor
+        stroke.lineWidth = 1.5
+        dots.fillColor = UIColor(HexStyle.ink).cgColor
+        dots.strokeColor = UIColor(HexStyle.bg).cgColor
+        dots.lineWidth = 1.5
+        view.layer.addSublayer(stroke)
+        view.layer.addSublayer(dots)
+      }
+
+      private func annotate(_ view: MTKView, matrix: simd_float4x4) {
+        guard !markers.isEmpty || dots.path != nil else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard !markers.isEmpty else { dots.path = nil; stroke.path = nil; return }
+        let points = CGMutablePath(), line = CGMutablePath()
+        var connected = false
+        var complete = true
+        for point in markers {
+          let p = matrix * SIMD4(point, 1)
+          guard p.w > 0.02 else { connected = false; complete = false; continue }
+          let xy = CGPoint(x: view.bounds.midX * CGFloat(1 + p.x / p.w),
+            y: view.bounds.midY * CGFloat(1 - p.y / p.w))
+          if connected { line.addLine(to: xy) } else { line.move(to: xy) }
+          connected = true
+          points.addEllipse(in: CGRect(x: xy.x - 4, y: xy.y - 4, width: 8, height: 8))
+        }
+        if polygon && complete && markers.count >= 3 { line.closeSubpath() }
+        stroke.path = line
+        dots.path = points
+      }
 
       init(scene: ViewerScene, onFailure: @escaping @MainActor () -> Void) {
         self.onFailure = onFailure
@@ -535,8 +592,19 @@
             SIMD4(p[2], p[6], p[10], 0), SIMD4(p[3], p[7], p[11], 1)
           ))
       }
+      @objc func pick(_ gesture: UITapGestureRecognizer) {
+        guard let tool = controls?.picking, case .mesh = scene.content else { return }
+        hit(gesture, tool: tool)
+      }
+
       @objc func focus(_ gesture: UITapGestureRecognizer) {
+        hit(gesture, tool: nil)
+      }
+
+      private func hit(_ gesture: UITapGestureRecognizer, tool: PlaceViewer.Pick?) {
         guard let view, view.bounds.height > 0 else { return }
+        let measure = controls?.measurement
+        let walls = cutaway
         let point = gesture.location(in: view)
         let size = view.bounds.size
         let x = Float((point.x * 2 - size.width) / size.height) / focal
@@ -556,6 +624,13 @@
             }
           }.value
           guard let self, revision == token, let hit else { return }
+          if let tool {
+            guard controls?.picking == tool, controls?.measurement == measure,
+              self.cutaway == walls else { return }
+            controls?.picked(hit)
+            self.view?.setNeedsDisplay()
+            return
+          }
           controls?.didMove()
           orbit.center = hit
           orbit.distance = max(0.1, simd_distance(eye, hit) * 0.65)
@@ -607,6 +682,7 @@
         case .splat(let renderer, _):
           renderer.render(to: drawable.texture, command: command, clear: true, cuts: cuts)
         }
+        annotate(view, matrix: projection * matrix)
         draws += 1
         let serial = draws
         command.addCompletedHandler { [weak self] _ in

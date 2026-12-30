@@ -88,7 +88,7 @@ class UITestWorkflowTests(unittest.TestCase):
     def test_smoke_filters_select_existing_flows_and_full_runs_everything(self):
         destination = 'platform=iOS Simulator,id=fixture'
         source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
-        methods = ['testRecordUploadAndOpenCapture', 'testScanWarnings', 'testPlaceStates', 'testSettingsLiveSplatToggle']
+        methods = ['testRecordUploadAndOpenCapture', 'testScanWarnings', 'testPlaceStates', 'testExpert', 'testSettingsLiveSplatToggle']
         for method in methods:
             start = source.index(f'func {method}()')
             flow = source[start:swift_group_end(source, source.index('{', start))]
@@ -271,7 +271,7 @@ esac
                     self.assertEqual(calls[-2], 'simctl bootstatus fixture -b')
                     self.assertIn('test-without-building -xctestrun', calls[-1])
                     self.assertIn('-destination platform=iOS Simulator,id=fixture', calls[-1])
-                    self.assertEqual(calls[-1].count('-only-testing:'), 4)
+                    self.assertEqual(calls[-1].count('-only-testing:'), 5)
 
     def test_wait_fails_if_the_background_process_dies_without_reporting(self):
         steps = self.workflow['jobs']['ui-tests']['steps']
@@ -576,6 +576,28 @@ esac
         self.assertIn('if LaunchMode.current.isUITest || capture.cloudReady { return }', home)
         self.assertIn('if LaunchMode.current.isUITest { return }', camera)
 
+    def test_expert_uses_mesh_hits_and_keeps_the_room_interactive(self):
+        ios = ROOT / 'apps/ios'
+        place = (ios / 'App/PlaceScreen.swift').read_text()
+        sheet = (ios / 'App/ExpertSheet.swift').read_text()
+        viewer = (ios / 'App/ScanViewer.swift').read_text()
+        tests = (ios / 'UITests/HexUITests.swift').read_text()
+        self.assertIn('@AppStorage(ExpertTab.preference) private var expert = false', place)
+        self.assertIn('route.restoreExpert(enabled: expert)', place)
+        self.assertNotIn('viewer.choices', place)
+        self.assertIn('ForEach(viewer.choices', sheet)
+        self.assertIn('ShareLink(item: url)', sheet)
+        self.assertIn('status.step == "ready"', sheet)
+        self.assertIn('!LaunchMode.current.isUITest', sheet)
+        self.assertIn('mesh.hit(eye: eye, ray: ray, cuts: cuts)', viewer)
+        self.assertIn('controls?.picked(hit)', viewer)
+        self.assertIn('pick.require(toFail: focus)', viewer)
+        self.assertIn('func testExpert()', tests)
+        self.assertIn('visible("expert.file.mesh.ply")', tests)
+        for shot in ('Measured distance', 'Measured height', 'Measured area', 'Expert improve quote',
+                     'Expert time', 'Expert events', 'Expert scan', 'Expert camera', 'Expert export', 'Remembered Expert'):
+            self.assertIn(f'"{shot}"', tests)
+
     def test_phone_stills_have_time_and_no_live_treatment(self):
         tray = (ROOT / 'apps/ios/App/PlaceDock.swift').read_text().split('struct CameraTray:')[1].split('struct PlaceDock:')[0]
         self.assertIn('still.picture.date.formatted', tray)
@@ -732,7 +754,7 @@ esac
                         pattern += '.*'
                     declared.append(pattern)
         used = set(re.findall(
-            r'"((?:home|activity|place|places|pair|quality|scan|fixture|splat|upload|capture|captures|viewer|globe|ask|answer|entity|settings|train|result|inplace|refine)\.[^"\\]+)"',
+            r'"((?:home|activity|expert|place|places|pair|quality|scan|fixture|splat|upload|capture|captures|viewer|globe|ask|answer|entity|settings|train|result|inplace|refine)\.[^"\\]+)"',
             tests,
         ))
         self.assertGreater(len(used), 25)

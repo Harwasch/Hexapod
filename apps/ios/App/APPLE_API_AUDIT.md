@@ -580,3 +580,40 @@ No plist, entitlement, framework dependency or package change.
   as Sendable, as required by the existing ViewerScene. The source is built
   once in a background task. Only the main-actor surface calls render. The
   compiler relies on those existing unchecked conformances for Metal state.
+
+## Expert sheet and measurement (iOS 26, Swift 6)
+
+- PlaceScreen uses [AppStorage](https://developer.apple.com/documentation/swiftui/appstorage)
+  (14) with a Bool default of false and a separate fixture key. The
+  [Toggle](https://developer.apple.com/documentation/swiftui/toggle),
+  [labelsHidden](<https://developer.apple.com/documentation/swiftui/view/labelshidden()>)
+  and [GeometryReader](https://developer.apple.com/documentation/swiftui/geometryreader)
+  start at 13. ExpertSheet uses one horizontal ScrollView (13), a
+  [LazyVStack](https://developer.apple.com/documentation/swiftui/lazyvstack)
+  (14) and the same [initial onChange](<https://developer.apple.com/documentation/swiftui/view/onchange(of:initial:_:)>)
+  (17) as PlaceScreen. Section selection and PlaceViewer are main-actor state.
+- File inspection uses Foundation URLResourceValues
+  [isRegularFile](https://developer.apple.com/documentation/foundation/urlresourcevalues/isregularfile),
+  [isSymbolicLink](https://developer.apple.com/documentation/foundation/urlresourcevalues/issymboliclink)
+  and [fileSize](https://developer.apple.com/documentation/foundation/urlresourcevalues/filesize)
+  (optional values, 8). The utility task takes a Sendable CaptureRow and
+  file key and returns values. The view checks cancellation before publishing.
+  [ShareLink](https://developer.apple.com/documentation/swiftui/sharelink)
+  (16) takes a file URL like the existing model share. Date
+  [standard time](https://developer.apple.com/documentation/foundation/date/formatstyle/timestyle/standard)
+  (15) includes seconds.
+- ScanViewer uses the existing orbit pose, [SCNNode.simdTransform](https://developer.apple.com/documentation/scenekit/scnnode/simdtransform)
+  (8) and Metal projection. A [tap recognizer](https://developer.apple.com/documentation/uikit/uitapgesturerecognizer)
+  [waits for double tap to fail](<https://developer.apple.com/documentation/uikit/uigesturerecognizer/require(tofail:)>)
+  (3.2). Only scene and ray values cross into the existing detached hit test.
+  The main-actor coordinator checks the revision, tool, points and wall cut,
+  then updates [CAShapeLayer](https://developer.apple.com/documentation/quartzcore/cashapelayer)
+  (3) paths with [CATransaction](https://developer.apple.com/documentation/quartzcore/catransaction)
+  (2) implicit actions disabled. CGMutablePath
+  [addEllipse](<https://developer.apple.com/documentation/coregraphics/cgmutablepath/addellipse(in:transform:)>)
+  (7) marks hits and [closeSubpath](<https://developer.apple.com/documentation/coregraphics/cgmutablepath/closesubpath()>)
+  (2) joins the area. UIColor from SwiftUI Color (14) uses the app palette.
+- The App source glob includes ExpertSheet and Support/ExpertTools. Package tests
+  use the latter directly. The UI flow reuses XCUIElement normalized coordinates
+  from the time ruler. Check projected dots against mesh touches, horizontal
+  tab scrolling, switch accessibility and ShareLink presentation on the Mac.
