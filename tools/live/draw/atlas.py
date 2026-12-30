@@ -349,9 +349,12 @@ class Atlas:
             raise AtlasError("provider_error", False, "upload_failed")
         return {"assetId": asset_id}
 
-    async def _frames(self, bundle: DrawBundle) -> list[dict]:
+    def _ordered(self, bundle: DrawBundle) -> list[ContextPhoto]:
         # In simulated moves Atlas more often drew the new position with live views last.
-        photos = sorted(bundle.photos, key=lambda p: p.source == "live")
+        return sorted(bundle.photos, key=lambda p: p.source == "live")
+
+    async def _frames(self, bundle: DrawBundle) -> list[dict]:
+        photos = self._ordered(bundle)
         rgb = await asyncio.to_thread(_png, photos[0].rgb)
         first = await self._upload("image.png", rgb)
         limit = asyncio.Semaphore(4)

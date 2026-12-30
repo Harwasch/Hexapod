@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from draw.build import choose, surface, visibility
+from draw.build import choose, gap_indices, surface, visibility
 from draw.contract import Camera, DrawError, SkippedSensor, render_depth
 from draw.frames import Frame, sharpness
 from register.mesh import Mesh
@@ -25,6 +25,7 @@ def eager(
     mesh: Mesh | None,
     points: np.ndarray,
     limit: int,
+    strict_scans: bool,
 ) -> tuple[list[Candidate], list[SkippedSensor]]:
     chosen: list[Candidate] = []
     covered = np.zeros(len(points), bool)
@@ -68,19 +69,30 @@ def eager(
 
     history = candidates(scans)
     quota = max((limit + 1) // 2, limit - len(history))
-    for group, n in ((candidates(live), quota), (history, limit)):
+    strict = strict_scans and live
+    groups = [(candidates(live), min(8, limit) if strict else quota)]
+    if not strict:
+        groups.append((history, limit))
+    for group, n in groups:
         while group and len(chosen) < n:
             best = group.pop(max(range(len(group)), key=lambda i: rank(group[i])))
             chosen.append(best)
             covered |= best.seen
+    if strict and len(chosen) < limit and not covered.all():
+        indices = gap_indices(covered, [c.seen for c in history])
+        chosen = [history[i] for i in indices[: limit - len(chosen)]] + chosen
     used = {c.frame.sensor for c in chosen if c.frame.live}
     return chosen, [SkippedSensor(f.sensor, "over_limit") for f in live if f.sensor not in used]
 
 
-def compare(target, live, scans, mesh, points, limit):
-    args = target, live, scans, mesh, points, limit
-    expected, skips = eager(*args)
-    actual, extra = choose(*args)
+def compare(*args):
+    for strict in (False, True):
+        compare_mode(args, strict)
+
+
+def compare_mode(args, strict):
+    expected, skips = eager(*args, strict)
+    actual, extra = choose(*args, strict_scans=strict)
     assert extra == skips
 
     def identity(c):
