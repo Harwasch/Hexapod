@@ -132,11 +132,33 @@ function upload(E, image, mip = true) {
 // Keep the original orbit and the same projection for overlays. Limit the
 // requested magnification only when a turn would push a part out of frame.
 // Use the packed positions so even thin cables and angled rails are included.
-function tileFraming(meta, geometry) {
+export function tileFraming(meta, geometry) {
   const indices = new Uint16Array(geometry, meta.verts * 16);
   const raw = new Uint16Array(geometry, 0, meta.verts * 4);
+  // Fit the swept volume, so a stride, a rotating cup or a falling drop
+  // cannot zoom the camera. Coordinates are in tile space, in metres.
+  const sweep = [];
+  function box(x0, x1, y0, y1, z0, z1) {
+    for (const x of [x0, x1])
+      for (const y of [y0, y1]) for (const z of [z0, z1]) sweep.push(x, y, z);
+  }
+  const { qbody, ubody, drop, cups } = meta.parts;
+  if (qbody) {
+    box(-0.24, 0.325, -0.14, 0.14, -0.1, 0.075);
+    box(-0.4, 0.29, -0.17, 0.17, -0.335, 0.02);
+  }
+  if (ubody) {
+    box(-0.26, 0.325, -0.155, 0.155, -0.715, 0.14);
+    box(-0.15, 0.29, -0.275, 0.275, -0.05, 0.53);
+    box(-0.06, 0.14, -0.105, 0.105, 0.53, 0.72);
+    box(-0.12, 0.15, -0.2, 0.2, 0, 0.58);
+  }
+  if (drop) box(0.116, 0.144, -0.114, -0.086, -0.064, 0.212);
+  if (cups) box(-0.1, 0.1, -0.02, 0.18, 0.176, 0.224);
+
   const points = {};
   for (const [key, [start, count]] of Object.entries(meta.parts)) {
+    if (qbody || ubody || key === "drop" || key === "cups") continue;
     const unique = new Set(indices.subarray(start, start + count));
     const xyz = new Float32Array(unique.size * 3);
     let j = 0;
@@ -146,26 +168,32 @@ function tileFraming(meta, geometry) {
     points[key] = xyz;
   }
   return (vp, list, scale = 1) => {
-    let edge = 0;
-    for (const [key, transform] of list) {
-      const m = window.Place.chain(vp, transform),
-        p = points[key];
+    let edge = 0,
+      bottom = 0,
+      top = 0;
+    function project(m, p) {
       for (let i = 0; i < p.length; i += 3) {
         const x = p[i],
           y = p[i + 1],
           z = p[i + 2];
         const w = m[3] * x + m[7] * y + m[11] * z + m[15];
-        edge = Math.max(
-          edge,
-          Math.abs(m[0] * x + m[4] * y + m[8] * z + m[12]) / w,
-          Math.abs(m[1] * x + m[5] * y + m[9] * z + m[13]) / w,
-        );
+        const v = (m[1] * x + m[5] * y + m[9] * z + m[13]) / w;
+        edge = Math.max(edge, Math.abs(m[0] * x + m[4] * y + m[8] * z + m[12]) / w);
+        bottom = Math.min(bottom, v);
+        top = Math.max(top, v);
       }
     }
-    const zoom = Math.min(scale, 0.96 / edge);
+    if (sweep.length) project(vp, sweep);
+    for (const [key, transform] of list)
+      if (points[key]) project(window.Place.chain(vp, transform), points[key]);
+    // The quadruped pivots at its back. Use the free space above it
+    // when its forward foot would otherwise leave the square tile.
+    const height = qbody ? (top - bottom) * 0.5 : -bottom;
+    const zoom = Math.min(scale, 0.96 / Math.max(edge, top, height));
+    const lift = qbody ? Math.max(0, -0.96 - zoom * bottom) : 0;
     for (let i = 0; i < 16; i += 4) {
       vp[i] *= zoom;
-      vp[i + 1] *= zoom;
+      vp[i + 1] = vp[i + 1] * zoom + vp[i + 3] * lift;
     }
   };
 }
@@ -260,13 +288,31 @@ async function create(E, name, tile) {
       gl.disable(gl.CULL_FACE);
       gl.depthMask(false);
     }
-    for (const [key, m] of list) draw(key, m, 0);
+    for (const [key, m] of list) {
+      // four() mirrors the right hip across the sagittal plane.
+      const mirrored = key === "qhip" && m[5] < 0;
+      if (mirrored) gl.frontFace(gl.CW);
+      draw(key, m, 0);
+      if (mirrored) gl.frontFace(gl.CCW);
+    }
     if (list[0][0] === "dock") draw("lid", M, 0);
     gl.depthMask(false);
     // Draw the needle shadow behind the hand, then the cover glass over both.
     if (parts.cast) draw("cast", list[1][1], 3);
     if (parts.glass) draw("glass", M, 1);
-    if (parts.shadow && (!parts.dock || list[0][0] === "dock")) draw("shadow", M, 2);
+    if (parts.qbody || parts.ubody) {
+      // Project each sole onto the fixed floor, fading as that foot lifts.
+      const { at, T } = window.Place;
+      const dog = !!parts.qbody;
+      const floor = dog ? -0.33 : -0.68;
+      for (const [key, m] of list) {
+        if (key !== (dog ? "qshin" : "ufoot")) continue;
+        const [x, y, z] = at(m, dog ? [0.2, 0, 0] : [0.03, 0, 0]);
+        const lift = z - floor - (dog ? 0.021 : 0.07);
+        gl.uniform1f(u.fade, Math.min(1, Math.max(0, 1 - lift / 0.1)));
+        draw("shadow", T(x, y, floor), 2);
+      }
+    } else if (parts.shadow && (!parts.dock || list[0][0] === "dock")) draw("shadow", M, 2);
     if (parts.padShadow && list[0][0] === "dock" && !scene) draw("padShadow", M, 4);
     gl.disable(gl.CULL_FACE);
     gl.depthMask(true);

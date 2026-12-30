@@ -150,6 +150,11 @@ const samples = {
   power: ["clamp"],
   vib: ["vib"],
   any: ["tricam"],
+  robot: ["qbody", "qhip", "qthigh", "qshin"],
+  state: ["ubody", "uhead", "uarm", "ufore", "uthigh", "ushin", "ufoot"],
+  leak: ["leak", "drop"],
+  weather: ["weather", "cups"],
+  scale: ["scale", "glass"],
 };
 // Longest solid dimensions in the 2× desktop references. Ignore translucent
 // scan rays, tag pulses and contact shadows when measuring the equipment.
@@ -167,6 +172,11 @@ const spans = {
   puck: 118,
   air: 122,
   motion: 113,
+  robot: 119,
+  state: 138,
+  leak: 147,
+  weather: 139,
+  scale: 145,
 };
 async function checkFraming(tiles, resting) {
   const bounds = await tiles.evaluateAll(
@@ -354,10 +364,15 @@ for (const fault of ["derivatives", "shader", "texture size", "context loss"]) {
         "clamp",
         "plc",
         "vib",
+        "leak",
+        "drop",
+        "weather",
+        "cups",
+        "scale",
       ],
       "kit",
     );
-    await drawn(page, "bots", ["puck"], "kit");
+    await drawn(page, "bots", ["puck", ...samples.robot, ...samples.state], "kit");
     await drawn(page, "drone/gear", ["phone", "tricam"], "kit");
     await frames(page, 3);
     expect(await page.evaluate(() => window.draws.some(([mode]) => mode === "studio"))).toBe(false);
@@ -390,13 +405,15 @@ test("a missing phone mesh stays turnable while other upgrades and animations co
   await failed;
   await drawn(page, "studio/air", ["air"]);
   await drawn(page, "studio/gauge", ["needle"]);
-  for (const id of ["tag", "vib"]) {
-    await drawn(page, "studio/" + id, samples[id]);
-    const tile = page.locator("#s-" + id);
-    const image = () => tile.evaluate((c) => c.toDataURL());
-    const first = await image();
-    await expect.poll(image, { timeout: 60000, message: id }).not.toBe(first);
-  }
+  await Promise.all(
+    ["tag", "vib", "robot", "state", "weather", "leak"].map(async (id) => {
+      await drawn(page, "studio/" + id, samples[id]);
+      const tile = page.locator("#s-" + id);
+      const image = () => tile.evaluate((c) => c.toDataURL());
+      const first = await image();
+      await expect.poll(image, { timeout: 60000, message: id }).not.toBe(first);
+    }),
+  );
   const tile = page.locator("#s-phone");
   const before = await turnFallback(page, tile);
   await drawn(page, "drone/gear", ["phone"], "kit");

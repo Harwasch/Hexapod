@@ -149,7 +149,7 @@ def export(folder, name):
     vertices = {}
     indices = []
     ranges = {}
-    precision = 52 if name == "drone" else 80
+    precision = {"drone": 52, "state": 40}.get(name, 80)
     for key, tris in parts.items():
         start = len(indices)
         tree = BVHTree.FromPolygons(

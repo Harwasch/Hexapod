@@ -74,6 +74,17 @@ def atlas():
         materials["black"] = ("212429", 0.38, 0.58, "powder")
         materials["steel"] = ("a7aeb3", 0.34, 0.79, "powder")
         materials["alloy"] = ("5f656b", 0.39, 0.75, "powder")
+    if asset == "leak":
+        materials["optic"] = ("4c90b5", 0.085, 0.42, "polish")
+        materials["glass"] = ("303c43", 0.115, 0.18, "polish")
+    if asset == "state":
+        materials["black"] = ("0c121a", 0.38, 0.58, "powder")
+    if asset == "weather":
+        materials["coat"] = ("829951", 0.48, 0.2, "powder")
+        materials["boot"] = ("343234", 0.6, 0, "powder")
+        materials["white"] = ("8a6951", 0.43, 0, "")
+    if asset == "robot":
+        materials["anodised"] = ("996331", 0.3, 0.56, "powder")
     if asset == "vib":
         materials["satin"] = ("315075", 0.38, 0, "powder")
     if asset == "power":
@@ -316,7 +327,7 @@ def lcd(base):
                 ink,
             )
 
-        for i in {"2": "abged", "6": "afgecd", "4": "fgbc"}[c]:
+        for i in {"0": "abcdef", "2": "abged", "6": "afgecd", "4": "fgbc"}[c]:
             if i in "agd":
                 bar(x + 1, y + "agd".index(i) * h / 2, w - 2, False)
             else:
@@ -327,6 +338,12 @@ def lcd(base):
                     True,
                 )
 
+    if asset == "scale":
+        for x in [53, 179, 283]:
+            digit(x, 559, "0", 71, 158, 14)
+        d.ellipse((143, 703, 160, 720), ink)
+        text(d, (424, 674), "kg", 55, ink)
+        return
     for j, c in enumerate("22"):
         digit(47 + j * 95, 571, c, 71, 135, 14)
     text(d, (264, 586), "°C", 50, ink)
@@ -338,6 +355,45 @@ def lcd(base):
 
 def instrument_maps(base, normal, orm):
     orm[512:768, :512] = [255, 121, 0]
+    if asset == "leak":
+        # Colour under the thin film, with scattered light at the contacts.
+        a, b = np.mgrid[:128, :128]
+        x = (b - 64) * 460 / 108
+        y = (64 - a) * 460 / 108
+        wave = 3 * np.sin(0.075 * x + 0.053 * y) + 1.7 * np.cos(0.081 * y)
+        v = (
+            0.77
+            + 0.14 * np.cos((x + y) * 0.014)
+            + 0.024 * np.sin(y * 0.054 + wave * 0.5)
+        )
+        for u, w in [(-13, -106), (36, -37), (130, -100)]:
+            dist = np.hypot(x - u, y - w) + 0.37 * wave
+            v += 0.26 * np.exp(-(((dist - 18) / 4) ** 2)) + 0.12 * np.exp(
+                -(((dist - 35) / 4) ** 2)
+            )
+        v += np.exp(-(((np.hypot(x + 27, y + 55) + wave - 90) / 15) ** 2)) * 0.27
+        x0, y0, _, _ = patches["glass"]
+        base.paste(Image.fromarray(np.uint8(v[:, :, None] * [48, 76, 89])), (x0, y0))
+    if asset == "weather":
+        # Granular soil in the otherwise unused print region.
+        value = np.full((256, 512), 0.82)
+        for n, g in [(1, 0.36), (3, 0.26), (8, 0.26), (24, 0.12)]:
+            field = rng.normal(0, g, (256 // n, 512 // n)).astype("float32")
+            value += np.asarray(
+                Image.fromarray(field).resize((512, 256), Image.Resampling.BICUBIC)
+            )
+        base.paste(
+            Image.fromarray(
+                np.uint8(np.clip(value[:, :, None] * [86, 57, 36], 5, 235))
+            ),
+            (0, 512),
+        )
+        ox, oy, _, _ = patches["void"]
+        v = value[:128, :128] * np.linspace(1, 0.54, 128)[:, None]
+        base.paste(
+            Image.fromarray(np.uint8(np.clip(v[:, :, None] * [93, 62, 39], 4, 240))),
+            (ox, oy),
+        )
     if asset == "plc":
         d = ImageDraw.Draw(base)
         d.rectangle((0, 512, 511, 767), "#24282b")
@@ -360,8 +416,20 @@ def instrument_maps(base, normal, orm):
             )
         d.line([(244, 648), (215, 648), (215, 701)], "#95552f", 4)
         d.line([(276, 648), (301, 648), (301, 620)], "#95552f", 4)
-    if asset == "puck":
+    if asset in ("puck", "scale"):
         lcd(base)
+    if asset == "scale":
+        # Directional brushing on the pan, kept out of the shared normal map.
+        x0, y0, _, _ = patches["label"]
+        a, b = np.mgrid[:256, :256]
+        level = (
+            0.90
+            + 0.16 * np.cos((a - b * 0.5) * 0.025)
+            + 0.135 * np.exp(-(((a + b * 0.42 - 132) / 29) ** 2))
+        ) + rng.normal(0, 0.014, (256, 1))
+        base.paste(
+            Image.fromarray(np.uint8(level[:, :, None] * [176, 182, 185])), (x0, y0)
+        )
     # Staggered punched holes. Keep the relief in the mip chain rather
     # than putting hundreds of subpixel cylinders on the front panel.
     y, x = np.mgrid[:256, :256]
@@ -432,7 +500,7 @@ def instrument_maps(base, normal, orm):
     orm[:512, :512] = [255, 24, 132]
     normal[:512, :512, 0] += x * 63
     normal[:512, :512, 1] += y * 63
-    if asset in ("thermal", "phone", "any"):
+    if asset in ("thermal", "phone", "any", "robot", "state"):
         warm = asset == "thermal"
         tint = np.array([142, 87, 23] if warm else [18, 55, 83])
         rim = np.exp(-(((r - 0.83) / 0.19) ** 2))

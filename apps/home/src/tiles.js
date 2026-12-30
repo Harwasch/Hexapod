@@ -18,7 +18,7 @@ const badge = [
 const tiles = [
   ["cam", "bots", 0.86, 0.14, -0.65, 1.5, ["camera", 0.81], pan],
   ["phone", "drone", 0.46, 0.16, -0.65, 1.5, ["phone", 1.03]],
-  ["robot", "bots", 2, 0.2, -0.75, 1.5, null, dog],
+  ["robot", "bots", 2, 0.2, -0.75, 1.5, ["robot", 0.985], dog],
   ["any", "drone", 0.66, 0.16, -0.65, 1.15, ["any", 1.455], [["tricam", T(-0.03, 0, 0.035)]]],
   [
     "thermal",
@@ -31,7 +31,7 @@ const tiles = [
     [["thermal", RZ(0.2 * resting)]],
   ],
   ["lidar", "sensors", 0.78, 0.3, -0.65, 1.15, ["lidar", 1.01], spin, rays],
-  ["state", "bots", 3.5, 0.12, -0.7, 1.25, null, walker, joints],
+  ["state", "bots", 3.5, 0.12, -0.7, 1.25, ["state", 1], walker, joints],
   ["tag", "sensors", 0.66, 0.12, -0.55, 1, ["tag", 2.12, badge], tags, rings],
   ["plc", "sensors", 0.86, 0.18, -0.62, 1.24, ["plc", 2.14], [["plc", T(0, 0.01, 0.03)]]],
   ["power", "sensors", 0.92, 0.24, -0.75, 1, ["power", 3.23], [["clamp", RZ(0.5)]]],
@@ -40,9 +40,9 @@ const tiles = [
   ["puck", "bots", 0.8, 0.12, -1, 1.5, ["puck", 1.04], [["puck", SK(2.6)]]],
   ["air", "sensors", 0.82, 0.12, -0.6, 1.5, ["air", 1.32]],
   ["motion", "sensors", 0.72, 0.1, -0.45, 1.35, ["motion", 1.37], [["motion", RZ(0.12 * resting)]]],
-  ["leak", "sensors", 0.76, 0.42, -0.7, 1.05, null, [["leak", T(0, 0, 0.02)]], drip],
-  ["weather", "sensors", 0.92, 0.14, -0.8, 1.05, null, wind],
-  ["scale", "sensors", 0.92, 0.24, -0.6, 1.22, null],
+  ["leak", "sensors", 0.76, 0.42, -0.7, 1.05, ["leak", 1], leak, drip],
+  ["weather", "sensors", 0.92, 0.14, -0.8, 1.05, ["weather", 0.95], wind],
+  ["scale", "sensors", 0.92, 0.24, -0.6, 1.22, ["scale", 0.97]],
 ];
 
 export function registerTiles(view, control, source, calm) {
@@ -190,12 +190,16 @@ function rings(sens, cam, t, parts, upgraded) {
     sens.wire(cam, S, upgraded ? 0.003 : 0.007, AQUA, (1 - u) * 0.9, true);
   }
 }
+function leak(t) {
+  const parts = [["leak", T(0, 0, 0.02)]];
+  const u = (t * 0.7) % 1;
+  if (u < 0.62) parts.push(["drop", T(0.13, -0.1, 0.19 - 0.24 * (u / 0.62) ** 2)]);
+  return parts;
+}
 function drip(sens, cam, t) {
   const u = (t * 0.7) % 1;
 
-  if (u < 0.62)
-    sens.draw(cam, [["drop", T(0.13, -0.1, 0.19 - 0.24 * (u / 0.62) ** 2)]], { tile: true });
-  else {
+  if (u >= 0.62) {
     const q = (u - 0.62) / 0.38;
     sens.ring(cam, [0.13, -0.1, -0.038], 0.02 + 0.05 * q, [0.6, 0.85, 1], 1 - q, 0.006, true);
   }

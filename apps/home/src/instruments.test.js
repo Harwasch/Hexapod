@@ -15,6 +15,11 @@ const instruments = {
   power: ["clamp"],
   vib: ["vib"],
   any: ["tricam"],
+  robot: ["qbody", "qhip", "qthigh", "qshin"],
+  state: ["ubody", "uhead", "uarm", "ufore", "uthigh", "ushin", "ufoot"],
+  leak: ["leak", "drop"],
+  weather: ["weather", "cups"],
+  scale: ["scale", "glass"],
 };
 it.each(Object.entries(instruments))(
   "packs a complete %s kit using the common instrument finishes",
@@ -24,7 +29,14 @@ it.each(Object.entries(instruments))(
     expect(meta.finishMaps).toBe("instruments");
     for (const key of parts) expect(meta.parts[key][1]).toBeGreaterThan(0);
     expect(meta.parts.shadow[1]).toBeGreaterThan(0);
-    expect(meta.idx / 3).toBeLessThanOrEqual(15000);
+    // Count every submitted instance, including one shadow per foot.
+    const copies = name === "robot" ? 4 : name === "state" ? 2 : 1;
+    let drawn = meta.idx;
+    if (copies > 1) {
+      for (const [key, [, count]] of Object.entries(meta.parts))
+        if (!["qbody", "ubody", "uhead"].includes(key)) drawn += (copies - 1) * count;
+    }
+    expect(drawn / 3).toBeLessThanOrEqual(copies > 1 ? 25000 : 15000);
     const indices = new Uint16Array(geometry, meta.verts * 16);
     expect(indices.every((i) => i < meta.verts)).toBe(true);
     const maps = [name + "-base", meta.finishMaps + "-normal", meta.finishMaps + "-orm"];

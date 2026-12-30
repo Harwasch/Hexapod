@@ -45,6 +45,11 @@ instruments = {
     "power",
     "vib",
     "any",
+    "robot",
+    "state",
+    "leak",
+    "weather",
+    "scale",
 }
 patches.update(
     objective=(0, 0, 512, 512),
