@@ -86,6 +86,7 @@ export function Strip({
   open,
   rows,
   events,
+  dates,
   cursor,
   play,
   live,
@@ -106,6 +107,7 @@ export function Strip({
   open: boolean;
   rows: Row[];
   events: Mark[];
+  dates?: number[];
   cursor: number | null;
   play: boolean;
   live: boolean;
@@ -245,18 +247,26 @@ export function Strip({
               style={{ left: selection.start, width: duration(selection) }}
             />
           )}
-          {!off && (
-            <button
-              className={"knob" + (live && cursor === null ? " live" : "")}
-              data-arriving={live}
-              aria-label="Time handle"
-              onMouseDown={(e) => e.preventDefault()}
-              style={{ left: clamp(x, 0, width - 1) }}
-              onClick={(e) => {
-                if (!e.detail) onOpen(true);
-              }}
-            />
-          )}
+          {dates?.length
+            ? dates.map((t, i) => (
+                <span
+                  className="compare-pin"
+                  key={i}
+                  style={{ left: clamp(project(view, t) * width, 0, width - 1) }}
+                />
+              ))
+            : !off && (
+                <button
+                  className={"knob" + (live && cursor === null ? " live" : "")}
+                  data-arriving={live}
+                  aria-label="Time handle"
+                  onMouseDown={(e) => e.preventDefault()}
+                  style={{ left: clamp(x, 0, width - 1) }}
+                  onClick={(e) => {
+                    if (!e.detail) onOpen(true);
+                  }}
+                />
+              )}
           {point && !play && (
             <Above className="line-card" x={point.x}>
               {card(point)}

@@ -1,8 +1,6 @@
 # Places on the web
 
-The matching files in `before/` and `after/` show the same synthetic room, two generated video streams and a dated visit. The local fixture combined the e2e timeline data with the prototype's made-up room. No room assets ship with the site. The reference build was `d5ec21a1e`. The web tree was unchanged at `0cac1a877`.
-
-Each size has the places list, the room, cameras, menu, simulation, open timeline and a past scan. On large screens the tiles are already visible, so the camera picture shows one opened. On the original desktop this was the tile's detail control. The original simulator had no published robot in this fixture. Keyboard focus is visible after seeking to the first scan.
+The pictures use the e2e fixtures, two generated video streams and the prototype's made-up rooms. No models or fixtures ship with the site. The step 2 commit retains the original before and after pairs. The review set here replaces those pairs to keep the download small.
 
 ## Scope check
 
@@ -30,7 +28,7 @@ The pictures do not imply access to live site data. The page shows no estimated 
 
 ## Activity and recordings
 
-The `after/` pictures are the starting point for step 3. The `step-3/` series adds a closer look at the ruler at each size. The Office pictures use the prototype's torn model, locally unpacked with its material colours. Office has only one model in the fixture. Its two views show the same geometry. The living room has different dated models. Its cameras have live pictures and no recording at the earlier date.
+The `step-3/` series adds a closer look at the ruler at each size. The Office pictures use the prototype's torn model, locally unpacked with its material colours. Office has only one model in the fixture. Its two views show the same geometry. The living room has different dated models. Its cameras have live pictures and no recording at the earlier date.
 
 Activity counts each visible event once at its start. Recording spans have separate rows. Drag Activity to zoom to an interval, the ruler to seek and the other rows to pan. Use the wheel or pinch to zoom. Double tap or choose Fit to see the whole period. Rows controls visibility and order. Events lists individual jumps. On a phone the time controls are in the open timeline's menu. The place menu nests Keep improving under Improve and shows Centre after the view moves.
 
@@ -43,3 +41,13 @@ The nine pictures in `after-scan/` show a simulated walk in the same room. The t
 Scan more uses the existing phone and camera dialog in a place. After a browser scan, the owner can open the scan or scan more in the same place. A visitor keeps the save and sign-in flow and can start again. The place menu and its Expert group share Improve. Keep improving is there throughout. Improve an area needs a ready build, a price and a duration.
 
 The second import check found the same entry and spec boundaries. No additional route, room model or fixture ships with the website.
+
+## Expert
+
+The `step-5/` pictures show the dock, the phone sheet, the Office scan, Measure, Compare, Camera, Scan and Improve. The phone picture of an unaligned scan uses the release test's triangles. The date buttons switch between the scans. Line up opens the existing move and turn controls.
+
+Measure picks visible surface triangles. Distance uses the 3D segment, height the vertical difference, and area the polygon's footprint on the floor. The arrow keys move the crosshair on the focused scene. Shift moves a pixel at a time. Enter sets a point. A gap in a torn scan has no measurement.
+
+Compare uses the two selected scan end times. The same camera draws both at the current scale, including in flat projection. The timeline keeps its previous range and position. The proof uses two different living room models. The dates, opacity and measurement readings in the pictures come from those fixtures and selections. The production controls have no preset scan facts, lens or wall dimensions. Prices and minutes come from the build options.
+
+The import check covers the Expert tools too. Only the place entries and their harnesses reach this stage renderer.

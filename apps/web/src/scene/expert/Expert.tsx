@@ -4,10 +4,13 @@ import { NavigationChoice } from "../NavigationChoice";
 import type { useRoomTools } from "../useRoomTools";
 import type { usePanels } from "../usePanels";
 import type { LayerName } from "../stage";
+import { Measure } from "./Measure";
+import { Opacity, Projection, type View } from "./View";
 import "./expert.css";
 
 const keys = {
   View: "V",
+  Measure: "M",
   Time: "T",
   Events: "N",
   Camera: "C",
@@ -40,6 +43,8 @@ const layers = [
   ["Live", "Live"],
 ] as const;
 export function Expert({
+  view,
+  cursor,
   sheet,
   tools,
   online,
@@ -56,6 +61,8 @@ export function Expert({
   section,
   select,
 }: {
+  view: View;
+  cursor: number | null;
   sheet: ReturnType<typeof usePanels>;
   tools: ReturnType<typeof useRoomTools>;
   online: boolean;
@@ -74,6 +81,14 @@ export function Expert({
 }) {
   const { mobile, show, close } = sheet;
   const [full, expand] = useState(false);
+  useEffect(
+    () => () => {
+      view.projection(false);
+      for (const name of [...layers.map(([name]) => name), "Agent model" as const])
+        view.fade(name, 1);
+    },
+    [view, simulator],
+  );
   const nav = useRef<HTMLDivElement>(null);
   const sections: Partial<Record<Section, ReactNode>> = {
     View: (
@@ -82,14 +97,23 @@ export function Expert({
           layers.map(([name, label]) => (
             <div className="tool-layer" key={name}>
               <Switch name={label} on={on.includes(name)} change={() => layer(name)} />
+              <Opacity view={view} name={name} label={label} />
             </div>
           ))}
+        {simulator && (
+          <div className="tool-read">
+            Model
+            <Opacity view={view} name="Agent model" label="Model" />
+          </div>
+        )}
         {walls}
+        {!simulator && <Projection view={view} />}
         <NavigationChoice />
         <Switch name="Grid" on={tools.grid} change={tools.toggleGrid} />
         <Switch name="Scale" on={tools.scale} change={tools.toggleScale} />
       </>
     ),
+    ...(!simulator && { Measure: <Measure key={cursor ?? "now"} view={view} /> }),
     ...(online && { Time: true, Events: true }),
     ...(cameras && { Camera: cameras }),
     ...(online && { Scan: true }),

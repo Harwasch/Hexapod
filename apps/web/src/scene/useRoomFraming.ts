@@ -45,6 +45,7 @@ export function useRoomFraming(
       cancelAnimationFrame(animation);
     };
     const takeOver = (event: Event) => {
+      if (event.target instanceof HTMLInputElement) return;
       if (event.type === "keydown" && !event.defaultPrevented) return;
       if (event instanceof PointerEvent && event.type === "pointermove" && !event.buttons) return;
       if (event.type !== "pointerdown")
@@ -58,7 +59,9 @@ export function useRoomFraming(
     };
     const fit = (growing = false) => {
       cancel();
-      if (!mobile || manual.current || node.closest('.room[data-panel="camera"]')) return;
+      // The Expert dock can leave a portrait stage even on a wide tablet.
+      if (!mobile && node.clientWidth >= node.clientHeight && !last) return;
+      if (manual.current || node.closest('.room[data-panel="camera"]')) return;
       if (growing && session.state.store.getState().review) return;
       const { elements } = session.state.at(Infinity);
       const view = measure(node, elements);
@@ -100,19 +103,18 @@ export function useRoomFraming(
       width = node.clientWidth;
       fit();
     });
-    if (mobile) observer.observe(node);
+    observer.observe(node);
     // Mesh commits can arrive in bursts. Measure at most twice a second.
-    const unsubscribe =
-      mobile &&
-      session.state.store.subscribe((next, prev) => {
-        if (
-          manual.current ||
-          timer !== undefined ||
-          (next.elements === prev.elements && next.asked === prev.asked)
-        )
-          return;
-        timer = window.setTimeout(() => fit(true), 500);
-      });
+    const unsubscribe = session.state.store.subscribe((next, prev) => {
+      if (
+        (!mobile && node.clientWidth >= node.clientHeight) ||
+        manual.current ||
+        timer !== undefined ||
+        (next.elements === prev.elements && next.asked === prev.asked)
+      )
+        return;
+      timer = window.setTimeout(() => fit(true), 500);
+    });
     return () => {
       cancel();
       observer.disconnect();

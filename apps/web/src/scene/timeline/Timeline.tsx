@@ -137,8 +137,9 @@ export function Timeline({
     ids.splice(i + dir, 0, id);
     setOrder(ids);
   }
+  const [dates, pins] = useState<number[]>([]);
   const [range, setRange] = useState<Span | null>(null);
-  const view = range ? windowAt(axis, range.start, duration(range)) : axis;
+  const view = !dates.length && range ? windowAt(axis, range.start, duration(range)) : axis;
   const change = (s: Span) => setRange(duration(s) >= duration(axis) ? null : s);
   const [group, setGroup] = useState<Mark[]>([]);
   const { ref: chooser, open: choosing, setOpen: choose } = usePopover<HTMLDivElement>();
@@ -248,6 +249,8 @@ export function Timeline({
       {outlet &&
         createPortal(
           <HistoryTools
+            pins={pins}
+            session={session}
             section={outlet.section}
             scans={scans}
             events={shown}
@@ -281,6 +284,7 @@ export function Timeline({
           {play ? <Pause /> : <Play />}
         </button>
         <Strip
+          dates={dates}
           axis={axis}
           view={view}
           change={change}

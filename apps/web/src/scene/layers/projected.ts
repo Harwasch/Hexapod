@@ -110,6 +110,7 @@ uniform mat4 photoView[${count}];
 uniform vec4 photoK[${count}];
 uniform vec4 photoInfo[${count}];
 uniform vec3 base;
+uniform float layerOpacity;
 varying vec3 vWorld;
 float borderOf(vec2 uv) {
   return min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
@@ -134,6 +135,7 @@ void main() {
   // A photo fades in over bare surface as over another photo.
   gl_FragColor = vec4(total > 1e-12 ? mix(shade, sum / total, alpha) : shade, 1.0);
   #endif
+  gl_FragColor.a *= layerOpacity;
   #include <colorspace_fragment>
 }`;
 
@@ -149,6 +151,7 @@ export function projected(cutaway: Cutaway | undefined, color: number, live = fa
     photoView: { value: Array.from({ length: count }, () => new T.Matrix4()) },
     photoK: { value: Array.from({ length: count }, () => new T.Vector4()) },
     photoInfo: { value: Array.from({ length: count }, () => new T.Vector4()) },
+    layerOpacity: { value: 1 },
     base: { value: new T.Color(color) },
   };
   const material = new T.ShaderMaterial({

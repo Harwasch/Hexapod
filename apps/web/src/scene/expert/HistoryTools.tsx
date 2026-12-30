@@ -2,6 +2,8 @@ import { useState, type ReactNode } from "react";
 import { clock, day } from "../timeline/times";
 import type { Snapshot } from "../store";
 import type { Mark } from "../timeline/marks";
+import { Compare, type Pins } from "./Compare";
+import type { join } from "../room";
 import type { Section } from "./Expert";
 
 type Scan = NonNullable<Snapshot["scans"]>[number];
@@ -16,6 +18,8 @@ function elapsed(scan: Scan) {
         .trim();
 }
 export function HistoryTools({
+  pins,
+  session,
   section,
   scans,
   at,
@@ -25,6 +29,8 @@ export function HistoryTools({
   children,
   open,
 }: {
+  session: ReturnType<typeof join>;
+  pins: Pins;
   section: Section;
   scans: Scan[];
   at: number;
@@ -38,7 +44,13 @@ export function HistoryTools({
   if (section === "Events") return <>{children}</>;
   if (section === "Time")
     return (
-      <>
+      <Compare
+        pins={pins}
+        session={session}
+        dates={[
+          ...new Set(scans.flatMap((s) => (s.stoppedAt ? [Date.parse(s.stoppedAt)] : []))),
+        ].sort((a, b) => a - b)}
+      >
         <div className="tool-read">
           {day(at)}, {clock(at, true)}
         </div>
@@ -55,7 +67,7 @@ export function HistoryTools({
             )
           );
         })}
-      </>
+      </Compare>
     );
   if (section !== "Scan") return null;
   const scan =

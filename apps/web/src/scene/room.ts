@@ -829,6 +829,18 @@ export function join(
   return {
     view,
     seek,
+    async instant(t: number, signal: AbortSignal) {
+      try {
+        const data = await history.load(t);
+        return { t, snapshot: snapshotAt(data, t, scene, state.store.getState()) };
+      } catch {
+        const query = new URLSearchParams({ at: new Date(t).toISOString() });
+        return {
+          t,
+          snapshot: await api<Snapshot>("/snapshot?" + query.toString(), undefined, signal),
+        };
+      }
+    },
     /** Read the history around `t` before it is asked for: a hand is on its way to the track. */
     prepare(t: number) {
       if (!history.find(t)) void history.load(t).catch(() => undefined);

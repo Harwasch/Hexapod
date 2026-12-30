@@ -19,10 +19,14 @@ import { journal } from "./journal";
 import { tiles } from "./layers/tiles";
 import type { Rotation } from "./orientation";
 import { waking } from "./layers/waking";
-import { cutaway as cutawayShader, fit, hidden, type Room, type Surface } from "./cutaway";
+import { cutaway as cutawayShader, type Room } from "./cutaway";
 import { orbit, type Navigation } from "./orbit";
 import { drawCamera } from "./draw/camera";
 import { frameBudget } from "./frameBudget";
+import { axes, flatCamera, fade, type Axis } from "./expert/optics";
+import { surface } from "./expert/measure";
+import { roomBounds } from "./expert/bounds";
+import { comparison, type Instant } from "./expert/comparison";
 import { gpuBytes, gpuCap } from "./gpuMemory";
 
 // "Photo" is the Real view: the textured mesh. Splat tiles keep their code as a
@@ -86,21 +90,21 @@ export function stage(
     invalidate();
   });
   const camera = new T.PerspectiveCamera(44, 1, 0.025, 150);
+  const flat = new T.OrthographicCamera();
+  let parallel = false;
+  const eye = () =>
+    parallel ? flatCamera(camera, camera.position.distanceTo(controls.target), flat) : camera;
+  const frames = new Set<() => void>();
+  const opacity = new Map<LayerName, number>();
+  let compare: ReturnType<typeof comparison> | undefined;
   const ray = new T.Raycaster();
   let cut = false;
   let floor = -0.14;
   let room: Room | null = null;
   /** Nearest visible reconstruction surface under the cursor, skipping cut walls. */
   function pick(ndc: T.Vector2) {
-    ray.setFromCamera(ndc, camera);
-    const surfaces: T.Object3D[] = [];
-    scene.traverseVisible((node) => {
-      if (node instanceof T.Mesh && node.userData.pick) surfaces.push(node);
-    });
-    for (const hit of ray.intersectObjects(surfaces, false)) {
-      if (cut && room && hidden(hit.point, camera.position, room)) continue;
-      return hit.point.clone();
-    }
+    const hit = surface(ray, scene, eye(), ndc, cut ? room : null);
+    if (hit) return hit;
     // Empty space: the floor, if it is in front of us and not too far.
     const ground = ray.ray.intersectPlane(
       new T.Plane(new T.Vector3(0, 1, 0), -floor),
@@ -214,13 +218,28 @@ export function stage(
       // Resolve the final scan transforms after place overlays. Current video
       // belongs only to the live head, never to replay or the simulator.
       projectLive(false);
-      renderer.render(scene, camera);
+      const view = eye();
+      if (compare) compare.render(view, cut);
+      else if (opacity.size) {
+        const restore: (() => void)[] = [];
+        for (const [name, amount] of opacity) {
+          restore.push(fade(active[name].group, amount));
+          if (name === "Photo") restore.push(fade(surfaces.group, amount));
+          if (name === "Mesh") restore.push(fade(baseline.group, amount));
+        }
+        try {
+          renderer.render(scene, view);
+        } finally {
+          restore.forEach((reset) => reset());
+        }
+      } else renderer.render(scene, view);
+      frames.forEach((update) => update());
       draw.painted();
       // Pending scans have no world position. Show their measured triangles
       // through the latest local camera in an isolated depth buffer region.
       const holding = surfaces.group.visible ? surfaces.holding() : undefined;
       const latest = holding?.children.at(-1);
-      if (holding && latest) {
+      if (!compare && holding && latest) {
         host.dataset.aligning = "true";
         localCamera.position.copy(latest.position);
         localCamera.quaternion.copy(latest.quaternion);
@@ -254,7 +273,7 @@ export function stage(
           return;
         }
         const wasOver = gpuOver();
-        used = gpuBytes(scene);
+        used = gpuBytes(scene) + (compare?.bytes() ?? 0);
         host.dataset.gpuMb = String(Math.round(used / 2 ** 20));
         // Re-evaluate paused layers even if the pixel ratio stayed fixed.
         if (wasOver !== gpuOver()) invalidate();
@@ -333,40 +352,9 @@ export function stage(
     Object.entries(factories).map(([name, factory]) => [name, factory(context)]),
   ) as Record<LayerName, Layer>;
   layersByName.Splat.group.visible = false;
-  let measured: number[] | undefined;
+  const inferRoom = roomBounds();
   function bounds() {
-    const active = review ?? layersByName;
-    // A finished scan may only have the textured GLB, including UVs. Its
-    // triangles are measured surfaces, unlike the fallback photo depth grids.
-    const model = active.Photo.group.children.find((child) => child.name === "mesh-lod");
-    const group = active.Photo.group.visible && model?.children.length ? model : active.Mesh.group;
-    // A replacement anchor or LOD has a new node even when the count is unchanged.
-    const previous = measured;
-    if (
-      previous?.length === group.children.length &&
-      group.children.every((child, i) => previous[i] === child.id)
-    )
-      return;
-    measured = group.children.map((child) => child.id);
-    const box = new T.Box3();
-    const surfaces: Surface[] = [];
-    group.updateWorldMatrix(true, true);
-    group.traverse((node) => {
-      if (!(node instanceof T.Mesh) || !node.userData.pick) return;
-      const geometry = node.geometry as T.BufferGeometry;
-      // Only the fallback keyframe depth grids carry photo UVs. Their noisy
-      // depth must not fabricate room planes or alter the inferred floor.
-      if (group !== model && geometry.hasAttribute("uv")) return;
-      if (!geometry.boundingBox) geometry.computeBoundingBox();
-      if (geometry.boundingBox)
-        box.union(geometry.boundingBox.clone().applyMatrix4(node.matrixWorld));
-      surfaces.push({
-        position: geometry.getAttribute("position").array,
-        index: geometry.index?.array,
-        matrix: node.matrixWorld,
-      });
-    });
-    room = box.isEmpty() ? null : fit(surfaces, box);
+    room = inferRoom(review ?? layersByName);
     floor = room?.floor ?? grid.position.y;
     host.dataset.floor = floor.toFixed(2);
     if (room?.ceiling == null) delete host.dataset.ceiling;
@@ -419,6 +407,55 @@ export function stage(
   return {
     samples,
     draw,
+    host,
+    canvas: renderer.domElement,
+    flat: () => parallel,
+    projection(value: boolean) {
+      parallel = value;
+      host.dataset.projection = value ? "flat" : "perspective";
+      invalidate();
+    },
+    axis() {
+      const direction = camera.position.clone().sub(controls.target).normalize();
+      return (Object.keys(axes) as Axis[]).find((name) => direction.dot(axes[name]) > 1 - 1e-7);
+    },
+    face(axis: Axis) {
+      controls.stop();
+      const distance = camera.position.distanceTo(controls.target);
+      camera.position.copy(controls.target).addScaledVector(axes[axis], distance);
+      controls.update();
+      draw.moved();
+      invalidate();
+    },
+    opacity: (name: LayerName) => opacity.get(name) ?? 1,
+    fade(name: LayerName, value: number) {
+      if (value === 1) opacity.delete(name);
+      else opacity.set(name, value);
+      invalidate();
+    },
+    point(x: number, y: number) {
+      return surface(ray, scene, eye(), new T.Vector2(x * 2 - 1, 1 - y * 2), cut ? room : null);
+    },
+    project: (point: T.Vector3) => point.clone().project(eye()),
+    watchFrame(update: () => void) {
+      frames.add(update);
+      return () => {
+        frames.delete(update);
+      };
+    },
+    compare(left: Instant, right: Instant) {
+      const pair = comparison(context, left, right);
+      compare = pair;
+      invalidate();
+      return {
+        split: (value: number) => pair.split(value),
+        remove() {
+          if (compare === pair) compare = undefined;
+          pair.dispose();
+          invalidate();
+        },
+      };
+    },
     refreshProjection: () => projectLive(true),
     surfaces,
     scale: () => scale,

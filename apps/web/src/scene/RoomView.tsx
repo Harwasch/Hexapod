@@ -455,8 +455,10 @@ export default function RoomView({
           {!history && owner && !camera && <AddDevice {...add} camera coded={first} />}
         </div>
       </DeviceSheet>
-      {expert && (
+      {expert && session && (
         <Expert
+          view={session.view}
+          cursor={cursor}
           sheet={sheet}
           cameras={
             !history || count > 0 ? (

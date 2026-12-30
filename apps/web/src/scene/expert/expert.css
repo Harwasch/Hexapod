@@ -260,3 +260,196 @@
     right: calc(42% + var(--edge));
   }
 }
+.tool-percent {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--mute);
+  font-variant-numeric: tabular-nums;
+}
+.tool-body .tool-percent input[type="number"] {
+  width: 52px;
+  cursor: ew-resize;
+  touch-action: none;
+  appearance: textfield;
+  text-align: right;
+  background: none;
+  padding: 0;
+  color: var(--ink);
+  border: 0;
+  font-size: var(--type-body);
+}
+.tool-percent input::-webkit-inner-spin-button {
+  appearance: none;
+}
+.tool-body .segments {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0 0 0 auto;
+}
+.tool-body .segments button {
+  border-radius: 4px;
+}
+.tool-body .tool-read button:not(.segments button) {
+  width: auto;
+  min-width: 44px;
+  justify-content: center;
+}
+.tool-body .tool-read output {
+  margin-left: auto;
+}
+.tool-body .tool-read select {
+  background: none;
+  border: 0;
+  text-align: right;
+}
+.compare-pin {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--ink);
+  pointer-events: none;
+}
+.tool-read .segments button {
+  min-width: 44px;
+  padding: 0 10px;
+  justify-content: center;
+}
+.tool-body .tool-read > button {
+  width: auto;
+  justify-content: center;
+}
+.tool-read select {
+  width: auto;
+}
+.tool-read input[type="number"] {
+  width: 66px;
+}
+.tool-read output {
+  font-variant-numeric: tabular-nums;
+}
+.measure-overlay,
+.comparison {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.stage:has(.measure-overlay) canvas {
+  cursor: crosshair;
+}
+.measure-overlay {
+  fill: var(--ink);
+  stroke: var(--ground);
+  stroke-width: 2px;
+  filter: drop-shadow(0 1px 2px var(--ground));
+}
+.measure-overlay :is(polygon, polyline, path) {
+  stroke: var(--ink);
+  fill: none;
+}
+.measure-overlay polygon {
+  fill: var(--veil);
+}
+.measure-overlay text,
+.date-labels {
+  font-size: var(--type-small);
+  font-weight: 600;
+  text-anchor: middle;
+  paint-order: stroke;
+}
+.divider {
+  position: absolute;
+  inset: 66px auto 0;
+  width: 1px;
+  background: var(--ink);
+}
+.comparison input[type="range"] {
+  position: absolute;
+  top: 50%;
+  left: -22px;
+  width: calc(100% + 44px);
+  height: 44px;
+  margin: 0;
+  transform: translateY(-50%);
+  appearance: none;
+  background: none;
+  pointer-events: auto;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.comparison input::-webkit-slider-thumb {
+  appearance: none;
+  width: 44px;
+  height: 44px;
+  background: linear-gradient(
+      90deg,
+      transparent 30%,
+      var(--ink) 30% 47%,
+      var(--line) 47% 53%,
+      var(--ink) 53% 70%,
+      transparent 70%
+    )
+    center/100% 36px no-repeat;
+}
+.comparison input::-moz-range-thumb {
+  background: var(--ink);
+  border: none;
+}
+.date-labels {
+  position: absolute;
+  top: 80px;
+  display: flex;
+  gap: 20px;
+  transform: translateX(-50%);
+  text-shadow: 0 1px 4px var(--ground);
+  white-space: nowrap;
+}
+.date-labels span {
+  width: 80px;
+}
+.date-labels span:first-child {
+  text-align: right;
+}
+.date-pins {
+  position: relative;
+  height: 1px;
+  width: 42%;
+  background: var(--line);
+}
+.date-pins i {
+  position: absolute;
+  height: 8px;
+  top: -4px;
+  width: 2px;
+  background: var(--mute);
+}
+.date-pins i[data-selected="true"] {
+  height: 18px;
+  top: -9px;
+  background: var(--ink);
+}
+.comparison .compare-retry {
+  display: none;
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--raised);
+  pointer-events: auto;
+}
+.stage:has(canvas[data-compare="waiting"]) .compare-retry {
+  display: flex;
+  animation: retry-dates 5s step-end;
+}
+@keyframes retry-dates {
+  from {
+    visibility: hidden;
+  }
+  to {
+    visibility: visible;
+  }
+}

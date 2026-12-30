@@ -72,3 +72,111 @@ test("Expert on a phone grows and shrinks, one section at a time", async ({ page
   await expect(page.getByRole("dialog", { name: "Cameras" })).toBeVisible();
   await expect(dock).toHaveCount(0);
 });
+
+test("Flat keeps the selected view until orbit, and Measure picks the depth grid", async ({
+  page,
+}) => {
+  const { scene } = await days(page);
+  await page.goto("/scene.html#" + scene.id);
+  const stage = page.locator(".stage"),
+    canvas = stage.locator("canvas");
+  await expect(canvas).toHaveAttribute("data-real-textured", /^[1-9]/);
+  await page.keyboard.press("e");
+  const dock = page.locator(".expert");
+  const opacity = dock.getByLabel("Real opacity");
+  await opacity.fill("45");
+  await expect(dock.getByLabel("Mesh opacity")).toHaveValue("100");
+  await opacity.dblclick();
+  await expect(opacity).toHaveValue("100");
+  await dock.getByText("Flat", { exact: true }).click();
+  await expect(stage).toHaveAttribute("data-projection", "flat");
+  for (const axis of ["Top", "Side", "Front"]) {
+    const button = dock.getByRole("button", { name: axis, exact: true });
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+  }
+  await canvas.press("ArrowRight");
+  await expect(dock.getByText("Front", { exact: true })).toHaveAttribute("aria-pressed", "false");
+  // The fixture's first camera looks down -Z at a 2 m depth grid.
+  await page.evaluate(() => {
+    const { sceneBench } = window as unknown as {
+      sceneBench: { look: (eye: number[], target: number[]) => void };
+    };
+    sceneBench.look([0, 1.2, 0], [0, 1.2, -2]);
+  });
+  await page.keyboard.press("m");
+  await dock.getByText("Distance", { exact: true }).first().click();
+  await canvas.press("Enter");
+  await canvas.press("ArrowRight");
+  await canvas.press("Enter");
+  await expect(dock.locator('output[aria-label="Distance"]')).toHaveText(/\d\.\d\d m/);
+  await dock.getByRole("button", { name: "ft", exact: true }).click();
+  await expect(stage.locator(".measure-overlay text")).toHaveText(/ft$/);
+  await dock.getByText("Undo", { exact: true }).click();
+  await expect(stage.locator("circle")).toHaveCount(1);
+  await dock.getByText("Clear", { exact: true }).click();
+  await expect(stage.locator("circle")).toHaveCount(0);
+  await page.keyboard.press("e");
+  await expect(stage).toHaveAttribute("data-projection", "perspective");
+});
+
+test("Compare reuses one history read, moves both marks and restores the previous instant", async ({
+  page,
+}) => {
+  const { scene, scans } = await days(page);
+  let reads = 0;
+  page.on("request", (r) => {
+    if (r.url().includes("/history?")) reads++;
+  });
+  await page.goto("/scene.html#" + scene.id);
+  const stage = page.locator(".stage"),
+    canvas = stage.locator("canvas");
+  await expect(page.locator(".line-dock")).toBeVisible();
+  await page.keyboard.press("e");
+  await page.keyboard.press("a");
+  const scan = page.getByLabel("Scan date");
+  await scan.selectOption(scans[1]!.id);
+  const at = String(Date.parse(scans[1]!.stoppedAt));
+  await expect(stage).toHaveAttribute("data-at", at);
+  await scan.blur();
+  await page.keyboard.press("t");
+  const toggle = page.getByRole("switch", { name: "Compare" });
+  await toggle.click();
+  await expect(canvas).toHaveAttribute("data-compare", "ready");
+  await expect(page.locator(".compare-pin")).toHaveCount(2);
+  const handle = page.getByRole("slider", { name: "Compare dates" });
+  await handle.press("ArrowLeft");
+  await expect(page.getByLabel("Split", { exact: true })).toHaveValue("49");
+  await page.getByLabel("Split", { exact: true }).fill("20");
+  await expect(handle).toHaveValue("20");
+  await page.getByLabel("Left date").selectOption(at);
+  await page.getByLabel("Right date").selectOption(String(Date.parse(scans[0]!.stoppedAt)));
+  await expect(canvas).toHaveAttribute("data-compare", "ready");
+  expect(reads).toBe(1);
+  await toggle.click();
+  await expect(page.locator(".compare-pin")).toHaveCount(0);
+  await expect(stage).toHaveAttribute("data-at", at);
+  await expect(handle).toHaveCount(0);
+});
+
+test("the four metre square fits beside the dock on a portrait tablet", async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 1180 });
+  const { scene } = await days(page);
+  await page.goto("/scene.html#" + scene.id);
+  await expect(page.locator(".line-dock")).toBeVisible();
+  await page.keyboard.press("e");
+  await page.getByRole("switch", { name: "Scale", exact: true }).click();
+  // The fixture is 4 m by 4 m. Its diagonal must fit across the remaining stage.
+  await expect
+    .poll(async () => {
+      const pixels = await page.locator(".stage").evaluate((n) => n.clientWidth);
+      const scale = await page.locator(".scale").evaluate((n) => ({
+        label: n.textContent ?? "",
+        width: n.querySelector("span")?.offsetWidth ?? n.clientWidth,
+      }));
+      return (
+        (pixels / scale.width) * parseFloat(scale.label) * (scale.label.includes("cm") ? 0.01 : 1)
+      );
+    })
+    .toBeGreaterThanOrEqual(Math.hypot(4, 4));
+});

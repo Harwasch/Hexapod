@@ -31,6 +31,13 @@ function setup(hash = "") {
       navigation: vi.fn(),
       grid: vi.fn(),
       poseGuides: vi.fn(),
+      opacity: () => 1,
+      fade: vi.fn(),
+      flat: () => false,
+      projection: vi.fn(),
+      axis: () => undefined,
+      face: vi.fn(),
+      watchFrame: () => () => undefined,
       watchScale: () => () => undefined,
       scale: () => null,
       coverage: () => ({ frames: 0, splats: 0 }),
@@ -873,6 +880,8 @@ test("the place menu switches to Blender navigation, and this browser remembers 
   expect(expert).toBeChecked();
   expect(screen.getByRole("group", { name: "Expert" })).toBeVisible();
   expect(view.poseGuides).toHaveBeenLastCalledWith(true);
+  expect(screen.getByRole("spinbutton", { name: "Real opacity" })).toHaveValue(100);
+  expect(screen.getByRole("button", { name: "Perspective", pressed: true })).toBeVisible();
   expect(screen.getByRole("button", { name: "Map" }).getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "Blender" }));
   expect(navigation).toHaveBeenLastCalledWith("blender");
