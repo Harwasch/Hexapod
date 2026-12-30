@@ -1,0 +1,9 @@
+@font-face{font-family:'Instrument Sans';font-weight:400 700;src:url('./fonts/instrument-sans-v4-latin.woff2') format('woff2');font-display:swap}
+:root{--bg:#0e0f0f;--up:#191b1b;--line:#2d3030;--ink:#f5f4f0;--mute:#a7aca8;--live:#3fd0c9;--rec:#ff4d4d;color-scheme:dark}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 15px/1.3 'Instrument Sans',sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none}
+#world{position:fixed;inset:0;touch-action:none;cursor:grab;background:radial-gradient(ellipse closest-side,#252626,transparent 120%)}
+#world:active{cursor:grabbing}
+:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+#world:focus-visible{outline-offset:-4px}
+aside{position:fixed;bottom:max(5px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);font-size:13px;color:var(--mute);pointer-events:none}
