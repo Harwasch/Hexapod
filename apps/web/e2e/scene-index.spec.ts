@@ -595,3 +595,39 @@ test("an unfinished scan draws only when absent from the active list", async ({ 
   await expect(page.locator(".scene-still")).toHaveCount(1);
   expect(snapshots).toEqual([stale.id]);
 });
+
+test("Undo stays clear of Scan after deleting a place, including the last one", async ({
+  page,
+}) => {
+  await operator(page);
+  const scene = {
+    id: randomUUID(),
+    name: "Studio",
+    version: 0,
+    createdAt: new Date().toISOString(),
+  };
+  await page.addInitScript(() =>
+    sessionStorage.setItem("scene-undo", JSON.stringify({ id: "deleted", name: "Office" })),
+  );
+  for (const rows of [[scene], []]) {
+    await page.route("**/api/v1/scenes", (route) => route.fulfill({ json: rows }));
+    await page.goto("/scene.html");
+    const scan = page.locator(".new-place");
+    const undo = page.locator(".scene-undo");
+    await expect(undo).toBeVisible();
+    for (const [width, height] of [
+      [390, 844],
+      [360, 640],
+      [844, 390],
+      [820, 1180],
+      [1440, 900],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await expect(undo).toBeInViewport({ ratio: 1 });
+      const bottom = await undo.evaluate((node) => node.getBoundingClientRect().bottom);
+      const box = (await scan.boundingBox())!;
+      if (!rows.length || box.y > height / 2)
+        expect.soft(bottom, String(width)).toBeLessThanOrEqual(box.y);
+    }
+  }
+});

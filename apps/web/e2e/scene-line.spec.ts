@@ -170,6 +170,23 @@ test("the scan under the handle can be deleted, and undone", async ({ page }) =>
   await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
   expect(deleted).toHaveLength(1);
   await expect(stage(page)).toHaveAttribute("data-at", "now");
+  const undo = page.locator(".scene-undo");
+  for (const [width, height] of [
+    [1440, 900],
+    [820, 1180],
+    [390, 844],
+    [360, 640],
+    [844, 390],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await expect(undo).toBeInViewport({ ratio: 1 });
+    for (const control of [page.locator(".line-dock"), page.locator(".room-controls")]) {
+      if (await control.isVisible()) {
+        const bottom = await undo.evaluate((node) => node.getBoundingClientRect().bottom);
+        expect.soft(bottom, String(width)).toBeLessThanOrEqual((await control.boundingBox())!.y);
+      }
+    }
+  }
 });
 
 test("the keys move, step between marks and play", async ({ page }) => {

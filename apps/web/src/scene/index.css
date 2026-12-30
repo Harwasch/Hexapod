@@ -47,6 +47,10 @@
   justify-content: center;
   gap: 32px;
 }
+.empty-places ~ .scene-undo {
+  top: calc(var(--top) + 56px);
+  bottom: auto;
+}
 .empty-room {
   width: min(84vw, 440px);
   height: auto;

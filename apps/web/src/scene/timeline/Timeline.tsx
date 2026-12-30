@@ -30,6 +30,13 @@ import { useActivity } from "./useActivity";
 import { useSeen } from "./useSeen";
 
 type Session = ReturnType<typeof join>;
+type TimeWindow = Span & { follow: boolean };
+
+function visibleWindow(full: Span, range: TimeWindow) {
+  const size = duration(range);
+  return windowAt(full, range.follow ? full.end - size : range.start, size);
+}
+
 /** Playback moves time this often. */
 const STEP_MS = 100;
 /** Playback stops this long at each mark. */
@@ -121,7 +128,7 @@ export function Timeline({
       { start, end: Math.max(now, start + 1) },
     );
   }, [all, marks, now, start, activity]);
-  const sources = all.filter((s) => !hidden.has(s.id) && (!s.phone || !hidden.has("scans")));
+  const sources = all.filter((s) => !hidden.has(s.phone ? "scans" : s.id));
   const shown = marks.filter((m) => !hidden.has(m.row) && !(m.alert && hidden.has("alerts")));
   const [order, setOrder] = useState<string[]>([]);
   const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length);
@@ -138,9 +145,14 @@ export function Timeline({
     setOrder(ids);
   }
   const [dates, pins] = useState<number[]>([]);
-  const [range, setRange] = useState<Span | null>(null);
-  const view = !dates.length && range ? windowAt(axis, range.start, duration(range)) : axis;
-  const change = (s: Span) => setRange(duration(s) >= duration(axis) ? null : s);
+  const [range, setRange] = useState<TimeWindow | null>(null);
+  const view = !dates.length && range ? visibleWindow(axis, range) : axis;
+  const change = (s: Span) =>
+    setRange(
+      duration(s) >= duration(axis)
+        ? null
+        : { ...s, follow: cursor === null && s.end === axis.end },
+    );
   const [group, setGroup] = useState<Mark[]>([]);
   const { ref: chooser, open: choosing, setOpen: choose } = usePopover<HTMLDivElement>();
   const at = cursor ?? axis.end;
@@ -150,9 +162,13 @@ export function Timeline({
     setRange((previous) => {
       if (!previous) return null;
       const time = t ?? full.end;
-      if (time >= previous.start && time <= previous.end) return previous;
-      const size = duration(previous);
-      return windowAt(full, time - size / 2, size);
+      const current = visibleWindow(full, previous);
+      const size = duration(current);
+      const next =
+        time >= current.start && time <= current.end
+          ? current
+          : windowAt(full, time - size / 2, size);
+      return { ...next, follow: t === null };
     });
   }
   const latest = useRef({ axis, shown });

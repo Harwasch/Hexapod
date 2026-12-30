@@ -222,8 +222,8 @@
   font-size: var(--type-body);
   font-weight: 600;
 }
-#root > .scene-undo {
-  bottom: 88px;
+.room > .scene-undo {
+  bottom: calc(var(--line-offset, 0px) + 55px + var(--lift, 0px) + 12px);
 }
 
 #root .line-menu input {
@@ -579,8 +579,11 @@
   .room:is([data-panel="cameras"], [data-panel="camera"], [data-panel="model"]) .line-dock {
     display: none;
   }
+  .room:not([data-panel="timeline"]) {
+    --line-offset: calc(var(--bottom) + 92px);
+  }
   .line[data-open="false"] {
-    bottom: calc(var(--bottom) + 92px);
+    bottom: var(--line-offset);
     inset-inline: var(--edge);
   }
   .line[data-open="false"] .line-dock {
@@ -715,9 +718,11 @@
   .line {
     --row: 17px;
   }
+  .room:not([data-panel="timeline"]) {
+    --line-offset: calc(92px + max(38px, env(safe-area-inset-bottom)));
+  }
   .line[data-open="false"] {
     left: 46%;
-    bottom: calc(92px + max(38px, env(safe-area-inset-bottom)));
   }
   .line[data-open="true"] {
     left: 44%;
