@@ -31,7 +31,11 @@ export function isManifest(value: unknown): value is LodManifest {
     typeof v.version === "number" &&
     Array.isArray(v.mesh) &&
     v.mesh.every(
-      (m) => typeof m.path === "string" && m.path.startsWith("/") && typeof m.level === "number",
+      (m) =>
+        m !== null &&
+        typeof m.path === "string" &&
+        m.path.startsWith("/") &&
+        typeof m.level === "number",
     )
   );
 }

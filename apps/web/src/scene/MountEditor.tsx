@@ -41,6 +41,9 @@ export function MountEditor({
       group.add(mount, controls.getHelper());
       controls.setSize(0.85);
       controls.attach(mount);
+      // The GPU fence can defer the first draw past the first pointer event.
+      // Put the picker at the mount immediately, including for a centre drag.
+      group.updateMatrixWorld(true);
       controls.addEventListener("change", context.invalidate);
       controls.addEventListener("objectChange", () => setChanged(true));
       return {

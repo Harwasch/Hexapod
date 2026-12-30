@@ -39,6 +39,8 @@ vi.mock("livekit-client", () => {
 vi.mock("./stage", () => ({
   stage: (_host: unknown, _state: unknown, _preview: unknown, _api: unknown, options: Context) => ({
     cameraSource: options.cameraSource,
+    lod: options.lod,
+    bytes: options.bytes,
     surfaces: { receive, reset, disconnected: vi.fn(), place: vi.fn(), fuse },
     previewMesh,
     refreshProjection,
@@ -75,6 +77,7 @@ function serve(
     if (path === "/token") return Promise.resolve(Response.json({ url: "wss://room", token: "t" }));
     if (path === "/snapshot") return Promise.resolve(Response.json(snapshot));
     if (path === "/lod") return Promise.resolve(new Response(null, { status: 404 }));
+    if (path === "/lod/mesh/0") return Promise.resolve(new Response(new Uint8Array([17])));
     if (path === "") return Promise.resolve(Response.json(head));
     if (path === "/sensors") return Promise.resolve(Response.json(sensors));
     return Promise.resolve(Response.json({}));
@@ -558,3 +561,34 @@ test("only an empty worker settlement reaches the job poll", () => {
     session.dispose();
   }
 });
+
+test.each(["before", "after"])(
+  "a manifest arriving %s mount shares one coarse read across both views",
+  async (when) => {
+    const request = serve(scene);
+    const mesh = [1, 0].map((level) => ({
+      level,
+      triangles: 1,
+      path: "/lod/mesh/" + String(level),
+    }));
+    request.mockResolvedValueOnce(Response.json({ version: 7, mesh }));
+    prefetchLod("one", new AbortController().signal);
+    if (when === "before") await vi.waitFor(() => expect(reads(request, "/lod/mesh/0")).toBe(1));
+    expect(reads(request, "/lod/mesh/1")).toBe(0);
+    const session = join(
+      document.createElement("div"),
+      snapshot,
+      () => undefined,
+      () => undefined,
+    );
+    const context = session.view as unknown as Context;
+    await context.lod;
+    expect(reads(request, "/lod/mesh/1")).toBe(0);
+    const read = () => context.bytes!("/lod/mesh/0", new AbortController().signal);
+    const [shape, photo] = await Promise.all([read(), read()]);
+    expect(new Uint8Array(shape)[0]).toBe(17);
+    expect(photo).toBe(shape);
+    expect(reads(request, "/lod/mesh/0")).toBe(1);
+    session.dispose();
+  },
+);

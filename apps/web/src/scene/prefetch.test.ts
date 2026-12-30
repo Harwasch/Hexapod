@@ -95,6 +95,25 @@ test("the coarse-first manifest is read once on intent and handed over once", as
   prefetchLod("one");
   const lods = () => request.mock.calls.filter(([url]) => url.endsWith("/lod")).length;
   expect(lods()).toBe(1);
-  expect(await takeLod("one")).toEqual(manifest);
+  expect(await takeLod("one")?.promise).toEqual(manifest);
+  expect(request.mock.calls.some(([url]) => url.endsWith("/lod/0"))).toBe(false);
+  expect(takeLod("one")).toBeUndefined();
+});
+
+test("leaving before the view mounts cancels a coarse read and drops its handoff", async () => {
+  const controller = new AbortController();
+  const manifest = { version: 3, mesh: [{ level: 0, triangles: 10, path: "/lod/0" }] };
+  let coarse: AbortSignal | null | undefined;
+  const request = vi.fn((url: string, options: RequestInit) => {
+    if (url.endsWith("/lod/0")) coarse = options.signal;
+    return Promise.resolve(Response.json(manifest));
+  });
+  vi.stubGlobal("fetch", request);
+  prefetchLod("one");
+  prefetchLod("one", controller.signal);
+  await vi.waitFor(() => expect(coarse?.aborted).toBe(false));
+  expect(request).toHaveBeenCalledTimes(2);
+  controller.abort();
+  expect(coarse?.aborted).toBe(true);
   expect(takeLod("one")).toBeUndefined();
 });

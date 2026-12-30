@@ -109,7 +109,7 @@ function Route({ id, retry, requestId }: { id: string; retry: () => void; reques
       .then((data) => {
         if (signal.aborted) return;
         // The place exists: its manifest next, before the view mounts (a hover read both).
-        prefetchLod(id);
+        prefetchLod(id, signal);
         warmSplats(data);
         setSnapshot(data);
       })

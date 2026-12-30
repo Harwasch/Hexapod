@@ -34,6 +34,7 @@ test("only well-formed manifests with scene-relative paths are used", () => {
   expect(isManifest({ version: 3, mesh: [{ level: 0, triangles: 10, path: "https://x" }] })).toBe(
     false,
   );
+  expect(isManifest({ version: 3, mesh: [null] })).toBe(false);
   expect(isManifest({ mesh: [] })).toBe(false);
   expect(isManifest(null)).toBe(false);
 });

@@ -73,7 +73,16 @@ export function join(
   let scene = initial.scene;
   const state = memory();
   const abort = new AbortController();
+  const prepared = takeLod(initial.scene.id);
   async function bytes(path: string, signal: AbortSignal) {
+    // Shape and Photo start together. Both await the same bytes, then drop
+    // the extra reference instead of keeping a second mesh in memory.
+    if (prepared?.coarse?.path === path) {
+      const data = await prepared.coarse.data;
+      delete prepared.coarse;
+      signal.throwIfAborted();
+      if (data) return data;
+    }
     const response = await fetch(base + path, { signal, headers: sceneHeaders() });
     if (!response.ok) throw Error("Preview unavailable");
     return response.arrayBuffer();
@@ -187,13 +196,12 @@ export function join(
   /** Proposed coarse-first manifest. Never hold the first draw for long on it. */
   async function manifest(): Promise<LodManifest | null> {
     // Usually read already, beside the snapshot; still never past the deadline.
-    const early = takeLod(initial.scene.id);
-    if (early) {
+    if (prepared) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), Math.max(0, lodDeadline - Date.now()));
       });
-      const data = await Promise.race([early, late]);
+      const data = await Promise.race([prepared.promise, late]);
       clearTimeout(timer);
       return isManifest(data) ? data : null;
     }
