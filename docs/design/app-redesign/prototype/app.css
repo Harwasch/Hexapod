@@ -1481,3 +1481,31 @@ body.gallery:not(.empty) aside button {
     bottom: 0;
   }
 }
+.photo .feeds,
+.photo .leaders,
+.photo [data-act="cameras"] {
+  visibility: hidden;
+}
+@media (min-width: 901px) {
+  .grid:has(article:nth-child(4):last-child) {
+    grid-template-columns: 1.35fr 1.35fr 1fr 1fr;
+  }
+  .grid:has(article:nth-child(4):last-child) article:nth-child(2) {
+    grid-column: 3/5;
+  }
+}
+@media (max-width: 699px) and (orientation: portrait) {
+  .grid:has(article:nth-child(4):last-child) {
+    grid-template-columns: repeat(3, 1fr);
+    column-gap: 4px;
+  }
+  .grid:has(article:nth-child(4):last-child) article:first-child {
+    grid-column: 1/4;
+  }
+  .grid:has(article:nth-child(4):last-child) .progress {
+    position: absolute;
+    bottom: -7px;
+    left: 50%;
+    translate: -50% 0;
+  }
+}

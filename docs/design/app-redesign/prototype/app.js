@@ -29,6 +29,123 @@ addEventListener("resize", resize);
 resize();
 
 // The GLBs share one layout: quantized position and UV, triangle indices, baked WebP.
+// Match neighbouring surface samples across UV seams and disconnected vertex
+// buffers. Weight islands by physical area so dense speckle cannot win.
+function inspectScan(points, index, parts) {
+  const parent = Int32Array.from({ length: points.length / 3 }, (_, i) => i);
+  function root(i) {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
+  }
+  const cells = new Map(),
+    areas = new Float32Array(index.length / 3);
+  const cell = 0.08;
+  const a = new T.Vector3(),
+    b = new T.Vector3(),
+    c = new T.Vector3(),
+    cross = new T.Vector3();
+  for (let i = 0; i < index.length; i += 3) {
+    const id = index[i];
+    parent[root(index[i + 1])] = root(id);
+    parent[root(index[i + 2])] = root(id);
+    a.fromArray(points, id * 3);
+    b.fromArray(points, index[i + 1] * 3).sub(a);
+    c.fromArray(points, index[i + 2] * 3).sub(a);
+    areas[i / 3] = cross.crossVectors(b, c).length() / 2;
+    const steps = clamp(Math.ceil(Math.max(b.length(), c.length()) / (cell * 0.8)), 1, 90);
+    for (let s = 0; s <= steps; s++)
+      for (let t = 0; t <= steps - s; t++) {
+        const coord = (k) => Math.round((a[k] + (s * b[k] + t * c[k]) / steps) / cell);
+        const key = coord("x") + 4096 * (coord("y") + 4096 * coord("z"));
+        const other = cells.get(key);
+        if (other === undefined) cells.set(key, id);
+        else parent[root(id)] = root(other);
+      }
+  }
+  let winner,
+    largest = 0,
+    total = 0;
+  const sums = new Map();
+  for (let i = 0; i < areas.length; i++) {
+    const r = root(index[i * 3]),
+      area = (sums.get(r) || 0) + areas[i];
+    sums.set(r, area);
+    total += areas[i];
+    if (area > largest) {
+      largest = area;
+      winner = r;
+    }
+  }
+  const box = new T.Box3(),
+    kept = [];
+  for (const p of parts) {
+    const start = kept.length;
+    for (let i = p.start; i < p.start + p.count; i += 3) {
+      if (root(index[i]) !== winner) continue;
+      for (let j = 0; j < 3; j++) {
+        const id = index[i + j];
+        kept.push(id);
+        box.expandByPoint(a.fromArray(points, id * 3));
+      }
+    }
+    p.start = start;
+    p.count = kept.length - start;
+  }
+  const size = box.getSize(new T.Vector3());
+  if (largest < total * 0.45 || size.x * size.y < 0.75 || largest < 1) return { photo: true };
+  const center = box.getCenter(new T.Vector3());
+  center.z = box.min.z + size.z * 0.39;
+  const zoom = Math.min(
+    6.6 / Math.hypot(size.x, size.y),
+    4.9 / (size.z + Math.max(size.x, size.y) * 0.48),
+  );
+  return { center, zoom, turn: 0.29, indices: new Uint32Array(kept), box };
+}
+
+// A soft, local bed of reflected light follows the actual floor silhouette.
+// It bridges small holes but fades completely at the outer boundary.
+function footprint(scan, points) {
+  const map = document.createElement("canvas");
+  map.width = map.height = 192;
+  const ctx = map.getContext("2d"),
+    { indices, box, center } = scan;
+  const span = Math.max(box.max.x - box.min.x, box.max.y - box.min.y) * 1.5;
+  ctx.translate(96, 96);
+  ctx.scale(192 / span, -192 / span);
+  ctx.translate(-center.x, -center.y);
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = indices[i] * 3,
+      b = indices[i + 1] * 3,
+      c = indices[i + 2] * 3;
+    if (points[a + 2] > box.min.z + 0.13) continue;
+    ctx.beginPath();
+    ctx.moveTo(points[a], points[a + 1]);
+    ctx.lineTo(points[b], points[b + 1]);
+    ctx.lineTo(points[c], points[c + 1]);
+    ctx.fill();
+  }
+  const mask = new T.CanvasTexture(map);
+  const plane = new T.Mesh(
+    new T.PlaneGeometry(span, span),
+    new T.ShaderMaterial({
+      uniforms: { mask: { value: mask } },
+      transparent: true,
+      depthWrite: false,
+      vertexShader: `varying vec2 st;void main(){st=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+      fragmentShader: `varying vec2 st;uniform sampler2D mask;void main(){
+ float broad=textureLod(mask,st,4.).a;
+ float near=textureLod(mask,st,3.).a;
+ gl_FragColor=vec4(vec3(.012)+vec3(.35,.305,.25)*smoothstep(.12,.62,near),smoothstep(.0,.56,broad)*.89);
+ }`,
+    }),
+  );
+  plane.position.set(center.x, center.y, box.min.z - 0.045);
+  return plane;
+}
+
 async function loadModel(key) {
   const response = await fetch("./models/" + key + ".glb");
   if (!response.ok) throw Error(key);
@@ -60,9 +177,12 @@ async function loadModel(key) {
     "uv",
     new T.InterleavedBufferAttribute(new T.InterleavedBuffer(raw, 6), 2, 4, true),
   );
-  const index = new Uint32Array(decode(idx));
+  let index = new Uint32Array(decode(idx));
+  const { parts, scan } = gltf.meshes[0].extras;
+  const framing = scan ? inspectScan(points, index, parts) : null;
+  if (framing?.indices) index = framing.indices;
   geo.setIndex(new T.BufferAttribute(index, 1));
-  const { parts } = gltf.meshes[0].extras;
+
   const wall = new Uint8Array(raw.length / 6);
   for (const p of parts)
     if (["shell", "pane", "art", "door"].includes(p.name)) {
@@ -74,21 +194,55 @@ async function loadModel(key) {
   texture.flipY = false;
   texture.anisotropy = 4;
   texture.needsUpdate = true;
+  if (framing?.photo) {
+    const photo = new T.Mesh(
+      new T.PlaneGeometry(5.7, 4.2),
+      new T.ShaderMaterial({
+        uniforms: { picture: { value: texture } },
+        vertexShader: `varying vec2 st;void main(){st=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+        fragmentShader: `varying vec2 st;uniform sampler2D picture;void main(){
+ vec2 edge=abs(st-.5)*vec2(1.36,1.);
+ if(length(max(edge-vec2(.61,.43),0.))>.07)discard;
+ gl_FragColor=texture2D(picture,vec2(.5+.78*(st.x-.5),.56-.88*(st.y-.5)));
+ }`,
+      }),
+    );
+    photo.position.copy(focus);
+    photo.userData = { key, photo: true };
+    return photo;
+  }
+  if (framing) fitScan(framing, points);
+  const pigments = new Float32Array(wall.length * 3);
+  const finishes = {
+    floor: [0.49, 0.37, 0.27],
+    desktop: [0.72, 0.49, 0.29],
+    iron: [0.14, 0.16, 0.18],
+    keys: [0.62, 0.63, 0.61],
+    paper: [0.88, 0.83, 0.72],
+    folder: [0.34, 0.51, 0.52],
+    display: [0.16, 0.29, 0.33],
+  };
+  for (const p of parts)
+    if (finishes[p.name])
+      for (let i = p.start; i < p.start + p.count; i++)
+        pigments.set(finishes[p.name], index[i] * 3);
+  geo.setAttribute("pigment", new T.BufferAttribute(pigments, 3));
   const material = new T.ShaderMaterial({
     side: T.DoubleSide,
     uniforms: {
+      rough: { value: scan ? 1 : 0 },
       sweep: { value: 0 },
       mini: { value: 0 },
       picture: { value: texture },
       cut: { value: new T.Vector2(4, 4) },
     },
-    vertexShader: `attribute float wall,chosen;varying float lift;
+    vertexShader: `attribute vec3 pigment;varying vec3 tint;attribute float wall,chosen;varying float lift;
 varying vec3 point; varying vec2 st; varying float surface;
 void main(){
-point=position;st=uv;surface=wall;lift=chosen;
+tint=pigment;point=position;st=uv;surface=wall;lift=chosen;
 gl_Position=projectionMatrix*modelViewMatrix*vec4(point,1.);
 }`,
-    fragmentShader: `varying float lift;uniform sampler2D picture;uniform float sweep,mini;
+    fragmentShader: `varying float lift;uniform sampler2D picture;uniform float sweep,mini,rough;varying vec3 tint;
 uniform vec2 cut;
 varying vec3 point; varying vec2 st; varying float surface;
 void main(){
@@ -99,6 +253,26 @@ if(surface>.5){
  if(point.z>h)discard;
 }
 vec3 color=texture2D(picture,st).rgb;
+if(rough>.5){
+ float haze=sin(dot(point,vec3(3.4,-2.4,3.6)))+.5*cos(point.y*5.+point.x*2.+point.z);
+ color=mix(color,textureLod(picture,st,3.3).rgb,.77*smoothstep(.36,1.2,haze));
+ float l=dot(color,vec3(.24,.65,.11));color=mix(color,vec3(l),.42)*vec3(.95,1.,1.06);
+ if(point.x<.03&&color.r>1.2*color.b)color=vec3(.53,.68,.7)*l*1.43;
+ if(tint.r>0.){
+ vec3 N=normalize(cross(dFdx(point),dFdy(point)));
+ color=tint*(.71+.26*abs(N.z)+.09*abs(N.x));
+ if(tint.r>.71&&tint.r<.75)color+=.015*sin(point.x*122.+sin(point.y*4.));
+ if(tint.r>.48&&tint.r<.50){
+ float row=floor(point.y*7.);float seam=min(fract(point.y*7.),fract(point.x*.68+row*.33));
+ float grain=sin(173.*point.y+sin(5.*point.x+row))+sin(point.y*76.+sin(point.x*3.));
+ color+=.021*grain+.042*sin(row*41.+floor(point.x*.68+row*.33))-.058*(1.-smoothstep(.0,.02,seam));
+ color*=.78+.33*smoothstep(.05,1.6,point.x);
+ color*=1.-.38*exp(-1.6*pow(length((point.xy-vec2(1.77,2.26))*vec2(1.3,.84)),2.));
+ }
+ if(tint.r>.6&&tint.r<.64&&N.z>.75)color*=.47+.39*smoothstep(0.,.16,min(fract(point.y*22.),fract(point.x*25.)));
+ if(tint.g>.28&&tint.g<.30)color+=vec3(.16,.25,.33)*smoothstep(1.,1.53,point.z)+.2*step(1.25+.12*sin(point.y*8.)+.04*cos(point.y*19.),point.z);
+ }
+}
 color=(color-.36)*1.065+.376;
 if(h<2.7 && point.z>.012)color=mix(vec3(.18),vec3(.76),smoothstep(h-.028,h-.01,point.z));
 if(sweep>0.){
@@ -115,11 +289,12 @@ gl_FragColor=vec4(color+lift*.23,1.);
 }`,
   });
   const mesh = new T.Mesh(geo, material);
-  mesh.userData = { parts, key };
+  mesh.userData = { parts, key, framing, ground: framing ? footprint(framing, points) : null };
   return mesh;
 }
 
 // Feather the footprint in world space so the contact shadow turns with the floor.
+
 const shadow = new T.Mesh(
   new T.PlaneGeometry(10, 10),
   new T.ShaderMaterial({
@@ -132,17 +307,26 @@ gl_FragColor=vec4(0.,0.,0.,.68*exp(-d*d*3.)+.24*exp(-d*d*16.));}`,
   }),
 );
 shadow.position.set(2.5, 2.3, -0.145);
-function pose(view, box) {
-  const { pitch, yaw, zoom } = view;
+function pose(view, box, framing) {
+  const target = framing?.center ?? focus;
+  const { pitch, zoom } = view;
+  const yaw = view.yaw + (framing?.turn ?? 0);
   const r = 12;
   camera.position
     .set(Math.sin(yaw) * Math.cos(pitch), -Math.cos(yaw) * Math.cos(pitch), Math.sin(pitch))
     .multiplyScalar(r)
-    .add(focus);
-  camera.lookAt(focus);
-  camera.zoom = zoom;
+    .add(target);
+  camera.lookAt(target);
+  camera.zoom = zoom * (framing?.zoom ?? 1);
   camera.fov = 34;
-  camera.setViewOffset(box.w, box.h, box.w / 2 - box.x, box.h / 2 - box.y, width, height);
+  camera.setViewOffset(
+    box.w,
+    box.h,
+    box.w / 2 - box.x - (framing?.offset?.x ?? 0) * box.w,
+    box.h / 2 - box.y - (framing?.offset?.y ?? 0) * box.h,
+    width,
+    height,
+  );
 }
 const phone = matchMedia("(max-width:699px), (max-height:500px) and (max-width:950px)");
 let camerasShown = true;
@@ -164,8 +348,13 @@ function stage() {
   return { w: s, h: s, x: w * 0.512, y: top + space * 0.45 };
 }
 function renderRoom(model, view, box) {
-  pose(view, box);
-  renderer.render(shadow, camera);
+  pose(view, box, model.userData.framing);
+  if (model.userData.photo) {
+    model.quaternion.copy(camera.quaternion);
+    renderer.render(model, camera);
+    return;
+  }
+  renderer.render(model.userData.ground ?? shadow, camera);
   const cut = model.material.uniforms.cut.value;
   const x = !walls || camera.position.x < 0 ? 0.08 : 4,
     y = !walls || camera.position.y > 4.6 ? 0.08 : 4;
@@ -193,7 +382,10 @@ function draw(time) {
     return;
   }
   if (!room) return;
-  if (capturing) drawScan(time);
+  if (capturing && room.userData.photo) {
+    renderRoom(room, natural, stage());
+    invalidate();
+  } else if (capturing) drawScan(time);
   else if (simulation) drawSimulation(time);
   else drawPlace(time);
   document.body.dataset.ready = "true";
@@ -419,6 +611,11 @@ function leaders() {
   });
 }
 function drawPlace() {
+  document.body.classList.toggle("photo", !!room.userData.photo);
+  if (room.userData.photo) {
+    renderRoom(room, natural, stage());
+    return;
+  }
   paintTiles();
   const dest = activeCam >= 0 ? 1 : 0;
   flight += clamp(dest - flight, -delta / 360, delta / 360);
@@ -458,6 +655,7 @@ function moved() {
 }
 function openCamera(i) {
   if (i < 0 && location.hash === "#camera") setHash("place");
+  if (room?.userData.photo && i >= 0) return;
   if (i >= 0) flightCam = i;
   activeCam = i;
   document.body.classList.toggle("viewing", i >= 0);
@@ -684,7 +882,6 @@ const catalog = [
     "lumberyard",
     "substation",
     "recovery",
-    "living",
   ].map((id, i) => ({
     id,
     model: id + "-dec",
@@ -699,12 +896,12 @@ const catalog = [
       "Lumberyard",
       "Substation",
       "Recovery centre",
-      "Studio",
     ][i],
     status: ["Building 60%", "2 days ago", "Live", "3 days ago"][i % 4],
   })),
 ];
-let places = catalog.slice(0, 3),
+catalog.splice(1, 0, { name: "Office", model: "office-now", id: "office", status: "2 days ago" });
+let places = catalog.slice(0, 4),
   gallery = false,
   scrollTop = 0,
   transition;
@@ -846,13 +1043,13 @@ function route() {
   transition = null;
   document.body.className = "";
   if (["places", "one", "twelve", "empty"].includes(name)) {
-    places = catalog.slice(0, { one: 1, twelve: 12, empty: 0 }[name] ?? 3);
+    places = catalog.slice(0, { one: 1, twelve: 12, empty: 0 }[name] ?? 4);
     scrollTop = 0;
     showPlaces();
     return;
   }
   gallery = false;
-  current = catalog.find((p) => name === "place-" + p.model) || catalog[0];
+  current = catalog.find((p) => name === "place-" + p.model || name === p.id) || catalog[0];
   if (!places.includes(current)) places.push(current);
   canvas.tabIndex = 0;
   scrub = name === "past" ? 0.44 : 1;
@@ -1126,7 +1323,7 @@ async function simulate() {
  ${button("centre", "Centre", "centre", "glass centre")}
  <div class="sim-actions glass">${mesh ? button("undo", "Undo", "undo") + button("save", "Save", "", "primary") : button("build-model", "Build model", "", "primary")}</div>`;
   $(".centre").hidden = !changed;
-  if (!mesh) {
+  if (!mesh || mesh.userData.photo) {
     document.body.classList.add("no-model");
     invalidate();
     return;
@@ -1589,3 +1786,21 @@ function emptyState() {
 }
 window.onhashchange = route;
 route();
+// Project only retained triangles for the starting frame. Freeze that fit for
+// subsequent orbit gestures, otherwise the scan would breathe as it turns.
+function fitScan(scan, points) {
+  pose(natural, { w: height, h: height, x: width / 2, y: height / 2 }, scan);
+  camera.updateMatrixWorld();
+  const clip = new T.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  const extents = new T.Box2(),
+    v = new T.Vector3();
+  for (const i of scan.indices) {
+    v.fromArray(points, 3 * i).applyMatrix4(clip);
+    extents.expandByPoint(new T.Vector2((v.x * width) / height, v.y));
+  }
+  const size = extents.getSize(new T.Vector2()),
+    mid = extents.getCenter(new T.Vector2());
+  const fit = Math.min(1.89 / size.x, 1.49 / size.y);
+  scan.zoom *= fit;
+  scan.offset = { x: (-mid.x * fit) / 2, y: (mid.y * fit) / 2 + 0.04 };
+}
