@@ -12,6 +12,7 @@ import io
 import itertools
 import struct
 from datetime import datetime
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 import numpy as np
@@ -25,6 +26,9 @@ from app.schemas.scene_library import ObjectInstance
 from app.services import blob_store
 from app.services.errors import ConflictError
 from app.services.relocalize import Array, apply, matrix, pose_of
+
+if TYPE_CHECKING:
+    from app.api.v1.scenes import Prefetched
 
 
 def rebase_tile(blob: bytes, transform: Array) -> bytes:
@@ -97,7 +101,7 @@ def overlaps(a: s.ElementCreate, b: s.ElementCreate) -> bool:
 
 
 def transfer_instance(
-    db: Session, source: UUID, dest: UUID, item: s.ElementCreate, transform: Array
+    db: Session, source: UUID, dest: UUID, item: s.ElementCreate, transform: Array | None
 ) -> None:
     _, _, v, key = item.evidence_refs[0].split("/")
     original = db.get(LibraryEntry, (source, "instances", key, int(v)))
@@ -136,8 +140,9 @@ def transfer_instance(
     instance.version = (previous or 0) + 1
     instance.bounds = item.bounds
     instance.pose = item.pose
-    for part in instance.parts:
-        part.pose = pose_of(transform @ matrix(part.pose))
+    if transform is not None:
+        for part in instance.parts:
+            part.pose = pose_of(transform @ matrix(part.pose))
     for evidence, ref in zip(instance.evidence, item.evidence_refs[1:], strict=False):
         evidence.frame = ref
     db.add(
@@ -158,31 +163,34 @@ def rebase(
     dest: UUID,
     device: UUID,
     replacement: UUID,
-    transform: Array,
+    transform: Array | None,
     row: s.ElementRead,
     existing: list[s.ElementRead],
 ) -> s.RevisionCreate:
     item = s.ElementCreate.model_validate(
         row.model_dump(exclude={"created_at", "version", "superseded_at"})
     )
-    corners = apply(
-        transform,
-        np.array(list(itertools.product(*zip(item.bounds[:3], item.bounds[3:], strict=True)))),
-    )
-    item.bounds = [*corners.min(0), *corners.max(0)]
+    # None means replay this revision exactly, including noncanonical quaternions
+    # and the original compressed bytes of a quantised splat.
+    if transform is not None:
+        corners = apply(
+            transform,
+            np.array(list(itertools.product(*zip(item.bounds[:3], item.bounds[3:], strict=True)))),
+        )
+        item.bounds = [*corners.min(0), *corners.max(0)]
+        for part in item.parts or []:
+            part.pose = pose_of(transform @ matrix(part.pose))
+        if item.class_name != "spz":
+            item.pose = pose_of(transform @ matrix(item.pose))
     item.id = item.id.replace(str(device), str(replacement))
     item.evidence_refs = [ref.replace(str(device), str(replacement)) for ref in item.evidence_refs]
-    for part in item.parts or []:
-        part.pose = pose_of(transform @ matrix(part.pose))
     blob = None
-    if item.class_name != "spz":
-        item.pose = pose_of(transform @ matrix(item.pose))
     if item.layer in ("photo", "mesh"):
         preview = db.get(ScenePreview, (source, row.version))
         if preview is None:
             raise ConflictError("Missing preview")
         content = blob_store.read(preview)
-        if item.class_name == "spz":
+        if item.class_name == "spz" and transform is not None:
             content = rebase_tile(content, transform)
         blob = base64.b64encode(content).decode()
     elif mesh_level(item):
@@ -216,15 +224,17 @@ def append_rebased(
     write: s.RevisionCreate,
     row: s.ElementRead,
     now: datetime,
+    *,
+    known: "Prefetched | None" = None,
 ) -> Revision:
     """Append a `rebase` write; a mesh level also gets its GLB at the new version."""
     from app.api.v1.scenes import append
 
     element = write.element
     if element is None or not mesh_level(element):
-        return append(db, dest, write, now)
+        return append(db, dest, write, now, known=known)
     element.url = preview_url(dest.id, dest.version + 1)
-    revision = append(db, dest, write, now)
+    revision = append(db, dest, write, now, known=known)
     original = db.get(ScenePreview, (source, row.version))
     if original is None:
         raise ConflictError("Missing mesh level")

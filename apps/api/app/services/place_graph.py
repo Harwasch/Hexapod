@@ -706,33 +706,203 @@ def plan(db: Session, place: UUID, scans: list[SceneScan]) -> Plan:
 # --- writing moves ---------------------------------------------------------------------
 
 
-def move_elements(db: Session, head: Scene, scan: SceneScan, delta: Array, now: datetime) -> int:
-    """Rigidly move a scan's own elements by `delta` (place frame), as new revisions.
+def _same_pose(a: Array, b: Array) -> bool:
+    # Match the identity precision of worker/photo.py. This is only for floating
+    # point round trips, far below the 2 mm threshold for a visible move.
+    return bool(np.allclose(a, b, rtol=0, atol=1e-9))
 
-    History keeps the old ones: a viewer at an earlier time sees the earlier placement.
-    A fused place tile with this scan's evidence cannot be split, so it is withdrawn for
-    build-up to re-fit, as a move between places does.
+
+def _fused_tile(
+    db: Session,
+    head: Scene,
+    sensor: UUID,
+    now: datetime,
+    rows: list[s.ElementRead],
+    changed: dict[int, tuple[int, list[float]]],
+    history: dict[str, Any],
+) -> None:
+    """Withdraw mixed splats. Follow every input revision until all cameras return.
+
+    A replacement tile, missing input or edit breaks the chain. Only placement
+    writes advance the expected versions. Several scans can move in one batch.
     """
     from app.api.v1.scenes import append
+    from app.models.scene import Element
+
+    key = "tile:place"
+    current = {r.id: r for r in rows if r.id.startswith("kf:")}
+    tile = next((r for r in rows if r.id == key), None)
+    if tile is not None:
+        refs = [ref for ref in tile.evidence_refs if ref.startswith("kf:")]
+        if not any(ref.startswith(f"kf:{sensor}:") for ref in refs):
+            return
+        removed = append(db, head, s.RevisionCreate(op="remove", id=key), now)
+        if any(ref not in current for ref in refs):
+            return
+        version = tile.version
+        withdrawn = removed.version
+        inputs = {ref: (current[ref].version, current[ref].pose) for ref in refs}
+    else:
+        latest = db.scalar(
+            select(Revision)
+            .where(
+                Revision.scene_id == head.id,
+                Revision.element_id == key,
+                Revision.effective_at <= now,
+            )
+            .order_by(Revision.effective_at.desc(), Revision.version.desc())
+            .limit(1)
+        )
+        if latest is None or latest.op != "remove":
+            return
+        field = ScenePlacement.before["_fused"]
+        saved = db.scalar(
+            select(field)
+            .where(
+                ScenePlacement.scene_id == head.id,
+                field["withdrawn"].as_integer() == latest.version,
+            )
+            .order_by(field["through"].as_integer().desc())
+            .limit(1)
+        )
+        if not saved:
+            return
+        version, withdrawn, inputs = saved["version"], latest.version, saved["inputs"]
+        if any(k not in current or current[k].version != v for k, (v, _) in inputs.items()):
+            return
+    if not any(v in changed for v, _ in inputs.values()):
+        return
+    pending = False
+    for k, (v, original) in inputs.items():
+        new, pose = changed.get(v, (v, current[k].pose))
+        inputs[k] = (new, original)
+        if not _same_pose(matrix(pose), matrix(original)):
+            pending = True
+    if pending:
+        history["_fused"] = {
+            "version": version,
+            "withdrawn": withdrawn,
+            "inputs": inputs,
+            "through": head.version,
+        }
+        return
+    source = db.get(Element, (head.id, key, version))
+    preview = db.get(ScenePreview, (head.id, version))
+    if source and preview:
+        item = s.ElementCreate.model_validate(source.data)
+        revision = append(
+            db, head, s.RevisionCreate(op="upsert", element=item, expected_version=0), now
+        )
+        blob_store.copy_preview(db, preview, head.id, revision.version)
+
+
+def move_elements(
+    db: Session,
+    head: Scene,
+    scan: SceneScan,
+    delta: Array,
+    now: datetime,
+    *,
+    history: dict[str, Any] | None = None,
+) -> int:
+    """Build each revision from its last independent edit and the total motion since."""
+    from app.api.v1.scenes import Prefetched, publishers_of, refused_publishers
+    from app.models.scene import Element
+    from app.services.place_transfer import mesh_level
 
     assert scan.sensor_id is not None
     sensor = scan.sensor_id
-    count = 0
-    for row in visible_elements(db, head.id, now, now, include_unregistered=True):
-        if row.id == "tile:place" and any(
-            ref.startswith(f"kf:{sensor}:") for ref in row.evidence_refs
-        ):
-            append(db, head, s.RevisionCreate(op="remove", id=row.id), now)
-            continue
-        if not belongs(row, sensor):
-            continue
-        write = rebase(db, head.id, head.id, sensor, sensor, delta, row, [])
+    rows = visible_elements(db, head.id, now, now, include_unregistered=True)
+    mine = [r for r in rows if r.id != "tile:place" and belongs(r, sensor)]
+    # The latest geometric move includes undos. Metadata-only batches don't
+    # break the chain. An intervening edit or a pre-fix version has no pointer.
+    field = ScenePlacement.before["_origins"]
+    roots = (
+        db.scalar(
+            select(field)
+            .where(
+                ScenePlacement.scene_id == head.id,
+                ScenePlacement.scan_id == scan.id,
+                field.is_not(None),
+            )
+            .order_by(ScenePlacement.before["_through"].as_integer().desc())
+            .limit(1)
+        )
+        or {}
+    )
+    versions = [roots[str(r.version)][0] for r in mine if str(r.version) in roots]
+    originals = (
+        {
+            e.version: e
+            for e in db.scalars(
+                select(Element).where(Element.scene_id == head.id, Element.version.in_(versions))
+            )
+        }
+        if versions
+        else {}
+    )
+    # These versions are already current under the place lock. Check publisher
+    # eligibility once for the batch, just as the scene batch endpoint does.
+    publishers = {key for r in mine for key in publishers_of(r.id, r)}
+    known = Prefetched(
+        {r.id: (r.version, "upsert") for r in mine}, refused_publishers(db, head.id, publishers)
+    )
+    # Library and part tiles can also carry optional previews.
+    optional = [
+        roots.get(str(r.version), (r.version,))[0]
+        for r in mine
+        if r.layer not in ("photo", "mesh") and not mesh_level(r)
+    ]
+    extra = (
+        set(
+            db.scalars(
+                select(ScenePreview.version).where(
+                    ScenePreview.scene_id == head.id, ScenePreview.version.in_(optional)
+                )
+            )
+        )
+        if optional
+        else set()
+    )
+    target = delta @ matrix(scan.pose)
+    saved = history if history is not None else {}
+    origins: dict[str, Any] = {}
+    changed = {}
+    transforms: dict[tuple[float, ...], Array | None] = {}
+    for row in mine:
+        source = row
+        total: Array | None = delta
+        version, pose = roots.get(str(row.version), (row.version, scan.pose))
+        e = originals.get(version)
+        if e is None or e.id != row.id:
+            # Its own original, or the original is gone. Never block a move for that.
+            version, pose = row.version, scan.pose
+        else:
+            source = s.ElementRead(
+                **e.data, version=version, created_at=e.created_at, superseded_at=None
+            )
+            key = tuple(pose)
+            if key not in transforms:
+                origin = matrix(pose)
+                transforms[key] = (
+                    None if _same_pose(target, origin) else target @ np.linalg.inv(origin)
+                )
+            total = transforms[key]
+        write = rebase(db, head.id, head.id, sensor, sensor, total, source, [])
         write.effective_at = now
-        if write.preview_base64 is not None:
-            write.expected_version = row.version
-        append_rebased(db, head.id, head, write, row, now)
-        count += 1
-    return count
+        write.expected_version = row.version
+        revision = append_rebased(db, head.id, head, write, source, now, known=known)
+        if version in extra:
+            preview = db.get(ScenePreview, (head.id, version))
+            if preview:
+                blob_store.copy_preview(db, preview, head.id, revision.version)
+        origins[str(revision.version)] = (version, pose)
+        if row.class_name == "keyframe" and write.element:
+            changed[row.version] = (revision.version, write.element.pose)
+    saved["_origins"] = origins
+    saved["_through"] = head.version
+    _fused_tile(db, head, sensor, now, rows, changed, saved)
+    return len(mine)
 
 
 def commit(
@@ -761,9 +931,20 @@ def commit(
             # A recording phone multiplies its grant into every pose it streams.
             raise ConflictError("Scan still recording")
         count = 0
+        history = before.json()
+        pose = list(scan.pose) if _same_pose(before.pose, target.pose) else pose_of(target.pose)
         if shifted:
-            count = move_elements(db, head, scan, target.pose @ np.linalg.inv(before.pose), now)
-        scan.pose = pose_of(target.pose)
+            count = move_elements(
+                db, head, scan, target.pose @ np.linalg.inv(before.pose), now, history=history
+            )
+            # Copy the original scan pose too. Even the sign of a quaternion
+            # can change on a round trip through a rotation matrix.
+            origins = dict.fromkeys(tuple(p) for _, p in history["_origins"].values())
+            for original in origins:
+                if _same_pose(target.pose, matrix(list(original))):
+                    pose = list(original)
+                    break
+        scan.pose = pose
         scan.scene_group = target.group
         scan.placement = target.placement  # type: ignore[assignment]
         scan.uncertainty_m = target.uncertainty_m
@@ -775,7 +956,7 @@ def commit(
                 batch_id=batch,
                 scan_id=key,
                 reason=reason,
-                before=before.json(),
+                before=history,
                 after=target.json(),
                 created_at=now,
             )
