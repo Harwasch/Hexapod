@@ -26,3 +26,23 @@ Needed before a flight by itself leaves a roof. Same rule: a person beside it, o
 | `slope`    | Land on measured slopes and refuse the ones that are too steep                        | No tip-over, every refusal clear                             |
 | `wires`    | A slack rope between two poles, several colours and backgrounds, flown by hand nearby | Written down at what distance each is seen, or that it isn't |
 | `sections` | Two launch spots, one scan                                                            | The two parts line up within 20 cm                           |
+
+## Required evidence for `link-loss`
+
+Repeat independently during climb, translation, protected hover and landing confirmation. Test
+backgrounding with the phone's bounded execution time exhausted, suspension before a send completes,
+forced process death, radio silence, network change and restart. Record the last submitted stick,
+peak drift, time to neutral, time to touchdown and any need for intervention. Test recovery with
+the original aircraft and refusal of a second aircraft. Require a safe autonomous stop and touchdown
+even when the phone never runs again. A running three-second watchdog provides no such guarantee.
+The phone must request bounded background time immediately for Stop and recovery.
+
+The connected socket, checksums, sequence history, service identifier and exclusive local owner
+cannot authenticate a peer or exclude a second controller. A peer able to impersonate the aircraft
+can forge consistent fresh reports, including sustained false touchdown. Verify aircraft identity,
+exclusive control, replay resistance and safe behavior under conflicting valid reports independently
+before crediting this key. Leave the key absent if trust or firmware behavior cannot be established.
+
+For `sticks`, record conservative braking and maximum take-off excursion in addition to full-scale
+speeds. For `land`, distinguish ordinary acceptance, a current confirmation request and a protected
+hover. Verify that obstruction beneath the entire footprint prevents an unattended override.

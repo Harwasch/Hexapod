@@ -80,6 +80,13 @@ public struct PoseEstimate: Sendable, Equatable {
   public var error: Double
   /// 0...1. Speed scales with it; it must fall before the pose goes wrong, not after.
   public var confidence: Double
+  /// Shared lock gate. Callers also check receipt age against their own clock.
+  public var usableLock: Bool {
+    guard state == .locked, confidence > 0.5, confidence <= 1, (0...0.3).contains(error),
+      time.isFinite, let body else { return false }
+    let p = body.position, q = body.rotation
+    return p.x.isFinite && p.y.isFinite && p.z.isFinite && abs((q * q).sum() - 1) <= 1e-5
+  }
   public init(time: Double, state: State, body: Pose? = nil, camera: Pose? = nil,
     velocity: SIMD3<Double>? = nil, error: Double = .infinity, confidence: Double = 0)
   {
@@ -95,8 +102,25 @@ public protocol DroneTracking: Sendable {
   func takeDepth() async -> DepthView?
 }
 
+/// Clear means the entire shaft was seen empty down to flat support across the footprint.
+/// Height is world Y and seenAt is the oldest observation supporting the answer.
+public enum LandingShaft: Sendable, Equatable {
+  case unknown, blocked, clear(surfaceHeight: Double, seenAt: Double)
+}
+
+public extension FreeSpace {
+  func landingShaft(at position: SIMD3<Double>, halfExtents: SIMD3<Double>) -> LandingShaft { .unknown }
+  func nearestLandingSpot(from position: SIMD3<Double>, halfExtents: SIMD3<Double>) -> SIMD3<Double>? { nil }
+  var ceiling: Double? { nil }
+}
+
 /// Only space that has been seen empty counts. Unknown, solid and outside the limits are all closed.
 public protocol FreeSpace: Sendable {
+  func landingShaft(at position: SIMD3<Double>, halfExtents: SIMD3<Double>) -> LandingShaft
+  /// Nearest candidate airframe centre at current height. Guard independently checks travel and shaft.
+  func nearestLandingSpot(from position: SIMD3<Double>, halfExtents: SIMD3<Double>) -> SIMD3<Double>?
+  /// World Y of the independent flight limit.
+  var ceiling: Double? { get }
   /// Metres the airframe's box can travel from `start` along the unit `direction`, up to `limit`.
   /// Zero when it does not fit where it is.
   func freeTravel(from start: SIMD3<Double>, along direction: SIMD3<Double>,
@@ -130,7 +154,16 @@ public struct ScanProgress: Sendable, Equatable, Codable {
   }
 }
 
+public enum ReturnBudget: Sendable, Equatable {
+  case noKnownWayHome, seconds(Double)
+}
+
+public extension DroneExploring {
+  func returnBudget() async -> ReturnBudget { .noKnownWayHome }
+}
+
 public protocol DroneExploring: Sendable {
+  func returnBudget() async -> ReturnBudget
   /// `resume` is what `saved()` gave when the last battery ended.
   func begin(scan: SpinScan, space: ScanSpace, profile: DroneProfile, resume: Data?) async throws
   func observe(_ depth: DepthView) async
