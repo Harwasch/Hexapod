@@ -706,8 +706,8 @@ apps to stop naturally, wakes them once as the app does, starts the scan at once
 ### Cost and rollback
 
 For planning, allow approximately $2/month for one dedicated IPv4, $10–15/month
-for the `shared-cpu-2x` room with 2 GB and $20–30/month for the
-`shared-cpu-4x` supervisor with 4 GB if they ran around the clock; with idle
+for the `shared-cpu-2x` room with 2 GB and about $54/month for each
+`performance-1x` builder with 4 GB if they ran around the clock; with idle
 stop they bill only while scanning, observing or within the idle windows above
 (not yet measured). These are budget assumptions.
 Confirm current regional prices before dispatch. Add inter-region media

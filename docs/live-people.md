@@ -151,7 +151,7 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=1 MALLOC_ARENA_M
   heavy taskset -c 0-3 .venv/bin/python -m sim.people_bench nano 720 2
 ```
 
-The scene-services VM is shared-cpu-4x with 4 GB. The comparison at four
+The scene-services VM was shared-cpu-4x with 4 GB when this was measured (performance-1x since 2026-12-30). The comparison at four
 threads also covers its vCPU count. Each run pins four cores, caps process
 address spaces at 2,048 + 3 × 640 MiB, starts the buildup, refinement and
 vision loops with local room/API stand-ins, and cycles three rendered views.
