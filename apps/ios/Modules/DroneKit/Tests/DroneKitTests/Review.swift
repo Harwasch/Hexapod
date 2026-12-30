@@ -3,6 +3,7 @@ import Testing
 
 @Test func reviewBlindDescent() {
   var f = Fixture()
+  f.prime()
   f.space.distance = 0
   #expect(f.step(0,.stop).sticks == .neutral)
   for i in 1...2 { _ = f.step(Double(i)) }
@@ -10,6 +11,7 @@ import Testing
 }
 @Test func reviewJumpHeading() {
   var f = Fixture()
+  f.prime()
   f.telemetry.attitude = .zero
   #expect(f.step(1).sticks.forward > 0)
   f.pose.body?.rotation = SIMD4(0,1,0,0)
@@ -17,6 +19,7 @@ import Testing
 }
 @Test func reviewFrozenBattery() {
   var f = Fixture()
+  f.prime(launch: false)
   f.telemetry = Telemetry(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero)
   #expect(f.step(0,.takeOff).action == .takeOff)
   f.telemetry.flight = .flying
@@ -28,6 +31,7 @@ import Testing
 }
 @Test func reviewBlockedReturn() {
   var f = Fixture()
+  f.prime()
   f.space.distance = 0
   f.telemetry.batteryPercent = 25
   f.budget = 40
@@ -38,10 +42,12 @@ import Testing
   var profile = testProfile
   profile.fullStick = .init(right: 2, up: 1, forward: 2, turn: 1, braking: 0.6, takeOffExcursion: 1.2)
   var f = Fixture(core: .init(profile: profile))
+  f.prime()
   #expect(f.step(1).sticks.forward * 2 <= 0.5)
 }
 @Test func reviewAltitude() {
   var f = Fixture()
+  f.prime()
   f.telemetry.height = 0
   _ = f.step(0)
   f.telemetry.height = 2.1
@@ -50,6 +56,7 @@ import Testing
 }
 @Test func reviewDelayedGround() {
   var f = Fixture()
+  f.prime()
   _ = f.step(0)
   f.telemetry = Telemetry(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero)
   #expect(!f.step(0.05).landed)
@@ -70,6 +77,7 @@ import Testing
 }
 @Test func reviewStaleWhileTurning() {
   var f = Fixture()
+  f.prime()
   f.wish.velocity = SIMD3(0,0,-0.42)
   f.wish.turn = 1
   _ = f.step(0)
@@ -166,12 +174,14 @@ import Testing
 }
 @Test func reviewOccludedLanding() {
   var f = Fixture()
+  f.prime()
   f.wish = .init(phase:.land)
   f.space.distance = 0
   #expect(f.step(1).action != .land)
 }
 @Test func reviewLateStop() {
   var f = Fixture()
+  f.prime(launch: false)
   f.telemetry = Telemetry(receivedAt:0,flight:.grounded,motorsOn:false,batteryPercent:90,height:0,velocity:.zero)
   #expect(f.step(0,.takeOff).action == .takeOff)
   #expect(f.step(0.05,.stop).action == .land)

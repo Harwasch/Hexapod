@@ -123,7 +123,7 @@ func isolatedNeoFlight() async throws {
   try await reports.until { $0.video != nil && $0.telemetry?.flight == .grounded }
   #expect(await reports.links.contains(.confirmOnDrone))
   #expect(await reports.links.contains(.ready))
-  try await Task.sleep(for: .milliseconds(80))
+  try await Task.sleep(for: .milliseconds(600))
   try await pilot.takeOff()
   try await reports.until { $0.tookOff && $0.moved && ($0.telemetry?.gimbalPitch ?? 0) < -0.1 }
   await #expect(throws: DroneFailure.self) { try await aircraft.disconnect() }

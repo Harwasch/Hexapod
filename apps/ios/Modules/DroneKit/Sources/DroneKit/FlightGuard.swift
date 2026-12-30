@@ -42,6 +42,8 @@ public struct FlightGuardCore: Sendable {
   private var lastMotion: Telemetry?
   private var lastPicture = -Double.infinity
   private var lastPose: PoseEstimate?
+  private var lockStart: Double?
+  private var lockSample: PoseEstimate?
   private var launch: SIMD3<Double>?
   private var start: Double?
   private var airborne = false
@@ -83,10 +85,24 @@ public struct FlightGuardCore: Sendable {
       || (confirmed && (airborne || time - (start ?? time) >= 8)))
     let flying = motion && t.flight == .flying && t.motorsOn == true
 
+    if ground && start == nil {
+      if pose.usableLock, fresh(pose.time), fresh(pictureAt), pose.time <= pictureAt,
+        let body = pose.body {
+        if let old = lockSample, let previous = old.body,
+          (0...0.5).contains(pose.time - old.time),
+          (body.position - previous.position).length <= 0.05,
+          abs((body.rotation * previous.rotation).sum()) >= cos(0.05) {
+          // Continue the same stationary lock.
+        } else { lockStart = pose.time }
+        lockSample = pose
+      } else { lockStart = nil; lockSample = nil }
+    }
     if command == .stop { landing = .stopped }
     if landing == nil {
       if command == .land { landing = .operatorLand }
       else if t.flight == .landing || t.landingDemanded || t.batteryCritical || t.landingReason != nil {
+        landing = .aircraft
+      } else if start == nil && (airborne || t.motorsOn == true || t.flight == .takingOff) {
         landing = .aircraft
       } else if !fresh(appAt, 3) || time - appAt >= 3 { landing = .silent }
       else if !Self.eligible(profile) {
@@ -111,7 +127,7 @@ public struct FlightGuardCore: Sendable {
       let battery = t.batteryPercent, (0...100).contains(battery),
       t.height?.isFinite == true, t.velocity?.valid == true, t.attitude?.valid != false,
       t.gimbalPitch?.isFinite != false,
-      pose.state == .locked || pose.state == .weak, (0.15...1).contains(pose.confidence),
+      pose.usableLock,
       (0...0.3).contains(pose.error), pose.velocity?.valid != false,
       let body = pose.body, body.position.valid, body.rotation.unitRotation,
       plausible(pose, body.position), wish.velocity.valid, wish.turn.isFinite,
@@ -181,6 +197,7 @@ public struct FlightGuardCore: Sendable {
       return descend(time, t, down: down, canPush: false)
     }
     if launching {
+      guard let lockStart, pose.time - lockStart >= 0.2 else { return Decision(reason: .locked) }
       start = time
       launch = position
       return Decision(reason: .takingOff, action: .takeOff)
@@ -329,6 +346,11 @@ public actor FlightGuard {
     }
     telemetry.batteryCritical = critical
     telemetry.landingDemanded = demanded
+    if !running && (sample.motorsOn == true || sample.flight == .flying || sample.flight == .landing) {
+      let result = decide(.none)
+      supervise()
+      Task { await apply(result) }
+    }
   }
 
   public func update(wish: FlightWish, pose: PoseEstimate, pictureAt: Double, space: any FreeSpace,
@@ -340,6 +362,9 @@ public actor FlightGuard {
     self.space = space
     self.returnSeconds = returnSeconds
     appAt = ProcessInfo.processInfo.systemUptime
+    if !running && telemetry.flight == .grounded && decision?.landed != true {
+      _ = decide(.none)
+    }
   }
 
   @discardableResult

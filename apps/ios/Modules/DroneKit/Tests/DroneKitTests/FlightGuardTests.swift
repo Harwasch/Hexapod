@@ -23,14 +23,30 @@ struct Fixture {
   var wish = FlightWish(phase: .explore, velocity: SIMD3(0, 0, -5))
   var space = Corridor()
   var budget = 0.0
+  var offset = 0.0
+
+  // Relative test clock starts after the stationary lock and explicit operator launch.
+  mutating func prime(launch: Bool = true) {
+    let original = telemetry
+    telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90,
+      height: 0, velocity: .zero, attitude: .zero)
+    if launch { pose.body?.position.y = -1 }
+    _ = step(0)
+    _ = step(0.25)
+    if launch { #expect(step(0.3, .takeOff).action == .takeOff) }
+    offset = launch ? 1 : 0.4
+    pose.body?.position.y = 0
+    telemetry = original
+  }
   mutating func step(_ now: Double, _ command: FlightGuardCore.OperatorCommand = .none,
     picture: Double? = nil, app: Double? = nil, motion: Double? = nil, at: Double? = nil)
     -> FlightGuardCore.Decision
   {
-    telemetry.receivedAt = motion ?? now
-    pose.time = at ?? now
-    return core.step(now: now, wish: wish, pose: pose, telemetry: telemetry, pictureAt: picture ?? now,
-      space: space, appAt: app ?? now, command: command, returnSeconds: budget)
+    telemetry.receivedAt = (motion ?? now) + offset
+    pose.time = (at ?? now) + offset
+    return core.step(now: now + offset, wish: wish, pose: pose, telemetry: telemetry,
+      pictureAt: (picture ?? now) + offset, space: space, appAt: (app ?? now) + offset,
+      command: command, returnSeconds: budget)
   }
 }
 
@@ -59,6 +75,7 @@ struct Fixture {
 
 @Test func stopWinsAndStaysLatchedUntilTelemetry() {
   var f = Fixture()
+  f.prime()
   f.telemetry.batteryCritical = true
   #expect(f.step(0, .stop).reason == .stopped)
   f.telemetry.batteryCritical = false
@@ -80,6 +97,7 @@ struct Fixture {
 @Test func staleAndHostileInputs() {
   for i in 0..<10 {
     var f = Fixture()
+    f.prime()
     _ = f.step(1)
     switch i {
     case 0: f.pose.confidence = .nan
@@ -102,11 +120,12 @@ struct Fixture {
 
 @Test func speedClearanceAndRotation() {
   var f = Fixture()
+  f.prime()
   #expect(f.step(1).sticks.forward == 0.5)
   let c = 0.5.squareRoot()
   f.pose.body?.rotation = SIMD4(0, c, 0, c)
-  f.pose.confidence = 0.5
-  #expect(abs(f.step(2).sticks.right - 0.25) < 1e-10)
+  f.pose.confidence = 0.6
+  #expect(abs(f.step(2).sticks.right - 0.3) < 1e-10)
   f.space.distance = 0.02
   let slowed = f.step(3).sticks.right
   #expect(slowed > 0 && slowed < 0.06)
@@ -129,6 +148,7 @@ struct Fixture {
   f.space.distance = 1
   #expect(f.step(0, .takeOff).reason == .blocked)
   f.space.distance = 2
+  _ = f.step(0.75)
   #expect(f.step(1, .takeOff).action == .takeOff)
   #expect(f.step(2, .takeOff).action == .none)
   f.telemetry.flight = .takingOff
@@ -142,6 +162,7 @@ struct Fixture {
 
 @Test func diagnosticsCannotAuthorizeContradictoryMotion() {
   var f = Fixture()
+  f.prime()
   _ = f.step(1)
   f.telemetry.flight = .grounded
   f.telemetry.motorsOn = false
@@ -162,6 +183,7 @@ struct Fixture {
   full.turn = 2
   profile.fullStick = full
   var f = Fixture(core: FlightGuardCore(profile: profile, outdoors: true))
+  f.prime()
   f.wish.velocity = SIMD3(3, 4, 0)
   let s = f.step(0).sticks
   #expect(abs(s.right * 2 - 0.9) < 1e-10)
@@ -172,6 +194,7 @@ struct Fixture {
 
 @Test func blockedSpaceCannotStarveAnEmergencyLanding() {
   var f = Fixture()
+  f.prime()
   f.space.distance = 0
   f.telemetry.batteryPercent = 10
   #expect(f.step(0).sticks == .neutral)
@@ -180,6 +203,7 @@ struct Fixture {
 
 @Test func prolongedTakeOffNeverBecomesMotionAuthorization() {
   var f = Fixture()
+  f.prime(launch: false)
   f.telemetry = Telemetry(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 85, height: 0, velocity: .zero)
   #expect(f.step(0, .takeOff).action == .takeOff)
   f.telemetry.flight = .takingOff
@@ -192,6 +216,7 @@ struct Fixture {
 
 @Test func absentMomentumCannotBeAssumedStationary() {
   var f = Fixture()
+  f.prime()
   f.telemetry.velocity = nil
   #expect(f.step(1).sticks == .neutral)
   #expect(f.step(3).action == .land)
@@ -199,6 +224,7 @@ struct Fixture {
 
 @Test func steadyDescentDoesNotNeedMoreLandCommands() {
   var f = Fixture()
+  f.prime()
   #expect(f.step(0, .land).action == .land)
   f.telemetry.flight = .landing
   for i in 1...4 {
@@ -218,6 +244,7 @@ struct Fixture {
   var f = Fixture(core: .init(profile: p))
   f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero)
   f.space.distance = 2
+  _ = f.step(0.75)
   #expect(f.step(1, .takeOff).reason == .blocked)
 }
 
@@ -238,4 +265,16 @@ struct Fixture {
   t.motorsOn = true
   t.receivedAt = 1.6
   #expect(!proof.observe(t))
+}
+
+@Test func launchRequiresContinuousUsableLock() {
+  var f = Fixture()
+  f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero)
+  #expect(f.step(0, .takeOff).action == .none)
+  f.pose.confidence = 0.5
+  #expect(!f.pose.usableLock)
+  #expect(f.step(0.25, .takeOff).action == .none)
+  f.pose.confidence = 1
+  #expect(f.step(0.3, .takeOff).action == .none)
+  #expect(f.step(0.55, .takeOff).action == .takeOff)
 }
