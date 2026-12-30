@@ -33,3 +33,17 @@ import Testing
   #expect(frame.depth.metres.max()! <= 3 * 1.012)
   #expect(frame.depth.metres != w.depth(camera: frame.depth.camera).metres)
 }
+
+@Test func doorsAndPersonAreSolidGeometry() {
+  var w = SimulatedWorld(home: 6)
+  let p = w.doorway!
+  let box = SimulatedWorld.profile.halfExtents
+  #expect(w.clearance(at: p, halfExtents: box) > 0)
+  w.closeDoor()
+  #expect(w.clearance(at: p, halfExtents: box) == 0)
+  let centre = SIMD3<Double>(0, 1, 0)
+  w.movePerson(to: .zero)
+  #expect(w.clearance(at: centre, halfExtents: box) == 0)
+  w.movePerson(to: nil)
+  #expect(w.clearance(at: centre, halfExtents: box) > 0)
+}

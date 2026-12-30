@@ -13,7 +13,8 @@ extension SimulatedWorld {
     for tilt in [0.0, -0.86, 0.86, -Double.pi / 2, Double.pi / 2] {
       for i in 0..<(abs(tilt) > 1 ? 1 : 8) {
         let yaw = Double(i) * Double.pi / 4
-        let pose = Self.pose(at: V(0.10 * sin(yaw), 1.38, -0.10 * cos(yaw)), yaw: yaw, pitch: tilt)
+        let pose = Self.pose(
+          at: V(0.10 * sin(yaw), (tilt < 0 ? 1.78 : 1.38), -0.10 * cos(yaw)), yaw: yaw, pitch: tilt)
         let cam = Camera(pose)
         let time = Double(scan.keyframes.count) * 0.5
         let (view, faces) = raster(pose, lens, 480, 270, time, rgb, true)
