@@ -229,6 +229,62 @@ def for_lidar_surface(report: dict[str, Any]) -> dict[str, Any]:
     return {**report, "factor": path, "reason": None}
 
 
+#: A LiDAR reading is covered with the surface this close; samples of it lie `CELL_M` apart.
+CELL_M = 0.05
+#: LiDAR readings and surface samples that are looked at.
+READINGS, SAMPLES = 200_000, 4_000_000
+
+
+def covered(
+    poses: Path,
+    lidar: Lidar,
+    vertices: npt.NDArray[Any],
+    faces: npt.NDArray[Any],
+    size: dict[str, Any] | None,
+) -> float | None:
+    """The share of the LiDAR's sure readings, seen from `poses`, that have surface within
+    5 to 10 cm. A missing wall, a room of the wrong size and a room built twice all lower it.
+
+    `vertices` are in the units of `poses`; both grow by the `factor` of `size`."""
+    model = sfm.read_model(poses)
+    cameras = {camera.id: camera for camera in model.cameras}
+    factor, middle = (size["factor"], np.array(size["centre"])) if size else (1.0, np.zeros(3))
+    seen = []
+    for image in model.images:
+        if f"{Path(image.name).stem}.depth" not in lidar:
+            continue
+        view = _view(image, cameras[image.camera_id], lidar)
+        centre = middle + factor * (view.centre - middle)
+        seen.append(view.points[view.good] @ view.rotation + centre)
+    readings = np.concatenate(seen) if seen else np.zeros((0, 3))
+    if len(readings) < 1000 or not len(faces):
+        return None
+    readings = readings[:: len(readings) // READINGS + 1]
+    corners = (middle + factor * (np.asarray(vertices, np.float64) - middle))[faces]
+    edges = corners[:, 1:] - corners[:, :1]
+    area = np.linalg.norm(np.cross(edges[:, 0], edges[:, 1]), axis=1) / 2
+    # Two samples a cell, or as many as fit; every face has at least one.
+    wanted = 2 * area / CELL_M**2
+    counts = np.ceil(wanted * min(1.0, SAMPLES / max(float(wanted.sum()), 1.0))).astype(np.int64)
+    which = np.repeat(np.arange(len(faces)), np.maximum(counts, 1))
+    u, v = np.random.default_rng(0).random((2, len(which)))
+    u, v = np.where(u + v > 1, 1 - u, u), np.where(u + v > 1, 1 - v, v)
+    samples = corners[which, 0] + u[:, None] * edges[which, 0] + v[:, None] * edges[which, 1]
+    low = np.minimum(samples.min(0), readings.min(0)) - 2 * CELL_M
+    span = np.ceil((np.maximum(samples.max(0), readings.max(0)) - low) / CELL_M).astype(int) + 3
+
+    def cells(points: npt.NDArray[np.int64]) -> npt.NDArray[np.int64]:
+        return np.asarray((points[:, 0] * span[1] + points[:, 1]) * span[2] + points[:, 2])
+
+    filled = np.unique(cells(((samples - low) / CELL_M).astype(np.int64)))
+    at = ((readings - low) / CELL_M).astype(np.int64)
+    found = np.zeros(len(at), bool)
+    for step in np.ndindex(3, 3, 3):
+        key = cells(at + np.array(step) - 1)
+        found |= filled[np.minimum(np.searchsorted(filled, key), len(filled) - 1)] == key
+    return round(float(found.mean()), 4)
+
+
 def scale_obj(obj: Path, factor: float, centre: list[float]) -> None:
     """Grow the vertices of `obj` in place about `centre`."""
     middle = np.asarray(centre)

@@ -10,6 +10,7 @@ import struct
 import subprocess
 import tempfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -530,54 +531,87 @@ def _solve(
             vocab_tree=sfm.vocab_tree_path(),
         )
     )
-    choice: dict[str, Any] | None = None
     told = [{**r, "transform": r.get("phoneTransform", r["transform"])} for r in tracked]
-    if told != tracked and ctx.has_input(fill_depth.LIDAR):
-        choice = _photos_say(ctx, tracked, told, suffix, database)
-        ctx.log("true path against the photos: " + json.dumps(choice))
-        if not choice["corrected"]:
-            tracked[:] = told
-            shutil.rmtree(seed)
-            seed_model(database, tracked, seed, suffix)
-    model, refinement = _refined(ctx, tracked, out, suffix, database, seed)
-    return model, refinement if choice is None else {**refinement, "truePath": choice}
+    if told == tracked or not ctx.has_input(fill_depth.LIDAR):
+        return _refined(ctx, tracked, out, suffix, database, seed)
+    return _photos_say(ctx, tracked, told, out, suffix, database)
 
 
-#: The corrected path may cost this share of the matched observations, and may be this much
-#: further (share of depth) from the LiDAR than the phone's own path, before it is dropped.
-FEWER, FURTHER = 0.85, 0.01
+#: Once both are refined, the corrected path may have this share of the phone path's matched
+#: observations, this many times its pixel error, and be this much further (share of depth)
+#: from the LiDAR, before it is dropped. Measured: 0.96 of them, at 0.98 of the error.
+FEWER, BLURRIER, FURTHER = 0.85, 1.1, 0.01
 
 
 def _photos_say(
     ctx: StageContext,
     tracked: list[dict[str, Any]],
     told: list[dict[str, Any]],
+    out: Path,
     suffix: str,
     database: Path,
-) -> dict[str, Any]:
-    """Whether the photos, which had no part in it, bear the corrected path out.
+) -> tuple[sfm.Model, dict[str, Any]]:
+    """The cameras refined from whichever path the photos, which had no part in it, bear out.
 
     A big moving thing can bend the LiDAR's path. The room's own points then come out at a
-    depth the LiDAR denies, or are matched in fewer photos. Both paths are tried on them."""
+    depth the LiDAR denies, or are matched in fewer photos. Both paths are refined first: a
+    path right to a few centimetres has fewer matches than the phone's smooth one until then
+    (0.74 of them on two scans whose phone path was 18% and 7% off in depth)."""
     with np.load(ctx.input(fill_depth.LIDAR)) as file:
         lidar = {key: file[key] for key in file.files if not key.startswith("~")}
-    found: dict[str, Any] = {}
-    for name, rows in (("true", tracked), ("phone", told)):
-        seed, out = ctx.work_dir / f"path-{name}-seed", ctx.work_dir / f"path-{name}"
-        for directory in (seed, out):
-            shutil.rmtree(directory, ignore_errors=True)
-            directory.mkdir()
-        seed_model(database, rows, seed, suffix)
-        threads = int(ctx.param("threads", 4))
-        argv = sfm.point_triangulator_argv(database, ctx.input("frames"), seed, out, threads)
-        ctx.run([*argv, "--Mapper.fix_existing_images", "1"])
-        found[name] = _against_lidar(out, lidar)
-    true, phone = found["true"], found["phone"]
-    found["corrected"] = bool(
+
+    def solve(name: str, rows: list[dict[str, Any]]) -> tuple[sfm.Model, dict[str, Any]]:
+        work = ctx.work_dir / f"path-{name}"
+        shutil.rmtree(work, ignore_errors=True)
+        (work / "poses").mkdir(parents=True)
+        # Its own copy: two programs on one database can lock each other out.
+        own = work / "arkit.db"
+        shutil.copy2(database, own)
+        seed_model(own, rows, work / "seed", suffix)
+        return _refined(ctx, rows, work / "poses", suffix, own, work / "seed", work / "refine")
+
+    solved: dict[str, tuple[sfm.Model, dict[str, Any]]] = {}
+    said: dict[str, Any] = {}
+    with ThreadPoolExecutor(2) as pool:
+        running = {
+            name: pool.submit(solve, name, rows)
+            for name, rows in (("true", tracked), ("phone", told))
+        }
+    for name, future in running.items():
+        try:
+            solved[name] = future.result()
+            model, report = solved[name]
+            said[name] = {
+                "status": report["status"],
+                "error": round(model.mean_reprojection_error, 4),
+                **_against_lidar(ctx.work_dir / f"path-{name}" / "poses", lidar),
+            }
+        except (ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+            solved.pop(name, None)
+            said[name] = {"status": "failed", "reason": str(error)}
+    if not solved:
+        running["phone"].result()
+    said["corrected"] = _borne_out(said["true"], said["phone"])
+    ctx.log("true path against the photos: " + json.dumps(said))
+    if not said["corrected"]:
+        tracked[:] = told
+    chosen = "true" if said["corrected"] else "phone"
+    shutil.copytree(ctx.work_dir / f"path-{chosen}" / "poses", out, dirs_exist_ok=True)
+    model, report = solved[chosen]
+    return model, {**report, "truePath": said}
+
+
+def _borne_out(true: dict[str, Any], phone: dict[str, Any]) -> bool:
+    """Whether the refined cameras on the corrected path hold up beside the phone's own."""
+    if phone["status"] == "failed":
+        return bool(true["status"] != "failed")
+    if true["status"] not in ("accepted", "disabled"):
+        return False
+    return bool(
         true["observations"] >= FEWER * phone["observations"]
+        and true["error"] <= BLURRIER * phone["error"]
         and (true["off"] is None or phone["off"] is None or true["off"] <= phone["off"] + FURTHER)
     )
-    return found
 
 
 def _against_lidar(poses: Path, lidar: true_scale.Lidar) -> dict[str, Any]:
@@ -606,6 +640,7 @@ def _refined(
     suffix: str,
     database: Path,
     seed: Path,
+    work: Path | None = None,
 ) -> tuple[sfm.Model, dict[str, Any]]:
     """The matched photos' points and, when they hold up, the cameras refined with them."""
     threads = int(ctx.param("threads", 4))
@@ -620,7 +655,7 @@ def _refined(
     arkit_refine.verify(model, tracked, None, suffix=suffix)
     refinement = arkit_refine.empty_report("disabled")
     if bool(ctx.param("arkit_refine", True)):
-        work = ctx.work_dir / "arkit-refine"
+        work = work or ctx.work_dir / "arkit-refine"
         if work.exists():
             shutil.rmtree(work)
         work.mkdir()
