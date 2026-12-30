@@ -640,15 +640,151 @@ function statusText(p) {
     ? dot
     : p.status + (p.status.startsWith("Building") ? '<i class="progress"></i>' : "");
 }
-let zoomDay = null;
-// A date owns the region up to the midpoint to the next scan. Live is
-// an endpoint, with a small snap zone so it can be reached by touch.
-const daySteps = () => (isLive() ? 3 : 2);
-const past = () => zoomDay !== null || scrub < 1;
-const dayIndex = () => zoomDay ?? Math.min(2, Math.round(scrub * daySteps()));
-const tileDate = () => (past() ? "<small>" + scanDates()[dayIndex()] + "</small>" : dot);
-function dayRange(day) {
-  return [Math.max(0, (day - 0.5) / daySteps()), day === 2 ? 1 : (day + 0.5) / daySteps()];
+// Seconds on one UTC axis. The fixture clock is deliberately frozen at the last picture.
+const day = 86400,
+  hour = 3600,
+  start = Date.UTC(2026, 2, 4) / 1000;
+const now = start + 301 * day + 16 * hour + 43 * 60 + 28;
+const july = start + 127 * day + 14 * hour + 35 * 60 + 9;
+const december = () => start + (current.status === "3 days ago" ? 298 : 299) * day + 10 * hour;
+const endTime = () => (isLive() ? now : december());
+const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+function dateAt(t) {
+  const d = new Date(t * 1000);
+  return months[d.getUTCMonth()] + " " + d.getUTCDate();
+}
+const clockAt = (t) => new Date(t * 1000).toISOString().slice(11, 19);
+const cursor = () => Math.round(start + scrub * (endTime() - start));
+const past = () => scrub < 1;
+const dayIndex = () => (cursor() >= december() ? 2 : cursor() >= july - 6 * hour ? 1 : 0);
+const tileDate = () => (past() ? "<small>" + dateAt(cursor()) + "</small>" : dot);
+
+// Recording intervals and bursts are built once. Zoom only changes the sampling window.
+function noise(i) {
+  let n = Math.imul(i ^ (i >>> 16), 0x45d9f3b);
+  n = Math.imul(n ^ (n >>> 16), 0x45d9f3b);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+const kinds = ["Door opened", "Person seen", "Delivery", "Scan"];
+const recordings = [],
+  events = [];
+for (let d = 0; d <= 301; d++) {
+  const base = start + d * day,
+    featured = d === 127 || d === 301;
+  if (!featured && noise(1321 + d) < 0.05) continue;
+  for (let cam = 0; cam < 4; cam++) {
+    const seed = 2000 + d * 400 + cam * 90;
+    const morning = base + (featured ? 6.8 + noise(seed) : 6 + noise(seed) * 4) * hour;
+    const evening = base + (17 + noise(seed + 1) * 5) * hour;
+    const outage = featured || noise(seed + 2) < 0.35;
+    const gap = base + (10 + noise(seed + 3) * 3) * hour;
+    const slots = outage
+      ? [
+          [morning, gap],
+          [gap + (noise(seed + 4) * 0.95 + 0.13) * hour, evening],
+        ]
+      : [[morning, evening]];
+    const intervals = (recordings[cam] ??= []);
+    for (const [a, b] of slots) {
+      if (b <= a) continue;
+      const bursts = [];
+      intervals.push({ a, b, bursts });
+      const count = Math.round(((b - a) / hour) * (1 + noise(seed + 5) * 3));
+      for (let i = 0; i < count; i++) {
+        const id = seed + i + 6 + (a === morning ? 0 : 500000);
+        const t = Math.floor(a + noise(id) * (b - a));
+        bursts.push({
+          t,
+          r: 22 + noise(id + 180000) ** 2 * 620,
+          p: 0.16 + noise(id + 320000) * 0.7,
+        });
+      }
+    }
+  }
+}
+function recordingAt(cam, t) {
+  const all = recordings[cam];
+  let l = 0,
+    h = all.length;
+  while (l < h) {
+    const i = (l + h) >> 1;
+    if (all[i].b <= t) l = i + 1;
+    else h = i;
+  }
+  return all[l]?.a <= t ? all[l] : null;
+}
+function addEvent(t, cam, kind) {
+  const slot = recordingAt(cam, t);
+  if (!slot || t > now) return;
+  slot.bursts.push({ t, r: 180 + noise(t) * 430, p: 1 });
+  events.push({ t, cam, kind });
+}
+for (let i = 0; i < 39; i++) {
+  const cam = i % 2,
+    list = recordings[cam],
+    slot = list[Math.floor(noise(734 + i) * list.length)];
+  addEvent(Math.round(slot.a + noise(958 + i) * (slot.b - slot.a)), cam, cam ? i % 3 : 1);
+}
+for (const anchor of [july, now - 5417]) {
+  for (const offset of [-16483, -13488, -4796, -2284, -24, 0, 13, 1750, 3240, 4528, 8193]) {
+    const n = offset ? Math.floor(noise(anchor + offset) * 3) : 0;
+    addEvent(anchor + offset, n === 1 ? 0 : 1, n);
+  }
+}
+const scansAt = () => [start, july - 6 * hour, december(), ...(isLive() ? [now - 4 * hour] : [])];
+let kindFilter = -1,
+  camFilter = -1;
+function marks() {
+  return [...(isLive() ? events : []), ...scansAt().map((t) => ({ t, cam: -1, kind: 3 }))]
+    .filter(
+      (m) => (camFilter < 0 || m.cam === camFilter) && (kindFilter < 0 || m.kind === kindFilter),
+    )
+    .sort((a, b) => a.t - b.t);
+}
+let span,
+  first,
+  rate = 1,
+  playing = false,
+  playTimer,
+  peek,
+  selectedEvent;
+const total = () => endTime() - start;
+function range(s, from) {
+  span = clamp(s, 6, total());
+  first = clamp(from, start, endTime() - span);
+}
+function revealTime(t) {
+  if (t < first || t > first + span) range(span, t - span * 0.5);
+}
+function seek(t, follow = true) {
+  scrub = clamp((Math.round(t) - start) / total(), 0, 1);
+  if (follow) revealTime(cursor());
+  updateTime();
+}
+function pause() {
+  clearInterval(playTimer);
+  playing = false;
+}
+function play() {
+  if (playing) {
+    pause();
+    updateTime();
+    return;
+  }
+  if (!past()) seek(marks().findLast((m) => m.t < endTime())?.t ?? start);
+  let tick = performance.now(),
+    base = cursor();
+  playing = true;
+  playTimer = setInterval(() => {
+    if (!$(".track") || simulation || capturing) {
+      pause();
+      return;
+    }
+    const t = base + Math.floor(((performance.now() - tick) * rate) / 1000);
+    if (t >= endTime()) pause();
+    if (t !== cursor()) seek(t);
+  }, 60);
+  updateTime();
 }
 function datedKey(day = dayIndex()) {
   if (!["living", "factory"].includes(current.id)) return current.model;
@@ -757,9 +893,11 @@ function paintTiles() {
     target.dataset.key = room.userData.key;
   });
   $(".feeds").classList.add("ready");
+  preview();
   renderer.setViewport(0, 0, width, height);
   renderer.clear();
   cut.copy(save);
+  invalidate();
 }
 function leaders() {
   const svg = $(".leaders");
@@ -868,15 +1006,6 @@ function openCamera(i) {
 }
 paths.door = "M4 21h16M7 21V3h11v18M14 12h.5";
 paths.motion = "M12 9a3 3 0 1 0 0-6 3 3 0 1 0 0 6zm-6 12v-3a6 6 0 0 1 12 0v3";
-const liveEvents = [
-  [0.12, "Door opened"],
-  [0.29, "Scan"],
-  [0.44, "Scan"],
-  [0.44, "Door opened"],
-  [0.62, "Scan"],
-  [0.79, "Motion"],
-  [0.91, "Door opened"],
-];
 function phoneActions() {
   return (
     button("cameras", "Cameras", "cameras", "mobile") +
@@ -884,17 +1013,216 @@ function phoneActions() {
   );
 }
 function timeline() {
-  return `<section class="dock glass">
-<div class="history">${isLive() ? "" : '<span class="last-scan">' + endLabel() + "</span>"}
-<div class="detail">${button("alerts", "Tell me when…", "bell")}<div class="names">${feeds.map((f) => `<span>${f.name}</span>`).join("")}</div></div>
-<div class="track" role="slider" tabindex="0" aria-label="Time line" aria-valuemin="0" aria-valuemax="100">
-<div class="rails">${feeds.map(() => "<i></i>").join("") || "<i></i>"}</div>
-<div class="marks"></div>
-<div class="handle"><span></span></div>
-<div class="hours"></div>
-</div></div>
-<nav>${button("live", (isLive() ? dot : "") + endLabel(), "", "go-live")}${phoneActions()}${button("simulate", "Simulate", "box")}</nav></section>`;
+  return `<section class="dock">
+ <div class="transport">${button("play", "Play")}<button data-act="expand"><small></small><time></time></button></div>
+ <div class="history">
+ <div class="ruler-top"><div class="cue"></div>${button("alerts", "Tell me when…")}</div>
+ <div class="strip"><div class="labels">${feeds.map((c) => `<div>${c.name}</div>`).join("")}<div>${feeds.length ? "Events" : "Scans"}</div></div>
+ <canvas class="track" role="slider" tabindex="0" aria-label="Time line" aria-valuemin="${start}" aria-valuemax="${endTime()}"></canvas></div>
+ <canvas class="overview" tabindex="0" role="slider" aria-label="Visible range"></canvas>
+ <div class="peek" hidden><canvas width="320" height="192"></canvas><div></div></div>
+ </div>
+ <nav>${button("live", (isLive() ? dot : "") + endLabel(), "", "go-live")}${phoneActions()}${button("simulate", "Simulate", "box")}</nav></section>`;
 }
+const scales = [
+  1,
+  2,
+  5,
+  10,
+  15,
+  30,
+  60,
+  120,
+  300,
+  600,
+  900,
+  1800,
+  hour,
+  2 * hour,
+  3 * hour,
+  6 * hour,
+  12 * hour,
+  day,
+  2 * day,
+  7 * day,
+  14 * day,
+  30 * day,
+  60 * day,
+  90 * day,
+  180 * day,
+];
+function pixels(c) {
+  const w = c.clientWidth,
+    h = c.clientHeight,
+    d = Math.min(devicePixelRatio, 2);
+  if (c.width !== w * d || c.height !== h * d) {
+    c.width = w * d;
+    c.height = h * d;
+  }
+  const ctx = c.getContext("2d");
+  ctx.setTransform(d, 0, 0, d, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  return [ctx, w, h];
+}
+function ink(ctx, x, y, w, h, color) {
+  ctx.fillStyle = color;
+  ctx.fillRect(Math.round(x), Math.round(y), w, h);
+}
+function ruler(ctx, w) {
+  const unit = span / w;
+  const major = scales.find((s) => s / unit > (s < 60 ? 78 : 65)) ?? 180 * day;
+  const minor = major / (major % 5 === 0 && major < 60 ? 5 : major >= day ? 7 : 6);
+  ctx.font = '500 12px "Instrument Sans"';
+  ctx.fillStyle = "#c3c7c5";
+  const top = expanded ? 24 : 11;
+  const x = (t) => (t - first) / unit;
+  function tick(t, next) {
+    const a = x(t);
+    if (a >= 0) {
+      ink(ctx, a, top - 7, 1, 7, "#878e8c");
+      if (expanded) {
+        const label = major >= day ? dateAt(t) : clockAt(t).slice(0, major < 60 ? 8 : 5);
+        ctx.fillStyle = "#c3c7c5";
+        if (a + ctx.measureText(label).width < w) ctx.fillText(label, a, 12);
+        ink(ctx, a, top, 1, ctx.canvas.clientHeight - top, "#ffffff0e");
+      }
+    }
+    const count = Math.round((next - t) / minor);
+    for (let j = 1; j < count; j++)
+      ink(ctx, x(t + ((next - t) * j) / count), top - (j * 2 === count ? 5 : 3), 1, 3, "#646c6a");
+  }
+  if (major >= 30 * day) {
+    const stride = major / (30 * day);
+    for (let m = 0; m < 12; m += stride)
+      tick(Date.UTC(2026, m, 1) / 1000, Date.UTC(2026, m + stride, 1) / 1000);
+  } else
+    for (let t = Math.floor(first / major) * major; t <= first + span; t += major)
+      tick(t, t + major);
+}
+const laneColors = ["#a9bfd2", "#d1bda2", "#c9cfce", "#b3afb9"];
+function profile(ctx, cam, w, y, h) {
+  const scale = span / w;
+  // Max envelope across bursts intersecting each pixel. Only draw samples inside a recording.
+  const values = new Float32Array(w);
+  for (const { a, b, bursts } of recordings[cam]) {
+    if (a > first + span) break;
+    if (b < first) continue;
+    const l = Math.max(0, Math.floor((a - first) / scale)),
+      r = Math.min(w, Math.ceil((b - first) / scale));
+    for (let i = l; i < r; i++) values[i] = Math.max(values[i], 0.04);
+    for (const { t, p, r: radius } of bursts) {
+      const left = Math.max(l, Math.floor((t - radius - first) / scale)),
+        right = Math.min(r, Math.ceil((t + radius - first) / scale));
+      for (let i = left; i < right; i++) {
+        const sample = clamp(t, first + i * scale, first + (i + 1) * scale);
+        const pulse = p * Math.max(0, 1 - Math.abs(sample - t) / radius);
+        const strength =
+          pulse * (0.37 + 0.4 * noise(Math.floor(sample / 13)) + 0.23 * noise(Math.floor(sample)));
+        values[i] = Math.max(values[i], strength);
+      }
+    }
+  }
+  for (let i = 0; i < w; i++)
+    if (values[i]) {
+      const high = Math.max(1, Math.round(values[i] * h));
+      ink(ctx, i, y - high, 1, high, laneColors[cam]);
+    }
+}
+function renderAxis() {
+  const c = $(".track");
+  if (!c?.clientWidth) return;
+  const [ctx, w, h] = pixels(c);
+  ruler(ctx, w);
+  const lane = expanded ? 18 : Math.min(10, Math.floor(26 / Math.max(1, feeds.length)));
+  const y = expanded ? 25 : 12;
+  feeds.forEach((_, i) => profile(ctx, i, w, y + (i + 1) * lane, lane - 1));
+  const list = marks(),
+    base = feeds.length ? y + feeds.length * lane + 5 : y + 6;
+  const stacks = [];
+  for (const m of list) {
+    const x = Math.round(((m.t - first) * w) / span);
+    if (x < 0 || x > w) continue;
+    let j = 0;
+    while (x - stacks[j] < 5) j++;
+    stacks[j] = x;
+    const a = clamp(x, 1, w - 2) + ((j % 3) - 1) * Math.floor(j / 3) * 2,
+      b = base + (j % 3) * (expanded ? 5 : 3);
+    const color = ["#f5f4f0", "#b9c1bf", "#e3e5df", "#f5f4f0"][m.kind];
+    if (m.kind === 3) {
+      ink(ctx, a - 1, b, 3, 7, color);
+      ink(ctx, a, b + 1, 1, 5, "#141616");
+    } else if (m.kind === 1) ink(ctx, a - 1, b + 1, 3, 3, color);
+    else {
+      ink(ctx, a, b, m.kind === 0 ? 2 : 1, expanded ? 5 : 3, color);
+      if (m.kind === 2) ink(ctx, a + 2, b, 1, 5, color);
+    }
+  }
+  const px = ((cursor() - first) * w) / span;
+  if (px >= 0 && px <= w) {
+    const a = clamp(Math.round(px), 0, w - 1),
+      b = expanded ? 15 : 2;
+    ink(ctx, a - 1, b, 3, h - b, "#0e0f0fa0");
+    ink(ctx, a, b, 1, h - b, "#fff");
+    ink(ctx, clamp(a - 4, 0, w - 8), b, 8, 3, "#fff");
+  }
+  const cue = $(".cue"),
+    event = list.find((m) => m.t === cursor());
+  selectedEvent = event;
+  cue.innerHTML = event
+    ? `${kinds[event.kind]} <span>${event.cam < 0 ? dateAt(event.t) : feeds[event.cam].name}　${clockAt(event.t)}</span>`
+    : "";
+  cue.style.left =
+    clamp(px - cue.offsetWidth / 2, 0, Math.max(0, w - cue.offsetWidth - 115)) + "px";
+  if (!expanded) return;
+  const bar = $(".overview"),
+    [mini, W] = pixels(bar);
+  const X = (t) => (W * (t - start)) / total();
+  ink(mini, 0, 14, W, 8, "#303534");
+  for (const m of list) ink(mini, X(m.t), 14, 1, 8, "#77817f");
+  const windowWidth = Math.max(4, (W * span) / total()),
+    left = Math.min(W - windowWidth, X(first));
+  ink(mini, left, 13, windowWidth, 10, "#ffffff32");
+  ink(mini, left, 13, windowWidth, 1, "#a7aca8");
+  ink(mini, left, 22, windowWidth, 1, "#a7aca8");
+  for (const x of [left, left + windowWidth - 2]) ink(mini, x, 12, 2, 12, "#ecefea");
+  bar.setAttribute("aria-valuenow", Math.round((X(first) * 100) / W));
+  bar.setAttribute(
+    "aria-valuetext",
+    dateAt(first) +
+      " " +
+      clockAt(first) +
+      " – " +
+      dateAt(first + span) +
+      " " +
+      clockAt(first + span),
+  );
+}
+function preview() {
+  const frame = $(".peek");
+  if (!frame) return;
+  frame.hidden = !peek;
+  if (!peek) return;
+  const cam = selectedEvent?.cam >= 0 ? selectedEvent.cam : peek.cam;
+  const target = frame.querySelector("canvas");
+  const source = document.querySelectorAll(".feed canvas")[cam];
+  target.hidden = !source || !recordingAt(cam, cursor());
+  if (!target.hidden) {
+    const ctx = target.getContext("2d");
+    ctx.filter =
+      "brightness(" +
+      (0.72 + 0.32 * Math.sin((((cursor() % day) - 6 * hour) / day) * Math.PI * 2)) +
+      ")";
+    ctx.drawImage(source, 0, 0, target.width, target.height);
+  }
+  frame.lastElementChild.textContent =
+    (target.hidden ? (source ? "Gap" : "Scan") : feeds[cam].name) +
+    "　" +
+    dateAt(cursor()) +
+    "　" +
+    clockAt(cursor());
+  frame.style.left = clamp(peek.x - frame.offsetWidth / 2, 8, width - frame.offsetWidth - 8) + "px";
+}
+
 function updateTime() {
   const t = $(".track");
   if (!t) return;
@@ -913,17 +1241,8 @@ function updateTime() {
   const swap =
     room !== models.get(key) || ($(".feed canvas")?.dataset.key !== key && feeds.length > 0);
   room = models.get(key);
-  const day = dayIndex(),
-    date = scanDates()[day];
-  const zoomed = zoomDay !== null;
-  const [start, end] = dayRange(day);
-  const hourPos = (x) => (x - start) / (end - start);
-  const offset = (x) => (zoomed ? hourPos(x) : x);
-  const liveEnd = isLive() && day === 2;
-  const hours = liveEnd ? 24 : 23;
-  const position = offset(scrub);
-  const hour = clamp(Math.round(hourPos(scrub) * hours), 0, 23);
-  const stamp = String(hour).padStart(2, "0") + ":00";
+  const date = dateAt(cursor()),
+    stamp = clockAt(cursor());
   document.body.classList.toggle("past", past());
   const layoutChanged = $(".dock").classList.contains("open") !== expanded;
   $(".dock").classList.toggle("open", expanded);
@@ -931,136 +1250,231 @@ function updateTime() {
   $("[data-act=simulate]").setAttribute("aria-pressed", simulation);
   const heading = $(".date");
   heading.hidden = !past();
-  heading.innerHTML = date + (zoomed ? " <span>" + stamp + "</span>" : "") + icon("down");
-  heading.setAttribute(
-    "aria-label",
-    date + " " + stamp + (zoomed ? ", show dates" : ", show hours"),
-  );
-  heading.setAttribute("aria-expanded", zoomed);
-  t.setAttribute("aria-valuenow", Math.round(position * 100));
+  heading.innerHTML = date + icon("down");
+  heading.setAttribute("aria-expanded", span < total());
+  t.setAttribute("aria-valuenow", cursor());
+  t.setAttribute("aria-valuetext", date + " " + stamp);
   document.querySelectorAll(".feed span").forEach((el, i) => {
     const label = tileDate() + feeds[i].name;
     if (el.innerHTML !== label) el.innerHTML = label;
   });
-  const events = isLive()
-    ? liveEvents
-    : [
-        [0, "Scan"],
-        [0.5, "Scan"],
-        [1, "Scan"],
-      ];
-  const marks = $(".marks");
-  if (marks.dataset.range !== String(zoomDay)) {
-    marks.dataset.range = String(zoomDay);
-    marks.innerHTML = events
-      .map(([x, label], i) => {
-        const at = offset(x);
-        return at < 0 || at > 1
-          ? ""
-          : `<b title="${label}" class="mark ${events[i - 1]?.[0] === x ? "stack" : ""}" style="left:${100 * at}%">${icon(label === "Scan" ? "scan" : label === "Motion" ? "motion" : "door")}</b>`;
-      })
-      .join("");
-    const labels = zoomed
-      ? ["00:00", "08:00", "16:00", liveEnd ? "Live" : "23:00"]
-      : isLive()
-        ? [...scanDates(), "Live"]
-        : scanDates();
-    $(".hours").innerHTML = labels
-      .map((label, i) => {
-        const at = i === labels.length - 1 ? 1 : zoomed ? (i * 8) / hours : i / daySteps();
-        return '<span data-tick="' + at + '" style="left:' + at * 100 + '%">' + label + "</span>";
-      })
-      .join("");
-  }
-  for (const label of $(".hours").children) {
-    const target = Number(label.dataset.tick);
-    label.classList.toggle(
-      "current",
-      zoomed
-        ? hour === Math.round(target * hours)
-        : past()
-          ? label.textContent === date
-          : label.textContent === endLabel(),
-    );
-  }
-  $(".handle").style.left = position * 100 + "%";
-  const event = expanded && events.findLast(([x]) => Math.abs(position - offset(x)) < 0.035);
-  $(".handle span").textContent = event?.[1] || "";
-  t.setAttribute(
-    "aria-valuetext",
-    (past() ? date + " " + stamp : endLabel()) + (event ? ", " + event[1] : ""),
-  );
-  $(".handle").classList.toggle("end", position > 0.5);
-  if (swap && !simulation && !transition && activeCam < 0) draw(performance.now());
-  else if (layoutChanged || swap) invalidate();
+  $(".transport small").textContent = date;
+  $(".transport time").textContent = stamp;
+  $(".transport button").setAttribute("aria-pressed", playing);
+  $("[data-act=play]").textContent = playing ? "Pause" : "Play";
+  renderAxis();
+  preview();
+  if (swap || layoutChanged) invalidate();
 }
-function wireTime() {
-  const track = $(".track");
-  let start, dragging, tappedEnd;
-  function preload() {
-    getModel(current.model);
-    for (let i = 0; i < 3; i++) getModel(datedKey(i));
-  }
-  if (expanded) preload();
-  function open() {
-    if (simulation) restorePlace();
-    if (!expanded) preload();
-    expanded = true;
-  }
-  function seek(x) {
-    if (x >= 0.97 && isLive() && (zoomDay === null || zoomDay === 2)) {
-      zoomDay = null;
-      scrub = 1;
-    } else if (zoomDay !== null) {
-      const [a, b] = dayRange(zoomDay);
-      scrub = a + x * (b - a);
-    } else scrub = x;
-    updateTime();
-  }
-  function position(e) {
-    const r = track.getBoundingClientRect();
-    return clamp((e.x - r.x) / r.width, 0, 1);
-  }
-  track.onpointerdown = (e) => {
-    const alreadyOpen = expanded;
-    start = e.x;
-    dragging = false;
-    tappedEnd = e.target.dataset.tick === "1";
-    track.setPointerCapture(e.pointerId);
-    open();
-    if (alreadyOpen)
-      seek(e.target.dataset.tick != null ? Number(e.target.dataset.tick) : position(e));
-    else updateTime();
-  };
-  track.onpointermove = (e) => {
-    if (!track.hasPointerCapture(e.pointerId)) return;
-    if (Math.abs(start - e.x) > 2) dragging = true;
-    if (dragging) seek(position(e));
-  };
-  track.onpointerup = (e) => {
-    if (dragging) seek(position(e));
-    if (!past() && (dragging || tappedEnd)) act("live");
-  };
-  track.onkeydown = (e) => {
-    if (!["ArrowLeft", "ArrowRight", "Home", "End", "Enter", " "].includes(e.key)) return;
-    e.preventDefault();
-    open();
-    if (e.key === "Home") return seek(0);
-    if (e.key === "End") return seek(1);
-    if (e.key.startsWith("Arrow")) {
-      const step = e.key === "ArrowLeft" ? -1 : 1;
-      const [a, b] = dayRange(dayIndex());
-      const n = zoomDay === null ? daySteps() : isLive() && zoomDay === 2 ? 24 : 23;
-      const index =
-        zoomDay === null ? (past() ? dayIndex() : n) : Math.round((n * (scrub - a)) / (b - a));
-      return seek(clamp((index + step) / n, 0, 1));
-    }
-    updateTime();
-  };
+function zoomAt(factor, x) {
+  expanded = true;
+  const s = clamp(span * factor, 6, total());
+  range(s, first + (span - s) * x);
   updateTime();
 }
+function resetRange() {
+  pause();
+  peek = null;
+  camFilter = kindFilter = -1;
+  const s = isLive() ? 10 * hour : total();
+  range(s, endTime() - s);
+}
+function wireTime() {
+  const track = $(".track"),
+    bar = $(".overview");
+  $(".dock").style.setProperty("--lanes", feeds.length);
+  const hands = new Map();
+  let drag, hover;
+  const local = (e) =>
+    clamp((e.clientX - track.getBoundingClientRect().left) / track.clientWidth, 0, 1);
+  function clearHover(commit = false) {
+    peek = null;
+    if (hover != null && !commit) scrub = hover;
+    hover = null;
+    updateTime();
+  }
+  function sample(e) {
+    const x = local(e),
+      t = first + span * x,
+      unit = span / track.clientWidth;
+    const y = e.clientY - track.getBoundingClientRect().top;
+    peek = {
+      x: e.clientX,
+      cam: clamp(
+        Math.floor((y - (expanded ? 25 : 12)) / (expanded ? 18 : 10)),
+        0,
+        Math.max(0, feeds.length - 1),
+      ),
+    };
+    let best = (e.pointerType === "touch" ? 12 : 6) * unit,
+      at = t;
+    if (!e.altKey)
+      for (const m of [...marks(), { t: endTime() }]) {
+        const d = Math.abs(m.t - t);
+        if (d < best && m.t >= first && m.t <= first + span) {
+          best = d;
+          at = m.t;
+        }
+      }
+    seek(at, false);
+  }
+  track.onpointerdown = (e) => {
+    pause();
+    track.setPointerCapture(e.pointerId);
+    hands.set(e.pointerId, e.clientX);
+    const opened = expanded;
+    const original = hover ?? scrub;
+    hover = null;
+    expanded = true;
+    updateTime();
+    if (hands.size === 2) {
+      const [a, b] = hands.values();
+      drag = {
+        pinch: Math.max(1, Math.abs(a - b)),
+        anchor: first + local({ clientX: (a + b) / 2 }) * span,
+        span,
+      };
+      peek = null;
+      preview();
+      return;
+    }
+    const near =
+      Math.abs((start + original * total() - first) / span - local(e)) * track.clientWidth < 12;
+    drag = {
+      x: e.clientX,
+      from: first,
+      pan: opened && span < total() && !near && e.clientY > track.getBoundingClientRect().top + 25,
+      original,
+    };
+    if (!drag.pan) sample(e);
+  };
+  track.onpointermove = (e) => {
+    if (!hands.has(e.pointerId)) {
+      if (!e.buttons && e.pointerType === "mouse" && !playing) {
+        hover ??= scrub;
+        sample(e);
+      }
+      return;
+    }
+    hands.set(e.pointerId, e.clientX);
+    if (drag?.pinch && hands.size === 2) {
+      const [a, b] = hands.values(),
+        s = clamp((drag.span * drag.pinch) / Math.max(1, Math.abs(a - b)), 6, total());
+      range(s, drag.anchor - local({ clientX: (a + b) / 2 }) * s);
+      updateTime();
+    } else if (drag && !drag.pinch) {
+      if (drag.pan) {
+        if (Math.abs(drag.x - e.clientX) > 3) drag.moved = true;
+        if (drag.moved) {
+          peek = null;
+          scrub = drag.original;
+          range(span, drag.from + ((drag.x - e.clientX) * span) / track.clientWidth);
+          updateTime();
+        }
+      } else sample(e);
+    }
+  };
+  track.onpointerleave = () => {
+    if (!hands.size && hover != null) clearHover();
+  };
+  track.onpointerup = track.onpointercancel = (e) => {
+    hands.delete(e.pointerId);
+    if (!hands.size) {
+      if (drag?.pan && !drag.moved) sample(e);
+      drag = null;
+      clearHover(true);
+    }
+  };
+  track.onwheel = (e) => {
+    e.preventDefault();
+    clearHover();
+    if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      range(span, first + ((e.deltaX || e.deltaY) * span) / track.clientWidth);
+      updateTime();
+    } else zoomAt(Math.exp(clamp(e.deltaY * 0.003, -2, 2)), local(e));
+  };
+  track.ondblclick = (e) => zoomAt(0.15, local(e));
+  let anchor;
+  function panOverview(e) {
+    const t = start + ((e.clientX - bar.getBoundingClientRect().left) * total()) / bar.clientWidth;
+    if (e.type === "pointerdown") {
+      bar.setPointerCapture(e.pointerId);
+      anchor = t >= first && t <= first + span ? t - first : span / 2;
+    }
+    range(span, t - anchor);
+    updateTime();
+  }
+  bar.onpointerdown = panOverview;
+  bar.onpointermove = (e) => {
+    if (bar.hasPointerCapture(e.pointerId)) panOverview(e);
+  };
+  track.onkeydown = bar.onkeydown = (e) => {
+    const k = e.key;
+    if (
+      ![
+        "Home",
+        "End",
+        "ArrowUp",
+        "ArrowDown",
+        "ArrowLeft",
+        "ArrowRight",
+        "+",
+        "-",
+        "Enter",
+        " ",
+      ].includes(k)
+    )
+      return;
+    e.preventDefault();
+    clearHover();
+    if (k === " ") {
+      play();
+      return;
+    }
+    pause();
+    expanded = true;
+    if (k === "Enter") {
+      expanded = false;
+      updateTime();
+      return;
+    }
+    if (["ArrowUp", "ArrowDown", "+", "-"].includes(k)) {
+      zoomAt(k === "ArrowUp" || k === "+" ? 0.25 : 4, clamp((cursor() - first) / span, 0, 1));
+      return;
+    }
+    const dir = k === "ArrowRight" ? 1 : -1;
+    if (e.target === bar) {
+      range(
+        span,
+        k === "Home" ? start : k === "End" ? endTime() - span : first + span * dir * 0.25,
+      );
+      updateTime();
+    } else
+      seek(
+        k === "Home"
+          ? start
+          : k === "End"
+            ? endTime()
+            : cursor() + dir * (e.altKey ? 1 : Math.max(1, Math.round(span / 100))),
+      );
+  };
+  updateTime();
+  getModel(current.model);
+}
+addEventListener("resize", () => {
+  if ($(".track")) updateTime();
+});
+document.fonts.ready.then(() => {
+  if ($(".track")) renderAxis();
+});
+
 function place() {
-  zoomDay = null;
+  resetRange();
+  if (location.hash === "#timeline" || location.hash === "#past") {
+    scrub = (july - start) / total();
+    if (location.hash === "#timeline") range(10 * hour, july - 6 * hour);
+    else range(total(), start);
+  }
   feeds = current.feeds ??= isLive() ? defaultFeeds.slice() : [];
   canvas.tabIndex = 0;
   canvas.setAttribute("aria-label", current.name);
@@ -1143,20 +1557,23 @@ function act(a) {
     document.body.classList.toggle("no-feeds", !camerasShown);
     invalidate();
   }
+  if (a === "expand") {
+    expanded = !expanded;
+    revealTime(cursor());
+    updateTime();
+  }
+  if (a === "play") play();
   if (a === "zoom-time") {
     expanded = true;
-    if (zoomDay === null) zoomDay = dayIndex();
-    else {
-      scrub = zoomDay / daySteps();
-      zoomDay = null;
-    }
+    if (span < total()) range(total(), start);
+    else range(10 * hour, cursor() - 5 * hour);
     updateTime();
   }
   if (a === "live") {
     if (simulation) restorePlace();
-    zoomDay = null;
     scrub = 1;
     expanded = false;
+    resetRange();
     updateTime();
     setHash("place");
   }
@@ -1243,6 +1660,7 @@ function card(p, i) {
 </button>${button("options-" + i, "", "more", "options round glass")}</article>`;
 }
 function showPlaces() {
+  pause();
   resetSimulation();
   clearInterval(buildTimer);
   gallery = true;
@@ -1385,7 +1803,7 @@ function route() {
   if (!places.includes(current)) places.push(current);
   canvas.tabIndex = 0;
   scrub = name === "past" ? 0.44 : 1;
-  expanded = name === "past";
+  expanded = ["past", "timeline"].includes(name);
   activeCam = name === "camera" ? 1 : -1;
   if (name === "scan") {
     startScan();
@@ -1675,7 +2093,7 @@ async function simulate() {
   setHash("simulate");
   scrub = 1;
   expanded = false;
-  zoomDay = null;
+  resetRange();
   simulation = true;
   updateTime();
   document.body.className = "sim";
