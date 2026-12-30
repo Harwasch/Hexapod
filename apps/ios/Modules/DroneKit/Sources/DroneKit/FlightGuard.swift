@@ -55,6 +55,7 @@ public struct FlightGuardCore: Sendable {
   private var exhaustion = Double.infinity
   private var seeking: Reason?
   private var landing: Reason?
+  private var firstLand: Double?
   private var lastLand = -Double.infinity
   private var stalledSince: Double?
   private var height: Double?
@@ -342,7 +343,8 @@ public struct FlightGuardCore: Sendable {
     }
     let stalled = t.receivedAt - (stalledSince ?? t.receivedAt) >= 3
     let waiting = t.confirmationRequestedAt != nil
-    decision.needsHelp = !clear || waiting || (now - (accepted ?? lastLand) >= 3 && !stalled)
+    let unattended = now - (firstLand ?? now) >= 3 && now - (progress ?? now) >= 3
+    decision.needsHelp = !clear || waiting || unattended
     if let request = t.confirmationRequestedAt, (0...0.5).contains(now - request),
       canPush, t.flight == .landing, accepted != nil, (clear || person),
       (person || now - lastLand >= 1) {
@@ -352,6 +354,7 @@ public struct FlightGuardCore: Sendable {
       decision.action = .forceLand
       lastLand = now
     } else if now - lastLand >= 1 && (lastLand == -.infinity || now - (progress ?? lastLand) >= 1) {
+      firstLand = firstLand ?? now
       decision.action = !waiting && stalled && stationary && clear && Self.eligible(profile) ? .forceLand : .land
       lastLand = now
     }
@@ -470,6 +473,12 @@ public actor FlightGuard {
   public func update(wish: FlightWish, pose: PoseEstimate, pictureAt: Double, space: any FreeSpace,
     returnSeconds: Double? = nil, returnBudget: ReturnBudget = .noKnownWayHome)
   {
+    // A queued mission update on resume must not erase a missed watchdog interval.
+    if running && ProcessInfo.processInfo.systemUptime - appAt >= 3 && decision?.landing != true {
+      (drone as? any MotionRevoking)?.revokeMotion()
+      let overdue = decide(.none)
+      Task { await apply(overdue) }
+    }
     self.wish = wish
     self.pose = pose
     self.pictureAt = pictureAt

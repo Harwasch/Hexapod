@@ -436,3 +436,14 @@ struct Fixture {
   f.telemetry.motorsOn = true
   #expect(f.step(1.1).action == .land)
 }
+
+@Test func unacknowledgedLandKeepsAskingForHelpEvenWithClearSupport() {
+  var f = Fixture()
+  f.prime()
+  #expect(f.step(0, .stop).action == .land)
+  for i in 1...24 {
+    let result = f.step(Double(i) / 4)
+    #expect(result.action != .forceLand)
+    if i >= 12 { #expect(result.needsHelp) }
+  }
+}
