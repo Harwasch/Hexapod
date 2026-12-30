@@ -80,6 +80,7 @@ private actor Reports {
       telemetry = sample
       if sample.flight == .flying { tookOff = true }
       if sample.flight == .grounded && tookOff { landed = true }
+      if sample.flight == .flying { landed = false }
       if (sample.velocity?.z ?? 0) < -0.1 { moved = true }
       if sample.recording == true { recorded = true }
       if sample.batteryCritical { critical = true }
@@ -135,7 +136,16 @@ func isolatedNeoFlight() async throws {
   try await reports.until { $0.recorded }
   if scenario == "battery" {
     try await reports.until { $0.critical }
+  } else if scenario == "reconnect" {
+    try await reports.until({ $0.links.filter { $0 == .ready }.count >= 2 }, seconds: 14)
+    await #expect(throws: DroneFailure.self) { try await aircraft.takeOff() }
   } else {
+    if scenario == "ground" {
+      try await Task.sleep(for: .milliseconds(400))
+      #expect(await pilot.decision?.landed == false)
+      await #expect(throws: DroneFailure.self) { try await aircraft.disconnect() }
+    }
+    if scenario == "frozen" { try await Task.sleep(for: .seconds(7)) }
     try await pilot.setRecording(false)
     try await reports.until { $0.telemetry?.recording == false }
     await pilot.stop()
@@ -146,7 +156,7 @@ func isolatedNeoFlight() async throws {
     try await Task.sleep(for: .milliseconds(30))
   }
   #expect(await pilot.decision?.landed == true)
-  if scenario == "stall" { #expect(await reports.force) }
+  if scenario == "stall" || scenario == "protected" { #expect(await reports.force) }
   try await aircraft.disconnect()
 }
 
