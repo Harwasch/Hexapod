@@ -137,6 +137,9 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
       returnBudget: await explorer.returnBudget())
     timings.append((ProcessInfo.processInfo.systemUptime - begin) * 1000)
     if decision.reason == .blocked { blocked += 1 }
+    if trace, tick == 8 {
+      print("Launch",decision.reason,map.freeTravel(from: world.launch.position,along: P(0,1,0),halfExtents: P(0.318,0.18,0.318),limit: 1.32))
+    }
     if trace && (tick % 100 == 0 || lastPhase != wish.phase || decision.action != .none) {
       print(
         Int(state.now), wish.phase, decision.reason, decision.action,

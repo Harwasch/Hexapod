@@ -112,3 +112,14 @@ import Testing
     #expect(!obstacle.clear(b,a,h))
   }
 }
+
+@Test func fullClimbRequiresProofInEverySite() async throws {
+  for site in SimulatedWorld.Site.allCases {
+    let world = SimulatedWorld(site: site)
+    let e = DroneExplorer()
+    try await e.begin(scan: world.spinScan(rgb: false,extended: true),space: world.space,profile: SimulatedWorld.profile,resume: nil)
+    let d = await e.freeSpace().freeTravel(from: world.launch.position, along: Point(0,1,0),
+      halfExtents: .init(0.318,0.18,0.318),limit: 1.32)
+    #expect(d == 1.32, "incomplete launch sweep in \(site)")
+  }
+}

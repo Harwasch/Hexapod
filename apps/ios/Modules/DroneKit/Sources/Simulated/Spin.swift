@@ -11,9 +11,9 @@ extension SimulatedWorld {
     let w = 96
     let h = 54
     for tilt in [0.0, -0.86, 0.86, -Double.pi / 2, Double.pi / 2] {
-      for i in 0..<(abs(tilt) > 1 ? 1 : 8) {
+      for i in 0..<(abs(tilt) > 1 && !(extended && tilt < 0) ? 1 : 8) {
         let yaw = Double(i) * Double.pi / 4
-        let radius = extended ? 0.32 : 0.10
+        let radius = extended && tilt > -1 ? 0.32 : 0.10
         let pose = Self.pose(
           at: launch.position - V(0, 0.06, 0)
             + V(radius * sin(yaw), (tilt < 0 ? (extended ? 2.05 : 1.78) : 1.38), -radius * cos(yaw)),
