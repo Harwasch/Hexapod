@@ -327,11 +327,12 @@ public struct FlightGuardCore: Sendable {
     var decision = Decision(reason: landing ?? .stale, landing: true)
     let stationary = canPush && t.velocity?.valid == true && (t.velocity?.length ?? .infinity) <= 0.03
     if canPush, let h = t.height, h.isFinite {
-      if height == nil || h <= (height ?? h) - 0.05 || (t.velocity?.y ?? 0) < -0.03 {
+      // Establishing a baseline after missing data is not evidence of descent.
+      if let prior = height, h <= prior - 0.05 {
         progress = now
         height = h
         stalledSince = nil
-      }
+      } else if height == nil { height = h }
       if stationary, let accepted, t.receivedAt >= accepted {
         if !(0...0.5).contains(t.receivedAt - previousEvidence) { stalledSince = nil }
         stalledSince = stalledSince ?? t.receivedAt
@@ -343,7 +344,7 @@ public struct FlightGuardCore: Sendable {
     }
     let stalled = t.receivedAt - (stalledSince ?? t.receivedAt) >= 3
     let waiting = t.confirmationRequestedAt != nil
-    let unattended = now - (firstLand ?? now) >= 3 && now - (progress ?? now) >= 3
+    let unattended = now - (firstLand ?? now) >= 3 && now - (progress ?? firstLand ?? now) >= 3
     decision.needsHelp = !clear || waiting || unattended
     if let request = t.confirmationRequestedAt, (0...0.5).contains(now - request),
       canPush, t.flight == .landing, accepted != nil, (clear || person),
