@@ -20,7 +20,7 @@ import Testing
 @Test func reviewFrozenBattery() {
   var f = Fixture()
   f.prime(launch: false)
-  f.telemetry = Telemetry(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero)
+  f.telemetry = Telemetry(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero, attitude: .zero)
   #expect(f.step(0,.takeOff).action == .takeOff)
   f.telemetry.flight = .flying
   f.telemetry.motorsOn = true
@@ -59,7 +59,7 @@ import Testing
   var f = Fixture()
   f.prime()
   _ = f.step(0)
-  f.telemetry = Telemetry(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero)
+  f.telemetry = Telemetry(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero, attitude: .zero)
   #expect(!f.step(0.05).landed)
 }
 @Test func reviewCriticalPower() {
@@ -89,7 +89,7 @@ import Testing
   var f = Fixture()
   f.pose.state = .weak
   f.pose.confidence = 0.15
-  f.telemetry = Telemetry(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero)
+  f.telemetry = Telemetry(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero, attitude: .zero)
   #expect(f.step(0,.takeOff).action != .takeOff)
 }
 @Test func reviewSameArrival() {
@@ -145,7 +145,7 @@ import Testing
 }
 @Test func reviewStopBeforeTakeOff() {
   var f = Fixture()
-  f.telemetry = Telemetry(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero)
+  f.telemetry = Telemetry(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero, attitude: .zero)
   _ = f.step(0,.stop)
   #expect(f.step(0.1,.takeOff).action != .takeOff)
 }

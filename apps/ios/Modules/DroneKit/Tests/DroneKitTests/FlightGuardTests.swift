@@ -18,7 +18,7 @@ let testProfile = DroneProfile(model: "Test", simulated: true, halfExtents: SIMD
 
 struct Fixture {
   var core = FlightGuardCore(profile: testProfile)
-  var telemetry = Telemetry(receivedAt: 0, flight: .flying, motorsOn: true, batteryPercent: 90, height: 1, velocity: .zero)
+  var telemetry = Telemetry(receivedAt: 0, flight: .flying, motorsOn: true, batteryPercent: 90, height: 1, velocity: .zero, attitude: .zero)
   var pose = PoseEstimate(time: 0, state: .locked,
     body: Pose(position: .zero, rotation: SIMD4(0, 0, 0, 1)), error: 0.01, confidence: 1)
   var wish = FlightWish(phase: .explore, velocity: SIMD3(0, 0, -5))
@@ -124,7 +124,9 @@ struct Fixture {
   f.prime()
   #expect(f.step(1).sticks.forward == 0.5)
   let c = 0.5.squareRoot()
+  f = Fixture()
   f.pose.body?.rotation = SIMD4(0, c, 0, c)
+  f.prime()
   f.pose.confidence = 0.6
   #expect(abs(f.step(2).sticks.right - 0.3) < 1e-10)
   f.space.distance = 0.02
@@ -205,7 +207,7 @@ struct Fixture {
 @Test func prolongedTakeOffNeverBecomesMotionAuthorization() {
   var f = Fixture()
   f.prime(launch: false)
-  f.telemetry = Telemetry(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 85, height: 0, velocity: .zero)
+  f.telemetry = Telemetry(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 85, height: 0, velocity: .zero, attitude: .zero)
   #expect(f.step(0, .takeOff).action == .takeOff)
   f.telemetry.flight = .takingOff
   f.telemetry.motorsOn = true
@@ -243,7 +245,7 @@ struct Fixture {
   #expect(!FlightGuardCore.eligible(p))
   p.fullStick?.takeOffExcursion = 2.5
   var f = Fixture(core: .init(profile: p))
-  f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero)
+  f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero, attitude: .zero)
   f.space.distance = 2
   _ = f.step(0.75)
   #expect(f.step(1, .takeOff).reason == .blocked)
@@ -251,7 +253,7 @@ struct Fixture {
 
 @Test func repeatedGroundCannotEndSupervision() {
   var proof = Touchdown()
-  var t = Telemetry(receivedAt: 0, flight: .flying, motorsOn: true, height: 3, velocity: .zero)
+  var t = Telemetry(receivedAt: 0, flight: .flying, motorsOn: true, height: 3, velocity: .zero, attitude: .zero)
   _ = proof.observe(t)
   t.flight = .grounded
   t.motorsOn = false
@@ -270,7 +272,7 @@ struct Fixture {
 
 @Test func launchRequiresContinuousUsableLock() {
   var f = Fixture()
-  f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero)
+  f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero, attitude: .zero)
   #expect(f.step(0, .takeOff).action == .none)
   f.pose.confidence = 0.5
   #expect(!f.pose.usableLock)
@@ -297,7 +299,7 @@ struct Fixture {
 @Test func independentCeilingLimitsLaunchAndAscent() {
   var f = Fixture()
   f.prime(launch: false)
-  f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero)
+  f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero, attitude: .zero)
   for y: Double? in [nil, .nan, 1.2] {
     f.space.ceiling = y
     #expect(f.step(0, .takeOff).action == .none)
@@ -309,4 +311,20 @@ struct Fixture {
   #expect(g.step(0).sticks.up < 0.05)
   g.telemetry.height = 1.5
   #expect(g.step(0.05).sticks == .neutral)
+}
+
+@Test func relocalizationRequiresHeadingAgreementAndStableReacquisition() {
+  var f = Fixture()
+  f.prime()
+  _ = f.step(0)
+  f.pose.state = .lost
+  #expect(f.step(0.1).sticks == .neutral)
+  f.pose.state = .locked
+  f.pose.body?.rotation = SIMD4(0, 1, 0, 0)
+  #expect(f.step(0.6).sticks == .neutral)
+  f.pose.body?.rotation = SIMD4(0, 0, 0, -1)
+  #expect(f.step(0.7).sticks == .neutral)
+  #expect(f.step(1).sticks.forward > 0)
+  f.telemetry.attitude?.y = 0.4
+  #expect(f.step(1.05).sticks == .neutral)
 }

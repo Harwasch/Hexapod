@@ -42,6 +42,8 @@ public struct FlightGuardCore: Sendable {
   private var lastMotion: Telemetry?
   private var lastPicture = -Double.infinity
   private var lastPose: PoseEstimate?
+  private var headingOffset: Double?
+  private var reacquiring: Double?
   private var lockStart: Double?
   private var lockSample: PoseEstimate?
   private var launch: SIMD3<Double>?
@@ -127,14 +129,15 @@ public struct FlightGuardCore: Sendable {
     guard validFlight, image, fresh(pose.time), pose.time <= pictureAt,
       let battery = t.batteryPercent, (0...100).contains(battery),
       let altitude = t.height, altitude.isFinite, t.velocity?.valid == true, t.attitude?.valid != false,
-      t.gimbalPitch?.isFinite != false,
+      t.gimbalPitch?.isFinite != false, let yaw = t.attitude?.y,
       pose.usableLock,
       (0...0.3).contains(pose.error), pose.velocity?.valid != false,
       let body = pose.body, body.position.valid, body.rotation.unitRotation,
-      plausible(pose, body.position), wish.velocity.valid, wish.turn.isFinite,
+      plausible(pose, body.position), headingConsistent(body, yaw), wish.velocity.valid, wish.turn.isFinite,
       wish.gimbalPitch?.isFinite != false,
       let full = profile.fullStick, let brake = full.braking, let rise = full.takeOffExcursion
     else {
+      reacquiring = nil
       unsafeSince = unsafeSince ?? time
       if time - (unsafeSince ?? time) >= 2 && !down {
         landing = .stale
@@ -142,6 +145,14 @@ public struct FlightGuardCore: Sendable {
       }
       return Decision(reason: .stale)
     }
+    if unsafeSince != nil {
+      reacquiring = reacquiring ?? pose.time
+      if pose.time - (reacquiring ?? pose.time) < 0.2 {
+        lastPose = pose
+        return Decision(reason: .stale)
+      }
+    }
+    reacquiring = nil
     unsafeSince = nil
     lastPose = pose
     let position = body.position
@@ -205,6 +216,7 @@ public struct FlightGuardCore: Sendable {
       guard let lockStart, pose.time - lockStart >= 0.2 else { return Decision(reason: .locked) }
       exhaustion = time + available
       start = time
+      headingOffset = body.rotation.heading - yaw
       launchHeight = altitude
       launch = position
       return Decision(reason: .takingOff, action: .takeOff)
@@ -225,11 +237,19 @@ public struct FlightGuardCore: Sendable {
       sticks: Sticks(right: axes.x, up: axes.y, forward: -axes.z, turn: turn), gimbalPitch: pitch)
   }
 
+  private func headingConsistent(_ body: Pose, _ yaw: Double) -> Bool {
+    guard let headingOffset else { return true }
+    let delta = body.rotation.heading - yaw - headingOffset
+    return abs(atan2(sin(delta), cos(delta))) <= 0.15
+  }
+
   private func plausible(_ pose: PoseEstimate, _ position: SIMD3<Double>) -> Bool {
     guard let old = lastPose, let previous = old.body else { return true }
     let dt = pose.time - old.time
     if dt == 0 { return pose == old }
-    return dt > 0 && (previous.position - position).length <= 2 * min(dt, 0.5) + old.error + pose.error + 0.05
+    guard let q = pose.body?.rotation, let rate = profile.fullStick?.turn else { return false }
+    let angle = 2 * acos(min(1, abs((previous.rotation * q).sum())))
+    return dt > 0 && angle <= rate * min(dt, 0.5) + 0.05 && (previous.position - position).length <= 2 * min(dt, 0.5) + old.error + pose.error + 0.05
   }
 
   private mutating func descend(_ now: Double, _ t: Telemetry, down: Bool, canPush: Bool) -> Decision {
@@ -306,6 +326,10 @@ private extension SIMD3 where Scalar == Double {
 }
 
 private extension SIMD4 where Scalar == Double {
+  var heading: Double {
+    let nose = rotate(SIMD3(0, 0, -1))
+    return atan2(nose.x, -nose.z)
+  }
   var unitRotation: Bool { abs((self * self).sum() - 1) <= 1e-5 }
   func inverseRotate(_ v: SIMD3<Double>) -> SIMD3<Double> { Self(-x, -y, -z, w).rotate(v) }
   func rotate(_ v: SIMD3<Double>) -> SIMD3<Double> {
