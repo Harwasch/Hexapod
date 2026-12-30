@@ -19,7 +19,7 @@ private func motion(_ body: Bytes, _ seq: UInt16 = 9) -> DUML {
   #expect(first?.velocity?.x == -1)
   let battery = DUML(from: 3, to: 2, seq: 0, flags: 0, set: 3, id: 85,
     body: [32, 0, 0, 0, 0, 0, 0, 0, 13, 0])
-  #expect(observations.receive(battery, at: 2) == nil)
+  #expect(observations.receive(battery, at: 2)?.receivedAt == 1)
   #expect(observations.fresh(2) == nil)
   fc[30] = 12
   fc[37] = 20
@@ -97,4 +97,20 @@ private func motion(_ body: Bytes, _ seq: UInt16 = 9) -> DUML {
   b[30] = 6
   #expect(obs.receive(motion(b, 1), at: 0.1)?.landingDemanded == true)
   #expect(obs.latest?.sourceOrder == 3)
+}
+
+@Test func criticalPowerOutlivesMissingMotionAndConflictingLevels() {
+  var obs = Observations()
+  func power(_ seq: UInt16, _ flag: UInt8, _ percent: UInt8) -> DUML {
+    DUML(from: 3, to: 2, seq: seq, flags: 0, set: 3, id: 85,
+      body: [flag, 0, 0, 0, 0, 0, 0, 0, percent, 0])
+  }
+  #expect(obs.receive(power(2, 8, 12), at: 1)?.batteryCritical == true)
+  _ = obs.receive(power(1, 0, 90), at: 1.1)
+  _ = obs.receive(power(3, 0, 99), at: 1.2)
+  let t = obs.receive(motion(Bytes(repeating: 0, count: 85)), at: 1.3)
+  #expect(t?.batteryCritical == true)
+  #expect(t?.batteryPercent == 12)
+  #expect(obs.receive(power(4, 8, 10), at: 2)?.receivedAt == 1.3)
+  #expect(obs.fresh(2) == nil)
 }

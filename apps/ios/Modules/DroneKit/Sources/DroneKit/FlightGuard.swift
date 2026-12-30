@@ -282,9 +282,17 @@ public actor FlightGuard {
   }
 
   public func observe(_ sample: Telemetry) {
-    guard sample.receivedAt.isFinite, sample.receivedAt <= ProcessInfo.processInfo.systemUptime,
-      sample.newer(than: telemetry) || sample.landingDemanded else { return }
-    telemetry = sample
+    let critical = sample.batteryCritical || telemetry.batteryCritical
+    let demanded = telemetry.landingDemanded || sample.landingDemanded || sample.flight == .landing
+      || sample.landingReason != nil
+    if sample.receivedAt.isFinite, sample.receivedAt <= ProcessInfo.processInfo.systemUptime {
+      if sample.newer(than: telemetry) { telemetry = sample }
+      else if sample.sourceOrder == telemetry.sourceOrder && sample.receivedAt == telemetry.receivedAt {
+        telemetry.batteryPercent = sample.batteryPercent
+      }
+    }
+    telemetry.batteryCritical = critical
+    telemetry.landingDemanded = demanded
   }
 
   public func update(wish: FlightWish, pose: PoseEstimate, pictureAt: Double, space: any FreeSpace,

@@ -29,10 +29,18 @@ struct Observations {
     let b = p.body
     switch (p.from, p.set, p.id) {
     case (3, 3, 0x55):
-      guard [2, 14].contains(p.to), b.count == 10, admit(p) else { return nil }
-      batteryTime = now
-      battery = b[8] <= 100 ? Double(b[8]) : nil
-      critical = b[0] & 0x28 != 0
+      guard [2, 14].contains(p.to), b.count == 10 else { return nil }
+      critical = critical || b[0] & 0x28 != 0
+      if admit(p) {
+        batteryTime = now
+        let level = b[8] <= 100 ? Double(b[8]) : nil
+        // A higher percentage cannot extend the endurance of a connected battery.
+        battery = level.map { min(battery ?? 100, $0) }
+      } else if !critical { return nil }
+      latest?.batteryPercent = battery
+      latest?.batteryCritical = critical
+      if let latest { return latest }
+      if critical { return Telemetry(receivedAt: now, flight: .unknown, batteryCritical: true) }
     case (1, 2, 0x80):
       guard [2, 28].contains(p.to), b.count == 60, now >= cameraTime else { return nil }
       cameraTime = now
@@ -93,7 +101,8 @@ struct Observations {
   }
 
   func fresh(_ now: Double) -> Telemetry? {
-    guard let latest, (0...0.5).contains(now - latest.receivedAt) else { return nil }
+    guard var latest, (0...0.5).contains(now - latest.receivedAt) else { return nil }
+    if !(0...3).contains(now - batteryTime) { latest.batteryPercent = nil }
     return latest
   }
 }
