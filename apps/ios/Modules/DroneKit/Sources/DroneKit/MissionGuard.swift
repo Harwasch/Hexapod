@@ -157,3 +157,76 @@ struct MissionGuard: Sendable {
       && (parcel?.allows(from: start, to: end, halfExtents: h) ?? true)
   }
 }
+
+extension MissionGuard {
+  /// Outside the fence only the guard may choose a direction. Enumerate direct entries
+  /// perpendicular to permission edges, inset corners and the last known interior point.
+  /// Each candidate still needs an independent continuous free-space and exclusion check.
+  func entry(from p: SIMD3<Double>, box: SIMD3<Double>, previous: SIMD3<Double>?,
+    space: any FreeSpace) -> SIMD3<Double>?
+  {
+    guard let active, active.isConfirmed, tieError.isFinite, tieError >= 0,
+      p.y + box.y + tieError < ceiling else { return nil }
+    typealias Point = SIMD2<Double>
+    let origin = Point(p.x, p.z)
+    let radius = hypot(box.x + tieError, box.z + tieError)
+    var candidates: [(Double, SIMD3<Double>)] = []
+    func include(_ point: Point) {
+      let distance = hypot(point.x - p.x, point.y - p.z)
+      if distance > 0 && distance <= 100 {
+        candidates.append((distance, SIMD3(point.x, p.y, point.y)))
+      }
+    }
+    if let previous { include(Point(previous.x, previous.z)) }
+    for area in active.mayFly {
+      let ring = area.outline.dropLast(area.outline.first == area.outline.last ? 1 : 0)
+      let inset = radius + area.error + 0.05
+      let sign = ring.indices.reduce(0.0) { sum, i in
+        let a = ring[i] - ring[0], b = ring[(i + 1) % ring.count] - ring[0]
+        return sum + a.x * b.y - b.x * a.y
+      } > 0 ? 1.0 : -1.0
+      func normal(_ v: Point) -> Point {
+        Point(-v.y, v.x) * (sign / hypot(v.x, v.y))
+      }
+      for i in ring.indices {
+        let a = ring[i], edge = ring[(i + 1) % ring.count] - a
+        let n = normal(edge)
+        let t = ((origin - a) * edge).sum() / (edge * edge).sum()
+        include(a + edge * min(1, max(0, t)) + n * inset)
+        let prior = normal(a - ring[(i + ring.count - 1) % ring.count])
+        let scale = 1 + (prior * n).sum()
+        if scale > 0 { include(a + (prior + n) * (inset / scale)) }
+      }
+    }
+
+    // A separating plane proves the entire capsule misses the exclusion. Reject ambiguous
+    // corridors (including a start inside an exclusion) and prefer landing in place.
+    func separated(_ area: Area, _ end: SIMD3<Double>, _ swept: SIMD3<Double>) -> Bool {
+      let vertical = swept.y + tieError + area.error
+      if let floor = area.floor, let top = area.ceiling,
+        p.y + vertical < floor || p.y - vertical > top { return true }
+      let pad = hypot(swept.x + tieError, swept.z + tieError) + area.error
+      let delta = Point(end.x, end.z) - origin
+      let along = delta / hypot(delta.x, delta.y)
+      for axis: Point in [[1, 0], [0, 1], along, [-along.y, along.x]] {
+        let limit = (delta * axis).sum()
+        if area.outline.allSatisfy({ (($0 - origin) * axis).sum() < min(0, limit) - pad })
+          || area.outline.allSatisfy({ (($0 - origin) * axis).sum() > max(0, limit) + pad }) {
+          return true
+        }
+      }
+      return false
+    }
+    // Bound fallback work on hostile outlines. Unverified routes are never attempted.
+    for (distance, end) in candidates.sorted(by: { $0.0 < $1.0 }).prefix(32) {
+      guard allows(end, end, box: box) else { continue }
+      let swept = box + SIMD3(distance * sin(0.15), 0, distance * sin(0.15))
+      let unit = (end - p) / distance
+      guard active.avoid.allSatisfy({ separated($0, end, swept) }),
+        space.freeTravel(from: p, along: unit, halfExtents: swept, limit: distance) == distance
+      else { continue }
+      return end
+    }
+    return nil
+  }
+}

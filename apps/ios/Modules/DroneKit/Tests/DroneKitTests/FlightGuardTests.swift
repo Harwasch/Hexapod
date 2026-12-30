@@ -3,6 +3,8 @@ import Testing
 
 struct Corridor: FreeSpace {
   var distance: Double = 10
+  var speed = 0.5
+  func speedLimit(at: SIMD3<Double>, along: SIMD3<Double>) -> Double { speed }
   var ceiling: Double? = 10
   var seen = 0.0
   var shaft: LandingShaft?
@@ -197,7 +199,8 @@ struct Fixture {
   full.up = 2
   full.turn = 2
   profile.fullStick = full
-  var f = Fixture(core: testCore(profile, outdoors: true))
+  var f = Fixture(core: testCore(profile))
+  f.space.speed = 1.5
   f.prime()
   f.wish.velocity = SIMD3(3, 4, 0)
   let s = f.step(0).sticks
