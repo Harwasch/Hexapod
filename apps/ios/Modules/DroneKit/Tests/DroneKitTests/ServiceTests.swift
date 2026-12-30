@@ -37,3 +37,28 @@ import Testing
     #expect(units.first.map { Bytes($0.annexB) } == picture)
   }
 }
+
+@Test func bindingRejectsWrongRoutesAndReboots() {
+  var service = Service(identity: testIdentity)
+  func beacon(nonce: UInt16, destination: UInt32) -> DUML {
+    var bytes = Bytes(repeating: 0, count: 55)
+    bytes[0] = 5
+    bytes[3] = 36
+    bytes.replaceSubrange(4..<23, with: testIdentity.serial)
+    bytes[24] = 4
+    bytes[51] = 64
+    bytes[52] = 2
+    bytes[49] = UInt8(truncatingIfNeeded: nonce)
+    bytes[50] = UInt8(nonce >> 8)
+    let message = DUML(from: 233, to: 238, seq: 0, flags: 0, set: 81, id: 19, body: bytes)
+    let carrier = testIdentity.forward(message, sequence: 1, to: destination)
+    return DUML(from: 39, to: 238, seq: 1, flags: 0, set: 81, id: 1, body: carrier.body)
+  }
+  _ = service.handle(beacon(nonce: 1, destination: 0), now: 1)
+  _ = service.handle(beacon(nonce: 2, destination: .max), now: 2)
+  #expect(!service.failed)
+  #expect(!service.ready(2))
+  _ = service.handle(beacon(nonce: 3, destination: .max), now: 3)
+  #expect(service.failed)
+  #expect(service.tick(4).isEmpty)
+}

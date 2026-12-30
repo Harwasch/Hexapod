@@ -69,3 +69,15 @@ private func motion(_ body: Bytes) -> DUML {
   #expect(pair.passphrase == nil)
   #expect(observations.latest?.batteryPercent == nil)
 }
+
+@Test func staleSticksAndAircraftLandingSuppressAllMotion() {
+  let move = Sticks(right: 0.5, up: 1, forward: 0.3, turn: 0)
+  let input = StickInput(sticks: move, time: 10)
+  var sample = Telemetry(receivedAt: 10, flight: .flying, motorsOn: true, batteryPercent: 75)
+  #expect(input.value(at: 10.249, telemetry: sample, profile: testProfile, landing: false) == move)
+  #expect(input.value(at: 10.25, telemetry: sample, profile: testProfile, landing: false) == .neutral)
+  #expect(input.value(at: 9.9, telemetry: sample, profile: testProfile, landing: false) == .neutral)
+  #expect(input.value(at: 10, telemetry: sample, profile: testProfile, landing: true) == .neutral)
+  sample.landingReason = "FC 20"
+  #expect(input.value(at: 10, telemetry: sample, profile: testProfile, landing: false) == .neutral)
+}
