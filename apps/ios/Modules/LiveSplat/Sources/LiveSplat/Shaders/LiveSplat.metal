@@ -150,9 +150,9 @@ kernel void compositeScanPreview(texture2d<float, access::read> source [[texture
   if (!coverage) { target.write(fused, pixel); return; }
   float3 q = float3(screen, 1);
   float2 uv = float2(dot(u.inverseX.xyz, q), dot(u.inverseY.xyz, q));
-  float need = coverage == 2 ? mask.sample(linear, uv).r : 1;
+  float2 need = coverage == 2 ? mask.sample(linear, uv).rg : float2(1, 0);
   // Even with experimental geometry enabled, clear areas return to the live feed.
-  target.write(scanVeil(mix(camera, fused, need), need, luma), pixel);
+  target.write(scanVeil(mix(camera, fused, need.x), need, luma), pixel);
 }
 
 kernel void prepareGaussianSort(device const Surfel *cells [[buffer(0)]], constant Uniforms &u [[buffer(1)]],

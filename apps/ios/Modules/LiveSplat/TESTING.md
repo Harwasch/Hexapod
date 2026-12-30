@@ -75,6 +75,21 @@ clear world positions at each journal update and at the end. It fails if no
 changed geometry overlaps a clear cell. This checks fixed coordinates across
 mesh changes. Tracking drift can still move a physical surface into another cell.
 
+### Walk tint
+
+Run `heavy swift run -j 4 -c release ScanReplay --tint` for synthetic 256 × 192
+depth at 12 Hz. The scenes cover the cabinet walk, a fixed camera centre turning
+through 360°, the same turn on a 10 cm radius in a 2.5 m square room, and a
+60 cm sideways pass in front of panels at 4.25 m and 4.75 m.
+
+This comparison uses the phone's 10 cm cells. Colour is the earned share of all
+seen cells. Step and lean are mutually exclusive shares of the final coloured cells.
+The 80% clock uses that same final denominator and includes publication and fade.
+The replay checks colour against the frozen rule on every frame. Publication
+counts assume successful uploads. CPU time covers depth sampling and observation,
+excluding sensor simulation, checks and GPU work. The 200k run preloads coloured
+cells outside the walk and reports only the new walk's shares.
+
 ## Apple and phone checks
 
 Linux excludes the Apple implementations. On a Mac run the package Metal tests,

@@ -40,7 +40,6 @@
 
     // Worker only. The overlay and the shutter have independent lifetimes.
     private var coverage = ScanCoverage()
-    private var publishedCount = 0
     private var survey = ModelSurvey()
     private var latest: [ARMeshAnchor] = []
     private var perf = ScanPerfMeter()
@@ -272,10 +271,7 @@
           observation.accumulate(into: &coverage, depth: depth) { x, y in
             bytes.load(fromByteOffset: y * pitch + x, as: UInt8.self)
           }
-          if coverage.clearedCount != publishedCount,
-            let next = ScanCellBuffer(coverage, device: device)
-          {
-            publishedCount = coverage.clearedCount
+          if let next = coverage.publish(at: frame.timestamp, { ScanCellBuffer($0, device: device) }) {
             lock.withLock { cells = next }
           }
           lock.withLock { fraction = coverage.fraction }

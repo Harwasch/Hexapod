@@ -3,13 +3,15 @@ using namespace metal;
 #include "ScanRGB.h"
 
 struct CoverageUniforms { float4 timing; uint4 grid; };
+struct TintUniforms { uint mask; float wash; };
 
 // Same signed floor, wrapping products and linear probing as ScanCoverage.
 // The immutable table contains only cells which finished their dwell in Swift.
-inline float scanOpacity(float3 world, constant CoverageUniforms &style, device const int4 *cells) {
+inline float scanOpacity(float3 world, CoverageUniforms style, device const int4 *cells,
+                         thread uint &slot, float missing) {
     int3 key = int3(floor(world * style.timing.z));
     uint3 bits = as_type<uint3>(key) * style.grid.yzw;
-    uint slot = (bits.x ^ bits.y ^ bits.z) & style.grid.x;
+    slot = (bits.x ^ bits.y ^ bits.z) & style.grid.x;
     for (uint n = 0; n <= style.grid.x; ++n) {
         int4 entry = cells[slot];
         if (entry.w == 0) break;
@@ -20,23 +22,36 @@ inline float scanOpacity(float3 world, constant CoverageUniforms &style, device 
         }
         slot = (slot + 1) & style.grid.x;
     }
-    return 1;
+    return missing;
 }
 
 kernel void scanCoverageMask(device const int4 *cells [[buffer(0)]],
     constant CoverageUniforms &style [[buffer(1)]], constant float4x4 &world [[buffer(2)]],
-    constant float4 &k [[buffer(3)]], texture2d<float, access::read> depth [[texture(0)]],
+    constant float4 &k [[buffer(3)]], device const uint *pending [[buffer(4)]],
+    device const int4 *fades [[buffer(5)]], constant TintUniforms &tint [[buffer(6)]],
+    texture2d<float, access::read> depth [[texture(0)]],
     texture2d<float, access::write> mask [[texture(1)]], uint2 pixel [[thread_position_in_grid]]) {
     if (pixel.x >= depth.get_width() || pixel.y >= depth.get_height()) return;
     float d = depth.read(pixel).r;
-    float need = 1;
+    float2 need = float2(1, 0);
     if (d > 0 && d <= style.timing.w) {
         float2 uv = (float2(pixel) + .5f) / float2(depth.get_width(), depth.get_height());
         float2 xy = (uv - k.zw) / k.xy * d;
         float3 point = (world * float4(xy.x, -xy.y, -d, 1)).xyz;
-        need = scanOpacity(point, style, cells);
+        uint slot;
+        need.x = scanOpacity(point, style, cells, slot, 1);
+        if (need.x < 1) {
+            float wash = (pending[slot / 32] & (1u << (slot % 32))) ? 1 : 0;
+            if (wash == 0 && tint.mask != 0) {
+                CoverageUniforms recent = style;
+                recent.grid.x = tint.mask;
+                wash = scanOpacity(point, recent, fades, slot, 0);
+            }
+            // Weight before upsampling so the grey side of an edge adds no wash.
+            need.y = tint.wash * wash * (1 - need.x);
+        }
     }
-    mask.write(float4(need), pixel);
+    mask.write(float4(need, 0, 0), pixel);
 }
 
 vertex float4 scanMeshVertex(uint id [[vertex_id]]) {
@@ -67,7 +82,7 @@ fragment float4 scanMeshFragment(float4 position [[position]],
     } else {
         background = camera.sample(pixel, uv);
     }
-    float need = style.screen.w > 0 ? mask.sample(sensor, xy).r : 1;
+    float2 need = style.screen.w > 0 ? mask.sample(sensor, xy).rg : float2(1, 0);
     return scanVeil(background, need, style.luma);
 }
 
