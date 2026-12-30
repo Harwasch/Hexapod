@@ -2,7 +2,7 @@ import Foundation
 
 /// A single connection owner. The public initializer is always bench locked. Even direct calls
 /// through the Drone protocol cannot arm this uncalibrated model or send a movement command.
-public actor Neo2Drone: Drone, MotionRevoking {
+public actor Neo2Drone: Drone, MotionRevoking, ProtectedDescent {
   private let journal: RecoveryJournal
   private var unresolved: Bytes?
   private var recovering = false
@@ -204,11 +204,12 @@ public actor Neo2Drone: Drone, MotionRevoking {
     }
   }
 
-  private func send(_ packet: DUML, moving: Bool = false, expiry: Double? = nil) async throws {
+  private func send(_ packet: DUML, moving: Bool = false, expiry: Double? = nil,
+    permit: LandingPermit? = nil) async throws {
     try Task.checkCancellation()
     let bytes = wire.qos(packet.encode())
     guard !bytes.isEmpty else { throw DroneFailure.unsupported }
-    try await gate.ticket(until: expiry ?? now + 0.65, moving: moving).send(Data(bytes), via: udp)
+    try await gate.ticket(until: expiry ?? now + 0.65, moving: moving, permit: permit).send(Data(bytes), via: udp)
   }
 
   private func receive(_ bytes: Bytes, at time: Double) async throws {
@@ -267,7 +268,7 @@ public actor Neo2Drone: Drone, MotionRevoking {
     }
   }
 
-  private func request(_ packet: DUML) async throws {
+  private func request(_ packet: DUML, permit: LandingPermit? = nil) async throws {
     guard service.ready(now), commands.count < 12, commands[packet.seq] == nil else {
       throw DroneFailure.notConnected
     }
@@ -276,7 +277,7 @@ public actor Neo2Drone: Drone, MotionRevoking {
     commands[packet.seq] = Pending(packet: packet, sent: sent)
     defer { if connection == id { commands[packet.seq] = nil } }
     let launch = packet.set == 3 && packet.id == 42 && packet.body == [1]
-    try await send(service.wrap(packet), moving: launch, expiry: sent + (launch ? 0.2 : 0.25))
+    try await send(service.wrap(packet), moving: launch, expiry: sent + (launch ? 0.2 : 0.25), permit: permit)
     while now - sent < 0.65 {
       guard connection == id else { throw DroneFailure.notConnected }
       if let result = commands[packet.seq]?.response {
@@ -311,18 +312,19 @@ public actor Neo2Drone: Drone, MotionRevoking {
     landAccepted = true
   }
 
-  public func confirmLanding() async throws {
-    guard landing, landAccepted, FlightGuardCore.eligible(profile), let t = observations.fresh(now),
-      t.flight == .landing, t.motorsOn == true, let at = t.confirmationRequestedAt,
-      (0...0.5).contains(now - at) else { throw DroneFailure.refused("No confirmation requested") }
-    try await request(.action(.confirmLanding, numbers.next()))
-  }
+  // Raw callers lack the guard's single-use clearance evidence.
+  public func confirmLanding() async throws { throw DroneFailure.refused("Protected landing") }
+  public func forceLand() async throws { throw DroneFailure.refused("Protected landing") }
 
-  public func forceLand() async throws {
+  func descend(confirm: Bool, permit: LandingPermit) async throws {
     guard landing, landAccepted, FlightGuardCore.eligible(profile), let t = observations.fresh(now),
-      t.confirmationRequestedAt == nil, t.flight == .flying || t.flight == .landing,
-      t.motorsOn == true else { throw DroneFailure.refused("Protected landing") }
-    try await request(.action(.forceLand, numbers.next()))
+      t.flight == .flying || t.flight == .landing, t.motorsOn == true
+    else { throw DroneFailure.refused("Protected landing") }
+    if confirm {
+      guard t.flight == .landing, let at = t.confirmationRequestedAt,
+        (0...0.5).contains(now - at) else { throw DroneFailure.refused("No confirmation requested") }
+    } else if t.confirmationRequestedAt != nil { throw DroneFailure.refused("Confirmation pending") }
+    try await request(.action(confirm ? .confirmLanding : .forceLand, numbers.next()), permit: permit)
   }
 
   public func setSticks(_ value: Sticks) {
