@@ -146,6 +146,38 @@ function footprint(scan, points) {
   return plane;
 }
 
+// The camera turns about one eye. Accumulate the angular extent of the
+// observed strip and feather it with noise fixed to surfaces in the room.
+const coverage = { value: new T.Vector3() };
+const reveal = `
+uniform vec3 sweep;
+float hashCell(vec3 p){
+ p=fract(p*vec3(.1031,.11369,.13787));
+ p+=dot(p,p.yzx+19.19);
+ return fract((p.x+p.y)*p.z);
+}
+float cloud(vec3 p){
+ vec3 i=floor(p), t=fract(p);
+ t=t*t*(3.-2.*t);
+ vec3 x=vec3(1.,0.,0.),y=x.yxz,z=x.yzx;
+ return mix(mix(mix(hashCell(i),hashCell(i+x),t.x),mix(hashCell(i+y),hashCell(i+x+y),t.x),t.y),
+            mix(mix(hashCell(i+z),hashCell(i+x+z),t.x),mix(hashCell(i+y+z),hashCell(i+1.),t.x),t.y),t.z);
+}
+vec3 exposed(vec3 color,vec3 point,float mini){
+ if(sweep.z==0.)return color;
+ float l=dot(color,vec3(.2126,.7152,.0722));
+ vec3 grey=vec3(.08+.73*l);
+ if(sweep.z<0.)return grey;
+ vec3 v=point-vec3(4.45,.38,1.42);
+ float angle=atan(v.y,v.x);if(angle<0.)angle+=6.283;
+ float edge=angle-clamp(angle,sweep.x,sweep.y);
+ float elevation=atan(v.z,length(v.xy))+.17;
+ float noise=.25*(cloud(point*2.)-.5)+.14*(cloud(point*6.)-.5)+.075*(cloud(point*16.)-.5);
+ float d=sweep.z-length(vec2(edge,elevation*.69))+noise;
+ if(mini>.5&&d<0.)discard;
+ return mix(grey,color,smoothstep(-.036,.036,d))+.095*(1.-smoothstep(.001,.021,abs(d)));
+}
+`;
 async function loadModel(key) {
   const response = await fetch("./models/" + key + ".glb");
   if (!response.ok) throw Error(key);
@@ -236,7 +268,7 @@ async function loadModel(key) {
     uniforms: {
       furnished: { value: key === "living-sim" ? 1 : 0 },
       rough: { value: scan ? 1 : 0 },
-      sweep: { value: 0 },
+      sweep: coverage,
       mini: { value: 0 },
       picture: { value: texture },
       cut: { value: new T.Vector2(4, 4) },
@@ -247,7 +279,8 @@ void main(){
 tint=pigment;point=position;st=uv;surface=wall;lift=chosen*.5;point.z+=lift*.14;
 gl_Position=projectionMatrix*modelViewMatrix*vec4(point,1.);
 }`,
-    fragmentShader: `varying float lift;uniform sampler2D picture;uniform float sweep,mini,rough,furnished;varying vec3 tint;
+    fragmentShader: `varying float lift;uniform sampler2D picture;uniform float mini,rough,furnished;
+${reveal}varying vec3 tint;
 uniform vec2 cut;
 varying vec3 point; varying vec2 st; varying float surface;
 // A woven runner in room coordinates keeps its scale through the dissolve.
@@ -319,16 +352,7 @@ if(rough>.5){
 color=(color-.36)*1.065+.376;
 if(h<=.001&&point.z<-.001)color=vec3(.21,.145,.10);
 
-if(sweep>0.){
- vec2 v=point.xy-vec2(4.45,.38);
- float angle=atan(v.y,v.x);if(angle<0.)angle+=6.283;
- float d=sweep-angle+.001*sin(point.z*86.)+.001*sin(point.y*61.);
- float seen=smoothstep(-.014,.014,d);
- if(mini>.5&&d<0.)discard;
- float l=dot(color,vec3(.2126,.7152,.0722));
- color=mix(vec3(.08+.68*l),color,seen);
- color+=.24*(1.-smoothstep(.001,.006,abs(d)));
-}
+color=exposed(color,point,mini);
 gl_FragColor=vec4(color+lift*.18,1.);
 }`,
   });
@@ -423,10 +447,7 @@ function draw(time) {
     return;
   }
   if (!room) return;
-  if (capturing && room.userData.photo) {
-    renderRoom(room, natural, stage());
-    invalidate();
-  } else if (capturing) drawScan(time);
+  if (capturing) drawScan(time);
   else if (simulation) drawSimulation(time);
   else drawPlace(time);
   document.body.dataset.ready = "true";
@@ -488,13 +509,16 @@ const main = $("main"),
 const lining = new T.Mesh(
   new T.BoxGeometry(5.16, 4.62, 2.68),
   new T.ShaderMaterial({
+    uniforms: { sweep: coverage },
     side: T.BackSide,
     vertexShader: `varying vec3 p;void main(){p=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
-    fragmentShader: `varying vec3 p;void main(){
+    fragmentShader: `varying vec3 p;
+${reveal}
+void main(){
 vec3 d=vec3(2.58,2.31,1.34)-abs(p);
 float edge=max(max(min(d.x,d.y),min(d.x,d.z)),min(d.y,d.z));
 vec3 tint=p.z>1.33?vec3(.77,.74,.7):vec3(.68,.65,.61);
-gl_FragColor=vec4(tint*(.78+.21*smoothstep(0.,.55,edge)-.045*p.x),1.);}`,
+gl_FragColor=vec4(exposed(tint*(.78+.21*smoothstep(0.,.55,edge)-.045*p.x),p+vec3(2.5,2.3,1.31),0.),1.);}`,
   }),
 );
 lining.position.set(2.5, 2.3, 1.31);
@@ -585,8 +609,10 @@ let wanted;
 function refreshModel() {
   const key = datedKey();
   wanted = key;
-  getModel(key).then((model) => {
-    if (wanted === key) {
+  getModel(key).then(async (model) => {
+    // A photo has no interior. Use the sample room as the simulated camera.
+    if (capturing && model.userData.photo) model = await getModel("living-now");
+    if (wanted === key && !(capturing && model.userData.photo)) {
       room = model;
       invalidate();
     }
@@ -971,7 +997,6 @@ function act(a) {
     dialog.close();
     startScan();
   }
-  if (a === "built") finishBuild();
   if (a.startsWith("pick-")) enterPlace(+a.slice(5));
   if (a === "Back") leavePlace();
   if (a.startsWith("options-")) {
@@ -1265,6 +1290,7 @@ function startScan() {
   scrub = 1;
   pan = 0;
   capturing = true;
+  room = null;
   recording = 0;
   scanStart = performance.now();
   document.body.className = "capturing";
@@ -1305,29 +1331,32 @@ function toggleRecord() {
     startBuild();
     return;
   }
+  observed.set(4, 0);
   recording = performance.now();
   document.body.classList.add("recording");
   $(".choice").disabled = true;
   $(".record span").textContent = "Stop";
   invalidate();
 }
+const observed = new T.Vector2();
 function drawScan(time) {
   const elapsed = recording ? Math.max(0, (time - recording) / 1000) : 0;
   const wait = motion.matches ? 0 : (time - scanStart) / 1000;
-  const sweep = recording
-    ? Math.min(6.4, 2.25 + elapsed * 0.175)
-    : 2.25 + 0.12 * Math.sin(wait * 0.8);
   const heading = clamp(
     (recording && !motion.matches
-      ? Math.min(2.84, 2.17 + elapsed * 0.13)
+      ? Math.min(3.09, 2.28 + elapsed * 0.16)
       : 2.28 + 0.08 * Math.sin(wait * 0.8)) + pan,
     1.45,
     3.12,
   );
   const u = room.material.uniforms;
   u.cut.value.set(4, 4);
-  u.sweep.value = sweep;
+  coverage.value.z = -1;
   if (recording) {
+    observed.x = Math.min(observed.x, heading);
+    observed.y = Math.max(observed.y, heading);
+    const radius = Math.min(0.61, 0.07 + elapsed * 0.115, (width / height) * 0.82);
+    coverage.value.set(observed.x, observed.y, radius);
     const map = $(".mini canvas");
     const w = Math.min(canvas.width, 360),
       h = (w * 5) / 6;
@@ -1357,7 +1386,7 @@ function drawScan(time) {
   camera.fov = clamp(78 / Math.sqrt(camera.aspect), 52, 82);
   camera.updateProjectionMatrix();
   renderInterior();
-  u.sweep.value = 0;
+  coverage.value.z = 0;
   if (recording || !motion.matches) invalidate();
 }
 function dissolve() {
@@ -1397,7 +1426,7 @@ function startBuild() {
     if (t === 1) {
       clearInterval(buildTimer);
       current.status = "Live";
-      $(".build").insertAdjacentHTML("beforeend", button("built", "", "close", "round"));
+      buildTimer = setTimeout(finishBuild, 1500);
     }
   }
   progress();
