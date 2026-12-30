@@ -168,6 +168,7 @@ _DRAW_OWNER = [
     ("GET", _DRAW_JOB + "/real-photo"),
 ]
 _DRONE_OWNER = [
+    ("POST", _SCENE + "/mission"),
     ("POST", _SCENE + "/drone"),
     ("POST", _SCENE + "/drone/versions"),
     ("POST", _SCENE + "/drone/match"),
