@@ -86,6 +86,10 @@ class Aircraft:
         self.mode = 0
         self.pitch = 0
         self.lands = 0
+        self.protected = self.confirmation = self.dropped = self.faulted = False
+        self.coasted = False
+        self.record_at = None
+        self.energy = 95.0
         self.envelope_id = 0
 
     def number(self):
@@ -193,16 +197,29 @@ class Aircraft:
         if (dst, group, code) == (3, 3, 42) and len(b) == 1:
             if b[0] == 1 and self.flight == "ground" and self.battery > 20:
                 self.flight = "takeoff"
-            elif b[0] in (2, 31):
+            elif b[0] == 2:
                 self.lands += 1
-                if b[0] == 31 or not self.args.ignore_land:
+                if self.flight not in ("ground", "landing") and not self.args.ignore_land:
                     self.flight = "landing"
+                    self.confirmation = self.args.confirm
+                    self.protected = self.args.protected or self.confirmation
+                    if self.protected:
+                        print("Protected hover", flush=True)
+            elif b[0] == 30 and self.confirmation:
+                self.confirmation = self.protected = False
+                print("Confirmed 0x1E", flush=True)
+            elif b[0] == 31 and not self.confirmation and self.lands:
+                self.protected = False
+                self.flight = "landing"
+                print("Override 0x1F", flush=True)
             else:
                 status = 2
         elif (dst, group, code) == (1, 2, 16) and b == bytes([1]):
             self.mode = 1
         elif (dst, group, code) == (1, 2, 2) and self.mode == 1 and len(b) == 1:
             self.record = bool(b[0]) and self.flight == "flying"
+            if self.record:
+                self.record_at = now
         elif (dst, group, code) == (4, 4, 20) and len(b) == 8:
             self.pitch = struct.unpack_from("<h", b, 4)[0]
         else:
@@ -216,6 +233,12 @@ class Aircraft:
             return
         session = word(data, 2)
         if data[6] == 0 and len(data) == 48:
+            if self.dropped and session != self.session:
+                self.dropped = self.prepared = self.complete = self.committed = False
+                self.queue.clear()
+                self.sent.clear()
+                self.session = None
+                print("Rejoined", flush=True)
             if self.session is None:
                 self.session, self.client = session, client
                 self.low = {2: word(data, 8), 3: word(data, 8)}
@@ -223,7 +246,7 @@ class Aircraft:
             if (session, client) == (self.session, self.client):
                 self.deliver(self.datagram(0, 0, pack("BHBBH", 1, 3, 0, 2, 8000)))
             return
-        if (session, client, data[6]) != (self.session, self.client, 4):
+        if self.dropped or (session, client, data[6]) != (self.session, self.client, 4):
             return
         offset = 8
         for kind in (2, 3):
@@ -248,14 +271,27 @@ class Aircraft:
 
     def physics(self, now):
         dt, self.last = min(0.1, now - self.last), now
-        right, forward, up, turn = self.axes if now - self.last_stick < 0.25 else (0.0,) * 4
+        if (self.record_at and now - self.record_at > 0.3 and self.args.drop
+                and not self.faulted):
+            self.dropped = self.faulted = True
+            self.queue.clear()
+            print("Radio silent", flush=True)
+        inertial = self.dropped or (self.args.suspend and self.record)
+        if inertial and now - self.last_stick > 0.25 and not self.coasted and any(self.axes):
+            self.coasted = True
+            print("Residual motion", flush=True)
+        if self.args.suspend and self.coasted and now - self.last_stick > 3 and not self.faulted:
+            self.faulted = True
+            print("Still airborne without watchdog", flush=True)
+        timeout = 0.8 if inertial else 0.25
+        right, forward, up, turn = self.axes if now - self.last_stick < timeout else (0.0,) * 4
         vx = vz = 0.0
         if self.flight == "takeoff":
             vy = 0.8
             if self.y >= 1.0:
                 self.flight = "flying"
         elif self.flight == "landing":
-            vy = -0.8
+            vy = 0 if self.protected else -0.8
         elif self.flight == "flying":
             self.yaw = (self.yaw + turn * dt + math.pi) % math.tau - math.pi
             vx = right * math.cos(self.yaw) + forward * math.sin(self.yaw)
@@ -269,6 +305,15 @@ class Aircraft:
         if self.flight == "landing" and self.y == 0:
             self.flight, self.record, vy = "ground", False, 0
             self.returned = True
+        if self.dropped:
+            return
+        if self.flight != "ground":
+            self.energy = max(0, self.energy - dt * 100 / 720)
+            if not self.args.frozen:
+                self.battery = int(self.energy)
+            elif self.energy < 94 and not self.faulted:
+                self.faulted = True
+                print("Gauge frozen", flush=True)
         if self.args.low_battery and self.record:
             self.battery = 12
         if now >= self.next_push:
@@ -286,7 +331,15 @@ class Aircraft:
             frames = frame(3, 2, self.number(), 0, 3, 85, power)
             frames += self.forward(frame(1, 2, self.number(), 0, 2, 128, camera))
             frames += self.forward(frame(4, 2, self.number(), 0, 4, 5, pack("h48x", self.pitch)))
-            frames += frame(3, 14, self.number(), 0, 3, 67, motion)
+            if self.args.false_ground and self.record and not self.faulted:
+                motion = bytes(85)
+                self.faulted = True
+                print("False ground", flush=True)
+            if self.args.confirm:
+                flag = 32 if self.confirmation else 0
+                frames += frame(3, 14, self.number(), 0, 3, 83, pack("I", flag))
+            if not (self.args.low_battery and self.record and self.flight == "flying"):
+                frames += frame(3, 14, self.number(), 0, 3, 67, motion)
             self.stream(3, frames)
         if now >= self.next_video:
             self.next_video = now + 0.025
@@ -320,7 +373,8 @@ class Aircraft:
                 self.service(19, beacon, 0)
             if self.complete:
                 self.physics(now)
-            self.flush(now)
+            if not self.dropped:
+                self.flush(now)
             if len(self.sent) > 400:
                 raise RuntimeError("Receive window stalled")
             if self.returned:
@@ -336,6 +390,8 @@ if __name__ == "__main__":
     parser.add_argument("--delay", type=float, default=0, help="maximum jitter in seconds")
     parser.add_argument("--reorder", type=float, default=0)
     parser.add_argument("--ignore-land", action="store_true")
+    for flag in ("confirm", "protected", "drop", "frozen", "false-ground", "suspend"):
+        parser.add_argument("--" + flag, action="store_true")
     parser.add_argument("--low-battery", action="store_true")
     parser.add_argument("--video", type=Path, default=Path(__file__).with_name("chart.hevc"))
     Aircraft(parser.parse_args()).run()
