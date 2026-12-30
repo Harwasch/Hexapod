@@ -82,10 +82,13 @@ public struct FlightGuardCore: Sendable {
   public mutating func confirmByPersonPress(_ shown: MissionPreview, current: Mission,
     using controls: MissionControls, at now: Double) -> Mission?
   {
-    guard now >= lastTime, landing == nil, seeking == nil,
-      start == nil || (airborne && lastMotion?.flight == .flying && unsafeSince == nil)
-    else { return nil }
-    return boundary.confirm(shown, current: current, using: controls, at: now)
+    let eligible = now >= lastTime && landing == nil && seeking == nil
+      && (start == nil || (airborne && lastMotion?.flight == .flying && unsafeSince == nil
+        && outsideAt == nil && now - (lastMotion?.receivedAt ?? -.infinity) <= 0.5))
+    // Consume even a rejected answer. A later lock must not resuscitate an old press.
+    let result = boundary.confirm(shown, current: current, using: controls, at: eligible ? now : .nan)
+    if result != nil { lastTime = now }
+    return result
   }
 
   public mutating func withdrawArea(_ id: String) { boundary.withdraw(id) }
