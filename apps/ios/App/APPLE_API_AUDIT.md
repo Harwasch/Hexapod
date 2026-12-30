@@ -427,3 +427,42 @@ covers the common View, Foundation, AVKit and Metal calls.
   replaces a still only after successful decoding. Verify rotation, timestamp
   legibility, the single-scan sheet and grip dismissal on the simulator.
   The existing LiveKit publisher has no camera playback surface.
+
+## Activity and dated visits (2026-12-30)
+
+- The project includes App recursively. ActivityData, ActivityHistory,
+  ActivityPlayback and ActivityScale are also compiled in AppSupport. The
+  clock is main-actor Observation state like PlaceViewer. The Sendable
+  values store absolute times. [Calendar.dateInterval](<https://developer.apple.com/documentation/foundation/calendar/dateinterval(of:for:)>) (10)
+  and day addition preserve local boundaries. The history request uses
+  [ISO8601FormatStyle.format](<https://developer.apple.com/documentation/foundation/date/iso8601formatstyle/format(_:)>) (15)
+  with fractions. Activity and alert requests reuse PhoneReads and the
+  existing transport. Changes are single writes with no automatic retry.
+- [Canvas](https://developer.apple.com/documentation/swiftui/canvas) (15)
+  takes immutable plot values. Its [GraphicsContext](https://developer.apple.com/documentation/swiftui/graphicscontext)
+  fills rectangular Paths and resolves, measures and draws Text (15).
+  [Text.font](<https://developer.apple.com/documentation/swiftui/text/font(_:)>) and
+  [foregroundColor](<https://developer.apple.com/documentation/swiftui/text/foregroundcolor(_:)>) (13)
+  both return Text, needed by resolve. [Two-digit hours](<https://developer.apple.com/documentation/foundation/date/formatstyle/symbol/hour/twodigits(ampm:)>) and
+  monospaced digits (15) use the app's existing Instrument Sans fonts.
+- [DragGesture](https://developer.apple.com/documentation/swiftui/draggesture),
+  TapGesture and simultaneousGesture (13) share the ruler with
+  [MagnifyGesture](https://developer.apple.com/documentation/swiftui/magnifygesture) (17).
+  Check the pinch anchor and gesture arbitration on device, including the
+  scrolling case. [Adjustable actions](<https://developer.apple.com/documentation/swiftui/view/accessibilityadjustableaction(_:)>) (13)
+  step the single ruler element between marks. Row buttons, TextField (13)
+  and the existing confirmation dialog pattern (available by 16) stay in
+  the one place sheet. Test large text and VoiceOver on the simulator.
+- Only the displayed frame accepts input ([allowsHitTesting](<https://developer.apple.com/documentation/swiftui/view/allowshittesting(_:)>) 13,
+  [accessibilityHidden](<https://developer.apple.com/documentation/swiftui/view/accessibilityhidden(_:)>) 14).
+  A local visit reuses ScanViewer. History previews use
+  [URLSession.download](<https://developer.apple.com/documentation/foundation/urlsession/download(for:delegate:)>) (15)
+  with the same redirect delegate as ViewerSource. NativeMesh loads the
+  temporary file before cleanup. SceneKit construction and state changes
+  stay on the main actor. Verify GLTFKit2 with a downloaded file, memory
+  pressure during handoff and the first visible Metal frame on the Mac.
+- The UI runner targets iOS 26. Apple lists the XCUITest
+  [coordinate drag](<https://developer.apple.com/documentation/xcuiautomation/xcuicoordinate/press(forduration:thendragto:)>) and
+  [double tap](<https://developer.apple.com/documentation/xcuiautomation/xcuielement/doubletap()>) for iOS
+  without an introduction number. The synthetic Workshop waits for the
+  selected frame and the existing viewer.canvas draw signal.

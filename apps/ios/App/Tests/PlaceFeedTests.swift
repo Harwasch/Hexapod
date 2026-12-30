@@ -75,3 +75,31 @@ struct FeedServer: APITransport {
   route.showScans(ScanPlace(id: single.id, scans: []))
   #expect(route.panel == nil)
 }
+
+private struct AlertServer: APITransport {
+  let method, path: String
+  let expected: String?
+  func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    let url = try #require(request.url)
+    #expect(url.path.hasSuffix(path))
+    #expect(request.httpMethod == method)
+    #expect(request.value(forHTTPHeaderField: "Authorization") != nil)
+    #expect(request.httpBody == expected.map { Data($0.utf8) })
+    return (Data(), try #require(HTTPURLResponse(url: url, statusCode: 204, httpVersion: nil, headerFields: nil)))
+  }
+}
+
+@Test func alertChangesOnlyWriteTheChosenRule() async throws {
+  let id = UUID()
+  let feed = try #require(PlaceFeed(place: .scene(UUID()), configuration: ServiceConfiguration(
+    baseURL: URL(string: "https://example.invalid"), writeToken: UUID().uuidString)))
+  let path = "/alerts/\(id)"
+  let add = AlertServer(method: "POST", path: "/alerts", expected: #"{"text":"Door"}"#)
+  try await feed.change(.save(" Door ", nil), using: add)
+  await #expect(throws: APIError.invalidResponse) { try await feed.change(.save(" ", nil), using: add) }
+  try await feed.change(.save("Bell", id), using:
+    AlertServer(method: "PATCH", path: path, expected: #"{"text":"Bell"}"#))
+  try await feed.change(.notify(id, false), using:
+    AlertServer(method: "PATCH", path: path, expected: #"{"notify":false}"#))
+  try await feed.change(.remove(id), using: AlertServer(method: "DELETE", path: path, expected: nil))
+}

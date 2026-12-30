@@ -28,6 +28,7 @@ struct PlaceSnapshot: Decodable, Sendable {
     var evidenceRefs: [String]?
     var hidden: Bool?
     var pose: [Double]?
+    var lod: Int?
 
     var owner: UUID? {
       let parts = id.split(separator: ":")
@@ -47,6 +48,8 @@ struct PlaceSnapshot: Decodable, Sendable {
   let scene: Scene
   let sensors: [Sensor]
   let elements: [Element]
+  var scans: [Scan]?
+  var events: [Event]?
 
   var pictures: [CameraPicture] {
     var latest = [UUID: Element]()

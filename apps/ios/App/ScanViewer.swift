@@ -11,6 +11,38 @@
   import Upload
   import simd
 
+  @MainActor struct HistoricalMesh: View {
+    let feed: PlaceFeed
+    let version: Int
+    let controls: PlaceViewer
+    @State private var mesh: SCNScene?
+
+    var body: some View {
+      Group {
+        if let mesh {
+          TexturedView(scene: mesh, controls: controls, rotate: false).id(controls.focus)
+        } else if controls.failed {
+          Image(systemName: "cube").accessibilityLabel("Model unavailable")
+        } else { ProgressView() }
+      }.task(id: controls.retry) {
+        controls.loading = true
+        controls.failed = false
+        defer { if !Task.isCancelled { controls.loading = false } }
+        do {
+          let (file, response) = try await URLSession.shared.download(
+            for: feed.mesh(version: version), delegate: PhoneReads.Redirects())
+          defer { try? FileManager.default.removeItem(at: file) }
+          try Task.checkCancellation()
+          guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+          let asset = try await NativeMesh.load(file)
+          try Task.checkCancellation()
+          mesh = GLTFSCNSceneSource(asset: asset.value).defaultScene
+          controls.failed = mesh == nil
+        } catch { if !Task.isCancelled { controls.failed = true } }
+      }
+    }
+  }
+
   private struct NativeMesh: @unchecked Sendable {
     let value: GLTFAsset
     static func load(_ url: URL) async throws -> Self {

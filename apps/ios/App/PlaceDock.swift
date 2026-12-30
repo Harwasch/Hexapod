@@ -31,6 +31,9 @@ struct PanelGrip: View {
       Capsule().fill(HexStyle.mute).frame(width: 38, height: 3)
         .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
     }.accessibilityLabel("Close").accessibilityIdentifier("place.grip")
+      .simultaneousGesture(DragGesture(minimumDistance: 12).onEnded { value in
+        if value.translation.height > 24 { close() }
+      })
   }
 }
 
@@ -89,34 +92,5 @@ struct PlaceDock: View {
       }
       if canScan { PlaceScanButton(scan: scan) }
     }.frame(maxWidth: .infinity).padding(.bottom, 16)
-  }
-}
-
-/// A week of actual visit starts. Empty parts of the week stay empty.
-struct VisitTrace: View {
-  let entries: [PlaceEntry]
-  let open: () -> Void
-  var body: some View {
-    let end = Date()
-    let start = Calendar.current.date(byAdding: .day, value: -7, to: end) ?? end
-    Button(action: open) {
-      VStack(spacing: 2) {
-        HStack {
-          Text(start.formatted(.dateTime.month(.abbreviated).day()))
-          Spacer()
-          Text(end.formatted(.dateTime.month(.abbreviated).day()))
-        }.font(.counter(.caption)).foregroundStyle(HexStyle.mute)
-        GeometryReader { geometry in
-          HexStyle.line.frame(height: 1).offset(y: 22)
-          ForEach(entries) { entry in
-            if entry.date >= start && entry.date <= end {
-              let fraction = entry.date.timeIntervalSince(start) / max(1, end.timeIntervalSince(start))
-              HexStyle.ink.frame(width: 2, height: 10)
-                .offset(x: CGFloat(fraction) * (geometry.size.width - 2), y: 12)
-            }
-          }
-        }.frame(height: 23)
-      }.frame(minHeight: 44).contentShape(Rectangle())
-    }.padding(.horizontal, 16).accessibilityLabel("Activity").accessibilityIdentifier("place.activity")
   }
 }

@@ -18,6 +18,30 @@
       return try rooms(in: root)
     }
 
+    static func snapshot(_ place: ScanPlace, camera: UUID) -> PlaceSnapshot? {
+      guard case .scene(let scene) = place.id else { return nil }
+      let now = LaunchMode.current.date()
+      let visits = place.scans.enumerated().compactMap { index, row -> PlaceSnapshot.Scan? in
+        guard let id = row.local.upload?.bundleID else { return nil }
+        let date = now.addingTimeInterval(index == 0 ? -172800 : -518400)
+        return PlaceSnapshot.Scan(id: id, startedAt: date, stoppedAt: date.addingTimeInterval(90))
+      }
+      let events = (1...18).map { index in
+        let kind = ["entered", "moved", "alert"][index % 3]
+        let label = ["Person", "Box", "Door"][index % 3]
+        let date = now.addingTimeInterval(Double(-index * 31000)).ISO8601Format()
+        return """
+          {"id":"\(UUID())","kind":"\(kind)","time":"\(date)","sensorId":"\(camera)",
+           "payload":{"label":"\(label)","alertId":"fixture"}}
+          """
+      }.joined(separator: ",")
+      guard let marks = try? PlaceFeed.decode([PlaceSnapshot.Event].self, Data("[\(events)]".utf8))
+      else { return nil }
+      return PlaceSnapshot(scene: .init(id: scene, simulated: true),
+        sensors: [.init(id: camera, name: "Shelf", kind: "camera", simulated: true)],
+        elements: [], scans: visits, events: marks)
+    }
+
     static func rooms(in root: URL) throws -> [ScanPlace] {
       var rooms = [ScanPlace(id: .scene(UUID()), scans: [])]
       for title in ["Studio", "Landing", "Attic", "Den", "Hall", "Loft", "Alcove", "Workshop"] {
@@ -51,7 +75,8 @@
           let other = root.appendingPathComponent("Earlier")
           try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
           try ScanSidecars(capture: other).save(FixtureCaptureRecording.simulatedRoom(), coverage: MeshCoverage())
-          var earlier = CaptureRow(LocalCapture(directory: other, upload: nil))
+          let previous = try UploadState(name: title, totalBytes: 16 << 20)
+          var earlier = CaptureRow(LocalCapture(directory: other, upload: previous))
           earlier.visit = row.visit
           scans.append(earlier)
         }

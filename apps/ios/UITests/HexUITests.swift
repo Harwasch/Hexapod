@@ -326,7 +326,31 @@ import XCTest
       }
       screenshot(state)
       if state == "Several scans" {
+        visible("place.cameras")
+        screenshot("Bare activity line")
         tap("place.activity", shot: "Activity")
+        visible("activity.time")
+        visible("activity.ruler")
+        for label in ["Scans", "Shelf", "People", "Changes", "Alerts"] {
+          XCTAssertTrue(app.staticTexts[label].firstMatch.waitForExistence(timeout: 10))
+        }
+        let ruler = app.descendants(matching: .any)["activity.ruler"].firstMatch
+        let start = ruler.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.08))
+        let end = ruler.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.08))
+        start.press(forDuration: 0.1, thenDragTo: end)
+        visible("activity.past")
+        visible("viewer.canvas")
+        screenshot("Earlier scan in time")
+        tap("activity.play", shot: "Playback")
+        tap("activity.play", shot: "Paused")
+        ruler.doubleTap()
+        screenshot("Year")
+        tap("activity.more", shot: "Time options")
+        visible("activity.close")
+        screenshot("Row choices")
+        tap("activity.close", shot: "Back to time")
+        tap("activity.live", shot: "Present")
+        visible("viewer.canvas")
         tap("place.grip", shot: "Activity closed")
         tap("place.cameras", shot: "Camera pictures")
         let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "place.picture."))

@@ -13,7 +13,22 @@ import SwiftUI
   @State private var refreshed: CaptureRow?
   @State private var stills: [CameraStill] = []
   @State private var snapshot: PlaceSnapshot?
-  @State private var viewer = PlaceViewer()
+  @State private var presentViewer = PlaceViewer()
+  @State private var datedViewer: PlaceViewer?
+  @State private var clock = ActivityPlayback(now: LaunchMode.current.date())
+  @State private var data: ActivityData?
+  @State private var activity: CameraActivity?
+  @State private var rules: PlaceAlerts?
+
+  private var viewer: PlaceViewer { datedViewer ?? presentViewer }
+  private var feed: PlaceFeed? {
+    guard !LaunchMode.current.isUITest else { return nil }
+    return PlaceFeed(place: place.id, configuration: registry.configuration)
+  }
+  private var lineData: ActivityData { data ?? ActivityData(place: place) }
+  private var lineEnd: Date { lineData.end(now: LaunchMode.current.date(), live: live) }
+  private var past: Bool { clock.cursor != nil }
+  private var atPresent: Bool { live && !past }
   @AppStorage(CameraExtras.scanTools) private var scanTools = false
   @Environment(\.accessibilityReduceMotion) private var reduced
   @Environment(\.scenePhase) private var phase
@@ -44,7 +59,17 @@ import SwiftUI
 
   var body: some View {
     ZStack {
-      HexStyle.bg.overlay { model }.clipped()
+      HexStyle.bg.overlay {
+        ZStack {
+          if datedViewer == nil || !past || ModelQueue.shared.active != nil {
+            model.accessibilityHidden(past)
+          }
+          if let instant = clock.cursor, ModelQueue.shared.active == nil {
+            ActivityCanvas(place: place, data: lineData, instant: instant, feed: feed,
+              source: source, displayed: $datedViewer)
+          }
+        }
+      }.clipped()
         .matchedGeometryEffect(id: place.id, in: zoom).ignoresSafeArea()
       VStack(spacing: 8) {
         header
@@ -54,7 +79,7 @@ import SwiftUI
           }.accessibilityLabel("Recenter").accessibilityIdentifier("viewer.center")
             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
         }
-        if place.simulated || snapshot?.scene.simulated == true || stills.contains(where: { $0.picture.simulated }) || UIFixtureLaunch.active { SimulatedTag() }
+        if place.simulated || lineData.simulated || stills.contains(where: { $0.picture.simulated }) || UIFixtureLaunch.active { SimulatedTag() }
         if offline || row?.serverUnavailable == true || viewer.failed {
           Button {
             connectionRetry += 1
@@ -75,6 +100,28 @@ import SwiftUI
       guard phase == .active else { return }
       await readPlace()
     }
+    .onChange(of: place.timeline.map(\.id), initial: true) { _, _ in updateLine() }
+    .onChange(of: route.panel) { _, panel in
+      if panel != .activity { clock.pause(); clock.endInteraction() }
+    }
+    .onChange(of: clock.cursor == nil) { _, current in if current { datedViewer = nil } }
+    .onChange(of: route.scanID) { _, _ in clock.live(now: lineEnd) }
+    .task(id: phase == .active) {
+      guard phase == .active else { clock.pause(); return }
+      while !Task.isCancelled {
+        clock.refresh(now: lineEnd)
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+      }
+    }
+    .task(id: phase == .active ? place.id : nil) {
+      guard phase == .active, let feed else { return }
+      while !Task.isCancelled {
+        let spans = try? await feed.activity(ActivityScale())
+        guard !Task.isCancelled else { return }
+        if let spans { activity = spans; updateLine() }
+        do { try await Task.sleep(for: .seconds(live ? 5 : 15)) } catch { return }
+      }
+    }
     .sheet(isPresented: Binding(get: { route.sheetOpen }, set: { if !$0 { route.dismissSheet() } })) {
       NavigationStack { panel }
         .presentationDetents(detents)
@@ -84,6 +131,11 @@ import SwiftUI
     }
   }
 
+  private func updateLine() {
+    data = ActivityData(place: place, snapshot: snapshot, activity: activity, now: LaunchMode.current.date())
+    clock.refresh(now: lineEnd)
+  }
+
   private func readPlace() async {
     #if DEBUG
       if PlaceBoards.enabled, place.name == "Workshop", let folder = LaunchMode.current.previewDirectory,
@@ -91,13 +143,17 @@ import SwiftUI
         let picture = CameraPicture(id: UUID(), name: "Shelf", date: LaunchMode.current.date(),
           version: 1, turns: 0, simulated: true)
         stills = [CameraStill(picture: picture, image: image)]
+        snapshot = PlaceBoards.snapshot(place, camera: picture.id)
+        activity = CameraActivity(sensors: [.init(id: picture.id, spans: [
+          .init(start: picture.date.addingTimeInterval(-5 * 86400), end: picture.date)])])
+        updateLine()
       }
     #endif
-    guard !LaunchMode.current.isUITest,
-      let feed = PlaceFeed(place: place.id, configuration: registry.configuration) else { return }
+    guard let feed else { return }
     while !Task.isCancelled {
       if let update = try? await feed.snapshot(), !Task.isCancelled {
         snapshot = update
+        updateLine()
         let pictures = update.pictures
         stills.removeAll { still in !pictures.contains { $0.id == still.id } }
         for picture in pictures {
@@ -125,17 +181,20 @@ import SwiftUI
     case .cameras, .picture:
       CameraTray(stills: stills, route: $route)
     case .activity:
-      VStack(spacing: 0) {
-        PanelGrip { show(nil) }
-        ScrollView { LazyVStack { scans } }.frame(maxHeight: 220)
-      }.padding(.horizontal, 14).background(HexStyle.up)
+      strip(expanded: true)
     default:
       VStack(spacing: 26) {
-        VisitTrace(entries: place.timeline) { show(.activity) }
+        strip(expanded: false)
         PlaceDock(canScan: canScan, hasPictures: !stills.isEmpty,
           cameras: { show(.cameras) }, scan: scan)
       }
     }
+  }
+
+  private func strip(expanded: Bool) -> some View {
+    ActivityStrip(data: lineData, clock: clock, expanded: expanded, live: live, dated: datedViewer != nil,
+      open: { show(.activity) }, close: { show(nil) }, more: { show(.timeOptions) })
+      .transition(reduced ? AnyTransition.identity : AnyTransition.move(edge: .bottom))
   }
 
   private var header: some View {
@@ -148,9 +207,9 @@ import SwiftUI
       VStack(alignment: .leading, spacing: 1) {
         HStack(spacing: 10) {
           Text(place.displayName).placeTitle()
-          if live { PlaceCaption(status: status, date: row?.date, live: true, header: true) }
+          if atPresent { PlaceCaption(status: status, date: row?.date, live: true, header: true) }
         }
-        if !live { PlaceCaption(status: status, date: row?.date, live: false, header: true) }
+        if !live && !past { PlaceCaption(status: status, date: row?.date, live: false, header: true) }
       }
       Spacer(minLength: 0)
       Button { route.panel = .more } label: { RoundIcon(symbol: "ellipsis") }
@@ -161,6 +220,7 @@ import SwiftUI
   }
 
   @ViewBuilder private var model: some View {
+    let viewer = presentViewer
     if let item = canvas {
       let capture = item.id == row?.id ? (row ?? item) : item
       if capture.saving { CaptureThumbnail(video: capture.video, cache: false) }
@@ -180,6 +240,13 @@ import SwiftUI
 
   @ViewBuilder private var panel: some View {
     switch route.panel {
+    case .timeOptions:
+      ActivityOptions(data: lineData, clock: clock, feed: feed, rules: $rules, close: { route.dismissSheet() })
+        .task {
+          guard let feed else { return }
+          let latest = try? await feed.alerts()
+          if !Task.isCancelled { rules = latest }
+        }
     case .actions(let id):
       if let capture = place.scans.first(where: { $0.id == id }) {
         ScanActions(registry: registry, capture: id == row?.id ? (row ?? capture) : capture,
@@ -285,7 +352,10 @@ import SwiftUI
   private func scanRow(_ capture: CaptureRow) -> some View {
     let status = capture.placeStatus
     return HStack(spacing: 8) {
-      Button { route.open(place, scan: capture.id) } label: {
+      Button {
+        clock.live(now: lineEnd)
+        route.open(place, scan: capture.id)
+      } label: {
         HStack(spacing: 10) {
           if capture.local.interrupted && !capture.saving { interruptedIcon }
           else {
@@ -318,7 +388,9 @@ import SwiftUI
 
   private var shares: [URL] {
     var urls = [URL]()
-    if let row, !row.local.interrupted, !row.saving, let url = shareItem(row) { urls.append(url) }
+    let visit = clock.cursor.flatMap { lineData.visit(at: $0) }
+    let target = past ? place.scans.first { $0.id == visit?.local } : row
+    if let row = target, !row.local.interrupted, !row.saving, let url = shareItem(row) { urls.append(url) }
     if ModelQueue.shared.active == nil, let model = viewer.shareURL, !urls.contains(model) { urls.append(model) }
     return urls
   }

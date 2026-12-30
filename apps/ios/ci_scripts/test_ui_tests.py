@@ -525,6 +525,9 @@ esac
             self.assertIn(f'"{state}"', flow)
         self.assertIn('visible("viewer.canvas")', flow)
         self.assertIn('rows.element(boundBy: 1).isSelected', flow)
+        for state in ('Bare activity line', 'Earlier scan in time', 'Playback', 'Year', 'Row choices'):
+            self.assertIn(f'"{state}"', flow)
+        self.assertLess(flow.index('visible("activity.past")'), flow.index('screenshot("Earlier scan in time")'))
         fixtures = (ios / 'App/Support/PlaceBoards.swift').read_text()
         self.assertTrue(fixtures.startswith('#if DEBUG'))
         self.assertIn('LaunchMode.current.usesFixtureProviders &&', fixtures)
@@ -581,7 +584,7 @@ esac
             (home, r'Image\(systemName: "iphone"\)\.accessibilityLabel\("Phone splat"\)\s*\.accessibilityIdentifier\(TrainingID.phoneBadge\)'),
             (home, r'Image\(systemName: "cloud.fill"\)\.accessibilityLabel\("Cloud splat"\)\s*\.accessibilityIdentifier\(TrainingID.cloudBadge\)'),
             ((ios / 'App/PlaceScreen.swift').read_text(),
-             r'Button \{ route.open\(place, scan: capture.id\) \}[\s\S]*?\.accessibilityIdentifier\("capture.row.'),
+             r'Button \{\s*clock.live\([^\n]+\s*route.open\(place, scan: capture.id\)\s*\}[\s\S]*?\.accessibilityIdentifier\("capture.row.'),
             (camera, r'Button\(action: record\)[\s\S]*?\.accessibilityIdentifier\(model.recording \? "scan.stop" : "home.record"\)'),
             # Train on phone lives in scan options; the post-scan screen has no sparkle button.
             (home, r'Button \{ operation.active = \.training \}[\s\S]*?\.accessibilityIdentifier\(TrainingID.start\)'),
@@ -659,7 +662,7 @@ esac
                         pattern += '.*'
                     declared.append(pattern)
         used = set(re.findall(
-            r'"((?:home|place|places|pair|quality|scan|fixture|splat|upload|capture|captures|viewer|globe|ask|answer|entity|settings|train|result|inplace|refine)\.[^"\\]+)"',
+            r'"((?:home|activity|place|places|pair|quality|scan|fixture|splat|upload|capture|captures|viewer|globe|ask|answer|entity|settings|train|result|inplace|refine)\.[^"\\]+)"',
             tests,
         ))
         self.assertGreater(len(used), 25)

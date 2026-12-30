@@ -5,19 +5,19 @@ import Observation
 /// from a standalone scan to a named place. A disappearing scan closes its tools.
 struct PlaceRoute {
   enum Panel: Equatable {
-    case more, scans, actions(String), share
+    case more, scans, actions(String), share, timeOptions
     case activity, cameras, picture(UUID)
   }
 
   var sheetOpen: Bool {
     switch panel {
-    case .more, .scans, .actions, .share: true
+    case .more, .scans, .actions, .share, .timeOptions: true
     case .activity, .cameras, .picture, nil: false
     }
   }
 
   mutating func dismissSheet() {
-    if sheetOpen { panel = nil }
+    if sheetOpen { panel = panel == .timeOptions ? .activity : nil }
   }
 
   mutating func closePanel() {
