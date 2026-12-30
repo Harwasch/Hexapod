@@ -138,7 +138,10 @@ import Upload
 @Test func captureScreensUseTheSameIndicatorAndKeepDiagnosticsSeparateFromMedia() throws {
   let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
   let home = try String(contentsOf: app.appendingPathComponent("HomeScreen.swift"), encoding: .utf8)
-  #expect(home.components(separatedBy: "UploadIndicator(upload:").count == 3)
+  let place = try String(contentsOf: app.appendingPathComponent("PlaceScreen.swift"), encoding: .utf8)
+  for screen in [home, place] {
+    #expect(screen.components(separatedBy: "UploadIndicator(upload:").count == 2)
+  }
   #expect(home.contains("if upload.canRetry"))
   #expect(!home.contains("Button(\"Retry upload\""))
   #expect(!home.contains("capture.local.upload?.lastError"))
@@ -347,7 +350,7 @@ private struct WaitingUpload: FixtureCaptureServing {
   #expect(CaptureStatus.cloudRefineEstimatedCost == "$1–3")
   let confirm = try #require(home.range(of: "ScanConfirmation(action: .refine)"))
   let action = home[button.upperBound..<confirm.lowerBound]
-  #expect(action.contains("refineConfirmation = true"))
+  #expect(action.contains("operation.active = .refine"))
   #expect(action.contains("Image(systemName: \"cube\")"))
   #expect(!action.contains("refineInCloud("))
   #expect(home[confirm.upperBound...].contains("refineInCloud(capture.local)"))

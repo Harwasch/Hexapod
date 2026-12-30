@@ -335,3 +335,73 @@ the additional calls or changed uses beyond the common View inventory above.
   (iOS 8) using the same four Double arguments as before. The mesh pass with
   a camera still uses dontCare. No capture or shader logic changes.
   Linux cannot check the Apple declarations, SwiftUI layout or GPU output.
+
+## Places and the full-screen viewer (2026-12-30)
+
+Source review against Apple's declarations for the iOS 26 app. Minimum iOS
+versions below apply to the new or moved uses. The existing file index above
+covers the common View, Foundation, AVKit and Metal calls.
+
+- HomeScreen, PlacesGallery and PlaceScreen use one
+  [Namespace](https://developer.apple.com/documentation/swiftui/namespace)
+  and [matchedGeometryEffect](<https://developer.apple.com/documentation/swiftui/view/matchedgeometryeffect(id:in:properties:anchor:issource:)>) (14).
+  ScanPlace.ID is Hashable and only one branch is mounted at rest.
+  [withAnimation](<https://developer.apple.com/documentation/swiftui/withanimation(_:_:)>) and the
+  [timing curve](<https://developer.apple.com/documentation/swiftui/animation/timingcurve(_:_:_:_:duration:)>) (13)
+  use the prototype's smoothstep over 360 ms. The
+  [opacity transition](<https://developer.apple.com/documentation/swiftui/anytransition/animation(_:)>) (13)
+  uses the 320 ms fade on the controls. The
+  [Reduce Motion](https://developer.apple.com/documentation/swiftui/environmentvalues/accessibilityreducemotion)
+  environment value (13) and simulator fixtures suppress this animation as
+  in ScanStyle. Check the handoff to the first rendered frame on a phone.
+- The [lazy grid](https://developer.apple.com/documentation/swiftui/lazyvgrid)
+  (14) retains the original GridItem and ForEach pattern. The
+  [scroll proxy](<https://developer.apple.com/documentation/swiftui/scrollviewproxy/scrollto(_:anchor:)>) (14)
+  receives the place ID from onAppear inside ScrollViewReader.
+  [Scroll indicators](<https://developer.apple.com/documentation/swiftui/view/scrollindicators(_:axes:)>) (16)
+  and [refreshable](<https://developer.apple.com/documentation/swiftui/view/refreshable(action:)>) (15)
+  match the previous gallery. PlaceRefresh is a MainActor
+  [ViewModifier](https://developer.apple.com/documentation/swiftui/viewmodifier) (13)
+  with a [keyed task](<https://developer.apple.com/documentation/swiftui/view/task(id:name:priority:file:line:_:)>) (15).
+  Only a file URL crosses into the detached size check. The original
+  inventory and history reads still use Sendable values.
+- PlaceScanButton and the gallery use [Image by name](<https://developer.apple.com/documentation/swiftui/image/init(_:bundle:)>) and
+  [shadow](<https://developer.apple.com/documentation/swiftui/view/shadow(color:radius:x:y:)>) (13),
+  [overlay](<https://developer.apple.com/documentation/swiftui/view/overlay(alignment:content:)>) (15)
+  and [LinearGradient](<https://developer.apple.com/documentation/swiftui/lineargradient/init(colors:startpoint:endpoint:)>) (13).
+  XcodeGen's App source includes Assets.xcassets, both new views and both
+  Support files. PlaceMark, PlaceScan and EmptyRoom are universal SVG image
+  sets. Check actool output, the gradient, safe areas and largest type sizes on Mac.
+- PlaceRoute drives a [sheet](<https://developer.apple.com/documentation/swiftui/view/sheet(ispresented:ondismiss:content:)>) (13)
+  containing the same [NavigationStack](https://developer.apple.com/documentation/swiftui/navigationstack)
+  and [detents](<https://developer.apple.com/documentation/swiftui/view/presentationdetents(_:)>) as DebugMenu (16).
+  [Corner radius](<https://developer.apple.com/documentation/swiftui/view/presentationcornerradius(_:)>)
+  and [presentation background](<https://developer.apple.com/documentation/swiftui/view/presentationbackground(_:)>) (16.4)
+  accept CGFloat and a Color shape style. The actions use
+  [topBarLeading](https://developer.apple.com/documentation/swiftui/toolbaritemplacement/topbarleading) (14)
+  opposite the existing trailing item. ScanOperation supplies
+  [Binding get/set](<https://developer.apple.com/documentation/swiftui/binding/init(get:set:)>) (13)
+  for the existing confirmation sheets, [popover](<https://developer.apple.com/documentation/swiftui/view/popover(ispresented:attachmentanchor:arrowedge:content:)>) (13)
+  and [full screen covers](<https://developer.apple.com/documentation/swiftui/view/fullscreencover(ispresented:ondismiss:content:)>) (14).
+  [ShareLink](https://developer.apple.com/documentation/swiftui/sharelink) (16)
+  still takes one URL. Verify detent changes, dismissal and nested covers in the UI run.
+- PlaceViewer uses [Observable](<https://developer.apple.com/documentation/observation/observable()>) (17)
+  on MainActor like PhoneAccount. ScanViewer's two-argument
+  [onChange with initial delivery](<https://developer.apple.com/documentation/swiftui/view/onchange(of:initial:_:)>) (17)
+  observes Equatable layer arrays, an optional URL and a Bool. SceneKit
+  objects, Metal coordinators and their gesture callbacks stay in the viewer.
+  Both MainActor coordinators take weak references to the controls in
+  updateUIView. Only drag, zoom or a successful hit reveals Centre.
+  PlacePresentation's calendar math uses
+  [startOfDay](<https://developer.apple.com/documentation/foundation/calendar/startofday(for:)>) and
+  [dateComponents between dates](<https://developer.apple.com/documentation/foundation/calendar/datecomponents(_:from:to:)-2kcg>) (8).
+  Linux compiles and exercises the presentation logic and DEBUG boards.
+- Place rows use [selected traits](<https://developer.apple.com/documentation/swiftui/view/accessibilityaddtraits(_:)>) (14),
+  [accessibility values](<https://developer.apple.com/documentation/swiftui/view/accessibilityvalue(_:)>) (16)
+  and [identifiers](<https://developer.apple.com/documentation/swiftui/view/accessibilityidentifier(_:)>) (14).
+  HexUITests uses the existing XCTest UI automation API (iOS 9 family).
+  Apple documents [matching](<https://developer.apple.com/documentation/xcuiautomation/xcuielementquery/matching(_:)>),
+  [element at index](<https://developer.apple.com/documentation/xcuiautomation/xcuielementquery/element(boundby:)>)
+  and [isSelected](https://developer.apple.com/documentation/xcuiautomation/xcuielementattributes/isselected)
+  without individual introduction versions. Only Xcode can verify the actual
+  accessibility tree, hittability, Metal output and screenshots.

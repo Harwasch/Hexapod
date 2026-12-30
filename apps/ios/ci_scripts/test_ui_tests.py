@@ -88,7 +88,7 @@ class UITestWorkflowTests(unittest.TestCase):
     def test_smoke_filters_select_existing_flows_and_full_runs_everything(self):
         destination = 'platform=iOS Simulator,id=fixture'
         source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
-        methods = ['testRecordUploadAndOpenCapture', 'testSettingsLiveSplatToggle']
+        methods = ['testRecordUploadAndOpenCapture', 'testPlaceStates', 'testSettingsLiveSplatToggle']
         for method in methods:
             start = source.index(f'func {method}()')
             flow = source[start:swift_group_end(source, source.index('{', start))]
@@ -271,7 +271,7 @@ esac
                     self.assertEqual(calls[-2], 'simctl bootstatus fixture -b')
                     self.assertIn('test-without-building -xctestrun', calls[-1])
                     self.assertIn('-destination platform=iOS Simulator,id=fixture', calls[-1])
-                    self.assertEqual(calls[-1].count('-only-testing:'), 2)
+                    self.assertEqual(calls[-1].count('-only-testing:'), 3)
 
     def test_wait_fails_if_the_background_process_dies_without_reporting(self):
         steps = self.workflow['jobs']['ui-tests']['steps']
@@ -466,10 +466,11 @@ esac
         app = ROOT / 'apps/ios/App'
         for filename in ('TrainingScreen.swift', 'HomeScreen.swift'):
             source = (app / filename).read_text()
-            self.assertRegex(source, r'\.sheet\(isPresented: \$refineConfirmation\) \{\s*ScanConfirmation\(action: \.refine\)')
+            binding = '$refineConfirmation' if filename == 'TrainingScreen.swift' else 'presenting(.refine)'
+            self.assertRegex(source, rf'\.sheet\(isPresented: {re.escape(binding)}\) \{{\s*ScanConfirmation\(action: \.refine\)')
             self.assertNotIn('Refine ≈', source)
         home = (app / 'HomeScreen.swift').read_text()
-        self.assertRegex(home, r'\.sheet\(isPresented: \$deleteConfirmation, onDismiss: [^\n]+\) \{\s*ScanConfirmation\(action: \.delete\)')
+        self.assertRegex(home, r'\.sheet\(isPresented: presenting\(\.delete\), onDismiss: [^\n]+\) \{\s*ScanConfirmation\(action: \.delete\)')
         self.assertNotIn('Delete local scan?', home)
         elements = (app / 'ModelElements.swift').read_text()
         start = elements.index('{', elements.index('struct ScanConfirmation:'))
@@ -514,6 +515,22 @@ esac
         for name in expected:
             self.assertIn(f'screenshot("{name}")', shots)
 
+    def test_place_boards_are_isolated_and_wait_for_the_native_viewer(self):
+        ios = ROOT / 'apps/ios'
+        source = (ios / 'UITests/HexUITests.swift').read_text()
+        start = source.index('{', source.index('func testPlaceStates()'))
+        flow = source[start:swift_group_end(source, start)]
+        for state in ('No places', 'Account signed out', 'No scans', 'On phone', 'Uploading 50%',
+                      'Building', 'Failed', 'Ready', 'Offline', 'Incomplete', 'Several scans', 'Cloud'):
+            self.assertIn(f'"{state}"', flow)
+        self.assertIn('visible("viewer.canvas")', flow)
+        self.assertIn('rows.element(boundBy: 1).isSelected', flow)
+        fixtures = (ios / 'App/Support/PlaceBoards.swift').read_text()
+        self.assertTrue(fixtures.startswith('#if DEBUG'))
+        self.assertIn('LaunchMode.current.usesFixtureProviders &&', fixtures)
+        self.assertIn('PlaceBoards/Captures', fixtures)
+        self.assertNotIn('URLSession', fixtures)
+
     def test_ui_actions_wait_for_state_and_scroll_to_capture_actions(self):
         source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
         self.assertNotRegex(source, r'\b(?:sleep|usleep|Thread\.sleep)\s*\(')
@@ -541,7 +558,8 @@ esac
         self.assertRegex(training, r'await model.loadExisting\(\)\s*if LaunchMode.current.isUITest \{ return \}')
         self.assertIn('if LaunchMode.current.isUITest || cloudPollDecision == .stop { return }', training)
         home = (ios / 'App/HomeScreen.swift').read_text()
-        self.assertIn('if LaunchMode.current.isUITest || capture.cloudReady || capture.local.upload?.uploadComplete != true { return }', home)
+        gallery = (ios / 'App/PlacesGallery.swift').read_text()
+        self.assertIn('if LaunchMode.current.isUITest || capture.cloudReady || capture.local.upload?.uploadComplete != true { return }', gallery)
         self.assertIn('if LaunchMode.current.isUITest || capture.cloudReady { return }', home)
         self.assertIn('if LaunchMode.current.isUITest { return }', camera)
 
@@ -562,10 +580,11 @@ esac
             (home, r'Image\(systemName: "server.rack"\)\.accessibilityLabel\("Server"\)[\s\S]*?\.accessibilityIdentifier\("settings.server"\)'),
             (home, r'Image\(systemName: "iphone"\)\.accessibilityLabel\("Phone splat"\)\s*\.accessibilityIdentifier\(TrainingID.phoneBadge\)'),
             (home, r'Image\(systemName: "cloud.fill"\)\.accessibilityLabel\("Cloud splat"\)\s*\.accessibilityIdentifier\(TrainingID.cloudBadge\)'),
-            (home, r'NavigationLink\s*\{[\s\S]*?\.accessibilityElement\(children: \.contain\)\s*\.accessibilityIdentifier\("capture.row.'),
+            ((ios / 'App/PlaceScreen.swift').read_text(),
+             r'Button \{ route.open\(place, scan: capture.id\) \}[\s\S]*?\.accessibilityIdentifier\("capture.row.'),
             (camera, r'Button\(action: record\)[\s\S]*?\.accessibilityIdentifier\(model.recording \? "scan.stop" : "home.record"\)'),
-            # Train on phone lives on place detail only; the post-scan screen has no sparkle button.
-            (home, r'Button \{ training = true \}[\s\S]*?\.accessibilityIdentifier\(TrainingID.start\)'),
+            # Train on phone lives in scan options; the post-scan screen has no sparkle button.
+            (home, r'Button \{ operation.active = \.training \}[\s\S]*?\.accessibilityIdentifier\(TrainingID.start\)'),
             (build, r'StepBar[\s\S]*?\.accessibilityValue\(status.label\)\s*\.accessibilityIdentifier\("build.step"\)'),
             (camera, r'Button\(action: done\)[\s\S]*?\.accessibilityIdentifier\("upload.done"\)'),
             (camera, r'\.accessibilityLabel\("Subject \\\(pin.id \+ 1\)"\)\s*\.accessibilityIdentifier\("answer.pin.'),

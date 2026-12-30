@@ -1,0 +1,100 @@
+import Foundation
+import Testing
+@testable import AppSupport
+
+#if DEBUG
+  @Test func placeBoardsCoverTheRealStatusAndMeshPaths() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let places = try PlaceBoards.rooms(in: root.appendingPathComponent("Captures"))
+    #expect(places.first?.timeline.isEmpty == true)
+    #expect(places.last?.server.first?.simulated == true)
+    let statuses = places.compactMap(\.latest).map { row in
+      PlaceStatus.scan(row, job: nil, upload: UploadPresentation(row.local.upload, starting: false, waiting: false))
+    }
+    #expect(statuses == [
+      PlaceStatus("On phone"), PlaceStatus("Uploading", 0.5), PlaceStatus("Building"),
+      PlaceStatus("Failed"), PlaceStatus("Ready"), PlaceStatus("Offline"),
+      PlaceStatus("Incomplete"), PlaceStatus("Ready"),
+    ])
+    let workshop = try #require(places.first { $0.scans.count == 2 })
+    let old = workshop.scans[1]
+    #expect(workshop.canvas(selected: nil, available: { $0.id == old.id })?.id == old.id)
+    #expect(workshop.canvas(selected: old.id, available: { _ in true })?.id == old.id)
+    #expect(FileManager.default.fileExists(atPath: ScanSidecars(capture: old.local.directory).meshURL.path))
+    var route = PlaceRoute()
+    route.open(workshop, scan: old.id)
+    route.panel = .more
+    route.panel = .scans
+    route.panel = .actions(old.id)
+    route.reconcile([ScanPlace(id: workshop.id, scans: [workshop.scans[0]])])
+    #expect(route.scanID == workshop.latest?.id && route.panel == nil)
+    route.reconcile([])
+    #expect(route.placeID == nil)
+  }
+#endif
+
+@Test func aHistoryMergeFollowsTheSelectedScanWithoutInventingBuildProgress() throws {
+  let id = UUID(), place = UUID()
+  let directory = FileManager.default.temporaryDirectory.appendingPathComponent(id.uuidString)
+  var row = CaptureRow(LocalCapture(directory: directory, upload: nil))
+  row.visit = ScanVisit(sceneID: nil, quality: .max)
+  let paused = UploadPresentation(nil, starting: false, waiting: true)
+  #expect(PlaceStatus.scan(row, job: nil, upload: paused) == PlaceStatus("On phone"))
+  #expect(PlaceStatus.scan(row, job: nil, upload: paused, issue: "Sign in").word == "Sign in")
+  #expect(PlaceStatus.scan(row, job: nil, upload: paused, issue: "Location needed").word == "Select site")
+  #expect(PlaceStatus("Building", .nan).fraction == nil)
+  var route = PlaceRoute()
+  let local = try #require(ScanPlace.grouped([row]).first)
+  route.open(local)
+  route.panel = .actions(row.id)
+  let history = [PhoneScan(scanId: id, placeId: place, startedAt: Date())]
+  route.reconcile(ScanPlace.grouped([row], history: history))
+  #expect(route.placeID == .scene(place) && route.panel == .actions(row.id))
+  route.open(local)
+  #expect(route.panel == nil)
+}
+
+@Test @MainActor func viewerPrefersReadyResultsAndKeepsExplicitLayersWhileAvailable() {
+  let controls = PlaceViewer()
+  #expect(controls.layer(available: [.mesh, .phone, .splat, .cloud]) == .cloud)
+  #expect(!controls.moved)
+  controls.didMove()
+  #expect(controls.moved)
+  controls.centre()
+  #expect(!controls.moved && controls.focus == 1)
+  controls.cutaway = true
+  controls.retry = 2
+  controls.select(.phone)
+  #expect(controls.layer(available: [.mesh, .phone, .cloud]) == .phone)
+  #expect(!controls.cutaway && controls.retry == 0)
+  #expect(controls.layer(available: [.mesh]) == .mesh)
+}
+
+@Test func scanOperationsAreExclusiveAndIgnoreStaleDismissals() {
+  var operation = ScanOperation()
+  operation.set(.delete, presented: true)
+  operation.set(.training, presented: true)
+  operation.set(.delete, presented: false)
+  #expect(operation.active == .training)
+  operation.set(.training, presented: false)
+  #expect(operation.active == nil)
+}
+
+@Test func placeCaptionsChooseOneStatusAndOnlyDateKnownResults() {
+  let today = Date(timeIntervalSinceReferenceDate: 864_000)
+  let ready = PlaceStatus("Ready")
+  #expect(ready.title(date: nil, now: today) == "Ready")
+  #expect(ready.title(date: .distantPast, now: today) == "Ready")
+  #expect(ready.title(date: today, now: today) == "Today")
+  #expect(ready.title(date: today.addingTimeInterval(-172_800), now: today) == "2 days ago")
+  let build = PlaceStatus("Building", 0.75)
+  #expect(build.title(date: today, now: today) == "Building 75%")
+  let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  let newest = CaptureRow(LocalCapture(directory: directory.appendingPathComponent("new"), upload: nil))
+  let older = CaptureRow(LocalCapture(directory: directory.appendingPathComponent("old"), upload: nil))
+  let place = ScanPlace(id: .scene(UUID()), scans: [newest, older])
+  #expect(place.caption(newest) { $0.id == newest.id ? ready : build } == build)
+  let failed = PlaceStatus("Failed")
+  #expect(place.caption(newest) { $0.id == newest.id ? failed : build } == failed)
+}

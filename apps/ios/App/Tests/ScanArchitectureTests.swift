@@ -38,7 +38,14 @@ import Testing
     contentsOf: ios.appendingPathComponent("App/ScanViewer.swift"), encoding: .utf8)
   let tests = try String(
     contentsOf: ios.appendingPathComponent("UITests/HexUITests.swift"), encoding: .utf8)
-  for id in ["viewer.canvas", "viewer.cutaway", "viewer.close", "viewer.screen"] {
+  let place = try String(
+    contentsOf: ios.appendingPathComponent("App/PlaceScreen.swift"), encoding: .utf8)
+  // The standalone globe viewer still dismisses itself. The place closes to Places.
+  #expect(viewer.contains("viewer.close"))
+  for id in ["place.back", "place.more", "viewer.cutaway", "viewer.center"] {
+    #expect(place.contains("\"\(id)\"") && tests.contains("\"\(id)\""))
+  }
+  for id in ["viewer.canvas", "viewer.screen"] {
     #expect(viewer.contains("\"\(id)\"") && tests.contains("\"\(id)\""))
   }
   #expect(viewer.contains("preferredFramesPerSecond = 60"))
@@ -115,8 +122,13 @@ import Testing
   #expect(screen.contains("visible && !building") && screen.contains("CaptureThumbnail("))
   let gallery = try read("HomeScreen")
   #expect(gallery.contains("ScanPlace.grouped(next)"))
-  #expect(gallery.contains("ScanViewer(capture: row.local, source: selected, embedded: true"))
-  #expect(gallery.contains("if ModelQueue.shared.active != nil { CaptureThumbnail("))
+  let place = try read("PlaceScreen")
+  #expect(place.contains("ScanViewer(capture: capture.local, source: source(capture), placeViewer: viewer)"))
+  #expect(place.contains("if ModelQueue.shared.active != nil { CaptureThumbnail("))
+  #expect(!gallery.contains("capture.viewer") && !gallery.contains("CaptureDetailScreen"))
+  let tiles = try read("PlacesGallery")
+  #expect(tiles.contains("source: nil, embedded: true, poster: true"))
+  #expect(tiles.contains("preview && ModelQueue.shared.active == nil"))
   #expect(gallery.contains(#".accessibilityLabel("On-phone model")"#))
   #expect(try read("Support/CapturePreview").contains("CGImageSourceCreateThumbnailAtIndex"))
 }

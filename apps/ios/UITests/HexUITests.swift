@@ -114,16 +114,25 @@ import XCTest
     add(attachment)
   }
 
-  private func openLatestScan() {
+  private func openLatestPlace() {
     tap("places.hero", shot: "Latest place")
     visible("place.record")
     XCTAssertFalse(app.descendants(matching: .any)["place.quality"].exists)
     XCTAssertFalse(app.descendants(matching: .any)["place.improve"].exists)
     XCTAssertFalse(app.descendants(matching: .any)["place.live"].exists)
-    let rows = app.descendants(matching: .any).matching(
-      NSPredicate(format: "identifier BEGINSWITH %@", "capture.row."))
-    waitUntilReady(rows.firstMatch)
-    rows.firstMatch.tap()
+    visible("viewer.screen")
+    visible("viewer.canvas")
+    XCTAssertFalse(app.descendants(matching: .any)["capture.detail"].exists)
+    XCTAssertFalse(app.descendants(matching: .any)["capture.viewer"].exists)
+  }
+
+  private func openLatestScan() {
+    openLatestPlace()
+    tap("place.more", shot: "More")
+    tap("place.scans", shot: "Scans")
+    let actions = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "capture.options."))
+    waitUntilReady(actions.firstMatch)
+    actions.firstMatch.tap()
     visible("capture.detail")
   }
 
@@ -194,15 +203,15 @@ import XCTest
     XCTAssertFalse(app.descendants(matching: .any)["train.start"].exists)
     tap("build.close", shot: "Done")
     tap("home.captures", shot: "Captures")
-    openLatestScan()
-    screenshot("Capture detail")
-    tap("capture.viewer", shot: "Opening native viewer")
+    openLatestPlace()
     visible("viewer.screen")
     visible("viewer.canvas")
     let canvas = app.descendants(matching: .any)["viewer.canvas"].firstMatch
     waitFor(NSPredicate(format: "value == %@", "Full"), on: canvas)
     XCTAssertTrue(app.staticTexts["Simulated"].exists)
+    XCTAssertFalse(app.descendants(matching: .any)["viewer.center"].exists)
     screenshot("LiDAR mesh")
+    tap("place.more", shot: "Place menu")
     tap("viewer.cutaway", shot: "Toggle cutaway")
     waitFor(NSPredicate(format: "value == %@", "Cutaway"), on: canvas)
     screenshot("Dollhouse")
@@ -210,8 +219,12 @@ import XCTest
     screenshot("Focus")
     canvas.swipeLeft()
     screenshot("Orbit")
-    tap("viewer.close", shot: "Return to capture")
-    visible("capture.detail")
+    tap("viewer.center", shot: "Recenter")
+    waitFor(NSPredicate(format: "exists == false"), on: app.buttons["viewer.center"])
+    visible("viewer.canvas")
+    tap("place.back", shot: "Close viewer")
+    openLatestScan()
+    screenshot("Capture detail")
     visible("capture.share")
     visible("capture.delete")
     scrollTo("capture.delete")
@@ -258,7 +271,8 @@ import XCTest
     screenshot("Cloud ready")
     tap("result.phone", shot: "Phone fallback")
     tap("result.close", shot: "Result closed")
-    tap("home.captures", shot: "Trained capture list")
+    tap("capture.close", shot: "Trained place")
+    tap("place.back", shot: "Trained capture list")
     openLatestScan()
     visible("captures.badge.phone", timeout: 45)
     visible("captures.badge.cloud", timeout: 45)
@@ -274,6 +288,63 @@ import XCTest
     visible("result.orbit")
     XCTAssertFalse(app.descendants(matching: .any)["inplace.open"].exists)
     screenshot("Saved simulated result")
+  }
+
+  func testPlaceStates() {
+    launch("yard-small")
+    visible("places.new")
+    screenshot("No places")
+    tap("home.settings", shot: "Settings from Places")
+    tap("settings.account", shot: "Signed out")
+    visible("settings.token")
+    screenshot("Account signed out")
+    app.terminate()
+
+    launch("yard-small", boards: ["-uiTestPlaceStates"])
+    visible("places.hero")
+    tap("places.hero", shot: "Opening empty place")
+    visible("place.record")
+    XCTAssertFalse(app.descendants(matching: .any)["viewer.canvas"].exists)
+    screenshot("No scans")
+    tap("place.back", shot: "Place collection")
+    let boards = [
+      ("Studio", "On phone"), ("Landing", "Uploading 50%"), ("Attic", "Building"),
+      ("Den", "Failed"), ("Hall", "Ready"), ("Loft", "Offline"),
+      ("Alcove", "Incomplete"), ("Workshop", "Several scans"), ("Library", "Cloud"),
+    ]
+    for (name, state) in boards {
+      let button = app.buttons[name].firstMatch
+      scrollUntilHittable(button)
+      waitUntilReady(button)
+      button.tap()
+      visible("place.record")
+      if state == "Incomplete" { visible("capture.interrupted") }
+      else if state != "Cloud" { visible("viewer.canvas") }
+      if state == "Offline" { visible("place.retry") }
+      if state == "Ready" {
+        XCTAssertTrue(app.staticTexts["Today"].firstMatch.waitForExistence(timeout: 10))
+      }
+      if state != "Several scans" && state != "Ready" {
+        XCTAssertTrue(app.staticTexts[state].firstMatch.waitForExistence(timeout: 10))
+      }
+      screenshot(state)
+      if state == "Several scans" {
+        tap("place.more", shot: "More with scans")
+        tap("place.scans", shot: "Opening several scans")
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "capture.row."))
+        waitUntilReady(rows.firstMatch)
+        XCTAssertEqual(rows.count, 2)
+        screenshot("Scan selection")
+        rows.element(boundBy: 1).tap()
+        visible("viewer.canvas")
+        tap("place.more", shot: "Earlier visit")
+        tap("place.scans", shot: "Selected visit")
+        XCTAssertTrue(rows.element(boundBy: 1).isSelected)
+        tap("place.close", shot: "Back to model")
+      }
+      tap("place.back", shot: name + " closed")
+      visible("places.new")
+    }
   }
 
   func testPairSheetOpensFromPlaces() {

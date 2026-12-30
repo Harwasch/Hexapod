@@ -95,8 +95,6 @@ struct SimulatedTag: View {
 }
 
 struct LiveBadge: View {
-  var compact = false
-  var tinted = false
   @Environment(\.accessibilityReduceMotion) private var reduced
   var body: some View {
     HStack(spacing: 6) {
@@ -108,12 +106,8 @@ struct LiveBadge: View {
         } animation: { _ in .easeInOut(duration: 0.8) }
       }
       Text("Live").font(.instrument(.caption, strong: true))
-    }.padding(.horizontal, compact ? 10 : 12).frame(minHeight: compact ? 28 : 32)
-      .foregroundStyle(tinted ? HexStyle.live : HexStyle.ink)
-      .background {
-        if tinted { Capsule().fill(HexStyle.live.opacity(0.14)) }
-        else { Color.clear.cameraGlass() }
-      }
+    }.padding(.horizontal, 12).frame(minHeight: 32)
+      .foregroundStyle(HexStyle.ink).cameraGlass()
   }
 }
 
@@ -200,7 +194,6 @@ struct QualityGlyph: Shape {
 
 struct ScanModePill: View {
   @Binding var mesh: Bool
-  var compact = false
   var body: some View {
     HStack(spacing: 0) {
       segment(false)
@@ -211,13 +204,11 @@ struct ScanModePill: View {
   private func segment(_ value: Bool) -> some View {
     Button { mesh = value } label: {
       HStack(spacing: 6) {
-        if !compact {
-          if value { Image(systemName: "cube").font(.system(size: 14)) }
-          else { QualityGlyph(quality: .high).frame(width: 15, height: 15) }
-        }
+        if value { Image(systemName: "cube").font(.system(size: 14)) }
+        else { QualityGlyph(quality: .high).frame(width: 15, height: 15) }
         Text(value ? "Mesh" : "Scan").font(.instrument(.caption, strong: true))
           .lineLimit(1).minimumScaleFactor(0.75)
-      }.padding(.horizontal, compact ? 14 : 16).frame(minHeight: 44)
+      }.padding(.horizontal, 16).frame(minHeight: 44)
         .background(mesh == value ? HexStyle.ink : Color.clear, in: Capsule())
         .foregroundStyle(mesh == value ? HexStyle.bg : HexStyle.mute)
         .contentShape(Capsule())

@@ -1,0 +1,158 @@
+import Foundation
+import Observation
+
+/// Keep the scan that was tapped across a server merge, including a change
+/// from a standalone scan to a named place. A disappearing scan closes its tools.
+struct PlaceRoute {
+  enum Panel: Equatable { case more, scans, actions(String) }
+  private(set) var placeID: ScanPlace.ID?
+  private(set) var scanID: String?
+  var panel: Panel?
+
+  mutating func open(_ place: ScanPlace, scan: String? = nil) {
+    placeID = place.id
+    scanID = scan ?? place.latest?.id
+    panel = nil
+  }
+
+  mutating func reconcile(_ places: [ScanPlace]) {
+    guard let placeID else { return }
+    if let scanID, let owner = places.first(where: { $0.scans.contains { $0.id == scanID } }) {
+      self.placeID = owner.id
+      if case .actions(let id) = panel, !owner.scans.contains(where: { $0.id == id }) { panel = nil }
+    } else if let remaining = places.first(where: { $0.id == placeID }) {
+      if scanID != nil || remaining.latest != nil { open(remaining) }
+    } else {
+      self = PlaceRoute()
+    }
+  }
+}
+
+struct PlaceStatus: Equatable {
+  let word: String
+  let fraction: Double?
+
+  init(_ word: String, _ fraction: Double? = nil) {
+    self.word = word
+    self.fraction = fraction.flatMap { $0.isFinite && (0...1).contains($0) ? $0 : nil }
+  }
+
+  static func scan(_ row: CaptureRow, job: ModelJob?, upload: UploadPresentation,
+    issue: String? = nil) -> Self {
+    if row.saving { return Self("Saving") }
+    if row.local.interrupted { return Self("Incomplete") }
+    let build = BuildState(capture: row, job: job)
+    if build == .failed || upload.phase == .failed { return Self("Failed") }
+    if upload.phase == .uploading {
+      return Self("Uploading", upload.progress > 0 ? upload.progress : nil)
+    }
+    if row.serverUnavailable { return Self("Offline") }
+    if issue == "Sign in" { return Self("Sign in") }
+    if issue == "Location needed" { return Self("Select site") }
+    if case .running(let value) = build {
+      // A quality preference alone isn't evidence of a build or a percentage.
+      if job?.phase == .running || job?.phase == .queued || row.modelProgress != nil
+        || row.remote?.jobs?.isEmpty == false || row.local.upload?.jobID != nil {
+        return Self("Building", value > 0 ? value : nil)
+      }
+    }
+    if build == .ready { return Self("Ready") }
+    if upload.phase == .stored { return Self("Cloud") }
+    if row.local.upload?.paused == true { return Self("Paused", upload.progress) }
+    return Self("On phone")
+  }
+}
+
+/// A viewer can be controlled by its own toolbar (globe) or the place sheet.
+/// The scene and GPU resources stay in ScanViewer.
+@MainActor @Observable final class PlaceViewer {
+  enum Layer: String {
+    case mesh = "Mesh", phone = "Phone", splat = "Phone splat", cloud = "Cloud"
+  }
+  var choices: [Layer] = []
+  private(set) var choice: Layer?
+  private(set) var focus = 0
+  private(set) var moved = false
+
+  func didMove() {
+    if !moved { moved = true }
+  }
+
+  func centre() {
+    moved = false
+    focus += 1
+  }
+
+  var retry = 0
+  var cutaway = false
+  var canCut = false
+  var shareURL: URL?
+  var failed = false
+  var loading = true
+
+  func layer(available: [Layer]) -> Layer {
+    if let choice, available.contains(choice) { return choice }
+    return available.last ?? .mesh
+  }
+
+  func select(_ value: Layer) {
+    choice = value
+    moved = false
+    retry = 0
+    cutaway = false
+  }
+}
+
+extension ScanPlace {
+  /// The first usable visit is the canvas while the latest one is being
+  /// repaired. Its progress and actions remain attached to the latest visit.
+  func canvas(selected: String?, available: (CaptureRow) -> Bool) -> CaptureRow? {
+    let requested = scans.first { $0.id == selected } ?? latest
+    if let requested, available(requested) { return requested }
+    if requested?.id != latest?.id { return requested }
+    return scans.dropFirst().first(where: available) ?? requested
+  }
+}
+
+/// Dismissing an outgoing sheet must not dismiss a different operation.
+struct ScanOperation {
+  enum Kind { case delete, refine, training, compare, site, share }
+  var active: Kind?
+
+  mutating func set(_ kind: Kind, presented: Bool) {
+    if presented { active = kind }
+    else if active == kind { active = nil }
+  }
+}
+
+extension ScanPlace {
+  var displayName: String { scans.isEmpty && server.isEmpty ? "New place" : name }
+
+  func caption(_ row: CaptureRow?, status: (CaptureRow) -> PlaceStatus) -> PlaceStatus {
+    guard let row else { return PlaceStatus(server.isEmpty ? "" : "Cloud") }
+    let current = status(row)
+    if row.id == latest?.id && ["On phone", "Ready", "Cloud"].contains(current.word) {
+      for older in scans.dropFirst() {
+        let other = status(older)
+        if other.word == "Building" { return other }
+      }
+    }
+    return current
+  }
+}
+
+extension PlaceStatus {
+  var text: String {
+    if let fraction { return "\(word) \(Int(fraction * 100))%" }
+    return word
+  }
+
+  func title(date: Date?, now: Date = Date(), calendar: Calendar = .current) -> String {
+    guard word == "Ready", let date, date != .distantPast,
+      let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date),
+        to: calendar.startOfDay(for: now)).day, days >= 0 else { return text }
+    if days == 0 { return "Today" }
+    if days == 1 { return "Yesterday" }
+    return "\(days) days ago"
+  }
+}

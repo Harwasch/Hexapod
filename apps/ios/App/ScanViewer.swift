@@ -31,51 +31,59 @@
     let source: ViewerSource?
     var embedded = false
     var poster = false
-    var preferSplat = false
+    var placeViewer: PlaceViewer? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var choice: Layer?
-    @State private var focus = 0
+    @State private var localViewer = PlaceViewer()
+    private var controls: PlaceViewer { placeViewer ?? localViewer }
     @State private var fallback: UIImage?
-    private enum Layer { case mesh, phone, cloud }
+    private typealias Layer = PlaceViewer.Layer
     private var files: ScanSidecars { ScanSidecars(capture: capture.directory) }
     private var phone: Bool { ModelQueue.shared.jobs[capture.id]?.phase == .ready }
-    private var layer: Layer { choice ?? (source != nil ? .cloud : phone ? .phone : .mesh) }
+    private var available: [Layer] {
+      if poster { return [.mesh] }
+      var layers: [Layer] = []
+      if FileManager.default.fileExists(atPath: files.meshURL.path) { layers.append(.mesh) }
+      if phone { layers.append(.phone) }
+      if placeViewer != nil && !LaunchMode.current.isUITest && capture.phoneSplat != nil { layers.append(.splat) }
+      if source != nil { layers.append(.cloud) }
+      return layers
+    }
+    private var layer: Layer { controls.layer(available: available) }
     private var cloudFile: URL? { source?.cached(in: files) }
     private var shareURL: URL? {
       if layer == .phone { return files.model }
-      if layer == .cloud, !failed, let cloudFile, FileManager.default.fileExists(atPath: cloudFile.path) { return cloudFile }
+      if layer == .cloud, !controls.failed, let cloudFile, FileManager.default.fileExists(atPath: cloudFile.path) { return cloudFile }
       return nil
     }
     @Environment(\.dismiss) private var dismiss
     @State private var textured: SCNScene?
     @State private var scene: ViewerScene?
-    @State private var cutaway = false
-    @State private var loading = true
-    @State private var retry = 0
-    @State private var failed = false
-
     var body: some View {
       ZStack {
         HexStyle.bg.ignoresSafeArea()
         if let textured {
-          TexturedView(scene: textured, rotate: poster && !reduceMotion && !LaunchMode.current.isUITest)
-            .id(focus).ignoresSafeArea()
+          TexturedView(scene: textured, controls: placeViewer,
+            rotate: poster && !reduceMotion && !LaunchMode.current.isUITest)
+            .id(controls.focus).ignoresSafeArea()
         } else if let scene {
-          OrbitView(scene: scene, cutaway: cutaway) {
+          OrbitView(scene: scene, controls: placeViewer, cutaway: poster || controls.cutaway) {
             guard self.scene?.id == scene.id else { return }
-            failed = true
+            controls.failed = true
             let url = ScanSidecars(capture: capture.directory).meshURL
             Task {
               let fallback = await Task.detached { try? ViewerScene(meshURL: url) }.value
               if self.scene?.id == scene.id { self.scene = fallback }
             }
           }
-            .id("\(scene.id)-\(focus)").ignoresSafeArea()
+            .id("\(scene.id)-\(controls.focus)").ignoresSafeArea()
         } else if let fallback {
           Image(uiImage: fallback).resizable().scaledToFit()
         }
-        if loading && scene == nil && !poster { ProgressView() }
-        if !embedded {
+        if controls.loading && scene == nil && !poster { ProgressView() }
+        if !controls.loading && scene == nil && textured == nil && fallback == nil {
+          Image(systemName: "cube").foregroundStyle(HexStyle.mute).accessibilityLabel("Model unavailable")
+        }
+        if !embedded && placeViewer == nil {
         VStack {
           HStack {
             Button {
@@ -94,23 +102,23 @@
                 .accessibilityLabel(scene.isCloud ? "Cloud splat" : "LiDAR mesh")
             }
             Spacer()
-            if loading && scene != nil { ProgressView() }
-            if failed {
+            if controls.loading && scene != nil { ProgressView() }
+            if controls.failed {
               Button {
-                retry += 1
+                controls.retry += 1
               } label: {
                 Image(systemName: "arrow.clockwise")
               }
               .accessibilityLabel("Retry")
             }
             Button {
-              cutaway.toggle()
+              controls.cutaway.toggle()
             } label: {
               Text("Cutaway").font(.instrument(.body))
-                .foregroundStyle(cutaway ? HexStyle.ink : HexStyle.mute)
+                .foregroundStyle(controls.cutaway ? HexStyle.ink : HexStyle.mute)
             }
             .disabled(textured != nil || scene?.room.slabs.isEmpty != false)
-            .accessibilityLabel("Cutaway").accessibilityValue(cutaway ? "On" : "Off")
+            .accessibilityLabel("Cutaway").accessibilityValue(controls.cutaway ? "On" : "Off")
             .accessibilityIdentifier("viewer.cutaway")
           }
           .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.large)
@@ -122,17 +130,22 @@
             }
             if phone { select(.phone, "Phone") }
             if source != nil { select(.cloud, "Photo") }
-            Button { focus += 1 } label: { Text("Recenter").font(.instrument(.body)).padding(.horizontal, 10).frame(minHeight: 44) }
+            Button { controls.centre() } label: { Text("Recenter").font(.instrument(.body)).padding(.horizontal, 10).frame(minHeight: 44) }
           }.padding(10).background(.regularMaterial, in: Capsule()).padding()
         }
         }
       }
       .foregroundStyle(HexStyle.ink)
       .accessibilityElement(children: .contain).accessibilityIdentifier("viewer.screen")
-      .task(id: ViewerLoadKey(url: cloudFile, layer: layer, retry: retry)) {
-        loading = true
-        failed = false
-        defer { if !Task.isCancelled { loading = false } }
+      .onChange(of: available, initial: true) { _, layers in placeViewer?.choices = layers }
+      .onChange(of: shareURL, initial: true) { _, url in placeViewer?.shareURL = url }
+      .onChange(of: textured == nil && scene?.room.slabs.isEmpty == false, initial: true) { _, value in
+        placeViewer?.canCut = value
+      }
+      .task(id: ViewerLoadKey(url: cloudFile, layer: layer, retry: controls.retry)) {
+        controls.loading = true
+        controls.failed = false
+        defer { if !Task.isCancelled { controls.loading = false } }
         textured = nil
         let needsMesh = layer == .mesh || (layer == .cloud && source?.format == .splat)
         if !needsMesh || scene?.isCloud == true { scene = nil }
@@ -145,7 +158,9 @@
           guard !Task.isCancelled else { return }
           scene = local
         }
-        if scene == nil && !capture.quarantined { fallback = await CapturePreview.image(directory: capture.directory) }
+        if scene == nil && !capture.quarantined {
+          fallback = await CapturePreview.image(directory: capture.directory)
+        }
         guard !Task.isCancelled else { return }
         do {
           if layer == .phone {
@@ -155,7 +170,7 @@
             textured = loaded.scene
             return
           }
-          if preferSplat, source == nil, let result = capture.phoneSplat, !LaunchMode.current.isUITest {
+          if layer == .splat, let result = capture.phoneSplat, !LaunchMode.current.isUITest {
             let file = result.url(for: capture)
             let cache = files.directory.appendingPathComponent("phone.lod")
             let local = try await Task.detached(priority: .userInitiated) {
@@ -166,11 +181,11 @@
             return
           }
           guard layer == .cloud, let source else {
-            failed = scene == nil
+            controls.failed = scene == nil && !available.isEmpty
             return
           }
           if source.format == .model {
-            let glb = try await source.asset(in: files, refresh: retry > 0)
+            let glb = try await source.asset(in: files, refresh: controls.retry > 0)
             let asset = try await NativeMesh.load(glb)
             try Task.checkCancellation()
             textured = GLTFSCNSceneSource(asset: asset.value).defaultScene
@@ -178,13 +193,13 @@
             try? source.rememberModel(in: files)
             return
           }
-          let cloud = try await ViewerScene.cloud(source, room: scene?.room, files: files, refresh: retry > 0)
+          let cloud = try await ViewerScene.cloud(source, room: scene?.room, files: files, refresh: controls.retry > 0)
           try Task.checkCancellation()
           scene = cloud
-          if cloud.room.slabs.isEmpty { cutaway = false }
+          if cloud.room.slabs.isEmpty { controls.cutaway = false }
         } catch {
           guard !Task.isCancelled else { return }
-          failed = true
+          controls.failed = true
           if layer == .cloud, source?.format == .model {
             UploadDiagnostics.record(error, in: capture.uploadDirectory, captureID: capture.id, phase: .refine)
             if phone {
@@ -196,7 +211,7 @@
       }
     }
     private func select(_ value: Layer, _ title: String) -> some View {
-      Button { choice = value; retry = 0 } label: {
+      Button { controls.select(value) } label: {
         Text(title).font(.instrument(.body)).padding(.horizontal, 10).frame(minHeight: 44)
           .foregroundStyle(layer == value ? HexStyle.ink : HexStyle.mute)
       }.accessibilityAddTraits(layer == value ? .isSelected : [])
@@ -222,6 +237,7 @@
   /// Both textured formats use the same orbit math and gestures as the Metal viewer.
   @MainActor private struct TexturedView: UIViewRepresentable {
     let scene: SCNScene
+    let controls: PlaceViewer?
     let rotate: Bool
     func makeCoordinator() -> Controller { Controller() }
     func makeUIView(context: Context) -> SCNView {
@@ -240,6 +256,7 @@
       return view
     }
     func updateUIView(_ view: SCNView, context: Context) {
+      context.coordinator.controls = controls
       context.coordinator.configure(view, scene: scene, rotate: rotate)
     }
     static func dismantleUIView(_ view: SCNView, coordinator: Controller) {
@@ -250,6 +267,7 @@
     @MainActor final class Controller: NSObject {
       let node = SCNNode()
       weak var view: SCNView?
+      weak var controls: PlaceViewer?
       private var orbit = SplatOrbit()
       private var timer: CADisplayLink?
       func configure(_ view: SCNView, scene: SCNScene, rotate: Bool) {
@@ -287,6 +305,7 @@
       }
       @objc func drag(_ gesture: UIPanGestureRecognizer) {
         guard let view else { return }
+        controls?.didMove()
         let delta = gesture.translation(in: view)
         gesture.setTranslation(.zero, in: view)
         if gesture.numberOfTouches > 1 {
@@ -295,12 +314,14 @@
         apply()
       }
       @objc func zoom(_ gesture: UIPinchGestureRecognizer) {
+        controls?.didMove()
         orbit.zoom(factor: Float(gesture.scale))
         gesture.scale = 1
         apply()
       }
       @objc func focus(_ gesture: UITapGestureRecognizer) {
         guard let view, let hit = view.hitTest(gesture.location(in: view), options: nil).first else { return }
+        controls?.didMove()
         let p = hit.worldCoordinates
         orbit.center = SIMD3(p.x, p.y, p.z)
         orbit.distance = max(0.1, simd_distance(node.simdPosition, orbit.center) * 0.65)
@@ -378,6 +399,7 @@
   /// Gestures project the last completed order. Sort completion wakes the paused view.
   @MainActor private struct OrbitView: UIViewRepresentable {
     let scene: ViewerScene
+    let controls: PlaceViewer?
     let cutaway: Bool
     let onFailure: @MainActor () -> Void
     func makeCoordinator() -> Coordinator { Coordinator(scene: scene, onFailure: onFailure) }
@@ -407,6 +429,7 @@
       return view
     }
     func updateUIView(_ view: MTKView, context: Context) {
+      context.coordinator.controls = controls
       context.coordinator.cutaway = cutaway
       view.setNeedsDisplay()
     }
@@ -418,6 +441,7 @@
     @MainActor final class Coordinator: NSObject, @preconcurrency MTKViewDelegate {
       let scene: ViewerScene
       weak var view: MTKView?
+      weak var controls: PlaceViewer?
       var queue: (any MTLCommandQueue)?
       var cutaway = false
       private var orbit = SplatOrbit()
@@ -438,6 +462,7 @@
 
       @objc func drag(_ gesture: UIPanGestureRecognizer) {
         guard let view else { return }
+        controls?.didMove()
         let delta = gesture.translation(in: view)
         gesture.setTranslation(.zero, in: view)
         if gesture.minimumNumberOfTouches == 2 {
@@ -451,6 +476,7 @@
         view.setNeedsDisplay()
       }
       @objc func zoom(_ gesture: UIPinchGestureRecognizer) {
+        controls?.didMove()
         orbit.zoom(factor: Float(gesture.scale))
         gesture.scale = 1
         revision += 1
@@ -485,6 +511,7 @@
             }
           }.value
           guard let self, revision == token, let hit else { return }
+          controls?.didMove()
           orbit.center = hit
           orbit.distance = max(0.1, simd_distance(eye, hit) * 0.65)
           self.view?.setNeedsDisplay()

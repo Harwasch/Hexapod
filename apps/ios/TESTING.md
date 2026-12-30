@@ -243,17 +243,23 @@ xcrun xcresulttool export attachments --path apps/ios/build/HexUITests.xcresult 
   --output-path apps/ios/build/ui-screenshots
 ```
 
-The default smoke suite targets about three minutes of test execution, excluding
-simulator boot and compilation. Both flows retain screenshots.
+All three smoke flows retain screenshots. The duration with the new place boards
+still needs measurement on the simulator.
 
 - `testRecordUploadAndOpenCapture` launches the camera, records a fixture scan,
-  waits for upload, opens Your captures and checks the native viewer and cutaway.
+  waits for upload, opens the place directly and checks the native viewer,
+  Walls, Centre, scan options, cancellation and deletion.
+- `testPlaceStates` captures empty Places, signed out, no scans, on phone,
+  uploading, building, failed, ready, offline, incomplete, several scans,
+  a second selection and cloud history. Only the DEBUG yard provider with
+  `-uiTestPlaceStates` uses these rooms. It builds the simulated meshes under
+  UITest/PlaceBoards, separate from the fixture inventory and upload queue.
 - `testSettingsLiveSplatToggle` changes Live splat, reopens Settings to check the
   change and restores the original switch value.
 
 For release validation, select **full_ui_tests** on the iOS workflow dispatch
 (default false) or run `FULL_UI_TESTS=true python3 apps/ios/ci_scripts/ui_tests.py`
-on macOS. This removes the test filters and includes both smoke flows, the globe,
+on macOS. This removes the test filters and includes all three smoke flows, the globe,
 training, Ask, providers and sign-in.
 
 ### iOS workflow and package timing
@@ -286,9 +292,9 @@ python3 apps/ios/ci_scripts/ui_tests.py --products apps/ios/build/DerivedData/Bu
 ```
 
 This uses [Apple's test-without-building command](https://developer.apple.com/library/archive/technotes/tn2339/_index.html)
-with `-xctestrun` and both smoke filters. For the full suite use a `full_ui_tests=true`
+with `-xctestrun` and three smoke filters. For the full suite use a `full_ui_tests=true`
 artifact and set `FULL_UI_TESTS=true` to remove the filters. Only that artifact
-includes the embedded globe. The smoke archive omits `GlobeWeb` because neither
+includes the embedded globe. The smoke archive omits `GlobeWeb` because no
 smoke flow opens the map. Both builds still check the real resources in the app.
 Missing or multiple run files fail the command. If the artifact expired, rerun
 the app job or use the local build command above.
@@ -547,7 +553,7 @@ recovery remain phone measurements. See the [module README](Modules/PhoneTrain/R
 for the sweep, complete Apple-only inventory, pinned source API references and
 phone acceptance steps.
 
-On the phone, use the post-scan card or capture detail to train the same 4K
+On the phone, use the post-scan card or More → Scan options to train the same 4K
 scan with Quick and Best. Check Best starts at 480 × 270, reaches 960 × 540 at
 step 3,000 and finishes 5,000 steps including evaluation, export and result
 display. Record available process memory at session creation and peak
@@ -699,8 +705,8 @@ cue still adds their magnitudes and uses 1 px for steady and 3 px for too fast.
 
 ### Viewer acceptance
 
-In Captures → scan → View 3D, orbit with one finger, pan with two, pinch to
-zoom and double-tap a visible surface. Toggle the house icon. Check wall cuts
+In Places → a place, orbit with one finger, pan with two, pinch to
+zoom and double-tap a visible surface. Toggle More → Walls. Check wall cuts
 from every side, inside and above, including a room offset from world zero.
 The floor stays visible. The viewer groups classified triangles and takes up
 to 16 outward-facing finite slabs with a 12 cm half-thickness. The floor
@@ -773,6 +779,6 @@ Linux cannot measure Metal sort or frame time.
 
 Run HexUITests on macOS as above. Inspect **Mesh coverage**, **LiDAR mesh**,
 **Dollhouse**, **Focus** and **Orbit** attachments. The scan uses `scan.mesh`.
-The viewer flow waits for `capture.viewer`, `viewer.screen`, `viewer.canvas`,
-`viewer.cutaway` and `viewer.close`. These simulated screens exercise the real
+The viewer flow waits for `viewer.screen` and `viewer.canvas` on entry, then
+`place.more`, `viewer.cutaway`, `viewer.center` and `place.back`. These simulated screens exercise the real
 viewer and the fixture scan layout. Verify actual camera stripes separately.
