@@ -16,7 +16,7 @@ from change.support import placed_chunk
 from draw.build import surface
 from draw.contract import Camera
 from draw.frames import Frame, Row, millis
-from register.mesh import Mesh
+from register.mesh import Mesh, checkpoint
 
 Read = Callable[[int], Awaitable[bytes]]
 
@@ -29,10 +29,6 @@ def keyframe(row: Row, data: bytes) -> Frame:
     jpeg = data[24 + 2 * w * h :]
     with Image.open(io.BytesIO(jpeg), formats=["JPEG"]) as image:
         width, height = image.size
-        # Keep a bounded working set even when the stored originals are 2048 px.
-        image.draft("RGB", (160, 160))
-        image.thumbnail((320, 320))
-        rgb = np.asarray(image.convert("RGB"))
     camera = Camera.from_pose7(
         row["pose"],
         width=width,
@@ -46,7 +42,7 @@ def keyframe(row: Row, data: bytes) -> Frame:
     return Frame(
         row["evidenceRefs"][0],
         stamp,
-        rgb,
+        np.empty((0, 0, 3), np.uint8),  # encoded until needed
         camera,
         mm.astype("f") / 1000 if mm.any() else None,
         jpeg=jpeg,
@@ -64,6 +60,7 @@ def atlas(parts: list[Mesh]) -> Mesh | None:
     texture = np.zeros((rows * height, cols * width, 3), np.uint8)
     uv = []
     for i, part in enumerate(parts):
+        checkpoint()
         x, y = i % cols * width, i // cols * height
         h, w = part.texture.shape[:2]
         texture[y : y + h + 2, x : x + w + 2] = np.pad(
@@ -107,6 +104,7 @@ def photo_mesh(row: Row, data: bytes) -> list[Mesh]:
     pose = row["pose"]
     turn = Rotation.from_quat(pose[3:])
     for node in doc["nodes"]:
+        checkpoint()
         if "mesh" not in node:
             continue
         matrix = np.eye(4)
@@ -137,6 +135,7 @@ def photo_mesh(row: Row, data: bytes) -> list[Mesh]:
 def fused(patches: list[tuple[Row, bytes]], scans: list[Frame]) -> Mesh | None:
     triangles, colors = [], []
     for row, data in patches:
+        checkpoint()
         chunk = placed_chunk(data, row["pose"])
         xyz = np.asarray(chunk.values, np.float32).reshape(-1, 3)
         faces = np.asarray(chunk.indices).reshape(-1, 3)
@@ -154,33 +153,48 @@ def fused(patches: list[tuple[Row, bytes]], scans: list[Frame]) -> Mesh | None:
     if bare.any():
         points, pixels = [], []
         for f in scans:
+            checkpoint()
             if f.depth is not None:
                 points.append(surface(f.camera, f.depth))
                 pixels.append(
-                    cv2.resize(f.rgb, f.depth.shape[::-1], interpolation=cv2.INTER_NEAREST_EXACT)[
-                        f.depth > 0
-                    ]
+                    cv2.resize(
+                        f.thumbnail, f.depth.shape[::-1], interpolation=cv2.INTER_NEAREST_EXACT
+                    )[f.depth > 0]
                 )
         if points:
-            _, nearest = cKDTree(np.concatenate(points)).query(tris[bare].mean(1))
-            rgb[bare] = np.concatenate(pixels)[nearest]
+            tree = cKDTree(np.concatenate(points))
+            colors_rgb = np.concatenate(pixels)
+            indices = np.flatnonzero(bare)
+            for start in range(0, len(indices), 4096):
+                checkpoint()
+                batch = indices[start : start + 4096]
+                _, nearest = tree.query(tris[batch].mean(1))
+                rgb[batch] = colors_rgb[nearest]
     i = np.arange(len(tris))
     uv = np.column_stack((i % 1024, i // 1024)).astype("f")
     return Mesh(tris, np.broadcast_to(uv[:, None], (*tris.shape[:2], 2)), texture)
 
 
 async def previews(rows: list[Row], read: Read) -> list[tuple[Row, bytes]]:
-    items: list[tuple[Row, bytes]] = []
-    for i in range(0, len(rows), 4):
-        group = rows[i : i + 4]
-        blobs = await asyncio.gather(*(read(e["version"]) for e in group))
-        items.extend(zip(group, blobs, strict=True))
-    return items
+    # A slow download holds only one slot. Keep revision order regardless of arrival.
+    items = iter(enumerate(rows))
+    results = [b""] * len(rows)
+
+    async def fetch() -> None:
+        for i, row in items:
+            results[i] = await read(row["version"])
+
+    tasks = [asyncio.create_task(fetch()) for _ in range(min(len(rows), 12))]
+    try:
+        await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    return list(zip(rows, results, strict=True))
 
 
-async def read_scene(
-    rows: list[Row], read: Read, hidden: str | None
-) -> tuple[list[Frame], Mesh | None, set[str]]:
+def scene_rows(rows: list[Row], hidden: str | None) -> tuple[list[Row], list[Row], list[Row]]:
     visible = [
         e
         for e in rows
@@ -194,21 +208,25 @@ async def read_scene(
         (e for e in visible if e["layer"] == "photo" and e["class"] == "keyframe"),
         key=lambda e: e["version"],
     )[-128:]
-    scans = []
-    for i in range(0, len(photos), 4):
-        for e, data in await previews(photos[i : i + 4], read):
-            scans.append(await asyncio.to_thread(keyframe, e, data))
-    # Scan depths can contribute to coverage and the guide even without a selected photo.
-    sources = {f.sensor for f in scans}
-    parts = []
-    for e in visible:
-        if e["layer"] == "real" and e["class"] == "mesh-lod" and not e.get("lod"):
-            sources.add(e["evidenceRefs"][0])
-            parts.extend(await asyncio.to_thread(photo_mesh, e, await read(e["version"])))
-    if parts:
-        return scans, atlas(parts), sources
+    models = [
+        e for e in visible if e["layer"] == "real" and e["class"] == "mesh-lod" and not e.get("lod")
+    ]
     chunks = [e for e in visible if e["layer"] == "mesh" and e["class"] == "chunk"]
-    if not chunks:
-        return scans, None, sources
+    return photos, models, chunks
+
+
+async def read_scene(
+    rows: list[Row], read: Read, hidden: str | None
+) -> tuple[list[Frame], Mesh | None, set[str]]:
+    photos, models, chunks = scene_rows(rows, hidden)
+    sources = {e["evidenceRefs"][0] for e in photos + models}
+    scans, parts = [], []
+    for e, data in await previews(photos + models, read):
+        if e["layer"] == "photo":
+            scans.append(await asyncio.to_thread(keyframe, e, data))
+        else:
+            parts.extend(await asyncio.to_thread(photo_mesh, e, data))
+    if parts or not chunks:
+        return scans, await asyncio.to_thread(atlas, parts), sources
     sources.update(e["evidenceRefs"][0] for e in chunks)
     return scans, await asyncio.to_thread(fused, await previews(chunks, read), scans), sources

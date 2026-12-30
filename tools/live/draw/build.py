@@ -7,9 +7,18 @@ from typing import Literal
 
 import numpy as np
 
-from draw.contract import Camera, ContextPhoto, DrawBundle, DrawError, SkippedSensor, render
-from draw.frames import Frame, sharpness
-from register.mesh import Mesh
+from draw.contract import (
+    Camera,
+    ContextPhoto,
+    DrawBundle,
+    DrawError,
+    SkippedSensor,
+    render,
+    render_depth,
+)
+from draw.frames import Frame
+from draw.steps import step
+from register.mesh import Mesh, checkpoint
 
 Estimate = Callable[[np.ndarray, Camera], Awaitable[tuple[np.ndarray, float]]]
 
@@ -33,6 +42,7 @@ def scan_depth(target: Camera, scans: list[Frame], size: tuple[int, int] = (160,
     """Without a mesh, z-buffer the scan's own depth samples onto the target grid."""
     nearest = np.full(size[::-1], np.inf)
     for f in scans:
+        checkpoint()
         if f.depth is not None:
             _, uvz = project(target, surface(f.camera, f.depth))
             x, y = (uvz[:, :2] * size / target.size).astype(int).T
@@ -44,7 +54,7 @@ def scan_depth(target: Camera, scans: list[Frame], size: tuple[int, int] = (160,
 def depth_factor(camera: Camera, depth: np.ndarray, mesh: Mesh | None, scans: list[Frame]) -> float:
     # The only allowed comparison with live depth is one global scale per estimated
     # photo. Never infer changes, select photos or adjust individual pixels from it.
-    reference = render(mesh, camera).depth if mesh else None
+    reference = render_depth(mesh, camera) if mesh else None
     if scans and (reference is None or np.count_nonzero(reference) * 10 < depth.size):
         reference = scan_depth(camera, scans, camera.size)
     if reference is None:
@@ -56,6 +66,10 @@ def depth_factor(camera: Camera, depth: np.ndarray, mesh: Mesh | None, scans: li
     return factor if 1 / 3 <= factor <= 3 else 1.0
 
 
+def coverage_camera(c: Camera) -> Camera:
+    return Camera(160, 90, c.fx / 8, c.fy / 8, c.cx / 8, c.cy / 8, c.c2w)
+
+
 def visibility(
     frame: Frame,
     c: Camera,
@@ -64,12 +78,12 @@ def visibility(
     scans: list[Frame],
 ) -> np.ndarray:
     seen = np.zeros(len(points), bool)
-    camera = Camera(160, 90, c.fx / 8, c.fy / 8, c.cx / 8, c.cy / 8, c.c2w)
+    camera = coverage_camera(c)
     ids, uvz = project(camera, points)
     if not len(ids):
         return seen
     # Live depth (including phone depth) is never an input to coverage.
-    z = render(mesh, camera).depth if mesh is not None else None
+    z = render_depth(mesh, camera) if mesh is not None else None
     if z is None and not frame.live:
         z = frame.depth
         if z is not None:
@@ -92,12 +106,26 @@ def visibility(
     return seen
 
 
-@dataclass
+@dataclass(eq=False)
 class Candidate:
     frame: Frame
     window: Camera
     seen: np.ndarray
-    sharp: float
+    index: int
+    evaluated: bool = False
+
+    @property
+    def sharp(self) -> float:
+        return self.frame.sharp
+
+
+def windows(frames: list[Frame]) -> list[tuple[Frame, Camera]]:
+    views: list[tuple[Frame, Camera]] = []
+    for raw in frames:
+        checkpoint()
+        frame = raw.upright()
+        views.extend((frame, c) for c in frame.windows())
+    return views
 
 
 def choose(
@@ -132,6 +160,7 @@ def choose(
             alignment,
             c.frame.sensor,
             c.frame.stamp,
+            -c.index,  # stable max in original window order
         )
 
     if limit < 1:
@@ -139,24 +168,74 @@ def choose(
 
     def candidates(pool: list[Frame]) -> list[Candidate]:
         result = []
-        for raw in pool:
-            frame = raw.upright()
-            sharp = sharpness(frame.rgb)
-            for window in frame.windows():
-                seen = visibility(frame, window, points, mesh, scans)
-                if frame.live or not len(points) or seen.any():
-                    result.append(Candidate(frame, window, seen, sharp))
+        for i, (frame, window) in enumerate(windows(pool)):
+            checkpoint()
+            ids, _ = project(coverage_camera(window), points)
+            if frame.live or not len(points) or len(ids):
+                possible = np.zeros(len(points), bool)
+                possible[ids] = True
+                result.append(Candidate(frame, window, possible, i))
         return result
 
+    def evaluate(c: Candidate) -> bool:
+        if not c.evaluated:
+            checkpoint()
+            c.seen = visibility(c.frame, c.window, points, mesh, scans)
+            c.evaluated = True
+        return c.frame.live or not len(points) or bool(c.seen.any())
+
+    current = candidates(live)
     history = candidates(scans)
-    quota = max((limit + 1) // 2, limit - len(history))
-    for group, n in ((candidates(live), quota), (history, limit)):
+    quota = (limit + 1) // 2
+    # Only surplus live windows need a count. Stop once scans can fill their half.
+    if len(current) > quota and limit > quota:
+        count = 0
+        for c in sorted(history, key=lambda c: np.count_nonzero(c.seen), reverse=True):
+            count += evaluate(c)
+            if count == limit - quota:
+                break
+        quota = limit - count
+
+    for group, n in ((current, quota), (history, limit)):
         while group and len(chosen) < n:
-            best = group.pop(max(range(len(group)), key=lambda i: rank(group[i])))
+            checkpoint()
+            uncovered = ~covered
+            # Until evaluated, seen is the entire frustum. Both leading rank
+            # components are upper bounds. Equal bounds still need all tie-breaks.
+            bounds = [
+                (np.count_nonzero(c.seen & uncovered), np.count_nonzero(c.seen)) for c in group
+            ]
+            best = None
+            score: tuple = ()
+            for i in sorted(range(len(group)), key=bounds.__getitem__, reverse=True):
+                checkpoint()
+                if bounds[i] < score[:2]:
+                    break
+                c = group[i]
+                if evaluate(c) and (value := rank(c)) > score:
+                    best, score = c, value
+            if best is None:
+                break
+            group.remove(best)
             chosen.append(best)
             covered |= best.seen
     used = {c.frame.sensor for c in chosen if c.frame.live}
     return chosen, [SkippedSensor(f.sensor, "over_limit") for f in live if f.sensor not in used]
+
+
+LiveInputs = dict[int, tuple[np.ndarray, np.ndarray, float]]
+
+
+async def live_inputs(views: list[tuple[int, Frame, Camera]], estimate: Estimate) -> LiveInputs:
+    result = {}
+    async with step("live_depth"):
+        for i, frame, camera in views:
+            rgb, depth = await asyncio.to_thread(frame.rectify, camera)
+            scale = 1.0
+            if depth is None:
+                depth, scale = await estimate(rgb, camera)
+            result[i] = rgb, depth, scale
+    return result
 
 
 async def build(
@@ -169,57 +248,68 @@ async def build(
     limit: int,
     estimate: Estimate,
     *,
+    early: Awaitable[LiveInputs] | None = None,
     classify: Callable[[set[str]], bool] | None = None,
 ) -> DrawBundle:
-    guide = await asyncio.to_thread(render, mesh, target) if mesh else None
-    if guide:
-        # Sample actual guide pixel centres, preserving the exact ray of every Z.
-        z = guide.depth[4::8, 4::8]
-        y, x = np.nonzero(z)
-        if len(x):
-            points = target.unproject(np.column_stack((8 * x + 4.5, 8 * y + 4.5, z[y, x])))
-        else:
-            # A small known surface may fall entirely between grid samples.
-            points = surface(target, guide.depth)[::64]
-    else:
-        points = surface(target, await asyncio.to_thread(scan_depth, target, scans))
-    chosen, extra = await asyncio.to_thread(choose, target, live, scans, mesh, points, limit)
-    if not chosen:
-        raise DrawError("no_context", billed=False)
-    # Check the selected sources before remote depth estimation sees any pixels.
-    simulated = classify({c.frame.sensor for c in chosen}) if classify else False
-    photos = []
-    for candidate in chosen:
-        frame, camera = candidate.frame, candidate.window
-        rgb, depth = await asyncio.to_thread(frame.rectify, camera)
-        source: Literal["live", "scan"] = "live" if frame.live else "scan"
-        kind: Literal["sensor", "estimated", "model3d"] = "sensor"
-        scale = 1.0
-        if source == "live" and depth is None:
-            depth, scale = await estimate(rgb, camera)
-            factor = await asyncio.to_thread(depth_factor, camera, depth, mesh, scans)
-            depth = depth * factor
-            scale *= factor
-            kind = "estimated"
-        elif source == "scan" and mesh and (depth is None or not depth.all()):
-            model = (await asyncio.to_thread(render, mesh, camera)).depth
-            if depth is None:
-                depth, kind = model, "model3d"
+    async with step("choose_photos"):
+        guide = await asyncio.to_thread(render, mesh, target) if mesh else None
+        if guide:
+            # Sample actual guide pixel centres, preserving the exact ray of every Z.
+            z = guide.depth[4::8, 4::8]
+            y, x = np.nonzero(z)
+            if len(x):
+                points = target.unproject(np.column_stack((8 * x + 4.5, 8 * y + 4.5, z[y, x])))
             else:
-                depth = np.where(depth > 0, depth, model)
-        if depth is None:
-            raise DrawError("no_guide", billed=False)
-        photos.append(
-            ContextPhoto(
-                rgb,
-                camera,
-                depth,
-                source,
-                frame.sensor,
-                frame.stamp,
-                frame.stamp - instant,
-                kind,
-                scale,
+                # A small known surface may fall entirely between grid samples.
+                points = surface(target, guide.depth)[::64]
+        else:
+            points = surface(target, await asyncio.to_thread(scan_depth, target, scans))
+        chosen, extra = await asyncio.to_thread(choose, target, live, scans, mesh, points, limit)
+        if not chosen:
+            raise DrawError("no_context", billed=False)
+        # Check the selected sources before remote depth estimation sees any pixels.
+        simulated = classify({c.frame.sensor for c in chosen}) if classify else False
+    views = [(c.index, c.frame, c.window) for c in chosen if c.frame.live]
+    inputs = await early if early is not None else await live_inputs(views, estimate)
+    async with step("scan_photos"):
+        photos = []
+        for candidate in chosen:
+            checkpoint()
+            frame, camera = candidate.frame, candidate.window
+            source: Literal["live", "scan"] = "live" if frame.live else "scan"
+            kind: Literal["sensor", "estimated", "model3d"] = "sensor"
+            scale = 1.0
+            depth: np.ndarray | None
+            if frame.live:
+                rgb, depth, scale = inputs[candidate.index]
+                if frame.depth is None:
+                    factor = await asyncio.to_thread(depth_factor, camera, depth, mesh, scans)
+                    depth = depth * factor
+                    scale *= factor
+                    kind = "estimated"
+            else:
+                rgb, depth = await asyncio.to_thread(frame.rectify, camera)
+            if not frame.live and mesh and (depth is None or not depth.all()):
+                model = await asyncio.to_thread(render_depth, mesh, camera, depth)
+                if depth is None:
+                    depth, kind = model, "model3d"
+                else:
+                    depth = np.where(depth > 0, depth, model)
+            if depth is None:
+                raise DrawError("no_guide", billed=False)
+            photos.append(
+                ContextPhoto(
+                    rgb,
+                    camera,
+                    depth,
+                    source,
+                    frame.sensor,
+                    frame.stamp,
+                    frame.stamp - instant,
+                    kind,
+                    scale,
+                )
             )
+        return DrawBundle(
+            target, photos, instant, skipped + extra, guide, mesh, simulated=simulated
         )
-    return DrawBundle(target, photos, instant, skipped + extra, guide, mesh, simulated=simulated)

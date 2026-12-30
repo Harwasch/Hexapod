@@ -513,7 +513,11 @@ def test_heartbeat_and_cancellation_without_postgres() -> None:
     with pytest.raises(ConflictError):
         draw_heartbeat(row.scene_id, row.id, s.DrawLease(lease=uuid4()), db)
     draw_heartbeat(row.scene_id, row.id, lease, db)
+    report = s.DrawLease(lease=claim.lease, step="read_scan", step_seconds={"capture": 5})
+    draw_heartbeat(row.scene_id, row.id, report, db)
     result = cancel_draw(row.scene_id, row.id, db)
+    assert result.stage == "failed" and result.failed_stage == "collecting"
+    assert result.step == "read_scan" and result.step_seconds == {"capture": 5}
     assert result.error_code == "cancelled" and result.cost_usd == 0
     with pytest.raises(ConflictError):
         draw_heartbeat(row.scene_id, row.id, lease, db)
@@ -749,3 +753,46 @@ def test_purge_includes_the_scans_previous_sensors() -> None:
     assert scan.sensor_id and sorted([scan.sensor_id, former]) in query.compile().params.values()
     assert keys == {draw.key(moved, "picture"), draw.key(moved, "real-photo")}
     db.delete.assert_called_once_with(moved)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"step": "private"},
+        {"stepSeconds": {"private": 1}},
+        {"stepSeconds": {"model": -1}},
+        {"stepSeconds": {"model": 1e30}},
+    ],
+)
+def test_bounded_diagnostics(data: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        s.DrawLease.model_validate(dict(lease=uuid4(), **data))
+
+
+@pytest.mark.parametrize("state", ["queued", "collecting", "drawing"])
+def test_preparation_backstop(ready: str, locked: TestClient, db: Session, state: str) -> None:
+    body = payload()
+    job = locked.post(ready, headers=OPERATOR, json=body).json()
+    url = ready + "/jobs/" + job["id"]
+    if state != "queued":
+        lease = locked.post(ready + "/claim", headers=WORKER).json()["lease"]
+        report = dict(lease=lease, step="choose_photos", stepSeconds={"read_scan": 4.2})
+        assert locked.post(url + "/heartbeat", headers=WORKER, json=report).status_code == 200
+        assert locked.post(ready, headers=OPERATOR, json=body).json()["id"] == job["id"]
+    row = db.get(DrawView, UUID(job["id"]))
+    assert row
+    row.created_at = utcnow() - timedelta(seconds=121 if state == "queued" else 301)
+    if state == "drawing":
+        row.status = row.stage = "drawing"
+    elif state == "collecting":
+        row.stage = "preparing"
+    db.commit()
+    result = locked.get(url, headers=OPERATOR).json()
+    if state == "drawing":
+        assert result["status"] == "drawing" and result["costUsd"] is None
+        return
+    assert result["errorCode"] == ("unavailable" if state == "queued" else "timeout")
+    assert result["failedStage"] == ("queued" if state == "queued" else "preparing")
+    assert result["costUsd"] == 0
+    if state == "collecting":
+        assert result["step"] == "choose_photos" and result["stepSeconds"] == {"read_scan": 4.2}

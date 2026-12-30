@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+import cv2
 import numpy as np
-from PIL import Image
 from scipy.spatial.transform import Rotation, Slerp  # type: ignore[import-untyped]
 
 from draw.contract import (
@@ -31,6 +31,8 @@ from draw.contract import (
     Picture,
     Render,
 )
+from draw.steps import budget
+from register.mesh import Stop, checkpoint, native, stopped
 from vision.worker import modal_client
 
 APP = "worldops-draw-worldverse"
@@ -92,66 +94,42 @@ def _npy(array: np.ndarray) -> bytes:
     return data.getvalue()
 
 
-def _slope(inverse_depth: np.ndarray, axis: int) -> np.ndarray:
-    """Limit the local slope to the smaller agreeing one-sided difference (minmod)."""
-    a = np.moveaxis(inverse_depth, axis, 0)
-    delta = np.diff(a, axis=0)
-    left, right = delta[:-1], delta[1:]
-    slope = np.zeros_like(a)
-    continuous = (a[:-2] > 0) & (a[2:] > 0) & (left * right > 0)
-    slope[1:-1] = np.where(continuous, np.where(abs(left) < abs(right), left, right), 0)
-    return np.moveaxis(slope, 0, axis)
-
-
 def _splat(photo: ContextPhoto, camera: Camera, z: np.ndarray, rgb: np.ndarray) -> None:
     # Project (u, v, 1, 1/depth). Inverse depth is affine over a plane.
     relative = np.linalg.inv(camera.c2w) @ photo.camera.c2w
     projection = _intrinsics(camera) @ relative[:3]
     projection[:, :3] = projection[:, :3] @ np.linalg.inv(_intrinsics(photo.camera))
-    x, y, w = projection.astype(np.float32)
-    depth = photo.depth
+    w, h = camera.size
+    if (
+        camera.size != TARGET
+        or photo.camera.size != TARGET
+        or projection.shape != (3, 4)
+        or photo.depth.shape != (h, w)
+        or photo.rgb.shape != (h, w, 3)
+        or z.shape != (h * w,)
+        or z.dtype != np.float32
+        or not z.flags.carray
+        or rgb.shape != (h * w, 3)
+        or rgb.dtype != np.uint8
+        or not rgb.flags.carray
+    ):
+        raise ValueError("invalid splat buffers")
+    matrix = np.ascontiguousarray(projection, np.float32)
+    depth = np.require(photo.depth, np.float32, ["C", "A"])
+    image = np.ascontiguousarray(photo.rgb, np.uint8)
     inv = np.divide(1, depth, out=np.zeros_like(depth), where=depth > 0)
-    du, dv = _slope(inv, 1), _slope(inv, 0)
-    v = np.arange(photo.camera.height, dtype=np.float32)[:, None]
-    u = np.arange(photo.camera.width, dtype=np.float32)[None, :]
-
-    def project(row: np.ndarray, i: float, j: float, d: np.ndarray) -> np.ndarray:
-        return row[0] * (u + i) + row[1] * (v + j) + row[2] + row[3] * d
-
-    # Splat the centre and cover its projected footprint. Evaluate the corners
-    # on the source grid so adjacent pixels share boundaries even at high zoom.
-    scale = project(w, 0.5, 0.5, inv)
-    distance = depth * scale
-    scale[distance <= 0] = 1
-    left = np.floor(project(x, 0.5, 0.5, inv) / scale)
-    top = np.floor(project(y, 0.5, 0.5, inv) / scale)
-    right, bottom = left + 1, top + 1
-    for i, j in ((0, 0), (1, 0), (0, 1), (1, 1)):
-        corner = inv + (i - 0.5) * du + (j - 0.5) * dv
-        scale = project(w, i, j, corner)
-        # Ignore corners behind the camera when extending the centre sample.
-        scale[scale <= 0] = np.nan
-        px = np.ceil(project(x, i, j, corner) / scale - 0.5)
-        py = np.ceil(project(y, i, j, corner) / scale - 0.5)
-        left, right = np.fmin(left, px), np.fmax(right, px)
-        top, bottom = np.fmin(top, py), np.fmax(bottom, py)
-
-    left, right = (a.clip(0, camera.width).astype(np.int32) for a in (left, right))
-    top, bottom = (a.clip(0, camera.height).astype(np.int32) for a in (top, bottom))
-    width = right - left
-    count = np.where(distance > 0, width * (bottom - top), 0)
-    # Bound the expanded footprints to one target image per batch.
-    end = count.cumsum()
-    for start in range(0, end[-1], z.size):
-        offset = np.arange(start, min(start + z.size, end[-1]))
-        source = np.searchsorted(end, offset, side="right")
-        offset -= end[source] - count.ravel()[source]
-        dy, dx = np.divmod(offset, width.ravel()[source])
-        index = (top.ravel()[source] + dy) * camera.width + left.ravel()[source] + dx
-        d = distance.ravel()[source]
-        np.minimum.at(z, index, d)
-        front = d == z[index]
-        rgb[index[front]] = photo.rgb.reshape(-1, 3)[source[front]]
+    native().splat(
+        w,
+        h,
+        matrix.ctypes.data,
+        depth.ctypes.data,
+        inv.ctypes.data,
+        image.ctypes.data,
+        z.ctypes.data,
+        rgb.ctypes.data,
+        Stop(stopped.get()),
+    )
+    checkpoint()
 
 
 def _live_guide(photos: list[ContextPhoto], camera: Camera) -> Render:
@@ -159,6 +137,7 @@ def _live_guide(photos: list[ContextPhoto], camera: Camera) -> Render:
     z = np.full(shape, np.inf, np.float32)
     rgb = np.zeros((*shape, 3), np.uint8)
     for photo in photos:
+        checkpoint()
         _splat(photo, camera, z.ravel(), rgb.reshape(-1, 3))
     z[np.isinf(z)] = 0
     return Render(rgb, z, (z > 0).astype(np.float32))
@@ -196,13 +175,17 @@ def package(bundle: DrawBundle) -> dict[str, bytes]:
     }
     files = {"meta.json": json.dumps(meta).encode(), "cameras.npz": cameras.getvalue()}
     for i, photo in enumerate(bundle.photos):
-        data = io.BytesIO()
-        Image.fromarray(photo.rgb).save(data, "PNG")
-        files[f"reference/{i:03}.png"] = data.getvalue()
+        checkpoint()
+        # Store lossless PNG without spending the shared CPU budget on deflate.
+        _, data = cv2.imencode(
+            ".png", cv2.cvtColor(photo.rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_PNG_COMPRESSION, 0]
+        )
+        files[f"reference/{i:03}.png"] = data.tobytes()
 
     shape = (len(path), height, width)
     guide = np.empty((*shape, 5), np.float32)
     for frame, camera in zip(guide, path, strict=True):
+        checkpoint()
         render = _live_guide(live, camera) if live else bundle.render(camera)
         frame[..., :3] = render.rgb.astype(np.float32) / 255
         frame[..., 3] = render.depth
@@ -340,7 +323,7 @@ class WorldVerse:
         if remaining <= 0:
             raise DrawError("timeout", billed=False)
         try:
-            async with asyncio.timeout(remaining):
+            async with budget(min(remaining, 60)):
                 files = await asyncio.to_thread(package, bundle)
                 if datetime.now(UTC) >= self._deadline:
                     raise TimeoutError

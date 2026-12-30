@@ -734,10 +734,19 @@ async def test_only_selected_scan_decodes_original():
     frames, _, _ = await read_scene(
         [element(str(i), i) for i in range(128)], AsyncMock(return_value=data), None
     )
-    assert max(f.rgb.shape[1] for f in frames) <= 320
-    with patch.object(Image, "open", wraps=Image.open) as decode:
+    assert all("thumbnail" not in vars(f) for f in frames)
+    # These tied views all need a thumbnail. Only one full JPEG may be decoded.
+    sizes = []
+    convert = Image.Image.convert
+
+    def converted(image, *args, **kwargs):
+        sizes.append(image.size)
+        return convert(image, *args, **kwargs)
+
+    with patch.object(Image.Image, "convert", converted):
         bundle = await build.build(TARGET_CAMERA, 3000, [], frames, [], wall(), 1, AsyncMock())
-    assert decode.call_count == 1
+    assert sizes.count((1920, 1080)) == 1
+    assert all(max(f.thumbnail.shape) <= 320 for f in frames)
     assert bundle.photos[0].rgb.shape == (720, 1280, 3)
 
 
@@ -885,3 +894,143 @@ async def test_sigterm_cancels_worker_and_reports_failure(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await runner
     assert task.client.post.await_args.args[1]["errorCode"] == "cancelled"
+
+
+def test_128_scans_prune_strictly_smaller_coverage():
+    scan = replace(placed(), version=None)
+    narrow = replace(scan, camera=replace(scan.camera, fx=800, fy=800))
+    scans = [replace(narrow, stamp=i) for i in range(127)] + [scan]
+    points = np.array([[0.0, 0, -2], [0.5, 0, -2]])
+    with patch.object(build, "visibility", wraps=build.visibility) as score:
+        chosen, _ = build.choose(TARGET_CAMERA, [], scans, wall(), points, 1)
+    assert chosen[0].frame.stamp == scan.stamp
+    assert score.call_count == 1
+
+
+async def test_parallel_read_capture_and_approved_depth(monkeypatch):
+    task = job({"held", "other", "s"})
+    engine = worker.Atlas("test", datetime.fromisoformat(task.job["deadline"]))
+    monkeypatch.setattr(worker, "adapter", lambda *_: engine)
+    monkeypatch.setattr(engine, "estimate_usd", lambda _: 0)
+    monkeypatch.setattr(engine, "draw", worker.Simulated("atlas").draw)
+    check = MagicMock(wraps=engine.check_inputs)
+    monkeypatch.setattr(engine, "check_inputs", check)
+    reading = asyncio.Event()
+    estimated = asyncio.Event()
+
+    async def read(version):
+        reading.set()
+        await estimated.wait()
+        return patch_data()
+
+    async def capture(*args):
+        await reading.wait()
+        return task.client.evidence.return_value
+
+    async def estimate(*args):
+        check.assert_called_with(True)
+        estimated.set()
+        return task.estimate.return_value
+
+    task.client.preview.side_effect = read
+    task.client.evidence.side_effect = capture
+    task.estimate.side_effect = estimate
+    async with asyncio.timeout(5):
+        await task.run()
+    assert task.client.post.await_args.args[0].endswith("/finish")
+    assert task.estimate.await_count == 2
+    assert set(task.steps.seconds) == {
+        "capture",
+        "read_scan",
+        "choose_photos",
+        "live_depth",
+        "scan_photos",
+        "authorize",
+        "model",
+        "finish",
+    }
+
+
+async def test_read_failure_drains_downloads_and_capture():
+    task = job()
+    task.simulate = True
+    task.client.get.return_value = [element("s", i) for i in range(40)]
+    active = 0
+    full = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def capture(*args):
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    async def preview(i):
+        nonlocal active
+        active += 1
+        if active == 12:
+            full.set()
+        try:
+            await full.wait()
+            if i == 0:
+                raise ValueError
+            await asyncio.Future()
+        finally:
+            active -= 1
+
+    task.client.evidence.side_effect = capture
+    task.client.preview.side_effect = preview
+    async with asyncio.timeout(3):
+        await task.run()
+    assert cancelled.is_set() and not active and task.client.preview.await_count == 12
+    assert task.client.heartbeat.await_args.kwargs["step"] == "read_scan"
+    assert task.client.post.await_args.args[1]["errorCode"] == "invalid_bundle"
+
+
+async def test_step_timeout_reports_timings_and_stops_thread(monkeypatch, capsys):
+    import threading
+
+    from draw.steps import BUDGET
+    from register.mesh import checkpoint
+
+    task = job()
+    task.simulate = True
+    stopped = threading.Event()
+
+    def slow(*args):
+        try:
+            while True:
+                checkpoint()
+        finally:
+            stopped.set()
+
+    monkeypatch.setitem(BUDGET, "choose_photos", 0.2)
+    monkeypatch.setattr(build, "choose", slow)
+    await task.run()
+    assert stopped.wait(1)
+    assert task.client.post.await_args.args[1]["errorCode"] == "timeout"
+    fields = task.client.heartbeat.await_args.kwargs
+    assert fields["step"] == "choose_photos"
+    assert fields["stepSeconds"].keys() >= {"read_scan", "capture", "choose_photos"}
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert all(set(e) == {"event", "worker", "scene", "step", "ms", "ok"} for e in events)
+    assert any(e["step"] == "choose_photos" and not e["ok"] for e in events)
+
+
+async def test_legacy_api_rejects_diagnostics_only():
+    import aiohttp
+
+    task = job()
+    task.simulate = True
+    task.client.heartbeat.side_effect = aiohttp.ClientResponseError(MagicMock(), (), status=422)
+    responses = task.client.post.side_effect
+    task.client.post.side_effect = lambda path, body: (
+        None if path.endswith("/heartbeat") else next(responses)
+    )
+    await task.run()
+    task.client.heartbeat.assert_awaited_once()
+    assert task.client.post.await_args.args[0].endswith("/finish")
+    assert any(
+        c.args[0].endswith("/heartbeat") and c.args[1] == {"lease": "lease"}
+        for c in task.client.post.await_args_list
+    )

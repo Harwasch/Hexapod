@@ -89,7 +89,23 @@ class DrawScore(CamelModel):
     score: Literal["good", "bad"] | None
 
 
+DrawStep = Literal[
+    "capture",
+    "read_scan",
+    "choose_photos",
+    "live_depth",
+    "scan_photos",
+    "authorize",
+    "model",
+    "finish",
+]
+StepSeconds = dict[DrawStep, Annotated[Number, Field(ge=0, le=3600)]]
+
+
 class DrawJob(DrawScore):
+    failed_stage: Literal["queued", "collecting", "preparing", "drawing", "saving"] | None = None
+    step: DrawStep | None = None
+    step_seconds: StepSeconds | None = None
     id: UUID
     status: DrawState
     stage: Literal["queued", "collecting", "preparing", "drawing", "saving", "done", "failed"]
@@ -119,6 +135,8 @@ class DrawClaim(CamelModel):
 
 
 class DrawLease(CamelModel):
+    step: DrawStep | None = None
+    step_seconds: StepSeconds | None = None
     lease: UUID
 
 
@@ -155,7 +173,8 @@ class DrawProgress(CamelModel):
         return self
 
 
-class DrawCleanup(DrawLease):
+class DrawCleanup(CamelModel):
+    lease: UUID
     stage: Literal["cleanup"]
     unconfirmed_assets: Annotated[StrictInt, Field(ge=0)]
 

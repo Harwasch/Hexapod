@@ -11,14 +11,16 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from draw.atlas import Atlas
-from draw.build import Estimate, build
+from draw.build import Estimate, build, live_inputs, windows
 from draw.contract import TARGET, Adapter, Camera, DrawBundle, DrawError, ErrorCode, Model, Picture
 from draw.depth import metric
-from draw.frames import TOLERANCE_MS, Evidence, Ring, Row, collect, millis
+from draw.frames import TOLERANCE_MS, Evidence, Frame, Ring, Row, collect, millis
 from draw.room import Room
-from draw.scene import read_scene
+from draw.scene import read_scene, scene_rows
+from draw.steps import Steps, step, tracking
 from draw.worldverse import WorldVerse
 from link import ms, scene_headers
+from register.mesh import Mesh
 from supervisor.jobs import scene_job
 
 
@@ -69,6 +71,9 @@ class Client:
             r.raise_for_status()
             return await r.json()
 
+    async def heartbeat(self, job_id: str, lease: str, **fields: object) -> None:
+        await self.post(f"/jobs/{job_id}/heartbeat", dict(lease=lease, **fields))
+
     async def get(self, path: str) -> list[Row]:
         async with self.http.get(self.scene + path) as r:
             r.raise_for_status()
@@ -116,6 +121,9 @@ class Job:
     def __init__(self, client: Client, claim: Row, estimate: Estimate, simulate: bool = False):
         self.client, self.lease, self.job = client, claim["lease"], claim["job"]
         self.estimate, self.simulate = estimate, simulate
+        self.steps = Steps(self.report)
+        self.reporting = True
+        self.report_lock = asyncio.Lock()
         self.billed = False
         self.cost: float | None = None
 
@@ -130,14 +138,30 @@ class Job:
         with suppress(aiohttp.ClientError, OSError, ValueError):
             await self.send("progress", stage="cleanup", unconfirmedAssets=engine.leftover)
 
-    async def work(self) -> None:
-        instant, hidden = self.job["instant"], self.job["hiddenSensorId"]
-        model = self.job["model"]
-        engine: Adapter = (
-            Simulated(model)
-            if self.simulate
-            else adapter(model, self.job["id"], datetime.fromisoformat(self.job["deadline"]))
-        )
+    async def report(self, name: str | None, seconds: dict[str, float]) -> None:
+        # Serialize updates so the periodic heartbeat cannot overwrite a newer step.
+        try:
+            async with self.report_lock, asyncio.timeout(2):
+                if name and self.reporting:
+                    try:
+                        await self.client.heartbeat(
+                            self.job["id"], self.lease, step=name, stepSeconds=seconds.copy()
+                        )
+                        return
+                    except aiohttp.ClientResponseError as error:
+                        if error.status not in (400, 422):
+                            raise
+                        self.reporting = False  # Older API rejects extra lease fields.
+                await self.send("heartbeat")
+        except aiohttp.ClientResponseError as error:
+            if error.status in (404, 409):
+                raise
+        except (aiohttp.ClientError, OSError, ValueError):
+            pass
+
+    async def capture(
+        self, instant: int, hidden: str | None
+    ) -> tuple[Evidence, Camera, str | None]:
         evidence = await self.client.evidence(instant, hidden)
         held = evidence.held
         if hidden and not held:
@@ -163,94 +187,150 @@ class Job:
         target = Camera.from_pose7(lens.pop("pose"), **lens)
         real = None
         if held:
-            real = base64.b64encode(png(held.rectify(target)[0])).decode()
-        scans, mesh, sources = await read_scene(
-            await self.client.get("/elements"), self.client.preview, hidden
-        )
-        if held:
-            sources.add(held.sensor)  # Supplies the target camera.
+            rgb, _ = await asyncio.to_thread(held.rectify, target)
+            real = base64.b64encode(await asyncio.to_thread(png, rgb)).decode()
+        return evidence, target, real
 
-        def classify(selected: set[str]) -> bool:
-            sources.update(selected)
-            simulated = sources <= evidence.simulated_sensors
-            if isinstance(engine, Atlas):
-                engine.check_inputs(simulated)
-            return simulated
+    async def prepare(self, engine: Adapter) -> tuple[DrawBundle, str | None, Row]:
+        instant, hidden = self.job["instant"], self.job["hiddenSensorId"]
+        metadata: asyncio.Future[list[Row]] = asyncio.get_running_loop().create_future()
 
-        bundle = await build(
-            target,
-            instant,
-            evidence.live,
-            scans,
-            evidence.skipped,
-            mesh,
-            engine.max_photos,
-            self.estimate,
-            classify=classify,
-        )
-        estimate = engine.estimate_usd(bundle)
-        if not 0 <= estimate <= self.job["reservedUsd"]:
-            raise DrawError("over_limit", billed=False)
-        allowed = await self.send(
-            "progress",
-            stage="drawing",
-            estimateUsd=estimate,
-            sourceSensorIds=sorted(sources),
-            skipped=[{"sensorId": s.sensor_id, "reason": s.reason} for s in bundle.skipped],
-        )
-        if not allowed or allowed["stage"] != "drawing" or allowed["reservedUsd"] < estimate:
-            raise DrawError("rejected", billed=False)
-        if ms() >= millis(allowed["deadline"]):
-            raise DrawError("timeout", billed=False)
-        self.billed = True
+        async def read() -> tuple[list[Frame], Mesh | None, set[str]]:
+            async with step("read_scan"):
+                rows = await self.client.get("/elements")
+                metadata.set_result(rows)
+                return await read_scene(rows, self.client.preview, hidden)
+
         try:
-            picture = await engine.draw(bundle)
-        finally:
-            if isinstance(engine, Atlas) and engine.leftover:
-                task = asyncio.ensure_future(self.cleanup(engine))
-                self.client.cleanups.add(task)
-                task.add_done_callback(self.client.cleanups.discard)
-        if picture.cost_usd > allowed["reservedUsd"]:
-            raise DrawError("over_limit", billed=True)
-        self.cost = picture.cost_usd
-        result = {
-            "picture": base64.b64encode(picture.data).decode(),
-            "realPhoto": real,
-            "seconds": picture.seconds,
-            "costUsd": self.cost,
-            "modelVersion": picture.model_version,
-        }
+            async with asyncio.TaskGroup() as group:
+                scan = group.create_task(read())
+                async with step("capture"):
+                    evidence, target, real = await self.capture(instant, hidden)
+                    views = windows(evidence.live)
 
-        if isinstance(engine, Atlas) and engine.leftover:
-            result["unconfirmedAssets"] = engine.leftover
+                def classify(selected: set[str]) -> bool:
+                    simulated = selected <= evidence.simulated_sensors
+                    if isinstance(engine, Atlas):
+                        engine.check_inputs(simulated)
+                    return simulated
 
-        # The job timeout bounds both the requests and the backoff. Only replay settlement.
-        delay = 1
-        while True:
+                early = None
+                if views and len(views) <= (engine.max_photos + 1) // 2:
+                    rows = await metadata
+                    # Every live window will win. While previews are in flight,
+                    # check a superset including even a possible TSDF fallback.
+                    possible = {
+                        e["evidenceRefs"][0] for pool in scene_rows(rows, hidden) for e in pool
+                    }
+                    possible.update(f.sensor for f in evidence.live)
+                    if hidden:
+                        possible.add(hidden)
+                    # An unused fallback may be real. Defer to the exact check below.
+                    with suppress(DrawError):
+                        classify(possible)
+                        early = group.create_task(
+                            live_inputs(
+                                [(i, f, c) for i, (f, c) in enumerate(views)], self.estimate
+                            )
+                        )
+
+                scans, mesh, sources = await scan
+                if hidden:
+                    sources.add(hidden)
+
+                def selected(ids: set[str]) -> bool:
+                    sources.update(ids)
+                    return classify(sources)
+
+                bundle = await build(
+                    target,
+                    instant,
+                    evidence.live,
+                    scans,
+                    evidence.skipped,
+                    mesh,
+                    engine.max_photos,
+                    self.estimate,
+                    early=early,
+                    classify=selected,
+                )
+        except ExceptionGroup as errors:
+            # TaskGroup has cancelled and drained every sibling. Preserve the
+            # originating DrawError (including billing) or transport failure.
+            raise errors.exceptions[0] from None
+
+        async with step("authorize"):
+            estimate = engine.estimate_usd(bundle)
+            if not 0 <= estimate <= self.job["reservedUsd"]:
+                raise DrawError("over_limit", billed=False)
+            allowed = await self.send(
+                "progress",
+                stage="drawing",
+                estimateUsd=estimate,
+                sourceSensorIds=sorted(sources),
+                skipped=[{"sensorId": s.sensor_id, "reason": s.reason} for s in bundle.skipped],
+            )
+            if not allowed or allowed["stage"] != "drawing" or allowed["reservedUsd"] < estimate:
+                raise DrawError("rejected", billed=False)
+            if ms() >= millis(allowed["deadline"]):
+                raise DrawError("timeout", billed=False)
+            return bundle, real, allowed
+
+    async def work(self) -> None:
+        model = self.job["model"]
+        engine: Adapter = (
+            Simulated(model)
+            if self.simulate
+            else adapter(model, self.job["id"], datetime.fromisoformat(self.job["deadline"]))
+        )
+        async with asyncio.timeout(240):
+            bundle, real, allowed = await self.prepare(engine)
+        async with step("model"):
+            self.billed = True
             try:
-                await self.send("finish", **result)
-                return
-            except aiohttp.ClientResponseError as error:
-                if 400 <= error.status < 500 and error.status not in (408, 429):
-                    raise
-            except (aiohttp.ClientError, OSError, ValueError):
-                pass
-            await asyncio.sleep(delay)
-            delay = min(10, delay * 2)
+                picture = await engine.draw(bundle)
+            finally:
+                if isinstance(engine, Atlas) and engine.leftover:
+                    task = asyncio.ensure_future(self.cleanup(engine))
+                    self.client.cleanups.add(task)
+                    task.add_done_callback(self.client.cleanups.discard)
+            if picture.cost_usd > allowed["reservedUsd"]:
+                raise DrawError("over_limit", billed=True)
+            self.cost = picture.cost_usd
+            result = {
+                "picture": base64.b64encode(picture.data).decode(),
+                "realPhoto": real,
+                "seconds": picture.seconds,
+                "costUsd": self.cost,
+                "modelVersion": picture.model_version,
+            }
+
+        async with step("finish"):
+            if isinstance(engine, Atlas) and engine.leftover:
+                result["unconfirmedAssets"] = engine.leftover
+
+            # The job timeout bounds both the requests and the backoff. Only replay settlement.
+            delay = 1
+            while True:
+                try:
+                    await self.send("finish", **result)
+                    return
+                except aiohttp.ClientResponseError as error:
+                    if 400 <= error.status < 500 and error.status not in (408, 429):
+                        raise
+                except (aiohttp.ClientError, OSError, ValueError):
+                    pass
+                await asyncio.sleep(delay)
+                delay = min(10, delay * 2)
 
     async def watch(self) -> None:
         while True:
             await asyncio.sleep(5)
-            try:
-                await self.send("heartbeat")
-            except aiohttp.ClientResponseError as error:
-                if error.status in (404, 409):
-                    raise
-            except (aiohttp.ClientError, OSError, ValueError):
-                continue
+            await self.report(self.steps.current, self.steps.seconds)
 
     async def run(self) -> None:
         remaining = (millis(self.job["deadline"]) - ms()) / 1000
+        token = tracking.set(self.steps)
         code: ErrorCode | None = None
         try:
             if remaining <= 0:
@@ -280,7 +360,11 @@ class Job:
         except Exception:  # noqa: BLE001 - never expose an arbitrary adapter error
             code = "internal"
         finally:
+            tracking.reset(token)
             if code is not None:
+                if self.steps.current:
+                    with suppress(aiohttp.ClientError):
+                        await self.report(self.steps.current, self.steps.seconds)
                 if (
                     self.billed
                     and self.job["model"] == "worldverse"

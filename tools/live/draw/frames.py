@@ -4,6 +4,7 @@ import io
 import math
 from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import cached_property
 from typing import Any
 
 import cv2
@@ -76,12 +77,25 @@ class Frame:
     radial: tuple[float, float] = (0, 0)
     version: int | None = None  # Only cameras with stored calibration have a version.
     moving: bool = False
-    jpeg: bytes | None = None  # encoded scan original, decoded only after selection
+    jpeg: bytes | None = None  # encoded scan, full resolution only after selection
     turns: int = 0
 
     @property
     def live(self) -> bool:
         return self.moving or self.version is not None
+
+    @cached_property
+    def thumbnail(self) -> np.ndarray:
+        if self.jpeg is None:
+            return self.rgb
+        with Image.open(io.BytesIO(self.jpeg), formats=["JPEG"]) as image:
+            image.draft("RGB", (160, 160))
+            image.thumbnail((320, 320))
+            return np.rot90(np.asarray(image.convert("RGB")), self.turns)
+
+    @cached_property
+    def sharp(self) -> float:
+        return sharpness(self.thumbnail)
 
     def upright(self) -> "Frame":
         # Each counterclockwise quarter turn makes the old right axis point up.
@@ -144,11 +158,14 @@ class Frame:
         c = self.camera
         y, x = np.ogrid[: out.height, : out.width]
         u, v = (x + 0.5 - out.cx) / out.fx, (y + 0.5 - out.cy) / out.fy
-        r2 = u * u + v * v
-        k1, k2 = self.radial
-        factor = 1 + r2 * (k1 + k2 * r2)
-        a = (c.fx * u * factor + c.cx) / c.width
-        b = (c.fy * v * factor + c.cy) / c.height
+        a, b = c.fx * u, c.fy * v
+        if any(self.radial):
+            r2 = u * u + v * v
+            k1, k2 = self.radial
+            factor = 1 + r2 * (k1 + k2 * r2)
+            a, b = a * factor, b * factor
+        a = (a + c.cx) / c.width
+        b = (b + c.cy) / c.height
 
         rgb = self.rgb
         if self.jpeg is not None:
@@ -157,12 +174,9 @@ class Frame:
 
         def sample(data: np.ndarray, method: int) -> np.ndarray:
             h, w = data.shape[:2]
-            return cv2.remap(
-                data,
-                (a * w - 0.5).astype("f"),
-                (b * h - 0.5).astype("f"),
-                method,
-            )
+            # Undistorted axes are separable until remapping.
+            map_x, map_y = np.broadcast_arrays((a * w - 0.5).astype("f"), (b * h - 0.5).astype("f"))
+            return cv2.remap(data, map_x, map_y, method)
 
         return sample(rgb, cv2.INTER_LINEAR), (
             sample(self.depth, cv2.INTER_NEAREST) if self.depth is not None else None
