@@ -137,6 +137,8 @@ class Fit:
 
     @property
     def automatic(self) -> bool:
+        if "offM" in self.stats:
+            return self._stretched
         if "pairs" in self.stats:
             return self._agreed
         # R13 raised the R12 operating point (210 inliers, fraction 0.46) after a
@@ -176,6 +178,30 @@ class Fit:
             and self.stats["spreadM"] >= 0.5
             and self.stats["tiltDeg"] <= 2
             and self.stats["surface"] >= 0.5
+        )
+
+    @property
+    def _stretched(self) -> bool:
+        """`path_size.fit`: agreement once each part of the path may have its own size.
+
+        Never enough alone: `place_check.confirms` must see the same pictures too. Two rooms
+        with one layout, rug and pictures pass here. `offM` is what is left when the scan is
+        laid down in one piece; past 25 cm it would only read as a second room.
+        """
+        return (
+            self.stats["pairs"] >= 12
+            and self.stats["mine"] >= 5
+            and self.stats["theirs"] >= 4
+            and self.stats["rival"] <= 1 / 3
+            and self.stats["inliers"] >= 300
+            and self.stats["rmsM"] <= 0.035
+            and self.stats["offM"] <= 0.25
+            and self.stats["sizeLow"] >= 0.9
+            and self.stats["sizeHigh"] <= 1.5
+            and self.stats["walkedM"] >= 1
+            and self.stats["spreadM"] >= 0.5
+            and self.stats["tiltDeg"] <= 2
+            and self.stats["surface"] >= 0.8
         )
 
     @property
@@ -302,19 +328,29 @@ AGREE_M = 0.1
 AGREE_DEG = 3.0
 
 
-def agree(live: list[View], baseline: list[View], deadline: float | None = None) -> Fit | None:
+#: Which photos, the pair's own fit, and its matched points in either scan.
+PhotoPair = tuple[int, int, Fit, Array, Array]
+
+
+def agree(
+    live: list[View],
+    baseline: list[View],
+    deadline: float | None = None,
+    found: list[PhotoPair] | None = None,
+) -> Fit | None:
     """Where the scan sits, by photo pairs that were each solved alone and agree.
 
     `solve` pools the matches of every pair it is given. When most pairs do not overlap, as
     in a real room, their stray matches drown the few pairs that do. Here every pair names a
-    position by itself; stray ones scatter, true ones land together.
+    position by itself; stray ones scatter, true ones land together. `found` receives the
+    solved pairs, for `path_size`.
     """
     from scipy.spatial import cKDTree
 
     if not live or not baseline:
         return None
     matcher = cv2.BFMatcher()
-    found: list[tuple[int, int, Fit, Array, Array]] = []
+    found = [] if found is None else found
     # In a fixed shuffled order, so a deadline leaves an even sample of the pairs.
     for n in np.random.default_rng(1).permutation(len(live) * len(baseline)):
         if deadline is not None and time.monotonic() > deadline:

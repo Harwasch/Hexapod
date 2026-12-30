@@ -733,7 +733,7 @@ def test_one_scan_cannot_use_up_the_time_of_the_others(
     clock = [0.0]
     shares: list[float] = []
 
-    def agree(_mine: Any, _theirs: Any, deadline: float) -> None:
+    def agree(_mine: Any, _theirs: Any, deadline: float, _found: Any) -> None:
         shares.append(deadline - clock[0])
         clock[0] = deadline + 0.01  # a comparison stops just after its time is up
 
