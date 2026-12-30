@@ -271,14 +271,14 @@ struct Fixture {
   t.height = 0
   for i in 1...5 {
     t.receivedAt = Double(i) / 4
-    #expect(!proof.observe(t))
-    #expect(!proof.observe(t))
+    #expect(proof.observe(t) == false)
+    #expect(proof.observe(t) == false)
   }
   t.receivedAt = 1.5
-  #expect(proof.observe(t))
+  #expect(proof.observe(t) == true)
   t.motorsOn = true
   t.receivedAt = 1.6
-  #expect(!proof.observe(t))
+  #expect(proof.observe(t) == false)
 }
 
 @Test func launchRequiresContinuousUsableLock() {
@@ -435,4 +435,29 @@ struct Fixture {
   f.telemetry.flight = .flying
   f.telemetry.motorsOn = true
   #expect(f.step(1.1).action == .land)
+}
+
+@Test func unacknowledgedLandKeepsAskingForHelpEvenWithClearSupport() {
+  var f = Fixture()
+  f.prime()
+  #expect(f.step(0, .stop).action == .land)
+  for i in 1...24 {
+    let result = f.step(Double(i) / 4)
+    #expect(result.action != .forceLand)
+    if i >= 12 { #expect(result.needsHelp) }
+  }
+}
+
+@Test func reconnectRequiresNewAcceptanceBeforeConfirmation() {
+  var f = Fixture()
+  f.prime()
+  _ = f.step(0, .stop)
+  f.core.landAccepted(at: 1.01)
+  _ = f.step(1, motion: 0)
+  f.telemetry.flight = .landing
+  f.telemetry.confirmationRequestedAt = 3
+  #expect(f.step(2).action == .land)
+  f.core.landAccepted(at: 3.01)
+  f.telemetry.confirmationRequestedAt = 4
+  #expect(f.step(3).action == .confirmLanding)
 }

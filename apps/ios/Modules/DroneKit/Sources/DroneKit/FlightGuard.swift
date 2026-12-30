@@ -55,6 +55,7 @@ public struct FlightGuardCore: Sendable {
   private var exhaustion = Double.infinity
   private var seeking: Reason?
   private var landing: Reason?
+  private var firstLand: Double?
   private var lastLand = -Double.infinity
   private var stalledSince: Double?
   private var height: Double?
@@ -326,23 +327,28 @@ public struct FlightGuardCore: Sendable {
     var decision = Decision(reason: landing ?? .stale, landing: true)
     let stationary = canPush && t.velocity?.valid == true && (t.velocity?.length ?? .infinity) <= 0.03
     if canPush, let h = t.height, h.isFinite {
-      if height == nil || h <= (height ?? h) - 0.05 || (t.velocity?.y ?? 0) < -0.03 {
+      // Establishing a baseline after missing data is not evidence of descent.
+      if let prior = height, h <= prior - 0.05 {
         progress = now
         height = h
         stalledSince = nil
-      }
+      } else if height == nil { height = h }
       if stationary, let accepted, t.receivedAt >= accepted {
         if !(0...0.5).contains(t.receivedAt - previousEvidence) { stalledSince = nil }
         stalledSince = stalledSince ?? t.receivedAt
         previousEvidence = t.receivedAt
       } else { stalledSince = nil }
     } else {
+      // Motion continuity was lost. A different transport generation may now own the
+      // aircraft, so obtain a new ordinary LAND acknowledgement before any override.
+      accepted = nil
       height = nil
       stalledSince = nil
     }
     let stalled = t.receivedAt - (stalledSince ?? t.receivedAt) >= 3
     let waiting = t.confirmationRequestedAt != nil
-    decision.needsHelp = !clear || waiting || (now - (accepted ?? lastLand) >= 3 && !stalled)
+    let unattended = now - (firstLand ?? now) >= 3 && now - (progress ?? firstLand ?? now) >= 3
+    decision.needsHelp = !clear || waiting || unattended
     if let request = t.confirmationRequestedAt, (0...0.5).contains(now - request),
       canPush, t.flight == .landing, accepted != nil, (clear || person),
       (person || now - lastLand >= 1) {
@@ -352,6 +358,7 @@ public struct FlightGuardCore: Sendable {
       decision.action = .forceLand
       lastLand = now
     } else if now - lastLand >= 1 && (lastLand == -.infinity || now - (progress ?? lastLand) >= 1) {
+      firstLand = firstLand ?? now
       decision.action = !waiting && stalled && stationary && clear && Self.eligible(profile) ? .forceLand : .land
       lastLand = now
     }
@@ -419,6 +426,26 @@ private extension SIMD4 where Scalar == Double {
   }
 }
 
+/// A protected descent may wait for an actor or a socket. Any replacement evidence revokes
+/// the authorization before submission. An already submitted datagram cannot be recalled.
+final class LandingPermit: @unchecked Sendable {
+  private let lock = NSLock()
+  private var valid = true
+  private let until = ProcessInfo.processInfo.systemUptime + 0.05
+  func revoke() { lock.withLock { valid = false } }
+  func use(_ enqueue: () throws -> Void) throws {
+    try lock.withLock {
+      guard valid, ProcessInfo.processInfo.systemUptime < until else { throw DroneFailure.timedOut }
+      valid = false
+      try enqueue()
+    }
+  }
+}
+
+protocol ProtectedDescent: Sendable {
+  func descend(confirm: Bool, permit: LandingPermit) async throws
+}
+
 /// Feed update from the mission, observe from the independent telemetry reader. Take-off starts
 /// the watchdog. Keep the connection alive until decision.landed. Use a new guard for a new sortie.
 public actor FlightGuard {
@@ -432,6 +459,7 @@ public actor FlightGuard {
   private var space: any FreeSpace = Closed()
   private var returnBudget = ReturnBudget.noKnownWayHome
   private var running = false
+  private var permit: LandingPermit?
   private var lastPitch: Double?
   public private(set) var decision: FlightGuardCore.Decision?
   public private(set) var failure: DroneFailure?
@@ -447,6 +475,7 @@ public actor FlightGuard {
   }
 
   public func observe(_ sample: Telemetry) {
+    permit?.revoke()
     let critical = sample.batteryCritical || telemetry.batteryCritical
     let demanded = telemetry.landingDemanded || sample.landingDemanded || sample.flight == .landing
       || sample.landingReason != nil
@@ -470,6 +499,13 @@ public actor FlightGuard {
   public func update(wish: FlightWish, pose: PoseEstimate, pictureAt: Double, space: any FreeSpace,
     returnSeconds: Double? = nil, returnBudget: ReturnBudget = .noKnownWayHome)
   {
+    permit?.revoke()
+    // A queued mission update on resume must not erase a missed watchdog interval.
+    if running && ProcessInfo.processInfo.systemUptime - appAt >= 3 && decision?.landing != true {
+      (drone as? any MotionRevoking)?.revokeMotion()
+      let overdue = decide(.none)
+      Task { await apply(overdue) }
+    }
     self.wish = wish
     self.pose = pose
     self.pictureAt = pictureAt
@@ -521,6 +557,7 @@ public actor FlightGuard {
   }
 
   private func decide(_ command: FlightGuardCore.OperatorCommand) -> FlightGuardCore.Decision {
+    permit?.revoke()
     let value = core.step(now: ProcessInfo.processInfo.systemUptime, wish: wish, pose: pose,
       telemetry: telemetry, pictureAt: pictureAt, space: space, appAt: appAt, command: command,
       returnBudget: returnBudget)
@@ -548,9 +585,13 @@ public actor FlightGuard {
   private func apply(_ result: FlightGuardCore.Decision) async {
     if result.landed { running = false }
     if result.action == .land || result.action == .forceLand || result.action == .confirmLanding {
+      let authorization = LandingPermit()
+      permit = authorization
       Task {
         do {
-          if result.action == .confirmLanding { try await drone.confirmLanding() }
+          if result.action != .land, let adapter = drone as? any ProtectedDescent {
+            try await adapter.descend(confirm: result.action == .confirmLanding, permit: authorization)
+          } else if result.action == .confirmLanding { try await drone.confirmLanding() }
           else if result.action == .forceLand { try await drone.forceLand() }
           else {
             try await drone.land()

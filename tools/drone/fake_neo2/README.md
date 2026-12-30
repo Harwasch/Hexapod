@@ -17,18 +17,18 @@ bin="$HOME/.cache/drone-scan/bin"
 Pass one or more names to the second command to isolate a flight. Each gets a new aircraft and socket pair.
 The harness checks touchdown at both endpoints. A missing test binary, skipped test or missing fault fails the run.
 
-| Case    | Behavior                                                                            |
-| ------- | ----------------------------------------------------------------------------------- |
-| clean   | Button, join, service selection, video, take-off, pitch, motion, recording and Stop |
-| loss    | Seed 937, 8% downlink loss, up to 35 ms jitter and 25% extra delay for reordering   |
-| stall   | Acknowledges LAND without descending until the guard escalates                      |
-| battery | Critical power without further flying motion reports                               |
-| confirm | Mode 12 waits for an explicit FC03/53 confirmation                                 |
-| protected | Mode 12 stalls without a confirmation request                                    |
-| reconnect | Link goes silent, aircraft coasts and a new session must recover landing only     |
-| frozen | Gauge stays high while simulated energy decreases                                   |
-| ground | One false motor-off sample during recording                                        |
-| suspend | Both watchdogs stop for 3.5 seconds while the peer keeps simulating flight          |
+| Case      | Behavior                                                                            |
+| --------- | ----------------------------------------------------------------------------------- |
+| clean     | Button, join, service selection, video, take-off, pitch, motion, recording and Stop |
+| loss      | Seed 937, 8% downlink loss, up to 35 ms jitter and 25% extra delay for reordering   |
+| stall     | Acknowledges LAND without descending until the guard escalates                      |
+| battery   | Critical power without further flying motion reports                                |
+| confirm   | Mode 12 waits for an explicit FC03/53 confirmation                                  |
+| protected | Mode 12 stalls without a confirmation request                                       |
+| reconnect | Link goes silent, aircraft coasts and a new session must recover landing only       |
+| frozen    | Gauge stays high while simulated energy decreases                                   |
+| ground    | One false motor-off sample during recording                                         |
+| suspend   | Both watchdogs stop for 3.5 seconds while the peer keeps simulating flight          |
 
 `chart.hevc` is six original 96×64 synthetic test-chart frames (testsrc2, 10 fps, HEVC Annex B, all intra,
 AUD and repeated headers). The peer loops the stream in 600-byte chunks. For local experiments,

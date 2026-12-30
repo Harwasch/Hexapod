@@ -35,3 +35,10 @@ private actor DelayedSocket: Neo2UDP {
   task.cancel()
   _ = try? await task.value
 }
+
+@Test func occupiedShaftRevokesPendingOverrideAtEnqueue() {
+  let permit = LandingPermit()
+  let ticket = SendGate().ticket(until: ProcessInfo.processInfo.systemUptime + 1, permit: permit)
+  permit.revoke()
+  #expect(throws: DroneFailure.timedOut) { try ticket.submit { Issue.record("late override") } }
+}
