@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Earthling</title>
+    <style>
+      @font-face {
+        font-family: "Instrument Sans";
+        src: url("../../../public/fonts/instrument-sans-v4-latin.woff2") format("woff2");
+        font-weight: 400 700;
+      }
+      body {
+        margin: 0;
+        background: #0e0f0f;
+        color: #f5f4f0;
+        font:
+          17px/1.45 "Instrument Sans",
+          system-ui,
+          sans-serif;
+      }
+      main {
+        display: grid;
+        grid-template-columns: repeat(2, 580px);
+        width: max-content;
+        margin-inline: auto;
+        gap: 1px;
+        background: #2d3030;
+      }
+      article {
+        position: relative;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        height: 304px;
+        gap: 46px;
+        background: #0e0f0f;
+      }
+      b {
+        position: absolute;
+        top: 22px;
+        left: 26px;
+        font-size: 16px;
+        font-weight: 500;
+        color: #a7aca8;
+      }
+      section {
+        display: grid;
+        grid-template-columns: 160px 32px;
+        column-gap: 28px;
+        row-gap: 22px;
+        align-items: center;
+      }
+      aside {
+        display: grid;
+        gap: 24px;
+        justify-items: center;
+      }
+      header {
+        grid-column: 1/-1;
+        justify-self: center;
+      }
+      section:only-of-type {
+        grid-template-columns: 160px 128px;
+        grid-template-rows: 64px 64px;
+        gap: 0 62px;
+      }
+      section:only-of-type > img {
+        grid-row: span 2;
+      }
+      section:only-of-type aside {
+        display: flex;
+        align-items: center;
+        gap: 28px;
+      }
+      section:only-of-type header {
+        grid-column: 2;
+        justify-self: start;
+      }
+      /* Same lockup as the public header in home.css. */
+      .logo {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        font-size: 20px;
+        letter-spacing: -0.02em;
+        text-decoration: none;
+        min-height: 44px;
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <main></main>
+    <script>
+      const accented = new Set([1, 4]);
+
+      function sample(name) {
+        return `<section>
+          <img src="${name}.svg" width="160" height="160" alt="" />
+          <aside>
+            <img src="${name}.svg" width="32" height="32" alt="" />
+            <img class="small" src="${name}.svg" width="16" height="16" alt="" />
+          </aside>
+          <header>
+            <nav>
+              <a class="logo" href="#home"
+                ><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+                  <image href="${name}.svg" width="24" height="24" /></svg
+                ><span data-name>Earthling</span></a
+              >
+            </nav>
+          </header>
+        </section>`;
+      }
+      for (let n = 1; n <= 6; n++) {
+        const panel = document.createElement("article");
+        panel.innerHTML = `<b>${n}</b>${sample(n)}`;
+        if (accented.has(n)) panel.insertAdjacentHTML("beforeend", sample(n + "-teal"));
+        document.querySelector("main").append(panel);
+      }
+    </script>
+  </body>
+</html>
