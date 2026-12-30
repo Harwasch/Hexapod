@@ -58,7 +58,7 @@ test("hidden, historical and unpublished objects leave the scan in front", async
 });
 
 test.each([true, false])(
-  "without surfaces the card uses a photo or its icon (photo: %s)",
+  "without surfaces the card uses a photo or a drawn room (photo: %s)",
   async (photo) => {
     mockSnapshot([]);
     const { container } = render(
@@ -66,7 +66,7 @@ test.each([true, false])(
     );
     await waitFor(() => expect(container.querySelector(".loading")).toBeNull());
     if (photo) expect(container.querySelector("img")).toHaveAttribute("src", "/loft.jpg");
-    else expect(container.querySelector(".scene-cover svg")).not.toBeNull();
+    else expect(container.querySelector(".scene-cover svg.empty-room")).not.toBeNull();
   },
 );
 
@@ -122,7 +122,7 @@ test("recording freezes the picture through polls and until the stopped version 
   expect(photo()).toBeNull();
 });
 
-test("an undecodable cached model falls through to the photo and then the icon", async () => {
+test("an undecodable cached model falls through to the photo and then the drawn room", async () => {
   const discard = vi.fn(() => Promise.resolve(true));
   vi.stubGlobal("caches", {
     open: () =>
@@ -144,7 +144,7 @@ test("an undecodable cached model falls through to the photo and then the icon",
   expect(discard).toHaveBeenCalled();
   expect(revoke).toHaveBeenCalledWith("blob:broken");
   fireEvent.error(container.querySelector("img")!);
-  expect(container.querySelector(".scene-cover svg")).not.toBeNull();
+  expect(container.querySelector(".scene-cover svg.empty-room")).not.toBeNull();
 });
 test("a poorly coloured scan yields to the photo and survives an unavailable photo", async () => {
   vi.stubGlobal("caches", {

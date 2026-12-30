@@ -93,6 +93,7 @@ export function AddDevice({
   camera = false,
   onOpen,
   more = false,
+  again = false,
 }: {
   id: string;
   paired: boolean;
@@ -103,6 +104,7 @@ export function AddDevice({
   camera?: boolean;
   onOpen?: () => void;
   more?: boolean;
+  again?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [picked, setKind] = useState<"Phone" | "Camera">("Phone");
@@ -126,7 +128,7 @@ export function AddDevice({
     <>
       <button
         className={camera || coded ? "add-device" : "scan primary"}
-        data-more={more || undefined}
+        data-more={more || again || undefined}
         onClick={() => {
           onOpen?.();
           setOpen(true);
@@ -141,7 +143,7 @@ export function AddDevice({
         ) : (
           <>
             <ScanIcon />
-            {more ? "Scan more" : "Scan"}
+            {more ? "Scan more" : again ? "Scan again" : "Scan"}
           </>
         )}
       </button>

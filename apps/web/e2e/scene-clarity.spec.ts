@@ -121,7 +121,11 @@ test("after Stop one word follows the build; failures are words", async ({ page 
   state.progress = progress("failed", null, { failedStep: "meshing", error: "Too few photos" });
   await expect(status).toHaveAttribute("data-step", "failed");
   await expect(status).toHaveText("Mesh failed");
+  const again=page.getByRole("button",{name:"Scan again"});
+  await expect(again).toBeVisible();
   await shot(page, "failed");
+  await again.click();
+  await expect(page.getByRole("dialog",{name:"Add device"})).toBeVisible();
   // Finished: polling stops.
   const reads = () => state.reads.filter((p) => p.endsWith("/progress")).length;
   const settled = reads();

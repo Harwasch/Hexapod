@@ -181,6 +181,13 @@ test("one to many places stay centred, with a full row for the newest scan on a 
     }
   }
   const first = page.locator(".place-link").first();
+  const menu=page.locator(".scene-cards .place-menu > button").first();
+  await expect(menu).toHaveCSS("opacity","0");
+  await first.hover();
+  await expect(menu).toHaveCSS("opacity","1");
+  await page.mouse.move(0,0);
+  await first.focus();
+  await expect(menu).toHaveCSS("opacity","1");
   await page.clock.install();
   await first.dispatchEvent("pointerdown", { pointerType: "touch", clientX: 20, clientY: 20 });
   await first.dispatchEvent("pointermove", { pointerType: "touch", clientX: 28, clientY: 28 });
@@ -656,4 +663,31 @@ test("a card's place menu ends with one row of policies in reach", async ({ page
     for (const link of await links.all()) await expect(link).toBeInViewport({ ratio: 1 });
     await page.keyboard.press("Escape");
   }
+});
+
+test.describe("Places on a touch screen",()=>{
+  test.use({hasTouch:true});
+  test("the last row scrolls clear and Scan never covers a resting name",async({page})=>{
+    await operator(page);
+    const places=Array.from({length:12},(_,i)=>({id:randomUUID(),name:"Room "+String(i),createdAt:new Date().toISOString(),version:0}));
+    await page.route("**/api/v1/**",route=>route.fulfill({json:route.request().url().endsWith("/scenes")?places:[]}));
+    await page.goto("/scene.html");
+    const cards=page.locator(".scene-cards li");
+    await expect(cards).toHaveCount(12);
+    for(const [width,height] of [[390,844],[360,640],[844,390]] as const){
+      await page.setViewportSize({width,height});
+      await page.evaluate(()=>window.scrollTo(0,0));
+      await expect(cards.first().locator(".place-menu > button")).toHaveCSS("opacity","1");
+      const scan=(await page.locator(".new-place").boundingBox())!;
+      const fade=await page.locator(".scene-browser").evaluate(el=>parseFloat(getComputedStyle(el,"::after").height));
+      expect(height-fade).toBeLessThanOrEqual(scan.y-44);
+      const names=await cards.locator("h2").evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().bottom));
+      if(width<height)expect(names[2]).toBeLessThan(scan.y);
+      await page.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));
+      await expect.poll(async()=>{
+        const status=(await cards.last().locator(".card-status").boundingBox())!;
+        return status.y+status.height;
+      }).toBeLessThan(scan.y-12);
+    }
+  });
 });

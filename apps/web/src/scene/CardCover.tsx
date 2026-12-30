@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ScanLine } from "lucide-react";
+import { EmptyRoom } from "./EmptyRoom";
 import { sceneBase, sceneHeaders } from "./api";
 import { cardRequest, discardPicture, drawOnce } from "./cardCache";
 import { renderCard } from "./cardModel";
@@ -182,7 +182,7 @@ function Cover({ scene, fallback, live: recording }: CoverProps) {
   }
   return (
     <span className="scene-cover">
-      <ScanLine aria-hidden />
+      <EmptyRoom />
     </span>
   );
 }

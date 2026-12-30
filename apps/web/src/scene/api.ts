@@ -52,6 +52,20 @@ export async function read<T>(path: string, signal: AbortSignal): Promise<T> {
   return (await response.json()) as T;
 }
 
+/** Unlike place reads, a job retry is only available to the operator key. */
+export function operatorSession() {
+  return !customerToken() && !isBrowserSession() && !placeKey && !!useSettings.getState().writeToken.trim();
+}
+
+export async function retryBuild(job: string) {
+  const response = await fetch(apiBase + "/jobs/" + encodeURIComponent(job) + "/retry", {
+    method: "POST",
+    headers: { ...sceneHeaders(), "Content-Type": "application/json" },
+    body: "{}",
+  });
+  if (!response.ok) throw new SceneError(response.status);
+}
+
 type AgentEnabled = components["schemas"]["AgentEnabled"];
 type AgentSwitch = components["schemas"]["AgentSwitch"];
 const agentSwitch = (id: string) => sceneBase(id) + "/agent/enabled";

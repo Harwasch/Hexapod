@@ -172,6 +172,39 @@ test("Places dates the latest scan and keeps policies in both the card and accou
     expect(screen.getByRole("link", { name })).toBeVisible();
 });
 
+test("place cards poll more slowly, pause in a hidden tab and stop at a failed upload",async()=>{
+  vi.useFakeTimers();
+  const hidden=vi.spyOn(document,"hidden","get").mockReturnValue(false);
+  const request=setup();
+  let reads=0;
+  request.mockImplementation((url)=>{
+    if(url.endsWith("/scenes"))return json([{...scene,scanId:"a",stoppedAt:scene.createdAt}]);
+    if(url.endsWith("/progress"))return json({updatedAt:scene.createdAt,...(++reads===1?{step:"uploading"}:{step:"failed",failedStep:"uploading"})});
+    return json([]);
+  });
+  render(<App/>);
+  const advance=(ms:number)=>act(async()=>{await vi.advanceTimersByTimeAsync(ms)});
+  const hide=(value:boolean)=>{
+    hidden.mockReturnValue(value);
+    fireEvent(document,new Event("visibilitychange"));
+  };
+  await advance(0);
+  expect(reads).toBe(1);
+  await advance(5000);
+  expect(reads).toBe(1);
+  hide(true);
+  await advance(30000);
+  expect(reads).toBe(1);
+  hide(false);
+  await advance(0);
+  expect(reads).toBe(2);
+  expect(screen.getByText("Failed")).toBeVisible();
+  hide(true);
+  hide(false);
+  await advance(60000);
+  expect(reads).toBe(2);
+});
+
 test("only visible cards poll for presence and a hidden tab resumes immediately", async () => {
   vi.useFakeTimers();
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
@@ -851,6 +884,36 @@ test("after Stop the status follows the build, then Improve starts one priced jo
   expect(screen.getByRole("switch", { name: "Keep improving" })).toBeVisible();
   await waitFor(() => expect(document.querySelector(".prices-busy")).toBeNull());
   expect(screen.queryByRole("button", { name: /Improve an area/ })).toBeNull();
+});
+
+test("only an operator can retry a failed build with a job ID, never a Scan again failure",async()=>{
+  const request=setup("#one");
+  const key=crypto.randomUUID();
+  const stopped={...scene, scanId:"a",stoppedAt:scene.createdAt,buildJobId:crypto.randomUUID()};
+  let queued=false;
+  request.mockImplementation((url,init?:RequestInit)=>{
+    if(url.endsWith("/retry")){
+      queued=init?.method==="POST";
+      return json({});
+    }
+    if(url.endsWith("/progress"))return json({step:queued?"meshing":"failed",failedStep:"meshing",error:url.includes("/scans/b/")?"Scan again":null,updatedAt:scene.createdAt});
+    return json(url.endsWith("/snapshot")?{...snapshot,scene:stopped}:[]);
+  });
+  render(<App/>);
+  const update=await joined();
+  act(()=>update(scene.name,[],"Online",stopped));
+  await screen.findByText("Mesh failed");
+  expect(screen.queryByRole("button",{name:"Retry"})).toBeNull();
+  act(()=>useSettings.getState().set({writeToken:key}));
+  act(()=>update(scene.name,[],"Online",{...stopped,scanId:"b"}));
+  await screen.findByText("Scan again",{selector:"[role=status]"});
+  expect(screen.queryByRole("button",{name:"Retry"})).toBeNull();
+  act(()=>update(scene.name,[],"Online",stopped));
+  fireEvent.click(await screen.findByRole("button",{name:"Retry"}));
+  await waitFor(()=>expect(screen.getByRole("status")).toHaveTextContent("Building"));
+  expect(request).toHaveBeenCalledWith("/api/v1/jobs/"+stopped.buildJobId+"/retry",expect.objectContaining({
+    method:"POST",body:"{}",headers:expect.objectContaining({Authorization:"Bearer "+key}),
+  }));
 });
 
 test("an API without the progress route shows no bar and stops asking", async () => {

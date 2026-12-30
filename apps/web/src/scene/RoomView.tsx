@@ -16,7 +16,7 @@ import type { Snapshot } from "./store";
 import { Timeline } from "./timeline/Timeline";
 import { stamp } from "./timeline/times";
 import { tints } from "./timeline/recordings";
-import { isBrowserSession, type Failure } from "./api";
+import { isBrowserSession, operatorSession, retryBuild, type Failure } from "./api";
 import { devices } from "./devices";
 import { trash, UNDO_KEY } from "./trash";
 import { Confirm, Undo } from "./Confirm";
@@ -227,6 +227,19 @@ export default function RoomView({
     online && !history && !simulator && busy ? phaseOf(job) : null,
     job ? fractionOf(job) : null,
   );
+  const build = model.scene.buildJobId;
+  const retry =
+    build &&
+    progress?.step === "failed" &&
+    !progress.improve &&
+    progress.failedStep !== "uploading" &&
+    progress.error !== "Scan again" &&
+    operatorSession()
+      ? async () => {
+          await retryBuild(build);
+          refresh();
+        }
+      : undefined;
   const status = (
     <ScanStatus
       online={online}
@@ -235,11 +248,19 @@ export default function RoomView({
       arriving={arriving}
       empty={empty}
       progress={progress}
+      retry={retry}
     />
   );
   const canScan = !first && !simulator && !history && owner;
   const more = canScan && online && busy;
-  const scan = canScan && <AddDevice {...add} more={more} onOpen={close} />;
+  const scan = canScan && (
+    <AddDevice
+      {...add}
+      more={more}
+      again={online && progress?.step === "failed"}
+      onOpen={close}
+    />
+  );
   const [section, select] = useState<Section>("View");
   const [outlet, setOutlet] = useState<HTMLDivElement | null>(null);
   const expert = panel === "expert";

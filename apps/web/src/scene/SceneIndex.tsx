@@ -77,7 +77,8 @@ function CardStatus({ scene, live }: { scene: Scene; live: boolean | undefined }
   const { progress } = useScanProgress(
     scene.id,
     scene.scanId,
-    visible && live === false && !!scene.stoppedAt,
+    live === false && !!scene.stoppedAt,
+    visible,
   );
   const job = progress && current(progress);
   const updated = latest(scene);
@@ -95,7 +96,7 @@ function CardStatus({ scene, live }: { scene: Scene; live: boolean | undefined }
       </span>
     );
   else if (job && job.step !== "ready") {
-    const word = progressWord(job);
+    const word = job.step === "failed" ? "Failed" : progressWord(job);
     status =
       share === null || word === "Uploaded" ? (
         word
