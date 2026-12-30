@@ -1,0 +1,438 @@
+.tv-account.tv-avatar {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: var(--round);
+  padding: 0;
+  cursor: pointer;
+  background: transparent;
+}
+.tv-avatar svg {
+  width: 24px;
+  height: 24px;
+}
+.tv-account.tv-page {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.tv-account::backdrop {
+  background: var(--ground);
+  opacity: 0.8;
+}
+.tv-account .tv-frame {
+  padding: max(28px, env(safe-area-inset-top)) clamp(24px, 4vw, 68px)
+    max(64px, env(safe-area-inset-bottom));
+}
+.tv-account .tv-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  font-size: var(--type-label);
+  font-weight: 650;
+  letter-spacing: -0.04em;
+}
+.tv-account .tv-top button {
+  padding: 0;
+}
+.tv-account .tv-top .tv-back {
+  display: none;
+}
+.tv-account .tv-content {
+  margin: clamp(44px, 8vh, 96px) auto 0;
+  width: min(100%, 480px);
+}
+.tv-account .tv-content:has(nav) {
+  width: min(100%, 858px);
+  padding-left: 266px;
+  position: relative;
+}
+.tv-account nav {
+  display: grid;
+  gap: 4px;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 196px;
+}
+.tv-account :is(button, a, summary) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border: none;
+  min-width: 44px;
+  min-height: 44px;
+  color: var(--ink);
+  font: 600 var(--type-body)/1.3 var(--font);
+  letter-spacing: -0.015em;
+  background: none;
+  border-radius: var(--round);
+  padding: 0 14px;
+  cursor: pointer;
+  text-decoration: none;
+}
+.tv-account button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.tv-account :is(button, a, summary):hover,
+.tv-account.tv-avatar:hover {
+  background: var(--raised);
+}
+.tv-account svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.7;
+}
+.tv-account nav button {
+  color: var(--mute);
+  justify-content: start;
+  gap: 14px;
+  min-height: 48px;
+}
+.tv-account nav :is(button:hover, button[aria-current]) {
+  color: var(--ink);
+  background: var(--raised);
+}
+.tv-account button.tv-main {
+  background: var(--ink);
+  color: var(--ground);
+  padding: 0 22px;
+}
+.tv-account button.tv-main:hover {
+  opacity: 0.9;
+}
+.tv-account :is(h1, h2, h3) {
+  display: block;
+  color: var(--ink);
+  line-height: 1.17;
+  font-weight: 600;
+  white-space: normal;
+  overflow: visible;
+  letter-spacing: -0.035em;
+}
+.tv-account h1 {
+  margin: 0 0 34px;
+  font-size: var(--type-display);
+  outline: none;
+}
+.tv-account h2 {
+  margin: 36px 0 14px;
+  font-size: var(--type-title);
+}
+.tv-account h3 {
+  margin: 22px 0 10px;
+  font-size: var(--type-label);
+}
+.tv-account :is(p, .tv-muted) {
+  color: var(--mute);
+  font-size: var(--type-body);
+  font-weight: 500;
+  letter-spacing: normal;
+}
+.tv-account .tv-muted {
+  margin-top: 2px;
+}
+.tv-account .tv-person {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-bottom: 32px;
+  font-size: var(--type-title);
+  letter-spacing: -0.03em;
+  font-weight: 600;
+}
+.tv-account .tv-person > span {
+  width: 64px;
+  height: 64px;
+  border-radius: var(--round);
+  background: var(--raised);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.tv-account form {
+  display: flex;
+  align-items: end;
+  gap: 16px 12px;
+  flex-wrap: wrap;
+  margin: 14px 0 18px;
+}
+.tv-account label {
+  display: grid;
+  gap: 9px;
+  color: var(--mute);
+  font-size: var(--type-small);
+  flex: 1 1 148px;
+  min-width: 0;
+}
+.tv-account label:has([type="email"]) {
+  flex-grow: 2;
+}
+.tv-account :is(input, select) {
+  font: 500 var(--type-label)/1.3 var(--font);
+  color: var(--ink);
+  background: var(--raised);
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  margin: 0;
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  height: 46px;
+}
+.tv-account input[type="checkbox"] {
+  width: 44px;
+  height: 44px;
+  accent-color: var(--ink);
+}
+.tv-account .tv-row label {
+  flex: none;
+}
+.tv-account .tv-row select {
+  width: auto;
+  max-width: 100%;
+  font-size: var(--type-body);
+}
+.tv-account :is(.tv-row, .tv-toggle, summary) {
+  width: 100%;
+  min-height: 60px;
+  border-radius: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+  padding: 8px 0;
+}
+.tv-account .tv-row > div:first-child {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.tv-account button.tv-row > span {
+  margin-left: auto;
+}
+.tv-account .tv-row button {
+  padding-inline: 9px;
+}
+.tv-account .tv-logout {
+  margin: 30px 0 0 -14px;
+}
+.tv-account .tv-toggle span {
+  display: flex;
+  align-items: center;
+  padding: 3px;
+  width: 44px;
+  height: 26px;
+  background: var(--line);
+  border-radius: var(--round);
+}
+.tv-account .tv-toggle span::before {
+  content: "";
+  display: block;
+  background: var(--ink);
+  width: 20px;
+  height: 20px;
+  border-radius: var(--round);
+}
+.tv-account .tv-toggle[aria-checked="true"] span {
+  background: var(--ink);
+  justify-content: end;
+}
+.tv-account .tv-toggle[aria-checked="true"] span::before {
+  background: var(--ground);
+}
+.tv-account .tv-usage {
+  margin: 12px 0 18px;
+}
+.tv-account .tv-usage .tv-row {
+  min-height: 44px;
+  border: 0;
+  padding: 0;
+}
+.tv-account progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  border: none;
+  border-radius: var(--round);
+  overflow: hidden;
+  background: var(--line);
+  accent-color: var(--ink);
+}
+.tv-account progress::-webkit-progress-bar {
+  background: var(--line);
+}
+.tv-account progress::-webkit-progress-value {
+  background: var(--ink);
+  border-radius: var(--round);
+}
+.tv-account .tv-usage [role="status"] {
+  margin-top: 8px;
+}
+.tv-account summary::after {
+  content: "+";
+  font-size: var(--type-label);
+  width: 22px;
+  text-align: center;
+}
+.tv-account summary .tv-muted {
+  margin-left: auto;
+}
+.tv-account summary::-webkit-details-marker {
+  display: none;
+}
+.tv-account details[open] summary::after {
+  content: "−";
+}
+.tv-account details + button,
+.tv-account .tv-body > button,
+.tv-account .tv-panel > button:not(.tv-row, .tv-toggle) {
+  margin-block-start: 16px;
+}
+.tv-account .tv-solo form {
+  display: grid;
+  align-items: stretch;
+}
+.tv-account .tv-solo .tv-main {
+  width: 100%;
+}
+.tv-account .tv-solo > button:not(.tv-main) {
+  margin: 10px auto;
+  display: flex;
+}
+.tv-account img {
+  width: 100%;
+  border-radius: var(--radius);
+}
+.tv-account .tv-state {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-height: 60px;
+  color: var(--mute);
+}
+.tv-account .tv-state button {
+  margin-left: auto;
+}
+.tv-account .tv-notice:not(:empty) {
+  margin-bottom: 16px;
+}
+.tv-account.tv-confirm {
+  padding: 28px;
+  border-radius: var(--radius-lg);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  width: min(420px, 92vw);
+  overflow-wrap: anywhere;
+}
+.tv-account.tv-confirm h2 {
+  margin-top: 0;
+}
+.tv-account .tv-actions {
+  display: flex;
+  justify-content: end;
+  gap: 12px;
+  margin-top: 28px;
+}
+.tv-account .tv-actions button:hover {
+  background: var(--line);
+}
+@media (max-width: 800px) {
+  .tv-account .tv-frame {
+    padding: max(16px, env(safe-area-inset-top)) 22px max(40px, env(safe-area-inset-bottom));
+  }
+  .tv-account .tv-content,
+  .tv-account .tv-content:has(nav) {
+    margin-top: 32px;
+    width: min(100%, 540px);
+    padding-left: 0;
+  }
+  .tv-account .tv-top .tv-back {
+    display: flex;
+  }
+  .tv-account .tv-back + span {
+    display: none;
+  }
+  .tv-account nav {
+    position: static;
+    width: 100%;
+    margin-top: 28px;
+    gap: 0;
+  }
+  .tv-account nav button {
+    border-radius: 0;
+    padding: 0;
+    min-height: 52px;
+    border-bottom: 1px solid var(--line);
+    color: var(--ink);
+  }
+  .tv-account nav button::after {
+    content: "›";
+    margin-left: auto;
+    color: var(--mute);
+    font-size: var(--type-title);
+  }
+  .tv-account nav [aria-current],
+  .tv-account .tv-frame:has(.tv-back) nav {
+    display: none;
+  }
+  .tv-account .tv-body:has(nav) {
+    display: flex;
+    flex-direction: column-reverse;
+  }
+  .tv-account h1 {
+    margin-bottom: 24px;
+  }
+  .tv-account .tv-person {
+    margin-bottom: 26px;
+  }
+  .tv-account .tv-row > div:first-child {
+    flex-basis: 100%;
+  }
+  .tv-account .tv-row {
+    padding-block: 12px;
+  }
+  .tv-account form label:has([type="email"]) {
+    flex-basis: 100%;
+  }
+  .tv-account .tv-person > span {
+    width: 52px;
+    height: 52px;
+  }
+  .tv-account .tv-usage .tv-row {
+    padding: 0;
+  }
+  .tv-account.tv-confirm {
+    margin: auto 0 0;
+    width: 100%;
+    max-width: none;
+    padding: 14px 24px max(24px, env(safe-area-inset-bottom));
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  }
+  .tv-account.tv-confirm::before {
+    content: "";
+    display: block;
+    width: 44px;
+    height: 4px;
+    margin: 0 auto 26px;
+    border-radius: var(--round);
+    background: var(--mute);
+  }
+}

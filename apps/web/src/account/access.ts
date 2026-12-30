@@ -10,22 +10,22 @@ export function access(
 ) {
   const owner = org.role === "owner";
   const team = owner || org.role === "admin";
-  const write = org.suspended === false && (team || org.role === "editor" || org.role === "viewer");
+  const write = !org.suspended && (team || org.role === "editor" || org.role === "viewer");
   const share = write && (team || org.role === "editor");
   const configure = write && owner;
   const roles: Role[] = write && team ? ["viewer", "editor", "admin"] : [];
   if (configure) roles.push("owner");
   return {
     team,
-    activity: team && limits.activityLog === true,
+    activity: team && limits.activityLog,
     plan: team,
     share,
-    links: share && org.linksAllowed === true,
+    links: share && org.linksAllowed,
     write,
     configure,
     roles,
     retention: configure,
-    company: configure && limits.sso === true,
+    company: configure && limits.sso,
   };
 }
 

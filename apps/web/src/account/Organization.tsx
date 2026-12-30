@@ -1,0 +1,520 @@
+import { useState } from "react";
+import { Check, ChevronRight, LogOut } from "lucide-react";
+import { canManage, type Access, type Role, type Schema } from "./access";
+import { date, field, title, useAction } from "./actions";
+import { Email, Form, Load, Name, Toggle } from "./Controls";
+import { type Client, shareUrl } from "./api";
+
+export interface Workspace {
+  profile: Schema["MyProfile"];
+  api: Client;
+  allowed: Access;
+  select: (id?: string) => Promise<void>;
+}
+export function Account({
+  workspace,
+  choose,
+  logout,
+}: {
+  workspace: Workspace;
+  choose: () => void;
+  logout: () => Promise<void>;
+}) {
+  const act = useAction();
+  const { profile, api, allowed, select } = workspace;
+  const org = profile.organization;
+  return (
+    <>
+      <div className="tv-person">
+        <span aria-hidden>{profile.name.charAt(0).toUpperCase()}</span>
+        <div>
+          {profile.name}
+          <div className="tv-muted">{profile.email}</div>
+        </div>
+      </div>
+      {allowed.write && (
+        <Form
+          submit={(data) => act({ run: () => api.rename(field(data, "name")), success: "Saved" })}
+        >
+          <Name value={profile.name} />
+          <button className="tv-main">Save</button>
+        </Form>
+      )}
+      <h2>Organization</h2>
+      <button className="tv-row" onClick={choose}>
+        {org.name}
+        <span className="tv-muted">{org.suspended ? "Suspended" : title(org.role)}</span>
+        <ChevronRight aria-hidden />
+      </button>
+      {org.kind === "team" && allowed.write && !allowed.team && (
+        <button
+          onClick={() =>
+            act({
+              confirm: "Leave " + org.name + "?",
+              label: "Leave",
+              run: async () => {
+                await api.leave();
+                await select();
+              },
+            })
+          }
+        >
+          Leave team
+        </button>
+      )}
+      <button className="tv-logout" onClick={() => act({ run: logout })}>
+        <LogOut aria-hidden />
+        Sign out
+      </button>
+    </>
+  );
+}
+
+export function Organizations({ workspace }: { workspace: Workspace }) {
+  const { api, profile, allowed, select } = workspace;
+  const act = useAction();
+  return (
+    <Load read={api.organizations}>
+      {(rows) => (
+        <>
+          {rows.length === 0 && <p>No organizations</p>}
+          {rows.map((row) =>
+            row.id === profile.organization.id ? (
+              <div className="tv-row" key={row.id}>
+                {row.name}
+                <Check aria-label="Current" />
+              </div>
+            ) : (
+              <button
+                className="tv-row"
+                key={row.id}
+                onClick={() => act({ run: () => select(row.id) })}
+              >
+                {row.name}
+                <span className="tv-muted">{title(row.role)}</span>
+                <ChevronRight aria-hidden />
+              </button>
+            ),
+          )}
+          {allowed.write && (
+            <>
+              <h2>New team</h2>
+              <Form
+                submit={(data) =>
+                  act({ run: async () => select((await api.create(field(data, "name"))).id) })
+                }
+              >
+                <Name />
+                <button className="tv-main">Create</button>
+              </Form>
+            </>
+          )}
+        </>
+      )}
+    </Load>
+  );
+}
+
+function Roles({ roles }: { roles: Role[] }) {
+  return (
+    <>
+      {roles.map((role) => (
+        <option key={role} value={role}>
+          {title(role)}
+        </option>
+      ))}
+    </>
+  );
+}
+export function Team({ workspace }: { workspace: Workspace }) {
+  const { api, profile, allowed, select } = workspace;
+  const act = useAction();
+  const org = profile.organization;
+  return (
+    <Load read={() => Promise.all([api.members(), api.invites()])}>
+      {([members, invites]) => {
+        const owners = members.filter((m) => m.role === "owner").length;
+        return (
+          <>
+            {allowed.write && (
+              <Form
+                submit={(data) => {
+                  const role = allowed.roles.find((r) => r === field(data, "role"));
+                  if (role)
+                    act({ run: () => api.invite(field(data, "email"), role), success: "Invited" });
+                }}
+              >
+                <Email />
+                <label>
+                  Role
+                  <select name="role">
+                    <Roles roles={allowed.roles} />
+                  </select>
+                </label>
+                <button className="tv-main">Invite</button>
+              </Form>
+            )}
+            <h2>Members</h2>
+            {!members.length && <p>No members</p>}
+            {members.map((m) => {
+              const name = m.name || (m.email ?? "Member");
+              const self = m.id === profile.id;
+              return (
+                <div key={m.id} className="tv-row">
+                  <div>
+                    {name}
+                    <div className="tv-muted">{m.email}</div>
+                  </div>
+                  {canManage(allowed, m.role, owners) ? (
+                    <>
+                      <select
+                        aria-label={"Role for " + name}
+                        value={m.role}
+                        onChange={(e) => {
+                          const role = allowed.roles.find((r) => r === e.target.value);
+                          if (role)
+                            act({
+                              confirm: "Make " + name + " " + title(role) + "?",
+                              run: () => api.role(m.id, role),
+                            });
+                        }}
+                      >
+                        <Roles roles={allowed.roles} />
+                      </select>
+                      {!self && (
+                        <button
+                          aria-label={"Remove " + name}
+                          onClick={() =>
+                            act({
+                              confirm: "Remove " + name + "?",
+                              label: "Remove",
+                              run: () => api.remove(m.id),
+                            })
+                          }
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <span className="tv-muted">{title(m.role)}</span>
+                  )}
+                </div>
+              );
+            })}
+            <h2>Invitations</h2>
+            {!invites.length && <p>No invitations</p>}
+            {invites.map((i) => (
+              <div key={i.id} className="tv-row">
+                <div>
+                  {i.email}
+                  <div className="tv-muted">
+                    {title(i.role)} · {date(i.expiresAt)}
+                  </div>
+                </div>
+                {allowed.roles.includes(i.role) && (
+                  <>
+                    <button
+                      aria-label={"Resend to " + i.email}
+                      onClick={() => act({ run: () => api.resend(i.id), success: "Sent" })}
+                    >
+                      Resend
+                    </button>
+                    <button
+                      aria-label={"Revoke " + i.email}
+                      onClick={() =>
+                        act({
+                          confirm: "Revoke " + i.email + "?",
+                          label: "Revoke",
+                          run: () => api.revoke(i.id),
+                        })
+                      }
+                    >
+                      Revoke
+                    </button>
+                  </>
+                )}
+              </div>
+            ))}
+            {allowed.configure && (
+              <>
+                <h2>Organization</h2>
+                <Form
+                  submit={(data) =>
+                    act({
+                      run: () => api.configure({ name: field(data, "name") }),
+                      success: "Saved",
+                    })
+                  }
+                >
+                  <Name value={org.name} />
+                  <button>Rename</button>
+                </Form>
+                <Toggle
+                  label="Allow links"
+                  on={org.linksAllowed}
+                  change={() =>
+                    act({
+                      confirm: org.linksAllowed ? "Revoke all links?" : undefined,
+                      run: () => api.configure({ linksAllowed: !org.linksAllowed }),
+                    })
+                  }
+                />
+              </>
+            )}
+            {org.kind === "team" && canManage(allowed, org.role, owners) && (
+              <button
+                onClick={() =>
+                  act({
+                    confirm: "Leave " + org.name + "?",
+                    label: "Leave",
+                    run: async () => {
+                      await api.leave();
+                      await select();
+                    },
+                  })
+                }
+              >
+                Leave team
+              </button>
+            )}
+          </>
+        );
+      }}
+    </Load>
+  );
+}
+
+export function Share({ workspace }: { workspace: Workspace }) {
+  return (
+    <Load read={() => workspace.api.places()}>
+      {(places) =>
+        places.length ? <Place workspace={workspace} places={places} /> : <p>No places</p>
+      }
+    </Load>
+  );
+}
+function Place({ workspace, places }: { workspace: Workspace; places: Schema["SceneRead"][] }) {
+  const [place, setPlace] = useState(places[0]?.id ?? "");
+  const [issued, setIssued] = useState("");
+  const [version, reload] = useState(0);
+  const act = useAction();
+  const { api, allowed } = workspace;
+  return (
+    <>
+      <label>
+        Place
+        <select
+          value={place}
+          onChange={(e) => {
+            setPlace(e.target.value);
+            setIssued("");
+          }}
+        >
+          {places.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <Load key={place + ":" + String(version)} read={() => api.shares(place)}>
+        {(shares) => (
+          <>
+            <Form
+              submit={(data) => {
+                const role = field(data, "role");
+                if (role === "viewer" || role === "editor")
+                  act({
+                    run: () => api.share(place, field(data, "email"), role),
+                    success: "Shared",
+                    after: () => reload(version + 1),
+                  });
+              }}
+            >
+              <Email />
+              <label>
+                Role
+                <select name="role">
+                  <Roles roles={["viewer", "editor"]} />
+                </select>
+              </label>
+              <button className="tv-main">Share</button>
+            </Form>
+            {allowed.links && (
+              <>
+                <h2>View link</h2>
+                {issued ? (
+                  <button
+                    onClick={() =>
+                      act({
+                        run: () => navigator.clipboard.writeText(issued),
+                        success: "Copied",
+                        after: () => setIssued(""),
+                      })
+                    }
+                  >
+                    Copy link
+                  </button>
+                ) : (
+                  <Form
+                    submit={(data) =>
+                      act({
+                        run: async () => {
+                          const result = await api.link(
+                            place,
+                            new Date(field(data, "expires")).toISOString(),
+                          );
+                          setIssued(shareUrl(result.token));
+                        },
+                        after: () => reload(version + 1),
+                      })
+                    }
+                  >
+                    <label>
+                      Expires
+                      <input type="datetime-local" name="expires" required />
+                    </label>
+                    <button>Create link</button>
+                  </Form>
+                )}
+              </>
+            )}
+            <h2>Shared with</h2>
+            {!shares.length && <p>No shares</p>}
+            {shares.map((row) => (
+              <div className="tv-row" key={row.id}>
+                <div>
+                  {row.email ?? "View link"}
+                  <div className="tv-muted">
+                    {row.expiresAt ? date(row.expiresAt) : title(row.role)}
+                  </div>
+                </div>
+                <button
+                  aria-label={"Revoke " + (row.email ?? row.expiresAt ?? "link")}
+                  onClick={() =>
+                    act({
+                      confirm: "Revoke access?",
+                      label: "Revoke",
+                      run: () => api.unshare(place, row.id),
+                      after: () => {
+                        setIssued("");
+                        reload(version + 1);
+                      },
+                    })
+                  }
+                >
+                  Revoke
+                </button>
+              </div>
+            ))}
+          </>
+        )}
+      </Load>
+    </>
+  );
+}
+
+export function Activity({ api }: { api: Client }) {
+  const [filter, setFilter] = useState("");
+  const [before, page] = useState<number>();
+  const act = useAction();
+  const params = new URLSearchParams(filter);
+  if (before !== undefined) params.set("before", String(before));
+  return (
+    <>
+      <details>
+        <summary>Filters</summary>
+        <Form
+          submit={(data) => {
+            const query = new URLSearchParams();
+            for (const key of ["action", "actor_id", "target_id", "since", "until"]) {
+              const value = field(data, key);
+              if (value)
+                query.set(
+                  key,
+                  key === "since" || key === "until" ? new Date(value).toISOString() : value,
+                );
+            }
+            page(undefined);
+            setFilter(query.toString());
+          }}
+        >
+          <label>
+            Action
+            <input name="action" />
+          </label>
+          <label>
+            Actor ID
+            <input name="actor_id" />
+          </label>
+          <label>
+            Target ID
+            <input name="target_id" />
+          </label>
+          <label>
+            Since
+            <input type="datetime-local" name="since" />
+          </label>
+          <label>
+            Until
+            <input type="datetime-local" name="until" />
+          </label>
+          <button>Apply</button>
+        </Form>
+      </details>
+      <Load key={params.toString()} read={() => api.activity("?" + params.toString())}>
+        {(rows) => (
+          <>
+            {!rows.length ? (
+              <p>No activity</p>
+            ) : (
+              <>
+                {rows.map((row) => (
+                  <details key={row.id}>
+                    <summary>
+                      {title(row.action.replaceAll(".", " "))}
+                      <span className="tv-muted">{date(row.at)}</span>
+                    </summary>
+                    <p>
+                      {title(row.actorKind)} {row.actorId}
+                    </p>
+                    {row.targetId && <p>Target {row.targetId}</p>}
+                    <p>
+                      {row.ip} {row.userAgent}
+                    </p>
+                    {Object.entries(row.detail).map(([key, value]) => (
+                      <p key={key}>
+                        {title(key)} {value}
+                      </p>
+                    ))}
+                  </details>
+                ))}
+                <button
+                  className="tv-main"
+                  onClick={() =>
+                    act({
+                      run: async () => {
+                        const blob = await api.csv("?" + filter);
+                        const a = document.createElement("a");
+                        a.href = URL.createObjectURL(blob);
+                        a.download = "activity.csv";
+                        a.click();
+                        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+                      },
+                      after: () => page(before),
+                    })
+                  }
+                >
+                  Export CSV
+                </button>
+              </>
+            )}
+            {before !== undefined && <button onClick={() => page(undefined)}>Newest</button>}
+            {rows.length === 100 && <button onClick={() => page(rows.at(-1)?.id)}>Older</button>}
+          </>
+        )}
+      </Load>
+    </>
+  );
+}

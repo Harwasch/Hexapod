@@ -34,7 +34,7 @@ it("pins organizations and refuses a changed session before sending", async () =
   expect(send).toHaveBeenCalledWith(
     "/api/v1/memberships",
     expect.objectContaining({
-      headers: expect.objectContaining({ "X-Organization": "team", Authorization: "Bearer first" }),
+      headers: { "X-Organization": "team", Authorization: "Bearer first" },
       redirect: "error",
       cache: "no-store",
     }),
