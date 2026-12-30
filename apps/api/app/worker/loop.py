@@ -34,6 +34,10 @@ though their stages are entirely local. The worker checks the recipes at startup
 (`cpu_only_recipes`), so a recipe that gains a `gpu:` stage stops qualifying without a
 list to keep in step.
 
+**Scan slots** (`WORKER_SCAN_SLOTS`) claim only a scan's build (`SCAN_RECIPES`), so two scans
+made close together are built side by side: on 2026-12-30 two waited 51 and 60 minutes for
+the ones before them. Their work runs on Modal, and what comes back is small.
+
 **Idle.** An empty queue is polled every `idle_s` for the first `idle_backoff_after_s`,
 then less and less often, up to `idle_max_s` (`poll_delay`): a queue read every two
 seconds forever is a database that never scales to zero. And once nothing has run or been
@@ -59,7 +63,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings, get_settings
 from app.db import get_session_factory
-from app.services import live_build, scan_build
+from app.services import browser_scan, live_build, scan_build
 from app.storage import ObjectStorage, build_storage
 from app.storage.factory import build_publish_storage
 from app.worker import sim_scene, steps
@@ -73,6 +77,10 @@ from app.worker.reaper import Reaper
 from app.worker.runner import JobSupervisor, Terminal
 
 log = logging.getLogger("app.worker")
+
+
+#: What a scan slot claims: the build a scan gets by itself, and Make it better.
+SCAN_RECIPES = frozenset({scan_build.MESH_RECIPE, browser_scan.RECIPE})
 
 
 def cpu_only_recipes(local_dir: Path | None = None) -> frozenset[str]:
@@ -214,14 +222,24 @@ class Worker:
         return self._cpu_recipes if self._config.cpu_only_slots > 0 else frozenset()
 
     def slot_configs(self) -> list[WorkerConfig]:
-        """One configuration per slot: the general ones first, then the CPU-only ones."""
+        """One configuration per slot: the general ones first, then the CPU-only ones, then
+        the scan ones."""
         if self.slots == 1:
             return [self._config]
         general = max(1, self._config.concurrency)
-        return [self._config.for_slot(slot) for slot in range(general)] + [
-            self._config.for_slot(general + slot, recipes=self._cpu_recipes)
-            for slot in range(self._config.cpu_only_slots)
-        ]
+        return (
+            [self._config.for_slot(slot) for slot in range(general)]
+            + [
+                self._config.for_slot(general + slot, recipes=self._cpu_recipes)
+                for slot in range(self._config.cpu_only_slots)
+            ]
+            + [
+                self._config.for_slot(
+                    general + self._config.cpu_only_slots + slot, recipes=SCAN_RECIPES
+                )
+                for slot in range(self._config.scan_slots)
+            ]
+        )
 
     def claim(self, config: WorkerConfig | None = None) -> uuid.UUID | None:
         """Take the next claimable job, committing the claim immediately (A0 #2).
@@ -331,7 +349,7 @@ class Worker:
         for config in configs:
             if config.recipes is not None:
                 log.info(
-                    "worker %s: a CPU-only slot, claiming only %s",
+                    "worker %s: a slot claiming only %s",
                     config.worker_id,
                     ", ".join(sorted(config.recipes)),
                 )
