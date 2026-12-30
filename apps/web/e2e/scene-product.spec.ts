@@ -1,5 +1,5 @@
 import { captureUX } from "./sceneShots";
-import { seekTo } from "./timelineAxis";
+import { seekTo, timeMenu } from "./timelineAxis";
 import { expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -181,6 +181,7 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     await pickView(page, "Real");
     const menu = page.getByRole("button", { name: "Place menu" });
     await menu.click();
+    await page.getByRole("button", { name: "Improve", exact: true }).click();
     await page.getByRole("switch", { name: "Keep improving" }).click();
     await page.keyboard.press("Escape");
     // No quality choice after Stop: the server builds on its own. A phone on an older app
@@ -216,7 +217,10 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     await expect(stage).toHaveAttribute("data-movers", /pet/);
     await expect(stage).toHaveAttribute("data-moved", "1");
     await page.getByRole("button", { name: "Expand timeline" }).click();
+    await expect(page.locator(".trace[data-row=changes] > g").first()).toBeVisible();
+    await timeMenu(page, "events");
     await expect(page.getByRole("button", { name: "Jump to Chair moved" })).toBeVisible();
+    await page.keyboard.press("Escape");
     await shot("reality-live");
     const changed = async () =>
       (await snapshot()).elements.filter(
@@ -233,6 +237,7 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
       expect(tile.version).toBeGreaterThan(old?.version ?? 0);
       expect((await request.get(path + "/previews/" + String(tile.version))).ok()).toBeTruthy();
     }
+    await timeMenu(page, "events");
     await page
       .getByRole("button", { name: /^Jump to .* entered$/ })
       .first()
@@ -241,7 +246,7 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     await expect(stage).toHaveAttribute("data-movers", /person/);
     await shot("reality");
     await seekTo(page, scanTime);
-    // The slider moves on a warped axis; the seek still sends a real instant, within a step.
+    // Seek sends the real instant, within one step.
     await expect
       .poll(async () => Math.abs(Number(await stage.getAttribute("data-at")) - scanTime))
       .toBeLessThan(1000);

@@ -59,6 +59,7 @@ test("Stop asks no quality question while the calibrated room stays live", async
     await captureUX(page, "after-stop");
     const menu = page.getByRole("button", { name: "Place menu" });
     await menu.click();
+    await page.getByRole("button", { name: "Improve", exact: true }).click();
     const improve = page.getByRole("switch", { name: "Keep improving" });
     await expect(improve).not.toBeChecked();
     await improve.click();
@@ -80,6 +81,7 @@ test("Stop asks no quality question while the calibrated room stays live", async
     });
     expect(build.ok()).toBeTruthy();
     await menu.click();
+    await page.getByRole("button", { name: "Improve", exact: true }).click();
     expect(await (await request.get(path)).json()).toMatchObject({
       quality: "high",
       keepImproving: true,

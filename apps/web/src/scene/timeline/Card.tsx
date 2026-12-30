@@ -1,8 +1,8 @@
 import type { join } from "../room";
 import type { Axis } from "./axis";
-import type { Lane } from "./lanes";
-import type { Point } from "./Strip";
-import { stamp } from "./times";
+import type { Recording } from "./recordings";
+import type { Point } from "./useRuler";
+import { exact } from "./scale";
 import { usePicture } from "./usePicture";
 
 /** What was there at the point under the mouse: the room, the time, and who saw it. */
@@ -15,12 +15,12 @@ export function Card({
 }: {
   session: ReturnType<typeof join>;
   axis: Axis;
-  lanes: Lane[];
+  lanes: Recording[];
   sensors: { id: string; name: string }[];
   point: Point;
 }) {
   const picture = usePicture(session, t);
-  const time = stamp(t, axis.at(t));
+  const time = exact(t, axis);
   const who = mark
     ? sensors.find((s) => s.id === mark.sensorId)?.name
     : lanes

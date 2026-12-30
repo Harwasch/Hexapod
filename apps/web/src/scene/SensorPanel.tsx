@@ -1,4 +1,11 @@
-import { useEffect, useEffectEvent, useRef, useState, type CSSProperties } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { Aperture, Pin, SlidersHorizontal, Smartphone, Video, Wifi } from "lucide-react";
 import { presets, type Level } from "@twin/live";
 import type { join, Sensor } from "./room";
@@ -14,6 +21,7 @@ import { Busy } from "./Status";
 type Session = ReturnType<typeof join>;
 export function SensorPanel({
   spots,
+  reportReplay,
   dismiss,
   enlarge,
   expanded,
@@ -27,6 +35,7 @@ export function SensorPanel({
   tint,
 }: {
   spots: boolean;
+  reportReplay?: (id: string, hasFrame: boolean) => void;
   dismiss: () => void;
   enlarge: () => void;
   expanded: boolean;
@@ -76,10 +85,10 @@ export function SensorPanel({
   const frames = useRef<{ ms: number; image: HTMLCanvasElement }[]>([]);
   useEffect(() => {
     const buffer = frames.current;
-    if (!s.replayable) return;
+    if (!s.replayable || !s.track || !s.fresh) return;
     const timer = setInterval(() => {
       const video = ref.current;
-      if (!video || video.readyState < 2) return;
+      if (!video || video.readyState < 2 || !video.videoWidth || video.paused) return;
       const image = document.createElement("canvas");
       // The browser applies WebRTC rotation metadata to the <video>, and
       // drawImage reads that upright frame. Keep its shape.
@@ -92,21 +101,27 @@ export function SensorPanel({
     }, 500);
     return () => {
       clearInterval(timer);
-      buffer.length = 0;
     };
-  }, [s.replayable]);
-  useEffect(() => {
+  }, [s.replayable, s.fresh, s.track]);
+  // A tile is only as current as its actual replay buffer. Do not pause
+  // the underlying player or show its latest frame in place of a missing one.
+  const [picture, setPicture] = useState<number>();
+  useLayoutEffect(() => {
     if (cursor === null) return;
     const frame = frames.current.findLast((f) => f.ms <= cursor);
-    const context = replay.current?.getContext("2d");
     const canvas = replay.current;
-    if (canvas && frame) {
-      canvas.width = frame.image.width;
-      canvas.height = frame.image.height;
-    }
-    context?.clearRect(0, 0, canvas?.width ?? 240, canvas?.height ?? 135);
-    if (frame && cursor - frame.ms < 1500) context?.drawImage(frame.image, 0, 0);
-  }, [cursor]);
+    if (!frame || cursor - frame.ms >= 1500 || !canvas || !s.replayable) return;
+    canvas.width = frame.image.width;
+    canvas.height = frame.image.height;
+    canvas.getContext("2d")?.drawImage(frame.image, 0, 0);
+    setPicture(cursor);
+  }, [cursor, s.replayable]);
+  const available = cursor !== null && picture === cursor;
+  useLayoutEffect(() => {
+    if (!available) return;
+    reportReplay?.(s.id, true);
+    return () => reportReplay?.(s.id, false);
+  }, [s.id, available, reportReplay]);
   const { ref: panel, open: details, setOpen: setDetails } = usePopover<HTMLElement>();
   useEffect(() => {
     if (!expanded) setDetails(false);
@@ -129,7 +144,7 @@ export function SensorPanel({
   );
   const last = seen ? new Date(seen) : undefined;
   const phone = s.color === 0xffb400;
-  const enlarged = expanded && !editing && !details && !offline && !!aspect;
+  const enlarged = expanded && !editing && !details && !offline && (!!aspect || available);
 
   return (
     <article
@@ -137,7 +152,7 @@ export function SensorPanel({
       className={offline ? "offline-device" : undefined}
       data-expanded={expanded}
       data-enlarged={enlarged || undefined}
-      hidden={hidden}
+      hidden={hidden || (cursor !== null && !available)}
       data-level={s.level}
       data-sensor={s.name}
     >
@@ -190,8 +205,15 @@ export function SensorPanel({
           autoPlay
           style={{ visibility: cursor === null ? "visible" : "hidden" }}
         />
-        {cursor !== null && <canvas ref={replay} width="240" height="135" />}
-        {cursor !== null && <span>{s.bridge ? "Live only" : "Replay"}</span>}
+        {cursor !== null && (
+          <canvas
+            aria-label={available ? "Replay" : undefined}
+            ref={replay}
+            width="240"
+            height="135"
+          />
+        )}
+        {expanded && available && <span>Replay</span>}
       </div>
       <button
         hidden={expanded}

@@ -779,6 +779,8 @@ test("phone-authorized browsers only see the place actions they can use", async 
   expect(screen.queryByRole("button", { name: "Scan" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Place menu" }));
   expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
+  expect(screen.queryByRole("switch", { name: "Keep improving" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Improve" }));
   expect(screen.getByRole("switch", { name: "Keep improving" })).toBeVisible();
 });
 

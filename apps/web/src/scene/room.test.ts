@@ -316,7 +316,7 @@ const browser = {
   },
 };
 
-test("browser thumbnails replay independently of projection access and only bridges say Live only", async () => {
+test("browser thumbnails replay independently of projection access and hide without a frame", async () => {
   serve(scene, [
     browser,
     { id: "t", name: "Simulated bridge", simulated: true, kind: "tapo", bridge: true },
@@ -335,7 +335,7 @@ test("browser thumbnails replay independently of projection access and only brid
     for (const sensor of roster) {
       const bridge = sensor.id === "t";
       expect.soft(sensor.replayable).toBe(!bridge);
-      // The label is known even before a replay buffer is ready.
+      // Neither kind may claim a picture before one has arrived.
       const panel = renderToStaticMarkup(
         createElement(SensorPanel, {
           spots: false,
@@ -352,7 +352,8 @@ test("browser thumbnails replay independently of projection access and only brid
           tint: "--phone-1",
         }),
       );
-      expect.soft(panel).toContain(bridge ? "Live only" : "Replay");
+      expect.soft(panel).toMatch(/<article[^>]*hidden/);
+      expect.soft(panel).not.toContain(bridge ? "Live only" : "Replay");
     }
   } finally {
     session.dispose();

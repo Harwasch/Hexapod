@@ -1038,7 +1038,7 @@ canvas[data-pressed]:focus-visible {
   right: 0;
   bottom: 0;
 }
-.room:not(:has(.camera-open)) .stage {
+.room:where(:not(:has(article:not([hidden]) .camera-open))) .stage {
   right: 0;
 }
 .room-stage:has(.draw-bar) {
@@ -1300,7 +1300,7 @@ canvas[data-pressed]:focus-visible {
   bottom: var(--bottom);
 }
 .room[data-past="true"][data-sim="false"] .room-controls .return-place,
-.room[data-panel="timeline"] .room-controls {
+.room[data-panel="timeline"] .room-controls .return-place {
   display: none;
 }
 
@@ -1354,8 +1354,9 @@ canvas[data-pressed]:focus-visible {
 }
 .camera-list article[data-expanded="false"] small {
   position: absolute;
-  bottom: 100%;
-  left: 8px;
+  bottom: calc(var(--tile) * 0.6 - 27px);
+  left: 6px;
+  margin: 0;
   padding: 1px 4px;
   background: var(--shade);
   color: var(--ink);
@@ -1441,7 +1442,7 @@ canvas[data-pressed]:focus-visible {
   top: calc(46% - var(--lift, 0px) / 2);
 }
 .room[data-panel="timeline"] .stage {
-  bottom: calc(18% + var(--lift, 0px));
+  bottom: calc(55px + var(--lift, 0px));
 }
 .room:not([data-sim="true"]) .stage {
   transition: bottom 0.25s ease;
@@ -1472,6 +1473,9 @@ canvas[data-pressed]:focus-visible {
   }
   .room[data-sim="true"] .stage {
     bottom: 24%;
+  }
+  .room[data-past="true"]:not(:has(article:not([hidden]) .camera-open)) .room-stage .stage {
+    bottom: calc(12% + var(--lift, 0px));
   }
   .room[data-panel="timeline"] .device-sheet[data-mode="tiles"] {
     top: auto;
@@ -1506,13 +1510,16 @@ canvas[data-pressed]:focus-visible {
     bottom: calc(136px + var(--bottom));
   }
   .room[data-panel="timeline"] .stage {
-    bottom: calc(158px + var(--bottom) + var(--lift, 0px));
+    bottom: calc(55px + var(--lift, 0px));
   }
   .room[data-sim="true"] .room-stage .stage {
     bottom: calc(54px + var(--bottom));
   }
   .room[data-panel="camera"] .room-stage .stage {
     bottom: 48%;
+  }
+  .room[data-panel="timeline"] .room-controls {
+    display: none;
   }
   .room .room-controls {
     left: var(--edge);
@@ -1646,7 +1653,8 @@ canvas[data-pressed]:focus-visible {
   .room[data-sim="true"] .room-stage .stage,
   .room[data-panel="timeline"] .room-stage .stage,
   .room[data-panel="camera"] .room-stage .stage {
-    right: 56%;
+    width: 44%;
+    right: auto;
     transition: none;
     bottom: 0;
     top: 52px;
@@ -1764,6 +1772,7 @@ html:has(.room) {
 }
 .room:has([data-enlarged]) .room-stage .stage {
   inset: 0;
+  width: auto;
   transition: none;
 }
 .device-sheet[data-mode="detail"]:has([data-enlarged]) {

@@ -64,6 +64,17 @@ export function CameraSpot({
         previous.x = NaN;
         invalidate();
       };
+      const focus = () => {
+        wire.style.visibility =
+          card.matches(":hover, :focus-within, [data-expanded=true]") ||
+          button.matches(":hover, :focus")
+            ? "visible"
+            : "hidden";
+      };
+      const targets = [card, button];
+      const events = ["pointerenter", "pointerleave", "focusin", "focusout"];
+      for (const el of targets) for (const type of events) el.addEventListener(type, focus);
+      focus();
       const resize = new ResizeObserver(refresh);
       resize.observe(canvas);
       resize.observe(card);
@@ -73,6 +84,7 @@ export function CameraSpot({
         group: new Group(),
         frame: update,
         dispose() {
+          for (const el of targets) for (const type of events) el.removeEventListener(type, focus);
           resize.disconnect();
           rail?.removeEventListener("scroll", refresh);
         },

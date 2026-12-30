@@ -12,7 +12,13 @@ const sizes = [
 ] as const;
 
 async function checkLayout(page: Page, extra: string[]) {
-  const selectors = ["header a", "header h1", ".place-menu", ".scan-status", ...extra];
+  const selectors = [
+    "header a",
+    "header h1",
+    ".place-menu",
+    ...((await page.locator(".scan-status").count()) ? [".scan-status"] : []),
+    ...extra,
+  ];
   const issues = await page.evaluate((selectors) => {
     const issues: string[] = [];
     const boxes = selectors.map((selector) => {
@@ -42,13 +48,13 @@ async function checkLayout(page: Page, extra: string[]) {
           issues.push(selectors[i]! + " overlaps " + selectors[j]!);
       });
     });
-    // The knob and the event dots have separate hit areas within the touchable strip.
+    // The playhead has its own hit area within the touchable strip.
     for (const e of document.querySelectorAll("button, header a")) {
       if (!e.checkVisibility() || e.closest(".track")) continue;
       const r = e.getBoundingClientRect();
       if (r.width < 44 || r.height < 44) issues.push("Small " + (e.ariaLabel ?? e.textContent));
     }
-    const mark = document.querySelector(".mark")?.getBoundingClientRect();
+    const mark = document.querySelector(".trace[data-row=scans]")?.getBoundingClientRect();
     const dock = document.querySelector(".line-dock")!.getBoundingClientRect();
     if (mark?.height && mark.top < dock.top + 5) issues.push("Mark touches timeline edge");
     const stage = document.querySelector(".stage")!.getBoundingClientRect();
@@ -90,10 +96,10 @@ for (const mode of ["live", "stopped", "simulator"]) {
       route.fulfill({ json: { versions: [{ version: 1 }], tasks: [], steps: [] } }),
     );
     await page.goto("/scene.html#" + state.scene.id);
-    await expect(page.locator(".scan-status")).toHaveAttribute(
-      "data-step",
-      track ? "live" : "ready",
-    );
+    if (track) {
+      await expect(page.locator(".room-head .live-dot")).toBeVisible();
+      await expect(page.locator(".scan-status")).toHaveCount(0);
+    } else await expect(page.locator(".scan-status")).toHaveAttribute("data-step", "ready");
 
     const sim = mode === "simulator";
     const menu = page.getByRole("button", { name: "Place menu" });
@@ -122,8 +128,8 @@ for (const mode of ["live", "stopped", "simulator"]) {
           await page.getByRole("button", { name: "Expand timeline" }).tap();
         }
         await expect(page.locator(".line-name").first()).toHaveCSS("opacity", "1");
-        await expect(page.locator(".mark").first()).toBeVisible();
-        await checkLayout(page, [".line-grip", ".track", ".line-show"]);
+        await expect(page.locator(".trace[data-row=scans] rect").first()).toBeVisible();
+        await checkLayout(page, [".line-grip", ".track", mobile ? ".time-more" : ".time-rows"]);
         await page.getByRole("button", { name: "Shrink timeline" }).tap();
         if (sim) await expect(dock).toBeHidden();
         else
@@ -134,6 +140,10 @@ for (const mode of ["live", "stopped", "simulator"]) {
     if (!track) await expect(page.locator(".after-stop")).toBeVisible();
     await page.getByRole("switch", { name: "Walls" }).tap();
     await expect(page.locator(".stage")).toHaveAttribute("data-cutaway", "true");
+    await expect(page.getByRole("button", { name: "Reset camera" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await page.getByLabel("Scene orbit").press("ArrowLeft");
+    await menu.tap();
     await page.getByRole("button", { name: "Reset camera" }).tap();
     if (sim) {
       await menu.tap();
@@ -545,6 +555,9 @@ test("only a registered camera has a mount in the room, including on a phone", a
   const mount = page.getByRole("button", { name: "Open camera iPhone" });
   await expect(mount).toBeInViewport();
   const wire = page.locator(".camera-spot line");
+  await expect(wire).toBeHidden();
+  await mount.focus();
+  await expect(wire).toBeVisible();
   await expect(wire).toHaveAttribute("x2", /\d/);
   const tile = (await page.locator(".camera-list article").boundingBox())!;
   expect(Number(await wire.getAttribute("x2"))).toBeCloseTo(tile.x, 0);
