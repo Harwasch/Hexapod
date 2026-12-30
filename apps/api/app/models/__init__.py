@@ -4,6 +4,7 @@ from app.models.account import (
     Account,
     DeletionReceipt,
     PlaceKey,
+    RetentionPass,
     SupportGrant,
     UsageEvent,
 )
@@ -166,6 +167,7 @@ __all__ = [
     "ResearchMessage",
     "ResearchRun",
     "ResearchWorkerPresence",
+    "RetentionPass",
     "RunStatus",
     "ScaleSource",
     "ScanEntity",
