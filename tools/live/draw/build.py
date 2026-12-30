@@ -11,6 +11,8 @@ from draw.contract import Camera, ContextPhoto, DrawBundle, DrawError, SkippedSe
 from draw.frames import Frame, sharpness
 from register.mesh import Mesh
 
+STRICT_OVERLAP = 0.05
+
 Estimate = Callable[[np.ndarray, Camera], Awaitable[tuple[np.ndarray, float]]]
 
 
@@ -100,6 +102,25 @@ class Candidate:
     sharp: float
 
 
+def gap_indices(
+    covered: np.ndarray, views: list[np.ndarray], overlap: float = STRICT_OVERLAP
+) -> list[int]:
+    """Each view must add 1% of all target points. Bound overlap with live coverage only."""
+    remaining = ~covered
+    minimum = 0.01 * covered.size
+    allowed = overlap * np.count_nonzero(covered)
+    candidates = [i for i, seen in enumerate(views) if np.count_nonzero(seen & covered) <= allowed]
+    selected: list[int] = []
+    while candidates and remaining.any() and len(selected) < 4:
+        best = max(candidates, key=lambda i: np.count_nonzero(views[i] & remaining))
+        if np.count_nonzero(views[best] & remaining) < minimum:
+            break
+        selected.append(best)
+        remaining &= ~views[best]
+        candidates.remove(best)
+    return selected
+
+
 def choose(
     target: Camera,
     live: list[Frame],
@@ -107,6 +128,8 @@ def choose(
     mesh: Mesh | None,
     points: np.ndarray,
     limit: int,
+    *,
+    strict_scans: bool = False,
 ) -> tuple[list[Candidate], list[SkippedSensor]]:
     chosen: list[Candidate] = []
     covered = np.zeros(len(points), bool)
@@ -137,24 +160,34 @@ def choose(
     if limit < 1:
         raise DrawError("over_limit", billed=False)
 
-    def candidates(pool: list[Frame]) -> list[Candidate]:
+    def candidates(pool: list[Frame], *, geometry_only: bool = False) -> list[Candidate]:
         result = []
         for raw in pool:
             frame = raw.upright()
-            sharp = sharpness(frame.rgb)
+            sharp = 0.0 if geometry_only else sharpness(frame.rgb)
             for window in frame.windows():
                 seen = visibility(frame, window, points, mesh, scans)
                 if frame.live or not len(points) or seen.any():
                     result.append(Candidate(frame, window, seen, sharp))
         return result
 
-    history = candidates(scans)
-    quota = max((limit + 1) // 2, limit - len(history))
-    for group, n in ((candidates(live), quota), (history, limit)):
+    def take(group: list[Candidate], n: int) -> None:
         while group and len(chosen) < n:
             best = group.pop(max(range(len(group)), key=lambda i: rank(group[i])))
             chosen.append(best)
-            covered |= best.seen
+            covered[:] |= best.seen
+
+    if strict_scans and live:
+        take(candidates(live), min(8, limit))
+        if len(chosen) < limit and not covered.all():
+            history = candidates(scans, geometry_only=True)
+            indices = gap_indices(covered, [c.seen for c in history])
+            chosen = [history[i] for i in indices[: limit - len(chosen)]] + chosen
+    else:
+        history = candidates(scans)
+        quota = max((limit + 1) // 2, limit - len(history))
+        take(candidates(live), quota)
+        take(history, limit)
     used = {c.frame.sensor for c in chosen if c.frame.live}
     return chosen, [SkippedSensor(f.sensor, "over_limit") for f in live if f.sensor not in used]
 
@@ -169,6 +202,7 @@ async def build(
     limit: int,
     estimate: Estimate,
     *,
+    strict_scans: bool = False,
     classify: Callable[[set[str]], bool] | None = None,
 ) -> DrawBundle:
     guide = await asyncio.to_thread(render, mesh, target) if mesh else None
@@ -183,7 +217,9 @@ async def build(
             points = surface(target, guide.depth)[::64]
     else:
         points = surface(target, await asyncio.to_thread(scan_depth, target, scans))
-    chosen, extra = await asyncio.to_thread(choose, target, live, scans, mesh, points, limit)
+    chosen, extra = await asyncio.to_thread(
+        choose, target, live, scans, mesh, points, limit, strict_scans=strict_scans
+    )
     if not chosen:
         raise DrawError("no_context", billed=False)
     # Check the selected sources before remote depth estimation sees any pixels.

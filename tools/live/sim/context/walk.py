@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from draw.build import visibility
+from draw.build import gap_indices, visibility
 from draw.contract import Camera, ContextPhoto, DrawBundle, render
 from draw.frames import Frame
 from register.mesh import Mesh
@@ -122,21 +122,10 @@ def build_walk(root: Path, name: str) -> None:
 def extra(masks: dict[str, np.ndarray], live: list[str], source: str, limit: float) -> list[str]:
     """Greedy marginal gains. The overlap budget always refers to current views."""
     current = np.logical_or.reduce([masks[k] for k in live])
-    remaining = masks["valid"] & ~current
-    minimum = masks["valid"].sum() * 0.01
-    allowed = limit * current.sum()
-    candidates = [
-        k for k, v in masks.items() if k.startswith(source) and (v & current).sum() <= allowed
-    ]
-    selected: list[str] = []
-    while candidates and len(selected) < 4:
-        best = max(candidates, key=lambda k: np.count_nonzero(masks[k] & remaining))
-        if np.count_nonzero(masks[best] & remaining) < minimum:
-            break
-        selected.append(best)
-        remaining &= ~masks[best]
-        candidates.remove(best)
-    return selected
+    valid = masks["valid"]
+    keys = [k for k in masks if k.startswith(source)]
+    indices = gap_indices(current[valid], [masks[k][valid] for k in keys], limit)
+    return [keys[i] for i in indices]
 
 
 def study(root: Path) -> None:

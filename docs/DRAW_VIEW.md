@@ -34,12 +34,17 @@ axial edge rays, then take the largest common scale keeping every edge inside
 the sensor and all rays before the first radial fold. This loses the curved
 fringe. Remap once, bilinear RGB and nearest depth, without border extension.
 
-Rank up to 128 recent scan thumbnails and all live windows by new visible
-surface coverage on a 160×90 target grid. Only scan geometry determines
-visibility. Omit scans with no visible target surface unless the target has
-no known surface. Split slots evenly, live first with the odd slot, and pass
-unused slots across. Only a sensor with no selected window is `over_limit`.
-Decode selected JPEG originals one at a time. Smaller sources are upsampled.
+Rank live windows and up to 128 recent scans by new coverage on a 160×90
+target grid using scan geometry alone. Atlas selects up to eight live windows,
+then greedily adds up to four scans. Each must add at least 1% of all known
+target points and see at most 5% of the points covered by the selected live
+windows. Atlas sends scans first, live last. With live windows but no known
+surface it sends only live views. Without live windows it uses the full
+limit for scans. WorldVerse splits slots evenly, gives live views the odd slot
+and passes unused slots across.
+For both models, omit scans with no target coverage when a surface is known.
+Only a sensor with no selected live window is `over_limit`. Decode selected
+JPEG originals one at a time. Smaller sources are upsampled.
 
 `DrawBundle.save` and `.load` replay private JSON and numeric NPZ data. Record
 one exposure gain (1) and depth scale per photo. Use measured depth, filling
@@ -57,11 +62,13 @@ model inputs leave the worker.
 
 ## First pictures
 
-One simulated room, mostly single runs. Both adapters accept up to 16 photos.
+Simulated rooms only. Both adapters accept up to 16 photos.
 
-- Atlas took 6–18 s at $0.04. Sending scans first and live photos last put
-  the chair in its new position in four of five cases. This is observed
-  behaviour. A close scan can still dominate distant live views in a far corner.
+- Atlas got 1/4 base rooms right with scans first and 0/4 with live views
+  first or interleaved. On held-out rooms the half-scan mix got 1/6 right.
+  Limiting scans to gaps and including earlier live photos got 6/6.
+  The product lacks earlier photos. Without them Atlas missed both moves
+  outside current coverage. Initial runs took 6–18 s at $0.04 each.
 - [WorldVerse](WORLDVERSE.md) on H200 took about 14 s warm ($0.02 of GPU time)
   and 60–120 s cold ($0.10–0.19). The nearest live view anchors the path. Live
   RGB and depth alone guide it, leaving unseen pixels transparent. Bundles

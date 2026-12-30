@@ -186,6 +186,7 @@ class Job:
             mesh,
             engine.max_photos,
             self.estimate,
+            strict_scans=engine.name == "atlas",
             classify=classify,
         )
         estimate = engine.estimate_usd(bundle)

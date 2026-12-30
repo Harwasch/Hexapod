@@ -394,15 +394,19 @@ async def test_atlas_cleanup_outlives_draw_and_reports_on_same_lease(monkeypatch
     assert not task.client.cleanups
 
 
-async def test_hidden_never_enters_ranking_depth_bundle_or_adapter(monkeypatch):
+@pytest.mark.parametrize("model", ["atlas", "worldverse"])
+async def test_hidden_never_enters_ranking_depth_bundle_or_adapter(monkeypatch, model):
     task = job()
-    fake = worker.Simulated("atlas")
+    task.job["model"] = model
+    fake = worker.Simulated(model)
     fake.draw = AsyncMock(wraps=fake.draw)
     fake.estimate_usd = MagicMock(return_value=0)
     monkeypatch.setattr(worker, "adapter", lambda *_: fake)
     with patch.object(build, "visibility", wraps=build.visibility) as score:
         await task.run()
-    assert {c.args[0].sensor for c in score.call_args_list} == {"other", "s"}
+    # With full live coverage Atlas needs no scan ranking. Geometry still counts as a source.
+    ranked = {c.args[0].sensor for c in score.call_args_list}
+    assert ranked == ({"other"} if model == "atlas" else {"other", "s"})
     task.client.preview.assert_awaited_once_with(1)
     assert task.estimate.await_count == 2
     np.testing.assert_array_equal(
@@ -517,6 +521,78 @@ def test_scan_prefers_missing_surface_over_duplicate():
     points = np.array([[-0.5, 0.0, -2], [0.5, 0.0, -2]])
     chosen, _ = build.choose(TARGET_CAMERA, [left], [duplicate, new], wall(), points, 2)
     assert [f.frame.sensor for f in chosen] == ["a", "new"]
+
+
+def test_atlas_only_adds_unseen_scan_surfaces():
+    left = replace(TARGET_CAMERA, fy=800, cx=1280)
+    right = replace(left, cx=0)
+    live = replace(placed(), camera=left)
+    stale = replace(live, sensor="old", version=None)
+    corner = replace(stale, sensor="corner", camera=right, rgb=RGB * 0)
+    # This scan adds the unseen corner too, but also sees the old position.
+    wide = replace(stale, sensor="wide", camera=replace(left, cx=640))
+    points = np.array([[-0.5, 0.0, -2], [0.5, 0.0, -2]])
+    scans = [wide, stale, corner]
+    args = TARGET_CAMERA, [live], scans, wall()
+    with patch.object(build, "sharpness", wraps=build.sharpness) as sharp:
+        chosen, skipped = build.choose(*args, points, 16, strict_scans=True)
+    sharp.assert_called_once_with(live.rgb)
+    assert [c.frame.sensor for c in chosen] == ["corner", "a"]
+    assert not skipped
+    unknown, _ = build.choose(*args, points[:0], 16, strict_scans=True)
+    assert [c.frame.sensor for c in unknown] == ["a"]
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_atlas_scan_only_preserves_ranking_and_limit(known):
+    scans = [replace(placed(str(i)), version=None, stamp=i) for i in range(18)]
+    points = np.array([[0.0, 0.0, -2]]) if known else np.empty((0, 3))
+    args = TARGET_CAMERA, [], scans, wall(), points, 16
+    original, _ = build.choose(*args)
+    selected, skipped = build.choose(*args, strict_scans=True)
+    assert len(selected) == 16 and not skipped
+    assert [p.frame.sensor for p in selected] == [p.frame.sensor for p in original]
+
+
+def test_atlas_caps_live_windows_and_skips_only_unused_sensors():
+    live = [placed(str(i)) for i in range(10)]
+    assert len(live[0].windows()) == 2
+    args = TARGET_CAMERA, live, [], wall(), np.array([[0.0, 0.0, -2]]), 16
+    original, _ = build.choose(*args)
+    selected, skipped = build.choose(*args, strict_scans=True)
+    assert len(selected) == 8
+    assert [(c.frame.sensor, c.window.cx, c.window.cy) for c in selected] == [
+        (c.frame.sensor, c.window.cx, c.window.cy) for c in original[:8]
+    ]
+    used = {c.frame.sensor for c in selected}
+    assert [(s.sensor_id, s.reason) for s in skipped] == [
+        (f.sensor, "over_limit") for f in live if f.sensor not in used
+    ]
+
+
+@pytest.mark.parametrize("model", ["atlas", "worldverse"])
+async def test_worker_scan_mix_and_full_depth_reference(monkeypatch, model):
+    task = job()
+    task.job["model"] = model
+    fake = worker.Simulated(model)
+    fake.draw = AsyncMock(wraps=fake.draw)
+    monkeypatch.setattr(worker, "adapter", lambda *_: fake)
+    scans = [replace(placed(f"s{i}"), version=None) for i in range(2)]
+    mesh = wall()
+    monkeypatch.setattr(worker, "read_scene", AsyncMock(return_value=(scans, mesh, {"s0", "s1"})))
+    with patch.object(build, "depth_factor", wraps=build.depth_factor) as factor:
+        await task.work()
+    bundle = fake.draw.await_args.args[0]
+    assert factor.call_count == 2
+    for call in factor.call_args_list:
+        assert call.args[2] is mesh and call.args[3] is scans
+    assert [p.depth_scale for p in bundle.photos if p.source == "live"] == [2, 2]
+    ids = [p.sensor_id for p in bundle.photos]
+    if model == "atlas":
+        assert ids == ["other", "other"]
+    else:
+        assert ids == ["other", "other", "s1", "s0"]
+        assert bundle.photos[2].depth_source == "model3d"
 
 
 async def test_no_scan_or_live_is_unbilled_and_small_face_occludes_large():

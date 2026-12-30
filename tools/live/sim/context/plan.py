@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from draw.atlas import _PROMPT, _camera, encode_depth
+from draw.build import STRICT_OVERLAP
 from draw.contract import ContextPhoto, DrawBundle
 
 from .layout import LAYOUTS
@@ -18,7 +19,6 @@ from .walk import extra
 DEFAULT = "SSSSLLLL"
 TODAY = "S" * 8 + "L" * 8
 MODES = ("exact", "estimated", "fit")
-STRICT_LIMIT = 0.05
 
 
 def recipes(name: str, winner: str | None) -> list[dict]:
@@ -101,7 +101,7 @@ class Pool:
                 masks = dict(data)
             earlier = extra(masks, live, "P", 1.0) if pgaps else []
             # An earlier live photo is newer than any scan, so it also rules out stale scans.
-            scans = extra(masks, live + earlier, "S", STRICT_LIMIT) if strict else []
+            scans = extra(masks, live + earlier, "S", STRICT_OVERLAP) if strict else []
             return scans + earlier + live
         if recipe == "gaps":
             return self.meta["gaps"] + self.meta["L"][:4]
