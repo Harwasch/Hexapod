@@ -1,3 +1,4 @@
+import { studioDraw, studioShadow } from "./studio.js";
 // What happens after the scan: cameras and sensors keep the place live, and robots try jobs in a clean copy of it.
 // Works on top of place.js. Everything here is worked out in the page: the camera cones, the routes, the bumps.
 (function () {
@@ -125,6 +126,7 @@
     // list: [part name, matrix, red 0..1]
     draw(cam, list, o) {
       o = o || {};
+      if (o.studio && studioDraw(this, o.studio, cam, list, o)) return;
       const gl = this.E.gl,
         P = this.P,
         n = this.n;
@@ -169,13 +171,14 @@
       const gl = this.E.gl,
         P = this.S;
       if (!P || k <= 0) return;
+      const { model, casters } = studioShadow(this, list) ?? { model: this, casters: list };
       gl.useProgram(P.p);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.v);
+      gl.bindBuffer(gl.ARRAY_BUFFER, model.v);
       gl.enableVertexAttribArray(P.a.p);
       gl.vertexAttribPointer(P.a.p, 4, gl.UNSIGNED_SHORT, true, 8, 0);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.i);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, model.i);
       gl.uniformMatrix4fv(P.u.vp, false, cam.m);
-      gl.uniform4f(P.u.q, this.meta.lo, this.meta.hi - this.meta.lo, 0, 0);
+      gl.uniform4f(P.u.q, model.meta.lo, model.meta.hi - model.meta.lo, 0, 0);
       gl.uniform4fv(P.u.room, room || [0, -0.4, 5, 4.58]);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -189,8 +192,8 @@
         gl.stencilMask(1 << i);
         gl.stencilFunc(gl.NOTEQUAL, 1 << i, 1 << i); // each layer darkens a spot once
         gl.uniform4f(P.u.s, x * (1 + j * 0.1), y + j * 0.05, 0.0212 + i * 0.0003, k / n);
-        list.forEach(([name, m]) => {
-          const q = this.meta.parts[name];
+        casters.forEach(([name, m]) => {
+          const q = model.meta.parts[name];
           gl.uniformMatrix4fv(P.u.m, false, m);
           gl.drawElements(gl.TRIANGLES, q[1], gl.UNSIGNED_SHORT, q[0] * 2);
         });

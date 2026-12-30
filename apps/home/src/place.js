@@ -313,7 +313,8 @@
       gl.bindTexture(gl.TEXTURE_2D, this.eve || this.white);
       gl.uniform1i(P.u.tex2, 4);
       gl.activeTexture(gl.TEXTURE0);
-      gl.uniform1f(P.u.eve, this.eve && state === "dec" ? o.eve || 0 : 0);
+      this.evening = this.eve && state === "dec" ? o.eve || 0 : 0;
+      gl.uniform1f(P.u.eve, this.evening);
       gl.uniform1f(P.u.live, o.live ? o.live.mix : 0);
       this.eyes(P, o.live);
       gl.uniform1f(P.u.useCov, o.cov ? (o.covMix == null ? 1 : o.covMix) : 0);

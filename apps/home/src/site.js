@@ -1,3 +1,4 @@
+import { studioReady } from "./studio.js";
 import { checkout } from "./checkout.js";
 import { file } from "./files.js";
 import { hint, known } from "./hint.js";
@@ -578,15 +579,19 @@ const ROOM = {
   weather: 1.05,
   scale: 1.22,
 };
-const mini = (id, need, d, el, az, draw) =>
-  view(id, need, (v, w, h, dt, now) => {
+const mini = (id, need, d, el, az, draw) => {
+  const tile = view(id, need, (v, w, h, dt, now) => {
     if (!v.need.every(ready)) return;
-    const a = az + (calm ? 0 : 0.3 * Math.sin(now * 0.45)),
-      c = Math.cos(el),
-      D = (d * Math.max(1, (1.2 * h) / w)) / (h > w * 0.9 ? ROOM[id.slice(2)] || 1 : 1);
+    v.orbit?.step(dt);
+    const angle = v.orbit?.el ?? el;
+    const a = (v.orbit?.az ?? az) + (calm ? 0 : 0.3 * Math.sin(now * 0.45)),
+      c = Math.cos(angle),
+      D =
+        ((v.orbit?.d ?? d) * Math.max(1, (1.2 * h) / w)) /
+        (h > w * 0.9 ? ROOM[id.slice(2)] || 1 : 1);
     draw(
       viewProj(
-        [Math.cos(a) * c * D, Math.sin(a) * c * D, Math.sin(el) * D],
+        [Math.cos(a) * c * D, Math.sin(a) * c * D, Math.sin(angle) * D],
         [0, 0, 0],
         0.5,
         w / h,
@@ -596,8 +601,24 @@ const mini = (id, need, d, el, az, draw) =>
       calm ? 2 : now,
     );
   });
+  if (["s-cam", "s-lidar", "s-gauge"].includes(id)) {
+    control(
+      tile,
+      new Orbit({
+        az,
+        el,
+        d,
+        to: [0, 0, 0],
+        lim: { el: [-0.3, 1.2], d: [d * 0.8, d * 1.25], az: [-Infinity, Infinity] },
+      }),
+    );
+    tile.el.removeAttribute("tabindex");
+  }
+};
 mini("s-cam", ["bots"], 0.86, 0.14, -0.65, (cam, t) =>
-  kit.draw(cam, [["cam", chain(RZ(0.25 * Math.sin(t * 0.7)), RY(0.2), SK(2.1))]]),
+  kit.draw(cam, [["cam", chain(RZ(0.25 * Math.sin(t * 0.7)), RY(0.2), SK(2.1))]], {
+    studio: "camera",
+  }),
 );
 mini("s-phone", ["drone"], 0.46, 0.16, -0.65, (cam) => air.draw(cam, [["phone", SK(1)]]));
 mini("s-any", ["drone"], 0.66, 0.16, -0.65, (cam) =>
@@ -621,10 +642,14 @@ const show1 = (id, d, el, az, draw) => mini("s-" + id, ["sensors"], d, el, az, d
   AQUA = [0.25, 0.82, 0.79];
 show1("thermal", 0.74, 0.14, -0.7, (cam, t) => sens.draw(cam, [["thermal", RZ(0.2 * wob(t))]]));
 show1("lidar", 0.78, 0.3, -0.65, (cam, t) => {
-  sens.draw(cam, [
-    ["lidar", SK(1)],
-    ["lidarhead", RZ(t * 3)],
-  ]);
+  sens.draw(
+    cam,
+    [
+      ["lidar", SK(1)],
+      ["lidarhead", RZ(t * 3)],
+    ],
+    { studio: "lidar" },
+  );
   const S = [],
     a = t * 3;
   for (let i = -3; i < 4; i++)
@@ -678,13 +703,17 @@ show1("vib", 0.84, 0.3, -0.7, (cam, t) =>
   sens.draw(cam, [["vib", T(0.0025 * Math.sin(t * 61), 0, 0.01 + 0.003 * Math.sin(t * 47))]]),
 );
 show1("gauge", 0.92, 0.14, -0.5, (cam, t) =>
-  sens.draw(cam, [
-    ["gauge", SK(1)],
+  sens.draw(
+    cam,
     [
-      "needle",
-      chain(T(0.0275, 0, 0.05), RX(0.55 + 0.3 * Math.sin(t * 0.9) + 0.05 * Math.sin(t * 5))),
+      ["gauge", SK(1)],
+      [
+        "needle",
+        chain(T(0.0275, 0, 0.05), RX(0.55 + 0.3 * Math.sin(t * 0.9) + 0.05 * Math.sin(t * 5))),
+      ],
     ],
-  ]),
+    { studio: "gauge" },
+  ),
 );
 show1("air", 0.82, 0.12, -0.6, (cam) => sens.draw(cam, [["air", SK(1)]]));
 show1("motion", 0.72, 0.1, -0.45, (cam, t) => sens.draw(cam, [["motion", RZ(0.12 * wob(t))]]));
@@ -2044,12 +2073,12 @@ control(
         ),
         D = chain(T(hx, hy, 0.012 + air_), SK(k));
       if (m < 0.5) air.shade(cam, [["dock", D], ...B.L], 0.3 * (1 - m * 2) * K, W.sun, W.room);
-      air.draw(cam, [["dock", D]], { k: K });
+      air.draw(cam, [["dock", D]], { k: K, studio: "drone" });
       Drone.show(air, cam, B, K);
       if (low > 0.05) Drone.view(air, cam, S.eye, S.f, S.fov, S.asp, 0.62 * k, S.beam * low * K);
       E.flush();
       stamp(v, w, h);
-      if (m > 0.05) {
+      if (m > 0.05 && !studioReady(air, "drone")) {
         c.globalCompositeOperation = "screen";
         c.globalAlpha = 0.55 * m;
         stamp(v, w, h);

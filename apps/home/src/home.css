@@ -2013,3 +2013,9 @@ footer a:hover {
     bottom: var(--eyes);
   }
 }
+
+.kinds :is(#s-cam, #s-gauge, #s-lidar) {
+  pointer-events: auto;
+  touch-action: pan-y;
+  cursor: grab;
+}

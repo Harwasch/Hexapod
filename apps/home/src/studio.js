@@ -1,0 +1,249 @@
+// Optional turntable assets. Keep each upgrade atomic, including the moving
+// parts: until the last map is decoded Kit draws the original assembly.
+import { file } from "./files.js";
+import { fetchMesh } from "./mesh.js";
+
+const vertex = `
+precision highp float;
+attribute vec4 p,n;
+attribute vec2 t;
+uniform mat4 vp,m;
+uniform vec2 bounds;
+varying vec3 world,N;
+varying vec2 uv,finish;
+void main(){
+  vec4 x=m*vec4(bounds.x+p.xyz*bounds.y,1.);
+  world=x.xyz;
+  N=mat3(m)*n.xyz;
+  uv=t;
+  finish=vec2(p.w,n.w);
+  gl_Position=vp*x;
+}`;
+
+const fragment = `#extension GL_OES_standard_derivatives : enable
+precision highp float;
+varying vec3 world,N;
+varying vec2 uv,finish;
+uniform vec3 eye,front,lamp;
+uniform float fade,eve,layer,scene;
+uniform sampler2D base,normalMap,orm,studio;
+
+vec3 reflection(vec3 R,float rough){
+  vec2 p=vec2(atan(dot(R.xy,vec2(-front.y,front.x)),dot(R,front))/6.2831853+.5,
+              clamp(.5-asin(clamp(R.z,-1.,1.))/3.14159265,.003,.997));
+  float level=min(2.999,rough*rough*8.+.3);
+  p.y=(p.y+floor(level))*.25;
+  vec3 a=texture2D(studio,p).rgb,b=texture2D(studio,p+vec2(0,.25)).rgb;
+  return mix(a*a,b*b,fract(level))*14.167;
+}
+
+vec3 perturb(vec3 n){
+  vec3 x=dFdx(world),y=dFdy(world);
+  vec2 a=dFdx(uv),b=dFdy(uv);
+  vec3 u=cross(y,n),v=cross(n,x);
+  vec3 t=u*a.x+v*b.x,s=u*a.y+v*b.y;
+  float k=inversesqrt(max(1.e-22,max(dot(t,t),dot(s,s))));
+  vec2 d=texture2D(normalMap,uv).rg*2.-1.;
+  return normalize(n+(t*d.x+s*d.y)*k);
+}
+
+// GGX with correlated Smith masking. The broad key has a finite angular size.
+vec3 key(vec3 n,vec3 v,vec3 l,float r,vec3 f0){
+  vec3 h=normalize(l+v);
+  float nl=max(0.,dot(n,l)),nv=max(.001,dot(n,v)),nh=max(0.,dot(n,h));
+  float a=r*r+.14,a2=a*a;
+  float d=nh*nh*(a2-1.)+1.;
+  float vis=.5/max(.001,nl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(nl*nl*(1.-a2)+a2));
+  vec3 F=f0+(1.-f0)*pow(1.-max(0.,dot(v,h)),5.);
+  return nl*F*vis*a2/(3.14159*d*d);
+}
+
+vec3 display(vec3 c){
+  // Linear until the shoulder, then roll the peak off toward display white.
+  float peak=max(max(c.r,c.g),c.b);
+  if(peak>.65){
+    float mapped=1.-.35*.35/(peak-.3);
+    c=mix(c*(mapped/peak),vec3(mapped),1.-1./(1.+.12*(peak-mapped)));
+  }
+  return mix(c*12.92,1.055*pow(c,vec3(1./2.4))-.055,step(vec3(.0031308),c));
+}
+void main(){
+  if(layer==2. || layer==4.){
+    vec2 xy=(uv-vec2(.375))*2.74;
+    float falloff=max(0.,1.-dot(xy,xy));
+    gl_FragColor=vec4(0.,0.,0.,fade*(layer==2.? .85*falloff*falloff : .34*falloff));
+    return;
+  }
+  vec3 v=normalize(eye-world),n=perturb(normalize(N));
+  float nv=clamp(dot(n,v),0.,1.);
+  vec3 albedo=pow(texture2D(base,uv).rgb,vec3(2.2));
+  vec3 material=texture2D(orm,uv).rgb;
+  float ao=material.r*finish.x,rough=clamp(material.g,.07,1.),metal=material.b;
+  vec3 f0=mix(vec3(.04),albedo,metal);
+  vec3 F=f0+(max(vec3(1.-rough),f0)-f0)*pow(1.-nv,5.);
+  vec3 env=reflection(reflect(-v,n),rough);
+  vec3 side=vec3(-front.y,front.x,0.);
+  vec3 L=normalize(front*.65-side*.8+vec3(0.,0.,.95));
+  vec3 rim=normalize(-front*.6+side+vec3(0.,0.,.6));
+  vec3 fill=mix(vec3(.095,.088,.084),vec3(.49,.54,.61),.5+.5*n.z);
+  vec3 light=fill+vec3(1.,.965,.9)*max(dot(n,L),0.)+vec3(.53,.6,.7)*max(dot(n,rim),0.);
+  vec3 night=vec3(.11,.13,.2)+vec3(1.4,.72,.32)*max(dot(n,normalize(lamp-world)),0.);
+  light=mix(light,night,eve);
+  float power=(1.-.4*scene)*(1.-.72*eve);
+  vec3 spec=env*F+key(n,v,L,rough,f0)*.4+key(n,v,rim,rough,f0)*.28;
+  vec3 color=(albedo*(1.-F)*(1.-metal)*light+spec*power)*ao;
+  if(finish.y>.8) color=albedo*1.6;
+  else if(finish.y>.4) color+=env*(.032+.09*pow(1.-nv,4.))*power;
+  float alpha=fade;
+  if(layer==1.){
+    float fresnel=.045+.85*pow(1.-nv,5.);
+    alpha*=min(.92,.012+fresnel*(.3+max(env.r,env.b)*1.15));
+    color=env*.65+vec3(.05,.08,.1);
+  }
+  if(layer==3.){color=vec3(0.);alpha*=.21;}
+  gl_FragColor=vec4(display(color)*alpha,alpha);
+}`;
+
+const contexts = new WeakMap();
+
+async function imageFor(E, name) {
+  const image = new Image();
+  image.src = file("studio/" + name + ".webp");
+  await image.decode();
+  if (
+    image.width > E.gl.getParameter(E.gl.MAX_TEXTURE_SIZE) ||
+    image.height > E.gl.getParameter(E.gl.MAX_TEXTURE_SIZE)
+  )
+    throw new Error("texture too large");
+  return image;
+}
+
+function upload(E, image, mip = true) {
+  const gl = E.gl;
+  const t = E.tex(image, 0, false);
+  if (mip) {
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  }
+  return t;
+}
+
+async function create(E, name) {
+  const gl = E.gl;
+  if (!gl.getExtension("OES_standard_derivatives")) return null;
+  if (!contexts.has(E)) {
+    const program = E.prog(vertex, fragment);
+    if (!gl.getProgramParameter(program.p, gl.LINK_STATUS)) return null;
+    contexts.set(E, {
+      program,
+      environment: imageFor(E, "studio").then((image) => upload(E, image, false)),
+    });
+  }
+  const { program, environment } = contexts.get(E);
+  const [{ meta, geometry }, env, ...images] = await Promise.all([
+    fetchMesh(file("studio/" + name + ".mesh")),
+    environment,
+    ...["base", "normal", "orm"].map((s) => imageFor(E, name + "-" + s)),
+  ]);
+  if (meta.studio !== 1) throw new Error("unknown studio mesh");
+  const textures = [...images.map((image) => upload(E, image)), env];
+  const samplers = ["base", "normalMap", "orm", "studio"].map((key) => program.u[key]);
+  const buffer = (type, bytes) => {
+    const b = gl.createBuffer();
+    gl.bindBuffer(type, b);
+    gl.bufferData(type, bytes, gl.STATIC_DRAW);
+    return b;
+  };
+  const offset = meta.verts * 16;
+  const vertices = buffer(gl.ARRAY_BUFFER, new Uint8Array(geometry, 0, offset));
+  const indices = buffer(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(geometry, offset));
+  const drawModel = (cam, list, options) => {
+    const { p, u, a } = program;
+    const { parts, verts } = meta;
+    const M = list[0][1];
+    const scene = !!E.cam;
+    const dx = cam.eye[0] - M[12],
+      dy = cam.eye[1] - M[13],
+      d = Math.hypot(dx, dy) || 1;
+    const far =
+      scene && Math.hypot(dx, dy, cam.eye[2] - M[14]) > 3.5 * Math.hypot(M[0], M[1], M[2]);
+    const part = (key) => (far && parts["far" + key]) || parts[key];
+    if (!list.every(([key]) => part(key))) return false;
+    gl.useProgram(p);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vertices);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
+    for (const x of [a.p, a.n, a.t]) gl.enableVertexAttribArray(x);
+    gl.vertexAttribPointer(a.p, 4, gl.UNSIGNED_SHORT, true, 8, 0);
+    gl.vertexAttribPointer(a.n, 4, gl.BYTE, true, 4, verts * 8);
+    gl.vertexAttribPointer(a.t, 2, gl.UNSIGNED_SHORT, true, 4, verts * 12);
+    textures.forEach((tex, i) => {
+      gl.activeTexture(gl.TEXTURE0 + i);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.uniform1i(samplers[i], i);
+    });
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform2f(u.bounds, meta.lo, meta.hi - meta.lo);
+    gl.uniformMatrix4fv(u.vp, false, cam.m);
+    gl.uniform3fv(u.eye, cam.eye);
+    gl.uniform3f(u.front, dx / d, dy / d, 0);
+    gl.uniform3fv(u.lamp, window.Place.W?.lamp || [3.83, 4.1, 1.4]);
+    gl.uniform1f(u.fade, options.k ?? 1);
+    gl.uniform1f(u.scene, +scene);
+    gl.uniform1f(u.eve, options.eve ?? (scene ? E.evening : 0));
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.enable(gl.CULL_FACE);
+    function draw(key, m, layer) {
+      const [start, count] = part(key);
+      gl.uniform1f(u.layer, layer);
+      gl.uniformMatrix4fv(u.m, false, m);
+      gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, start * 2);
+    }
+    if (list[0][0] === "disc") {
+      gl.disable(gl.CULL_FACE);
+      gl.depthMask(false);
+    }
+    for (const [key, m] of list) draw(key, m, 0);
+    if (list[0][0] === "dock") draw("lid", M, 0);
+    gl.depthMask(false);
+    // Draw the needle shadow behind the hand, then the cover glass over both.
+    if (parts.cast) draw("cast", list[1][1], 3);
+    if (parts.glass) draw("glass", M, 1);
+    if (parts.shadow && (!parts.dock || list[0][0] === "dock")) draw("shadow", M, 2);
+    if (parts.padShadow && list[0][0] === "dock" && !scene) draw("padShadow", M, 4);
+    gl.disable(gl.CULL_FACE);
+    gl.depthMask(true);
+    for (const x of [a.p, a.n, a.t]) gl.disableVertexAttribArray(x);
+    return true;
+  };
+  return { draw: drawModel, meta, v: vertices, i: indices };
+}
+
+// Reuse the distant silhouette in each of the three stencil passes, even
+// when the camera is close. Other kits and the phone keep their own caster.
+export function studioShadow(kit, list) {
+  const model = loads.get(kit)?.get("drone");
+  if (!model || !list.every(([name]) => model.meta.parts["far" + name])) return null;
+  const casters = [];
+  for (const [name, transform] of list) {
+    casters.push(["far" + name, transform]);
+    if (name === "dock") casters.push(["farlid", transform]);
+  }
+  return { model, casters };
+}
+
+// One request per assembly per context. Failed upgrades stay on the original kit.
+const loads = new WeakMap();
+export function studioDraw(kit, name, cam, list, options) {
+  let models = loads.get(kit);
+  if (!models) loads.set(kit, (models = new Map()));
+  if (!models.has(name)) {
+    models.set(name, null);
+    create(kit.E, name)
+      .then((model) => models.set(name, model))
+      .catch((e) => console.warn("Studio model unavailable", name, e));
+  }
+  return models.get(name)?.draw(cam, list, options);
+}
+
+export const studioReady = (kit, name) => !!loads.get(kit)?.get(name);
