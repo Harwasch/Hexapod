@@ -140,3 +140,82 @@ article:first-child .preview{max-height:min(44vw,68dvh)}
 .caption strong{font-size:24px}
 .caption span{font-size:15px}
 }
+
+.mobile{display:none}
+.place-head h1,.caption strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:27vw}
+.caption{min-width:0;max-width:100%}
+.place-head h1{max-width:30vw}
+@media(max-width:699px),(max-height:500px) and (max-width:950px){
+:root{--top:max(16px,env(safe-area-inset-top));--pad:max(16px,env(safe-area-inset-left));--foot:max(30px,env(safe-area-inset-bottom));--rail:clamp(123px,34vw,165px)}
+.mobile{display:inline-flex}
+.place-head .scan,.go-live{display:none}
+.place-head>div{gap:10px}
+.place-head h1{font-size:24px;max-width:54vw}
+.place-head .round,.gallery-head .round{flex:none}
+.gallery-head .scan{position:fixed;bottom:calc(var(--foot) + 10px);left:50%;translate:-50% 0;padding:0 28px;height:54px;font-size:17px;box-shadow:0 6px 22px #0008}
+.gallery-head{padding-bottom:20px}
+.gallery .collection{padding-top:max(110px,15dvh);padding-bottom:140px}
+.gallery:after{content:"";position:fixed;bottom:0;left:0;right:0;height:122px;background:linear-gradient(transparent,var(--bg) 73%);pointer-events:none}
+.gallery aside{z-index:2}
+.caption strong{max-width:42vw}
+article:first-child .caption strong{max-width:80vw}
+.grid{row-gap:clamp(28px,6dvh,66px)}
+.dock{padding:0 12px 10px;display:flex;flex-direction:column;align-items:stretch;gap:0;bottom:var(--foot);width:calc(100vw - 24px);max-width:430px}
+.history{margin-inline:10px}
+nav{display:grid;grid-template-columns:1fr 66px 1fr;padding:0;border:none;gap:8px}
+nav button{flex-direction:column;gap:4px;font-size:13px;min-height:58px;color:var(--ink);padding:0;border-radius:12px}
+nav button svg{width:23px;height:23px}
+nav .shutter{border-radius:50%;height:66px;gap:1px}
+.shutter svg{width:26px;height:26px}
+.feeds{top:auto;bottom:calc(var(--foot) + 134px);transform:none;flex-direction:row;left:14px;right:14px;width:auto;gap:10px}
+.feed{width:var(--rail)}
+.feed span{font-size:13px;left:10px;bottom:7px}
+.feed:nth-child(2){order:-1}
+.add{padding:0 6px;font-size:13px;gap:3px}
+.no-feeds .feeds,.no-feeds .leaders{display:none}
+.no-feeds [data-act=cameras]{color:var(--mute)}
+body:has(.open) .feeds{bottom:calc(var(--foot) + 236px)}
+.date{top:calc(var(--top) + 57px);font-size:24px}
+.past .go-live{position:fixed;display:flex;flex-direction:row;top:auto;bottom:calc(100% + 100px);right:0;min-height:44px;min-width:75px;border-radius:999px;background:var(--up);gap:6px}
+.past.no-feeds .go-live{bottom:calc(100% + 10px)}
+.past .date{left:var(--pad);transform:none;line-height:44px}
+.past .centre{top:var(--top);left:auto;right:calc(var(--pad) + 50px)}
+.past:has(.centre:not([hidden])) h1{max-width:36vw}
+.open .detail{font-size:13px}
+.names{gap:6px;overflow:auto;white-space:nowrap}
+.detail button{font-size:13px;flex:none}
+aside{bottom:calc(var(--foot) - 24px)}
+.enlarged{width:min(95vw,130dvh)}
+}
+@media(max-height:740px) and (max-width:699px){
+:root{--rail:112px}
+.gallery .collection{padding-top:76px}
+.grid{row-gap:14px}
+article:first-child{height:270px}
+article{height:160px}
+article:first-child .preview{max-height:212px}
+body:has(.open) .feeds{bottom:calc(var(--foot) + 233px)}
+}
+@media(max-height:500px) and (max-width:950px){
+:root{--rail:118px}
+.dock,.feeds{left:53%;right:var(--pad);width:auto;transform:none}
+.date,.past .date{left:var(--pad);top:60px}
+.past .go-live{right:auto;left:-92px;bottom:0}
+.past:has(.open) .feeds,body:has(.open) .feeds{display:none}
+body:has(.open) .leaders{display:none}
+.grid{grid-template-columns:repeat(3,1fr);gap:24px}
+.grid article:first-child,.grid article{grid-area:auto;height:210px}
+.grid article:first-child .caption strong{font-size:17px}
+.gallery .collection{padding-top:64px}
+.gallery-head .scan{bottom:28px;height:48px}
+.gallery:after{height:76px}
+}
+@media(max-width:699px),(max-height:500px) and (max-width:950px){
+.open .history{padding-bottom:7px}
+body:has(.open) .feeds{bottom:calc(var(--foot) + 243px)}
+.past .go-live{bottom:calc(100% + 108px)}
+}
+@media(max-height:500px) and (max-width:950px){
+.past .go-live,.past.no-feeds .go-live{bottom:0}
+.grid article:first-child{height:224px}
+}

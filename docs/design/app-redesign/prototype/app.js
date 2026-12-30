@@ -110,11 +110,16 @@ camera.zoom=zoom
 camera.fov=34
 camera.setViewOffset(box.w,box.h,box.w/2-box.x,box.h/2-box.y,width,height)
 }
+const phone=matchMedia('(max-width:699px), (max-height:500px) and (max-width:950px)')
+let camerasShown=true
 function stage(){
-const narrow=width<700
-const w=narrow?width:width-Math.min(width*.20,290)
-const s=Math.min(w*.935,height*(expanded?.795:.96))
-return {w:s,h:s,x:w*.512,y:height*(past()?.425:.45)}
+ const landscape=phone.matches&&width>height
+ const w=landscape?width*.52:phone.matches?width:width-clamp(width*.20,216,290)
+ const top=phone.matches?(past()?107:68):past()?100:74
+ const base=landscape?44:phone.matches?166+(expanded?105:0)+(camerasShown?96:0):125+(expanded?104:0)
+ const space=height-top-base
+ const s=Math.min(w*.935,space*1.23)
+ return {w:s,h:s,x:w*.512,y:top+space*.45}
 }
 function renderRoom(model,view,box){
  pose(view,box)
@@ -184,6 +189,7 @@ function renderInterior(){
  if(current.id==='living'||current.id==='factory')renderer.render(lining,camera)
 }
 const paths={
+ cameras:'M3 6h12v12H3zM15 10l6-3v10l-6-3',
  back:'M20 12H4m7-7-7 7 7 7',
  close:'M6 6l12 12M6 18 18 6',
  scan:'M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3M7 9l5-2.7L17 9v6l-5 2.7L7 15zm0 0 5 3 5-3m-5 3v5.7',
@@ -274,9 +280,9 @@ const rail=$('.feeds').getBoundingClientRect()
 document.querySelectorAll('.feed').forEach((el,i)=>{
 const p=new T.Vector3(...feeds[i].eye).project(camera)
 const x=(1+p.x)*width/2,y=(1-p.y)*height/2,r=el.getBoundingClientRect()
-const tx=row?r.x+r.width/2:r.left,ty=row?r.top:r.y+r.height/2
+const tx=row?r.x+r.width/2:r.left,ty=row?(height<width&&i===1?r.bottom:r.top):r.y+r.height/2
 const path=svg.children[i*2],point=path.nextElementSibling
-const hide=row?(tx<rail.left||tx>rail.right||y>ty-10):x>tx-10
+const hide=row?(tx<rail.left||tx>rail.right||(height>width&&y>ty-10)):x>tx-10
 path.style.display=point.style.display=hide?'none':''
 path.setAttribute('d',`M${x} ${y}L${tx} ${ty}`)
 point.setAttribute('cx',x);point.setAttribute('cy',y)
@@ -317,6 +323,9 @@ function openCamera(i){
  invalidate()
 }
 const events=[[.12,'Door opened'],[.29,'Scan'],[.44,'Motion'],[.44,'Door opened'],[.62,'Scan'],[.79,'Motion'],[.91,'Door opened']]
+function phoneActions(){
+ return button('cameras','Cameras','cameras','mobile')+button('scan','Scan','scan','primary shutter mobile')
+}
 function timeline(){
 return `<section class="dock glass">
 <div class="history">
@@ -327,7 +336,7 @@ ${events.map(([x,label],i)=>`<b title="${label}" class="mark ${events[i-1]?.[0]=
 <div class="handle"><span></span></div>
 <div class="hours"><span>Mar · 09:00</span><span>Jul · 12:00</span><span>Dec · 18:00</span><span>Live</span></div>
 </div></div>
-<nav>${button('live',dot+'Live')}${button('simulate','Simulate','box')}</nav></section>`
+<nav>${button('live',dot+'Live','','go-live')}${phoneActions()}${button('simulate','Simulate','box')}</nav></section>`
 }
 function updateTime(){
  const t=$('.track')
@@ -376,6 +385,7 @@ function wireTime(){
  updateTime()
 }
 function place(){
+ document.body.classList.toggle('no-feeds',!camerasShown)
  main.innerHTML=`<header class="place-head"><div>${backButton()}<h1>${escapeText(current.name)}</h1>${dot}</div><div>${scanButton()}${button('more','','more','glass round')}</div></header>
 <div class="date"></div>
 ${button('centre','Centre','centre','glass centre')}
@@ -404,6 +414,11 @@ function act(a){
  if(a.startsWith('view-'))openCamera(+a.split('-')[1])
  if(a==='exit-camera')openCamera(-1)
  if(a==='Close')dialog.close()
+ if(a==='cameras'){
+ camerasShown=!camerasShown
+ document.body.classList.toggle('no-feeds',!camerasShown)
+ invalidate()
+ }
  if(a==='live'){scrub=1;expanded=false;updateTime()}
  if(a==='centre'){changed=false;orbit={...natural};$('.centre').hidden=true;invalidate()}
  if(a==='alerts')form('Tell me when…','Save','alert',alertText)
@@ -471,7 +486,8 @@ function showPlaces(){
 function bounds(el){
  const r=el.getBoundingClientRect()
  const hero=width>900&&el.closest("article").matches(":first-child")
- const s=Math.min(r.width*(hero?.78:.94),r.height*(hero?1.04:1.15))
+ const lead=width>height&&phone.matches&&el.closest("article").matches(":first-child")
+ const s=Math.min(r.width*(hero?.78:.94),r.height*(lead?1.22:hero?1.04:1.15))
  return {w:s,h:s,x:r.left+r.width*.51,y:r.top+r.height*.455}
 }
 function drawGallery(){
