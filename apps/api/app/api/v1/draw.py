@@ -64,6 +64,7 @@ def leased(
         row.status not in ("collecting", "drawing")
         or row.lease != lease
         or row.deadline <= utcnow()
+        or (row.status == "collecting" and row.created_at + draw.PREP_LIMIT <= utcnow())
     ):
         raise ConflictError("Inactive draw lease", code="lease_lost")
     return row
@@ -122,7 +123,7 @@ def cancel_draw(scene_id: UUID, draw_id: UUID, db: DbSession) -> s.DrawJob:
     row = find(db, scene_id, draw_id, lock=True)
     if row.status in draw.ACTIVE:
         row.cost_micros = row.reserved_micros if row.status == "drawing" else 0
-        row.status = row.stage = "failed"
+        row.status = "failed"
         row.error_code = "cancelled"
         row.finished_at = utcnow()
     db.commit()
@@ -215,6 +216,8 @@ def claim_draw(scene_id: UUID, db: DbSession) -> s.DrawClaim | None:
     if row is None:
         db.commit()
         return None
+    if "diagnostics" in row.request:
+        row.request = {k: v for k, v in row.request.items() if k != "diagnostics"}
     row.lease = uuid4()
     row.status = row.stage = "collecting"
     row.started_at = row.heartbeat = now
@@ -226,6 +229,8 @@ def claim_draw(scene_id: UUID, db: DbSession) -> s.DrawClaim | None:
 @router.post(one + "/heartbeat", dependencies=worker)
 def draw_heartbeat(scene_id: UUID, draw_id: UUID, value: s.DrawLease, db: DbSession) -> None:
     row = leased(db, scene_id, draw_id, value.lease)
+    if value.step is not None:
+        row.request = {**row.request, "diagnostics": value.model_dump(exclude={"lease"})}
     row.heartbeat = utcnow()
     db.commit()
 

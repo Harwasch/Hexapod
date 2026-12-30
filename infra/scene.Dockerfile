@@ -10,7 +10,9 @@ RUN uv sync --frozen --no-dev --group vision
 # Only ship the native CPU kernel, with no compiler in the scene image.
 FROM gcc:12-bookworm AS fusion
 COPY tools/live/buildup/fusion.cpp /fusion.cpp
+COPY tools/live/register/mesh.cpp /mesh.cpp
 RUN g++ -std=c++17 -O3 -shared -fPIC -s /fusion.cpp -o /_fusion.so
+RUN g++ -std=c++17 -O3 -shared -fPIC -s /mesh.cpp -o /_mesh.so
 
 FROM python:3.12-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgomp1 \
@@ -19,6 +21,7 @@ WORKDIR /app/tools/live
 COPY --from=builder /app/tools/live/.venv .venv
 COPY tools/live/ ./
 COPY --from=fusion /_fusion.so buildup/_fusion.so
+COPY --from=fusion /_mesh.so register/_mesh.so
 COPY tools/captures/*.py ../captures/
 ENV PATH="/app/tools/live/.venv/bin:$PATH" PYTHONUNBUFFERED=1 \
     OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=1

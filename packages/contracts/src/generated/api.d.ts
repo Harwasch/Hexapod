@@ -9348,6 +9348,8 @@ export interface components {
             deadline: string;
             /** Errorcode */
             errorCode: ("no_context" | "no_guide" | "no_frame" | "unplaced" | "invalid_bundle" | "over_limit" | "unavailable" | "rejected" | "provider_error" | "invalid_output" | "timeout" | "cancelled" | "internal") | null;
+            /** Failedstage */
+            failedStage?: ("queued" | "collecting" | "preparing" | "drawing" | "saving") | null;
             /** Finishedat */
             finishedAt: string | null;
             /** Hiddensensorid */
@@ -9395,6 +9397,12 @@ export interface components {
              * @enum {string}
              */
             status: "queued" | "collecting" | "drawing" | "done" | "failed";
+            /** Step */
+            step?: ("capture" | "read_scan" | "choose_photos" | "live_depth" | "scan_photos" | "authorize" | "model" | "finish") | null;
+            /** Stepseconds */
+            stepSeconds?: {
+                [key: string]: number;
+            } | null;
             /**
              * Unconfirmedassets
              * @default 0
@@ -9408,6 +9416,12 @@ export interface components {
              * Format: uuid
              */
             lease: string;
+            /** Step */
+            step?: ("capture" | "read_scan" | "choose_photos" | "live_depth" | "scan_photos" | "authorize" | "model" | "finish") | null;
+            /** Stepseconds */
+            stepSeconds?: {
+                [key: string]: number;
+            } | null;
         };
         /** DrawProgress */
         DrawProgress: {

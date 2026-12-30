@@ -394,9 +394,16 @@ class Adapter(Protocol):
     async def draw(self, bundle: DrawBundle) -> Picture: ...
 
 
+def intrinsics(camera: Camera) -> np.ndarray:
+    return np.array([[camera.fx, 0, camera.cx - 0.5], [0, camera.fy, camera.cy - 0.5], [0, 0, 1]])
+
+
+def render_depth(mesh: Mesh, camera: Camera, measured: np.ndarray | None = None) -> np.ndarray:
+    return mesh.depth(np.array(camera.to_pose7()), intrinsics(camera), camera.size, measured)
+
+
 def render(mesh: Mesh, camera: Camera) -> Render:
-    k = np.array([[camera.fx, 0, camera.cx - 0.5], [0, camera.fy, camera.cy - 0.5], [0, 0, 1]])
-    rgb, depth = mesh.render(np.array(camera.to_pose7()), k, camera.size)
+    rgb, depth = mesh.render(np.array(camera.to_pose7()), intrinsics(camera), camera.size)
     result = Render(rgb, depth, (depth > 0).astype(np.float32))
     result.validate(camera)
     return result

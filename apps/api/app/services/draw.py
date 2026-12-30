@@ -23,6 +23,17 @@ from app.storage import ObjectStorage
 CENT = 10_000
 USD = 1_000_000
 ACTIVE = ("queued", "collecting", "drawing")
+QUEUE_LIMIT = timedelta(seconds=120)
+PREP_LIMIT = timedelta(minutes=5)
+# Shared by expiry and balance reads, including reservations in other scenes.
+EXPIRES = func.least(
+    DrawView.deadline,
+    case(
+        (DrawView.status == "queued", DrawView.created_at + QUEUE_LIMIT),
+        (DrawView.status == "collecting", DrawView.created_at + PREP_LIMIT),
+        else_=DrawView.deadline,
+    ),
+)
 CAPTURE_LEAD_MS = 4000  # Watch republish plus the first key frame.
 WORLDVERSE_MIN_CENTS = 69  # ceil(100 * (420 + 5 + 10) * USD_PER_SECOND) in draw/worldverse.py
 
@@ -96,7 +107,7 @@ def remaining(db: Session, settings: Settings, now: datetime, model: s.DrawModel
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     # Status reads and reservations in other places may precede the expiry sweep.
     charged = case(
-        (DrawView.status.in_(("queued", "collecting")) & (DrawView.deadline <= now), 0),
+        (DrawView.status.in_(("queued", "collecting")) & (now >= EXPIRES), 0),
         else_=func.coalesce(DrawView.cost_micros, DrawView.reserved_micros),
     )
     spent = db.scalar(
@@ -125,9 +136,10 @@ def reserve(db: Session, settings: Settings, scene_id: UUID, value: s.DrawReques
     )
     request = value.model_dump(mode="json")
     if existing:
-        # Cleanup metadata shares the JSON column but isn't part of the owner's request.
+        # Worker metadata shares the JSON column but isn't part of the owner's request.
         original = existing.request.copy()
         original.pop("unconfirmed_assets", None)
+        original.pop("diagnostics", None)
         if original != request:
             raise ConflictError("Key already used for another request", code="key_reused")
         return existing
@@ -155,16 +167,22 @@ def reserve(db: Session, settings: Settings, scene_id: UUID, value: s.DrawReques
 
 
 def expire(db: Session, now: datetime, scene_id: UUID | None = None) -> None:
-    stmt = update(DrawView).where(DrawView.status.in_(ACTIVE), DrawView.deadline <= now)
+    stmt = update(DrawView).where(DrawView.status.in_(ACTIVE), now >= EXPIRES)
     if scene_id is not None:
         stmt = stmt.where(DrawView.scene_id == scene_id)
     db.execute(
         stmt.values(
             status="failed",
-            stage="failed",
-            error_code="timeout",
+            error_code=case(
+                (
+                    (DrawView.status == "queued")
+                    & (DrawView.created_at + QUEUE_LIMIT <= DrawView.deadline),
+                    "unavailable",
+                ),
+                else_="timeout",
+            ),
             cost_micros=case((DrawView.status == "drawing", DrawView.reserved_micros), else_=0),
-            finished_at=DrawView.deadline,
+            finished_at=EXPIRES,
         )
     )
 
@@ -172,11 +190,17 @@ def expire(db: Session, now: datetime, scene_id: UUID | None = None) -> None:
 def job(row: DrawView) -> s.DrawJob:
     url = f"/api/v1/scenes/{row.scene_id}/draw/jobs/{row.id}"
     done = row.status == "done"
+    # Keep the last stage in the row. Older failures overwrote it with "failed".
+    failed = row.status == "failed"
+    diagnostics = row.request.get("diagnostics", {})
     return s.DrawJob.model_validate(
         dict(
             id=row.id,
             status=row.status,
-            stage=row.stage,
+            stage="failed" if failed else row.stage,
+            failed_stage=row.stage if failed and row.stage != "failed" else None,
+            step=diagnostics.get("step"),
+            step_seconds=diagnostics.get("step_seconds"),
             model=row.request["model"],
             camera=row.camera,
             hidden_sensor_id=row.request["hidden_sensor_id"],
@@ -243,6 +267,7 @@ def progress(
         now = utcnow()
         if (
             row.deadline <= now
+            or row.created_at + PREP_LIMIT <= now
             or row.created_at.date() != now.date()
             or row.reserved_micros > settings.draw_request_cap_cents * CENT
         ):
@@ -276,7 +301,7 @@ def fail(row: DrawView, value: s.DrawFail) -> None:
         ):
             row.cost_micros = cost
     row.error_code = value.error_code
-    row.status = row.stage = "failed"
+    row.status = "failed"
     row.finished_at = utcnow()
 
 

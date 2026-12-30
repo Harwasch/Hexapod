@@ -39,7 +39,11 @@ surface coverage on a 160×90 target grid. Only scan geometry determines
 visibility. Omit scans with no visible target surface unless the target has
 no known surface. Split slots evenly, live first with the odd slot, and pass
 unused slots across. Only a sensor with no selected window is `over_limit`.
-Decode selected JPEG originals one at a time. Smaller sources are upsampled.
+Read up to 12 previews at once during capture. The native CPU rasterizer
+uses depth alone for visibility. Skip a window only when even its entire
+frustum cannot win. Decode selected JPEG originals one at a time. Smaller
+sources are upsampled. When all live windows fit their guaranteed half,
+depth can overlap reading after the privacy check covers all possible sources.
 
 `DrawBundle.save` and `.load` replay private JSON and numeric NPZ data. Record
 one exposure gain (1) and depth scale per photo. Use measured depth, filling
@@ -96,6 +100,15 @@ reservation. Unknown Atlas billing, lost authorized jobs, paid WorldVerse
 timeouts or provider errors and cancellation after authorization retain it.
 A cancelled lease cannot finish.
 
+Preparation has a four-minute budget including depth startup. Reading has two minutes. Selection and
+photo assembly each get 90 seconds. From creation, queued jobs expire after
+120 seconds with `unavailable` and unprepared jobs after five minutes with
+`timeout`, both at zero cost. Drawing keeps the original deadline.
+The worker reports `step` and elapsed `stepSeconds` on step changes and
+heartbeats. Failed jobs retain `failedStage` alongside the usual failed
+status and stage. Old workers can omit diagnostics. A new worker retries
+a refused report against an older API with just the lease.
+
 ## Atlas privacy
 
 By default, every sensor supplying a photo, depth geometry or the target
@@ -149,6 +162,11 @@ Leave the additive table in place to retain history. Downgrading past 0075
 drops it and requires a backup first.
 
 ## Offline proof
+
+Run `heavy uv run python -m sim.draw_bench --cpu-limit 4` in `tools/live`.
+Add `--no-mesh` for 1,400 TSDF chunks. The benchmark includes a simulated
+capture wait and preview latency. It stubs remote depth, times WorldVerse
+up to the remote call and checks its one-second CPU budget separately.
 
 From `tools/live`, run `heavy uv run python -m sim.draw OUTPUT_DIRECTORY`.
 Each of 0, 1, 3 and 8 simulated live sensors gets a case with a replay bundle,

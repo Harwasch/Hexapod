@@ -96,6 +96,7 @@ _EXCEPTION = re.compile(
     r"(?:Error|Exception|Exit|Interrupt|Timeout|TimeoutError|Expired))(?::|$)"
 )
 _EVENT_FIELDS = {
+    "draw_step": {"worker", "scene", "step", "ms", "ok"},
     "room_joined": {"worker", "scene", "path"},
     "room_join_failed": {"worker", "scene", "stage", "reason"},
     "gpu_budget": {"state"},
@@ -190,6 +191,12 @@ def spawn(name: str, url: str, folder: Path) -> subprocess.Popen:
             stdout=subprocess.PIPE,
             stderr=err,
         )
+    if name != "draw" and hasattr(os, "setpriority"):
+        # The supervisor already has relay threads, so avoid preexec_fn.
+        try:
+            os.setpriority(os.PRIO_PROCESS, child.pid, 10)
+        except OSError:
+            pass
     if child.stdout is not None:
         Thread(target=relay, args=(child.stdout, path), daemon=True).start()
     return child

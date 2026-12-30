@@ -8513,6 +8513,24 @@
             ],
             "title": "Errorcode"
           },
+          "failedStage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "queued",
+                  "collecting",
+                  "preparing",
+                  "drawing",
+                  "saving"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failedstage"
+          },
           "finishedAt": {
             "anyOf": [
               {
@@ -8681,6 +8699,55 @@
             "title": "Status",
             "type": "string"
           },
+          "step": {
+            "anyOf": [
+              {
+                "enum": [
+                  "capture",
+                  "read_scan",
+                  "choose_photos",
+                  "live_depth",
+                  "scan_photos",
+                  "authorize",
+                  "model",
+                  "finish"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step"
+          },
+          "stepSeconds": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "maximum": 3600.0,
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                "propertyNames": {
+                  "enum": [
+                    "capture",
+                    "read_scan",
+                    "choose_photos",
+                    "live_depth",
+                    "scan_photos",
+                    "authorize",
+                    "model",
+                    "finish"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stepseconds"
+          },
           "unconfirmedAssets": {
             "default": 0,
             "minimum": 0.0,
@@ -8721,6 +8788,55 @@
             "format": "uuid",
             "title": "Lease",
             "type": "string"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "enum": [
+                  "capture",
+                  "read_scan",
+                  "choose_photos",
+                  "live_depth",
+                  "scan_photos",
+                  "authorize",
+                  "model",
+                  "finish"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step"
+          },
+          "stepSeconds": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "maximum": 3600.0,
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                "propertyNames": {
+                  "enum": [
+                    "capture",
+                    "read_scan",
+                    "choose_photos",
+                    "live_depth",
+                    "scan_photos",
+                    "authorize",
+                    "model",
+                    "finish"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stepseconds"
           }
         },
         "required": [
