@@ -162,6 +162,8 @@ def baseline(db: Session, place: UUID, sid: UUID | None = None) -> list[View]:
         # match with them registered later revisits to the wrong origin.
         stmt = stmt.where(func.split_part(Element.id, ":", 2).not_in(unregistered(place)))
     if sid:
+        if sid in db.scalars(deleted_sensors(place)):
+            return []
         stmt = stmt.where(Element.id.startswith(f"kf:{sid}:"))
     views = []
     # Retain the founding sweep to constrain cumulative drift. Revisit

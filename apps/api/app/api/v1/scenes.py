@@ -87,6 +87,7 @@ from app.services.scene_history import (
     publisher,
     visible_elements,
     visible_events,
+    visible_revision,
 )
 
 logger = logging.getLogger(__name__)
@@ -556,10 +557,9 @@ def active_scenes(
     stmt = (
         select(Sensor.scene_id)
         .join(Scene, Scene.id == Sensor.scene_id)
-        .outerjoin(SceneScan, SceneScan.sensor_id == Sensor.id)
         .where(
             Scene.deleted_at.is_(None),
-            SceneScan.deleted_at.is_(None),
+            Sensor.id.not_in(deleted_sensors()),
             ~Sensor.retired,
             tuple_(Sensor.scene_id, Sensor.id).in_(present),
         )
@@ -785,10 +785,14 @@ def events(
 
 @router.get("/{scene_id}/versions", dependencies=viewer)
 def versions(
-    scene_id: UUID, db: DbSession, as_believed_at: AwareDatetime | None = None
+    scene_id: UUID, db: SnapshotReader, as_believed_at: AwareDatetime | None = None
 ) -> list[s.RevisionRead]:
     scene(db, scene_id)
-    stmt = select(Revision).where(Revision.scene_id == scene_id).order_by(Revision.version)
+    stmt = (
+        select(Revision)
+        .where(Revision.scene_id == scene_id, visible_revision(db, scene_id))
+        .order_by(Revision.version)
+    )
     if as_believed_at:
         stmt = stmt.where(Revision.created_at <= as_believed_at)
     return [s.RevisionRead.model_validate(row) for row in db.scalars(stmt)]
@@ -1611,7 +1615,7 @@ def improve_scan(
 @router.get("/{scene_id}/activity", dependencies=viewer)
 def scene_activity(
     scene_id: UUID,
-    db: DbSession,
+    db: SnapshotReader,
     start: Annotated[AwareDatetime | None, Query(alias="from")] = None,
     end: Annotated[AwareDatetime | None, Query(alias="to")] = None,
 ) -> s.Activity:

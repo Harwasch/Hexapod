@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.models.scene import Revision
 from app.schemas import scene as s
 from app.services import presence
+from app.services.scene_history import visible_revision
 
 GAP = timedelta(seconds=5)
 MAX_SPANS = 5000
@@ -23,7 +24,7 @@ MAX_SPANS = 5000
 def activity(
     db: Session, scene_id: UUID, start: datetime | None, end: datetime | None
 ) -> s.Activity:
-    window = [Revision.scene_id == scene_id]
+    window = [Revision.scene_id == scene_id, visible_revision(db, scene_id)]
     if start is not None:
         window.append(Revision.effective_at >= start)
     if end is not None:

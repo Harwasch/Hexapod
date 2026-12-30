@@ -222,7 +222,9 @@ def add_browser_recording(
     """Somewhere to upload one recording. Its build starts when the files have landed."""
     response.headers["Cache-Control"] = "no-store"
     place = scene(db, scene_id)
-    sensor = db.get(Sensor, sensor_id)
+    sensor = db.scalar(
+        select(Sensor).where(Sensor.id == sensor_id, Sensor.id.not_in(deleted_sensors(scene_id)))
+    )
     if sensor is None or sensor.scene_id != scene_id or sensor.kind != KIND or sensor.retired:
         raise NotFoundError("browser camera", sensor_id)
     guest_scans.admit_recording(db, place)

@@ -23,6 +23,7 @@ from app.schemas.scene import Grant
 from app.services import live_wake, place_pairing
 from app.services.errors import ConflictError, UnauthorizedError
 from app.services.ratelimit import RateLimited, client_key
+from app.services.scene_history import deleted_sensors
 
 router = APIRouter(tags=["scenes"])
 CODE_SECONDS = 180
@@ -315,7 +316,12 @@ def roster(db: DbSession, sid: UUID) -> list[Sensor]:
     return list(
         db.scalars(
             select(Sensor)
-            .where(Sensor.scene_id == sid, Sensor.bridge_slot.is_not(None), ~Sensor.retired)
+            .where(
+                Sensor.scene_id == sid,
+                Sensor.bridge_slot.is_not(None),
+                ~Sensor.retired,
+                Sensor.id.not_in(deleted_sensors(sid)),
+            )
             .order_by(Sensor.bridge_slot)
         )
     )
