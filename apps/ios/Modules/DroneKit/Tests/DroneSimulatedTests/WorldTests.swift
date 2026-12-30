@@ -25,7 +25,7 @@ import Testing
   }
   let w = SimulatedWorld()
   let spin = w.spinScan(range: 3)
-  #expect(spin.keyframes.count == 24)
+  #expect(spin.keyframes.count == 26)
   #expect(spin.triangles.count > 3000)
   #expect(spin.triangles.allSatisfy { $0 < spin.vertices.count })
   let frame = spin.keyframes[0]

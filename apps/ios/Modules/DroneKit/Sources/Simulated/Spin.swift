@@ -10,8 +10,8 @@ extension SimulatedWorld {
     let lens = Self.lens
     let w = 96
     let h = 54
-    for tilt in [0.0, -0.86, 0.86] {
-      for i in 0..<8 {
+    for tilt in [0.0, -0.86, 0.86, -Double.pi / 2, Double.pi / 2] {
+      for i in 0..<(abs(tilt) > 1 ? 1 : 8) {
         let yaw = Double(i) * Double.pi / 4
         let pose = Self.pose(at: V(0.10 * sin(yaw), 1.38, -0.10 * cos(yaw)), yaw: yaw, pitch: tilt)
         let cam = Camera(pose)
