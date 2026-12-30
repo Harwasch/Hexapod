@@ -461,6 +461,7 @@ public struct FlightGuardCore: Sendable {
 struct Touchdown: Sendable {
   private var last: Telemetry?
   private var since: Double?
+  private var lastGround = -Double.infinity
   private var count = 0
   private var earliest = -Double.infinity
   private(set) var confirmed = false
@@ -468,22 +469,26 @@ struct Touchdown: Sendable {
   mutating func observe(_ t: Telemetry) -> Bool {
     guard t.receivedAt.isFinite else { return false }
     if let last, !t.newer(than: last) { return confirmed && t == last }
-    if let last, !(0...0.5).contains(t.receivedAt - last.receivedAt) {
-      since = nil
-      count = 0
-    }
     last = t
-    confirmed = false
     guard t.flight == .grounded, t.motorsOn == false, abs(t.height ?? .infinity) <= 0.1,
       (t.velocity?.length ?? .infinity) <= 0.1 else {
+      confirmed = false
       since = nil
+      lastGround = -.infinity
       count = 0
       if let h = t.height, h.isFinite, h > 0.1 {
         earliest = max(earliest, t.receivedAt + (h - 0.1) / 2)
       }
       return false
     }
-    since = since ?? t.receivedAt
+    // A later FC sequence may have arrived earlier and waited in the receive window.
+    // Consistent backfill neither contributes a sample nor erases independent evidence.
+    if t.receivedAt <= lastGround { return confirmed }
+    if t.receivedAt - lastGround > 0.5 {
+      since = t.receivedAt
+      count = 0
+    }
+    lastGround = t.receivedAt
     count += 1
     confirmed = count >= 3 && t.receivedAt - (since ?? t.receivedAt) >= 0.5 && t.receivedAt >= earliest
     return confirmed

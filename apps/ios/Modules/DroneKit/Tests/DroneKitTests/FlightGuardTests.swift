@@ -465,3 +465,26 @@ struct Fixture {
   f.telemetry.confirmationRequestedAt = 4
   #expect(f.step(3).action == .confirmLanding)
 }
+
+@Test func reorderedTouchdownDoesNotRefreshOrEraseGroundEvidence() {
+  var proof = Touchdown()
+  var t = Telemetry(receivedAt: 1, flight: .grounded, motorsOn: false, height: 0, velocity: .zero)
+  func observe(_ time: Double) -> Bool {
+    t.sourceOrder = (t.sourceOrder ?? 0) + 1
+    t.receivedAt = time
+    return proof.observe(t)
+  }
+  #expect(!observe(1))
+  #expect(!observe(1.3))
+  #expect(!observe(1.2))
+  #expect(observe(1.5))
+  #expect(observe(1.45))
+  t.motorsOn = true
+  #expect(!observe(1.4))
+  t.motorsOn = false
+  #expect(!observe(1.6))
+  #expect(!observe(1.7))
+  #expect(!observe(2.25))
+  #expect(!observe(2.5))
+  #expect(observe(2.75))
+}
