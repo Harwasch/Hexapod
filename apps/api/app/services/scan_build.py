@@ -40,7 +40,8 @@ from app.services.errors import (
     NotFoundError,
     UnauthorizedError,
 )
-from app.services.scene_history import visible_elements
+from app.services.place_transfer import MESH_CLASS, MESH_LAYER
+from app.services.scene_history import publisher, visible_elements
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,8 @@ MESH_RECIPE = "photo-mesh"
 #: A walked scan streams a photo about every 1 to 3 s (52 s: 17, 87 s: 28, 104 s: 80). Two
 #: whose depth reached the live builder late kept one each in 43 and 86 s.
 PHOTO_EVERY_S = 8.0
+#: In a build's mesh step: why its final model was held back and the one shown stayed.
+KEPT_FIRST = "keptFirst"
 
 
 def authorize(head: Scene, *, phone: bool) -> None:
@@ -273,23 +276,48 @@ def lacks_photos(db: Session, scan: SceneScan) -> bool:
 
 
 def path_corrected(db: Session, capture_id: UUID) -> bool:
-    """Whether the newest build stands on a corrected phone path (tools/pipeline
-    true_path.py), so that the live photos stand on another path than the finished model.
+    """Whether the model this scan shows stands on a corrected phone path (tools/pipeline
+    true_path.py), so that the live photos stand on another one. Nothing shown: the newest
+    build's.
 
-    The first step corrects it and the camera step may refuse that: the last word counts.
+    A build's first step corrects the path, and its camera step may refuse that. The first
+    model is made from the first step's cameras, the final one from the camera step's.
     """
-    said = False
-    for metrics in db.scalars(
-        select(JobStep.metrics)
+    shown = _shown_build(db, capture_id)
+    steps = db.scalars(
+        select(JobStep)
         .join(Job, Job.id == JobStep.job_id)
-        .where(Job.capture_id == capture_id, JobStep.metrics.has_key("truePath"))
-        .order_by(Job.created_at, JobStep.ordinal)
+        .where(Job.capture_id == capture_id if shown is None else Job.id == shown)
+        .order_by(Job.created_at.desc(), Job.id, JobStep.ordinal)
+    ).all()
+    said = [step for step in steps if "truePath" in step.metrics]
+    if not said:
+        return False
+    build = [step for step in said if step.job_id == said[0].job_id]
+    first = any(KEPT_FIRST in step.metrics for step in steps if step.job_id == said[0].job_id)
+    try:
+        return json.loads(build[0 if first else -1].metrics["truePath"])["corrected"] is True
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _shown_build(db: Session, capture_id: UUID) -> UUID | None:
+    scan = live_build.scan_of(db, capture_id)
+    if scan is None or scan.sensor_id is None:
+        return None
+    now = utcnow()
+    for element in visible_elements(
+        db,
+        scan.scene_id,
+        now,
+        now,
+        include_unregistered=True,
+        layer=MESH_LAYER,
+        class_name=MESH_CLASS,
     ):
-        try:
-            said = json.loads(metrics["truePath"])["corrected"] is True
-        except (KeyError, TypeError, ValueError):
-            said = False
-    return said
+        if publisher(element.id) == str(scan.sensor_id) and ":focus:" not in element.id:
+            return UUID(element.evidence_refs[2])
+    return None
 
 
 def needs_photos(db: Session, scan: SceneScan) -> bool:

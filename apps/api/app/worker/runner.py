@@ -1010,6 +1010,8 @@ class JobSupervisor:
             if not self._still_ours(db, job):
                 return "lost"
             kept = mesh_publish.lost_too_much(db, job.capture_id, job.id)
+            if kept is not None:
+                mesh_publish.hold_back(db, job.id, kept)
             try:
                 summary = (
                     {"kept": kept}

@@ -35,6 +35,7 @@ from app.services import blob_store, live_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.place_transfer import MESH_CLASS, MESH_LAYER, preview_url
 from app.services.relocalize import matrix
+from app.services.scan_build import KEPT_FIRST
 from app.services.scene_history import publisher, visible_elements
 from app.worker.photo import _bounds
 
@@ -129,6 +130,13 @@ def lost_too_much(db: Session, capture_id: UUID, job_id: UUID) -> str | None:
         if shown is not None and new < KEPT * shown:
             return f"it covers {new:.0%} of the LiDAR, the model shown {shown:.0%}"
     return None
+
+
+def hold_back(db: Session, job_id: UUID, why: str) -> None:
+    """Note in the build that its final model never showed: its first one stays."""
+    step = db.scalar(select(JobStep).where(JobStep.job_id == job_id, JobStep.stage_id == "mesh"))
+    if step is not None:
+        step.metrics = {**step.metrics, KEPT_FIRST: why}
 
 
 def _covered(db: Session, job_id: UUID, stage: str) -> float | None:
