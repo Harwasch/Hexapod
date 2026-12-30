@@ -36,7 +36,12 @@ public actor DroneTracker: DroneTracking {
   private var launchHeight = 0.0
   private var gimbalRange = 0.0...0.0
 
-  public init() {}
+  private let cameraOffset: SIMD3<Double>
+
+  /// Vector from airframe centre to optical centre, in metres, in the
+  /// tilting camera frame (right, up, back). Zero preserves coincident
+  /// centres for unmounted recordings. Use a measured offset for flight.
+  public init(cameraOffset: SIMD3<Double> = .zero) { self.cameraOffset = cameraOffset }
 
   public func begin(scan: SpinScan, profile: DroneProfile) throws {
     engine = nil
@@ -44,7 +49,8 @@ public actor DroneTracker: DroneTracking {
     acquired = false
     lastTime = -.infinity
     calibrated = profile.lens.calibrated
-    guard scan.launch.checked != nil, !scan.keyframes.isEmpty, scan.keyframes.count <= 512
+    guard (cameraOffset * cameraOffset).sum() <= 1, scan.launch.checked != nil,
+      !scan.keyframes.isEmpty, scan.keyframes.count <= 512
     else { throw DroneFailure.refused("Invalid spin scan") }
     launchHeight = scan.launch.position.y
     gimbalRange = profile.gimbalRange
@@ -78,7 +84,9 @@ public actor DroneTracker: DroneTracking {
     }
     lastTime = t
     var prior = DTPrior(
-      velocity: DTVec(x: .nan, y: .nan, z: .nan), altitude: .nan, pitch: .nan, gimbal: .nan)
+      velocity: DTVec(x: .nan, y: .nan, z: .nan),
+      offset: DTVec(x: cameraOffset.x, y: cameraOffset.y, z: cameraOffset.z), altitude: .nan,
+      pitch: .nan, gimbal: .nan)
     if let info = telemetry, abs(info.receivedAt - t) <= 0.15 {
       if let v = info.velocity, (v * v).sum() <= 9 {
         prior.velocity = DTVec(x: v.x, y: v.y, z: v.z)
@@ -100,7 +108,7 @@ public actor DroneTracker: DroneTracking {
       return failure
     }
     let b = fit.body
-    let body = Pose(position: camera.position, rotation: [b.x, b.y, b.z, b.w])
+    let body = Pose(position: [b.p.x, b.p.y, b.p.z], rotation: [b.x, b.y, b.z, b.w])
     let v = fit.velocity
     let velocity: SIMD3<Double>? = fit.hasVelocity == 0 ? nil : [v.x, v.y, v.z]
     let confidence = calibrated && frame.lens.calibrated ? fit.confidence : 0

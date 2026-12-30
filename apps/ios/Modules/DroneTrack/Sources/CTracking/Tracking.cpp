@@ -7,7 +7,7 @@ struct DTState {
   Window window;
   std::optional<Observation> last;
   std::vector<uint8_t> previous;
-  V velocity{};
+  V velocity{}, cameraVelocity{};
   Rotation turn{};
   double interval = 0, drift = 0, retention = 1, spinError = 0;
 };
@@ -17,7 +17,7 @@ void dt_free(DTState *s) { delete s; }
 void dt_reset(DTState *s) {
   s->last.reset();
   s->window = {};
-  s->velocity = {};
+  s->velocity = s->cameraVelocity = {};
   s->turn = {};
   s->interval = 0;
   s->drift = 0;
@@ -117,7 +117,7 @@ Fit update(DTState &s, const Image &frame, double time, double &error) {
     auto &last = *s.last;
     double dt = time - last.time;
     Pose seed = last.pose;
-    seed.p = seed.p + s.velocity * dt;
+    seed.p = seed.p + s.cameraVelocity * dt;
     if (s.interval > 0)
       seed.q = seed.q * Rotation{s.turn.v * std::min(1.5, dt / s.interval), s.turn.w};
     auto m = follow(last.image, last.pose, last.points, frame, seed, s.interval > 0 ? 4 : 20, 0.78);
@@ -181,6 +181,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   // Gimbal is a rotation about body right, never the drone's own yaw.
   // Accept only if undoing it leaves a plausible upright airframe.
   Pose body = fit.pose;
+  V arm = fit.pose.q * flip(prior.offset);
   bool pitchValid = false;
   if (std::isfinite(prior.gimbal)) {
     double a = -0.5 * prior.gimbal;
@@ -195,7 +196,8 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   if (s->last) {
     auto &prev = *s->last;
     double dt = time - prev.time;
-    V delta = fit.pose.p - prev.pose.p;
+    V swing = arm - prev.pose.q * flip(prior.offset);
+    V delta = fit.pose.p - prev.pose.p - swing;
     Rotation turn = prev.pose.q.inverse() * fit.pose.q;
     if (norm(delta) > 0.06 + 2 * dt || norm(turn.v) > 0.05 + 1.6 * dt) {
       dt_reset(s);
@@ -207,13 +209,14 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     V visual = delta * (1 / dt);
     // Gate against the visual solution first. Even a plausible bad packet
     // can move the vertical estimate by at most 4 mm.
-    double altitude = -prior.altitude - fit.pose.p.y;
+    double altitude = -prior.altitude - (fit.pose.p.y - arm.y);
     if (std::abs(altitude) < 0.1)
       fit.pose.p.y += 0.04 * altitude;
     V speed = body.q * flip(prior.velocity);
     if (norm(speed - visual) < 0.6)
       visual = visual * 0.8 + speed * 0.2;
     s->velocity = s->interval > 0 ? s->velocity * 0.35 + visual * 0.65 : visual;
+    s->cameraVelocity = s->velocity + swing * (1 / dt);
     s->interval = dt;
   }
   // Directional high-frequency content catches one-axis smear. The
@@ -241,7 +244,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   error = 0.008 + geometry + s->drift + 0.025 * (1 - quality);
   double confidence = std::min({0.96, fit.count() / 50., fit.cells / 8., 0.05 / error});
   confidence *= quality;
-  body.p = fit.pose.p;
+  body.p = fit.pose.p - arm;
   if (!pitchValid && (body.q * V{0, 1, 0}).y < 0.86)
     confidence = 0;
   int count = fit.count();

@@ -19,6 +19,7 @@ typedef struct {
 } DTLens;
 typedef struct {
   DTVec velocity;
+  DTVec offset;
   double altitude, pitch, gimbal;
 } DTPrior;
 typedef struct {

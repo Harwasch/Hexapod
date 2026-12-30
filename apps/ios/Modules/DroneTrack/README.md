@@ -1,8 +1,10 @@
 # DroneTrack
 
 Use one `DroneTracker` actor per flight. Its only runtime dependency is DroneKit.
-The camera and centre of the airframe are assumed coincident. The gimbal rotates
-around body right. Verify both on the bench before interpreting a body pose.
+The camera rotates about body right. `DroneTracker(cameraOffset: [0, 0, -0.09])`
+models a lens 9 cm forward, rotating with the gimbal around the body centre.
+The default is zero for coincident centres. Measure the mount before flight.
+A separate fixed body-to-pivot translation is not modelled.
 
 ```swift
 import DroneKit
