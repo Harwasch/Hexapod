@@ -33,7 +33,7 @@ OFF_PLANE = 0.005
 #: How far each area also reads past its own box, in metres, so both sides of a border are
 #: built from the same points, and how far its surface reaches over the border: two sheets
 #: that differ by a millimetre then show no hairline between them.
-MARGIN_M, LAP_M = 0.3, 0.002
+MARGIN_M, LAP_M = 0.15, 0.002
 #: Where a box has no neighbour it ends this far from the scan, past anything a photo sees.
 BEYOND_M = 1000.0
 #: Side of the cells that measure how much surface an area has.
