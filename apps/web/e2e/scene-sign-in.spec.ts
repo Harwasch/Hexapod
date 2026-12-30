@@ -150,6 +150,10 @@ test("a new customer signs in by code, confirms their age, and stays signed in",
 }) => {
   const world = await open(page);
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  await button(page, "Account").tap();
+  for (const name of ["Report", "Privacy", "Terms"])
+    await expect(page.getByRole("link", { name })).toBeVisible();
+  await button(page, "Account").tap();
   await fits(page, "sign-in");
   await page.getByLabel("Email").fill(EMAIL);
   await button(page, "Email me a code").tap();

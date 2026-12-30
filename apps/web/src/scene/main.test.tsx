@@ -37,6 +37,7 @@ function setup(hash = "") {
       projection: vi.fn(),
       axis: () => undefined,
       face: vi.fn(),
+      liveSurface: () => [],
       watchFrame: () => () => undefined,
       watchScale: () => () => undefined,
       scale: () => null,
@@ -104,6 +105,27 @@ test("the index sorts by instant and marks only active and simulated scenes", as
   expect(cards[1]).toHaveTextContent("Hall");
   expect(screen.getAllByText("Live")).toHaveLength(1);
   expect(join).not.toHaveBeenCalled();
+});
+
+test("Places dates the latest scan and keeps policy links in the account frame", async () => {
+  const request = setup();
+  const stoppedAt = new Date().toISOString();
+  request.mockImplementation((url) =>
+    json(
+      url.endsWith("/scenes")
+        ? [{ ...scene, stoppedAt, scanId: "new", updatedAt: scene.createdAt }]
+        : [],
+    ),
+  );
+  render(<App />);
+  const card = await screen.findByRole("link", { name: /Studio/ });
+  expect(card.querySelector("time")).toHaveTextContent("Today");
+  expect(card.querySelector("time")).toHaveAttribute("datetime", stoppedAt);
+  fireEvent.click(screen.getByRole("button", { name: "Options for Studio" }));
+  expect(screen.queryByRole("link", { name: "Privacy" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Account" }));
+  for (const name of ["Report", "Privacy", "Terms"])
+    expect(screen.getByRole("link", { name })).toBeVisible();
 });
 
 test("only visible cards poll for presence and a hidden tab resumes immediately", async () => {
@@ -249,6 +271,11 @@ test("the Places link goes back without reloading and releases the room", async 
   expect(dispose).not.toHaveBeenCalled();
   expect(await within(await screen.findByRole("list")).findByText(scene.name)).toBeVisible();
   await waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole("button", { name: "Account" }));
+  expect(screen.getByRole("link", { name: "Report" })).toHaveAttribute(
+    "href",
+    expect.stringContaining("/report?place=one"),
+  );
 });
 
 test("an empty index never starts a room", async () => {

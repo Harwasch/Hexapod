@@ -210,6 +210,13 @@ test("live: the handle is live and the line ends at Live", async ({ page }) => {
   await expect(page.locator(".return-place")).toHaveText("Live");
   await expect(page.locator(".scan-status")).toHaveCount(0);
   await shot(page, "line-live");
+  await page.getByRole("slider", { name: "Time", exact: true }).press("Home");
+  const now = page.getByRole("button", { name: "Now", exact: true });
+  await expect(now).toHaveText("Live");
+  await expect(now.locator("i")).toHaveCount(0);
+  await expect(now).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await now.click();
+  await expect(page.locator(".knob.live")).toBeVisible();
 });
 
 test("the strip owns Live and a single day is named once", async ({ page }) => {

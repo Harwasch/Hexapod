@@ -22,11 +22,21 @@ export interface Room {
 }
 
 export interface Surface {
-  position: ArrayLike<number>;
+  position: ArrayLike<number> | T.BufferAttribute | T.InterleavedBufferAttribute;
   index?: ArrayLike<number> | null;
   matrix?: T.Matrix4;
 }
 
+// Published meshes may pack quantized positions and UVs in a shared buffer.
+// Read only the vertices needed, in metres, without unpacking the whole mesh.
+export function vertexCount({ position }: Surface) {
+  return "count" in position ? position.count : position.length / 3;
+}
+export function worldVertex({ position, matrix }: Surface, index: number, out: T.Vector3) {
+  if ("getX" in position) out.fromBufferAttribute(position, index);
+  else out.fromArray(position, index * 3);
+  return matrix ? out.applyMatrix4(matrix) : out;
+}
 const BIN = 0.05;
 /** Least area, m², for a floor, ceiling or wall plane. */
 const PLANE_AREA = 0.5;
@@ -71,14 +81,12 @@ function triangles(surfaces: Surface[]) {
   const out: Triangle[] = [];
   const corners = [new T.Vector3(), new T.Vector3(), new T.Vector3()] as const;
   const [a, b, c] = corners;
-  const count = (s: Surface) => Math.floor((s.index?.length ?? s.position.length / 3) / 3);
+  const count = (s: Surface) => Math.floor((s.index?.length ?? vertexCount(s)) / 3);
   const stride = Math.max(1, Math.ceil(surfaces.reduce((n, s) => n + count(s), 0) / TRIANGLES));
   for (const s of surfaces) {
     for (let t = 0; t < count(s); t += stride) {
       corners.forEach((v, j) => {
-        const k = 3 * (s.index ? (s.index[3 * t + j] ?? 0) : 3 * t + j);
-        v.set(s.position[k] ?? 0, s.position[k + 1] ?? 0, s.position[k + 2] ?? 0);
-        if (s.matrix) v.applyMatrix4(s.matrix);
+        worldVertex(s, s.index?.[3 * t + j] ?? 3 * t + j, v);
       });
       const n = new T.Vector3().crossVectors(b.clone().sub(a), c.clone().sub(a));
       const area = n.length() / 2;

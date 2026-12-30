@@ -4,6 +4,7 @@ import { ArrowLeft, ScanLine, WifiOff } from "lucide-react";
 import type { ReactNode } from "react";
 import { useSettings } from "@/state/settings";
 import { ageNeeded, customerToken, linkOffered, restore, resumeBridge } from "./account";
+import { AccountFrame } from "./AccountFrame";
 import { AccountMenu } from "./AccountMenu";
 import { accountHeaders, failure, setPlaceKey, type Failure } from "./api";
 import { forgetGuest, guestOf } from "./guest";
@@ -23,7 +24,7 @@ import { startErrorReporting } from "@/lib/errorReport";
 resumeBridge();
 startErrorReporting();
 
-function PlacesHeader({ children }: { children?: ReactNode }) {
+function PlacesHeader({ children, place }: { children?: ReactNode; place: string }) {
   return (
     <header className="product-bar" data-testid="product-bar">
       <a href="scene.html">
@@ -39,7 +40,11 @@ function PlacesHeader({ children }: { children?: ReactNode }) {
         </svg>
         Teloverse
       </a>
-      {children}
+      <AccountFrame
+        place={place.length ? place : (history.state as { place?: string } | null)?.place}
+      >
+        {children}
+      </AccountFrame>
     </header>
   );
 }
@@ -118,7 +123,7 @@ function Route({ id, retry, requestId }: { id: string; retry: () => void; reques
   if (id && !gl)
     return (
       <div className="scene-browser">
-        <PlacesHeader />
+        <PlacesHeader place={id} />
         <No3D />
       </div>
     );
@@ -137,7 +142,7 @@ function Route({ id, retry, requestId }: { id: string; retry: () => void; reques
 
   return (
     <div className="scene-browser">
-      <PlacesHeader>
+      <PlacesHeader place={id}>
         {!id && error !== "token" && (
           <AccountMenu signIn={() => setError("token")} changed={retry} />
         )}

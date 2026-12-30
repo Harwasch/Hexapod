@@ -30,21 +30,21 @@ The pictures do not imply access to live site data. The page shows no estimated 
 
 The `step-3/` series adds a closer look at the ruler at each size. The Office pictures use the prototype's torn model, locally unpacked with its material colours. Office has only one model in the fixture. Its two views show the same geometry. The living room has different dated models. Its cameras have live pictures and no recording at the earlier date.
 
-Activity counts each visible event once at its start. Recording spans have separate rows. Drag Activity to zoom to an interval, the ruler to seek and the other rows to pan. Use the wheel or pinch to zoom. Double tap or choose Fit to see the whole period. Rows controls visibility and order. Events lists individual jumps. On a phone the time controls are in the open timeline's menu. The place menu nests Keep improving under Improve and shows Centre after the view moves.
+Activity counts each visible event once at its start. Recording spans have separate rows. Drag Activity to zoom to an interval, the ruler to seek and the other rows to pan. Use the wheel or pinch to zoom. Double tap or choose Fit to see the whole period. Rows controls visibility and order. Events lists individual jumps. On a phone the time controls are in the open timeline's menu. The place menu nests Keep improving under Improve and shows Centre after the view moves. Report, Privacy and Terms are in the account menu on Places and in the guest view. Returning via Places keeps the place selected for Report.
 
 The scope check above was repeated for the timeline. Neither the 33 globe specs nor the seven worlds specs import the changed code. The unchanged pages have no dependency on the timeline, room, guest or capture styles or scripts.
 
 ## After a scan
 
-The nine pictures in `after-scan/` show a simulated walk in the same room. The test supplied the poses, the upload acknowledgements and the stages. The browser shows the part of the path confirmed so far during upload. The next stages have the uploaded path and their own frame counts. The frames indicate the share reported for the stage. The service does not identify the individual photos it processed. There is no fill between readings. An unknown fraction has no meter or lit frames.
+The pictures in `after-scan/` show a simulated walk in the same room. The test supplied the poses, the upload acknowledgements and the stages. The browser shows the part of the path confirmed so far during upload. The next stages have the uploaded path and their own frame counts. The frames indicate the share reported for the stage. The service does not identify the individual photos it processed. There is no fill between readings. An unknown fraction has no meter or lit frames.
 
-Scan more uses the existing phone and camera dialog in a place. After a browser scan, the owner can open the scan or scan more in the same place. A visitor keeps the save and sign-in flow and can start again. The place menu and its Expert group share Improve. Keep improving is there throughout. Improve an area needs a ready build, a price and a duration.
+Scan more takes the Scan button’s place and uses the existing phone and camera dialog. The status appears above Activity on phones and beside the place name on larger screens. After a browser scan, the owner can open the scan or scan more in the same place. A visitor keeps the save and sign-in flow and can start again. The place menu and its Expert group share Improve. Keep improving is there throughout. Improve an area needs a ready build, a price and a duration.
 
 The second import check found the same entry and spec boundaries. No additional route, room model or fixture ships with the website.
 
 ## Expert
 
-The `step-5/` pictures show the dock, the phone sheet, the Office scan, Measure, Compare, Camera, Scan and Improve. The phone picture of an unaligned scan uses the release test's triangles. The date buttons switch between the scans. Line up opens the existing move and turn controls.
+The `step-5/` pictures show the dock, the phone sheet, the Office scan, Measure, Compare, Camera, Scan and Improve. Scan lists its available actions by name. Camera rows open the camera and show its connection state or last sighting. The phone picture of an unaligned scan uses the release test's triangles. The date buttons switch between the scans. Line up opens the existing move and turn controls.
 
 Measure picks visible surface triangles. Distance uses the 3D segment, height the vertical difference, and area the polygon's footprint on the floor. The arrow keys move the crosshair on the focused scene. Shift moves a pixel at a time. Enter sets a point. A gap in a torn scan has no measurement.
 

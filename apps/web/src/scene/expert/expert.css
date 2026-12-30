@@ -160,14 +160,36 @@
 .tool-body .prices button {
   gap: 4px;
 }
-.tool-body .scan-options {
-  position: relative;
+.scan-actions form {
+  flex-wrap: wrap;
 }
-.tool-body .scan-options .line-menu {
-  position: static;
-  width: auto;
-  max-height: none;
-  transform: none;
+.scan-actions button svg,
+.tool-body .tool-camera svg,
+.tool-body .all-cameras svg {
+  width: 17px;
+  flex: none;
+}
+.tool-camera span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.tool-camera em {
+  flex: none;
+  color: var(--mute);
+}
+.tool-body .all-cameras {
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  justify-content: center;
+  margin-top: 8px;
+}
+.tool-body .segments[aria-label="Measure"] {
+  margin: 0;
+  width: 100%;
+}
+.tool-body .segments[aria-label="Measure"] button {
+  flex: 1;
 }
 .tool-body em {
   margin-left: auto;

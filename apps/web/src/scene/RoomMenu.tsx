@@ -6,7 +6,6 @@ import { PlaceActions } from "./PlaceMenu";
 export function RoomMenu({
   tools,
   name,
-  place,
   open,
   show,
   close,
@@ -16,7 +15,6 @@ export function RoomMenu({
 }: {
   tools: ReturnType<typeof useRoomTools>;
   name: string;
-  place: string;
   open: boolean;
   show: () => void;
   close: () => void;
@@ -68,9 +66,7 @@ export function RoomMenu({
           </button>
           {improve}
           {children}
-          <hr />
           <PlaceActions
-            place={place}
             onDelete={() => {
               close();
               onDelete();

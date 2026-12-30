@@ -25,6 +25,9 @@ test("Expert shares the stage, alerts and scan history, and keys leave input alo
     await toggle.click();
     await expect(stage).toHaveAttribute("data-" + id + "-visible", String(label === "Real"));
   }
+  await page.keyboard.press("c");
+  await expect(page.locator(".add-device:visible")).toHaveCount(1);
+  await expect(dock.getByRole("button", { name: "Door camera" })).toContainText("Offline");
   await page.keyboard.press("n");
   const rule = dock.getByRole("textbox", { name: "Tell me every time" });
   await rule.fill("Door");
@@ -35,7 +38,11 @@ test("Expert shares the stage, alerts and scan history, and keys leave input alo
   const scan = dock.getByRole("combobox", { name: "Scan date" });
   await scan.selectOption(scans[0]!.id);
   await expect(stage).toHaveAttribute("data-at", String(Date.parse(scans[0]!.stoppedAt)));
-  await expect(dock.getByRole("button", { name: "Scan options" })).toBeVisible();
+  await expect(scan.locator("option:checked")).toHaveText(/, \d\d:\d\d$/);
+  await expect(dock.getByRole("button", { name: "Delete scan" })).toBeVisible();
+  await dock.getByRole("button", { name: "Move scan" }).click();
+  await expect(dock.getByLabel("Destination")).toBeVisible();
+  await dock.getByRole("button", { name: "Cancel" }).click();
   await scan.blur();
   await page.keyboard.press("t");
   await dock.getByRole("button", { name: "Now" }).click();
@@ -68,7 +75,9 @@ test("Expert on a phone grows and shrinks, one section at a time", async ({ page
   await expect(dock.getByRole("switch", { name: "Walls" })).toHaveCount(0);
   await dock.getByRole("button", { name: "Half height" }).click();
   await expect.poll(() => dock.boundingBox()).toEqual(half);
-  await dock.getByRole("button", { name: "Cameras", exact: true }).click();
+  const all = dock.getByRole("button", { name: "Cameras", exact: true });
+  await expect(all).toHaveText("All cameras");
+  await all.click();
   await expect(page.getByRole("dialog", { name: "Cameras" })).toBeVisible();
   await expect(dock).toHaveCount(0);
 });

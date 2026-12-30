@@ -11,12 +11,14 @@ type Scan = NonNullable<Snapshot["scans"]>[number];
 
 /** Move or delete the scan under the handle. */
 export function ScanOptions({
+  inline = false,
   session,
   scan,
   place,
   onMoved,
   onDelete,
 }: {
+  inline?: boolean;
   session: ReturnType<typeof join>;
   scan: Scan;
   place: string;
@@ -28,7 +30,7 @@ export function ScanOptions({
   const [choices, setChoices] = useState<Snapshot["scene"][]>([]);
   const [busy, setBusy] = useState(false);
   const [error, fail] = useState("");
-  const asking = open && moving;
+  const asking = (inline || open) && moving;
   useEffect(() => {
     if (!asking) return;
     const request = new AbortController();
@@ -47,6 +49,7 @@ export function ScanOptions({
     try {
       await session.move(scan.id, destination);
       setOpen(false);
+      setMoving(false);
       onMoved();
     } catch {
       fail("Move failed");
@@ -56,19 +59,21 @@ export function ScanOptions({
   }
   return (
     <div className="scan-options" ref={ref}>
-      <button
-        aria-label="Scan options"
-        aria-expanded={open}
-        onClick={() => {
-          setOpen(!open);
-          setMoving(false);
-          fail("");
-        }}
-      >
-        <MoreHorizontal />
-      </button>
-      {open && (
-        <div className="line-menu">
+      {!inline && (
+        <button
+          aria-label="Scan options"
+          aria-expanded={open}
+          onClick={() => {
+            setOpen(!open);
+            setMoving(false);
+            fail("");
+          }}
+        >
+          <MoreHorizontal />
+        </button>
+      )}
+      {(inline || open) && (
+        <div className={inline ? "scan-actions" : "line-menu"}>
           {moving ? (
             <form
               onSubmit={(event) => {
@@ -83,13 +88,26 @@ export function ScanOptions({
                 </option>
                 {choices.map((row) => (
                   <option value={row.id} key={row.id}>
-                    {row.name} · {day(Date.parse(row.createdAt))} · {row.id.slice(0, 4)}
+                    {row.name} · {day(Date.parse(row.stoppedAt ?? row.updatedAt ?? row.createdAt))}{" "}
+                    · {row.id.slice(0, 4)}
                   </option>
                 ))}
               </select>
               <button className="primary" disabled={busy}>
                 {busy ? "Moving…" : "Move"}
               </button>
+              {inline && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setMoving(false);
+                    fail("");
+                  }}
+                >
+                  Cancel
+                </button>
+              )}
             </form>
           ) : (
             <>

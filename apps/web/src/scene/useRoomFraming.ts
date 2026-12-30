@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { sample } from "./cardFrame";
+import { surfaceFrame, TURN, TILT } from "./surfaceFrame";
 import { eye, framing, type Framing } from "./framing";
 import type { join } from "./room";
 import { modelPrefix, type Element } from "./store";
@@ -55,14 +57,24 @@ export function useRoomFraming(
     };
     const draw = (view: Framing) => {
       last = view;
-      session.view.look(eye(view, 0.55, 0.5), view.target);
+      session.view.look(eye(view, TURN, TILT), view.target, true);
     };
     const fit = (growing = false) => {
       cancel();
-      // The Expert dock can leave a portrait stage even on a wide tablet.
-      if (!mobile && node.clientWidth >= node.clientHeight && !last) return;
-      if (manual.current || node.closest('.room[data-panel="camera"]')) return;
+      if (
+        manual.current ||
+        node.closest('.room:is([data-panel="camera"],[data-panel="draw"],[data-sim="true"])')
+      )
+        return;
       if (growing && session.state.store.getState().review) return;
+      const aspect = node.clientWidth / node.clientHeight;
+      if (!aspect || !Number.isFinite(aspect)) return;
+      if (!mobile) {
+        const measured = surfaceFrame(sample(session.view.liveSurface()), aspect);
+        if (measured) return draw(measured);
+        // Leave the default orbit until the mesh arrives on a landscape screen.
+        if (aspect >= 1 && !last) return;
+      }
       const { elements } = session.state.at(Infinity);
       const view = measure(node, elements);
       if (!view) return;
@@ -93,7 +105,7 @@ export function useRoomFraming(
       session.view.reset();
       fit();
     };
-    const gestures = ["pointerdown", "pointermove", "wheel", "keydown"];
+    const gestures = ["viewchange", "pointerdown", "pointermove", "wheel", "keydown"];
     for (const event of gestures) node.addEventListener(event, takeOver, { passive: true });
     let width = 0,
       height = 0;
@@ -105,9 +117,19 @@ export function useRoomFraming(
     });
     observer.observe(node);
     // Mesh commits can arrive in bursts. Measure at most twice a second.
+    let surface = session.view.liveSurface();
+    const unwatch = session.view.watchFrame(() => {
+      const rows = session.view.liveSurface();
+      if (mobile || manual.current || surface === rows) return;
+      const first = !surface.length;
+      surface = rows;
+      if (!rows.length) return;
+      if (first) fit();
+      else timer ??= window.setTimeout(() => fit(true), 500);
+    });
     const unsubscribe = session.state.store.subscribe((next, prev) => {
       if (
-        (!mobile && node.clientWidth >= node.clientHeight) ||
+        (!mobile && (surface.length > 0 || node.clientWidth >= node.clientHeight)) ||
         manual.current ||
         timer !== undefined ||
         (next.elements === prev.elements && next.asked === prev.asked)
@@ -117,6 +139,7 @@ export function useRoomFraming(
     });
     return () => {
       cancel();
+      unwatch();
       observer.disconnect();
       if (unsubscribe) unsubscribe();
       for (const event of gestures) node.removeEventListener(event, takeOver);

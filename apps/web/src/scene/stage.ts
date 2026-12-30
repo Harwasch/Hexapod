@@ -19,7 +19,7 @@ import { journal } from "./journal";
 import { tiles } from "./layers/tiles";
 import type { Rotation } from "./orientation";
 import { waking } from "./layers/waking";
-import { cutaway as cutawayShader, type Room } from "./cutaway";
+import { cutaway as cutawayShader, type Room, type Surface } from "./cutaway";
 import { orbit, type Navigation } from "./orbit";
 import { drawCamera } from "./draw/camera";
 import { frameBudget } from "./frameBudget";
@@ -175,7 +175,7 @@ export function stage(
     request = requestAnimationFrame((now) => {
       request = 0;
       if (host.dataset.contextLost) return;
-      if (budget.frame(now)) applyRatio();
+      budget.frame(now);
       // Coalesce incoming poses while the last draw is still in flight. In
       // particular, do not queue seconds of stale draws ahead of a Spark sort.
       if (fence) {
@@ -185,6 +185,9 @@ export function stage(
         }
         gl.deleteSync(fence);
       }
+      // Resizing clears the canvas. Keep the last picture until this
+      // frame can replace it, including when returning to full resolution.
+      if (renderer.getPixelRatio() !== budget.ratio) applyRatio();
       const time = at ?? Date.now();
       // The live head is the latest belief, whatever this laptop's clock says.
       // A server clock ahead of ours must not hide fresh photos or chunks.
@@ -277,10 +280,7 @@ export function stage(
         host.dataset.gpuMb = String(Math.round(used / 2 ** 20));
         // Re-evaluate paused layers even if the pixel ratio stayed fixed.
         if (wasOver !== gpuOver()) invalidate();
-        if (budget.rest()) {
-          applyRatio();
-          invalidate();
-        }
+        if (budget.rest()) invalidate();
       }, 250);
       const drawn = Date.now();
       for (const s of queue) {
@@ -352,7 +352,10 @@ export function stage(
     Object.entries(factories).map(([name, factory]) => [name, factory(context)]),
   ) as Record<LayerName, Layer>;
   layersByName.Splat.group.visible = false;
-  const inferRoom = roomBounds();
+  let liveSurface: Surface[] = [];
+  const inferRoom = roomBounds((rows) => {
+    if (!review) liveSurface = rows;
+  });
   function bounds() {
     room = inferRoom(review ?? layersByName);
     floor = room?.floor ?? grid.position.y;
@@ -420,6 +423,7 @@ export function stage(
       return (Object.keys(axes) as Axis[]).find((name) => direction.dot(axes[name]) > 1 - 1e-7);
     },
     face(axis: Axis) {
+      host.dispatchEvent(new Event("viewchange"));
       controls.stop();
       const distance = camera.position.distanceTo(controls.target);
       camera.position.copy(controls.target).addScaledVector(axes[axis], distance);
@@ -437,6 +441,7 @@ export function stage(
       return surface(ray, scene, eye(), new T.Vector2(x * 2 - 1, 1 - y * 2), cut ? room : null);
     },
     project: (point: T.Vector3) => point.clone().project(eye()),
+    liveSurface: () => liveSurface,
     watchFrame(update: () => void) {
       frames.add(update);
       return () => {
@@ -493,9 +498,11 @@ export function stage(
       return [controls.target.x, controls.target.y, controls.target.z];
     },
     /** Put the camera at `eye` looking at `target` (benches and review screenshots). */
-    look(eye: number[], target: number[]) {
+    look(eye: number[], target: number[], home = false) {
+      if (!home) host.dispatchEvent(new Event("viewchange"));
       camera.position.fromArray(eye);
       controls.target.fromArray(target);
+      if (home) controls.saveState();
       controls.update();
       draw.moved();
       invalidate();

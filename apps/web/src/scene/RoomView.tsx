@@ -1,9 +1,20 @@
 import { useCallback, useMemo, useEffect, useRef, useState, type MouseEvent } from "react";
-import { ArrowLeft, Box, Focus, Video, Map, Pencil, Layers } from "lucide-react";
+import {
+  ArrowLeft,
+  Box,
+  Focus,
+  Video,
+  Map,
+  Pencil,
+  Layers,
+  ChevronRight,
+  Grid2X2,
+} from "lucide-react";
 import { join, type Sensor } from "./room";
 import type { LayerName } from "./stage";
 import type { Snapshot } from "./store";
 import { Timeline } from "./timeline/Timeline";
+import { stamp } from "./timeline/times";
 import { tints } from "./timeline/recordings";
 import { isBrowserSession, type Failure } from "./api";
 import { devices } from "./devices";
@@ -39,11 +50,11 @@ type Session = ReturnType<typeof join>;
  * Back to the list in this document, as the browser's Back does: no reload, so the list shows
  * at once from memory. A modified click (new tab, new window) keeps the plain link.
  */
-function toPlaces(event: MouseEvent<HTMLAnchorElement>) {
+function toPlaces(event: MouseEvent<HTMLAnchorElement>, place: string) {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
     return;
   event.preventDefault();
-  history.pushState(null, "", "scene.html");
+  history.pushState({ place }, "", "scene.html");
   window.dispatchEvent(new HashChangeEvent("hashchange"));
 }
 /**
@@ -191,7 +202,7 @@ export default function RoomView({
   }
   function back(event: MouseEvent<HTMLAnchorElement>) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    if (!panel && !simulator) return toPlaces(event);
+    if (!panel && !simulator) return toPlaces(event, model.scene.id);
     event.preventDefault();
     if (panel) close();
     else toggle();
@@ -221,12 +232,7 @@ export default function RoomView({
   );
   const canScan = !first && !simulator && !history && owner;
   const more = canScan && online && busy;
-  const scan = canScan && (
-    <div className="scan-action" data-progress={more || undefined}>
-      {more && status}
-      <AddDevice {...add} more={more} onOpen={close} />
-    </div>
-  );
+  const scan = canScan && <AddDevice {...add} more={more} onOpen={close} />;
   const [section, select] = useState<Section>("View");
   const [outlet, setOutlet] = useState<HTMLDivElement | null>(null);
   const expert = panel === "expert";
@@ -273,7 +279,7 @@ export default function RoomView({
       sheet={sheet}
       simulator={simulator}
       toggle={toggle}
-      live={online && arriving}
+      live={online && arriving && !history}
       date={model.scene.stoppedAt}
       count={count}
       fresh={history ? undefined : groups.filter(({ primary }) => primary.fresh).length}
@@ -303,11 +309,11 @@ export default function RoomView({
         {!simulator && (
           <LiveDot scene={model.scene} active={arriving} online={online} history={history} />
         )}
+        {more && !mobile && status}
         <div className="head-space" />
         {simulator ? <span className="sim-label">Simulated</span> : !mobile && scan}
         <RoomMenu
           tools={tools}
-          place={model.scene.id}
           name={model.name}
           open={panel === "menu"}
           show={() => open("menu")}
@@ -373,7 +379,7 @@ export default function RoomView({
             resume={() => open("draw")}
           />
         )}
-        {!more && status}
+        {(!more || mobile) && status}
         {model.status === "Offline" ? (
           <Offline onRetry={() => location.reload()} />
         ) : (
@@ -466,12 +472,40 @@ export default function RoomView({
                 {groups
                   .filter(({ primary }) => !history || replays.has(primary.id))
                   .map(({ primary }) => (
-                    <button key={primary.id} onClick={() => open({ camera: primary.id })}>
-                      {primary.name}
+                    <button
+                      className="tool-camera"
+                      key={primary.id}
+                      aria-label={primary.name}
+                      onClick={() => open({ camera: primary.id })}
+                    >
+                      <Video />
+                      <span>{primary.name}</span>
+                      <em>
+                        {mobile && primary.simulated && "Simulated · "}
+                        {history
+                          ? "Replay"
+                          : primary.fresh
+                            ? "Live"
+                            : primary.lastSeen
+                              ? stamp(primary.lastSeen)
+                              : "Offline"}
+                      </em>
+                      <ChevronRight />
                     </button>
                   ))}
-                {mobile && <button onClick={() => open("cameras")}>Cameras</button>}
-                {!history && owner && <AddDevice {...add} camera coded={first} />}
+                {mobile && (
+                  <button
+                    className="all-cameras"
+                    aria-label="Cameras"
+                    onClick={() => open("cameras")}
+                  >
+                    <Grid2X2 />
+                    All cameras
+                  </button>
+                )}
+                {(mobile || simulator || first) && !history && owner && (
+                  <AddDevice {...add} camera coded={first} />
+                )}
               </>
             ) : null
           }

@@ -1,5 +1,5 @@
 import * as T from "three";
-import { CEILING_BAND, hidden, type Room, type Surface } from "./cutaway";
+import { CEILING_BAND, hidden, vertexCount, worldVertex, type Room, type Surface } from "./cutaway";
 
 /** How far the camera looks down, radians: the classic isometric angle. */
 const TILT = Math.atan(Math.SQRT1_2);
@@ -10,14 +10,12 @@ const WELD = 0.03;
 
 /** A spread of points on the surfaces, in the world. */
 export function sample(surfaces: readonly Surface[]) {
-  const total = surfaces.reduce((n, s) => n + s.position.length / 3, 0);
+  const total = surfaces.reduce((n, s) => n + vertexCount(s), 0);
   const step = Math.max(1, Math.ceil(total / POINTS));
   const points: T.Vector3[] = [];
-  for (const { position, matrix } of surfaces)
-    for (let i = 0; i < position.length / 3; i += step) {
-      const p = new T.Vector3(position[3 * i], position[3 * i + 1], position[3 * i + 2]);
-      points.push(matrix ? p.applyMatrix4(matrix) : p);
-    }
+  for (const surface of surfaces)
+    for (let i = 0; i < vertexCount(surface); i += step)
+      points.push(worldVertex(surface, i, new T.Vector3()));
   return points;
 }
 

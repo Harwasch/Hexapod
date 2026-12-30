@@ -52,6 +52,13 @@ afterEach(() => {
 test("a computer shows the code, then the scan, then offers to save it", () => {
   render(<GuestView initial={initial} guest={guest} onFailure={vi.fn()} />);
   expect(screen.getByAltText("code")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Account" }));
+  expect(screen.getByRole("link", { name: "Report" })).toHaveAttribute(
+    "href",
+    expect.stringContaining("/report?place=p1"),
+  );
+  expect(screen.getByRole("link", { name: "Privacy" })).toBeVisible();
+  expect(screen.getByRole("link", { name: "Terms" })).toBeVisible();
   // The phone arrived: the code is done, and nothing can be saved under it yet.
   act(() => room.update!("", phone(true), "Online", scene));
   expect(screen.queryByAltText("code")).toBeNull();

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { RotateCcw, ScanLine, Trash2 } from "lucide-react";
 import { daysLeft, trash, UNDO_KEY } from "./trash";
 import { Confirm, Undo } from "./Confirm";
+import { day } from "./timeline/times";
 import { PlaceMenu } from "./PlaceMenu";
 import { markVisit, watchStarts } from "./follow";
 import { NewPlace } from "./Pairing";
@@ -15,13 +16,7 @@ import type { Snapshot } from "./store";
 import { ExistingPlaces } from "./SignIn";
 
 type Scene = Snapshot["scene"] & { deletedAt?: string | null; restoreUntil?: string | null };
-const date = new Intl.DateTimeFormat(undefined, {
-  year: "numeric",
-  month: "short",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-});
+const latest = (scene: Scene) => scene.stoppedAt ?? scene.updatedAt ?? scene.createdAt;
 
 /**
  * How long a pointer rests on a card before its place is read (ms). Passing over cards on the
@@ -385,7 +380,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
       <Head>{!isBrowserSession() && <NewPlace />}</Head>
       <ul className="scene-cards">
         {places.map((scene) => {
-          const updated = scene.updatedAt ?? scene.createdAt;
+          const updated = latest(scene);
           const live = active?.includes(scene.id);
           return (
             <li key={scene.id}>
@@ -413,7 +408,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
                 <div className="scene-meta">
                   <h2>{scene.name}</h2>
                   {simulated.has(scene.id) && <small>Simulated</small>}
-                  <time dateTime={updated}>{date.format(new Date(updated))}</time>
+                  <time dateTime={updated}>{day(Date.parse(updated))}</time>
                   {!!scene.visitCount && (
                     <small>
                       {scene.visitCount} {scene.visitCount === 1 ? "scan" : "scans"}
@@ -427,7 +422,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
                   <summary>Merged scans</summary>
                   {archives.get(scene.id)?.map((visit) => (
                     <a key={visit.id} href={"scene.html#" + encodeURIComponent(visit.id)}>
-                      {visit.name} · {date.format(new Date(visit.createdAt))}
+                      {visit.name} · {day(Date.parse(latest(visit)))}
                     </a>
                   ))}
                 </details>

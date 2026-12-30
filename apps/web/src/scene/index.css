@@ -459,35 +459,6 @@
   height: 23px;
   color: var(--mute);
 }
-.account-menu .place-options {
-  right: 0;
-  left: auto;
-  max-width: calc(100vw - 40px);
-}
-.account-menu > button,
-.account-sign-in,
-.account-menu .place-options button {
-  min-width: 44px;
-  min-height: 44px;
-  justify-content: center;
-}
-.account-menu .place-options button {
-  justify-content: flex-start;
-  font-size: var(--type-body);
-}
-.account-menu p {
-  margin: 0;
-  padding: 8px 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--mute);
-}
-
-.account-menu,
-.account-sign-in {
-  margin-left: auto;
-}
-
 .scene-browser .bridge-approval {
   margin: 12vh auto 24px;
   max-width: 420px;

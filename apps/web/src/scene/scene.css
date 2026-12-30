@@ -729,25 +729,20 @@ article h3 > svg {
   color: var(--mute);
 }
 
-/* Keep the action beside the reading while a scan builds. */
-.scan-action {
-  display: contents;
-}
-.scan-action[data-progress] {
-  display: flex;
-  position: fixed;
-  top: calc(var(--top) + 54px);
-  left: 50%;
-  transform: translateX(-50%);
-  align-items: center;
-  gap: 8px;
-  pointer-events: auto;
-}
-.room .scan-action .scan-status {
+.room-head .scan-status {
   position: relative;
   inset: auto;
   transform: none;
-  height: 44px;
+  padding: 6px 10px;
+  background: none;
+  border: 0;
+  font-weight: 500;
+  flex: none;
+  pointer-events: auto;
+}
+.room-head .scan-meter {
+  bottom: 0;
+  inset-inline: 10px;
 }
 .scan-status {
   position: absolute;
@@ -834,23 +829,50 @@ i.pulse {
   opacity: 0.35;
   transition: opacity 0.3s;
 }
-.legal-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  padding: 8px 10px 2px;
-  border-top: 1px solid var(--line);
-  font-size: var(--type-small);
+.account-menu .place-options {
+  right: 0;
+  left: auto;
+  min-width: 0;
+  width: 232px;
+  max-width: calc(100vw - 40px);
+  max-height: calc(100dvh - 90px);
+  overflow: auto;
 }
-.legal-links a {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+.account-menu > button,
+.account-sign-in,
+.account-menu .place-options button {
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
+}
+.account-menu .place-options button {
+  justify-content: flex-start;
+  font-size: var(--type-body);
+}
+.account-menu p {
+  margin: 0;
+  padding: 8px 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--mute);
 }
-.legal-links svg {
-  width: 14px;
-  height: 14px;
+
+.account-menu {
+  margin-left: auto;
+}
+.account-menu > button svg {
+  width: 26px;
+  height: 26px;
+  color: var(--ink);
+}
+.legal-links:not(:first-child) {
+  border-top: 1px solid var(--line);
+  padding-top: 4px;
+  margin-top: 4px;
+}
+.legal-links a {
+  min-height: 44px;
+  color: var(--ink);
 }
 .robot-card {
   display: grid;
@@ -982,10 +1004,12 @@ canvas[data-pressed]:focus-visible {
 }
 .room-stage .stage {
   right: var(--rail);
-  bottom: 18%;
+  top: calc(var(--top) + 44px);
+  bottom: 56px;
 }
 .room[data-sim="true"] .stage,
 .room[data-first="true"] .stage {
+  top: 0;
   right: 0;
   bottom: 0;
 }
@@ -1169,13 +1193,7 @@ canvas[data-pressed]:focus-visible {
   border-top: 1px solid var(--veil);
   margin: 8px 0;
 }
-.room-menu
-  :is(
-    .menu-body > button,
-    .menu-body > [role="group"] > button,
-    .after-stop > button,
-    .legal-links a
-  ) {
+.room-menu :is(.menu-body > button, .menu-body > [role="group"] > button, .after-stop > button) {
   width: 100%;
   min-height: 46px;
   gap: 14px;
@@ -1200,14 +1218,6 @@ canvas[data-pressed]:focus-visible {
 }
 .room-menu .after-stop > button svg:last-child {
   margin-left: auto;
-}
-.room-menu .legal-links {
-  gap: 0;
-}
-.room-menu .legal-links a:not(:has(svg)) {
-  width: auto;
-  font-size: var(--type-small);
-  color: var(--mute);
 }
 .room-menu .navigation-choice {
   padding-left: 8px;
@@ -1425,6 +1435,7 @@ canvas[data-pressed]:focus-visible {
     width: var(--tile);
   }
   .room .room-stage .stage {
+    top: 0;
     right: 0;
     bottom: 30%;
   }
@@ -1463,6 +1474,7 @@ canvas[data-pressed]:focus-visible {
     max-height: calc(100dvh - var(--top) - var(--bottom));
   }
   .room .room-stage .stage {
+    top: 0;
     right: 0;
     bottom: calc(136px + var(--bottom));
   }
@@ -1522,11 +1534,9 @@ canvas[data-pressed]:focus-visible {
     box-shadow: var(--shadow);
   }
   .room-controls .scan[data-more] {
-    width: 100px;
-    height: 44px;
-  }
-  .room-controls .scan[data-more] svg {
-    display: none;
+    width: 88px;
+    font-size: var(--type-small);
+    padding: 0;
   }
   .room-controls .scan svg {
     width: 26px;
@@ -1600,6 +1610,14 @@ canvas[data-pressed]:focus-visible {
   .device-sheet[data-mode="detail"] .preview {
     max-height: 34dvh;
   }
+  .room:not([data-panel], [data-sim="true"]):has(.scan[data-more]) .scan-status,
+  .room[data-panel="menu"]:has(.scan[data-more]) .scan-status {
+    top: auto;
+    bottom: calc(var(--bottom) + 156px);
+    background: none;
+    border: 0;
+    text-shadow: 0 1px 5px var(--ground);
+  }
   .room .scan-status {
     max-width: calc(100vw - 24px);
     font-size: var(--type-small);
@@ -1632,11 +1650,15 @@ canvas[data-pressed]:focus-visible {
     max-height: calc(100% - var(--top) - 52px);
     width: auto;
   }
-  .room .scan-status,
-  .scan-action[data-progress] {
+  .room .scan-status {
     left: 23%;
     top: auto;
     bottom: 4px;
+  }
+  .room:not([data-sim="true"]):is(:not([data-panel]), [data-panel="menu"]):has(.scan[data-more])
+    .scan-status {
+    left: calc(73% - var(--edge) / 2);
+    bottom: calc(max(38px, env(safe-area-inset-bottom)) + 156px);
   }
   .room-stage .scale {
     bottom: 6px;

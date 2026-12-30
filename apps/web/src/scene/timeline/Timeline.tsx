@@ -233,9 +233,10 @@ export function Timeline({
         (s) => s.stoppedAt && Date.parse(s.startedAt) <= at && at <= Date.parse(s.stoppedAt),
       )
     : undefined;
-  const scanOptions = (scan: (typeof scans)[number]) =>
+  const scanOptions = (scan: (typeof scans)[number], inline = false) =>
     !isBrowserSession() && (
       <ScanOptions
+        inline={inline}
         key={scan.id}
         session={session}
         scan={scan}
@@ -256,7 +257,7 @@ export function Timeline({
             events={shown}
             at={at}
             seek={seek}
-            options={scanOptions}
+            options={(s) => scanOptions(s, true)}
             open={() => setOpen(true)}
           >
             <AlertRows alerts={alerts} marks={marks} hidden={hidden} show={show} />
@@ -333,7 +334,7 @@ export function Timeline({
                 setOpen(false);
               }}
             >
-              {arriving && <i className="live-dot pulse" />} {last}
+              {arriving && !past && <i className="live-dot pulse" />} {last}
             </button>
           )}
           {open && (

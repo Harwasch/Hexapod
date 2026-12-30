@@ -77,29 +77,32 @@ export function HistoryTools({
   if (!scan) return <button onClick={open}>Timeline</button>;
   return (
     <>
-      <select
-        aria-label="Scan date"
-        value={scan.id}
-        onChange={(event) => {
-          const s = scans.find((s) => s.id === event.target.value);
-          if (s) {
-            set(s.id);
-            seek(Date.parse(s.stoppedAt ?? s.startedAt));
-          }
-        }}
-      >
-        {scans.map((s) => {
-          const t = Date.parse(s.startedAt);
-          return (
-            <option key={s.id} value={s.id}>
-              {day(t)}, {clock(t, true)}
-            </option>
-          );
-        })}
-      </select>
+      <label className="tool-read">
+        Date
+        <select
+          aria-label="Scan date"
+          value={scan.id}
+          onChange={(event) => {
+            const s = scans.find((s) => s.id === event.target.value);
+            if (s) {
+              set(s.id);
+              seek(Date.parse(s.stoppedAt ?? s.startedAt));
+            }
+          }}
+        >
+          {scans.map((s) => {
+            const t = Date.parse(s.startedAt);
+            return (
+              <option key={s.id} value={s.id}>
+                {day(t)}, {clock(t)}
+              </option>
+            );
+          })}
+        </select>
+      </label>
       {scan.stoppedAt && (
         <div className="tool-read">
-          Duration <b>{elapsed(scan)}</b>
+          Duration <span>{elapsed(scan)}</span>
         </div>
       )}
       <button onClick={() => seek(Date.parse(scan.stoppedAt ?? scan.startedAt))}>Show scan</button>

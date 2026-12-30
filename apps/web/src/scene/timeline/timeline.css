@@ -465,6 +465,10 @@
   background: var(--raised);
   padding: 0 12px;
 }
+.line[data-past="true"] .now {
+  background: transparent;
+  color: var(--mute);
+}
 .line-show > button {
   font-size: var(--type-small);
 }

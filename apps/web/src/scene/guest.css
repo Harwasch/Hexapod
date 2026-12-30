@@ -22,6 +22,7 @@
 }
 .guest-top {
   position: absolute;
+  z-index: 1;
   top: calc(env(safe-area-inset-top) + 14px);
   left: 14px;
   right: 14px;
@@ -30,7 +31,7 @@
   gap: 10px;
   pointer-events: none;
 }
-.guest-top > :is(a, button, span) {
+.guest-top > :is(a, button, span, .account-menu) {
   pointer-events: auto;
 }
 .guest-top > .guest-gap {
@@ -70,6 +71,14 @@
   font-size: var(--type-body);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+@media (max-width: 440px) {
+  .guest-top .guest-doing {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+  }
 }
 .guest-doing svg {
   width: 26px;
@@ -140,6 +149,7 @@
 }
 .guest-sign {
   position: absolute;
+  z-index: 2;
   inset: 0;
   overflow: auto;
   background: var(--glass);

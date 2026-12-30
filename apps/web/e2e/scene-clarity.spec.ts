@@ -68,14 +68,25 @@ test("after Stop one word follows the build; failures are words", async ({ page 
       .poll(async () => {
         const word = await status.boundingBox();
         const button = await more.boundingBox();
+        if (!word || !button || button.height < 44 || word.x < 0 || button.x + button.width > width)
+          return false;
+        if (width > 950) {
+          const name = await page.locator(".room-head h1").boundingBox();
+          return (
+            !!name &&
+            name.x + name.width <= word.x &&
+            word.x + word.width <= button.x &&
+            Math.abs(word.y + word.height / 2 - button.y - button.height / 2) < 1
+          );
+        }
+        const dock = await page.locator(".room-controls").boundingBox();
+        const line = await page.locator(".line-dock").boundingBox();
         return (
-          !!word &&
-          !!button &&
-          button.height >= 44 &&
-          word.y === button.y &&
-          word.x >= 0 &&
-          word.x + word.width <= button.x &&
-          button.x + button.width <= width
+          !!dock &&
+          !!line &&
+          word.y + word.height <= line.y &&
+          line.y + line.height <= button.y &&
+          Math.abs(button.x + button.width / 2 - dock.x - dock.width / 2) < 1
         );
       })
       .toBe(true);
@@ -204,4 +215,71 @@ test("quiet time takes no room on the timeline, and Play goes straight past it",
     .poll(async () => Number(await stage.getAttribute("data-at")), { timeout: 10000 })
     .toBeGreaterThanOrEqual(now - 10 * MIN);
   expect(errors).toEqual([]);
+});
+
+test("a guest can open Report and the policies over the phone pairing screen", async ({ page }) => {
+  const { state } = await place(page);
+  const scene = { ...state.scene, version: 0, scanId: null };
+  await page.addInitScript(
+    (placeId) =>
+      localStorage.setItem(
+        "worldops.guest",
+        JSON.stringify({ placeId, key: "fixture", until: Date.now() + 60000 }),
+      ),
+    scene.id,
+  );
+  await page.route("**/api/v1/scenes/*/snapshot", (r) =>
+    r.fulfill({ json: { scene, sensors: [], elements: [], events: [], scans: [] } }),
+  );
+  await page.route("**/api/v1/scenes/*/sensors", (r) => r.fulfill({ json: [] }));
+  await page.route("**/link", (r) => r.fulfill({ status: 503 }));
+  await page.goto("/scene.html#" + scene.id);
+  await expect(page.locator(".guest-code")).toBeVisible();
+  await page.getByRole("button", { name: "Account" }).click();
+  for (const name of ["Privacy", "Terms", "Report"])
+    await expect(page.getByRole("link", { name })).toBeInViewport();
+  await expect(page.getByRole("link", { name: "Report" })).toHaveAttribute(
+    "href",
+    new RegExp("place=" + scene.id + "$"),
+  );
+});
+
+test("a busy GPU keeps the last scan on screen until the next draw", async ({ page }) => {
+  const { state } = await place(page, { stopped: true });
+  state.progress = progress("uploading", 0.42);
+  await page.goto("/scene.html#" + state.scene.id);
+  await expect(page.locator(".scan-status")).toHaveText("Uploading");
+  const canvas = page.locator(".stage canvas");
+  await expect
+    .poll(() => canvas.evaluate((c) => c instanceof HTMLCanvasElement && c.width === c.clientWidth))
+    .toBe(true);
+  const held = await canvas.evaluate(async (node) => {
+    const canvas = node as HTMLCanvasElement;
+    const gl = canvas.getContext("webgl2")!;
+    const wait = gl.clientWaitSync.bind(gl);
+    const frame = window.requestAnimationFrame.bind(window);
+    const before = canvas.width;
+    let checks = 0;
+    // A pending GPU fence over a sequence of slow frames. Changing either
+    // dimension clears WebGL even when no new pixels can be drawn yet.
+    let tick = performance.now() + 1000;
+    window.requestAnimationFrame = (callback) => frame(() => callback((tick += 50)));
+    gl.clientWaitSync = () => {
+      checks++;
+      return gl.TIMEOUT_EXPIRED;
+    };
+    try {
+      const { sceneBench } = window as unknown as {
+        sceneBench: { look: (eye: number[], at: number[]) => void };
+      };
+      sceneBench.look([5, 4, 5], [0, 1, 0]);
+      for (let i = 0; i < 12 && checks < 4; i++) await new Promise((resolve) => frame(resolve));
+      return { checks, before, after: canvas.width };
+    } finally {
+      gl.clientWaitSync = wait;
+      window.requestAnimationFrame = frame;
+    }
+  });
+  expect(held.checks).toBeGreaterThanOrEqual(4);
+  expect(held.after).toBe(held.before);
 });

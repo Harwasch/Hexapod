@@ -1,3 +1,4 @@
+import { AccountFrame } from "./AccountFrame";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, CloudOff, Focus, Map, LoaderCircle, Smartphone, X } from "lucide-react";
 import { join, type Sensor } from "./room";
@@ -288,6 +289,7 @@ export default function GuestView({
             <Focus />
           </button>
         )}
+        <AccountFrame place={id} />
       </div>
       {!shown && !showCode && (scanned || status !== "Online" || arriving) && (
         <Busy label="Building your scan" />

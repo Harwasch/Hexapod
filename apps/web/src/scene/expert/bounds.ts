@@ -1,7 +1,7 @@
 import * as T from "three";
-import { fit, type Room, type Surface } from "../cutaway";
+import { CEILING_BAND, fit, type Room, type Surface } from "../cutaway";
 import type { Layer } from "../layers/layer";
-export function roomBounds() {
+export function roomBounds(onSurface?: (surfaces: Surface[]) => void) {
   let measured: number[] | undefined;
   let room: Room | null = null;
   return (active: { Photo: Layer; Mesh: Layer }) => {
@@ -30,12 +30,17 @@ export function roomBounds() {
       if (geometry.boundingBox)
         box.union(geometry.boundingBox.clone().applyMatrix4(node.matrixWorld));
       surfaces.push({
-        position: geometry.getAttribute("position").array,
+        position: geometry.getAttribute("position"),
         index: geometry.index?.array,
         matrix: node.matrixWorld,
       });
     });
+    onSurface?.(surfaces);
     room = box.isEmpty() ? null : fit(surfaces, box);
+    // A built scan can end at an open wall. A lower downward plane
+    // (the underside of a desk, for example) is not the roof.
+    if (group === model && room?.ceiling != null && room.ceiling < box.max.y - CEILING_BAND)
+      room.ceiling = null;
     return room;
   };
 }
