@@ -13,7 +13,7 @@ export type Delta = { version: number; ms: number; effectiveAt?: string; refresh
 );
 export const provenance = {
   observed: "#e9edf2",
-  inferred: "#0a5cff",
+  inferred: "#a7aca8",
   predicted: "#ffb400",
   unknown: "#6b7380",
   edited: "#b04cff",

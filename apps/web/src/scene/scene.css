@@ -435,7 +435,7 @@ article {
   color: var(--ink);
   padding: 9px 12px;
 }
-button[role="switch"],
+button[role="switch"]:has(span),
 .prices button,
 .model-agent dl div {
   justify-content: space-between;

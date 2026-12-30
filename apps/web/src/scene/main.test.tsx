@@ -531,7 +531,7 @@ test("New place names the place and opens it without showing a code", async () =
   );
   render(<App />);
   await screen.findByText("No places");
-  fireEvent.click(screen.getByRole("button", { name: "Scan · New place" }));
+  fireEvent.click(screen.getByRole("button", { name: "Scan" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Name", hidden: true }), {
     target: { value: "Kitchen" },
   });

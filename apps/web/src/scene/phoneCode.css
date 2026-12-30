@@ -1,0 +1,39 @@
+.pair-code {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  margin: 12px 0 0;
+}
+.pair-qr {
+  display: grid;
+  place-items: center;
+  width: 160px;
+  aspect-ratio: 1;
+  padding: 10px;
+  border-radius: var(--radius);
+  background: var(--ink);
+}
+.pair-qr.empty {
+  background: var(--line);
+  color: var(--mute);
+}
+.pair-code.large .pair-qr {
+  width: min(268px, 67vw, 44dvh);
+}
+.pair-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  color: var(--mute);
+}
+.pair-meta:has(a) {
+  flex-direction: column;
+  width: 100%;
+}
+.pair-meta code {
+  font-size: var(--type-label);
+  letter-spacing: 0.08em;
+  color: var(--ink);
+}

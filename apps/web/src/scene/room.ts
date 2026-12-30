@@ -337,7 +337,7 @@ export function join(
       item.bridge = info.bridge;
       item.replayable = !info.bridge;
       item.simulated = info.simulated ?? false;
-      item.color = info.kind === "phone" ? 0xffb400 : 0x4389ff;
+      item.color = info.kind === "phone" ? 0xffb400 : 0xffffff;
       item.deviceId = (info as { deviceId?: string | null }).deviceId ?? null;
       const changed = item.calibration?.version !== info.calibration?.version;
       item.calibration = info.calibration;

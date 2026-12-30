@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest";
 import {
   PerspectiveCamera,
+  type LineBasicMaterial,
   type InterleavedBufferAttribute,
   type Mesh,
   type Material,
@@ -68,6 +69,9 @@ test("the camera path is one glowing line per phone with a frustum at the curren
   expect(layer.group.userData.keyframes).toBe(4);
   const frustums = layer.group.children.filter((child) => child instanceof LineSegments);
   expect(frustums.map((f) => f.name).sort()).toEqual(["pose:a", "pose:b"]);
+  for (const cone of frustums) {
+    expect((cone.material as LineBasicMaterial).color.getHex()).toBe(0xffffff);
+  }
   // The frustum sits at the newest pose of its phone, never at older ones.
   expect(layer.group.getObjectByName("pose:a")?.position.x).toBe(4);
   // b has one pose: no line. a's line never jumps to b's pose (x = 2).
@@ -90,6 +94,7 @@ test("the camera path is one glowing line per phone with a frustum at the curren
 });
 test("the trail fades from the first pose to the newest", () => {
   const { colors } = trail([0, 1, 2, 3].map((x) => new Vector3(x, 0, 0)));
+  expect(colors[0]).toBe(colors[2]);
   const brightness = (i: number) => colors[i * 3 + 2] ?? 0;
   const last = colors.length / 3 - 1;
   expect(brightness(0)).toBeLessThan(0.1 * brightness(last));

@@ -110,7 +110,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
   host.append(panel);
   const ui = createRoot(panel);
   const items = new Map<string, Drawn>();
-  const highlight = new T.Box3Helper(new T.Box3(), 0x85baff);
+  const highlight = new T.Box3Helper(new T.Box3(), 0xffffff);
   if (highlight.material instanceof T.Material) cutaway?.apply(highlight.material, true);
   const ray = new T.Raycaster();
   const start = new T.Vector2();

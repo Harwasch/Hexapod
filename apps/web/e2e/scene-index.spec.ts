@@ -146,6 +146,26 @@ test("one to many places stay centred, with a full row for the newest scan on a 
       [1440, 900],
     ] as const) {
       await page.setViewportSize({ width, height });
+      await expect(cards.first().locator(".card-frame")).toBeVisible();
+      const targets = await page.locator(".scene-cards li").evaluateAll((cards) =>
+        cards.map((card) => {
+          const name = card.querySelector("h2")!.getBoundingClientRect();
+          const more = card.querySelector(".place-menu button")!.getBoundingClientRect();
+          return {
+            gap: more.left - name.right,
+            offset: more.top + more.height / 2 - name.top - name.height / 2,
+            size: Math.min(more.width, more.height),
+            overflow: more.right - card.getBoundingClientRect().right,
+          };
+        }),
+      );
+      for (const { gap, offset, size, overflow } of targets) {
+        expect(size).toBeGreaterThanOrEqual(44);
+        expect(Math.abs(offset)).toBeLessThan(1);
+        expect(gap).toBeGreaterThanOrEqual(0);
+        expect(gap).toBeLessThan(12);
+        expect(overflow).toBeLessThan(1);
+      }
       const first = (await cards.first().boundingBox())!;
       if (width === 390 || count === 1) {
         expect(first.width).toBeGreaterThan(width * 0.9);
@@ -161,7 +181,14 @@ test("one to many places stay centred, with a full row for the newest scan on a 
     }
   }
   const first = page.locator(".place-link").first();
-  await first.dispatchEvent("pointerdown", { pointerType: "touch" });
+  await page.clock.install();
+  await first.dispatchEvent("pointerdown", { pointerType: "touch", clientX: 20, clientY: 20 });
+  await first.dispatchEvent("pointermove", { pointerType: "touch", clientX: 28, clientY: 28 });
+  await page.clock.fastForward(550);
+  await expect(page.locator(".place-options")).toHaveCount(0);
+  await first.dispatchEvent("pointerup", { pointerType: "touch" });
+  await first.dispatchEvent("pointerdown", { pointerType: "touch", clientX: 20, clientY: 20 });
+  await first.dispatchEvent("pointermove", { pointerType: "touch", clientX: 24, clientY: 25 });
   await expect(page.getByRole("button", { name: /^Delete / })).toBeVisible();
   await first.dispatchEvent("pointerup", { pointerType: "touch" });
   await first.dispatchEvent("click");
@@ -177,7 +204,7 @@ test("an empty catalog shows only the empty state", async ({ page }) => {
   await expect(page.getByRole("heading")).toHaveText("No places");
   await expect(page.locator(".stage,footer,form,ul")).toHaveCount(0);
   await expect(page.locator(".empty-room")).toBeVisible();
-  await expect(page.getByRole("button", { name: "New place" })).toHaveText("Scan");
+  await expect(page.getByRole("button", { name: "Scan", exact: true })).toHaveText("Scan");
   await shot(page, "index-empty");
 });
 

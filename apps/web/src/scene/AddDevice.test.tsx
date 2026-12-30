@@ -1,6 +1,7 @@
 import * as api from "./api";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
+import { EmptyRoom } from "./EmptyRoom";
 import { AddDevice } from "./AddDevice";
 import { SignIn } from "./SignIn";
 
@@ -63,4 +64,21 @@ test("bridge approval cannot sign in with a viewer's phone-paired browser", () =
   render(<SignIn retry={vi.fn()} ownerOnly />);
   expect(screen.queryByText("Use phone")).toBeNull();
   expect(screen.queryByText("Pair this browser")).toBeNull();
+});
+
+test("two room illustrations refer only to their own definitions", () => {
+  const { container } = render(
+    <>
+      <EmptyRoom />
+      <EmptyRoom />
+    </>,
+  );
+  const ids = Array.from(container.querySelectorAll("defs [id]"), (node) => node.id);
+  expect(new Set(ids).size).toBe(4);
+  for (const svg of container.querySelectorAll("svg")) {
+    for (const path of svg.querySelectorAll("path[fill]")) {
+      const id = path.getAttribute("fill")!.slice(5, -1);
+      expect(svg.getElementById(id)).not.toBeNull();
+    }
+  }
 });

@@ -131,9 +131,9 @@ export function Measure({ view }: { view: View }) {
                 <circle key={i} cx={x} cy={y} r={4} />
               ))}
               {value && (
-                <text x={middle(0)} y={middle(1) - 12}>
-                  {value}
-                </text>
+                <foreignObject x={middle(0) - 100} y={middle(1) - 36} width={200} height={30}>
+                  <span className="surface-label">{value}</span>
+                </foreignObject>
               )}
             </>
           )}

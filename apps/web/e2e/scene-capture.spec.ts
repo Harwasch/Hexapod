@@ -4,6 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 async function open(
   page: Page,
   mode: "ready" | "denied" | "unsupported" | "token" | "offline" | "permission" | "expired",
+  phone = false,
 ) {
   const scene = {
     id: crypto.randomUUID(),
@@ -13,6 +14,16 @@ async function open(
   };
   await page.route("**/api/v1/**", (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/browser-camera/link"))
+      return phone
+        ? route.fulfill({
+            json: {
+              qrSvg: '<svg xmlns="http://www.w3.org/2000/svg"/>',
+              code: "123456",
+              expiresAt: new Date(Date.now() + 600000).toISOString(),
+            },
+          })
+        : route.fulfill({ status: 403 });
     if (path.endsWith("/snapshot"))
       return route.fulfill({ json: { scene, sensors: [], elements: [], events: [] } });
     if (path.endsWith("/recordings")) return route.fulfill({ status: 503, json: {} });
@@ -105,7 +116,7 @@ test("Record, quality and Stop stay clear of the guide and policy links after ro
   const errors: Error[] = [];
   page.on("pageerror", (error) => errors.push(error));
   await open(page, "ready");
-  const record = page.getByRole("button", { name: /Use this camera/ });
+  const record = page.getByRole("button", { name: "Record", exact: true });
   await expect(record).toHaveText("Record");
   await expect(record).toBeEnabled();
   await expect(record).toHaveCSS("width", "88px");
@@ -145,7 +156,7 @@ test("camera access · waiting for permission leaves Close available", async ({ 
 for (const [problem, title, action] of [
   ["expired", "Scan a new code", "Places"],
   ["denied", "Camera access needed", "Try again"],
-  ["unsupported", "Camera unsupported", "Try again"],
+  ["unsupported", "Camera unsupported", "Places"],
   ["offline", "Offline", "Back"],
   ["token", "Signed out", "Sign in"],
 ] as const) {
@@ -158,3 +169,13 @@ for (const [problem, title, action] of [
     expect((await primary.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   });
 }
+
+test("an unsupported camera can pass the scan to a phone when a code is available", async ({
+  page,
+}) => {
+  await open(page, "unsupported", true);
+  await expect(page.getByText("Camera unsupported")).toBeVisible();
+  await expect(page.getByTestId("phone-qr")).toBeInViewport({ ratio: 1 });
+  await expect(page.getByTestId("pair-code")).toHaveText("123456");
+  await expect(page.getByText("Try again")).toHaveCount(0);
+});

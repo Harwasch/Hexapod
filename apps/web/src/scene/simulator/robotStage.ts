@@ -25,7 +25,7 @@ export function robotStage(
   }
   const missMaterial = new T.MeshBasicMaterial({ color: 0xff8581, depthTest: false });
   const missShape = new T.SphereGeometry(0.06, 12, 8);
-  const pathMaterial = new T.LineBasicMaterial({ color: 0x74abff, depthTest: false });
+  const pathMaterial = new T.LineBasicMaterial({ color: 0xffffff, depthTest: false });
   let robot: T.Group | undefined;
   let path: T.Line | undefined;
   const markers: T.Mesh[] = [];

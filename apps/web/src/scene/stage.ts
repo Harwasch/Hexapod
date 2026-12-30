@@ -142,7 +142,7 @@ export function stage(
     else return;
     event.preventDefault();
   });
-  const grid = new T.GridHelper(36, 72, 0x405060, 0x29323f);
+  const grid = new T.GridHelper(36, 72, 0x505454, 0x2d3030);
   grid.position.y = -0.14;
   const sun = new T.DirectionalLight(0xfff3db, 1.75);
   sun.position.set(3, 7, 4);

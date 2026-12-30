@@ -80,6 +80,24 @@ test("a computer shows the code, then the scan, then offers to save it", () => {
   expect(screen.getByText(SAVE)).toBeInTheDocument();
 });
 
+test.each([0, 1])(
+  "reopening a stopped visit at version %i waits for its first surface",
+  (version) => {
+    const saved = { ...scene, version, scanId: "visit", stoppedAt: new Date().toISOString() };
+    render(<GuestView initial={{ ...initial, scene: saved }} guest={guest} onFailure={vi.fn()} />);
+    act(() => room.update!("", [], "Online", saved));
+    expect(screen.queryByAltText("code")).toBeNull();
+    expect(screen.getByRole("status", { name: "Building your scan" })).toHaveTextContent(
+      "Building your scan",
+    );
+    expect(screen.getByText(SAVE)).toBeEnabled();
+    room.elements = [{ layer: "mesh" }];
+    act(() => room.update!("", [], "Online", saved));
+    expect(screen.queryByRole("status", { name: "Building your scan" })).toBeNull();
+    expect(screen.getByRole("switch", { name: "Walls" })).toBeVisible();
+  },
+);
+
 test("the phone frames the whole scan after Stop without a construction grid", () => {
   let step: FrameRequestCallback;
   vi.stubGlobal("requestAnimationFrame", (next: FrameRequestCallback) => {

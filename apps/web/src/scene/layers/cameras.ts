@@ -4,7 +4,8 @@ import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import type { Factory } from "./layer";
 
-export function camera(color: number) {
+export function camera() {
+  const color = 0xffffff;
   const corners = [
     [-0.36, 0.203, -0.51],
     [0.36, 0.203, -0.51],
@@ -35,7 +36,6 @@ export function camera(color: number) {
   trail.frustumCulled = false;
   return {
     frustum,
-    color,
     trail,
     path,
     dispose() {
@@ -52,7 +52,7 @@ export function camera(color: number) {
 // The recorded path is one glowing line per phone, brightest at the newest pose
 // and fading toward the first, with a single small frustum at the current pose.
 // Snapshot rows arrive in id order, which is not capture order (start10, start2).
-const GLOW = new T.Color(0x7fd4ff);
+const GLOW = new T.Color(0xffffff);
 // Each segment is drawn twice. Bound both passes when scrubbing long scans.
 const MAX_SEGMENTS = 4096;
 const SAMPLES = 8; // points per keyframe gap along the smoothed path
@@ -199,16 +199,11 @@ export const movingCameras: Factory = () => {
     frame() {
       group.userData.active = active.size;
     },
-    packet(id, p, color) {
+    packet(id, p) {
       if (p.kind !== "pose") return;
       let item = active.get(id);
-      if (item && item.color !== color) {
-        group.remove(item.frustum, item.trail);
-        item.dispose();
-        item = undefined;
-      }
       if (!item) {
-        item = camera(color);
+        item = camera();
         item.frustum.name = "live:" + id;
         active.set(id, item);
         group.add(item.frustum, item.trail);

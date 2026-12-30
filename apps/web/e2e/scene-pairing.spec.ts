@@ -41,7 +41,7 @@ test("a new place shows a code, the phone redeems it and streams into that place
       await route.fulfill({ response });
     });
     await page.goto("/scene.html");
-    await page.getByRole("button", { name: "New place" }).first().click();
+    await page.getByRole("button", { name: "Scan", exact: true }).first().click();
     const dialog = page.getByRole("dialog", { name: "New place" });
     await dialog.getByLabel("Name").fill("Kitchen");
     await dialog.getByRole("button", { name: "Create" }).click();

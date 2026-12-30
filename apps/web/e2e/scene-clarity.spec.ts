@@ -283,3 +283,36 @@ test("a busy GPU keeps the last scan on screen until the next draw", async ({ pa
   expect(held.checks).toBeGreaterThanOrEqual(4);
   expect(held.after).toBe(held.before);
 });
+
+test("Walls stays centred over a guest scan", async ({ page }) => {
+  const { state } = await place(page);
+  const { scene } = state;
+  await page.addInitScript(
+    (placeId) =>
+      localStorage.setItem(
+        "worldops.guest",
+        JSON.stringify({ placeId, key: "fixture", until: Date.now() + 60000 }),
+      ),
+    scene.id,
+  );
+  const surface = {
+    layer: "mesh",
+    class: "chunk",
+    version: 1,
+    id: "mesh:fixture:1",
+    pose: [0, 0, 0, 0, 0, 0, 1],
+    bounds: [0, 0, 0, 1, 1, 1],
+  };
+  await page.route("**/api/v1/scenes/*/snapshot", (r) =>
+    r.fulfill({ json: { scene, sensors: [], elements: [surface], events: [], scans: [] } }),
+  );
+  await page.goto("/scene.html#" + scene.id);
+  const walls = page.getByRole("switch", { name: "Walls" });
+  await expect(walls).toBeVisible();
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    const button = (await walls.boundingBox())!;
+    const icon = (await walls.locator("svg").boundingBox())!;
+    expect(Math.abs(icon.x + icon.width / 2 - button.x - button.width / 2)).toBeLessThan(1);
+  }
+});

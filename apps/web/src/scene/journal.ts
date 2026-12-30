@@ -42,7 +42,7 @@ export function journal() {
               ms: Date.parse(s.calibration.createdAt),
               values: s.calibration.pose,
             },
-            color: s.kind === "phone" ? 0xffb400 : 0x4389ff,
+            color: s.kind === "phone" ? 0xffb400 : 0xffffff,
           },
         ]);
     }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Camera, QrCode, RotateCw } from "lucide-react";
 import type { components } from "@twin/contracts";
 import { cameraPath, sceneHeaders } from "./api";
@@ -10,7 +10,15 @@ const RENEWALS = 12;
 
 /** One code for any phone: it opens the iPhone app where that is installed, else the scan page
  * in the phone's own browser, with no sign-in. The typed code is for the app. */
-export function PhoneCode({ id, thisDevice = false }: { id: string; thisDevice?: boolean }) {
+export function PhoneCode({
+  id,
+  thisDevice = false,
+  unavailable,
+}: {
+  id: string;
+  thisDevice?: boolean;
+  unavailable?: ReactNode;
+}) {
   const [link, setLink] = useState<Link>();
   const [state, setState] = useState<"busy" | "idle" | "failed">("busy");
   const [renewals, setRenewals] = useState(0);
@@ -23,7 +31,9 @@ export function PhoneCode({ id, thisDevice = false }: { id: string; thisDevice?:
         headers: sceneHeaders(),
       });
       if (!response.ok) throw Error();
-      setLink((await response.json()) as Link);
+      const next = (await response.json()) as Link;
+      if (!next.qrSvg) throw Error();
+      setLink(next);
       setState("idle");
     } catch {
       setLink(undefined);
@@ -57,6 +67,7 @@ export function PhoneCode({ id, thisDevice = false }: { id: string; thisDevice?:
       document.removeEventListener("visibilitychange", next);
     };
   }, [link, renew, renewals]);
+  if (unavailable && !link) return state === "busy" ? null : unavailable;
   return (
     <section className="pair-code large" aria-label="Scan with phone">
       {link ? (

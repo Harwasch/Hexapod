@@ -36,6 +36,7 @@ test("Expert shares the stage, alerts and scan history, and keys leave input alo
   await rule.blur();
   await page.keyboard.press("a");
   const scan = dock.getByRole("combobox", { name: "Scan date" });
+  await expect(page.getByRole("button", { name: "Show scan" }).locator("svg")).toBeVisible();
   await scan.selectOption(scans[0]!.id);
   await expect(stage).toHaveAttribute("data-at", String(Date.parse(scans[0]!.stoppedAt)));
   await expect(scan.locator("option:checked")).toHaveText(/, \d\d:\d\d$/);
@@ -120,7 +121,9 @@ test("Flat keeps the selected view until orbit, and Measure picks the depth grid
   await canvas.press("Enter");
   await expect(dock.locator('output[aria-label="Distance"]')).toHaveText(/\d\.\d\d m/);
   await dock.getByRole("button", { name: "ft", exact: true }).click();
-  await expect(stage.locator(".measure-overlay text")).toHaveText(/ft$/);
+  const value = stage.locator(".measure-overlay .surface-label");
+  await expect(value).toHaveText(/ft$/);
+  await expect(value).toHaveCSS("background-color", /0[.]6\)$/);
   await dock.getByText("Undo", { exact: true }).click();
   await expect(stage.locator("circle")).toHaveCount(1);
   await dock.getByText("Clear", { exact: true }).click();
@@ -144,6 +147,7 @@ test("Compare reuses one history read, moves both marks and restores the previou
   await page.keyboard.press("e");
   await page.keyboard.press("a");
   const scan = page.getByLabel("Scan date");
+  await expect(page.getByRole("button", { name: "Show scan" }).locator("svg")).toBeVisible();
   await scan.selectOption(scans[1]!.id);
   const at = String(Date.parse(scans[1]!.stoppedAt));
   await expect(stage).toHaveAttribute("data-at", at);
@@ -153,6 +157,10 @@ test("Compare reuses one history read, moves both marks and restores the previou
   await toggle.click();
   await expect(canvas).toHaveAttribute("data-compare", "ready");
   await expect(page.locator(".compare-pin")).toHaveCount(2);
+  const labels = page.locator(".date-labels .surface-label");
+  await expect(labels).toHaveCount(2);
+  for (const label of await labels.all())
+    await expect(label).toHaveCSS("background-color", /0[.]6\)$/);
   const handle = page.getByRole("slider", { name: "Compare dates" });
   await handle.press("ArrowLeft");
   await expect(page.getByLabel("Split", { exact: true })).toHaveValue("49");

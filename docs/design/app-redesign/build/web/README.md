@@ -64,8 +64,11 @@ The `step-6/` pictures use Chromium with reduced motion and local responses. The
 | `account`, `delete-account`, `sign-in`, `offline-places`, `missing`  | The account menu, confirmation, sign-in frame and recovery actions. The sign-in service is simulated locally.                                                      |
 | `first-device`, `qr`, `pair-code`, `add-camera`, `guest-code`        | A new room, Scan with a browser or app code, Camera and the guest code. The test codes cannot pair a device.                                                       |
 | `permission`, `denied`, `unsupported`, `offline`, `token`, `expired` | Waiting for the camera, access failures and the way back. The permission prompt itself belongs to the browser.                                                     |
+| `in-app`, `unsupported-phone`, `404` | A blocked embedded browser can copy the scan link. A browser without camera support shows a phone code when available and Places otherwise. Missing addresses lead home. |
 | `ready`, `quality`, `recording`, `warning`, `tracking`               | A generated room supplies the camera stream. The browser records it. The fixture supplies the light and tracking warnings.                                         |
-| `uploading`, `upload-failed`, `stopped`, `guest`                     | A local upload acknowledgement and a retry appear over the last still. Once the room arrives, the owner can open the scan and a visitor can save it.               |
+| `uploading`, `upload-failed`, `stopped`, `guest`, `guest-building`                     | A local upload acknowledgement and a retry appear over the last still. Once the room arrives, the owner can open the scan and a visitor can save it.               |
+
+The menu sits beside the name on every card. Holding a place tolerates 10 px of movement. A guest reopening a stopped scan sees Building your scan until the first surface arrives.
 
 Scan on Places opens New place. For another visit, open the place and choose Scan. Phone shows the available code and offers Use this camera when browser capture is enabled. Camera opens Tapo pairing. The phone starts a walk, while a stationary browser can stay in the room as a camera. The camera pictures show the walking flow at all five viewport sizes.
 

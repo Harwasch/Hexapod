@@ -1,3 +1,4 @@
+@import "./phoneCode.css";
 .scene-browser {
   --edge: clamp(16px, 3vw, 44px);
   --top: max(env(safe-area-inset-top), clamp(16px, 2.4vw, 32px));
@@ -103,7 +104,7 @@
   .scene-cards[data-count="2"] li {
     grid-area: auto;
   }
-  .scene-cards[data-count="2"] li .place-link {
+  .scene-cards[data-count="2"] li .place-card {
     height: min(48vw, calc(100dvh - 205px));
   }
 }
@@ -117,13 +118,25 @@
   --row: clamp(224px, calc((100dvh - 224px) / 2), 360px);
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
-.place-link,
-.scene-skeleton {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
+/* The link and the menu share the name row. Keep the whole link focusable and
+   leave enough space for the menu even when the name needs an ellipsis. */
+.place-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content) minmax(44px, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  row-gap: 5px;
   height: var(--row);
+}
+.place-card:not(:has(.place-menu)) {
+  grid-template-columns: 0 minmax(0, 1fr) 0;
+}
+.place-link {
+  display: grid;
+  grid-area: 1/1/4/4;
+  grid-template-columns: subgrid;
+  grid-template-rows: subgrid;
+  align-items: stretch;
+  gap: inherit;
   color: inherit;
   padding: 0;
   -webkit-touch-callout: none;
@@ -132,11 +145,30 @@
 .place-link:hover {
   background: none;
 }
-.scene-cards li:first-child > .place-link,
+.place-link .scene-meta {
+  display: contents;
+}
+.place-link .scene-thumbnail,
+.place-link .card-caption {
+  grid-column: 1 / -1;
+}
+.place-link h2 {
+  grid-column: 2;
+  justify-self: center;
+  min-width: 0;
+}
+.scene-skeleton {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  height: var(--row);
+}
+.scene-cards li:first-child > .place-card,
 .scene-skeleton:first-child {
   height: calc(var(--row) * 2 + 34px);
 }
-.scene-cards li:only-child > .place-link {
+.scene-cards li:only-child > .place-card {
   height: calc(100dvh - var(--top) - 64px - var(--bottom) - 36px);
 }
 .scene-thumbnail {
@@ -228,9 +260,9 @@
   font-size: var(--type-body);
 }
 .scene-cards .place-menu {
-  position: absolute;
-  right: 6%;
-  top: 0;
+  grid-area: 2 / 3;
+  place-self: center start;
+  margin-block: -11px;
 }
 .scene-cards .place-menu > button {
   justify-content: center;
@@ -248,6 +280,8 @@
   }
 }
 .scene-cards .place-options {
+  top: auto;
+  bottom: calc(100% + 2px);
   left: auto;
   right: 0;
 }
@@ -311,11 +345,11 @@
   .scene-cards[data-count="2"] li {
     grid-area: auto/1/auto/-1;
   }
-  .scene-cards li:first-child > .place-link,
+  .scene-cards li:first-child > .place-card,
   .scene-skeleton:first-child {
     height: min(80vw, 49dvh);
   }
-  .scene-cards[data-count="2"] li:last-child .place-link {
+  .scene-cards[data-count="2"] li:last-child .place-card {
     height: min(58vw, 32dvh);
   }
   .scene-cards[data-count="4"] {
@@ -326,10 +360,7 @@
   .scene-cards[data-count="4"] li:nth-child(2) {
     grid-column: auto;
   }
-  .scene-cards .place-menu {
-    right: 0;
-  }
-  .scene-cards li:only-child > .place-link {
+  .scene-cards li:only-child > .place-card {
     height: min(92vw, 72dvh);
   }
   .scene-cards[data-count="1"] {
@@ -369,13 +400,13 @@
   .scene-cards[data-count="2"] {
     row-gap: 3dvh;
   }
-  .scene-cards[data-count="2"] li:last-child .place-link {
+  .scene-cards[data-count="2"] li:last-child .place-card {
     height: min(60vw, 24dvh);
   }
-  .scene-cards li:first-child > .place-link {
+  .scene-cards li:first-child > .place-card {
     height: min(88vw, 43dvh);
   }
-  .scene-cards li:only-child > .place-link {
+  .scene-cards li:only-child > .place-card {
     height: min(92vw, 60dvh);
   }
   .scene-cards[data-count="4"] .card-caption {
@@ -416,7 +447,7 @@
   .scene-cards[data-count] li:nth-child(n) {
     grid-area: auto;
   }
-  .scene-cards[data-count] li:nth-child(n) > .place-link {
+  .scene-cards[data-count] li:nth-child(n) > .place-card {
     height: calc(100dvh - 158px);
   }
   .scene-cards li:first-child h2 {
@@ -496,45 +527,6 @@
   height: 48px;
   color: inherit;
   font: var(--type-label) var(--font);
-}
-.pair-code {
-  display: grid;
-  justify-items: center;
-  gap: 14px;
-  margin: 12px 0 0;
-}
-.pair-qr {
-  display: grid;
-  place-items: center;
-  width: 160px;
-  aspect-ratio: 1;
-  padding: 10px;
-  border-radius: var(--radius);
-  background: var(--ink);
-}
-.pair-qr.empty {
-  background: var(--line);
-  color: var(--mute);
-}
-.pair-code.large .pair-qr {
-  width: min(268px, 67vw, 44dvh);
-}
-.pair-meta {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: center;
-  gap: 10px;
-  color: var(--mute);
-}
-.pair-meta:has(a) {
-  flex-direction: column;
-  width: 100%;
-}
-.pair-meta code {
-  font-size: var(--type-label);
-  letter-spacing: 0.08em;
-  color: var(--ink);
 }
 .pair-meta a.button {
   width: 100%;

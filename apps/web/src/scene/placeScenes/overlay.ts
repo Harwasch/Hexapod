@@ -25,7 +25,7 @@ const OPAQUE = /(gl_FragColor\s*=\s*vec4\([^;]*,\s*)1\.0\);/;
 const HOLD_MS = 20_000;
 const COLORS: Record<PlaceScene["placement"], number> = {
   approximate: 0xffb400,
-  hand: 0x4389ff,
+  hand: 0xa7aca8,
   relocalized: 0x6fd3a0,
   locked: 0xe9edf2,
 };

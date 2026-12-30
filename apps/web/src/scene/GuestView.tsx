@@ -107,7 +107,6 @@ export default function GuestView({
   const [room, setRoom] = useState<Room | null>(null);
   const [sensors, setSensors] = useState<Sensor[]>([]);
   const [scene, setScene] = useState(initial.scene);
-  const [status, setStatus] = useState("Connecting");
   const [shown, setShown] = useState(false);
   const [step, setStep] = useState<"look" | "sign" | "saving">(
     guest?.save && signedIn() ? "saving" : "look",
@@ -116,17 +115,16 @@ export default function GuestView({
   const id = initial.scene.id;
   const scanned = still !== undefined;
   const [walls, setWalls] = useState(false);
-  const [code, setCode] = useState(!scanned && !initial.scene.version);
+  const [code, setCode] = useState(!scanned && !initial.scene.version && !initial.scene.stoppedAt);
 
   useEffect(() => {
     if (!host.current) return;
     const session = join(
       host.current,
       initial,
-      (_name, list, state, head) => {
+      (_name, list, _state, head) => {
         setScene(head);
         setSensors(list);
-        setStatus(state);
         // One photo laid on its depth is already something to look at.
         setShown(
           session.state.store
@@ -198,7 +196,7 @@ export default function GuestView({
   const arriving = sensors.some((s) => s.fresh);
   // The phone found its way here: the code has done its work.
   const joined = sensors.length > 0;
-  const showCode = code && !joined;
+  const showCode = code && !joined && !scene.stoppedAt;
 
   // This scan's own build, not one an earlier scan of the place had.
   const [opened] = useState(() => Date.now());
@@ -305,9 +303,16 @@ export default function GuestView({
         )}
         <AccountFrame place={id} />
       </div>
-      {!shown && !showCode && !sending && (status !== "Online" || arriving) && (
-        <Busy label="Building your scan" />
-      )}
+      {!shown &&
+        !showCode &&
+        !sending &&
+        (scene.stoppedAt && scene.scanId ? (
+          <div className="scene-status" role="status" aria-label="Building your scan">
+            Building your scan
+          </div>
+        ) : (
+          <Busy label="Building your scan" />
+        ))}
       {showCode && (
         <section className="guest-code" aria-label="Phone">
           <h1>Scan with your phone</h1>

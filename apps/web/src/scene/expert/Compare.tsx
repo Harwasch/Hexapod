@@ -105,10 +105,10 @@ function PairView({
             <div className="divider" style={{ left: String(split) + "%" }} />
             <div
               className="date-labels"
-              style={{ left: "clamp(90px, " + String(split) + "%, 100% - 90px)" }}
+              style={{ left: "clamp(118px, " + String(split) + "%, 100% - 118px)" }}
             >
-              <span>{date(left)}</span>
-              <span>{date(right)}</span>
+              <span className="surface-label">{date(left)}</span>
+              <span className="surface-label">{date(right)}</span>
             </div>
             <input
               type="range"

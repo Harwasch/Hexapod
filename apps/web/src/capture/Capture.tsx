@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { bars, missing, type Capabilities, type Need } from "./quality";
+import { PhoneCode } from "@/scene/PhoneCode";
 import { HOME } from "@/scene/home";
 import { legalLinks } from "@/scene/legal";
 import { Carried } from "./bearing";
@@ -566,6 +567,7 @@ export function Capture() {
     return () => window.clearInterval(timer);
   }, [live, busy]);
 
+  const places = <a href="scene.html">Places</a>;
   const back = guest ? HOME : "scene.html" + (id ? "#" + encodeURIComponent(id) : "");
   if (wide && !problem) return <div className="cap-problem" role="status" aria-label="Opening" />;
   if (fresh && problem === "token")
@@ -604,7 +606,7 @@ export function Capture() {
       <div className="cap-problem">
         <QrCode />
         <span>Scan a new code</span>
-        <a href="scene.html">Places</a>
+        {places}
       </div>
     );
   if (problem === "browser")
@@ -648,12 +650,17 @@ export function Capture() {
       {problem === "camera" && !recording ? (
         <div className="cap-problem">
           <CameraOff />
-          <span>
-            {typeof navigator.mediaDevices?.getUserMedia === "function"
-              ? "Camera access needed"
-              : "Camera unsupported"}
-          </span>
-          <button onClick={() => location.reload()}>Try again</button>
+          {typeof navigator.mediaDevices?.getUserMedia === "function" ? (
+            <>
+              <span>Camera access needed</span>
+              <button onClick={() => location.reload()}>Try again</button>
+            </>
+          ) : (
+            <>
+              <span>Camera unsupported</span>
+              {id && !access.key && !guest ? <PhoneCode id={id} unavailable={places} /> : places}
+            </>
+          )}
         </div>
       ) : null}
       <a className="cap-close" href={back} aria-label="Close">
@@ -668,9 +675,7 @@ export function Capture() {
       {(recording || (camera && !problem)) && (
         <button
           className={"cap-record" + (recording ? " on" : waiting ? " waiting" : "")}
-          aria-label={
-            recording ? "Stop" : waiting ? "Getting ready. Cancel" : "Record · Use this camera"
-          }
+          aria-label={recording ? "Stop" : waiting ? "Getting ready. Cancel" : "Record"}
           aria-busy={waiting !== null}
           disabled={
             // Where the phone measures its own position, that needs the room from the start.

@@ -452,6 +452,18 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
               key={scene.id}
               name={scene.name}
               count={scene.visitCount}
+              visits={
+                archives.has(scene.id) && (
+                  <details className="merged-visits">
+                    <summary>Merged scans</summary>
+                    {archives.get(scene.id)?.map((visit) => (
+                      <a key={visit.id} href={"scene.html#" + encodeURIComponent(visit.id)}>
+                        {visit.name} · {day(Date.parse(latest(visit)))}
+                      </a>
+                    ))}
+                  </details>
+                )
+              }
               onDelete={() => setDeleting(scene)}
             >
               <a
@@ -480,16 +492,6 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
                   </div>
                 </div>
               </a>
-              {archives.has(scene.id) && (
-                <details className="merged-visits">
-                  <summary>Merged scans</summary>
-                  {archives.get(scene.id)?.map((visit) => (
-                    <a key={visit.id} href={"scene.html#" + encodeURIComponent(visit.id)}>
-                      {visit.name} · {day(Date.parse(latest(visit)))}
-                    </a>
-                  ))}
-                </details>
-              )}
             </PlaceMenu>
           );
         })}

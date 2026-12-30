@@ -51,7 +51,7 @@ function figure(person: boolean) {
   const shade = new T.Mesh(
     new T.CircleGeometry(radius, 48),
     new T.MeshBasicMaterial({
-      color: 0x152131,
+      color: 0x191b1b,
       transparent: true,
       opacity: 0.26,
       depthWrite: false,

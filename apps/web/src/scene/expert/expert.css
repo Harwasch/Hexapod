@@ -376,12 +376,18 @@
 .measure-overlay polygon {
   fill: var(--veil);
 }
-.measure-overlay text,
-.date-labels {
+.measure-overlay foreignObject {
+  text-align: center;
+}
+.surface-label {
+  display: inline-block;
+  border-radius: var(--round);
+  padding: 4px 9px;
+  background: var(--shade);
+  color: var(--ink);
   font-size: var(--type-small);
   font-weight: 600;
-  text-anchor: middle;
-  paint-order: stroke;
+  white-space: nowrap;
 }
 .divider {
   position: absolute;
@@ -424,17 +430,14 @@
 .date-labels {
   position: absolute;
   top: 80px;
-  display: flex;
-  gap: 20px;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
   transform: translateX(-50%);
-  text-shadow: 0 1px 4px var(--ground);
-  white-space: nowrap;
-}
-.date-labels span {
-  width: 80px;
+  justify-items: start;
 }
 .date-labels span:first-child {
-  text-align: right;
+  justify-self: end;
 }
 .date-pins {
   position: relative;

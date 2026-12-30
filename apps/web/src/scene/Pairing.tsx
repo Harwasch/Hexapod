@@ -114,7 +114,7 @@ export function NewPlace() {
     <>
       <button
         className="new-place"
-        aria-label="Scan · New place"
+        aria-label="Scan"
         title="New place"
         onClick={() => setOpen(true)}
       >

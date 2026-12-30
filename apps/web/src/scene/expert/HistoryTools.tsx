@@ -1,3 +1,4 @@
+import { Scan } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { clock, day } from "../timeline/times";
 import type { Snapshot } from "../store";
@@ -105,7 +106,9 @@ export function HistoryTools({
           Duration <span>{elapsed(scan)}</span>
         </div>
       )}
-      <button onClick={() => seek(Date.parse(scan.stoppedAt ?? scan.startedAt))}>Show scan</button>
+      <button onClick={() => seek(Date.parse(scan.stoppedAt ?? scan.startedAt))}>
+        <Scan /> Show scan
+      </button>
       {scan.stoppedAt && options(scan)}
     </>
   );

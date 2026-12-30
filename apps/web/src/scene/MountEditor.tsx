@@ -24,7 +24,7 @@ export function MountEditor({
   useEffect(() => {
     const { remove } = session.view.attach((context) => {
       const canvas = context.renderer.domElement;
-      const marker = camera(0xffb400);
+      const marker = camera();
       const mount = marker.frustum;
       const cal = initial.calibration;
       if (cal?.registration === "registered" || cal?.method === "manual") {
