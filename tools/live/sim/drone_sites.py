@@ -51,13 +51,13 @@ def outlines(site: str) -> dict[str, dict[str, Any]]:
     def area(
         key: str, name: str, error: float, x1: float, z1: float, x2: float, z2: float
     ) -> dict[str, Any]:
-        return dict(
-            id=key,
-            name=name,
-            source="found" if key == "extra" else "spin",
-            error=error,
-            outline=[[x1, z1], [x2, z1], [x2, z2], [x1, z2]],
-        )
+        return {
+            "id": key,
+            "name": name,
+            "source": "found" if key == "extra" else "spin",
+            "error": error,
+            "outline": [[x1, z1], [x2, z1], [x2, z2], [x1, z2]],
+        }
 
     if site == "studio":
         return {

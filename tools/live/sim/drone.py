@@ -12,6 +12,7 @@ import base64
 import json
 import os
 import time
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -19,7 +20,8 @@ import aiohttp
 import numpy as np
 
 from buildup.geometry import Frame
-from sim.drone_sites import SITES, scene as layout
+from sim.drone_sites import SITES, outlines
+from sim.drone_sites import scene as layout
 from sim.room import look, render
 
 
@@ -46,7 +48,9 @@ def picture(sensor: str, sequence: int, leg: int, ms: int, site: str = "studio")
     }
 
 
-async def send(port: int, count: int, pause_at: int | None, site: str = "studio") -> None:
+async def send(
+    port: int, count: int, pause_at: int | None, site: str = "studio", question: bool = False
+) -> None:
     origin = f"http://127.0.0.1:{port}/api/v1/scenes"
     token = os.environ.get("DRONE_LOCAL_TOKEN")
     headers = {"Authorization": "Bearer " + token} if token else {}
@@ -70,6 +74,27 @@ async def send(port: int, count: int, pause_at: int | None, site: str = "studio"
                 await asyncio.sleep(9 if n == pause_at else 1)
             data = picture(scan["sensorId"], n, 0, time.monotonic_ns() // 1_000_000, site)
             await post(url + "/versions", data)
+            if question and n in (0, 6):
+                areas = outlines(site)
+                value: dict[str, Any] = {
+                    "leg": 0,
+                    "sequence": n,
+                    "scan": [areas["scan"], areas["done"]],
+                    "mayFly": [areas["mayFly"]],
+                    "avoid": [areas["avoid"]],
+                    "done": [areas["done"]["id"]],
+                    "found": [areas["found"]] if n else [],
+                }
+                if n:
+                    value["question"] = {
+                        "id": str(uuid4()),
+                        "target": areas["found"]["id"],
+                        "batteryPercent": 4,
+                        "expiresAt": (datetime.now(UTC) + timedelta(seconds=45)).isoformat(),
+                    }
+                board = origin + "/" + scene["id"] + "/mission/" + scan["id"]
+                async with client.put(board, json=value, allow_redirects=False) as response:
+                    response.raise_for_status()
             if not n:
                 print("Simulated scene.html#" + scene["id"], flush=True)
 
@@ -80,5 +105,8 @@ if __name__ == "__main__":
     parser.add_argument("--frames", type=int, default=24)
     parser.add_argument("--pause-at", type=int)
     parser.add_argument("--site", choices=SITES, default="studio")
+    parser.add_argument(
+        "--question", action="store_true", help="Offer a simulated discovery after six seconds"
+    )
     args = parser.parse_args()
-    asyncio.run(send(args.port, args.frames, args.pause_at, args.site))
+    asyncio.run(send(args.port, args.frames, args.pause_at, args.site, args.question))
