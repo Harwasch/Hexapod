@@ -43,3 +43,52 @@ import Testing
   see(5, 2)
   #expect(s.volume.state(near) == .free)
 }
+
+@Test func hostileDepthAndMeshFailClosed() throws {
+  let w = SimulatedWorld()
+  var s = Survey(volume: Volume(space: w.space, launch: w.launch.position))
+  var d = w.depth(camera: SimulatedWorld.pose(at: .init(0, 1, 0), yaw: 0))
+  d.relativeError = .nan
+  s.observe(d)
+  d.relativeError = 0
+  d.width = Int.max
+  s.observe(d)
+  d.width = 96
+  d.camera.position.x = .infinity
+  s.observe(d)
+  #expect(s.volume.evidence.isEmpty)
+  #expect(throws: DroneFailure.self) {
+    try s.volume.mesh(
+      SpinScan(
+        vertices: [.zero], triangles: [0, 0, UInt32.max],
+        keyframes: [], launch: w.launch))
+  }
+  var space = w.space
+  space.outline.swapAt(0, 1)
+  #expect(!space.valid)
+}
+
+@Test func parallaxRequiresDifferentPositions() {
+  var s = Sight(direction: .init(0, 0, -1))
+  s.see(.init(0, 0, -1))
+  #expect(!s.covered)
+  s.see(.init(1, 0, 0))
+  #expect(s.covered)
+}
+
+@Test func ceilingUncertaintyDoesNotManufactureADoorway() {
+  let w = SimulatedWorld()
+  var s = Survey(volume: Volume(space: w.space, launch: w.launch.position))
+  // A genuine overhead beam remains closed even when the noisy ceiling does not.
+  let camera = SimulatedWorld.pose(at: Point(0, 1, 0), yaw: 0, pitch: .pi / 2)
+  s.observe(
+    .init(
+      time: 1, width: 1, height: 1, metres: [Float(w.space.ceiling - 1.09)],
+      lens: SimulatedWorld.lens, camera: camera, relativeError: 0.06))
+  #expect(s.volume.lintels.isEmpty)
+  s.observe(
+    .init(
+      time: 2, width: 1, height: 1, metres: [1.1],
+      lens: SimulatedWorld.lens, camera: camera, relativeError: 0.02))
+  #expect(!s.volume.lintels.isEmpty)
+}

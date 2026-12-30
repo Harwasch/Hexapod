@@ -9,6 +9,7 @@ struct Volume: FreeSpace {
   // Negative = solid. Three distinct observations through it to re-open.
   var evidence: [Key: Int8] = [:]
   var pad: Set<Key> = []
+  var padObstacle: Set<Key> = []
   var lintels: Set<Key> = []
   var allowed: [Key: Bool] = [:]
   var exhausted = false
@@ -27,14 +28,20 @@ struct Volume: FreeSpace {
     let p = key.centre
     if solid {
       evidence[key] = -3
-      if !space.throughDoorways && p.y > space.floor + 1.8 && p.y < space.ceiling - 0.19 {
-        lintels.insert(key.column)
-      }
     } else {
       if allowed[key.column] == nil {
         allowed[key.column] = space.allows(p.flat, margin: Key.size / sqrt(2))
       }
       if let n = evidence[key], n < -1 { evidence[key] = n + 1 } else { evidence[key] = 1 }
+    }
+  }
+
+  // A lintel needs a measured surface below the ceiling. Projecting the
+  // uncertainty band itself downwards would seal the floor under noisy ceilings.
+  mutating func overhead(_ p: Point, uncertainty: Double) {
+    if !space.throughDoorways && p.y > space.floor + 1.8 && p.y < space.ceiling - 0.18 - uncertainty
+    {
+      lintels.insert(Key(p).column)
     }
   }
 
@@ -45,6 +52,10 @@ struct Volume: FreeSpace {
     for vertex in scan.vertices {
       let p = Point(vertex)
       guard p.sane else { throw DroneFailure.refused("Vertex") }
+      if p.y > space.floor + 0.04 && p.y < space.floor + Key.size + 0.04 {
+        padObstacle.insert(Key(p).column)
+      }
+      overhead(p, uncertainty: 0)
       mark(Key(p), solid: true)
     }
     var budget = 6_000_000
@@ -75,7 +86,7 @@ struct Volume: FreeSpace {
   private func open(_ key: Key, lifting: Bool) -> Bool {
     guard allowed[key.column] == true, !lintels.contains(key.column) else { return false }
     if lifting && key.y <= Key(Point(0, space.floor + 0.04, 0)).y {
-      return pad.contains(key.column)
+      return pad.contains(key.column) && !padObstacle.contains(key.column)
     }
     return evidence[key] == 1
   }
@@ -174,7 +185,13 @@ struct Survey: Sendable {
         let edge = distance * (1 - 2 * view.relativeError)
         let end = p + ray
         let hit = Key(end)
+        volume.overhead(end, uncertainty: 2 * view.relativeError * distance)
         if spin && abs(end.y - volume.space.floor) < 0.04 { volume.pad.insert(hit.column) }
+        if volume.ground && end.y > volume.space.floor + 0.04
+          && end.y < volume.space.floor + Key.size + 0.04
+        {
+          volume.padObstacle.insert(hit.column)
+        }
         if !spin && distance >= 0.35 && distance <= 5 && view.relativeError <= 0.10 {
           if var sight = sightings[hit] {
             if !sight.covered {
