@@ -14,6 +14,10 @@ but both say too small, or both too large, the mesh is corrected by the smaller 
 closer than no correction wherever between them the truth lies. That is not a measured
 scale, so `reason` stays and the depth step does not judge frames by it. Otherwise the mesh
 keeps the phone's scale and the metrics say why.
+
+A phone that only turned on the spot is the exception. It leaves too little path for `path`
+to measure, while its points still lie metres away. There `points` alone is the scale, if
+both halves of the scan give it and the LiDAR surfaces lie better on each other with it.
 """
 
 from __future__ import annotations
@@ -42,6 +46,9 @@ MIN_PAIRS = 50
 AGREE = 0.015
 #: Further off than this is a failed solve, not a short path.
 MAX_CORRECTION = 0.1
+#: Cameras within a box of this diagonal (m) moved too little for `path`. Their points may
+#: be further off, up to this, and each half of the scan must repeat them this closely.
+SPOT_M, SPOT_CORRECTION, SPOT_AGREE = 1.0, 0.4, 0.03
 #: Camera pairs whose LiDAR is compared: apart enough to feel the scale, near enough to
 #: see the same surfaces.
 NEAR_M, FAR_M, FACING = 0.15, 1.5, 0.7
@@ -166,13 +173,27 @@ def measure(poses: Path, lidar: Lidar) -> dict[str, Any]:
         if f"{Path(i.name).stem}.depth" in lidar
     ]
     report = _measure(poses, model, views, lidar)
-    if len(views) > 1:
-        report["surfaces"] = true_path.surfaces(
-            views,
-            np.array([v.rotation for v in views]),
-            report["factor"] * np.array([v.centre for v in views]),
-        )
+    if len(views) < 2:
+        return report
+    turns, centres = np.array([v.rotation for v in views]), np.array([v.centre for v in views])
+    report["surfaces"] = true_path.surfaces(views, turns, report["factor"] * centres)
+    if report["reason"] and _on_the_spot(report, centres):
+        fit = true_path.surfaces(views, turns, report["points"] * centres)
+        if fit["within2cm"] > report["surfaces"]["within2cm"]:
+            report |= {"factor": report["points"], "reason": None, "surfaces": fit, "spot": True}
     return report
+
+
+def _on_the_spot(report: dict[str, Any], centres: F64) -> bool:
+    """Whether the matched points alone can say the scale of a scan that hardly moved."""
+    points, halves = report.get("points"), report.get("halves")
+    return (
+        points is not None
+        and halves is not None
+        and points * float(np.linalg.norm(np.ptp(centres, axis=0))) < SPOT_M
+        and abs(points - 1) <= SPOT_CORRECTION
+        and abs(halves[0] - halves[1]) <= SPOT_AGREE
+    )
 
 
 def _measure(poses: Path, model: sfm.Model, views: list[View], lidar: Lidar) -> dict[str, Any]:

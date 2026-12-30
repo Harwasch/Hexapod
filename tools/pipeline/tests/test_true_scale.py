@@ -46,9 +46,9 @@ def quaternion(r: np.ndarray) -> tuple[float, ...]:
     return tuple(vectors[:, np.argmax(values)].tolist())
 
 
-def scan(directory: Path, path: float, points: float) -> dict[str, Any]:
+def scan(directory: Path, path: float, points: float, walk: float = 1.0) -> dict[str, Any]:
     """A walk whose recorded path is `path` times the real one, triangulated `points` times
-    the real size. Returns the LiDAR, which is always true."""
+    the real size. Returns the LiDAR, which is always true. `walk` shrinks the real walk."""
     rng = np.random.default_rng(0)
     directory.mkdir()
     lidar: dict[str, Any] = {}
@@ -58,7 +58,7 @@ def scan(directory: Path, path: float, points: float) -> dict[str, Any]:
     poses = []
     for n in range(FRAMES):
         t = 2 * np.pi * n / FRAMES
-        centre = np.array([0.9 * np.cos(t), 0.15 * np.sin(3 * t), 0.7 * np.sin(t)])
+        centre = walk * np.array([0.9 * np.cos(t), 0.15 * np.sin(3 * t), 0.7 * np.sin(t)])
         z = np.array([-np.cos(t + 0.5), 0.25, -np.sin(t + 0.5)])
         z /= np.linalg.norm(z)
         x = np.cross([0, 1, 0], z)
@@ -134,6 +134,23 @@ def test_two_comparisons_that_only_differ_in_how_much_give_the_smaller(tmp_path:
 
 def test_no_correction_when_one_comparison_is_a_failed_solve(tmp_path: Path) -> None:
     report = true_scale.measure(tmp_path / "poses", scan(tmp_path / "poses", 0.97, 0.85))
+    assert report["factor"] == 1 and report["reason"] == DISAGREE
+
+
+def test_a_scan_made_on_the_spot_takes_its_size_from_the_points(tmp_path: Path) -> None:
+    # A family room, 2026-12-30: 1.26 by the points, 1.37 by the path, corrected by nothing.
+    report = true_scale.measure(tmp_path / "poses", scan(tmp_path / "poses", 0.73, 0.8, 0.3))
+    assert report["reason"] is None and report["spot"]
+    assert report["factor"] == report["points"] == pytest.approx(1.25, abs=0.02)
+
+
+def test_points_that_make_the_surfaces_worse_are_not_believed(tmp_path: Path) -> None:
+    report = true_scale.measure(tmp_path / "poses", scan(tmp_path / "poses", 1.0, 0.8, 0.3))
+    assert report["factor"] == 1 and report["reason"]
+
+
+def test_a_scan_that_walked_is_not_sized_by_its_points_alone(tmp_path: Path) -> None:
+    report = true_scale.measure(tmp_path / "poses", scan(tmp_path / "poses", 0.73, 0.8))
     assert report["factor"] == 1 and report["reason"] == DISAGREE
 
 
