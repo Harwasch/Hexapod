@@ -30,11 +30,13 @@ function badge(points: Pixel[], width: number, height: number, half: number, tak
 export function Areas({
   rows,
   lit,
+  onView,
   session,
   fit,
 }: {
   rows: Placed;
   lit?: string;
+  onView: (id?: string) => void;
   session: ReturnType<typeof join>;
   fit: ReturnType<typeof framing>;
 }) {
@@ -43,6 +45,7 @@ export function Areas({
   useLayoutEffect(() => {
     const svg = ref.current;
     if (!svg) return;
+    delete svg.dataset.active;
     const paths = svg.querySelectorAll("polygon");
     const labels = svg.querySelectorAll<SVGGElement>("[data-badge]");
     const sizes = [...labels].map((l) => Math.ceil(l.getBBox().width / 2));
@@ -55,7 +58,11 @@ export function Areas({
         const visible =
           head === Infinity && surfaces().some((s) => s.visible) && !renderer.domElement.inert;
         svg.dataset.active = String(visible);
-        if (!visible) return;
+        if (!visible) {
+          size = "";
+          onView();
+          return;
+        }
         const w = svg.clientWidth,
           h = svg.clientHeight;
         current.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -70,6 +77,16 @@ export function Areas({
           if (!row || !label) continue;
           const pixels = project(row.points, camera, w, h);
           paths[i]?.setAttribute("points", pixels.map((p) => `${p.x},${p.y}`).join(" "));
+          if (lit && row.zone.kind === "found" && lit === row.zone.id) {
+            const card = svg.parentElement?.querySelector(".mission-question");
+            const bottom = card
+              ? card.getBoundingClientRect().top - svg.getBoundingClientRect().top
+              : h;
+            const shown =
+              pixels.length === row.points.length &&
+              pixels.every((p) => p.x >= 0 && p.x <= w && p.y >= 0 && p.y <= bottom);
+            onView(shown ? lit : undefined);
+          }
           const at = badge(pixels, w, h, sizes[i] ?? 60, taken);
           label.style.visibility = at ? "" : "hidden";
           if (at) label.setAttribute("transform", at);
@@ -82,7 +99,7 @@ export function Areas({
       overlay.remove();
       fit.set([], false);
     };
-  }, [rows, lit, session, fit]);
+  }, [rows, lit, session, fit, onView]);
   return (
     <svg className="mission-areas" ref={ref} aria-label="Mission" role="img">
       <defs>

@@ -51,3 +51,12 @@ it("reports a decision on the other screen without implying that flight changed"
   expect(screen.getByRole("status")).toHaveTextContent("Already answered · Not now");
   expect(screen.queryByRole("button")).toBeNull();
 });
+
+it("requires a separate press after bringing a hidden outline into view", () => {
+  const answer = vi.fn(),
+    refocus = vi.fn();
+  render(<Question {...props} answer={answer} refocus={refocus} />);
+  fireEvent.click(screen.getByRole("button", { name: "Show area" }));
+  expect(refocus).toHaveBeenCalledOnce();
+  expect(answer).not.toHaveBeenCalled();
+});

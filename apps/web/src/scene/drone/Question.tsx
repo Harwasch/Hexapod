@@ -38,6 +38,7 @@ export function Question({
   seconds,
   status,
   answer,
+  refocus,
 }: {
   area: Zone;
   picture?: string;
@@ -45,6 +46,7 @@ export function Question({
   cost: number;
   seconds: number;
   status?: string;
+  refocus?: () => void;
   answer: (choice: Choice) => void;
 }) {
   const disabled = !!status || seconds <= 0;
@@ -89,8 +91,13 @@ export function Question({
       </div>
       <div className="mission-actions">
         {(["scan", "notNow", "dontAsk"] as const).map((choice) => (
-          <button type="button" key={choice} disabled={disabled} onClick={() => answer(choice)}>
-            {labels[choice]}
+          <button
+            type="button"
+            key={choice}
+            disabled={disabled}
+            onClick={() => (choice === "scan" && refocus ? refocus() : answer(choice))}
+          >
+            {choice === "scan" && refocus ? "Show area" : labels[choice]}
           </button>
         ))}
       </div>

@@ -66,24 +66,24 @@ export function framing(host: HTMLElement, session: Session) {
   function fit() {
     if (manual || session.state.store.getState().review) return;
     const compact = matchMedia("(max-width: 1000px)").matches;
-    let points = mission;
-    if (!points.length) {
-      if (!compact) return;
-      const box = new Box3();
-      for (const e of session.state.store.getState().elements) {
-        if (
-          !e.drone ||
-          e.supersededAt ||
-          e.class !== "keyframe" ||
-          e.bounds?.length !== 6 ||
-          !e.bounds.every(Number.isFinite)
-        )
-          continue;
-        box.expandByPoint(new Vector3().fromArray(e.bounds));
-        box.expandByPoint(new Vector3().fromArray(e.bounds, 3));
-      }
-      if (box.isEmpty()) return;
-      points = [];
+    if (!compact && !mission.length) return;
+    const points = [...mission];
+    // The map lies on the floor. Include the measured walls and shelves too,
+    // so an overhead boundary cannot push their tops behind the preview.
+    const box = new Box3();
+    for (const e of session.state.store.getState().elements) {
+      if (
+        !e.drone ||
+        e.supersededAt ||
+        e.class !== "keyframe" ||
+        e.bounds?.length !== 6 ||
+        !e.bounds.every(Number.isFinite)
+      )
+        continue;
+      box.expandByPoint(new Vector3().fromArray(e.bounds));
+      box.expandByPoint(new Vector3().fromArray(e.bounds, 3));
+    }
+    if (!box.isEmpty()) {
       for (const x of [box.min.x, box.max.x])
         for (const y of [box.min.y, box.max.y])
           for (const z of [box.min.z, box.max.z]) points.push(new Vector3(x, y, z));
@@ -104,7 +104,7 @@ export function framing(host: HTMLElement, session: Session) {
   const events = ["pointerdown", "wheel", "keydown"];
   for (const event of events) host.addEventListener(event, stop, { passive: true });
   const unsubscribe = session.state.store.subscribe((next, prev) => {
-    if (!mission.length && next.elements !== prev.elements) fit();
+    if (next.elements !== prev.elements) fit();
   });
   return {
     set(points: Vector3[], asking: boolean) {
