@@ -721,7 +721,8 @@ const day = 86400,
 const now = start + 363 * day + 21 * hour + 43 * 60 + 28;
 const july = start + 189 * day + 19 * hour + 35 * 60 + 9;
 const december = (p = current) => start + (p.status === "3 days ago" ? 360 : 361) * day + 10 * hour;
-const endTime = () => (isLive() ? now : december());
+const endTime = () =>
+  isLive() ? now : december() + 105 + Math.floor(noise(current.id === "living" ? 68 : 62) * 512);
 const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
 function dateAt(t) {
   const d = new Date(t * 1000);
@@ -790,6 +791,10 @@ const recordings = Array.from({ length: 4 }, (_, cam) => {
       (cam === 1 && ((d >= 151 && d < 162) || (d >= 319 && d < 326)))
     )
       continue;
+    if ((d === 358 && cam === 0) || (d === 361 && cam === 1)) {
+      spans.push([a, a + 7 * hour], [a + 15 * hour, a + day]);
+      continue;
+    }
     const gap = a + (d === 189 || d === 363 ? 17.9 + cam * 2.4 : 7 + noise(10 + n) * 13) * hour;
     if (d === 189 || d === 363 || noise(456 + n) < 0.21)
       spans.push([a, gap], [gap + hour * (0.18 + noise(n + 29) * 0.72), a + day]);
@@ -802,10 +807,16 @@ const events = [];
 function addEvent(t, kind) {
   const cam = kind === 0 || kind === 5 ? 1 : kind === 1 ? Math.floor(noise(t) * 2) : 0;
   if (!connected(cam, t)) return;
-  events.push({ t, kind, cam, row: ["Door", "People", "Changes", "", "Changes", "Alerts"][kind] });
+  events.push({
+    t,
+    kind,
+    cam,
+    duration: Math.round(200 + noise(t) * 2200),
+    row: ["Door", "People", "Changes", "", "Changes", "Alerts"][kind],
+  });
 }
-for (let i = 1; events.length < 110; i++) {
-  const d = Math.floor(noise(i + 880) * 363);
+for (let i = 1; events.length < 59; i++) {
+  const d = Math.floor(noise(i + 880) * 356);
   if ((d % 7 === 2 || d % 7 === 3) && noise(i + 800) < 0.76) continue;
   const t =
     start +
@@ -823,6 +834,18 @@ for (const [i, offset] of [
   19021, 16108, 11891, 11682, 9011, 8712, 6920, 5401, 2014, 284, 141, 35,
 ].entries())
   addEvent(now - offset, [1, 0, 4, 2][i % 4]);
+// The last week has distinct morning visits and longer evening clusters.
+for (let d = 357; d <= 363; d++) {
+  const base = start + d * day;
+  const visits = [7.2 + noise(d) * 1.7, 17.1 + noise(d + 1), 19 + noise(d + 7) * 1.2];
+  for (const [i, at] of visits.entries()) {
+    const count = i ? 2 + Math.floor(noise(d * 5 + i) * 5) : 1 + Number(d % 3 === 0);
+    for (let j = 0; j < count; j++) {
+      const t = base + Math.round((at + noise(d * 62 + i * 15 + j) * (i ? 1.5 : 0.28)) * hour);
+      if (t <= now) addEvent(t, j === 0 ? 0 : [1, 2, 4, 1][(d + j) % 4]);
+    }
+  }
+}
 function rows() {
   const names = feeds.length
     ? ["Scans", ...feeds.map((f) => f.name), "People", "Changes", "Alerts"]
@@ -852,7 +875,7 @@ function stepTime(dir, fine = false) {
 }
 function trackMenu() {
   sheet(
-    "Tracks",
+    "Rows",
     rows()
       .map(
         (name, i) =>
@@ -943,7 +966,7 @@ function refreshModel() {
 }
 let feeds = defaultFeeds;
 function cameraTiles() {
-  return `<svg class="leaders" aria-hidden="true">${feeds.map(() => '<path/><circle r="5"/>').join("")}</svg>
+  return `<svg class="leaders" aria-hidden="true">${feeds.map(() => '<path/><circle r="3"/>').join("")}</svg>
 <section class="feeds" aria-label="Cameras">${feeds.map((c, i) => `<button class="feed" data-act="view-${i}"><canvas width="400" height="240"></canvas><span>${tileDate()}${c.name}</span></button>`).join("")}${feeds.length < 4 ? button("add-camera", "Camera", "plus", "add") : ""}</section>`;
 }
 function interior(cam) {
@@ -1154,12 +1177,12 @@ function phoneActions() {
 }
 function timeline() {
   return `<section class="dock">
- <div class="transport">${button("play", "Play")}</div>
+ <div class="transport"><button data-act="play" aria-label="Play"></button></div>
  <div class="history">
  <div class="mobile-cue"></div><div class="strip"><div class="labels"></div>
  <div class="rail"><canvas class="track" role="slider" tabindex="0" aria-label="Time line" aria-valuemin="${start}" aria-valuemax="${endTime()}"></canvas>
- <span class="clock"></span></div></div>
- <div class="tools">${button("tracks", "Tracks")}<canvas class="overview" tabindex="0" role="slider" aria-label="Visible range"></canvas>${button("zoom-time", "Fit")}${button("alerts", "Tell me when…")}</div>
+ <button class="clock" data-act="reveal" disabled></button><canvas class="overview" tabindex="0" role="slider" aria-label="Visible range" hidden></canvas></div></div>
+ <div class="tools">${button("tracks", "Rows")}${button("zoom-time", "Fit")}${button("alerts", "Tell me when…")}</div>
  <div class="peek" hidden><canvas width="320" height="192"></canvas><div></div></div>
  </div>
  <nav>${button("live", (isLive() ? dot : "") + endLabel(), "", "go-live")}${phoneActions()}${button("simulate", "Simulate", "box")}</nav>
@@ -1226,7 +1249,8 @@ function ruler(ctx, w, h, exclude) {
   function tick(t, next) {
     const a = (t - first) / unit;
     if (a >= 0) {
-      const label = major >= day ? dateAt(t) : clockAt(t).slice(0, major < 60 ? 8 : 5);
+      const label =
+        major >= day || t % day === 0 ? dateAt(t) : clockAt(t).slice(0, major < 60 ? 8 : 5);
       const len = ctx.measureText(label).width;
       if (a + len < w && (a + len < exclude[0] - 6 || a > exclude[1] + 6)) {
         ctx.fillStyle = "#bbc1be";
@@ -1254,18 +1278,30 @@ function ruler(ctx, w, h, exclude) {
     for (let t = Math.floor(first / major) * major; t <= first + span; t += major)
       tick(t, t + major);
 }
-const laneColors = ["#a9bfd2", "#d1bda2", "#c9cfce", "#b3afb9"];
+const laneColors = ["#91a7b9", "#bdab92", "#a6b6ae", "#a4a0b0"];
+// Sliding intervals are sampled at the pixel resolution of the current window.
+// Each histogram bar counts events within its own interval (never scan duration).
 function activity(ctx, list, w, base, h) {
-  const bars = Math.ceil(w / (expanded ? 6 : 4)),
-    counts = new Uint16Array(bars);
+  const bars = Math.ceil(w / 3);
+  const counts = new Uint16Array(bars);
+  const interval = Math.max(span / bars, Math.min(hour * 1.4, span / 64));
   for (const m of list) {
-    const bin = Math.floor(((m.t - first) * bars) / span);
-    if (m.kind !== 3 && bin >= 0 && bin < bars) counts[bin]++;
+    if (m.kind === 3) continue;
+    const center = ((m.t - first) * bars) / span;
+    const reach = (interval * bars) / span / 2;
+    for (
+      let i = Math.max(0, Math.floor(center - reach));
+      i < Math.min(bars, Math.ceil(center + reach));
+      i++
+    )
+      counts[i]++;
   }
-  const peak = Math.max(3, ...counts);
+  const peak = Math.max(2, ...counts);
+  const selected = Math.floor(((cursor() - first) * bars) / span);
   for (let i = 0; i < bars; i++) {
-    const size = Math.ceil(h * Math.sqrt(counts[i] / peak));
-    if (size) ink(ctx, (i * w) / bars, base - size, 2, size, "#bcc6c4");
+    const size = Math.round(h * Math.pow(counts[i] / peak, 0.66));
+    if (size)
+      ink(ctx, (i * w) / bars, base - size, 2, size, i === selected ? "#f5f4f0" : "#98aeae");
   }
 }
 function lanes() {
@@ -1274,10 +1310,54 @@ function lanes() {
   return [
     ...(variant === 2 && feeds.length ? ["Activity"] : []),
     ...cameras,
-    ...(feeds.length ? ["Events"] : []),
+    ...(variant === 1 && feeds.length ? ["Events"] : []),
     ...(visible("Scans") ? ["Scans"] : []),
   ];
 }
+function drawEvents(ctx, list, project, y, h, tracks) {
+  // Group by screen distance within a lane. A crowd is a single translucent
+  // span, so closely spaced events cannot accumulate to white.
+  for (const name of new Set(list.map((m) => (tracks ? m.row : "Events")))) {
+    const groups = [];
+    for (const m of list) {
+      if (m.kind === 3 || (tracks && m.row !== name)) continue;
+      const x = project(m.t);
+      if (x < 0 || x > ctx.canvas.clientWidth) continue;
+      const previous = groups.at(-1);
+      if (previous && x - previous.end < 6) {
+        previous.end = x;
+        previous.count++;
+      } else groups.push({ x, end: x, count: 1, m });
+    }
+    const Y = y(name);
+    const tone = tracks
+      ? ({ People: "#b4c4be", Changes: "#baabb5", Alerts: "#beb89d" }[name] ?? "#bdab92")
+      : "#aab1af";
+    groups.forEach(({ x, end, count, m }, i) => {
+      const selected = m.t === cursor();
+      const room =
+        x - (groups[i - 1]?.end ?? -Infinity) > 14 && (groups[i + 1]?.x ?? Infinity) - x > 14;
+      if (count > 1) {
+        ctx.globalAlpha = Math.min(0.82, 0.35 + Math.log2(count) * 0.12);
+        ink(ctx, x - 1, Y - h / 2, Math.max(tracks ? 5 : 3, end - x + 3), h, tone);
+        ctx.globalAlpha = 1;
+      } else if (expanded && span < 7 * day && room) {
+        glyph(ctx, Math.round(x) + 0.5, Math.round(Y) + 0.5, m.kind);
+      } else
+        ink(
+          ctx,
+          x,
+          Y - h / 2,
+          tracks
+            ? Math.max(4, Math.min(16, ((m.duration ?? 0) * ctx.canvas.clientWidth) / span))
+            : 1,
+          h,
+          selected ? "#fff" : tone,
+        );
+    });
+  }
+}
+
 function glyph(ctx, x, y, k) {
   ctx.beginPath();
   if (k === 0) {
@@ -1319,7 +1399,7 @@ function renderAxis() {
   const names = lanes(),
     labels = $(".labels"),
     tracks = variant === 3;
-  const labelHeight = tracks ? 24 : variant === 2 ? 19 : 16;
+  const labelHeight = tracks ? 24 : variant === 2 ? 23 : 18;
   document.body.classList.toggle("tall-ruler", expanded && (names.length >= 6 || height < 760));
   const labelKey = names.join("|") + labelHeight + expanded + phone.matches;
   if (labels.dataset.key !== labelKey) {
@@ -1327,114 +1407,95 @@ function renderAxis() {
     labels.innerHTML = names
       .map((name) => `<div style="height:${labelHeight}px">${escapeText(name)}</div>`)
       .join("");
-    c.style.height = expanded ? 34 + names.length * labelHeight + "px" : "";
+    c.style.height = expanded ? 32 + names.length * labelHeight + "px" : "";
     invalidate();
   }
   const [ctx, w, h] = pixels(c);
   const list = marks(),
     project = (t) => ((t - first) * w) / span;
+  const off = cursor() < first ? -1 : cursor() > first + span ? 1 : 0;
   const px = clamp(Math.round(project(cursor())), 0, w - 1);
   const event = list.find((m) => m.t === cursor());
   selectedEvent = event;
-  const stamp = $(".clock");
-  const live = !past() && isLive();
+  const stamp = $(".clock"),
+    live = !past() && isLive();
   const label =
-    event && (expanded || peek)
+    event && !off
       ? (event.kind === 5 ? alertText : kinds[event.kind]) +
         (event.cam >= 0 ? " · " + feeds[event.cam].name : "")
       : "";
-  const compact = w < 520;
   const cue = $(".mobile-cue");
-  cue.textContent = compact && expanded ? label : "";
-  stamp.innerHTML = `${label && !compact ? `<span>${escapeText(label)}</span>` : ""}${dateAt(cursor())}\u2002${clockAt(cursor())}`;
-  stamp.style.maxWidth = Math.max(px, w - px) - 8 + "px";
-  const len = stamp.offsetWidth;
-  const left = px + len + 6 < w ? px + 6 : Math.max(0, px - len - 6);
+  cue.textContent = label;
+  stamp.textContent =
+    (off < 0 ? "←  " : "") +
+    dateAt(cursor()) +
+    "\u2002" +
+    clockAt(cursor()) +
+    (off > 0 ? "  →" : "");
+  stamp.disabled = !off;
+  stamp.setAttribute("aria-label", (off ? "Return to " : "") + stamp.textContent);
+  const len = stamp.offsetWidth,
+    left = off ? (off < 0 ? 0 : w - len) : px + len + 6 < w ? px + 6 : Math.max(0, px - len - 6);
   stamp.style.left = left + "px";
   ruler(ctx, w, h, [left, left + len]);
   const top = expanded ? 29 : 20;
   const step = expanded ? labelHeight : (h - top - 2) / Math.max(1, names.length);
   const y = (name) => {
-    if (!expanded && !tracks) {
-      if (name === "Activity") return top + 5;
-      if (name === "Scans") return h - 4;
-      if (name === "Events") return h - 11;
-      return h - 16 - (names.length - names.indexOf(name) - 2) * 3;
-    }
-    return top + (names.indexOf(name) + 0.5) * step;
+    if (expanded || tracks) return top + (names.indexOf(name) + 0.5) * step;
+    if (name === "Scans") return h - 6;
+    if (name === "Events") return h - 13;
+    return top + 6 + names.indexOf(name) * 3;
   };
   if (expanded)
-    for (let i = 0; i <= names.length; i++) ink(ctx, 0, top + step * i, w, 1, "#ffffff0d");
-  if (names.includes("Activity"))
-    activity(
-      ctx,
-      list,
-      w,
-      expanded ? y("Activity") + step / 2 - 1 : top + Math.max(4, h - top - 23),
-      expanded ? step - 2 : Math.max(4, h - top - 23),
-    );
-  feeds.forEach((f, i) => {
-    if (!names.includes(f.name)) return;
-    for (const [a, b] of recordings[i]) {
-      if (a >= first + span) break;
-      if (b <= first) continue;
-      const l = Math.max(0, Math.floor(project(a))),
-        r = Math.min(w, Math.ceil(project(b)));
-      ink(ctx, l, y(f.name) - 1, r - l, 2, laneColors[i]);
-    }
-  });
-  const last = new Map();
-  for (let i = 0; i < list.length; i++) {
-    const m = list[i],
-      x = project(m.t);
-    if (x > w || project(m.t + (m.length ?? 0)) < 0) continue;
-    const name = tracks ? m.row : m.kind === 3 ? "Scans" : "Events";
-    const Y = y(name);
-    if (m.kind === 3) {
-      const length = Math.max(2, Math.ceil((m.length * w) / span)),
-        size = expanded ? 10 : tracks ? 4 : 5;
-      ink(ctx, x, Y - size / 2, length, size, "#d7dcd9");
-      if (length > 3) ink(ctx, x + 1, Y - size / 2 + 1, length - 2, size - 2, "#505752");
-      continue;
-    }
-    const spacing = x - (last.get(name) ?? -Infinity);
-    const next = project(list[i + 1]?.t ?? Infinity) - x;
-    if (expanded && span < day * 7 && spacing > 14 && next > 14) {
-      glyph(ctx, Math.round(x) + 0.5, Math.round(Y) + 0.5, m.kind);
-    } else {
-      const size = expanded ? 10 : tracks ? 4 : 6;
-      ink(
-        ctx,
-        clamp(x, 0, w - 1),
-        Y - size / 2,
-        spacing < 3 ? 2 : 1,
-        size,
-        spacing < 3 ? "#f5f4f0" : "#c3cac7",
-      );
-    }
-    last.set(name, x);
+    for (let i = 0; i <= names.length; i++) ink(ctx, 0, top + step * i, w, 1, "#ffffff0e");
+  if (variant === 2 && names.includes("Activity"))
+    activity(ctx, list, w, expanded ? y("Activity") + 10 : h - 3, expanded ? 21 : h - top - 4);
+  if (variant !== 2 || expanded)
+    feeds.forEach((f, i) => {
+      if (!names.includes(f.name)) return;
+      for (const [a, b] of recordings[i]) {
+        if (a >= first + span) break;
+        if (b <= first) continue;
+        const l = Math.max(0, Math.floor(project(a))),
+          r = Math.min(w, Math.ceil(project(b)));
+        ink(ctx, l, y(f.name) - 1, r - l, 2, laneColors[i]);
+      }
+    });
+  for (const m of list) {
+    if (m.kind !== 3) continue;
+    const x = project(m.t),
+      end = project(m.t + m.length);
+    if (x > w || end < 0) continue;
+    const length = Math.max(2, Math.ceil(end - x));
+    const size = expanded ? 11 : tracks ? 4 : variant === 2 ? 6 : 8;
+    const at = variant === 2 && !expanded ? top + size / 2 : y("Scans");
+    ink(ctx, clamp(x, -length, w - 2), at - size / 2, length, size, "#edece9");
+    if (length > 3) ink(ctx, x + 1, at - size / 2 + 1, length - 2, size - 2, "#777d79");
+  }
+  if (tracks || (variant === 1 && (expanded || span < 7 * day))) {
+    drawEvents(ctx, list, project, y, expanded ? 9 : tracks ? 3 : 4, tracks);
   }
   if (selectionRange) {
     const [a, b] = selectionRange;
     ink(ctx, Math.min(a, b) * w, 0, Math.abs(b - a) * w, h, "#ffffff24");
   }
-  const color = live ? "#3fd0c9" : "#f5f4f0";
-  ink(ctx, px - 1, 0, 3, h, "#0e0f0f99");
-  ink(ctx, px, 0, 1, h, color);
-  ink(ctx, clamp(px - 3, 0, w - 7), 0, 7, 2, color);
-
-  if (!expanded) return;
-  const bar = $(".overview"),
-    [mini, W] = pixels(bar);
+  if (!off) {
+    const color = live ? "#3fd0c9" : "#f5f4f0";
+    ink(ctx, px - 1, 0, 3, h, "#0e0f0f88");
+    ink(ctx, px, 0, 1, h, color);
+    ink(ctx, clamp(px - 3, 0, w - 7), 0, 7, 2, color);
+  }
+  const bar = $(".overview");
+  bar.hidden = !expanded || span >= total();
+  if (bar.hidden) return;
+  const [mini, W] = pixels(bar);
   const X = (t) => (W * (t - start)) / total();
-  ink(mini, 0, 14, W, 8, "#303534");
-  for (const m of list) ink(mini, X(m.t), 14, 1, 8, "#77817f");
-  const windowWidth = Math.max(4, (W * span) / total()),
+  const windowWidth = Math.max(3, (W * span) / total()),
     windowLeft = Math.min(W - windowWidth, X(first));
-  ink(mini, windowLeft, 13, windowWidth, 10, "#ffffff32");
-  ink(mini, windowLeft, 13, windowWidth, 1, "#a7aca8");
-  ink(mini, windowLeft, 22, windowWidth, 1, "#a7aca8");
-  for (const x of [windowLeft, windowLeft + windowWidth - 2]) ink(mini, x, 12, 2, 12, "#ecefea");
+  ink(mini, 0, 6, W, 4, "#383e3d");
+  for (const m of list) ink(mini, X(m.t), 6, 1, 4, "#636c69");
+  ink(mini, windowLeft, 6, windowWidth, 4, "#c5ccc9");
+
   bar.setAttribute("aria-valuenow", Math.round((X(first) * 100) / W));
   bar.setAttribute(
     "aria-valuetext",
@@ -1459,6 +1520,7 @@ function preview() {
   if (!source) invalidate();
   if (source) target.getContext("2d").drawImage(source, 0, 0, target.width, target.height);
   frame.lastElementChild.textContent =
+    (selectedEvent && !expanded ? kinds[selectedEvent.kind] + " · " : "") +
     (source ? feeds[cam].name : "Scan") +
     "\u2002" +
     dateAt(cursor()) +
@@ -1499,7 +1561,7 @@ function updateTime() {
     if (el.innerHTML !== label) el.innerHTML = label;
   });
   $(".transport button").setAttribute("aria-pressed", playing);
-  $("[data-act=play]").textContent = playing ? "Pause" : "Play";
+  $("[data-act=play]").setAttribute("aria-label", playing ? "Pause" : "Play");
   renderAxis();
   document.body.style.setProperty("--edge", $(".dock").offsetHeight + "px");
   preview();
@@ -1516,7 +1578,7 @@ function resetRange() {
   pause();
   peek = null;
   camFilter = kindFilter = -1;
-  const s = total();
+  const s = 7 * day;
   range(s, endTime() - s);
 }
 function wireTime() {
@@ -1572,7 +1634,7 @@ function wireTime() {
       t = first + span * x,
       unit = span / track.clientWidth;
     const y = e.clientY - track.getBoundingClientRect().top;
-    const lane = lanes()[Math.floor((y - 29) / (variant === 3 ? 24 : variant === 2 ? 19 : 16))];
+    const lane = lanes()[Math.floor((y - 29) / (variant === 3 ? 24 : variant === 2 ? 23 : 18))];
     peek = {
       x: e.clientX,
       cam: Math.max(
@@ -1633,7 +1695,12 @@ function wireTime() {
   };
   track.onpointermove = (e) => {
     if (!hands.has(e.pointerId)) {
-      if (!e.buttons && e.pointerType === "mouse" && !playing) {
+      if (
+        !e.buttons &&
+        (hover != null || $(".clock").disabled) &&
+        e.pointerType === "mouse" &&
+        !playing
+      ) {
         hover ??= scrub;
         sample(e);
       }
@@ -1683,13 +1750,20 @@ function wireTime() {
       clearHover(true);
     }
   };
-  track.onwheel = (e) => {
+  $(".history").onwheel = (e) => {
     e.preventDefault();
     clearHover();
     if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
       range(span, first + ((e.deltaX || e.deltaY) * span) / track.clientWidth);
       updateTime();
-    } else zoomAt(Math.exp(clamp(e.deltaY * 0.003, -2, 2)), local(e));
+    } else {
+      const anchor = first + span * local(e);
+      expanded = true;
+      updateTime();
+      const s = clamp(span * Math.exp(clamp(e.deltaY * 0.003, -2, 2)), 6, total());
+      range(s, anchor - local(e) * s);
+      updateTime();
+    }
   };
   track.ondblclick = () => {
     range(total(), start);
@@ -1771,7 +1845,7 @@ function place() {
   if (location.hash === "#timeline" || location.hash === "#past") {
     scrub = (july - start) / total();
     if (location.hash === "#past") range(6 * hour, july - 3 * hour);
-    else range(total(), start);
+    else range(7 * day, july - 3 * day);
   }
   feeds = current.feeds ??= isLive() ? defaultFeeds.slice() : [];
   canvas.tabIndex = 0;
@@ -1881,6 +1955,11 @@ function act(a) {
     updateTime();
   }
   if (a === "play") play();
+  if (a === "reveal") {
+    revealTime(cursor());
+    updateTime();
+    focusForKeys(".track");
+  }
   if (a === "zoom-time") {
     expanded = true;
     range(total(), start);

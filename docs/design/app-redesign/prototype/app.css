@@ -179,7 +179,7 @@ header {
 .leaders circle {
   fill: var(--ink);
   stroke: #0007;
-  stroke-width: 5;
+  stroke-width: 2;
   paint-order: stroke;
 }
 .feeds {
@@ -1378,8 +1378,8 @@ aside button:focus-visible {
   inset: auto 0 0;
   display: flex;
   align-items: center;
-  gap: 24px;
-  padding: 0 var(--pad);
+  gap: 10px;
+  padding: 0 14px;
   border-top: 1px solid #343737;
   background: rgb(20 22 22 / 98%);
   font-size: 13px;
@@ -1397,7 +1397,7 @@ aside button:focus-visible {
   padding: 0 6px;
 }
 [data-act="play"] {
-  min-width: 70px;
+  min-width: 44px;
   font-size: 15px;
 }
 [data-act="play"]:before {
@@ -1454,44 +1454,45 @@ aside button:focus-visible {
   overflow: hidden;
 }
 .overview {
-  flex: 1;
-  min-width: 40px;
-  height: 40px;
+  height: 16px;
   cursor: grab;
 }
 .tools {
   gap: 14px;
 }
 .tools button {
-  padding: 0 4px;
-  color: #cdd2ce;
   font-weight: 500;
+  color: #cdd2ce;
+  padding: 0 5px;
 }
-[data-act="tracks"] {
-  min-width: 66px;
-  justify-content: start;
+.tools [data-act="tracks"] {
+  margin-right: auto;
 }
-.clock {
+.dock .clock {
   position: absolute;
-  top: -1px;
+  top: 3px;
+  font-size: 13px;
+  line-height: 15px;
+  white-space: nowrap;
   color: var(--ink);
   font-weight: 500;
-  font-size: 13px;
-  white-space: nowrap;
+  letter-spacing: 0;
+  padding: 0;
+  min-height: 15px;
+  min-width: 0;
+}
+.clock:disabled {
   pointer-events: none;
-  line-height: 14px;
-  max-width: 100%;
-  display: flex;
-  gap: 12px;
 }
-.open .clock {
-  top: 3px;
+.clock:not(:disabled) {
+  background: #232726;
+  padding: 2px 6px;
+  z-index: 1;
 }
-.clock span {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: #c9d0ce;
+.dock .clock:not(:disabled):after {
+  content: "";
+  position: absolute;
+  inset: -6px 0 -14px;
 }
 .grip {
   position: absolute;
@@ -1914,7 +1915,7 @@ nav button {
   top: 0;
   display: flex;
   align-items: center;
-  background: #171919;
+  background: rgb(23 25 25 / 98%);
   z-index: 2;
   padding: 0 10px 0 18px;
   gap: 10px;
@@ -2026,7 +2027,7 @@ nav button {
 }
 .expert select {
   height: 28px;
-  background: #171919;
+  background: rgb(23 25 25 / 98%);
   border: 0;
   text-align: right;
   color: var(--ink);
@@ -2058,7 +2059,7 @@ nav button {
 }
 .expert [aria-checked="true"] i:after {
   margin-left: auto;
-  background: #171919;
+  background: rgb(23 25 25 / 98%);
 }
 .expert .feeds {
   display: flex;
@@ -2197,5 +2198,124 @@ nav button {
     width: 100%;
     height: 36%;
     border-top: 1px solid var(--line);
+  }
+}
+
+.dock .transport button {
+  min-width: 44px;
+}
+.dock .labels {
+  align-self: flex-start;
+}
+.dock .overview {
+  height: 16px;
+}
+.dock .mobile-cue {
+  font-size: 13px;
+}
+.dock.open .mobile-cue:not(:empty) {
+  display: block;
+}
+@media (min-width: 700px) and (min-height: 501px) {
+  .dock {
+    gap: 6px;
+    padding-inline: 12px;
+  }
+  .dock nav {
+    padding-left: 8px;
+    margin-left: 6px;
+  }
+  .dock nav button {
+    padding-inline: 12px;
+  }
+  .dock nav [data-act="simulate"] svg {
+    display: none;
+  }
+  .dock.open {
+    display: grid;
+    grid-template-columns: 44px 1fr auto;
+    grid-template-rows: auto 44px;
+    gap: 0 6px;
+  }
+  .open .history {
+    display: contents;
+  }
+  .open .strip {
+    grid-column: 1/-1;
+    grid-row: 1;
+  }
+  .open .transport {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .open .tools {
+    grid-row: 2;
+    grid-column: 2;
+  }
+  .open .mobile-cue {
+    position: absolute;
+    left: 148px;
+    bottom: 15px;
+    padding: 0;
+    max-width: calc(100% - 560px);
+  }
+  .open .labels {
+    width: 70px;
+    padding-left: 10px;
+  }
+  .open .track {
+    margin-top: 0;
+  }
+}
+@media (max-width: 699px) and (orientation: portrait) {
+  .dock {
+    padding-inline: 9px;
+  }
+  .dock .transport {
+    padding-right: 2px;
+  }
+  .dock.open .tools {
+    padding-left: 54px;
+  }
+  .dock.open .mobile-cue {
+    height: 19px;
+    padding: 0;
+  }
+  .dock.open .mobile-cue:empty {
+    display: none;
+  }
+  .dock:not(.open) .track {
+    height: 47px;
+  }
+  .dock:not(.open) .history {
+    padding: 0;
+  }
+  .dock.open .transport {
+    bottom: 65px;
+  }
+  .dock.open .labels {
+    padding-left: 3px;
+  }
+}
+@media (max-width: 950px) and (max-height: 500px) {
+  .dock.open .tools {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+  }
+  .dock.open .tools [data-act="tracks"] {
+    margin: 0;
+    justify-content: center;
+  }
+  .open .strip {
+    align-items: flex-start;
+  }
+  .open .history {
+    align-items: center;
+  }
+  .open .mobile-cue {
+    left: 20px;
+    top: 66px;
+    max-width: 204px;
   }
 }
