@@ -412,6 +412,10 @@ class Settings(BaseSettings):
     # run, and two training runs (two GPUs billed, two videos on the 20 GB volume) never
     # share the machine. The worker reads the recipes at start-up to know which qualify.
     worker_cpu_only_slots: int = Field(default=0, ge=0, le=4)
+    # Slots on top of those that only claim the build of a scan (`photo-mesh`,
+    # `browser-mesh`), so two scans made close together do not wait for each other. Such a
+    # build runs on Modal and brings back a few hundred MB, unlike a training run.
+    worker_scan_slots: int = Field(default=0, ge=0, le=4)
     # An idle worker polls every `worker_idle_s` for this long, then backs off -- doubling
     # a period at a time -- to `worker_idle_max_s`. A queue checked every 2 s forever is a
     # database that never scales to zero.

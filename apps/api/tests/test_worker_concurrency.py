@@ -498,3 +498,41 @@ def test_a_cpu_only_slot_runs_an_ingest_beside_a_training_run_but_never_a_second
     # A stop hands the training run back exactly as a one-slot worker would.
     handed_back = _job(db, training)
     assert handed_back.claimed_by is None and handed_back.lease_expires_at is None
+
+
+# --------------------------------------------------------------------------------------
+# A scan slot: two scans are built side by side
+# --------------------------------------------------------------------------------------
+
+
+def test_a_scan_slot_claims_only_scans_builds(
+    sessions: sessionmaker[Session], storage: S3Storage, tmp_path: Path
+) -> None:
+    settings = Settings(worker_cpu_only_slots=1, worker_scan_slots=1, worker_workdir=str(tmp_path))
+    assert WorkerConfig.from_settings(settings).total_slots == 3
+    worker = Worker(sessions, storage, config(tmp_path, cpu_only_slots=1, scan_slots=1))
+    slots = worker.slot_configs()
+    assert [slot.worker_id for slot in slots] == ["worker-a/0", "worker-a/1", "worker-a/2"]
+    assert slots[0].recipes is None and slots[2].recipes == frozenset(
+        {"photo-mesh", "browser-mesh"}
+    )
+
+
+def test_two_scans_are_built_at_once_but_never_two_training_runs(
+    db: Session, sessions: sessionmaker[Session], storage: S3Storage, tmp_path: Path
+) -> None:
+    jobs = {
+        slug: queue_job(db, make_capture(db, slug=slug), recipe)
+        for slug, recipe in (
+            ("train-1", "photo-reconstruct"),
+            ("train-2", "photo-reconstruct"),
+            ("scan-1", "photo-mesh"),
+            ("scan-2", "browser-mesh"),
+        )
+    }
+    worker = Worker(sessions, storage, config(tmp_path, scan_slots=1))
+    general, scans = worker.slot_configs()
+    assert worker.claim(scans) == jobs["scan-1"].id  # the training runs before it stay
+    assert worker.claim(general) == jobs["train-1"].id
+    assert worker.claim(scans) == jobs["scan-2"].id
+    assert worker.claim(scans) is None

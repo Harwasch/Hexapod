@@ -186,7 +186,8 @@ without them.
 - **the worker stops itself when idle.** `WORKER_IDLE_EXIT_S=300`: with nothing running
   or queued for five minutes it exits 0 and its machine stays stopped; queueing a job starts
   it again. See [waking the worker](#waking-the-worker-and-letting-neon-sleep).
-- **two worker slots**: `WORKER_CONCURRENCY=1` general slot and `WORKER_CPU_ONLY_SLOTS=1`,
+- **three worker slots**: `WORKER_SCAN_SLOTS=1`, which claims only the build of a scan, so two
+  scans are built side by side; the `WORKER_CONCURRENCY=1` general slot; and `WORKER_CPU_ONLY_SLOTS=1`,
   which claims only recipes with no `gpu:` stage, so a one-minute `splat-ingest` is not
   queued behind a two-hour training run and two training runs never share the machine.
 - **a liveness check** on `GET /healthz`, returning status and API version

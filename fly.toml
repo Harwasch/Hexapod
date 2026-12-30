@@ -174,6 +174,10 @@ kill_timeout = "30s"
   # put the worst overlap -- Lane 2's ffmpeg (~0.45 GB) beside Lane 1's out-of-core
   # `package` of an 8M splat (~0.38 GB) -- near 1.1 GB with the supervisor, on 2 GB.
   WORKER_CPU_ONLY_SLOTS = "1"
+  # One more that claims only scans' builds, so two scans are built side by side (Harrison,
+  # 2026-12-30). Two of them hold ~1 GB together at worst, both cutting frames here
+  # (README, "Several jobs at once"); a training run still never has another beside it.
+  WORKER_SCAN_SLOTS = "1"
   # Exit 0 after 5 minutes with nothing running or queued (the empty queue is polled
   # every 2 s for a minute, then backs off to every 30 s). The machine stays stopped --
   # Fly restarts the group only on a failure -- and Neon, with nobody polling, scales to
