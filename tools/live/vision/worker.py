@@ -467,13 +467,12 @@ async def run(scene: str, remote: Remote) -> None:
     await stopped.wait()
 
 
-async def modal_class(app: str, name: str) -> Any:
+async def modal_client() -> Any:
     """Use the live services credentials staged by scene_room.py."""
     import modal
 
     token = os.getenv("VISION_MODAL_TOKEN_ID", ""), os.getenv("VISION_MODAL_TOKEN_SECRET", "")
-    client = await modal.Client.from_credentials.aio(*token) if all(token) else None
-    return modal.Cls.from_name(app, name, client=client)()
+    return await modal.Client.from_credentials.aio(*token) if all(token) else None
 
 
 def modal_remote(scene: str, *, dense: bool = False) -> Callable[[], Awaitable[Remote]]:
@@ -481,7 +480,10 @@ def modal_remote(scene: str, *, dense: bool = False) -> Callable[[], Awaitable[R
     against the live GPU budget. Without the budget's yes no call is made."""
 
     async def start() -> Remote:
-        vision = await modal_class(os.getenv("VISION_MODAL_APP", "worldops-live-vision"), "Vision")
+        import modal
+
+        app = os.getenv("VISION_MODAL_APP", "worldops-live-vision")
+        vision = modal.Cls.from_name(app, "Vision", client=await modal_client())()
         lease, meter = Lease(Budget(scene)), GpuMeter()
         # One call at a time from this room: a scan's windows follow each other.
         turn = asyncio.Lock()

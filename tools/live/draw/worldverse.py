@@ -6,8 +6,12 @@ import argparse
 import asyncio
 import io
 import json
+import logging
 import os
-from contextlib import suppress
+import re
+import time
+from collections.abc import Coroutine
+from contextlib import aclosing, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -27,10 +31,12 @@ from draw.contract import (
     Picture,
     Render,
 )
-from vision.worker import modal_class
+from vision.worker import modal_client
 
 APP = "worldops-draw-worldverse"
-_cancellations: set[asyncio.Task[None]] = set()
+MAX_PNG_BYTES = 16 * 1024 * 1024
+_LOG = logging.getLogger(__name__)
+_cleanups: set[asyncio.Task[None]] = set()
 PATH_FRAMES = 4  # Anchor, two intermediate views and destination in one partial AR chunk.
 MAX_PHOTOS = 16
 TIMEOUT = 420
@@ -206,38 +212,98 @@ def package(bundle: DrawBundle) -> dict[str, bytes]:
     return files
 
 
-async def _request(files: dict[str, bytes]) -> Any:
+def _background(work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+    task = asyncio.create_task(work)
+    _cleanups.add(task)
+    task.add_done_callback(_cleanups.discard)
+    return task
+
+
+async def _delete(inbox: Any, folders: list[str]) -> None:
+    remaining = len(folders)
+    with suppress(TimeoutError):
+        async with asyncio.timeout(5):
+            for folder in folders:
+                with suppress(Exception):
+                    await inbox.remove_file.aio(f"/{folder}", recursive=True)
+                    remaining -= 1
+    if remaining:
+        _LOG.warning("WorldVerse folder deletion unconfirmed: %d", remaining)
+
+
+async def _sweep(inbox: Any) -> None:
+    from modal.types import FileEntryType
+
+    cutoff = time.time() - 3600
+    with suppress(Exception):
+        async with asyncio.timeout(5):
+            entries = await inbox.listdir.aio("/", recursive=False)
+        stale = [
+            entry.path.strip("/")
+            for entry in entries
+            if entry.type == FileEntryType.DIRECTORY
+            and entry.mtime < cutoff
+            and re.fullmatch(r"[0-9a-f]{32}", entry.path.strip("/"))
+        ]
+        await _delete(inbox, stale)
+
+
+async def _cleanup(inbox: Any, folder: str, pending: asyncio.Task[Any] | None) -> None:
     try:
-        import modal
+        if pending is not None:
+            with suppress(Exception):
+                call = await pending
+                async with asyncio.timeout(2):
+                    await call.cancel.aio()
+    finally:
+        await _delete(inbox, [folder])
 
-        remote = await modal_class(os.getenv("WORLDVERSE_APP", APP), "WorldVerse")
-    except Exception:  # noqa: BLE001 - no provider details in errors
-        raise DrawError("unavailable", billed=False) from None
 
-    # Don't lose the cancellation handle if the caller stops during the upload.
-    async def spawn() -> Any:
-        return await remote.draw.spawn.aio(files)
-
-    pending = asyncio.create_task(spawn())
-
-    async def cancel() -> None:
-        with suppress(Exception):
-            handle = await pending
-            await handle.cancel.aio()
-
-    call = None
+async def _request(files: dict[str, bytes], deadline: datetime) -> tuple[bytes, Any]:
+    folder = uuid4().hex
+    inbox = pending = call = None
+    cancel = False
     try:
-        call = await asyncio.shield(pending)
-        return await call.get.aio(timeout=TIMEOUT)
+        async with asyncio.timeout((deadline - datetime.now(UTC)).total_seconds()):
+            try:
+                import modal
+
+                app = os.getenv("WORLDVERSE_APP", APP)
+                client = await modal_client()
+                inbox = modal.Volume.from_name(f"{app}-inbox", client=client, version=2)
+                remote = modal.Cls.from_name(app, "WorldVerse", client=client)()
+                async with inbox.batch_upload.aio() as batch:
+                    _background(_sweep(inbox))
+                    for name, data in files.items():
+                        batch.put_file(io.BytesIO(data), f"/{folder}/{name}")
+            except Exception:  # noqa: BLE001 - no GPU call yet, no provider details in errors
+                raise DrawError("unavailable", billed=False) from None
+
+            if datetime.now(UTC) >= deadline:
+                raise TimeoutError
+
+            # Modal's blob store is inaccessible inside the locked container.
+            async def spawn() -> Any:
+                return await remote.draw.spawn.aio(folder)
+
+            pending = asyncio.create_task(spawn())
+            call = await asyncio.shield(pending)
+            result = await call.get.aio(timeout=TIMEOUT)
+            png = bytearray()
+            async with aclosing(inbox.read_file.aio(f"/{folder}/picture.png")) as stream:
+                async for chunk in stream:
+                    if len(png) + len(chunk) > MAX_PNG_BYTES:
+                        raise DrawError("invalid_output", billed=True)
+                    png.extend(chunk)
+            return bytes(png), result
+    except DrawError:
+        raise
     except asyncio.CancelledError:
-        # The job deadline also bounds uploads. Keep the handle alive for late cancellation.
-        cleanup = asyncio.create_task(cancel())
-        _cancellations.add(cleanup)
-        cleanup.add_done_callback(_cancellations.discard)
+        cancel = True
         raise
     except (TimeoutError, modal.exception.TimeoutError):
-        await cancel()
-        raise DrawError("timeout", billed=True) from None
+        cancel = True
+        raise DrawError("timeout", billed=pending is not None) from None
     except (
         modal.exception.AuthError,
         modal.exception.NotFoundError,
@@ -247,9 +313,14 @@ async def _request(files: dict[str, bytes]) -> Any:
         if call is None:
             raise DrawError("unavailable", billed=False) from None
         raise DrawError("provider_error", billed=True) from None
-    except Exception:  # noqa: BLE001 - remote exceptions can be arbitrary
-        # Submission is ambiguous. Never retry a paid call.
+    except Exception:  # noqa: BLE001 - never retry an ambiguous submission
         raise DrawError("provider_error", billed=True) from None
+    finally:
+        if inbox is not None:
+            cleanup = _background(_cleanup(inbox, folder, pending if cancel else None))
+            # A late spawn still needs its handle cancelled before we delete the folder.
+            if pending is None or pending.done():
+                await asyncio.shield(cleanup)
 
 
 class WorldVerse:
@@ -268,25 +339,23 @@ class WorldVerse:
         remaining = (self._deadline - datetime.now(UTC)).total_seconds()
         if remaining <= 0:
             raise DrawError("timeout", billed=False)
-        submitting = False
         try:
             async with asyncio.timeout(remaining):
                 files = await asyncio.to_thread(package, bundle)
                 if datetime.now(UTC) >= self._deadline:
                     raise TimeoutError
-                submitting = True
-                result = await _request(files)
         except TimeoutError:
-            raise DrawError("timeout", billed=submitting) from None
+            raise DrawError("timeout", billed=False) from None
         except DrawError:
             raise
         except ValueError:
             raise DrawError("invalid_bundle", billed=False) from None
         except Exception:  # noqa: BLE001 - keep renderer failures local
-            raise DrawError("internal", billed=submitting) from None
+            raise DrawError("internal", billed=False) from None
 
+        data, result = await _request(files, self._deadline)
         try:
-            data, seconds, version = result
+            seconds, version = result
             if (
                 not isinstance(version, str)
                 or not data.startswith(b"\x89PNG\r\n\x1a\n")

@@ -48,19 +48,18 @@ custom attention extension or model-supplied Python runs.
   AR is `Yuppie1204/WorldVerse-AR@706672f6e8392e015944ab6d7c3cac0cd4b240dc`.
   Standard is `Yuppie1204/WorldVerse@002f4b009ca345f7cd5fa907469f493af38ef7ec`.
   The Hub is trusted for pinned metadata. The Volume is trusted after fill.
-- Inference has **outbound network access**. Modal downloads inputs over 2 MiB
-  from its blob store with the container's own login (observed packages were
-  5–97 MB). Both `block_network` and `restrict_modal_access` make every real call
-  fail. The container has no configured secrets, read-only weights and offline Hub
-  loading. Nothing technical stops code in it from sending photos out or using
-  the Modal workspace. The protection is the pinned, reviewed source.
+- Modal blocks the internet and the Modal API for the model container. It has
+  read-only weights and no configured secrets. Photos stay in the private
+  `<app name>-inbox` volume for the call. The adapter deletes the folder
+  afterward and checks for leftovers older than an hour on each call.
+  Modal does not document how quickly deleted volume data is erased.
   The upstream loader reads local JSON and safetensors. Non-safetensors components can invoke
   `torch.load(weights_only=True)` (restricted unpickling). AutoTokenizer reads the
   local directory without enabling remote code. The separate Gaussian loader has a
   plain `torch.load` compatibility path. The request allowlist excludes geometry.
   NumPy reads disable pickle. Each call uses a temporary directory on the container.
-  The function returns PNG bytes, synchronized elapsed seconds and a version identifying
-  the release, source and implementation. No web endpoint is registered.
+  The function writes the PNG to the inbox and returns only elapsed seconds
+  and the model version. No web endpoint is registered.
 
 ## Measured pictures
 
@@ -78,7 +77,7 @@ for startup and idle. Queue and upload time also use the job deadline.
 
 Run from the repo root with the reviewed checkout in `~/.cache/draw-view/worldverse`,
 a configured operator Modal client and a private saved bundle in `$TMPDIR/bundle`.
-These commands incur charges. The test name selects a separate app and Volume.
+These commands incur charges. The test name selects a separate app and volumes.
 
 ```bash
 cd tools/live

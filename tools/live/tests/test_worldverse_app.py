@@ -2,6 +2,7 @@
 
 import hashlib
 import runpy
+import socket
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +29,7 @@ def test_limits_and_pins(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(modal.App, "cls", capture)
     with (
+        patch.object(modal.Volume, "from_name", wraps=modal.Volume.from_name) as volumes,
         patch.object(modal.Image, "env", autospec=True, side_effect=modal.Image.env) as env,
         patch.object(
             modal.Volume,
@@ -43,10 +45,11 @@ def test_limits_and_pins(monkeypatch: pytest.MonkeyPatch) -> None:
     assert options["min_containers"] == 0 and options["max_containers"] == 1
     assert options["gpu"] == "H200" and options["cpu"] == 4 and options["memory"] == 65536
     assert options["timeout"] == wv.TIMEOUT == 420 and options["scaledown_window"] == 10
-    # Either one stops the container fetching inputs over 2 MiB.
-    assert not options.get("block_network") and not options.get("restrict_modal_access")
+    assert options["block_network"] is True and options["restrict_modal_access"] is True
     assert not options.get("secrets")
-    assert set(options["volumes"]) == {"/weights"}
+    volumes.assert_any_call(name + "-inbox", create_if_missing=True, version=2)
+    assert set(options["volumes"]) == {"/weights", "/inbox"}
+    assert options["volumes"]["/inbox"] is app["inbox"]
     assert wv.USD_PER_SECOND == pytest.approx(0.00158048)
     assert app["MODE"] == "ar" and app["REVISION"] == "706672f6e8392e015944ab6d7c3cac0cd4b240dc"
     assert app["RELEASES"]["bidirectional"][1] == "002f4b009ca345f7cd5fa907469f493af38ef7ec"
@@ -112,10 +115,31 @@ def test_fill_rejects_corruption(
         assert call.kwargs["token"] is False and call.kwargs["revision"] == worker["REVISION"]
 
 
+def test_refuse_bad_folder_or_open_network_before_reload(worker, monkeypatch):
+    gpu = worker["WorldVerse"]()
+    inbox = MagicMock()
+    monkeypatch.setitem(gpu.draw.__globals__, "inbox", inbox)
+    connect = MagicMock()
+    monkeypatch.setattr(socket, "create_connection", connect)
+    for bad in ["../outside", "a" * 31, "A" * 32, "g" * 32, "0" * 32 + "\n"]:
+        with pytest.raises(ValueError):
+            gpu.draw(bad)
+    connect.assert_not_called()
+    with pytest.raises(RuntimeError, match="network"):
+        gpu.draw("a" * 32)
+    connect.assert_called_once()
+    inbox.reload.assert_not_called()
+
+
 def test_pipeline_reuse_last_frame_and_cleanup(
-    worker: dict, monkeypatch: pytest.MonkeyPatch
+    worker: dict, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     gpu = worker["WorldVerse"]()
+    inbox = MagicMock()
+    monkeypatch.setitem(gpu.draw.__globals__, "inbox", inbox)
+    monkeypatch.setitem(gpu.draw.__globals__, "INBOX", tmp_path)
+    connect = MagicMock(side_effect=OSError)
+    monkeypatch.setattr(socket, "create_connection", connect)
     pipe, loader, exporter = MagicMock(), MagicMock(), MagicMock()
     monkeypatch.setitem(sys.modules, "torch", MagicMock())
     monkeypatch.setitem(sys.modules, "wv_runtime.data", loader)
@@ -128,21 +152,30 @@ def test_pipeline_reuse_last_frame_and_cleanup(
     pipe.return_value = np.arange(n).reshape((1, n, 1, 1, 1))
 
     def save(frames, root):
+        assert (root / "reference/000.png").read_bytes() == b"image"
         assert frames.shape == (1, 1, 1, 1) and frames.item() == n - 1
         path = root / "last.png"
         path.write_bytes(b"last")
         return [path]
 
     exporter.save_pngs.side_effect = save
-    for _ in range(2):
-        data, seconds, version = gpu.draw({"reference/000.png": b"image"})
-        assert data == b"last" and seconds >= 0 and version == worker["VERSION"]
+    for i in range(2):
+        folder = tmp_path / f"{i:032x}"
+        (folder / "reference").mkdir(parents=True)
+        (folder / "reference/000.png").write_bytes(b"image")
+        seconds, version = gpu.draw(folder.name)
+        assert (folder / "picture.png").read_bytes() == b"last"
+        assert seconds >= 0 and version == worker["VERSION"]
+        assert connect.call_count == inbox.reload.call_count == inbox.commit.call_count == i + 1
         assert not loader.load_scene_inputs.call_args.args[0].exists()
         pipe.assert_called_with(ar_first_chunk_size=n)
     load.assert_called_once()
+    (folder / "picture.png").unlink()
     pipe.side_effect = ValueError("inference")
     with pytest.raises(ValueError, match="inference"):
-        gpu.draw({})
+        gpu.draw(folder.name)
     assert not loader.load_scene_inputs.call_args.args[0].exists()
+    (folder / "reference/bad.png").touch()
     with pytest.raises(ValueError, match="Unexpected"):
-        gpu.draw({"../outside": b""})
+        gpu.draw(folder.name)
+    assert inbox.commit.call_count == 2

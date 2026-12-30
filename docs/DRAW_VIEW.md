@@ -59,8 +59,9 @@ One simulated room, mostly single runs. Both adapters accept up to 16 photos.
 - [WorldVerse](WORLDVERSE.md) on H200 took about 14 s warm ($0.02 of GPU time)
   and 60–120 s cold ($0.10–0.19). The nearest live view anchors the path. Live
   RGB and depth alone guide it, leaving unseen pixels transparent. Bundles
-  without live photos require a textured mesh. The container has outbound network
-  access to download inputs. Offline model settings cannot prevent photo export.
+  without live photos require a textured mesh. Modal blocks internet and Modal
+  API access for the model container. The adapter deletes photos from the private
+  inbox volume after each call. Modal does not document erasure timing.
 
 ## Job and money
 
@@ -131,7 +132,8 @@ cost and leftovers. Free signup credits lack training opt-out coverage.
 To undo, clear `DRAW_MODELS`, drain or cancel jobs, then set `DRAW_VIEW=off`.
 Restore the prior web and bridge builds and scene services image, remove
 draw-only worker settings, restore live vision and stop the new WorldVerse
-app. Keep its weights for rollback. Restore prior API settings and image.
+app. Remove its `<app name>-inbox` volume and keep the weights for rollback.
+Restore prior API settings and image.
 Leave the additive table in place to retain history. Downgrading past 0075
 drops it and requires a backup first.
 

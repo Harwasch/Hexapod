@@ -3,8 +3,11 @@ import importlib
 import importlib.util
 import io
 import json
+import pickle
+import re
 import runpy
 import sys
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -270,11 +273,18 @@ def remote(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     client = MagicMock()
     client.draw.spawn.aio = AsyncMock()
     call = client.draw.spawn.aio.return_value
-    call.get.aio = AsyncMock()
+    call.get.aio = AsyncMock(return_value=(12.5, "ar"))
     call.cancel.aio = AsyncMock()
     lookup = MagicMock()
     lookup.return_value.return_value = client
     monkeypatch.setattr(modal.Cls, "from_name", lookup)
+    monkeypatch.setattr(modal.Volume, "from_name", lookup.volume)
+    inbox = lookup.volume.return_value
+    inbox.batch_upload.aio.return_value.__aenter__.return_value = MagicMock()
+    inbox.listdir.aio = AsyncMock(return_value=[])
+    inbox.remove_file.aio = AsyncMock()
+    inbox.read_file.aio.return_value.aclose = AsyncMock()
+    inbox.read_file.aio.return_value.__aiter__.return_value = [png(TARGET)]
     monkeypatch.delenv("VISION_MODAL_TOKEN_ID", raising=False)
     monkeypatch.delenv("VISION_MODAL_TOKEN_SECRET", raising=False)
     monkeypatch.setenv("WORLDVERSE_APP", wv.APP + "-test-local")
@@ -291,12 +301,29 @@ async def test_success(remote: MagicMock) -> None:
     adapter: Adapter = adapter_for_job()
     b = bundle()
     spawn = remote.return_value.return_value.draw.spawn.aio
-    spawn.return_value.get.aio.return_value = png(TARGET), 12.5, "ar"
-    result = await adapter.draw(b)
+    inbox = remote.volume.return_value
+    upload = inbox.batch_upload.aio.return_value
+
+    async def submitted(folder):
+        upload.__aexit__.assert_awaited_once()
+        return spawn.return_value
+
+    spawn.side_effect = submitted
+    result = await adapter.draw(replace(b, photos=list(b.photos) * 8))
     remote.assert_called_once_with(wv.APP + "-test-local", "WorldVerse", client=None)
     spawn.assert_awaited_once()
     assert len(spawn.call_args.args) == 1 and not spawn.call_args.kwargs
-    assert json.loads(spawn.call_args.args[0]["meta.json"])["prompt"] == ""
+    remote.volume.assert_called_once_with(wv.APP + "-test-local-inbox", client=None, version=2)
+    (folder,) = spawn.call_args.args
+    assert re.fullmatch(r"[0-9a-f]{32}", folder)
+    assert len(pickle.dumps(spawn.call_args.args)) < 1024
+    files = {path: f for (f, path), _ in upload.__aenter__.return_value.put_file.call_args_list}
+    assert len(files) == 20 and all(isinstance(f, io.BytesIO) for f in files.values())
+    assert json.loads(files[f"/{folder}/meta.json"].read())["prompt"] == ""
+    assert f"/{folder}/reference/015.png" in files
+    inbox.read_file.aio.assert_called_once_with(f"/{folder}/picture.png")
+    inbox.remove_file.aio.assert_awaited_once_with(f"/{folder}", recursive=True)
+    assert result.data == png(TARGET)
     assert result.seconds == 12.5 and result.model_version == "ar"
     assert result.cost_usd == (12.5 + 5 + 10) * wv.USD_PER_SECOND < adapter.estimate_usd(b)
     assert adapter.estimate_usd(b) == (wv.TIMEOUT + 5 + 10) * wv.USD_PER_SECOND
@@ -338,20 +365,24 @@ async def test_remote_errors(remote: MagicMock, monkeypatch: pytest.MonkeyPatch,
     elif code == "provider_error":
         call.get.aio.side_effect = RuntimeError("private")
     else:
-        call.get.aio.return_value = png((12, 8)), 3.0, "ar"
+        stream = remote.volume.return_value.read_file.aio.return_value
+        stream.__aiter__.return_value = [png((12, 8))]
     with pytest.raises(DrawError) as err:
         await adapter_for_job().draw(bundle())
     assert err.value.code == code and err.value.billed
     spawn.assert_awaited_once()
     call.get.aio.assert_awaited_once_with(timeout=wv.TIMEOUT)
     assert call.cancel.aio.await_count == int(code == "timeout")
+    remote.volume.return_value.remove_file.aio.assert_awaited_once_with(
+        "/" + spawn.call_args.args[0], recursive=True
+    )
 
 
-@pytest.mark.parametrize("uploading", [True, False])
-async def test_cancellation(
-    remote: MagicMock, monkeypatch: pytest.MonkeyPatch, uploading: bool
-) -> None:
-    monkeypatch.setattr(wv, "package", lambda b: {})
+@pytest.mark.parametrize("stage", ["upload", "spawn", "call"])
+async def test_cancellation(remote: MagicMock, monkeypatch: pytest.MonkeyPatch, stage: str) -> None:
+    monkeypatch.setattr(wv, "package", lambda b: {"meta.json": b"{}"})
+    inbox = remote.volume.return_value
+    upload = inbox.batch_upload.aio.return_value
     spawn = remote.return_value.return_value.draw.spawn.aio
     call = spawn.return_value
     ready, release = asyncio.Event(), asyncio.Event()
@@ -361,14 +392,32 @@ async def test_cancellation(
         await release.wait()
         return call
 
-    (spawn if uploading else call.get.aio).side_effect = wait
+    events = []
+    deleted = asyncio.Event()
+
+    async def remove(path, recursive):
+        assert (
+            recursive
+            and path + "/meta.json" == upload.__aenter__.return_value.put_file.call_args.args[1]
+        )
+        events.append("delete")
+        deleted.set()
+
+    inbox.remove_file.aio.side_effect = remove
+    call.cancel.aio.side_effect = lambda: events.append("cancel")
+    {"upload": upload.__aexit__, "spawn": spawn, "call": call.get.aio}[stage].side_effect = wait
     task = asyncio.create_task(adapter_for_job().draw(bundle()))
     await asyncio.wait_for(ready.wait(), 2)
     task.cancel()
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
-    call.cancel.aio.assert_awaited_once()
+    await asyncio.wait_for(deleted.wait(), 2)
+    if stage == "upload":
+        spawn.assert_not_awaited()
+        assert events == ["delete"]
+    else:
+        assert events == ["cancel", "delete"]
 
 
 async def test_deadline_prevents_spawn(remote: MagicMock) -> None:
@@ -406,16 +455,18 @@ async def test_worker_credentials_and_deadline_during_call(
     call.cancel.aio.assert_awaited_once()
     credentials.assert_awaited_once_with("test", "test")
     assert remote.call_args.kwargs["client"] is credentials.return_value
+    assert remote.volume.call_args.kwargs["client"] is credentials.return_value
+    remote.volume.return_value.remove_file.aio.assert_awaited_once()
 
 
-async def test_stalled_upload_cancels_when_handle_arrives(
+async def test_stalled_spawn_cancels_when_handle_arrives(
     remote: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(wv, "package", lambda _: {})
     spawn = remote.return_value.return_value.draw.spawn.aio
     release, cancelled = asyncio.Event(), asyncio.Event()
 
-    async def delayed(files):
+    async def delayed(folder):
         await release.wait()
         return spawn.return_value
 
@@ -426,6 +477,120 @@ async def test_stalled_upload_cancels_when_handle_arrives(
     with pytest.raises(DrawError, match="timeout") as err:
         await asyncio.wait_for(adapter.draw(b), 2)
     assert err.value.billed
+    remote.volume.return_value.remove_file.aio.assert_not_awaited()
     release.set()
     await asyncio.wait_for(cancelled.wait(), 2)
     spawn.assert_awaited_once()
+    remote.volume.return_value.remove_file.aio.assert_awaited_once()
+
+
+@pytest.mark.parametrize("deadline", [True, False])
+async def test_upload_error_is_unbilled(remote, monkeypatch, deadline):
+    monkeypatch.setattr(wv, "package", lambda _: {"meta.json": b"{}"})
+    inbox = remote.volume.return_value
+    upload = inbox.batch_upload.aio.return_value
+
+    async def fail(*args):
+        if deadline:
+            await asyncio.Future()
+        raise modal.exception.VolumeUploadTimeoutError("private")
+
+    upload.__aexit__.side_effect = fail
+    b = bundle()
+    adapter = wv.WorldVerse("job", datetime.now(UTC) + timedelta(seconds=0.25))
+    with pytest.raises(DrawError) as err:
+        await asyncio.wait_for(adapter.draw(b), 2)
+    assert err.value.code == ("timeout" if deadline else "unavailable")
+    assert not err.value.billed
+    remote.return_value.return_value.draw.spawn.aio.assert_not_awaited()
+    path = upload.__aenter__.return_value.put_file.call_args.args[1]
+    inbox.remove_file.aio.assert_awaited_once_with(path.removesuffix("/meta.json"), recursive=True)
+
+
+async def test_stale_inbox_cleanup(remote, monkeypatch):
+    monkeypatch.setattr(wv, "package", lambda _: {})
+    inbox = remote.volume.return_value
+    now = int(time.time())
+    directory = modal.types.FileEntryType.DIRECTORY
+    stale = "a" * 32
+    inbox.listdir.aio.return_value = [
+        modal.types.FileEntry(stale, directory, now - 3700, 0),
+        modal.types.FileEntry("/" + "b" * 32, directory, now - 3500, 0),
+        modal.types.FileEntry("c" * 32, modal.types.FileEntryType.FILE, now - 3700, 0),
+        modal.types.FileEntry("other", directory, now - 3700, 0),
+    ]
+    await adapter_for_job().draw(bundle())
+    folder = remote.return_value.return_value.draw.spawn.aio.call_args.args[0]
+    assert {c.args[0] for c in inbox.remove_file.aio.await_args_list} == {"/" + stale, "/" + folder}
+
+
+async def test_delete_failure_keeps_picture_and_logs_only_count(remote, monkeypatch, caplog):
+    monkeypatch.setattr(wv, "package", lambda _: {})
+    inbox = remote.volume.return_value
+    inbox.remove_file.aio.side_effect = RuntimeError("private")
+    inbox.listdir.aio.side_effect = RuntimeError("private")
+    assert (await adapter_for_job().draw(bundle())).data == png(TARGET)
+    assert "deletion unconfirmed: 1" in caplog.text
+    assert (
+        "private" not in caplog.text and inbox.remove_file.aio.call_args.args[0] not in caplog.text
+    )
+
+
+async def test_png_limit_stops_stream(remote, monkeypatch):
+    monkeypatch.setattr(wv, "package", lambda _: {})
+    inbox = remote.volume.return_value
+
+    closed = asyncio.Event()
+
+    async def chunks(path):
+        try:
+            yield b"x" * (16 * 1024 * 1024)
+            yield b"x"
+            pytest.fail("read past cap")
+        finally:
+            closed.set()
+
+    inbox.read_file.aio.side_effect = chunks
+    with pytest.raises(DrawError, match="invalid_output") as err:
+        await adapter_for_job().draw(bundle())
+    assert err.value.billed
+    inbox.remove_file.aio.assert_awaited_once()
+    assert closed.is_set()
+
+
+async def test_stalled_sweep_does_not_delay_picture(remote, monkeypatch):
+    monkeypatch.setattr(wv, "package", lambda _: {})
+    inbox = remote.volume.return_value
+    release = asyncio.Event()
+
+    async def listing(*args, **kwargs):
+        await release.wait()
+        return []
+
+    inbox.listdir.aio.side_effect = listing
+    try:
+        result = await asyncio.wait_for(adapter_for_job().draw(bundle()), 2)
+        assert result.data == png(TARGET)
+        inbox.listdir.aio.assert_awaited_once()
+        inbox.remove_file.aio.assert_awaited_once()
+    finally:
+        release.set()
+
+
+async def test_cancellation_during_delete_leaves_cleanup_running(remote, monkeypatch):
+    monkeypatch.setattr(wv, "package", lambda _: {})
+    started, release, deleted = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def remove(*args, **kwargs):
+        started.set()
+        await release.wait()
+        deleted.set()
+
+    remote.volume.return_value.remove_file.aio.side_effect = remove
+    task = asyncio.create_task(adapter_for_job().draw(bundle()))
+    await asyncio.wait_for(started.wait(), 2)
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.wait_for(deleted.wait(), 2)

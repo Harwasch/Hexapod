@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
+import socket
 import sys
 import tempfile
 import time
@@ -25,8 +27,10 @@ REPO, REVISION = RELEASES[MODE]
 VERSION = f"worldverse-{MODE}/{REVISION}/{COMMIT}/bf16-sdpa-wan"
 LIGHTVAE_REVISION = ""  # Required for Lite, unavailable offline. Use the bundled Wan2.1 VAE.
 CHECKPOINT = Path("/weights") / REVISION
+INBOX = Path("/inbox")
 app = modal.App(NAME)
 volume = modal.Volume.from_name(f"{NAME}-weights", create_if_missing=True)
+inbox = modal.Volume.from_name(f"{NAME}-inbox", create_if_missing=True, version=2)
 
 
 def check_source(root: Path) -> None:
@@ -142,14 +146,19 @@ def load_pipeline() -> Any:
     return pipe
 
 
-def predict(pipe: Any, files: dict[str, bytes]) -> bytes:
+def predict(pipe: Any, source: Path) -> bytes:
     from wv_runtime.data import load_scene_inputs, scene_to_pipeline_kwargs
     from wv_runtime.utils.io import save_pngs
 
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         (root / "reference").mkdir()
-        for name, data in files.items():
+        for path in source.rglob("*"):
+            name = path.relative_to(source).as_posix()
+            if path.is_symlink():
+                raise ValueError("Unexpected input file")
+            if name == "reference" and path.is_dir():
+                continue
             if name not in {
                 "meta.json",
                 "cameras.npz",
@@ -157,7 +166,7 @@ def predict(pipe: Any, files: dict[str, bytes]) -> bytes:
                 "mask.npy",
             } and not re.fullmatch(r"reference/[0-9]{3}\.png", name):
                 raise ValueError("Unexpected input file")
-            (root / name).write_bytes(data)
+            shutil.copyfile(path, root / name)
         scene = load_scene_inputs(root, width=1280, height=720)
         kwargs = scene_to_pipeline_kwargs(scene, device=pipe.device, dtype=pipe.torch_dtype)
         # Upstream defaults select 4/1 or 35/5 from the checkpoint. One joint AR chunk.
@@ -172,9 +181,9 @@ def predict(pipe: Any, files: dict[str, bytes]) -> bytes:
 
 @app.cls(
     image=image.env({"HF_HUB_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false"}),
-    volumes={"/weights": volume.with_mount_options(read_only=True)},
-    # Modal fetches inputs over 2 MiB from its blob store inside the container, with the
-    # container's own login. Both block_network and restrict_modal_access break that.
+    volumes={"/weights": volume.with_mount_options(read_only=True), "/inbox": inbox},
+    block_network=True,
+    restrict_modal_access=True,
     gpu="H200",
     cpu=4,
     memory=65536,
@@ -187,14 +196,30 @@ class WorldVerse:
     pipe: Any = None
 
     @modal.method()
-    def draw(self, files: dict[str, bytes]) -> tuple[bytes, float, str]:
+    def draw(self, folder: str) -> tuple[float, str]:
         # Lazy initialization puts the first weight load inside the metered hard timeout.
         start = time.monotonic()
+        if not re.fullmatch(r"[0-9a-f]{32}", folder):
+            raise ValueError("Invalid inbox folder")
+        try:
+            connection = socket.create_connection(("1.1.1.1", 443), timeout=1)
+        except OSError:
+            pass
+        else:
+            connection.close()
+            raise RuntimeError("Outbound network is open")
+
+        inbox.reload()
+        source = INBOX / folder
+        if source.is_symlink():
+            raise ValueError("Invalid inbox folder")
         import torch
 
         if self.pipe is None:
             self.pipe = load_pipeline()
         with torch.inference_mode():
-            png = predict(self.pipe, files)
+            png = predict(self.pipe, source)
         torch.cuda.synchronize()
-        return png, time.monotonic() - start, VERSION
+        (source / "picture.png").write_bytes(png)
+        inbox.commit()
+        return time.monotonic() - start, VERSION
