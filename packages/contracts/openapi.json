@@ -9114,6 +9114,272 @@
         "title": "DrawStatus",
         "type": "object"
       },
+      "DroneFrame": {
+        "additionalProperties": false,
+        "properties": {
+          "batteryPercent": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batterypercent"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 7,
+                "minItems": 7,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body"
+          },
+          "camera": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 7,
+                "minItems": 7,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Camera"
+          },
+          "capturedMs": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Capturedms",
+            "type": "integer"
+          },
+          "deviceMs": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Devicems",
+            "type": "integer"
+          },
+          "flight": {
+            "enum": [
+              "grounded",
+              "takingOff",
+              "flying",
+              "landing",
+              "unknown"
+            ],
+            "title": "Flight",
+            "type": "string"
+          },
+          "leg": {
+            "maximum": 255.0,
+            "minimum": 0.0,
+            "title": "Leg",
+            "type": "integer"
+          },
+          "previewBase64": {
+            "anyOf": [
+              {
+                "maxLength": 178000,
+                "minLength": 4,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previewbase64"
+          },
+          "sensorId": {
+            "format": "uuid",
+            "title": "Sensorid",
+            "type": "string"
+          },
+          "sequence": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "tracking": {
+            "enum": [
+              "searching",
+              "locked",
+              "weak",
+              "lost"
+            ],
+            "title": "Tracking",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sequence",
+          "leg",
+          "flight",
+          "tracking",
+          "capturedMs",
+          "sensorId",
+          "deviceMs"
+        ],
+        "title": "DroneFrame",
+        "type": "object"
+      },
+      "DroneObservation": {
+        "additionalProperties": false,
+        "properties": {
+          "batteryPercent": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batterypercent"
+          },
+          "bodyFromCamera": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 7,
+                "minItems": 7,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bodyfromcamera"
+          },
+          "capturedMs": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Capturedms",
+            "type": "integer"
+          },
+          "digest": {
+            "title": "Digest",
+            "type": "string"
+          },
+          "flight": {
+            "enum": [
+              "grounded",
+              "takingOff",
+              "flying",
+              "landing",
+              "unknown"
+            ],
+            "title": "Flight",
+            "type": "string"
+          },
+          "intrinsics": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intrinsics"
+          },
+          "leg": {
+            "maximum": 255.0,
+            "minimum": 0.0,
+            "title": "Leg",
+            "type": "integer"
+          },
+          "sequence": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "tracking": {
+            "enum": [
+              "searching",
+              "locked",
+              "weak",
+              "lost"
+            ],
+            "title": "Tracking",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sequence",
+          "leg",
+          "flight",
+          "tracking",
+          "capturedMs",
+          "bodyFromCamera",
+          "intrinsics",
+          "digest"
+        ],
+        "title": "DroneObservation",
+        "type": "object"
+      },
+      "DroneStart": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "scanId": {
+            "format": "uuid",
+            "title": "Scanid",
+            "type": "string"
+          },
+          "simulated": {
+            "title": "Simulated",
+            "type": "boolean"
+          },
+          "spinScanId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spinscanid"
+          }
+        },
+        "required": [
+          "scanId",
+          "name",
+          "simulated"
+        ],
+        "title": "DroneStart",
+        "type": "object"
+      },
       "EcologyRequest": {
         "additionalProperties": false,
         "properties": {
@@ -9189,6 +9455,16 @@
               }
             ],
             "title": "Devicems"
+          },
+          "drone": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DroneObservation"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "evidenceRefs": {
             "items": {
@@ -9454,6 +9730,16 @@
               }
             ],
             "title": "Devicems"
+          },
+          "drone": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DroneObservation"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "evidenceRefs": {
             "items": {
@@ -11459,6 +11745,34 @@
           "disposition"
         ],
         "title": "FindingRead",
+        "type": "object"
+      },
+      "FlightLog": {
+        "additionalProperties": false,
+        "properties": {
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/ElementRead"
+            },
+            "title": "Frames",
+            "type": "array"
+          },
+          "now": {
+            "format": "date-time",
+            "title": "Now",
+            "type": "string"
+          },
+          "stopped": {
+            "title": "Stopped",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "now",
+          "stopped",
+          "frames"
+        ],
+        "title": "FlightLog",
         "type": "object"
       },
       "Focus": {
@@ -63930,6 +64244,283 @@
         "summary": "Draw Status",
         "tags": [
           "draw"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/drone": {
+      "post": {
+        "description": "Persist scanId before the first attempt. Reuse it across batteries and for the bundle.",
+        "operationId": "start_api_v1_scenes__scene_id__drone_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DroneStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Start",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/drone/versions": {
+      "post": {
+        "operationId": "receive_api_v1_scenes__scene_id__drone_versions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DroneFrame"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ElementRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Receive",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/drone/{sensor_id}": {
+      "get": {
+        "operationId": "recent_api_v1_scenes__scene_id__drone__sensor_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sensor_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Sensor Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 2147483647,
+              "minimum": 0,
+              "title": "After",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlightLog"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Recent",
+        "tags": [
+          "scenes"
         ]
       }
     },

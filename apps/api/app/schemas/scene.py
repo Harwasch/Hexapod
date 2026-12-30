@@ -141,7 +141,24 @@ class OrientedBox(CamelModel):
     rotation: Annotated[list[FiniteFloat], Field(min_length=4, max_length=4)]
 
 
+class FlightState(CamelModel):
+    sequence: int = Field(ge=0, le=2**31 - 1, strict=True)
+    leg: int = Field(ge=0, le=255, strict=True)
+    battery_percent: FiniteFloat | None = Field(default=None, ge=0, le=100, strict=True)
+    flight: Literal["grounded", "takingOff", "flying", "landing", "unknown"]
+    tracking: Literal["searching", "locked", "weak", "lost"]
+    captured_ms: int = Field(ge=0, le=2**53 - 1, strict=True)
+
+
+class DroneObservation(FlightState):
+    # Relative to the camera, so a later place realignment carries both poses.
+    body_from_camera: Pose | None
+    intrinsics: list[FiniteFloat] | None
+    digest: str
+
+
 class ElementCreate(CamelModel):
+    drone: DroneObservation | None = Field(default=None, exclude_if=lambda v: v is None)
     parts: list[TilePart] | None = Field(default=None, max_length=100)
     id: Name
     class_name: Name = Field(alias="class")

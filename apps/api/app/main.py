@@ -8,6 +8,7 @@ import hmac
 import io
 import logging
 import math
+import re
 import struct
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, MutableMapping
@@ -335,11 +336,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except RateLimited as limited:
                 return _rate_limited(limited)
         cap = public_body_limit_of(request.url.path)
+        if re.fullmatch(r"/api/v1/scenes/[^/]+/drone(?:/versions)?", request.url.path):
+            cap = 180_000 if request.url.path.endswith("/versions") else 2048
         if cap is not None and request.method in BODY_METHODS:
             length = request.headers.get("content-length")
             if length is None:
                 return _problem(status.HTTP_411_LENGTH_REQUIRED, "Length required", None)
-            if not length.isdigit() or int(length) > cap:
+            if len(length) > 18 or not length.isascii() or not length.isdigit() or int(length) > cap:
                 return _problem(
                     status.HTTP_413_CONTENT_TOO_LARGE,
                     "Request body too large",
