@@ -166,13 +166,19 @@ public struct FlightGuardCore: Sendable {
     let box = SIMD3(radius + extents.y * tilt, extents.y + radius * tilt,
       radius + extents.y * tilt) + SIMD3(repeating: clearance)
     let launching = down && command == .takeOff
-    let velocity = (wish.phase == .explore || wish.phase == .goHome) ? wish.velocity : .zero
+    let turning = abs(wish.turn) > 0.1 && wish.phase != .hover
+    let velocity = !turning && (wish.phase == .explore || wish.phase == .goHome) ? wish.velocity : .zero
     let speed = velocity.length
     let direction = speed > 0 ? velocity / speed : SIMD3(0.0, 1, 0)
     let reaction = 0.35 + time - pose.time
     func stop(_ v: Double) -> Double { reaction * v + v * v / (2 * brake) }
+    let measured = [pose.velocity, t.velocity.map { body.rotation.rotate($0) }].compactMap { $0 }
+    // Sweep lateral drift from heading uncertainty and residual cross-track momentum.
+    let drift = measured.map { stop($0.cross(direction).length) }.max() ?? 0
+    let sideways = drift + (speed > 0 ? stop(cap) * sin(0.15 + 0.1 * reaction) : 0)
+    let swept = box + SIMD3(sideways, drift, sideways)
     func travel(_ unit: SIMD3<Double>, _ limit: Double) -> Double {
-      let d = space.freeTravel(from: position, along: unit, halfExtents: box, limit: limit)
+      let d = space.freeTravel(from: position, along: unit, halfExtents: swept, limit: limit)
       return d.isFinite && d >= 0 && d <= limit ? d : 0
     }
     let reportedY = home.y + altitude - (launch == nil ? altitude : launchHeight)
@@ -184,9 +190,12 @@ public struct FlightGuardCore: Sendable {
     let overhead = requested.y > 0 ? (ceiling - high) / requested.y : limit
     let free = min(travel(requested, limit), overhead)
     var blocked = !agrees || !ceiling.isFinite || high > ceiling || free <= 0 || (launching && free < limit)
-    for actual in [pose.velocity, t.velocity.map { body.rotation.rotate($0) }].compactMap({ $0 }) {
+    for actual in measured {
       let v = actual.length
       if v > 0 {
+        if v > 0.03 && (turning || (speed > 0 && (actual * direction).sum() < v * cos(0.1))) {
+          blocked = true
+        }
         let distance = stop(v)
         if high + distance * max(0, actual.y / v) > ceiling || travel(actual / v, distance) < distance { blocked = true }
       }

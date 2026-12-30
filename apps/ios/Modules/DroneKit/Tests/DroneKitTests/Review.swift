@@ -118,6 +118,7 @@ import Testing
 }
 @Test func reviewCorner() {
   struct Corner: FreeSpace {
+    var ceiling: Double? { 10 }
     // A block extends down from the ceiling into the x+, -z quadrant.
     func freeTravel(from p: SIMD3<Double>, along v: SIMD3<Double>, halfExtents h: SIMD3<Double>, limit: Double) -> Double {
       if v.x <= 0 || v.z >= 0 { return limit }
@@ -125,9 +126,12 @@ import Testing
     }
   }
   var f = Fixture()
+  f.prime()
+  f.telemetry.receivedAt = 1
+  f.pose.time = 1
   f.telemetry.velocity = SIMD3(0.5,0,0)
   f.wish.velocity = SIMD3(0,0,-0.5)
-  #expect(f.core.step(now: 0,wish:f.wish,pose:f.pose,telemetry:f.telemetry,pictureAt:0,space:Corner(),appAt:0).sticks == .neutral)
+  #expect(f.core.step(now: 1,wish:f.wish,pose:f.pose,telemetry:f.telemetry,pictureAt:1,space:Corner(),appAt:1,returnSeconds:0).sticks == .neutral)
 }
 @Test func reviewPhoneSEI() throws {
   let prefix: Bytes = [0,0,0,1]

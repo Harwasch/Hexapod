@@ -328,3 +328,19 @@ struct Fixture {
   f.telemetry.attitude?.y = 0.4
   #expect(f.step(1.05).sticks == .neutral)
 }
+
+@Test func brakeBeforeYawOrCrossTrackMotion() {
+  var f = Fixture()
+  f.prime()
+  f.telemetry.velocity = SIMD3(0, 0, -0.4)
+  f.wish.turn = 0.9
+  #expect(f.step(0).sticks == .neutral)
+  f.telemetry.velocity = .zero
+  let rotate = f.step(0.1).sticks
+  #expect(rotate.forward == 0 && rotate.turn > 0)
+  f.wish.turn = 0
+  f.pose.velocity = SIMD3(0.3, 0, 0)
+  #expect(f.step(0.2).sticks == .neutral)
+  f.pose.velocity = .zero
+  #expect(f.step(0.3).sticks.forward > 0)
+}
