@@ -128,3 +128,52 @@ func testCore(_ profile: DroneProfile = testProfile,
   #expect(f.step(0.1).sticks.right > before)
   #expect(f.core.confirmByPersonPress(shown, current: addition, using: testControls, at: 1.2) == nil)
 }
+
+@Test func missionRecoveryBrakesThenIgnoresHostileSteering() {
+  var f = Fixture(core: testCore(draft: testDraft(rectangle(x: -1...0.6))))
+  f.prime()
+  _ = f.step(0)
+  f.pose.body?.position.x = 0.5
+  f.telemetry.velocity = [0.4, 0, 0]
+  f.wish = .init(phase: .goHome, velocity: [1, 1, 1], turn: 1)
+  #expect(f.step(0.4).sticks == .neutral)
+  #expect(f.step(0.5).sticks == .neutral)
+  f.telemetry.velocity = .zero
+  var noPath = f
+  noPath.space.distance = 0.01
+  #expect(noPath.step(0.6).action == .land)
+  let d = f.step(0.6)
+  #expect(d.reason == .recovering && d.sticks.right < 0 && d.sticks.right >= -0.25)
+  #expect(d.sticks.forward == 0 && d.sticks.up == 0 && d.sticks.turn == 0)
+  #expect(f.step(0.7, .stop).action == .land)
+}
+
+@Test func missionWithdrawalAndTieChangesNeverWidenTheFence() {
+  var f = Fixture(core: testCore(draft: testDraft(rectangle(x: -1...0.8))))
+  f.prime()
+  f.wish.velocity = [1, 0, 0]
+  let initial = f.step(0).sticks.right
+  f.core.tightenTie(error: 0.1, displacement: 0.1)
+  let limited = f.step(0.1).sticks.right
+  #expect(limited > 0 && limited < initial)
+  f.core.tightenTie(error: 0, displacement: 0)
+  #expect(f.step(0.2).sticks.right == limited)
+  var lost = f
+  lost.core.tightenTie(error: .nan, displacement: 0)
+  #expect(lost.step(0.3).sticks == .neutral)
+  #expect(lost.step(0.4).action == .land)
+  f.core.withdrawArea("yard")
+  #expect(f.step(0.3).sticks == .neutral)
+  #expect(f.step(0.4).action == .land)
+}
+
+@Test func missionNeverObstructsStopOrLandingOutside() {
+  for cmd: FlightGuardCore.OperatorCommand in [.stop, .land] {
+    var f = Fixture()
+    f.prime()
+    _ = f.step(0)
+    f.core.withdrawArea("yard")
+    let d = f.step(0.1, cmd)
+    #expect(d.action == .land && d.sticks == .neutral)
+  }
+}
