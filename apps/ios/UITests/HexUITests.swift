@@ -89,24 +89,57 @@ import XCTest
   }
   private func waitUntilReady(_ element: XCUIElement,
     file: StaticString = #filePath, line: UInt = #line) {
+    // XCTest can raise an exception even querying hittability outside the window.
+    guard element.waitForExistence(timeout: 30), element.frame.intersects(app.frame) else {
+      XCTFail("Control outside window: \(element)", file: file, line: line)
+      return
+    }
     let ready = NSPredicate(format: "exists == true AND hittable == true AND enabled == true")
     waitFor(ready, on: element, file: file, line: line)
   }
   private func scrollTo(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
     visible(id, file: file, line: line)
     let element = app.buttons[id].firstMatch
-    let scroll = app.scrollViews.firstMatch
-    XCTAssertTrue(scroll.waitForExistence(timeout: 30), file: file, line: line)
-    for _ in 0..<4 {
-      if element.isHittable { break }
-      scroll.swipeUp()
-    }
+    scrollUntilHittable(element, file: file, line: line)
     waitUntilReady(element, file: file, line: line)
   }
-  /// Settings grows; a row below the fold exists but cannot be tapped.
-  private func scrollUntilHittable(_ element: XCUIElement) {
-    for _ in 0..<5 where !element.isHittable { app.scrollViews.firstMatch.swipeUp() }
+
+  /// Lazy rows may not exist yet. Scroll by geometry before testing hittability.
+  private func scrollUntilHittable(_ element: XCUIElement,
+    file: StaticString = #filePath, line: UInt = #line) {
+    let scroll = app.scrollViews.firstMatch
+    XCTAssertTrue(scroll.waitForExistence(timeout: 30), file: file, line: line)
+    for attempt in 0...5 {
+      let viewport = scroll.frame.intersection(app.frame)
+      let frame = element.exists ? element.frame : .null
+      if !frame.isEmpty && viewport.contains(CGPoint(x: frame.midX, y: frame.midY)) { return }
+      guard attempt < 5 else { break }
+      if !frame.isEmpty && frame.midY < viewport.minY { scroll.swipeDown() }
+      else { scroll.swipeUp() }
+    }
+    XCTFail("Could not scroll to \(element)", file: file, line: line)
   }
+
+  private func tapTab(_ id: String, shot: String, file: StaticString = #filePath, line: UInt = #line) {
+    let strip = app.scrollViews["expert.tabs"].firstMatch
+    let button = app.buttons[id].firstMatch
+    XCTAssertTrue(strip.waitForExistence(timeout: 30), file: file, line: line)
+    XCTAssertTrue(button.waitForExistence(timeout: 30), file: file, line: line)
+    for attempt in 0...4 {
+      let viewport = strip.frame.intersection(app.frame)
+      let frame = button.frame
+      if !frame.isEmpty && frame.minX >= viewport.minX && frame.maxX <= viewport.maxX {
+        tap(id, shot: shot, file: file, line: line)
+        XCTAssertTrue(strip.frame.contains(button.frame), file: file, line: line)
+        return
+      }
+      guard attempt < 4 else { break }
+      if frame.minX < viewport.minX { strip.swipeRight() }
+      else { strip.swipeLeft() }
+    }
+    XCTFail("Tab outside strip: \(id)", file: file, line: line)
+  }
+
   private func screenshot(_ name: String) {
     let attachment = XCTAttachment(screenshot: app.screenshot())
     attachment.name = name
@@ -153,6 +186,8 @@ import XCTest
     visible("scan.inset")
     visible("scan.timer")
     visible("scan.place")
+    let chip = app.descendants(matching: .any)["scan.place"].firstMatch
+    XCTAssertEqual(chip.frame.midX, app.frame.midX, accuracy: 1)
     XCTAssertFalse(app.descendants(matching: .any)["scan.coverage"].exists)
     screenshot("Scanning")
     tap("scan.stop", shot: "Stopping")
@@ -161,6 +196,8 @@ import XCTest
     XCTAssertFalse(app.descendants(matching: .any)["quality.build"].exists)
     XCTAssertFalse(app.descendants(matching: .any)["train.start"].exists)
     visible("viewer.canvas")
+    XCTAssertEqual(app.descendants(matching: .any)["viewer.canvas"].firstMatch.label, "3D scan")
+    XCTAssertFalse(app.descendants(matching: .any)["build.poster"].exists)
     screenshot("Saved place")
     let step = app.descendants(matching: .any)["build.step"].firstMatch
     waitFor(NSPredicate(format: "value == %@", "Uploading 100%"), on: step)
@@ -278,7 +315,7 @@ import XCTest
     visible("capture.share")
     visible("capture.delete")
     scrollTo("capture.delete")
-    XCTAssertTrue(app.buttons["capture.share"].isHittable)
+    waitUntilReady(app.buttons["capture.share"].firstMatch)
     tap("capture.delete", shot: "Delete confirmation")
     tap("capture.cancelDelete", shot: "Keep local scan")
     tap("capture.delete", shot: "Delete again")
@@ -363,7 +400,7 @@ import XCTest
     tap("place.more", shot: "Simple menu")
     tap("expert.open", shot: "Expert half sheet")
     tap("expert.axis.Top", shot: "Top view")
-    tap("expert.Measure", shot: "Measure")
+    tapTab("expert.Measure", shot: "Measure")
     let canvas = app.descendants(matching: .any)["viewer.canvas"].firstMatch
     let count = app.staticTexts["expert.points"].firstMatch
     func point(_ x: CGFloat, _ y: CGFloat, _ n: Int) {
@@ -386,20 +423,17 @@ import XCTest
     waitFor(NSPredicate(format: "label == %@", "2"), on: count)
     tap("expert.clear", shot: "Clear points")
     waitFor(NSPredicate(format: "label == %@", "0"), on: count)
-    tap("expert.Time", shot: "Expert time")
-    tap("expert.Events", shot: "Expert events")
-    let events = app.buttons["expert.Events"].firstMatch
-    if !app.buttons["expert.Camera"].firstMatch.isHittable { events.swipeLeft() }
-    tap("expert.Camera", shot: "Expert camera")
+    tapTab("expert.Time", shot: "Expert time")
+    tapTab("expert.Events", shot: "Expert events")
+    tapTab("expert.Camera", shot: "Expert camera")
     tap("expert.grip", shot: "Expert full sheet")
     tap("expert.grip", shot: "Expert half height")
-    if !app.buttons["expert.Export"].firstMatch.isHittable { events.swipeLeft() }
-    tap("expert.Scan", shot: "Expert scan")
-    tap("expert.Improve", shot: "Select area")
+    tapTab("expert.Scan", shot: "Expert scan")
+    tapTab("expert.Improve", shot: "Select area")
     canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     visible("improve.radius")
     screenshot("Expert improve quote")
-    tap("expert.Export", shot: "Expert export")
+    tapTab("expert.Export", shot: "Expert export")
     visible("expert.file.mesh.ply")
     tap("expert.close", shot: "Expert hidden")
     tap("place.back", shot: "Remember Expert")
@@ -429,6 +463,7 @@ import XCTest
     XCTAssertFalse(app.descendants(matching: .any)["viewer.canvas"].exists)
     XCTAssertFalse(app.buttons["place.cameras"].exists)
     XCTAssertFalse(app.buttons["Simulate"].exists)
+    XCTAssertFalse(app.buttons["place.activity"].exists)
     screenshot("No scans")
     tap("place.back", shot: "Place collection")
     checkPlaceBoards([("Workshop", "Several scans"), ("Library", "Cloud")])
@@ -441,6 +476,7 @@ import XCTest
       waitUntilReady(button)
       button.tap()
       visible("place.record")
+      visible("place.activity")
       if state == "Incomplete" { visible("capture.interrupted") }
       else if state != "Cloud" { visible("viewer.canvas") }
       if state == "Offline" { visible("place.retry") }

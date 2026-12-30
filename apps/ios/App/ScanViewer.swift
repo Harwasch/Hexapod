@@ -119,7 +119,8 @@
         }
         if controls.loading && scene == nil && !poster { ProgressView() }
         if !controls.loading && scene == nil && textured == nil && fallback == nil {
-          Image(systemName: "cube").foregroundStyle(HexStyle.mute).accessibilityLabel("Model unavailable")
+          if poster { Image("EmptyRoom").resizable().scaledToFit().frame(maxWidth: 92).padding(8) }
+          else { Image(systemName: "cube").foregroundStyle(HexStyle.mute).accessibilityLabel("Model unavailable") }
         }
         if !embedded && placeViewer == nil {
         VStack {

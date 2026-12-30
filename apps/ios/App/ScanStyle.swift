@@ -157,11 +157,14 @@ struct FrameTile: View {
 struct RecordMark: View {
   var size: CGFloat = 88
   var stopping = false
+  var busy = false
   var body: some View {
     Circle().strokeBorder(HexStyle.ink, lineWidth: 3)
       .frame(width: size, height: size)
       .overlay {
-        if stopping {
+        if busy {
+          ProgressView().controlSize(.large).tint(HexStyle.ink)
+        } else if stopping {
           RoundedRectangle(cornerRadius: HexStyle.small).fill(HexStyle.rec).frame(width: 58, height: 58)
             .overlay { Text("Stop").font(.instrument(.body, strong: true)).foregroundStyle(HexStyle.bg) }
         } else {

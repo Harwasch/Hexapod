@@ -14,7 +14,11 @@
     let camera: PreviewCamera
     let drawing: AfterStop.Drawing
 
-    func makeUIView(context: Context) -> Surface { Surface(source: source, viewer: viewer, camera: camera) }
+    let onFirstFrame: @MainActor () -> Void
+
+    func makeUIView(context: Context) -> Surface {
+      Surface(source: source, viewer: viewer, camera: camera, onFirstFrame: onFirstFrame)
+    }
 
     func updateUIView(_ view: Surface, context: Context) {
       view.update(state: state, photos: photos, drawing: drawing)
@@ -41,7 +45,12 @@
       private var travel: Double = 0
       private let focal: Float = 1.9
 
-      init(source: ScanTurntableSource, viewer: PlaceViewer, camera: PreviewCamera) {
+      private var pendingDraw = false
+      private var onFirstFrame: (@MainActor () -> Void)?
+
+      init(source: ScanTurntableSource, viewer: PlaceViewer, camera: PreviewCamera,
+        onFirstFrame: @escaping @MainActor () -> Void) {
+        self.onFirstFrame = onFirstFrame
         previewCamera = camera
         self.source = source
         self.viewer = viewer
@@ -60,7 +69,7 @@
         orbit.yaw = 0.45
         clipsToBounds = true
         metal.isPaused = true
-        metal.enableSetNeedsDisplay = true
+        metal.enableSetNeedsDisplay = false
         metal.preferredFramesPerSecond = 30
         metal.colorPixelFormat = .bgra8Unorm
         metal.isUserInteractionEnabled = false
@@ -91,6 +100,7 @@
         marker.borderWidth = 1
         layer.addSublayer(marker)
         isAccessibilityElement = true
+        accessibilityIdentifier = "build.rendering"
         accessibilityLabel = source.surface == .mesh ? "3D scan" : "Camera path"
         addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(drag(_:))))
         addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(zoom(_:))))
@@ -132,18 +142,35 @@
         drawing = .hidden
         metal.isPaused = true
         metal.delegate = nil
+        onFirstFrame = nil
       }
 
       private func schedule() {
         lastTime = nil
         let turn = drawing == .turning && window != nil && !viewer.moved
         metal.isPaused = !turn
-        metal.enableSetNeedsDisplay = !turn
         redraw()
       }
 
       private func redraw() {
-        if drawing != .hidden && window != nil && metal.isPaused { metal.setNeedsDisplay() }
+        // A still view has no display link. Coalesce layout and input changes
+        // and draw explicitly once the view has joined the window.
+        guard drawing != .hidden, window != nil, metal.isPaused, !pendingDraw else { return }
+        pendingDraw = true
+        Task { @MainActor [weak self] in
+          try? await Task.sleep(for: .milliseconds(34))
+          guard let self else { return }
+          pendingDraw = false
+          guard drawing != .hidden, window != nil, metal.isPaused else { return }
+          metal.draw()
+        }
+      }
+
+      private func presented() {
+        guard let onFirstFrame, window != nil, drawing != .hidden else { return }
+        self.onFirstFrame = nil
+        accessibilityIdentifier = "viewer.canvas"
+        onFirstFrame()
       }
 
       override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -203,15 +230,18 @@
           let cuts = source.room.active(eye: SIMD3(p[3], p[7], p[11]), enabled: true)
           renderer.render(to: drawable.texture, command: command, buffers: [buffers],
             projectionView: matrix, cuts: cuts)
-          if accessibilityIdentifier == nil {
-            command.addCompletedHandler { [weak self] _ in
-              Task { @MainActor [weak self] in self?.accessibilityIdentifier = "viewer.canvas" }
+          if onFirstFrame != nil {
+            command.addCompletedHandler { [weak self] command in
+              let completed = command.status == .completed
+              Task { @MainActor [weak self] in
+                if completed { self?.presented() } else { self?.redraw() }
+              }
             }
           }
           command.present(drawable)
           command.commit()
-        } else if accessibilityIdentifier == nil {
-          accessibilityIdentifier = "viewer.canvas"
+        } else if onFirstFrame != nil {
+          Task { @MainActor [weak self] in self?.presented() }
         }
         overlays(state, matrix: matrix)
       }

@@ -213,3 +213,20 @@ private func preview(_ step: String, share: Double? = nil, stage: String? = nil,
   #expect(try fm.contentsOfDirectory(atPath: folder.path).sorted() == kept.sorted())
   #expect(StoredScan.read(freed) != nil)
 }
+
+@Test func afterStopKeepsThePosterUntilTheFirstFrame() {
+  func cover(_ surface: AfterStop.Surface?, _ drawn: Bool, _ poster: Bool, _ reading: Bool = false) -> AfterStop.Cover {
+    AfterStop.cover(surface: surface, drawn: drawn, poster: poster, reading: reading)
+  }
+  #expect(cover(nil, false, false) == .loading)
+  #expect(cover(nil, false, true) == .picture)
+  for surface in [AfterStop.Surface.mesh, .path] {
+    #expect(cover(surface, false, true) == .picture)
+    #expect(cover(surface, false, false) == .loading)
+    #expect(cover(surface, true, true) == .none)
+    #expect(cover(surface, true, false) == .none)
+  }
+  #expect(cover(.thumbnail, false, false, true) == .loading)
+  #expect(cover(.thumbnail, false, true) == .picture)
+  #expect(cover(.thumbnail, false, false) == .unavailable)
+}

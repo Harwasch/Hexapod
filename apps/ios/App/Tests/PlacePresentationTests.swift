@@ -124,3 +124,23 @@ import Testing
   #expect(viewer.needsRetry(issue: .retry, offline: false, unavailable: false))
   #expect(viewer.needsRetry(issue: nil, offline: true, unavailable: false))
 }
+
+@Test func cameraCaptionsUseTheLocalDayAndSkipGenericTypes() throws {
+  let now = Date(timeIntervalSince1970: 1_767_225_600)
+  let picture = CameraPicture(id: UUID(), name: "Shelf", date: now, version: 1, turns: 0, simulated: true)
+  #expect(picture.caption(now: now, large: false) == now.formatted(date: .omitted, time: .shortened))
+  #expect(picture.caption(now: now, large: true) == now.formatted(date: .abbreviated, time: .shortened))
+  #expect(picture.caption(now: now.addingTimeInterval(86400), large: false) ==
+    now.formatted(date: .numeric, time: .shortened))
+  #expect(PlaceSnapshot.Sensor(id: UUID(), name: "Shelf", kind: "Camera").typeLabel == nil)
+  #expect(PlaceSnapshot.Sensor(id: UUID(), name: "Shelf", kind: "rtsp").typeLabel == "rtsp")
+  #expect(PlaceStatus.storage(0) == "0 KB")
+  #expect(PlaceStatus.storage(1024) == ByteCountFormatter.string(fromByteCount: 1024, countStyle: .file))
+}
+
+@Test func galleryPreviewUsesOnlyVisibleSmallMeshes() {
+  #expect(PlaceStatus.previewMesh(visible: true, bytes: 4096))
+  #expect(!PlaceStatus.previewMesh(visible: false, bytes: 4096))
+  #expect(!PlaceStatus.previewMesh(visible: true, bytes: 2_097_153))
+  #expect(!PlaceStatus.previewMesh(visible: true, bytes: nil))
+}

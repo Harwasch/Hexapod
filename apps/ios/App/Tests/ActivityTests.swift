@@ -159,3 +159,30 @@ private let anchor = Date(timeIntervalSince1970: 1_798_761_600)
     #expect(data.lanes.map(\.name) == ["Scans", "Shelf", "People", "Changes", "Alerts"])
   }
 #endif
+
+@Test func compactActivityNeedsDataAndKeepsScansClearOfTheCursor() throws {
+  let empty = ScanPlace(id: .scene(UUID()), scans: [])
+  #expect(!ActivityData(place: empty, now: anchor).hasActivity)
+  let scale = ActivityScale(now: anchor)
+  let bar = try #require(scale.scanBar(scale.last...scale.last, width: 300, compact: true))
+  #expect(bar.upperBound <= 297 && bar.upperBound - bar.lowerBound >= 7)
+  #expect(scale.scanBar(scale.first...scale.first, width: 300, compact: false)?.lowerBound == 0)
+  #expect(scale.scanBar((scale.first - 2)...(scale.first - 1), width: 300, compact: true) == nil)
+  let next = PhoneScan(scanId: UUID(), placeId: UUID(), startedAt: anchor.addingTimeInterval(10))
+  let future = try #require(ScanPlace.grouped([], history: [next]).first)
+  #expect(!ActivityData(place: future, now: anchor).hasActivity)
+}
+
+#if DEBUG
+  @Test func singleScanBoardsUseTheFixtureClock() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let rooms = try PlaceBoards.rooms(in: folder.appendingPathComponent("Captures"))
+    let frozen = Date(timeIntervalSince1970: 1_767_225_600)
+    for room in rooms where room.scans.count == 1 {
+      let data = ActivityData(place: room, now: frozen, fixture: true)
+      #expect(data.hasActivity && data.visits.count == 1)
+      #expect(data.visits.first?.start == frozen.timeIntervalSince1970)
+    }
+  }
+#endif

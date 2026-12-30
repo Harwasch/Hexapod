@@ -28,7 +28,11 @@ import SwiftUI
     guard !LaunchMode.current.isUITest else { return nil }
     return PlaceFeed(place: place.id, configuration: registry.configuration)
   }
-  private var lineData: ActivityData { data ?? ActivityData(place: place) }
+  private var lineData: ActivityData { data ?? activityData() }
+  private func activityData() -> ActivityData {
+    ActivityData(place: place, snapshot: snapshot, activity: activity,
+      now: LaunchMode.current.date(), fixture: LaunchMode.current.isUITest)
+  }
   private var lineEnd: Date { lineData.end(now: LaunchMode.current.date(), live: live) }
   private var past: Bool { clock.cursor != nil }
   private var atPresent: Bool { live && !past }
@@ -189,7 +193,7 @@ import SwiftUI
   }
 
   private func updateLine() {
-    data = ActivityData(place: place, snapshot: snapshot, activity: activity, now: LaunchMode.current.date())
+    data = activityData()
     clock.refresh(now: lineEnd)
   }
 
@@ -241,7 +245,7 @@ import SwiftUI
       strip(expanded: true)
     default:
       VStack(spacing: 26) {
-        strip(expanded: false)
+        if lineData.hasActivity { strip(expanded: false) }
         PlaceDock(canScan: canScan, hasPictures: !stills.isEmpty,
           cameras: { show(.cameras) }, scan: scan)
       }

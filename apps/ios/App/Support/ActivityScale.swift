@@ -38,6 +38,15 @@ struct ActivityScale: Equatable, Sendable {
     set(start: left, duration: right - left)
   }
 
+  /// Leave the cursor its own pixels even for a zero-duration scan at Now.
+  func scanBar(_ visit: ClosedRange<Double>, width: Double, compact: Bool) -> ClosedRange<Double>? {
+    guard width > 3, visit.upperBound >= first, visit.lowerBound <= last else { return nil }
+    let edge = width - 3
+    let minimum = min(edge, compact ? 11.0 : 5.0)
+    let left = min(edge - minimum, max(0, position(visit.lowerBound) * width))
+    return left...min(edge, max(left + minimum, position(visit.upperBound) * width))
+  }
+
   /// Half-open buckets. Only the last bucket also owns the right endpoint.
   func histogram(_ starts: [Double], width: Double) -> [Int] {
     let count = Int(min(4096, max(1, width / 3)))

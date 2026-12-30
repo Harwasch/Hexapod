@@ -11,6 +11,7 @@
     let siteName: String?
     let siteID: UUID?
     let covered: Bool
+    let poster: ScanPoster
     /// Where the camera looked at Stop, in the scan's ARKit frame, for Focus area.
     let focus: [Double]?
     let onSettings: (() -> Void)?
@@ -76,7 +77,7 @@
       ZStack {
         HexStyle.bg.ignoresSafeArea()
         AfterStopPreview(capture: capture, state: preview, viewer: viewer,
-          covered: covered || details, feed: feed).ignoresSafeArea()
+          covered: covered || details, feed: feed, poster: poster).ignoresSafeArea()
         VStack(spacing: 8) {
           HStack(spacing: 10) {
             Button(action: close) { RoundIcon(symbol: "arrow.left") }
@@ -216,7 +217,7 @@
               }
             }
         }.frame(height: 3)
-      }.accessibilityElement(children: .ignore)
+      }.frame(minHeight: 44).accessibilityElement(children: .ignore)
         .accessibilityLabel(status.label)
         .accessibilityValue(status.label)
         .accessibilityIdentifier("build.step")
@@ -265,7 +266,7 @@
                 Text("Area").font(.instrument(.body, strong: true)).foregroundStyle(HexStyle.mute)
                 Slider(value: $radius, in: 0.5...5, step: 0.5).tint(HexStyle.ink)
                 Text(String(format: "%.1f m", radius)).font(.counter(.caption)).frame(width: 54)
-              }.accessibilityIdentifier("improve.radius")
+              }.accessibilityElement(children: .contain).accessibilityIdentifier("improve.radius")
             }
           }
         }

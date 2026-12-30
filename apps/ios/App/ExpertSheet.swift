@@ -17,6 +17,7 @@ import SwiftUI
   @Binding var full: Bool
 
   @State private var preferred = ExpertTab.view
+  @State private var overflow: Edge.Set = []
   @State private var files: ExpertFiles?
   @State private var offer: ExpertOffer?
   @State private var selectedCamera: UUID?
@@ -64,21 +65,7 @@ import SwiftUI
         }.accessibilityLabel(full ? "Half height" : "Full height").accessibilityIdentifier("expert.grip")
       }.padding(.leading, 16).padding(.trailing, 6)
       divider
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 10) {
-          ForEach(sections, id: \.self) { tab in
-            let active = tab == section
-            Button { preferred = tab } label: {
-              Text(tab.rawValue).font(.instrument(.body))
-                .foregroundStyle(active ? HexStyle.ink : HexStyle.mute)
-                .padding(.horizontal, 5).frame(minWidth: 44, minHeight: 44)
-                .overlay(alignment: .bottom) { if active { HexStyle.ink.frame(height: 2) } }
-                .contentShape(Rectangle())
-            }.accessibilityIdentifier("expert.\(tab.rawValue)")
-              .accessibilityAddTraits(active ? .isSelected : [])
-          }
-        }.padding(.horizontal, 12)
-      }.fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("expert.tabs")
+      tabs
       divider
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) { tool }
@@ -93,6 +80,48 @@ import SwiftUI
     .onDisappear { viewer.tool(nil) }
     .task(id: fileKey) { await loadFiles() }
     .task(id: request) { await readOffer() }
+  }
+
+  private var tabs: some View {
+    ScrollViewReader { proxy in
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 10) {
+          ForEach(sections, id: \.self) { tab in
+            let active = tab == section
+            Button {
+              preferred = tab
+              withAnimation(reduced || LaunchMode.current.isUITest ? nil : .easeInOut(duration: 0.18)) {
+                proxy.scrollTo(tab, anchor: .center)
+              }
+            } label: {
+              Text(tab.rawValue).font(.instrument(.body))
+                .foregroundStyle(active ? HexStyle.ink : HexStyle.mute)
+                .padding(.horizontal, 5).frame(minWidth: 44, minHeight: 44)
+                .overlay(alignment: .bottom) { if active { HexStyle.ink.frame(height: 2) } }
+                .contentShape(Rectangle())
+            }.accessibilityIdentifier("expert.\(tab.rawValue)")
+              .accessibilityAddTraits(active ? .isSelected : []).id(tab)
+          }
+        }.padding(.horizontal, 12)
+      }.fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("expert.tabs")
+        .onScrollGeometryChange(for: Edge.Set.self) { geometry in
+          var edges: Edge.Set = []
+          if geometry.visibleRect.minX > 1 { edges.insert(.leading) }
+          if geometry.visibleRect.maxX < geometry.contentSize.width - 1 { edges.insert(.trailing) }
+          return edges
+        } action: { _, edges in overflow = edges }
+        .overlay {
+          HStack(spacing: 0) {
+            if overflow.contains(.leading) { fade(from: .leading, to: .trailing) }
+            Spacer()
+            if overflow.contains(.trailing) { fade(from: .trailing, to: .leading) }
+          }.allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+  }
+
+  private func fade(from: UnitPoint, to: UnitPoint) -> some View {
+    LinearGradient(colors: [HexStyle.up, .clear], startPoint: from, endPoint: to).frame(width: 38)
   }
 
   private var divider: some View { HexStyle.line.frame(height: 1) }
@@ -225,7 +254,7 @@ import SwiftUI
         }
       }.padding(.vertical, 8)
       fact("Camera", active.name)
-      fact("Type", active.kind)
+      if let kind = active.typeLabel { fact("Type", kind) }
       if let picture = pictures.first(where: { $0.id == active.id }) {
         fact("Last picture", picture.picture.date.formatted(date: .abbreviated, time: .standard))
       }

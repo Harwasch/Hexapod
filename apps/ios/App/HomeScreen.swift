@@ -540,11 +540,11 @@ private struct CaptureQualityBadge: View {
   @State private var thumbnail: UIImage?
   var body: some View {
     ZStack {
-      HexStyle.up
+      HexStyle.bg
       if let thumbnail {
         Color.clear.overlay { Image(uiImage: thumbnail).resizable().scaledToFill() }
       } else {
-        Image(systemName: "video").foregroundStyle(HexStyle.mute)
+        Image("EmptyRoom").resizable().scaledToFit().frame(maxWidth: 92).padding(8)
       }
     }.clipped().accessibilityHidden(true)
       .task(id: video) {
@@ -1074,7 +1074,7 @@ private struct ReconstructionStatus: View {
     .task {
       let root = CaptureRow.root.deletingLastPathComponent()
       let bytes = await Task.detached(priority: .utility) { ScanStorage.bytes(at: root) }.value
-      storage = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+      storage = PlaceStatus.storage(bytes)
     }
     .navigationDestination(isPresented: $showStorage) {
       CapturesScreen(registry: registry, canScan: scanFromStorage != nil) { row in

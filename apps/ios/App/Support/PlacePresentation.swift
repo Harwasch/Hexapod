@@ -214,7 +214,27 @@ extension ScanPlace {
   }
 }
 
+extension CameraPicture {
+  func caption(now: Date, large: Bool) -> String {
+    if large { return date.formatted(date: .abbreviated, time: .shortened) }
+    let today = Calendar.current.isDate(date, inSameDayAs: now)
+    return date.formatted(date: today ? .omitted : .numeric, time: .shortened)
+  }
+}
+
+extension PlaceSnapshot.Sensor {
+  var typeLabel: String? { kind.lowercased() == "camera" ? nil : kind }
+}
+
 extension PlaceStatus {
+  static func storage(_ bytes: Int64) -> String {
+    bytes == 0 ? "0 KB" : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+  }
+
+  static func previewMesh(visible: Bool, bytes: Int?) -> Bool {
+    visible && (1...2_097_152).contains(bytes ?? 0)
+  }
+
   var text: String {
     if let fraction { return "\(word) \(Int(fraction * 100))%" }
     return word

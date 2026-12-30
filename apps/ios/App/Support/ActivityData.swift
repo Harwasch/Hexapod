@@ -118,7 +118,10 @@ struct ActivityData: Sendable {
   let events: [Mark]
   let simulated: Bool
 
-  init(place: ScanPlace, snapshot: PlaceSnapshot? = nil, activity: CameraActivity? = nil, now: Date = Date()) {
+  var hasActivity: Bool { !lanes.isEmpty }
+
+  init(place: ScanPlace, snapshot: PlaceSnapshot? = nil, activity: CameraActivity? = nil,
+    now: Date = Date(), fixture: Bool = false) {
     var scans = [Visit]()
     var scanIDs = [UUID: Int](), captureIDs = [UUID: Int]()
     for entry in place.timeline {
@@ -138,7 +141,8 @@ struct ActivityData: Sendable {
         if let id = record.scanId { scanIDs[id] = index }
         if let id = record.captureId { captureIDs[id] = index }
       }
-      let t = entry.date.timeIntervalSince1970
+      // Synthetic folders have the runner's creation date, even with a frozen UI clock.
+      let t = (fixture && local != nil ? now : entry.date).timeIntervalSince1970
       scans.append(Visit(id: entry.id, start: t, end: t + duration, local: local, scan: serverID))
     }
     for scan in snapshot?.scans ?? [] {
