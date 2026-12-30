@@ -3,6 +3,7 @@ import Foundation
 
 public enum SimulationFault: String, Sendable, Codable, CaseIterable {
   case lostLink, frozenVideo, wrongPose, ignoredLand, lowBattery, closedDoor, person
+  case gust, gpsJump, vehicle, doorBehind, tileFailure, distantBattery
 }
 
 /// Truth at exposure. Only the test harness sees this. Tracking consumes picture().
@@ -11,6 +12,11 @@ public struct Exposure: Sendable {
   public let body, camera: Pose
   public let velocity: SIMD3<Double>
   public let world: SimulatedWorld
+
+  public var glare: Bool {
+    let look = Camera(camera).look
+    return world.wind != .zero && (look * V(0.8, 0.48, -0.36)).sum() > 0.91
+  }
 
   public func picture(width: Int = 480, height: Int = 270, rgb: Bool = true) -> SpinScan.Keyframe {
     world.render(camera: camera, width: width, height: height, time: time, rgb: rgb)
@@ -28,6 +34,14 @@ public struct SimulationState: Sendable {
   public let flight: Telemetry.Flight
   public let faults: Set<SimulationFault>
 
+  /// Reported local tie with a smooth bias and a discontinuous multipath fault.
+  /// This observation never supplies the visual lock.
+  public var gps: (position: SIMD3<Double>, error: Double) {
+    let drift = V(sin(now * 0.11), 0.4, cos(now * 0.07))
+    let jump = faults.contains(.gpsJump) ? V(12, 0, -8) : .zero
+    return (truth.body.position + drift * 0.65 + jump, 1.2)
+  }
+
   /// Synthetic delayed visual estimate. Error varies smoothly over the flight.
   public func estimate() -> PoseEstimate {
     guard let video else { return .init(time: now, state: .searching) }
@@ -42,9 +56,12 @@ public struct SimulationState: Sendable {
       let r = SIMD4(q.z, q.w, -q.x, -q.y)
       return Pose(position: p.position + offset, rotation: q * cos(a) + r * sin(a))
     }
+    let far = (video.body.position - video.world.launch.position)
+    let distance = (far * far).sum().squareRoot()
+    let confidence = 0.94 - min(0.30, max(0, distance - 3) * 0.024) - (video.glare ? 0.16 : 0)
     return PoseEstimate(
       time: t, state: .locked, body: shifted(video.body), camera: shifted(video.camera),
-      velocity: video.velocity, error: 0.02, confidence: 0.94)
+      velocity: video.velocity, error: 0.02, confidence: confidence)
   }
 }
 
@@ -71,11 +88,13 @@ public actor SimulatedDrone: Drone {
   private var lag = SIMD4<Double>.zero
   private var rng: Noise
   private var lastTelemetry = Telemetry(receivedAt: 0, flight: .unknown)
+  private var order: UInt64 = 0
   private var samples: [Telemetry] = []
   private var exposures: [Exposure] = []
   private var video: Exposure?
   private var nextPicture = 0.0, nextSample = 0.0
   private var faults: Set<SimulationFault> = []
+  private var gustAt = -Double.infinity
   private var lostAt = 0.0, enteredAt = 0.0
   private var personStart = V.zero, personMotion = V.zero
   private var contact = false
@@ -184,7 +203,14 @@ public actor SimulatedDrone: Drone {
       connected = false
       lostAt = now
       events?.yield(.link(.lost("Simulated")))
-    case .lowBattery: battery = 9
+    case .lowBattery, .distantBattery: battery = 9
+    case .gust: gustAt = now
+    case .gpsJump, .tileFailure: break
+    case .vehicle:
+      enteredAt = now
+      personStart = V(position.x, world.groundHeight(x: position.x), position.z)
+      world.moveVehicle(to: personStart)
+    case .doorBehind: world.closeDoor()
     case .closedDoor: world.closeDoor()
     case .person:
       enteredAt = now
@@ -227,6 +253,7 @@ public actor SimulatedDrone: Drone {
     while now < end {
       let dt = min(0.01, end - now)
       now += dt
+      if faults.contains(.vehicle) && now - enteredAt > 3 { world.moveVehicle(to: nil) }
       if faults.contains(.person) {
         world.movePerson(to: personStart + personMotion * min(3, now - enteredAt))
       }
@@ -239,7 +266,7 @@ public actor SimulatedDrone: Drone {
   private func move(_ dt: Double) {
     battery = max(0, battery - dt * 100 / profile.flightSeconds)
     if battery <= 10 || (!connected && now - lostAt >= 2) { flight = .landing }
-    let ground = world.launch.position.y
+    let ground = world.groundHeight(x: position.x) + profile.halfExtents.y
     let s = now - changed <= 0.25 && connected ? input : .neutral
     lag += (SIMD4(s.right, s.up, s.forward, s.turn) - lag) * (dt / 0.075)
     var target = V.zero
@@ -247,12 +274,17 @@ public actor SimulatedDrone: Drone {
     case .takingOff:
       target.y = min(0.60, 3 * (ground + 1.2 - position.y))
       if position.y > ground + 1.17 { flight = .flying }
-    case .landing: target.y = -0.42
+    case .landing:
+      // Simulated downward protection holds over a moving obstruction.
+      target.y = world.vehicle == nil ? -0.42 : 0
     default:
       yawSpeed += (lag.w - yawSpeed) * (dt / 0.12)
       yaw += dt * yawSpeed
       target = V(
         lag.x * cos(yaw) + lag.z * sin(yaw), 0.8 * lag.y, lag.x * sin(yaw) - lag.z * cos(yaw))
+      // Residual after the simulated aircraft's position controller.
+      target += world.wind * (0.012 * sin(now * 0.7))
+      if now - gustAt < 0.65 { target += V(0.34, 0, -0.12) }
       target += V(0.006 * sin(now), 0.019 * cos(2.7 * now), 0.007 * sin(now * 0.6))
       target += V(rng.sample(), rng.sample(), rng.sample()) * 0.018
       for box in world.boxes where box.high.y > 0 {
@@ -265,8 +297,12 @@ public actor SimulatedDrone: Drone {
     let old = position
     position += velocity * dt
     let h = profile.halfExtents
-    for box in world.boxes {
-      if box.high.y == 0 && flight != .flying { continue }
+    if flight == .flying {
+      let gap = position.y - ground - abs(world.slope) * h.x
+      minimum = min(minimum, max(0, gap))
+      if gap <= 0 { contact = true }
+    }
+    for box in world.boxes.dropFirst() {
       minimum = min(minimum, box.distance(from: position, halfExtents: h))
       if box.intersects(from: old, to: position, halfExtents: h) { contact = true }
     }
@@ -284,12 +320,14 @@ public actor SimulatedDrone: Drone {
       let v = V(
         velocity.x * cos(yaw) + velocity.z * sin(yaw), velocity.y,
         -velocity.x * sin(yaw) + velocity.z * cos(yaw))
+      order &+= 1
       samples.append(
         Telemetry(
           receivedAt: now + 0.04, flight: flight, motorsOn: flight != .grounded,
           batteryPercent: battery, batteryCritical: battery <= 10,
           height: position.y - world.launch.position.y,
-          velocity: v, attitude: .init(0, yaw, 0), gimbalPitch: pitch, recording: recording))
+          velocity: v, attitude: .init(0, yaw, 0), gimbalPitch: pitch, recording: recording,
+          sourceOrder: order, landingDemanded: battery <= 10))
       nextSample = now + 0.049
     }
     while let t = samples.first, t.receivedAt <= now {
