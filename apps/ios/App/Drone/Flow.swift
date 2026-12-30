@@ -116,7 +116,7 @@ struct DroneFlow: Sendable {
   }
 
   @discardableResult mutating func receive(_ t: Telemetry, now: Double) -> Bool {
-    guard connected || stage.needsStop, now >= lastClock,
+    guard connected || stage.needsStop, now >= lastClock, t.receivedAt >= (started ?? 0),
       Self.fresh(t.receivedAt, at: now), t.receivedAt > (telemetry?.receivedAt ?? -.infinity)
     else { return false }
     lastClock = now

@@ -90,3 +90,17 @@ func placedFlow() -> DroneFlow {
     #expect(!DroneEntry.launch(["--drone"]))
   #endif
 }
+
+@Test func stalePrelaunchMotionCannotAdvance() {
+  var flow = placedFlow()
+  flow.receive(sample(1), now: 1)
+  #expect(flow.slide(1, now: 1.4) == true)
+  #expect(flow.receive(sample(1.3, .flying), now: 1.45) == false)
+  flow.receive(sample(1.5), now: 1.5)
+  #expect(flow.stage == .launch)
+  flow.receive(sample(1.6, .flying), now: 1.6)
+  var bad = estimate(1.6)
+  bad.confidence = .nan
+  flow.tracked(bad, phase: .explore, now: 1.6)
+  #expect(flow.stage == .lost && flow.stage.needsStop)
+}

@@ -49,3 +49,15 @@ import Testing
     #expect(demo.flow.stage == .done)
   }
 #endif
+
+#if DEBUG
+  @Test func fixtureDrawsBothSidesOfCutaway() {
+    let points = DroneFixture.scene()
+    #expect(points.contains { $0.position.w < 0 })
+    #expect(points.contains { $0.position.w > 0.9 })
+    #expect(
+      points.allSatisfy {
+        $0.position.x.isFinite && $0.position.y.isFinite && $0.position.z.isFinite
+      })
+  }
+#endif

@@ -1,5 +1,6 @@
 import DroneKit
 import Foundation
+import Synchronization
 import Testing
 
 @testable import DroneSupport
@@ -83,14 +84,18 @@ private func eventually(_ check: () async -> Bool) async throws {
   Issue.record("Timed out")
 }
 
-private func rigMission(_ rig: Rig, flow: DroneFlow? = nil) async throws -> DroneMission {
+private final class FakeClock: Sendable { let now = Mutex(1.0) }
+
+private func rigMission(_ rig: Rig, flow: DroneFlow? = nil, time: FakeClock = FakeClock())
+  async throws -> DroneMission
+{
   var initial = flow ?? DroneFlow()
   initial.start()
   initial.mapped()
   initial.pair()
   let mission = DroneMission(
     aircraft: rig, tracking: rig, explorer: rig, decoder: rig, preview: rig,
-    flow: initial, clock: { 1.4 }, guardFactory: { _ in rig })
+    flow: initial, clock: { time.now.withLock { $0 } }, guardFactory: { _ in rig })
   await mission.receive(.link(.ready))
   let room = try SpinRoom(mesh: testBox(), centre: World(0, 1.5, 0), frames: [])
   try await mission.place(scan: room.scan(launch: testPose), space: room.space)
@@ -102,9 +107,11 @@ private func rigMission(_ rig: Rig, flow: DroneFlow? = nil) async throws -> Dron
 
 @Test func immediateStopDuringStalls() async throws {
   let rig = Rig()
-  let mission = try await rigMission(rig)
+  let time = FakeClock()
+  let mission = try await rigMission(rig, time: time)
   let ack = Task { await mission.slide(1) }
   try await eventually { await rig.launches == 1 }
+  time.now.withLock { $0 = 1.4 }
   await mission.receive(.telemetry(sample(1.1, .flying)))
   await mission.receive(unit(1.2))
   try await eventually { await rig.blockedFrame }
@@ -125,7 +132,7 @@ private func rigMission(_ rig: Rig, flow: DroneFlow? = nil) async throws -> Dron
   next.swap(Data([7]))
   try await mission.close()
   let second = Rig()
-  _ = try await rigMission(second, flow: next)
+  _ = try await rigMission(second, flow: next, time: time)
   #expect(await second.resume == Data([7]))
 }
 

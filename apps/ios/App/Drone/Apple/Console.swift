@@ -8,12 +8,12 @@
   /// The camera owner keeps the same AR world alive through placement. Its capture closure
   /// finishes and enqueues the ordinary phone scan before returning the sidecar.
   @MainActor struct DroneServices {
-    let capture: (@escaping @MainActor (Double) -> Void) async throws -> SpinRoom
-    let phone: () -> CGImage?
-    let placement: () -> (view: DepthView, heading: Double)?
-    let mission: (DroneFlow) -> DroneMission
+    let capture: @MainActor (@escaping @MainActor (Double) -> Void) async throws -> SpinRoom
+    let phone: @MainActor () -> CGImage?
+    let placement: @MainActor () -> (view: DepthView, heading: Double)?
+    let mission: @MainActor (DroneFlow) -> DroneMission
     let save:
-      (
+      @MainActor (
         [URL], [FlightSample], @escaping @MainActor @Sendable (Double) -> Void,
         @escaping @MainActor @Sendable () -> Void
       ) async throws -> Void
@@ -44,6 +44,14 @@
     var simulated: Bool { services == nil || simulatedAircraft }
     var canSlide: Bool { services == nil || display.canLaunch }
     var isFixture: Bool { services == nil }
+    var title: String {
+      if error && !stage.needsStop { return "Try again" }
+      if stage == .ready, let mission {
+        if !FlightGuardCore.eligible(mission.profile) { return "Locked" }
+        if !display.canLaunch { return "Locking on" }
+      }
+      return stage.rawValue
+    }
     #if DEBUG
       private var demo = DroneWalkthrough()
       init(arguments: [String]) {

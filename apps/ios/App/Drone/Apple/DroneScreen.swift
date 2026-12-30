@@ -100,7 +100,7 @@
                 .frame(width: i == stage.step ? 24 : 14, height: 3)
               }
             }.accessibilityHidden(true)
-            Text(console.error ? "Try again" : stage.rawValue)
+            Text(console.title)
               .font(.instrument(.display, strong: true)).tracking(-1.8).lineLimit(1)
               .minimumScaleFactor(0.55)
               .accessibilityAddTraits(.isHeader).accessibilityIdentifier("drone.stage")
@@ -144,7 +144,7 @@
       }
       .onChange(of: stage) { _, value in
         if UIAccessibility.isVoiceOverRunning {
-          UIAccessibility.post(notification: .announcement, argument: value.rawValue)
+          UIAccessibility.post(notification: .announcement, argument: console.title)
         }
       }
       .onDisappear { console.exit() }

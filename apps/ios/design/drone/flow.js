@@ -399,3 +399,6 @@ window.addEventListener("resize", () => draw(performance.now()));
 window.onhashchange = () => show(location.hash.slice(1));
 show(location.hash.slice(1) || "spin");
 requestAnimationFrame(tick);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && flight && state !== "land" && state !== "stop") show("stop");
+});

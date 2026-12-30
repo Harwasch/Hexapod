@@ -170,3 +170,5 @@ function renderRoom(canvas, { yaw, tilt, scale, fill, eye, cx, cy, size = 3 }) {
     (cy + scale * ((z * c + x * s) * u - y * v)) / 2,
   ];
 }
+
+globalThis.renderRoom = renderRoom;
