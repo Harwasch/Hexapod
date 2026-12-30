@@ -1,0 +1,348 @@
+import Foundation
+
+/// A single connection owner. The public initializer is always bench locked. Even direct calls
+/// through the Drone protocol cannot arm this uncalibrated model or send a movement command.
+public actor Neo2Drone: Drone {
+  public nonisolated let profile: DroneProfile
+  private let ble: any Neo2BLE
+  private let udp: any Neo2UDP
+  private let identity = NeoIdentity()
+  private var events: AsyncStream<DroneEvent>.Continuation?
+  private var reader: Task<Void, Never>?
+  private var timer: Task<Void, Never>?
+  private var connection = UUID()
+  private var wire = SWUDP()
+  private var service: Service
+  private var decoder = DUMLStream()
+  private var observations = Observations()
+  private var video = HEVC()
+  private var numbers = SequenceNumbers()
+  private var deadline = 0.0
+  private var started: Double?
+  private var ready = false
+  private var landing = false
+  private var lifted = false
+  private var nextSticks = 0.0
+  private var input = StickInput()
+  private var sendingRecord = false
+  private struct Pending {
+    let packet: DUML
+    let sent: Double
+    var response: UInt8?
+  }
+  private var commands: [UInt16: Pending] = [:]
+  private var now: Double { ProcessInfo.processInfo.systemUptime }
+
+  public init(ble: any Neo2BLE, udp: any Neo2UDP) {
+    self.ble = ble
+    self.udp = udp
+    service = Service(identity: identity)
+    // Placeholder geometry and intrinsics for preview only. No measured stick mapping or proof.
+    profile = DroneProfile(model: "DJI Neo 2", simulated: false,
+      halfExtents: SIMD3(0.14, 0.06, 0.14),
+      lens: Lens(fx: 0.55, fy: 0.98, cx: 0.5, cy: 0.5, calibrated: false),
+      gimbalRange: (-Double.pi / 6)...0, fullStick: nil, flightSeconds: 0)
+  }
+
+  #if os(Linux) && DEBUG
+  // Test target only. No such initializer on Apple platforms or in release builds.
+  init(loopbackBLE: any Neo2BLE, loopbackUDP: any Neo2UDP) {
+    ble = loopbackBLE
+    udp = loopbackUDP
+    service = Service(identity: identity)
+    profile = DroneProfile(model: "Simulated Neo 2", simulated: true,
+      halfExtents: SIMD3(0.14, 0.06, 0.14),
+      lens: Lens(fx: 0.55, fy: 0.98, cx: 0.5, cy: 0.5, calibrated: true),
+      gimbalRange: (-Double.pi / 6)...0,
+      fullStick: Sticks(right: 1, up: 0.8, forward: 1, turn: 1), flightSeconds: 720)
+  }
+  #endif
+
+  public var rawProximity: Data? { observations.ring }
+
+  public func connect() -> AsyncStream<DroneEvent> {
+    guard events == nil else {
+      return AsyncStream { $0.yield(.link(.lost("Already connected"))); $0.finish() }
+    }
+    let (stream, output) = AsyncStream.makeStream(of: DroneEvent.self, bufferingPolicy: .bufferingNewest(2))
+    events = output
+    connection = UUID()
+    wire = SWUDP()
+    service = Service(identity: identity)
+    observations = Observations()
+    decoder = DUMLStream()
+    video = HEVC()
+    ready = false
+    landing = false
+    lifted = false
+    started = nil
+    input = StickInput()
+    nextSticks = 0
+    nextAck = 0
+    let id = connection
+    deadline = now + 25
+    output.yield(.link(.searching))
+    reader = Task { await self.open(id) }
+    timer = Task { await self.watch(id) }
+    return stream
+  }
+
+  private func open(_ id: UUID) async {
+    do {
+      let stream = try await ble.open()
+      var pairing = Pairing(identity)
+      var parser = DUMLStream()
+      try Task.checkCancellation()
+      try await ble.write(Data(pairing.request.encode()))
+      for await data in stream {
+        guard id == connection, data.count <= 512 else { throw DroneFailure.notConnected }
+        for packet in parser.ingest(Bytes(data)) {
+          let waiting = pairing.needsButton
+          for response in try pairing.handle(packet) {
+            try await ble.write(Data(response.encode()))
+          }
+          if !waiting && pairing.needsButton { events?.yield(.link(.confirmOnDrone)) }
+        }
+        if pairing.passphrase != nil { break }
+      }
+      guard id == connection, let ssid = pairing.ssid, let key = pairing.passphrase else {
+        throw DroneFailure.notConnected
+      }
+      events?.yield(.link(.joining))
+      try await udp.join(ssid: ssid, passphrase: key)
+      try Task.checkCancellation()
+      let datagrams = try await udp.open(host: profile.simulated ? "127.0.0.1" : "192.168.2.1", port: 9003)
+      try Task.checkCancellation()
+      deadline = now + 18
+      started = now
+      for await data in datagrams {
+        guard id == connection else { return }
+        if data.count <= 1472 { try await receive(Bytes(data), at: now) }
+      }
+    } catch { /* Never expose framework errors containing peer names or Wi-Fi secrets. */ }
+    if id == connection { await lost("Link lost") }
+  }
+
+  private func watch(_ id: UUID) async {
+    var nextSyn = 0.0
+    var due = ContinuousClock.now
+    while connection == id && !Task.isCancelled {
+      let time = now
+      if time >= deadline || service.failed {
+        await lost("Link timed out")
+        return
+      }
+      do {
+        if started != nil {
+          if wire.flags == nil {
+            if time >= nextSyn {
+              nextSyn = time + 0.25
+              try await udp.send(Data(wire.syn))
+            }
+          } else {
+            try await tick(time)
+          }
+        }
+        due = max(due + .milliseconds(10), ContinuousClock.now)
+        try await Task.sleep(until: due, clock: .continuous)
+      } catch {
+        if connection == id { await lost("Link lost") }
+        return
+      }
+    }
+  }
+
+  private var nextAck = 0.0
+
+  private func tick(_ time: Double) async throws {
+    if ready && !service.ready(time) {
+      ready = false
+      input = StickInput()
+      events?.yield(.link(.lost("Route stale")))
+    }
+    if service.ready(time), time >= nextSticks {
+      nextSticks = nextSticks > time - 0.05 ? nextSticks + 0.05 : time + 0.05
+      let sample = observations.fresh(time)
+      if sample?.flight != .landing && sample?.flight != .grounded && (lifted || sample?.motorsOn == true) {
+        let value = input.value(at: time, telemetry: sample, profile: profile, landing: landing)
+        let packet = DUML.sticks(value, numbers.next())
+        try await send(service.wrap(packet))
+      }
+    }
+    for message in service.tick(time) { try await send(message) }
+    if time >= nextAck {
+      nextAck = time + 0.02
+      try await udp.send(Data(wire.qos()))
+    }
+  }
+
+  private func send(_ packet: DUML) async throws {
+    try Task.checkCancellation()
+    let bytes = wire.qos(packet.encode())
+    guard !bytes.isEmpty else { throw DroneFailure.unsupported }
+    try await udp.send(Data(bytes))
+  }
+
+  private func receive(_ bytes: Bytes, at time: Double) async throws {
+    guard let input = wire.receive(bytes, now: time) else { return }
+    switch input {
+    case .accepted:
+      // The measured WLM control route requires QoS. Never replay sticks via legacy reliable sends.
+      guard let flags = wire.flags, flags & 2 != 0 else { throw DroneFailure.unsupported }
+    case .state(let data):
+      if !data.isEmpty { try await process(data, arrival: time) }
+    case .control(let deliveries):
+      for block in deliveries { try await process(block.bytes, arrival: block.arrival) }
+    case .video(let deliveries):
+      for block in deliveries {
+        for unit in video.ingest(block.bytes, arrival: block.arrival) where service.ready(time) {
+          events?.yield(.video(unit))
+        }
+      }
+    }
+    if service.ready(time) {
+      if !ready { events?.yield(.link(.ready)) }
+      ready = true
+      deadline = time + 5
+    }
+  }
+
+  private func process(_ bytes: Bytes, arrival: Double) async throws {
+    for outer in decoder.ingest(bytes) {
+      let (responses, inner) = service.handle(outer, now: arrival)
+      for reply in responses { try await send(reply) }
+      guard let p = inner else { continue }
+      if let request = commands[p.seq], p.replies(to: request.packet), arrival >= request.sent,
+        let status = p.body.first, request.response == nil {
+        commands[p.seq]?.response = status
+      }
+      if let sample = observations.receive(p, at: arrival) {
+        if sample.flight == .landing || sample.batteryCritical {
+          landing = true
+          input = StickInput()
+        }
+        if sample.motorsOn == true { lifted = true }
+        events?.yield(.telemetry(sample))
+      }
+    }
+  }
+
+  private func request(_ packet: DUML) async throws {
+    guard service.ready(now), commands.count < 12, commands[packet.seq] == nil else {
+      throw DroneFailure.notConnected
+    }
+    let id = connection
+    let sent = now
+    commands[packet.seq] = Pending(packet: packet, sent: sent)
+    defer { if connection == id { commands[packet.seq] = nil } }
+    try await send(service.wrap(packet))
+    while now - sent < 0.65 {
+      guard connection == id else { throw DroneFailure.notConnected }
+      if let result = commands[packet.seq]?.response {
+        if result == 0 { return }
+        throw DroneFailure.refused("Aircraft declined")
+      }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    throw DroneFailure.timedOut
+  }
+
+  private var takeOffAt: Double?
+
+  public func takeOff() async throws {
+    guard FlightGuardCore.eligible(profile), !landing, !lifted, takeOffAt == nil,
+      let sample = observations.fresh(now), sample.flight == .grounded, sample.motorsOn == false,
+      let level = sample.batteryPercent, level > 20, !sample.batteryCritical else {
+      throw DroneFailure.refused("Take-off locked")
+    }
+    takeOffAt = now
+    try await request(.action(.takeOff, numbers.next()))
+  }
+
+  public func land() async throws {
+    landing = true
+    input = StickInput()
+    try await request(.action(.land, numbers.next()))
+  }
+
+  public func forceLand() async throws {
+    guard landing, FlightGuardCore.eligible(profile), let t = observations.fresh(now),
+      t.flight == .flying, t.motorsOn == true else { try await land(); return }
+    try await request(.action(.forceLand, numbers.next()))
+  }
+
+  public func setSticks(_ value: Sticks) {
+    input = StickInput(sticks: value, time: now)
+  }
+
+  public func setGimbal(pitch: Double) async throws {
+    try await request(.pitch(pitch, numbers.next()))
+  }
+
+  public func setRecording(_ on: Bool) async throws {
+    guard !sendingRecord else { throw DroneFailure.refused("Camera busy") }
+    sendingRecord = true
+    defer { sendingRecord = false }
+    if on {
+      guard !landing, observations.fresh(now)?.flight == .flying else {
+        throw DroneFailure.refused("Not airborne")
+      }
+      if !observations.movieMode(now) {
+        try await request(DUML(to: 1, seq: numbers.next(), set: 2, id: 0x10, body: [1]))
+        let until = now + 1
+        while now < until && !observations.movieMode(now) { try await Task.sleep(for: .milliseconds(20)) }
+      }
+      guard observations.movieMode(now), !landing, observations.fresh(now)?.flight == .flying else {
+        throw DroneFailure.refused("Camera unavailable")
+      }
+    }
+    try await request(.record(on, numbers.next()))
+  }
+
+  public func disconnect() async throws {
+    if lifted || takeOffAt != nil || observations.latest != nil {
+      guard let sample = observations.fresh(now), sample.flight == .grounded, sample.motorsOn == false,
+        lifted || takeOffAt == nil || now - (takeOffAt ?? now) >= 8 else {
+        throw DroneFailure.refused("Land first")
+      }
+    }
+    await close()
+  }
+
+  private func lost(_ reason: String) async {
+    events?.yield(.link(.lost(reason)))
+    await close()
+  }
+
+  private func close() async {
+    connection = UUID()
+    reader?.cancel()
+    timer?.cancel()
+    reader = nil
+    timer = nil
+    service = Service(identity: identity)
+    commands.removeAll()
+    takeOffAt = nil
+    await udp.close()
+    await ble.close()
+    events?.finish()
+    events = nil
+  }
+}
+
+/// A second deadman at the model boundary. A stalled planner, stale power, session change or
+/// autonomous landing must never replay motion to the aircraft.
+struct StickInput {
+  var sticks: Sticks = .neutral
+  var time = -Double.infinity
+
+  func value(at now: Double, telemetry: Telemetry?, profile: DroneProfile, landing: Bool) -> Sticks {
+    guard (0..<0.25).contains(now - time), !landing, FlightGuardCore.eligible(profile),
+      let telemetry, (0...0.5).contains(now - telemetry.receivedAt), telemetry.flight == .flying,
+      telemetry.motorsOn == true, telemetry.landingReason == nil, !telemetry.batteryCritical,
+      let percent = telemetry.batteryPercent, (0...100).contains(percent), percent > 20,
+      [sticks.forward, sticks.turn, sticks.up, sticks.right].allSatisfy({ (-1...1).contains($0) })
+    else { return .neutral }
+    return sticks
+  }
+}

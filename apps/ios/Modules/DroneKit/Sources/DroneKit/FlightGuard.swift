@@ -1,0 +1,376 @@
+import Foundation
+
+/// One instance per sortie. Drive this directly on a virtual clock, or use FlightGuard on the phone.
+/// Only the person's slide supplies .takeOff. Neither new wishes nor recovered links clear a landing.
+public struct FlightGuardCore: Sendable {
+  public enum OperatorCommand: Sendable { case none, takeOff, stop, land }
+  public enum Action: Sendable { case none, takeOff, land, forceLand }
+  public enum Reason: Sendable {
+    case stopped, operatorLand, aircraft, silent, stale, blocked, battery, locked
+    case grounded, takingOff, takeOffTimeout, explorer, landed
+  }
+  public struct Decision: Sendable, Equatable {
+    public let reason: Reason
+    public fileprivate(set) var sticks: Sticks = .neutral
+    public fileprivate(set) var action: Action = .none
+    public fileprivate(set) var gimbalPitch: Double?
+    public fileprivate(set) var landing = false
+    public var landed: Bool { reason == .landed && !landing }
+  }
+
+  public static let requiredProof: Set<String> = [
+    "link", "land", "link-loss", "lens", "sticks", "ring", "files", "track", "room",
+  ]
+
+  /// The profile comes from the aircraft. There is no pilot preference to waive bench checks.
+  public static func eligible(_ profile: DroneProfile) -> Bool {
+    let lens = profile.lens
+    guard profile.simulated || profile.proven.isSuperset(of: requiredProof),
+      lens.calibrated, lens.fx.isFinite, lens.fx > 0, lens.fy.isFinite, lens.fy > 0,
+      (0...1).contains(lens.cx), (0...1).contains(lens.cy),
+      profile.halfExtents.valid, profile.halfExtents.min() > 0, profile.halfExtents.max() < 10,
+      profile.flightSeconds.isFinite, profile.flightSeconds > 0,
+      let s = profile.fullStick
+    else { return false }
+    return [s.right, s.up, s.forward, s.turn].allSatisfy { $0.isFinite && $0 > 0 }
+  }
+
+  public let profile: DroneProfile
+  private let cap: Double
+  private var lastTime = -Double.infinity
+  private var lastMotion: Telemetry?
+  private var lastPicture = -Double.infinity
+  private var lastPose: PoseEstimate?
+  private var launch: SIMD3<Double>?
+  private var start: Double?
+  private var airborne = false
+  private var unsafeSince: Double?
+  private var blockedSince: Double?
+  private var landing: Reason?
+  private var lastLand = -Double.infinity
+  private var stalledSince: Double?
+  private var height: Double?
+  private var repeats = 0
+
+  public init(profile: DroneProfile, outdoors: Bool = false) {
+    self.profile = profile
+    cap = outdoors ? 1.5 : 0.5
+  }
+
+  /// Times use the same monotonic clock. appAt is the last mission update, independent of incoming
+  /// telemetry. Supply the planner's conservative route time, including detours, when available.
+  public mutating func step(now: Double, wish: FlightWish, pose: PoseEstimate,
+    telemetry t: Telemetry, pictureAt: Double, space: any FreeSpace, appAt: Double,
+    command: OperatorCommand = .none, returnSeconds: Double = 0) -> Decision
+  {
+    let clockOK = now.isFinite && now >= 0 && now >= lastTime
+    let time = clockOK ? now : max(0, lastTime)
+    lastTime = time
+    func fresh(_ value: Double, _ age: Double = 0.5) -> Bool {
+      clockOK && value >= 0 && value <= time && time - value <= age
+    }
+    let motion = fresh(t.receivedAt)
+      && (t.receivedAt > (lastMotion?.receivedAt ?? -.infinity) || t == lastMotion)
+    if motion {
+      lastMotion = t
+      if t.flight == .flying || t.flight == .landing { airborne = true }
+    }
+    let ground = motion && t.flight == .grounded && t.motorsOn == false
+      && abs(t.height ?? .infinity) <= 0.1 && (t.velocity?.length ?? .infinity) <= 0.1
+    let down = ground && (start == nil || (airborne && t.receivedAt > (start ?? time))
+      || time - (start ?? time) >= 8)
+    let flying = motion && t.flight == .flying && t.motorsOn == true
+
+    if command == .stop { landing = .stopped }
+    if landing == nil {
+      if command == .land { landing = .operatorLand }
+      else if t.flight == .landing || t.batteryCritical || t.landingReason != nil {
+        landing = .aircraft
+      } else if !fresh(appAt, 3) || time - appAt >= 3 { landing = .silent }
+      else if !Self.eligible(profile) {
+        if ground { return Decision(reason: .locked) }
+        landing = .locked
+      } else if let start, !airborne && time - start >= 8 { landing = .takeOffTimeout }
+    }
+    if landing != nil {
+      return descend(time, t, down: down, canPush: flying || (motion && t.flight == .landing && t.motorsOn == true))
+    }
+    if down && (airborne || command != .takeOff) {
+      if airborne { landing = .landed }
+      return Decision(reason: airborne ? .landed : .grounded)
+    }
+
+    if !fresh(appAt, 0.25) { return Decision(reason: .silent) }
+    let image = fresh(pictureAt) && pictureAt >= lastPicture
+    if image { lastPicture = pictureAt }
+    let takingOff = start != nil && !flying && !airborne
+    let validFlight = flying || ground || (takingOff && motion && t.flight == .takingOff && t.motorsOn == true)
+    guard validFlight, image, fresh(pose.time), pose.time <= pictureAt,
+      let battery = t.batteryPercent, (0...100).contains(battery),
+      t.height?.isFinite == true, t.velocity?.valid == true, t.attitude?.valid != false,
+      t.gimbalPitch?.isFinite != false,
+      pose.state == .locked || pose.state == .weak, (0.15...1).contains(pose.confidence),
+      (0...0.3).contains(pose.error), pose.velocity?.valid != false,
+      let body = pose.body, body.position.valid, body.rotation.unitRotation,
+      plausible(pose, body.position), wish.velocity.valid, wish.turn.isFinite,
+      wish.gimbalPitch?.isFinite != false, returnSeconds.isFinite, returnSeconds >= 0,
+      let full = profile.fullStick
+    else {
+      unsafeSince = unsafeSince ?? time
+      if time - (unsafeSince ?? time) >= 2 && !down {
+        landing = .stale
+        return descend(time, t, down: false, canPush: false)
+      }
+      return Decision(reason: .stale)
+    }
+    unsafeSince = nil
+    lastPose = pose
+    let position = body.position
+    let home = launch ?? position
+    let clearance = 0.08 + 2 * pose.error
+    let extents = profile.halfExtents
+    let radius = hypot(extents.x, extents.z)
+    // Envelope over every yaw during braking. Include tilt in the vertical extent.
+    let vertical = body.rotation.rotate(SIMD3(0, 1, 0))
+    let tilt = hypot(vertical.x, vertical.z)
+    let box = SIMD3(radius + extents.y * tilt, extents.y + radius * tilt,
+      radius + extents.y * tilt) + SIMD3(repeating: clearance)
+    let launching = down && command == .takeOff
+    let velocity = (wish.phase == .explore || wish.phase == .goHome) ? wish.velocity : .zero
+    let speed = velocity.length
+    let direction = speed > 0 ? velocity / speed : SIMD3(0.0, 1, 0)
+    let reaction = 0.35 + time - pose.time
+    // Conservative 0.6 m/s² deceleration assumption. BENCH.sticks must establish this per model.
+    let brake = 0.6
+    func stop(_ v: Double) -> Double { reaction * v + v * v / (2 * brake) }
+    func travel(_ unit: SIMD3<Double>, _ limit: Double) -> Double {
+      let d = space.freeTravel(from: position, along: unit, halfExtents: box, limit: limit)
+      return d.isFinite && d >= 0 && d <= limit ? d : 0
+    }
+    let limit = launching ? 1.2 : stop(cap)
+    let free = travel(launching ? SIMD3(0, 1, 0) : direction, limit)
+    var blocked = free <= 0 || (launching && free < limit)
+    for actual in [pose.velocity, t.velocity.map { body.rotation.rotate($0) }].compactMap({ $0 }) {
+      let v = actual.length
+      if v > 0 {
+        let distance = stop(v)
+        if travel(actual / v, distance) < distance { blocked = true }
+      }
+    }
+    if blocked && wish.phase != .land && wish.phase != .done {
+      blockedSince = blockedSince ?? time
+      if !down && time - (blockedSince ?? time) >= 2 && battery <= 20 {
+        landing = .battery
+        return descend(time, t, down: false, canPush: false)
+      }
+      return Decision(reason: .blocked)
+    }
+    blockedSince = nil
+
+    let seconds = profile.flightSeconds * (battery / 100)
+    let reserve = max(15, profile.flightSeconds * 0.2)
+    let returnSpeed = min(cap, full.right, full.up, full.forward) * pose.confidence
+    let budget = max(returnSeconds, (home - position).length / returnSpeed)
+    if seconds <= reserve || seconds <= reserve + budget {
+      if down { return Decision(reason: .battery) }
+      landing = .battery
+      return descend(time, t, down: false, canPush: false)
+    }
+    if wish.phase == .land || wish.phase == .done {
+      landing = .explorer
+      return descend(time, t, down: down, canPush: false)
+    }
+    if launching {
+      start = time
+      launch = position
+      return Decision(reason: .takingOff, action: .takeOff)
+    }
+    guard flying else { return Decision(reason: .takingOff) }
+    launch = home
+
+    // Invert reaction*v + v²/(2*a) <= free. A common scale preserves the checked direction
+    // when a single body axis saturates.
+    let a = reaction * brake
+    let allowed = min(cap * pose.confidence, sqrt(a * a + 2 * brake * free) - a)
+    let local = body.rotation.inverseRotate(direction * min(speed, allowed))
+    let scaled = local / SIMD3(full.right, full.up, full.forward)
+    let axes = scaled / max(1, scaled.max(), -scaled.min())
+    let turn = wish.phase == .hover ? 0 : min(1, max(-1, wish.turn / full.turn)) * pose.confidence
+    let pitch = wish.gimbalPitch.map { min(profile.gimbalRange.upperBound, max(profile.gimbalRange.lowerBound, $0)) }
+    return Decision(reason: .explorer,
+      sticks: Sticks(right: axes.x, up: axes.y, forward: -axes.z, turn: turn), gimbalPitch: pitch)
+  }
+
+  private func plausible(_ pose: PoseEstimate, _ position: SIMD3<Double>) -> Bool {
+    guard let old = lastPose, let previous = old.body else { return true }
+    let dt = pose.time - old.time
+    if dt == 0 { return pose == old }
+    return dt > 0 && (previous.position - position).length <= 2 * min(dt, 0.5) + old.error + pose.error + 0.05
+  }
+
+  private mutating func descend(_ now: Double, _ t: Telemetry, down: Bool, canPush: Bool) -> Decision {
+    if down { return Decision(reason: .landed) }
+    var decision = Decision(reason: landing ?? .stale, landing: true)
+    // Acknowledgements and mode changes don't prove descent. Require fresh evidence of a stall
+    // before escalating. Loss of telemetry continues ordinary LAND only.
+    if canPush, let h = t.height, h.isFinite {
+      if height == nil || h <= (height ?? h) - 0.05 {
+        stalledSince = now
+        height = h
+        repeats = 0
+      }
+    } else {
+      height = nil
+      stalledSince = nil
+    }
+    // Let an observed descent continue. Redeliver after a second without progress,
+    // including when motion evidence disappears altogether.
+    if now - lastLand >= 1 && (lastLand == -.infinity || now - (stalledSince ?? lastLand) >= 1) {
+      decision.action = repeats >= 2 && now - (stalledSince ?? now) >= 2.5 ? .forceLand : .land
+      lastLand = now
+      repeats += 1
+    }
+    return decision
+  }
+}
+
+private extension SIMD3 where Scalar == Double {
+  var valid: Bool { max() < 1e6 && min() > -1e6 && x.isFinite && y.isFinite && z.isFinite }
+  var length: Double { sqrt((self * self).sum()) }
+  func cross(_ b: Self) -> Self { Self(y*b.z-z*b.y, z*b.x-x*b.z, x*b.y-y*b.x) }
+}
+
+private extension SIMD4 where Scalar == Double {
+  var unitRotation: Bool { abs((self * self).sum() - 1) <= 1e-5 }
+  func inverseRotate(_ v: SIMD3<Double>) -> SIMD3<Double> { Self(-x, -y, -z, w).rotate(v) }
+  func rotate(_ v: SIMD3<Double>) -> SIMD3<Double> {
+    let axis = SIMD3(x, y, z)
+    return v + 2 * axis.cross(w * v + axis.cross(v))
+  }
+}
+
+/// Feed update from the mission, observe from the independent telemetry reader. Take-off starts
+/// the watchdog. Keep the connection alive until decision.landed. Use a new guard for a new sortie.
+public actor FlightGuard {
+  private let drone: any Drone
+  private var core: FlightGuardCore
+  private var telemetry = Telemetry(receivedAt: -.infinity, flight: .unknown)
+  private var wish = FlightWish(phase: .hover)
+  private var pose = PoseEstimate(time: -.infinity, state: .lost)
+  private var pictureAt = -Double.infinity
+  private var appAt = -Double.infinity
+  private var space: any FreeSpace = Closed()
+  private var returnSeconds = 0.0
+  private var running = false
+  private var lastPitch: Double?
+  public private(set) var decision: FlightGuardCore.Decision?
+  public private(set) var failure: DroneFailure?
+
+  private struct Closed: FreeSpace {
+    func freeTravel(from: SIMD3<Double>, along: SIMD3<Double>, halfExtents: SIMD3<Double>,
+      limit: Double) -> Double { 0 }
+  }
+
+  public init(drone: any Drone, outdoors: Bool = false) {
+    self.drone = drone
+    core = FlightGuardCore(profile: drone.profile, outdoors: outdoors)
+  }
+
+  public func observe(_ sample: Telemetry) {
+    guard sample.receivedAt.isFinite, sample.receivedAt <= ProcessInfo.processInfo.systemUptime,
+      sample.receivedAt > telemetry.receivedAt else { return }
+    telemetry = sample
+  }
+
+  public func update(wish: FlightWish, pose: PoseEstimate, pictureAt: Double, space: any FreeSpace,
+    returnSeconds: Double = 0)
+  {
+    self.wish = wish
+    self.pose = pose
+    self.pictureAt = pictureAt
+    self.space = space
+    self.returnSeconds = returnSeconds
+    appAt = ProcessInfo.processInfo.systemUptime
+  }
+
+  @discardableResult
+  public func takeOff() async throws -> FlightGuardCore.Decision {
+    guard !running else { throw DroneFailure.refused("Already supervising") }
+    let result = decide(.takeOff)
+    if result.landing { supervise() }
+    guard result.action == .takeOff else {
+      if result.landing { await apply(result) }
+      throw DroneFailure.refused(String(describing: result.reason))
+    }
+    supervise()
+    do { try await drone.takeOff() }
+    catch {
+      await land()
+      throw error
+    }
+    return result
+  }
+
+  public func stop() async { await interrupt(.stop) }
+  public func land() async { await interrupt(.land) }
+
+  public func setRecording(_ on: Bool) async throws {
+    if on {
+      guard running, decision?.landing == false, telemetry.flight == .flying,
+        telemetry.motorsOn == true, ProcessInfo.processInfo.systemUptime - telemetry.receivedAt <= 0.5
+      else { throw DroneFailure.refused("Not airborne") }
+    }
+    try await drone.setRecording(on)
+  }
+
+  private func interrupt(_ command: FlightGuardCore.OperatorCommand) async {
+    let result = decide(command)
+    if !result.landed { supervise() }
+    await apply(result)
+  }
+
+  private func decide(_ command: FlightGuardCore.OperatorCommand) -> FlightGuardCore.Decision {
+    let value = core.step(now: ProcessInfo.processInfo.systemUptime, wish: wish, pose: pose,
+      telemetry: telemetry, pictureAt: pictureAt, space: space, appAt: appAt, command: command,
+      returnSeconds: returnSeconds)
+    decision = value
+    return value
+  }
+
+  private func supervise() {
+    guard !running else { return }
+    running = true
+    // Retain the watchdog through app silence. A suspended ACK must never hold up the next tick.
+    Task {
+      let clock = ContinuousClock()
+      var next = clock.now
+      while running {
+        next = max(next + .milliseconds(50), clock.now)
+        try? await clock.sleep(until: next)
+        if !running { break }
+        let result = decide(.none)
+        await apply(result)
+      }
+    }
+  }
+
+  private func apply(_ result: FlightGuardCore.Decision) async {
+    if result.landed { running = false }
+    if result.action == .land || result.action == .forceLand {
+      Task {
+        do {
+          if result.action == .forceLand { try await drone.forceLand() }
+          else { try await drone.land() }
+        } catch { failure = error as? DroneFailure ?? .notConnected }
+      }
+    }
+    if let pitch = result.gimbalPitch, pitch != lastPitch {
+      lastPitch = pitch
+      Task {
+        do { try await drone.setGimbal(pitch: pitch) }
+        catch { failure = error as? DroneFailure ?? .notConnected }
+      }
+    }
+    await drone.setSticks(result.sticks)
+  }
+}

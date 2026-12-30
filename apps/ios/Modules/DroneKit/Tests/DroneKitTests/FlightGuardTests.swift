@@ -1,0 +1,204 @@
+import Testing
+@testable import DroneKit
+
+struct Corridor: FreeSpace {
+  var distance: Double = 10
+  func freeTravel(from: SIMD3<Double>, along: SIMD3<Double>, halfExtents: SIMD3<Double>,
+    limit: Double) -> Double
+  {
+    guard halfExtents.min() >= 0.12, halfExtents.x >= 0.21 else { return 0 }
+    return min(distance, limit)
+  }
+}
+
+let testProfile = DroneProfile(model: "Test", simulated: true, halfExtents: SIMD3(0.1, 0.05, 0.1),
+  lens: Lens(fx: 1, fy: 1, cx: 0.5, cy: 0.5, calibrated: true), gimbalRange: -1...0,
+  fullStick: Sticks(right: 1, up: 1, forward: 1, turn: 1), flightSeconds: 200)
+
+struct Fixture {
+  var core = FlightGuardCore(profile: testProfile)
+  var telemetry = Telemetry(receivedAt: 0, flight: .flying, motorsOn: true, batteryPercent: 90, height: 1, velocity: .zero)
+  var pose = PoseEstimate(time: 0, state: .locked,
+    body: Pose(position: .zero, rotation: SIMD4(0, 0, 0, 1)), error: 0.01, confidence: 1)
+  var wish = FlightWish(phase: .explore, velocity: SIMD3(0, 0, -5))
+  var space = Corridor()
+  var budget = 0.0
+  mutating func step(_ now: Double, _ command: FlightGuardCore.OperatorCommand = .none,
+    picture: Double? = nil, app: Double? = nil, motion: Double? = nil, at: Double? = nil)
+    -> FlightGuardCore.Decision
+  {
+    telemetry.receivedAt = motion ?? now
+    pose.time = at ?? now
+    return core.step(now: now, wish: wish, pose: pose, telemetry: telemetry, pictureAt: picture ?? now,
+      space: space, appAt: app ?? now, command: command, returnSeconds: budget)
+  }
+}
+
+@Test func proofCannotBePartial() {
+  var profile = testProfile
+  profile.simulated = false
+  profile.proven = FlightGuardCore.requiredProof
+  #expect(FlightGuardCore.eligible(profile))
+  for key in profile.proven {
+    var partial = profile
+    partial.proven.remove(key)
+    var f = Fixture(core: FlightGuardCore(profile: partial))
+    f.telemetry.flight = .grounded
+    f.telemetry.height = 0
+    f.telemetry.motorsOn = false
+    #expect(f.step(1, .takeOff).reason == .locked)
+    f.telemetry.flight = .flying
+    f.telemetry.motorsOn = true
+    #expect(f.step(2).action == .land)
+  }
+  profile.lens.calibrated = false
+  #expect(!FlightGuardCore.eligible(profile))
+  profile.simulated = true
+  #expect(!FlightGuardCore.eligible(profile))
+}
+
+@Test func stopWinsAndStaysLatchedUntilTelemetry() {
+  var f = Fixture()
+  f.telemetry.batteryCritical = true
+  #expect(f.step(0, .stop).reason == .stopped)
+  f.telemetry.batteryCritical = false
+  #expect(f.step(1).action == .land)
+  #expect(f.step(2).action == .land)
+  #expect(f.step(3).action == .forceLand)
+  #expect(f.step(4, motion: 2).action == .land)
+  f.telemetry.flight = .grounded
+  f.telemetry.motorsOn = nil
+  f.telemetry.height = 0
+  #expect(!f.step(5).landed)
+  f.telemetry.motorsOn = false
+  #expect(f.step(6).landed)
+  #expect(f.step(7, .takeOff).landed)
+}
+
+@Test func staleAndHostileInputs() {
+  for i in 0..<10 {
+    var f = Fixture()
+    _ = f.step(1)
+    switch i {
+    case 0: f.pose.confidence = .nan
+    case 1: f.pose.body?.rotation.w = 2
+    case 2: f.pose.body?.position.x = 100
+    case 3: f.wish.velocity.z = .infinity
+    case 4: f.telemetry.batteryPercent = nil
+    case 5: f.telemetry.flight = .unknown
+    case 6: f.telemetry.motorsOn = nil
+    default: break
+    }
+    for time in [1.1, 3.2] {
+      let result = f.step(time, picture: i == 7 ? 0.9 : time, motion: i == 8 ? 0.9 : time,
+        at: i == 9 ? 0.9 : time)
+      #expect(result.sticks == .neutral)
+      #expect(result.action == (time < 3 ? .none : .land))
+    }
+  }
+}
+
+@Test func speedClearanceAndRotation() {
+  var f = Fixture()
+  #expect(f.step(1).sticks.forward == 0.5)
+  let c = 0.5.squareRoot()
+  f.pose.body?.rotation = SIMD4(0, c, 0, c)
+  f.pose.confidence = 0.5
+  #expect(abs(f.step(2).sticks.right - 0.25) < 1e-10)
+  f.space.distance = 0.02
+  let slowed = f.step(3).sticks.right
+  #expect(slowed > 0 && slowed < 0.06)
+  f.telemetry.velocity = SIMD3(1, 0, 0)
+  #expect(f.step(4).reason == .blocked)
+  f.space.distance = 0
+  f.telemetry.batteryPercent = 15
+  #expect(f.step(5).reason == .blocked)
+  f.space.distance = 10
+  f.telemetry.batteryPercent = 40
+  f.budget = 45
+  #expect(f.step(6).reason == .battery)
+}
+
+@Test func silenceAndTakeOff() {
+  var f = Fixture()
+  f.telemetry.flight = .grounded
+  f.telemetry.motorsOn = false
+  f.telemetry.height = 0
+  f.space.distance = 1
+  #expect(f.step(0, .takeOff).reason == .blocked)
+  f.space.distance = 2
+  #expect(f.step(1, .takeOff).action == .takeOff)
+  #expect(f.step(2, .takeOff).action == .none)
+  f.telemetry.flight = .takingOff
+  f.telemetry.motorsOn = true
+  #expect(f.step(3).sticks == .neutral)
+  f.telemetry.flight = .flying
+  #expect(f.step(4).sticks.forward > 0)
+  #expect(f.step(5, app: 4).sticks == .neutral)
+  #expect(f.step(7, app: 4).action == .land)
+}
+
+@Test func diagnosticsCannotAuthorizeContradictoryMotion() {
+  var f = Fixture()
+  _ = f.step(1)
+  f.telemetry.flight = .grounded
+  f.telemetry.motorsOn = false
+  #expect(!f.step(1.1, .stop, motion: 1).landed)
+  #expect(!f.step(1.2).landed)
+  f.telemetry.height = 0
+  #expect(f.step(1.3).landed)
+}
+
+@Test func outdoorVectorAndStaleMotion() {
+  var profile = testProfile
+  var full = Sticks.neutral
+  full.right = 2
+  full.forward = 2
+  full.up = 2
+  full.turn = 2
+  profile.fullStick = full
+  var f = Fixture(core: FlightGuardCore(profile: profile, outdoors: true))
+  f.wish.velocity = SIMD3(3, 4, 0)
+  let s = f.step(0).sticks
+  #expect(abs(s.right * 2 - 0.9) < 1e-10)
+  #expect(abs(s.up * 2 - 1.2) < 1e-10)
+  f.telemetry.height = nil
+  #expect(f.step(1).sticks == .neutral)
+}
+
+@Test func blockedSpaceCannotStarveAnEmergencyLanding() {
+  var f = Fixture()
+  f.space.distance = 0
+  f.telemetry.batteryPercent = 10
+  #expect(f.step(0).sticks == .neutral)
+  #expect(f.step(2).action == .land)
+}
+
+@Test func prolongedTakeOffNeverBecomesMotionAuthorization() {
+  var f = Fixture()
+  f.telemetry = Telemetry(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 85, height: 0, velocity: .zero)
+  #expect(f.step(0, .takeOff).action == .takeOff)
+  f.telemetry.flight = .takingOff
+  f.telemetry.motorsOn = true
+  #expect(f.step(7).sticks == .neutral)
+  #expect(f.step(8).action == .land)
+  f.telemetry.flight = .flying
+  #expect(f.step(9).sticks == .neutral)
+}
+
+@Test func absentMomentumCannotBeAssumedStationary() {
+  var f = Fixture()
+  f.telemetry.velocity = nil
+  #expect(f.step(1).sticks == .neutral)
+  #expect(f.step(3).action == .land)
+}
+
+@Test func steadyDescentDoesNotNeedMoreLandCommands() {
+  var f = Fixture()
+  #expect(f.step(0, .land).action == .land)
+  f.telemetry.flight = .landing
+  for i in 1...4 {
+    f.telemetry.height = 1 - 0.2 * Double(i)
+    #expect(f.step(Double(i)).action == .none)
+  }
+}
