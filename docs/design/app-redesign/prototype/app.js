@@ -623,22 +623,27 @@ function statusText(p) {
     : p.status + (p.status.startsWith("Building") ? '<i class="progress"></i>' : "");
 }
 let zoomDay = null;
-const past = () => scrub < 1;
-const dayIndex = () => Math.min(2, Math.floor(scrub * 3));
+// A date owns the region up to the midpoint to the next scan. Live is
+// an endpoint, with a small snap zone so it can be reached by touch.
+const daySteps = () => (isLive() ? 3 : 2);
+const past = () => zoomDay !== null || scrub < 1;
+const dayIndex = () => zoomDay ?? Math.min(2, Math.round(scrub * daySteps()));
 const tileDate = () => (past() ? "<small>" + scanDates()[dayIndex()] + "</small>" : dot);
-
-function datedKey() {
-  if (!past() || !["living", "factory"].includes(current.id)) return current.model;
-  return current.id + "-" + (scrub < 1 / 3 ? "mar" : scrub < 2 / 3 ? "jul" : "dec");
+function dayRange(day) {
+  return [Math.max(0, (day - 0.5) / daySteps()), day === 2 ? 1 : (day + 0.5) / daySteps()];
+}
+function datedKey(day = dayIndex()) {
+  if (!["living", "factory"].includes(current.id)) return current.model;
+  return current.id + "-" + ["mar", "jul", "dec"][day];
 }
 let wanted;
 function refreshModel() {
-  const key = datedKey();
+  const key = current.model;
   wanted = key;
   getModel(key).then(async (model) => {
     // A photo has no interior. Use the sample room as the simulated camera.
     if (capturing && model.userData.photo) model = await getModel("living-now");
-    if (wanted === key && !(capturing && model.userData.photo)) {
+    if (wanted === key && capturing) {
       room = model;
       invalidate();
     }
@@ -875,20 +880,37 @@ function timeline() {
 function updateTime() {
   const t = $(".track");
   if (!t) return;
+  const key = past() ? datedKey() : current.model;
+  wanted = key;
+  // Commit the handle, text, model and pictures together even on a cold cache.
+  if (!models.has(key)) {
+    getModel(key).then((model) => {
+      if (wanted !== key || gallery || capturing) return;
+      room = model;
+      if (t.isConnected) updateTime();
+      invalidate();
+    });
+    return;
+  }
+  const swap =
+    room !== models.get(key) || ($(".feed canvas")?.dataset.key !== key && feeds.length > 0);
+  room = models.get(key);
+  const day = dayIndex(),
+    date = scanDates()[day];
+  const zoomed = zoomDay !== null;
+  const [start, end] = dayRange(day);
+  const hourPos = (x) => (x - start) / (end - start);
+  const offset = (x) => (zoomed ? hourPos(x) : x);
+  const liveEnd = isLive() && day === 2;
+  const hours = liveEnd ? 24 : 23;
+  const position = offset(scrub);
+  const hour = clamp(Math.round(hourPos(scrub) * hours), 0, 23);
+  const stamp = String(hour).padStart(2, "0") + ":00";
   document.body.classList.toggle("past", past());
+  const layoutChanged = $(".dock").classList.contains("open") !== expanded;
   $(".dock").classList.toggle("open", expanded);
   $(".go-live").setAttribute("aria-pressed", !past() && !simulation);
   $("[data-act=simulate]").setAttribute("aria-pressed", simulation);
-  const events = isLive()
-    ? liveEvents
-    : [
-        [0, "Scan"],
-        [0.5, "Scan"],
-        [1, "Scan"],
-      ];
-  const date = scanDates()[dayIndex()];
-  const stamp = String(Math.floor(scrub * 72) % 24).padStart(2, "0") + ":00";
-  const zoomed = zoomDay !== null;
   const heading = $(".date");
   heading.hidden = !past();
   heading.innerHTML = date + (zoomed ? " <span>" + stamp + "</span>" : "") + icon("down");
@@ -897,77 +919,120 @@ function updateTime() {
     date + " " + stamp + (zoomed ? ", show dates" : ", show hours"),
   );
   heading.setAttribute("aria-expanded", zoomed);
-  t.setAttribute("aria-valuenow", Math.round(scrub * 100));
-  t.setAttribute("aria-valuetext", past() ? date + " " + stamp : endLabel());
+  t.setAttribute("aria-valuenow", Math.round(position * 100));
   document.querySelectorAll(".feed span").forEach((el, i) => {
-    el.innerHTML = tileDate() + feeds[i].name;
+    const label = tileDate() + feeds[i].name;
+    if (el.innerHTML !== label) el.innerHTML = label;
   });
-  const offset = (x) => (zoomed ? x * 3 - zoomDay : x);
+  const events = isLive()
+    ? liveEvents
+    : [
+        [0, "Scan"],
+        [0.5, "Scan"],
+        [1, "Scan"],
+      ];
   const marks = $(".marks");
   if (marks.dataset.range !== String(zoomDay)) {
     marks.dataset.range = String(zoomDay);
     marks.innerHTML = events
       .map(([x, label], i) => {
         const at = offset(x);
-        return at < 0 || at >= 1
+        return at < 0 || at > 1
           ? ""
           : `<b title="${label}" class="mark ${events[i - 1]?.[0] === x ? "stack" : ""}" style="left:${100 * at}%">${icon(label === "Scan" ? "scan" : label === "Motion" ? "motion" : "door")}</b>`;
       })
       .join("");
-    $(".hours").innerHTML = (
-      zoomed
-        ? ["00:00", "08:00", "16:00", isLive() && zoomDay === 2 ? "Live" : "23:00"]
-        : isLive()
-          ? [...scanDates(), "Live"]
-          : scanDates()
-    )
-      .map((label, i) => '<span data-tick="' + i + '">' + label + "</span>")
+    const labels = zoomed
+      ? ["00:00", "08:00", "16:00", liveEnd ? "Live" : "23:00"]
+      : isLive()
+        ? [...scanDates(), "Live"]
+        : scanDates();
+    $(".hours").innerHTML = labels
+      .map((label, i) => {
+        const at = i === labels.length - 1 ? 1 : zoomed ? (i * 8) / hours : i / daySteps();
+        return '<span data-tick="' + at + '" style="left:' + at * 100 + '%">' + label + "</span>";
+      })
       .join("");
+    if (expanded) for (let i = 0; i < 3; i++) getModel(datedKey(i));
   }
-  const handle = $(".handle");
-  handle.style.left = offset(scrub) * 100 + "%";
-  const event = expanded && events.findLast(([x]) => Math.abs(offset(scrub) - offset(x)) < 0.035);
-  handle.firstChild.textContent = event?.[1] || "";
-  if (event) t.setAttribute("aria-valuetext", date + " " + stamp + ", " + event[1]);
-  handle.classList.toggle("end", offset(scrub) > 0.5);
-  refreshModel();
-  invalidate();
+  for (const label of $(".hours").children) {
+    const target = Number(label.dataset.tick);
+    label.classList.toggle(
+      "current",
+      zoomed
+        ? hour === Math.round(target * hours)
+        : past()
+          ? label.textContent === date
+          : label.textContent === endLabel(),
+    );
+  }
+  $(".handle").style.left = position * 100 + "%";
+  const event = expanded && events.findLast(([x]) => Math.abs(position - offset(x)) < 0.035);
+  $(".handle span").textContent = event?.[1] || "";
+  t.setAttribute(
+    "aria-valuetext",
+    (past() ? date + " " + stamp : endLabel()) + (event ? ", " + event[1] : ""),
+  );
+  $(".handle").classList.toggle("end", position > 0.5);
+  if (swap && !simulation && !transition && activeCam < 0) draw(performance.now());
+  else if (layoutChanged || swap) invalidate();
 }
 function wireTime() {
   const track = $(".track");
-  let start;
-  function seek(e) {
-    const r = track.getBoundingClientRect();
-    const tick = e.type === "pointerdown" ? e.target.dataset.tick : null;
-    const x = tick != null ? +tick / 3 : clamp((e.x - r.x) / r.width, 0, 1);
-    if (x >= 0.97 && (zoomDay === null || zoomDay === 2)) return act("live");
-    scrub = zoomDay === null ? x : (zoomDay * 24 + Math.min(x * 24, 23)) / 72;
-
+  let start, dragging, tappedEnd;
+  function open() {
+    if (simulation) restorePlace();
+    if (!expanded) for (let i = 0; i < 3; i++) getModel(datedKey(i));
+    expanded = true;
+  }
+  function seek(x) {
+    if (x >= 0.97 && isLive() && (zoomDay === null || zoomDay === 2)) {
+      zoomDay = null;
+      scrub = 1;
+    } else if (zoomDay !== null) {
+      const [a, b] = dayRange(zoomDay);
+      scrub = a + x * (b - a);
+    } else scrub = x;
     updateTime();
   }
+  function position(e) {
+    const r = track.getBoundingClientRect();
+    return clamp((e.x - r.x) / r.width, 0, 1);
+  }
   track.onpointerdown = (e) => {
-    if (simulation) restorePlace();
+    const alreadyOpen = expanded;
     start = e.x;
+    dragging = false;
+    tappedEnd = e.target.dataset.tick === "1";
     track.setPointerCapture(e.pointerId);
-    if (expanded) seek(e);
-    else {
-      expanded = true;
-      updateTime();
-    }
+    open();
+    if (alreadyOpen)
+      seek(e.target.dataset.tick != null ? Number(e.target.dataset.tick) : position(e));
+    else updateTime();
   };
   track.onpointermove = (e) => {
-    if (expanded && track.hasPointerCapture(e.pointerId) && Math.abs(start - e.x) > 2) seek(e);
+    if (!track.hasPointerCapture(e.pointerId)) return;
+    if (Math.abs(start - e.x) > 2) dragging = true;
+    if (dragging) seek(position(e));
+  };
+  track.onpointerup = (e) => {
+    if (dragging) seek(position(e));
+    if (!past() && (dragging || tappedEnd)) act("live");
   };
   track.onkeydown = (e) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End", "Enter", " "].includes(e.key)) return;
     e.preventDefault();
-    if (simulation) restorePlace();
-    expanded = true;
-    if (e.key.startsWith("Arrow"))
-      scrub = clamp(scrub + (e.key === "ArrowLeft" ? -0.01 : 0.01), 0, 1);
-    if (e.key === "Home") scrub = 0;
-    if (e.key === "End" || (e.key.startsWith("Arrow") && !past())) return act("live");
-    if (zoomDay !== null) zoomDay = dayIndex();
+    open();
+    if (e.key === "Home") return seek(0);
+    if (e.key === "End") return seek(1);
+    if (e.key.startsWith("Arrow")) {
+      const step = e.key === "ArrowLeft" ? -1 : 1;
+      const [a, b] = dayRange(dayIndex());
+      const n = zoomDay === null ? daySteps() : isLive() && zoomDay === 2 ? 24 : 23;
+      const index =
+        zoomDay === null ? (past() ? dayIndex() : n) : Math.round((n * (scrub - a)) / (b - a));
+      return seek(clamp((index + step) / n, 0, 1));
+    }
     updateTime();
   };
   updateTime();
@@ -1058,7 +1123,11 @@ function act(a) {
   }
   if (a === "zoom-time") {
     expanded = true;
-    zoomDay = zoomDay === null ? dayIndex() : null;
+    if (zoomDay === null) zoomDay = dayIndex();
+    else {
+      scrub = zoomDay / daySteps();
+      zoomDay = null;
+    }
     updateTime();
   }
   if (a === "live") {

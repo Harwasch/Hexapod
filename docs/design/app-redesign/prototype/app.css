@@ -1368,23 +1368,19 @@ dialog h2:focus {
   min-width: 44px;
   text-align: center;
 }
-.hours span:nth-child(2):nth-last-child(2) {
-  left: 50%;
-}
-.hours span:nth-child(2) {
-  left: 33.33%;
-  transform: translateX(-50%);
-}
-.hours span:nth-child(3):not(:last-child) {
-  left: 66.67%;
+.hours span:not(:first-child) {
   transform: translateX(-50%);
 }
 .hours span:last-child {
-  right: 0;
+  transform: translateX(-100%);
   text-align: right;
 }
-.hours span:hover {
+.hours span:first-child {
+  text-align: left;
+}
+.hours span.current {
   color: var(--ink);
+  font-weight: 650;
 }
 .date {
   padding: 0 4px;
