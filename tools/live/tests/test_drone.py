@@ -87,3 +87,17 @@ def test_factory_and_property_are_measured_and_fit_the_preview_budget() -> None:
             raw = base64.b64decode(frame["previewBase64"], validate=True)
             mm = np.frombuffer(raw, "<u2", 80 * 60, 24)
             assert np.count_nonzero((mm >= 150) & (mm <= 10000)) > 500
+
+
+def test_site_areas_cover_three_scales() -> None:
+    import pytest
+
+    from sim.drone_sites import outlines
+
+    for site, m2 in (("studio", 39.2), ("property", 8093.6), ("factory", 7260)):
+        areas = outlines(site)
+        assert set(areas) == {"scan", "mayFly", "avoid", "done", "found"}
+        assert len({a["id"] for a in areas.values()}) == 5
+        (x, z), _, (x2, z2), _ = areas["mayFly"]["outline"]
+        assert (x2 - x) * (z2 - z) == pytest.approx(m2)
+        assert areas["found"]["source"] == "found"
