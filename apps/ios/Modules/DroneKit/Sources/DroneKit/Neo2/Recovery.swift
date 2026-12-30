@@ -16,3 +16,34 @@ final class RadioOwner: @unchecked Sendable {
     lock.withLock { if owner == id { owner = nil } }
   }
 }
+
+/// Write before submitting take-off. A crash, unreadable file or failed deletion cannot
+/// turn pending flight into a fresh launch authorization. No network credentials are stored.
+struct RecoveryJournal: Sendable {
+  let file: URL?
+  static var device: Self {
+    Self(file: URL.applicationSupportDirectory.appendingPathComponent("neo2.pending"))
+  }
+  func pending() throws -> Bytes? {
+    guard let file else { return nil }
+    do {
+      let data = try Data(contentsOf: file)
+      guard data.count == 23, data.prefix(3).elementsEqual([0, 0, 36]) else {
+        throw DroneFailure.refused("Recovery data")
+      }
+      return Bytes(data)
+    } catch CocoaError.fileReadNoSuchFile { return nil }
+  }
+  func mark(_ peer: Bytes) throws {
+    guard peer.count == 23, peer.prefix(3).elementsEqual([0, 0, 36]) else {
+      throw DroneFailure.refused("Missing aircraft")
+    }
+    guard let file else { return }
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+      withIntermediateDirectories: true)
+    try Data(peer).write(to: file, options: .atomic)
+  }
+  func clear() throws {
+    if let file { try FileManager.default.removeItem(at: file) }
+  }
+}

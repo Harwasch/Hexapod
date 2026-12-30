@@ -86,3 +86,18 @@ import Testing
   _ = service.handle(DUML(from: 39, to: 238, seq: 1, flags: 0, set: 81, id: 1, body: body), now: 1)
   #expect(service.failed && service.peer.isEmpty)
 }
+
+@Test func unresolvedFlightSurvivesRestartAndCorruptionFailsClosed() throws {
+  let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: file) }
+  let original = RecoveryJournal(file: file)
+  #expect(try original.pending() == nil)
+  let aircraft: Bytes = [0, 0, 36] + Bytes(repeating: 42, count: 20)
+  try original.mark(aircraft)
+  let restarted = RecoveryJournal(file: file)
+  #expect(try restarted.pending() == aircraft)
+  try Data([0]).write(to: file)
+  #expect(throws: DroneFailure.self) { try restarted.pending() }
+  try restarted.clear()
+  #expect(try original.pending() == nil)
+}

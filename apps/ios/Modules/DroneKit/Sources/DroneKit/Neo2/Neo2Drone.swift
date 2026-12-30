@@ -3,6 +3,9 @@ import Foundation
 /// A single connection owner. The public initializer is always bench locked. Even direct calls
 /// through the Drone protocol cannot arm this uncalibrated model or send a movement command.
 public actor Neo2Drone: Drone, MotionRevoking {
+  private let journal: RecoveryJournal
+  private var unresolved: Bytes?
+  private var recovering = false
   private let owner = UUID()
   private let gate = SendGate()
   nonisolated func revokeMotion() { gate.revoke(stop: true) }
@@ -39,6 +42,7 @@ public actor Neo2Drone: Drone, MotionRevoking {
   private var now: Double { ProcessInfo.processInfo.systemUptime }
 
   public init(ble: any Neo2BLE, udp: any Neo2UDP) {
+    journal = .device
     self.ble = ble
     self.udp = udp
     service = Service(identity: identity)
@@ -52,6 +56,7 @@ public actor Neo2Drone: Drone, MotionRevoking {
   #if os(Linux) && DEBUG
   // Test target only. No such initializer on Apple platforms or in release builds.
   init(loopbackBLE: any Neo2BLE, loopbackUDP: any Neo2UDP) {
+    journal = RecoveryJournal(file: nil)
     ble = loopbackBLE
     udp = loopbackUDP
     service = Service(identity: identity)
@@ -69,30 +74,41 @@ public actor Neo2Drone: Drone, MotionRevoking {
     guard events == nil, RadioOwner.shared.acquire(owner) else {
       return AsyncStream { $0.yield(.link(.lost("Already connected"))); $0.finish() }
     }
+    do { unresolved = try journal.pending() }
+    catch {
+      RadioOwner.shared.release(owner)
+      return AsyncStream { $0.yield(.link(.lost("Recovery data"))); $0.finish() }
+    }
     let (stream, output) = AsyncStream.makeStream(of: DroneEvent.self, bufferingPolicy: .bufferingNewest(2))
-    gate.reset()
     events = output
+    beginSession()
+    return stream
+  }
+
+  private func beginSession() {
+    gate.reset()
+    recovering = unresolved != nil
+    if recovering { revokeMotion() }
     connection = UUID()
     wire = SWUDP()
-    service = Service(identity: identity)
-    observations = Observations()
+    service = Service(identity: identity, expectedPeer: unresolved)
+    observations = Observations(order: observations.latest?.sourceOrder ?? 0)
     touchdown = Touchdown()
     decoder = DUMLStream()
     video = HEVC()
     ready = false
-    landing = false
+    landing = recovering
     landAccepted = false
-    lifted = false
+    lifted = recovering
     started = nil
     input = StickInput()
     nextSticks = 0
     nextAck = 0
     let id = connection
     deadline = now + 25
-    output.yield(.link(.searching))
+    events?.yield(.link(.searching))
     reader = Task { await self.open(id) }
     timer = Task { await self.watch(id) }
-    return stream
   }
 
   private func open(_ id: UUID) async {
@@ -166,7 +182,7 @@ public actor Neo2Drone: Drone, MotionRevoking {
     if ready && !service.ready(time) {
       ready = false
       input = StickInput()
-      events?.yield(.link(.lost("Route stale")))
+      throw DroneFailure.notConnected
     }
     if service.ready(time), time >= nextSticks {
       nextSticks = nextSticks > time - 0.05 ? nextSticks + 0.05 : time + 0.05
@@ -226,13 +242,22 @@ public actor Neo2Drone: Drone, MotionRevoking {
         let status = p.body.first, request.response == nil {
         commands[p.seq]?.response = status
       }
-      if let sample = observations.receive(p, at: arrival) {
+      if var sample = observations.receive(p, at: arrival) {
+        if sample.motorsOn == true && unresolved == nil {
+          unresolved = service.peer
+          recovering = true
+          try journal.mark(service.peer)
+        }
+        if recovering { sample.landingDemanded = true }
         if sample.flight == .landing || sample.landingDemanded || sample.batteryCritical {
           revokeMotion()
           landing = true
           input = StickInput()
         }
-        _ = touchdown.observe(sample)
+        if touchdown.observe(sample), unresolved != nil, lifted || now - (takeOffAt ?? now) >= 8 {
+          try journal.clear()
+          unresolved = nil
+        }
         if sample.motorsOn == true { lifted = true }
         events?.yield(.telemetry(sample))
       }
@@ -268,6 +293,9 @@ public actor Neo2Drone: Drone, MotionRevoking {
       let level = sample.batteryPercent, level > 20, !sample.batteryCritical else {
       throw DroneFailure.refused("Take-off locked")
     }
+    try journal.mark(service.peer)
+    unresolved = service.peer
+    touchdown = Touchdown()
     takeOffAt = now
     try await request(.action(.takeOff, numbers.next()))
   }
@@ -324,6 +352,7 @@ public actor Neo2Drone: Drone, MotionRevoking {
   }
 
   public func disconnect() async throws {
+    guard unresolved == nil else { throw DroneFailure.refused("Land first") }
     if lifted || takeOffAt != nil || observations.latest != nil {
       guard touchdown.confirmed, let sample = observations.fresh(now), sample.flight == .grounded, sample.motorsOn == false,
         lifted || takeOffAt == nil || now - (takeOffAt ?? now) >= 8 else {
@@ -335,10 +364,10 @@ public actor Neo2Drone: Drone, MotionRevoking {
 
   private func lost(_ reason: String) async {
     events?.yield(.link(.lost(reason)))
-    await close()
+    await close(retry: unresolved != nil)
   }
 
-  private func close() async {
+  private func close(retry: Bool = false) async {
     gate.reset()
     revokeMotion()
     connection = UUID()
@@ -351,6 +380,15 @@ public actor Neo2Drone: Drone, MotionRevoking {
     takeOffAt = nil
     await udp.close()
     await ble.close()
+    if retry {
+      // Keep the stream, owner and original watchdog alive across transport generations.
+      let id = connection
+      reader = Task {
+        try? await Task.sleep(for: .milliseconds(300))
+        if id == connection && !Task.isCancelled { beginSession() }
+      }
+      return
+    }
     events?.finish()
     events = nil
     RadioOwner.shared.release(owner)
