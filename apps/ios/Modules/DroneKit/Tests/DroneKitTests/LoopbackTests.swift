@@ -136,6 +136,10 @@ func isolatedNeoFlight() async throws {
   try await reports.until { $0.recorded }
   if scenario == "battery" {
     try await reports.until { $0.critical }
+  } else if scenario == "suspend" {
+    // Stop this entire Linux test process, including both watchdogs. The jail harness resumes it.
+    _ = Glibc.raise(SIGSTOP)
+    await pilot.stop()
   } else if scenario == "reconnect" {
     try await reports.until({ $0.links.filter { $0 == .ready }.count >= 2 }, seconds: 14)
     await #expect(throws: DroneFailure.self) { try await aircraft.takeOff() }

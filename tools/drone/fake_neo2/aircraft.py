@@ -276,10 +276,14 @@ class Aircraft:
             self.dropped = self.faulted = True
             self.queue.clear()
             print("Radio silent", flush=True)
-        if self.dropped and now - self.last_stick > 0.25 and not self.coasted and any(self.axes):
+        inertial = self.dropped or (self.args.suspend and self.record)
+        if inertial and now - self.last_stick > 0.25 and not self.coasted and any(self.axes):
             self.coasted = True
             print("Residual motion", flush=True)
-        timeout = 0.8 if self.dropped else 0.25
+        if self.args.suspend and self.coasted and now - self.last_stick > 3 and not self.faulted:
+            self.faulted = True
+            print("Still airborne without watchdog", flush=True)
+        timeout = 0.8 if inertial else 0.25
         right, forward, up, turn = self.axes if now - self.last_stick < timeout else (0.0,) * 4
         vx = vz = 0.0
         if self.flight == "takeoff":
@@ -386,7 +390,7 @@ if __name__ == "__main__":
     parser.add_argument("--delay", type=float, default=0, help="maximum jitter in seconds")
     parser.add_argument("--reorder", type=float, default=0)
     parser.add_argument("--ignore-land", action="store_true")
-    for flag in ("confirm", "protected", "drop", "frozen", "false-ground"):
+    for flag in ("confirm", "protected", "drop", "frozen", "false-ground", "suspend"):
         parser.add_argument("--" + flag, action="store_true")
     parser.add_argument("--low-battery", action="store_true")
     parser.add_argument("--video", type=Path, default=Path(__file__).with_name("chart.hevc"))

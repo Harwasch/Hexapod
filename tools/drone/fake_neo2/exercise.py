@@ -2,7 +2,9 @@
 
 import os
 from pathlib import Path
+import signal
 import subprocess
+import time
 import sys
 
 HERE = Path(__file__).resolve().parent
@@ -17,6 +19,7 @@ CASES = {
     "reconnect": ["--drop"],
     "frozen": ["--frozen"],
     "ground": ["--false-ground"],
+    "suspend": ["--suspend"],
 }
 
 
@@ -29,13 +32,29 @@ def check(name):
         try:
             if aircraft.stdout.readline().strip() != "Simulated Neo 2 ready":
                 raise RuntimeError("Loopback setup failed")
-            result = subprocess.run(
-                [TEST, "--testing-library", "swift-testing", "--no-parallel",
-                 "--filter", "isolatedNeoFlight"],
-                env=dict(os.environ, NEO2_LOOPBACK=name),
-                timeout=35,
-            )
-            result.check_returncode()
+            cmd = [TEST, "--testing-library", "swift-testing", "--no-parallel",
+                   "--filter", "isolatedNeoFlight"]
+            with subprocess.Popen(cmd, env=dict(os.environ, NEO2_LOOPBACK=name)) as client:
+                try:
+                    if name == "suspend":
+                        deadline = time.monotonic() + 20
+                        while time.monotonic() < deadline:
+                            pid, status = os.waitpid(client.pid, os.WUNTRACED | os.WNOHANG)
+                            if pid:
+                                if not os.WIFSTOPPED(status):
+                                    client.returncode = os.waitstatus_to_exitcode(status)
+                                    raise RuntimeError("Client exited before suspension")
+                                time.sleep(3.5)
+                                client.send_signal(signal.SIGCONT)
+                                break
+                            time.sleep(0.02)
+                        else:
+                            raise RuntimeError("Missing suspension")
+                    if client.wait(timeout=35) != 0:
+                        raise RuntimeError("Client failed")
+                finally:
+                    if client.poll() is None:
+                        client.kill()
         finally:
             aircraft.terminate()
             report = aircraft.communicate(timeout=3)[0]
@@ -47,6 +66,7 @@ def check(name):
             "reconnect": ["Radio silent", "Residual motion", "Rejoined"],
             "frozen": ["Gauge frozen"],
             "ground": ["False ground"],
+            "suspend": ["Residual motion", "Still airborne without watchdog"],
         }
         if any(marker not in report for marker in markers.get(name, [])):
             raise RuntimeError("Missing fault evidence")
