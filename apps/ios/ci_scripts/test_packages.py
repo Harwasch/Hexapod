@@ -40,7 +40,7 @@ class PackageRunnerTests(unittest.TestCase):
         self.assertEqual({name: n for name, n in counts.items() if n}, {
             'ARAnswer': 3, 'Capture': 1, 'LiveSplat': 18, 'Networking': 1, 'Perception': 2, 'Voice': 1, 'App': 4,
         })
-        self.assertEqual([sum(counts[name] for name in group) for group in packages.SHARDS.values()], [22, 7])
+        self.assertEqual([sum(counts[name] for name in group) for group in packages.SHARDS.values()], [23, 7])
 
     def test_new_apple_imports_and_untagged_guarded_siblings_fail_the_check(self):
         with tempfile.TemporaryDirectory() as directory:
