@@ -1,0 +1,9 @@
+- **01 · High cloud** — A single white band bows across clear blue. Its closest echo is the stripe on the Pepsi globe.
+- **02 · Broken sky** — Two unequal cloud streaks turn away at opposite edges. The nearest echo is the AT&T globe.
+- **03 · Open water** — Two pale shores frame a deep blue strait. The nearest echo is the two-tone globe in Google Earth.
+- **04 · Green shores** — A break in the clouds reveals open ocean between two moss-green coasts. The closest echo is the globe emoji.
+- **05 · Paper weather** — A hand-cut cloud crosses overlapping sheets of light and dark blue. The closest echo is the layered Google Earth icon.
+- **06 · Night side** — Bright sky blue meets a violet night side. The nearest echo is the Planet logo’s disc.
+- **07 · Atmosphere** — A pale rim follows the cobalt globe at a constant width. The closest echo is the lit orb in the Sony Ericsson logo.
+- **08 · Daylight** — A plain blue face and a barely visible navy shadow leave the silhouette exposed. The nearest echo is the Google Maps location dot.
+- **09 · Weather from afar** — Two white cloud systems overlap pale blue across a deep ocean. The closest echo is the Blue Marble photograph.
