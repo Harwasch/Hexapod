@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -131,9 +132,75 @@ def test_clean_drops_the_edge_between_two_things_and_keeps_a_slanted_wall() -> N
     assert kept[:, 22:].all()
 
 
-def test_a_big_point_cloud_gets_fewer_areas(tmp_path: Path) -> None:
-    cloud = tmp_path / "dense.ply"
-    for gigabytes, count in ((1, 4), (4, 2), (9, 1)):
-        with cloud.open("wb") as handle:
-            handle.truncate(gigabytes * 2**30)
-        assert surface_areas.affordable(4, cloud) == count
+def cloud(path: Path, points: np.ndarray, photos: np.ndarray, weights: bool = True) -> None:
+    """A fused cloud as DensifyPointCloud writes it; `photos` see each point."""
+    header = (
+        f"ply\nformat binary_little_endian 1.0\nelement vertex {len(points)}\n"
+        "property float32 x\nproperty float32 y\nproperty float32 z\n"
+        "property uint8 red\nproperty uint8 green\nproperty uint8 blue\n"
+        "property list uint8 uint32 view_indices\n"
+        + "property list uint8 float32 view_weights\n" * weights
+        + "end_header\n"
+    )
+    rows = []
+    for number, (point, count) in enumerate(zip(points, photos, strict=True)):
+        size = bytes([count])
+        rows.append(point.astype("<f4").tobytes() + b"rgb" + size)
+        rows.append((np.arange(count) + number).astype("<u4").tobytes())
+        if weights:
+            rows.append(size + np.ones(count, "<f4").tobytes())
+    path.write_bytes(header.encode() + b"".join(rows))
+
+
+@pytest.mark.parametrize("weights", [True, False])
+def test_each_area_gets_its_own_points_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, weights: bool
+) -> None:
+    monkeypatch.setattr(surface_areas, "CHUNK", 700)
+    rng = np.random.default_rng(1)
+    points = rng.uniform(size=(3000, 3)) * [4, 3, 1]
+    photos = rng.integers(2, 40, 3000)
+    cloud(tmp_path / "dense.ply", points, photos, weights)
+    boxes = surface_areas.areas(points, 4)
+    targets = [tmp_path / f"{n}.ply" for n in range(4)]
+    counts = surface_areas.split(tmp_path / "dense.ply", boxes, targets)
+    whole = points.astype(np.float32)
+    for box, target, count in zip(boxes, targets, counts, strict=True):
+        near = (whole >= box[0] - surface_areas.MARGIN_M) & (
+            whole <= box[1] + surface_areas.MARGIN_M
+        )
+        kept = np.flatnonzero(near.all(1))
+        assert count == len(kept) < 3000
+        data = target.read_bytes()
+        header, body = data.split(b"end_header\n", 1)
+        assert int(header.split(b"element vertex ")[1].split()[0]) == count
+        found = []
+        at = 0
+        while at < len(body):
+            seen_by = body[at + 15]
+            first = int(np.frombuffer(body[at + 16 : at + 20], "<u4")[0])
+            assert np.array_equal(np.frombuffer(body[at : at + 12], "<f4"), whole[first])
+            assert seen_by == photos[first]
+            found.append(first)
+            at += 16 + 4 * seen_by + weights * (1 + 4 * seen_by)
+        assert at == len(body)
+        assert sorted(found) == kept.tolist()
+
+
+@pytest.mark.parametrize("change", [lambda d: d[:-5], lambda d: d + b"more"])
+def test_a_damaged_cloud_is_refused(tmp_path: Path, change: Callable[[bytes], bytes]) -> None:
+    points = np.random.default_rng(1).uniform(size=(100, 3))
+    cloud(tmp_path / "dense.ply", points, np.full(100, 3))
+    (tmp_path / "dense.ply").write_bytes(change((tmp_path / "dense.ply").read_bytes()))
+    boxes = surface_areas.areas(points, 2)
+    with pytest.raises((ValueError, IndexError)):
+        surface_areas.split(tmp_path / "dense.ply", boxes, [tmp_path / "0", tmp_path / "1"])
+
+
+def test_only_as_many_areas_run_at_once_as_fit(tmp_path: Path) -> None:
+    clouds = [tmp_path / f"{n}.ply" for n in range(4)]
+    for gigabytes, count in ((1, 4), (4, 2), (40, 1)):
+        for path in clouds:
+            with path.open("wb") as handle:
+                handle.truncate(gigabytes * 2**30)
+        assert surface_areas.together(clouds) == count

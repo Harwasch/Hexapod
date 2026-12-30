@@ -12,11 +12,13 @@ With --numbers no model and no picture of the scan leaves Modal, only times and 
 
 Every tenth frame is held out of the pose model the build sees, so it reaches neither
 depth nor texture. Photo depth is estimated once and shared. Each variant runs the real
-stage (`mesh_lods.build`), and what is scored is the published lod 1 GLB:
+stage (`mesh_lods.build`), and what is scored is the published lod 1 GLB. Variants whose
+params up to the fused point cloud are the same also share that cloud:
 
 - picture: PSNR of the held-out photos over pixels every variant covers, and over all
   pixels (a hole is black), so a variant cannot win by leaving holes;
-- shape: the held-out frames' own confident LiDAR against the surface's depth.
+- shape: the held-out frames' own confident LiDAR against the surface's depth, also on thin
+  things and next to depth edges alone, which an average over walls hides.
 
 The scan lives only in an ephemeral volume that Modal deletes when the run ends. One L4
 container with 8 cores and 32 GiB is about $1.45/h at list price; the timeout caps it.
@@ -110,6 +112,10 @@ VARIANTS = {
     },
     # The surface in four parts side by side (surface_areas.py): today's recipe.
     "areas": {**CURRENT, "areas": 4},
+    "areas8": {**CURRENT, "areas": 8},
+    # As it was: every area reads the whole cloud, so a long scan got two.
+    "uncut": {**CURRENT, "areas": 4, "uncut": True},
+    "uncut2": {**CURRENT, "areas": 2, "uncut": True},
     # No photo depth: the phone's LiDAR surface, painted with the photos. CPU only.
     "quick": {"fill_lidar": True, "refine": False, "true_scale": True, "surface": "lidar"},
     # Focus area on the same photos and cameras: the whole room then cropped, or only the
@@ -202,6 +208,18 @@ def _parts(path):
                 )
             )
     return out
+
+
+def _narrow(depth):
+    """Pixels of LiDAR depth on thin near things, and next to an edge between two depths."""
+    import cv2
+    import numpy as np
+
+    window = np.ones((9, 9), np.uint8)
+    thin = cv2.morphologyEx(depth, cv2.MORPH_CLOSE, window) > 1.05 * depth
+    window = window[:5, :5]
+    edge = cv2.dilate(depth, window) > 1.1 * cv2.erode(depth, window)
+    return thin & (depth > 0), edge & (depth > 0)
 
 
 def _agreement(model, lidar):
@@ -556,6 +574,7 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
 def _build(volume_id, variants):
     sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
     import io
+    import os
     import shutil
     import subprocess
 
@@ -640,14 +659,29 @@ def _build(volume_id, variants):
                             return
                         label = "DensifyPointCloud"
                         argv += ["--geometric-iters", "0", "--postprocess-dmaps", "0"]
+                fused = saved / f"fused{bool(self.params.get('fill_lidar'))}"
+                if label == "DensifyPointCloud" and fused.exists():
+                    for path in fused.iterdir():
+                        shutil.copyfile(path, work / path.name)
+                    return
+                if self.params.get("uncut") and "-p" in argv:
+                    at = argv.index("-p")
+                    argv[at : at + 2] = ["--integrate-only-roi", "1"]
                 began = time.monotonic()
                 with self.log_path.open("a") as log:
-                    done = subprocess.run(argv, cwd=work, stdout=log, stderr=log)
-                steps.append([label, round(time.monotonic() - began, 1)])
+                    process = subprocess.Popen(argv, cwd=work, stdout=log, stderr=log)
+                    _, status, used = os.wait4(process.pid, 0)
+                process.returncode = os.waitstatus_to_exitcode(status)
+                seconds = round(time.monotonic() - began, 1)
+                steps.append([label, seconds, f"{used.ru_maxrss / 2**20:.1f} GB"])
                 print(name, *steps[-1], flush=True)
-                if done.returncode:
+                if process.returncode:
                     print(self.log_path.read_text()[-4000:])
-                    raise RuntimeError(f"{argv[0]} exited {done.returncode}")
+                    raise RuntimeError(f"{argv[0]} exited {process.returncode}")
+                if label == "DensifyPointCloud":
+                    fused.mkdir()
+                    for path in work.glob("dense.*"):
+                        shutil.copyfile(path, fused / path.name)
                 if label in ("DensifyPointCloud", "ReconstructMesh"):
                     # Where the time goes inside the two slow CPU steps.
                     print("\n".join(self.log_path.read_text().splitlines()[-60:]), flush=True)
@@ -681,7 +715,9 @@ def _build(volume_id, variants):
             "steps": steps,
             "surface": mesh_lods.ply_faces(work / "high.ply"),
             "metrics": dict(outcome.metrics),
-            "log": [line for line in ctx.seen if line.startswith(("lidar fill", "focus:"))],
+            "log": [
+                line for line in ctx.seen if line.startswith(("lidar fill", "focus:", "areas:"))
+            ],
         }
         shutil.rmtree(work)
         print(name, json.dumps(results[name]), flush=True)
@@ -772,7 +808,7 @@ def score(volume_id, variants, draw=True):
         return colour, depth
 
     rows = {
-        name: {"all": [], "both": [], "cover": [], "gap": [], "hit": [], "ratio": []}
+        name: {key: [] for key in ("all", "both", "cover", "gap", "hit", "ratio", "thin", "edge")}
         for name in variants
     }
     pictures = []
@@ -805,6 +841,10 @@ def score(volume_id, variants, draw=True):
             raw = lidar[f"{stem}.depth"].astype(np.float32)
             sure = (lidar[f"{stem}.confidence"] >= 2) & (raw > 0.15) & (raw < 4)
             truth = cv2.resize(np.where(sure, raw, 0), size, interpolation=cv2.INTER_NEAREST)
+            thin, edge = (
+                cv2.resize(part.astype(np.uint8), size, interpolation=cv2.INTER_NEAREST) > 0
+                for part in _narrow(raw)
+            )
         for variant, (colour, depth) in drawn.items():
             row = rows[variant]
             error = ((colour - photo) ** 2).mean(-1)
@@ -822,6 +862,8 @@ def score(volume_id, variants, draw=True):
                     row["gap"].append(np.median(gap[np.isfinite(gap)]))
                     row["ratio"].append(np.median((depth[known] / truth[known])[np.isfinite(gap)]))
                 row["hit"].append((gap < 0.02).mean())
+                for key, part in (("thin", thin), ("edge", edge)):
+                    row[key].append(gap[part[known]] < 0.02)
         if draw and number in {len(held) // 4, len(held) // 2, 3 * len(held) // 4}:
             strip = np.concatenate([photo, *(c for c, _ in drawn.values())], 1)
             data = io.BytesIO()
@@ -838,6 +880,11 @@ def score(volume_id, variants, draw=True):
             "lidarMedianMm": round(1000 * float(np.mean(r["gap"])), 1) if r["gap"] else None,
             "lidarRatio": round(float(np.median(r["ratio"])), 4) if r["ratio"] else None,
             "within2cm": round(float(np.mean(r["hit"])), 4) if r["hit"] else None,
+            **{
+                f"{key}Within2cm": round(float(np.concatenate(r[key]).mean()), 4)
+                for key in ("thin", "edge")
+                if sum(map(len, r[key]))
+            },
         }
         for name, r in rows.items()
     }

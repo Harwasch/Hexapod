@@ -298,21 +298,21 @@ def _in_areas(ctx: StageContext, count: int, ceiling: int) -> bool:
 
     def one(number: int, triangles: int, threads: int) -> None:
         command = _surface(ctx, f"area{number}.mvs", triangles)
-        region = ["--import-roi-file", f"area{number}.txt", "--integrate-only-roi", "1"]
-        ctx.run([*command, *region, "--max-threads", str(threads)])
+        own = ["-p", f"cloud{number}.ply", "--import-roi-file", f"area{number}.txt"]
+        ctx.run([*command, *own, "--max-threads", str(threads)])
 
     try:
-        count = surface_areas.affordable(count, dense / "dense.ply")
-        if count == 1:
-            ctx.log("areas: the point cloud is too big to read more than once")
-            return False
         points = surface_areas.sample(dense)
         boxes = surface_areas.areas(points, count)
         for number, box in enumerate(boxes):
             (dense / f"area{number}.txt").write_text(surface_areas.region(box, points))
         triangles = [int(ceiling * share) for share in surface_areas.shares(boxes, points)]
-        threads = max(1, int(ctx.param("threads", 4)) // len(boxes))
-        with ThreadPoolExecutor(len(boxes)) as pool:
+        clouds = [dense / f"cloud{number}.ply" for number in range(len(boxes))]
+        held = surface_areas.split(dense / "dense.ply", boxes, clouds)
+        at_once = surface_areas.together(clouds)
+        ctx.log(f"areas: {held} points, {at_once} at a time")
+        threads = max(1, int(ctx.param("threads", 4)) // at_once)
+        with ThreadPoolExecutor(at_once) as pool:
             list(pool.map(one, range(len(boxes)), triangles, [threads] * len(boxes)))
         pieces = [(dense / f"area{number}.ply", box) for number, box in enumerate(boxes)]
         surface_areas.join(pieces, dense / "surface.ply")
@@ -322,6 +322,9 @@ def _in_areas(ctx: StageContext, count: int, ceiling: int) -> bool:
         # the surface in one piece needs none of this.
         ctx.log(f"areas: not possible here, building in one piece: {error!r}"[:500])
         return False
+    finally:
+        for cloud in dense.glob("cloud*.ply"):
+            cloud.unlink()
     (dense / JOINED).touch()
     ctx.log(f"areas: {faces} triangles from {len(boxes)}")
     return True
