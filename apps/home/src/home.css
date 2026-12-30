@@ -998,6 +998,15 @@ dialog {
   font-size: 22px;
   font-weight: 500;
 }
+.wallet svg {
+  width: 23px;
+}
+#apple {
+  appearance: none;
+  -webkit-appearance: -apple-pay-button;
+  -apple-pay-button-type: plain;
+  -apple-pay-button-style: white;
+}
 .wallet:disabled {
   opacity: 0.5;
 }

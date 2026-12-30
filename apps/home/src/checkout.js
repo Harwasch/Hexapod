@@ -1,6 +1,6 @@
 // Reserving a drone scan: a refundable deposit by Apple Pay, Google Pay or card, all through Stripe.
 // First a few questions, sent to us through functions/request.js. While no Stripe account is connected
-// that is all: no pay buttons, and the last page says the deposit is still to come.
+// the pay buttons only end on a page that says the deposit is still to come.
 import { DEPOSIT } from "../functions/price.js";
 
 const $ = (id) => document.getElementById(id);
@@ -32,7 +32,6 @@ export const ASK = {
 export function checkout(film) {
   let pay = null; // how the card form pays
   let opened = null;
-  let paying = false; // whether there is an account to pay into
   let sent = ""; // the request that last went off, so going back and on doesn't send it twice
   const form = $("order");
   const say = (text) => {
@@ -103,7 +102,7 @@ export function checkout(film) {
   }).format(DEPOSIT.amount / 100);
   $("cost").textContent = price;
   $("next").textContent = `Pay ${price}`;
-  $("unpaid").textContent = `We’ll email you to arrange the ${price} deposit.`;
+  $("unpaid").textContent = `Nothing was charged. We’ll email you to take the ${price} deposit.`;
   $("by-card").onclick = () => card(true);
   $("edit").onclick = () => face(0);
 
@@ -123,7 +122,6 @@ export function checkout(film) {
         if (!r.ok) throw new Error(`request: ${r.status}`);
         sent = body;
       }
-      if (!paying) return done(false);
       face(1);
       $("edit").firstElementChild.textContent = `${all.kind} · ${all.size}`;
       scrollTo({ top: 0, behavior: "instant" });
@@ -139,6 +137,15 @@ export function checkout(film) {
     if ($("send").disabled || $("next").disabled) return;
     if (!$("ask").hidden) void request();
     else if (pay && !$("card").hidden) void pay();
+  };
+
+  // No account to pay into yet: the buttons are there, but none opens a payment sheet or asks for a
+  // card, and the last page says that nothing was charged.
+  const unconnected = () => {
+    const apple = CSS.supports("-webkit-appearance", "-apple-pay-button");
+    $("apple").hidden = !apple;
+    $("google").hidden = apple;
+    $("apple").onclick = $("google").onclick = $("by-card").onclick = () => done(false);
   };
 
   const connect = async (key) => {
@@ -222,12 +229,12 @@ export function checkout(film) {
   const ready = async () => {
     const r = await fetch("/deposit");
     const { key } = r.headers.get("Content-Type")?.includes("json") ? await r.json() : {};
-    // A test key takes no money, so it is only for us, at /?test#drone-scan. Everyone else sends a
-    // request and is never told a spot was paid for.
-    paying =
+    // A test key takes no money, so it is only for us, at /?test#drone-scan. Everyone else is
+    // never told a spot was paid for.
+    const real =
       !!key && (!key.startsWith("pk_test") || new URLSearchParams(location.search).has("test"));
-    if (paying) await connect(key);
-    $("send").textContent = paying ? "Continue" : "Send request";
+    if (real) await connect(key);
+    else unconnected();
     busy(false);
   };
   return () => {
