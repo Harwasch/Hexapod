@@ -151,6 +151,22 @@ class Release:
         self.say(bool(offers), "agent runs offered to the owner")
         for (route, state), count in sorted(offers.items()):
             print(f"INFO agent route {route}: {state} x{count}", flush=True)
+        # Counts only: which place is which stays out of a public log.
+        made, ran = Counter(), Counter()
+        for place in places:
+            room = (
+                "living room"
+                if re.search(r"living|\bLR ?\d", place.get("name") or "", re.I)
+                else "other"
+            )
+            status, data = self.get(f"/scenes/{place['id']}/agent", "operator")
+            made[room, status, len((data or {}).get("versions") or [])] += 1
+            status, data = self.rows(f"/scenes/{place['id']}/agent/runs", "operator")
+            for run in data:
+                ran[room, run.get("route"), run.get("status")] += 1
+        for (room, status, count), n in sorted(made.items()):
+            print(f"INFO {n} x {room} place: {count} agent versions ({status})", flush=True)
+        print(f"INFO agent runs so far: {dict(ran)}", flush=True)
         status, model = self.get("/research/status", "operator")
         known = model.get("modelConfigured") if isinstance(model, dict) else None
         print(f"INFO the API has a Claude key: {known} ({status})", flush=True)
