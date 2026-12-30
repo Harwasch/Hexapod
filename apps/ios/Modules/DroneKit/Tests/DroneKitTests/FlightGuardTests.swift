@@ -151,7 +151,7 @@ struct Fixture {
 
 @Test func outdoorVectorAndStaleMotion() {
   var profile = testProfile
-  var full = Sticks.neutral
+  var full = StickCalibration(right: 0, up: 0, forward: 0, turn: 0)
   full.right = 2
   full.forward = 2
   full.up = 2
