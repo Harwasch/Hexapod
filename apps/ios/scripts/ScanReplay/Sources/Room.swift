@@ -1,6 +1,13 @@
 import Capture
 import Foundation
 
+func roomDepth(x: Double, y: Double, dx: Double, dy: Double) -> Float {
+  var d = min(2.65, ((dx < 0 ? -2.7 : 2.7) - x) / dx, ((dy < 0 ? 0 : 2.6) - y) / dy)
+  if abs(x + 1.65 * dx) < 0.85, y + 1.65 * dy < 1.05 { d = min(d, 1.65) }
+  if x + 2 * dx > 1.9 { d = min(d, 2) }
+  return Float(d)
+}
+
 /// Eight seconds walking past a wall with a low cabinet and a doorway return.
 func makeRoom(_ directory: URL) throws {
   let w = 160, h = 120
@@ -16,10 +23,7 @@ func makeRoom(_ directory: URL) throws {
       for col in 0..<w {
         let dx = (Double(col) + 0.5 - 80) / 120
         let dy = (60 - Double(row) - 0.5) / 120
-        var d = min(2.65, ((dx < 0 ? -2.7 : 2.7) - x) / dx, ((dy < 0 ? 0 : 2.6) - y) / dy)
-        if abs(x + 1.65 * dx) < 0.85, y + 1.65 * dy < 1.05 { d = min(d, 1.65) }
-        if x + 2 * dx > 1.9 { d = min(d, 2) }
-        depth.append(Float(d))
+        depth.append(roomDepth(x: x, y: y, dx: dx, dy: dy))
         mask.append(col < 4 ? 0 : (col < 20 ? 1 : 2))
       }
     }

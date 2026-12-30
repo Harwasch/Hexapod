@@ -21,11 +21,18 @@ of all cells seen so far. Discovering more surfaces can lower the percentage.
   the preceding sampled frame, capped at 2/15 s (alternate frames at 15 Hz).
   A pause cannot supply a whole look or erase earlier credit. Cleared cells
   persist independently of mesh anchors, shutter decisions and preview geometry.
-- The serial worker samples at most 12 times per second and publishes an immutable
-  hash table only when more cells clear. Memory grows with distinct cells. The table
-  uses 16 bytes per slot and at most half its slots are occupied. Metal looks up the
-  clear time at each live depth pixel, applies the same eased fade as Swift, then
-  linearly upsamples the mask. The camera and mask share the display transform.
+- Revealed colour carries a 15% cool wash until a second good view. The wash is
+  mixed in display colour, so linear and plain targets look the same. The camera
+  must move sideways relative to the first good ray by its squared range in metres
+  divided by 48, bounded to 6–30 cm. Within 1.2 m, a 3 cm lean after a total
+  second of good views also works. A step before colour appears skips the wash.
+  Tint never affects the percentage or the saved coverage log.
+- The serial worker samples at most 12 times per second. Colour changes publish
+  immediately. Tint changes share the next publication or trigger one after
+  250 ms, then fade for 250 ms. Each immutable 16-byte colour slot keeps its
+  clear time and has one separate pending bit. Only active tint fades need a
+  second table of times. Metal resolves both at live depth pixels and linearly
+  upsamples the two channels with the same display transform as the camera.
 - Shape mode still uses `MeshCoverage` for high-resolution JPEG admission and its
   private evidence log. The visual progress indicator measures looks at surfaces.
   It makes no prediction about final reconstruction quality.

@@ -141,6 +141,7 @@ kernel void compositeScanPreview(texture2d<float, access::read> source [[texture
   texture2d<float, access::write> target [[texture(1)]], texture2d<float> surfels [[texture(2)]],
   texture2d<float> mask [[texture(3)]], constant Uniforms &u [[buffer(0)]],
   constant float4 &luma [[buffer(1)]], constant uint &coverage [[buffer(2)]],
+  constant uint &isLinear [[buffer(3)]],
   uint2 pixel [[thread_position_in_grid]]) {
   if (pixel.x >= target.get_width() || pixel.y >= target.get_height()) return;
   float2 screen = (float2(pixel) + 0.5f) / float2(target.get_width(), target.get_height());
@@ -150,9 +151,9 @@ kernel void compositeScanPreview(texture2d<float, access::read> source [[texture
   if (!coverage) { target.write(fused, pixel); return; }
   float3 q = float3(screen, 1);
   float2 uv = float2(dot(u.inverseX.xyz, q), dot(u.inverseY.xyz, q));
-  float need = coverage == 2 ? mask.sample(linear, uv).r : 1;
+  float2 need = coverage == 2 ? mask.sample(linear, uv).rg : float2(1, 0);
   // Even with experimental geometry enabled, clear areas return to the live feed.
-  target.write(scanVeil(mix(camera, fused, need), need, luma), pixel);
+  target.write(scanVeil(mix(camera, fused, need.x), need, luma, isLinear != 0), pixel);
 }
 
 kernel void prepareGaussianSort(device const Surfel *cells [[buffer(0)]], constant Uniforms &u [[buffer(1)]],

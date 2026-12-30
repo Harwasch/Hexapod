@@ -188,9 +188,10 @@ func replay(_ folder: URL, checkMesh: Bool = false, report: (Result) -> Void) th
 
 func run() throws {
   let args = CommandLine.arguments.dropFirst()
+  if args.count == 1 && args.first == "--tint" { return try reportTint() }
   let checkMesh = args.first == "--check-mesh"
   guard args.count == (checkMesh ? 2 : 1), let path = args.last, !checkMesh || path != "--room" else {
-    print("Usage: ScanReplay --room | [--check-mesh] folder-containing-frames.jsonl")
+    print("Usage: ScanReplay --room | --tint | [--check-mesh] folder-containing-frames.jsonl")
     throw CaptureError.invalidFile
   }
   print(" seconds      all      old  phase2     new  | in range      old  phase2     new")

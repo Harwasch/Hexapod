@@ -36,7 +36,7 @@ import Testing
     #expect(shader.contains("style.timing.x - as_type<float>(entry.w)"))
     #expect(shader.contains("saturate(age / style.timing.y)"))
     #expect(shader.contains("return 1 - t * t * (3 - 2 * t);"))
-    #expect(shader.contains("scanVeil(background, need, style.luma)"))
+    #expect(shader.contains("scanVeil(background, need, style.luma, style.screen.z > 0)"))
     #expect(try source("Shaders/ScanRGB.h").contains("dot(camera.rgb, luma.xyz) * luma.w"))
     for renderer in ["ScanMeshRenderer.swift", "MetalPreview.swift"] {
       #expect(try source(renderer).contains("CoverageAppearance.luma"))
