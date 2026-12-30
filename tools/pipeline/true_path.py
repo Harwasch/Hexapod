@@ -51,9 +51,11 @@ FINE = (0.1, 0.1, 0.06, 0.06, 0.05, 0.05)
 SIGMA_M, ALIKE = 0.012, 25.0
 #: A step's factor against 1, and against the next step's per metre of path between them.
 LOOSE, SMOOTH = 0.3, 0.25
-#: How well a corrected step is known: millimetres, and a share of its length.
-STEP_M, STEP_SHARE = 0.002, 0.03
-TURN_RAD, TILT_RAD = np.radians(0.12), np.radians(0.4)
+#: How well a corrected step is known: metres, and a share of its length; and the phone's
+#: own turn in a second. From one frame to the next the phone is far better than a LiDAR
+#: pixel: looser than this, its noise shook the cameras by more than the photos can match.
+STEP_M, STEP_SHARE = 0.0005, 0.01
+TURN_RAD, TILT_RAD = np.radians(0.03), np.radians(0.4)
 #: Factors outside this are not a short path but a failed fit.
 LEAST, MOST = 0.6, 1.9
 #: The held-out pairs' median distance must fall to this share of what it was.
@@ -245,7 +247,7 @@ def _settle(
             # World turns: how far the pair's relative turn has left the phone's.
             drift = [turns[m].T @ first[m] for m in (k, k + 1)]
             wrong = _vector(drift[1]) - _vector(drift[0])
-            stiff = 1 / (TURN_RAD**2 * max(1.0, seconds[k]))
+            stiff = 1 / (TURN_RAD**2 * seconds[k])
             for at, sign in ((i, -1.0), (j, 1.0)):
                 top[at : at + 3] -= sign * stiff * wrong
                 top[at + 3 : at + 6] -= sign * sure[k] * (centres[k + 1] - centres[k] - steps[k])
