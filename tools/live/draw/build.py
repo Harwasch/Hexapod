@@ -29,16 +29,31 @@ def project(camera: Camera, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]
     return front[inside], uvz[inside]
 
 
-def scan_depth(target: Camera, scans: list[Frame]) -> np.ndarray:
+def scan_depth(target: Camera, scans: list[Frame], size: tuple[int, int] = (160, 90)) -> np.ndarray:
     """Without a mesh, z-buffer the scan's own depth samples onto the target grid."""
-    nearest = np.full((90, 160), np.inf)
+    nearest = np.full(size[::-1], np.inf)
     for f in scans:
         if f.depth is not None:
             _, uvz = project(target, surface(f.camera, f.depth))
-            x, y = (uvz[:, :2] * [160, 90] / target.size).astype(int).T
+            x, y = (uvz[:, :2] * size / target.size).astype(int).T
             np.minimum.at(nearest, (y, x), uvz[:, 2])
     nearest[np.isinf(nearest)] = 0
     return nearest
+
+
+def depth_factor(camera: Camera, depth: np.ndarray, mesh: Mesh | None, scans: list[Frame]) -> float:
+    # The only allowed comparison with live depth is one global scale per estimated
+    # photo. Never infer changes, select photos or adjust individual pixels from it.
+    reference = render(mesh, camera).depth if mesh else None
+    if scans and (reference is None or np.count_nonzero(reference) * 10 < depth.size):
+        reference = scan_depth(camera, scans, camera.size)
+    if reference is None:
+        return 1.0
+    overlap = (reference > 0) & (depth > 0)
+    if np.count_nonzero(overlap) * 10 < depth.size:
+        return 1.0
+    factor = float(np.median(reference[overlap].astype(np.float64) / depth[overlap]))
+    return factor if 1 / 3 <= factor <= 3 else 1.0
 
 
 def visibility(
@@ -182,6 +197,9 @@ async def build(
         scale = 1.0
         if source == "live" and depth is None:
             depth, scale = await estimate(rgb, camera)
+            factor = await asyncio.to_thread(depth_factor, camera, depth, mesh, scans)
+            depth = depth * factor
+            scale *= factor
             kind = "estimated"
         elif source == "scan" and mesh and (depth is None or not depth.all()):
             model = (await asyncio.to_thread(render, mesh, camera)).depth

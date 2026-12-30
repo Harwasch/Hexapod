@@ -45,6 +45,12 @@ export function DrawView({ place, view }: { place: string; view: DrawCamera }) {
             ))}
           </div>
         )}
+        {!!result?.unconfirmedAssets && (
+          <span role="alert">
+            {result.unconfirmedAssets} {result.unconfirmedAssets === 1 ? "deletion" : "deletions"}{" "}
+            unconfirmed
+          </span>
+        )}
         {problem ? (
           <div role="alert">
             {problem}

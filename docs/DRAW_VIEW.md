@@ -45,7 +45,13 @@ Decode selected JPEG originals one at a time. Smaller sources are upsampled.
 one exposure gain (1) and depth scale per photo. Use measured depth, filling
 scan holes from geometry. For RGB-only live views, the existing GPU lease buys
 anonymous dense DA3METRIC samples scaled by mean focal at that grid divided
-by 300. Never compare live pixels or depth against a scan to detect changes.
+by 300. The only live-to-scan comparison allowed is one global scale per
+estimated photo. Project mesh or scan depth at that camera. Where both
+depths exist, take the median of geometry depth divided by estimated depth.
+Require at least 10% of the photo to avoid anchoring scale to a small patch.
+Apply a finite factor in [1/3, 3] uniformly and record the combined scale in
+`depth_scale`. Otherwise keep the model’s metres. Never rescale sensor depth,
+infer changes, select photos or adjust individual pixels from this comparison.
 No content crops, object masks or room tuning. Only anonymous re-encoded
 model inputs leave the worker.
 
@@ -74,7 +80,9 @@ or fail. In preparation the worker supplies the held `realPhotoCamera`,
 The API checks the calibration at capture or the phone’s place registration.
 Use the returned camera for the held PNG, generation and overlay.
 
-Enqueue reserves the request cap across all places on that UTC day. Only
+Enqueue reserves the request cap across all places for that model and UTC
+day. Atlas and WorldVerse each have $5 per day. Status reports balances in
+`remainingByModelUsd`, with `remainingUsd` for the first enabled model. Only
 the transition to drawing authorizes a call, on the reservation day and
 within the cap. A five-second heartbeat permits reclaim after 30 seconds
 of silence only before authorization. A new claim gets a new instant.
@@ -92,15 +100,18 @@ A cancelled lease cannot finish.
 
 By default, every sensor supplying a photo, depth geometry or the target
 camera must be marked simulated. Unknown sources and older bundles count as
-real. Only `ATLAS_REAL_PHOTOS=on` on the worker permits real inputs. Each real
-upload must report `transient: true` before its bytes leave the worker.
-Simulated bundles also work without account purging. Request purge only
-for transient uploads and reject mixed uploads.
+real. Only exact `ATLAS_REAL_PHOTOS=on` on services allows real inputs.
+Both types accept non-transient uploads. Request purge only when every
+upload is transient. Reject mixed uploads. Free signup credits lack the
+training opt-out, even when assets are deleted.
 
-After success, failure or cancellation, delete every upload and output and
-confirm each with GET 404. The worker logs only the unconfirmed count.
+After success, failure or cancellation, delete every input and output and
+confirm each with GET 404. After five seconds, retry outstanding assets in
+the background for up to another minute. The picture shows the unconfirmed
+count until cleared. Shutdown cancels retries. Final errors log the count
+only. Asset IDs stay in memory and retries do not resume after restart.
 From `tools/live`, `python -m draw.atlas BUNDLE OUTPUT.png` reports time,
-cost and leftovers. Free signup credits lack training opt-out coverage.
+cost and leftovers.
 
 ## Turn it on / undo
 
@@ -119,15 +130,15 @@ cost and leftovers. Free signup credits lack training opt-out coverage.
    scopes) and `ATLAS_USD_PER_PICTURE=0.04` only on services. Staging uses
    `STAGING_WORLDLABS_API_KEY`. Omitting the key removes both settings on
    the next services deploy. Omit Atlas from `DRAW_MODELS` in that case.
-   The workflow never enables real photos.
+   For production services, set `atlas_real_photos=true` in scene-room or
+   Deploy with target `scene-room`. This requires the key. The default
+   `false` removes prior permission. Staging always disables real uploads.
 4. Update the Tapo bridge and deploy the web bundle. Neither needs a new
    setting. The LiveKit server and native app need no change.
-5. On the API set `DRAW_REQUEST_CAP_CENTS` to cover the chosen models
-   (WorldVerse needs at least 69), `DRAW_DAILY_CAP_CENTS` to at least one
-   request, and `DRAW_TIMEOUT_SECONDS` as needed (default 600 from enqueue).
-   Set `DRAW_MODELS` to the comma-separated subset of `atlas,worldverse`
-   verified on the workers, then `DRAW_VIEW=owner`. This list declares
-   availability. The API cannot inspect worker credentials.
+5. On the API set `DRAW_DAILY_CAP_CENTS=500`, `DRAW_REQUEST_CAP_CENTS`
+   to at least 69 for WorldVerse, and `DRAW_MODELS=atlas,worldverse`.
+   Verify both workers before setting `DRAW_VIEW=owner`. The API cannot
+   inspect worker credentials. `DRAW_TIMEOUT_SECONDS` defaults to 600.
 
 To undo, clear `DRAW_MODELS`, drain or cancel jobs, then set `DRAW_VIEW=off`.
 Restore the prior web and bridge builds and scene services image, remove
@@ -144,5 +155,6 @@ Each of 0, 1, 3 and 8 simulated live sensors gets a case with a replay bundle,
 contact sheet, held image and simulated output. `report.json` records counts,
 skips, reprojection and depth errors, exact chair samples and held exclusion.
 The simulator projects the moved chair's own geometry into each live window
-and samples that sensor's RGB. Live depth uses bounded ±5 mm simulated noise.
+and samples that sensor's RGB. Live depth simulates a 0.55× estimate
+after bounded ±5 mm noise.
 This checks the input geometry. It does not measure provider image quality.

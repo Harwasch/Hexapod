@@ -8318,6 +8318,33 @@
         "title": "DrawClaim",
         "type": "object"
       },
+      "DrawCleanup": {
+        "additionalProperties": false,
+        "properties": {
+          "lease": {
+            "format": "uuid",
+            "title": "Lease",
+            "type": "string"
+          },
+          "stage": {
+            "const": "cleanup",
+            "title": "Stage",
+            "type": "string"
+          },
+          "unconfirmedAssets": {
+            "minimum": 0.0,
+            "title": "Unconfirmedassets",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lease",
+          "stage",
+          "unconfirmedAssets"
+        ],
+        "title": "DrawCleanup",
+        "type": "object"
+      },
       "DrawFail": {
         "additionalProperties": false,
         "properties": {
@@ -8414,6 +8441,12 @@
             "minimum": 0.0,
             "title": "Seconds",
             "type": "number"
+          },
+          "unconfirmedAssets": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Unconfirmedassets",
+            "type": "integer"
           }
         },
         "required": [
@@ -8647,6 +8680,12 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "unconfirmedAssets": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Unconfirmedassets",
+            "type": "integer"
           }
         },
         "required": [
@@ -8909,7 +8948,22 @@
             "title": "Models",
             "type": "array"
           },
+          "remainingByModelUsd": {
+            "additionalProperties": {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "propertyNames": {
+              "enum": [
+                "atlas",
+                "worldverse"
+              ]
+            },
+            "title": "Remainingbymodelusd",
+            "type": "object"
+          },
           "remainingUsd": {
+            "description": "Balance for the first enabled model",
             "minimum": 0.0,
             "title": "Remainingusd",
             "type": "number"
@@ -63415,7 +63469,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DrawProgress"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DrawProgress"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DrawCleanup"
+                  }
+                ],
+                "title": "Value"
               }
             }
           },

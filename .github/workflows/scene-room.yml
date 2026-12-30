@@ -3,6 +3,10 @@ name: Scene room and services
 on:
   workflow_dispatch:
     inputs:
+      atlas_real_photos:
+        description: Allow real photos on Atlas for scene services
+        type: boolean
+        default: false
       target:
         description: Which Fly apps to release
         type: choice
@@ -24,6 +28,10 @@ on:
   # that already exist on the default branch, and deploy.yml does.
   workflow_call:
     inputs:
+      atlas_real_photos:
+        description: Allow real photos on Atlas for scene services
+        type: boolean
+        default: false
       target:
         type: string
         default: both
@@ -88,6 +96,7 @@ jobs:
           API_WRITE_TOKEN: ${{ secrets.API_WRITE_TOKEN }}
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          ATLAS_REAL_PHOTOS: ${{ inputs.atlas_real_photos }}
           WORLDLABS_API_KEY: ${{ secrets.WORLDLABS_API_KEY }}
         run: python3 .github/scripts/scene_room.py
       - name: Deploy single-node LiveKit

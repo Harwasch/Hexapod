@@ -74,7 +74,8 @@ class DrawStatus(CamelModel):
     models: list[DrawModel]
     request_limit_usd: Amount
     daily_limit_usd: Amount
-    remaining_usd: Amount
+    remaining_usd: Amount = Field(description="Balance for the first enabled model")
+    remaining_by_model_usd: dict[DrawModel, Amount] = Field(default_factory=dict)
     resets_at: AwareDatetime
     sensors: list[DrawSensor]
 
@@ -109,6 +110,7 @@ class DrawJob(DrawScore):
     picture_url: str | None
     real_photo_url: str | None
     real_photo_offset_ms: int | None
+    unconfirmed_assets: Annotated[StrictInt, Field(ge=0)] = 0
 
 
 class DrawClaim(CamelModel):
@@ -153,7 +155,13 @@ class DrawProgress(CamelModel):
         return self
 
 
+class DrawCleanup(DrawLease):
+    stage: Literal["cleanup"]
+    unconfirmed_assets: Annotated[StrictInt, Field(ge=0)]
+
+
 class DrawFinish(CamelModel):
+    unconfirmed_assets: Annotated[StrictInt, Field(ge=0)] = 0
     lease: UUID
     picture: EncodedImage
     real_photo: EncodedImage | None = None

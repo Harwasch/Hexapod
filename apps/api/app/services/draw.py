@@ -92,14 +92,18 @@ def check_camera(
         raise ConflictError("No placed camera at capture", code="unplaced")
 
 
-def remaining(db: Session, settings: Settings, now: datetime) -> int:
+def remaining(db: Session, settings: Settings, now: datetime, model: s.DrawModel) -> int:
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     # Status reads and reservations in other places may precede the expiry sweep.
     charged = case(
         (DrawView.status.in_(("queued", "collecting")) & (DrawView.deadline <= now), 0),
         else_=func.coalesce(DrawView.cost_micros, DrawView.reserved_micros),
     )
-    spent = db.scalar(select(func.sum(charged)).where(DrawView.created_at >= start))
+    spent = db.scalar(
+        select(func.sum(charged)).where(
+            DrawView.created_at >= start, DrawView.request["model"].astext == model
+        )
+    )
     return max(0, settings.draw_daily_cap_cents * CENT - int(spent or 0))
 
 
@@ -121,13 +125,16 @@ def reserve(db: Session, settings: Settings, scene_id: UUID, value: s.DrawReques
     )
     request = value.model_dump(mode="json")
     if existing:
-        if existing.request != request:
+        # Cleanup metadata shares the JSON column but isn't part of the owner's request.
+        original = existing.request.copy()
+        original.pop("unconfirmed_assets", None)
+        if original != request:
             raise ConflictError("Key already used for another request", code="key_reused")
         return existing
     if value.model not in models(settings):
         raise ConflictError("Model unavailable", code="unavailable")
     amount = settings.draw_request_cap_cents * CENT
-    if amount > remaining(db, settings, now):
+    if amount > remaining(db, settings, now, value.model):
         raise ConflictError("Draw limit reached", code="over_limit")
     # A retry can still read the original job even if the sensor has since retired.
     hidden = sensor(db, scene_id, value.hidden_sensor_id) if value.hidden_sensor_id else None
@@ -184,6 +191,7 @@ def job(row: DrawView) -> s.DrawJob:
             model_version=row.model_version,
             error_code=row.error_code,
             skipped=row.skipped,
+            unconfirmed_assets=row.request.get("unconfirmed_assets", 0),
             score=row.score,
             picture_url=url + "/picture" if done else None,
             real_photo_url=url + "/real-photo"
@@ -295,6 +303,8 @@ def media(data: bytes) -> str:
 def finish(row: DrawView, value: s.DrawFinish, storage: ObjectStorage) -> None:
     if row.status != "drawing":
         raise ConflictError("Draw has not been authorized")
+    if value.unconfirmed_assets and row.request["model"] != "atlas":
+        raise InvalidInputError("Expected an Atlas draw")
     if (row.real_photo_offset_ms is None) != (value.real_photo is None):
         raise InvalidInputError("Expected a real photo exactly for a hidden camera")
     cost = check_cost(row, value.cost_usd)
@@ -307,6 +317,9 @@ def finish(row: DrawView, value: s.DrawFinish, storage: ObjectStorage) -> None:
         storage.put_object(
             key(row, "real-photo"), real, media(real), cache_control="private, no-store"
         )
+    # A cleanup report can beat a retried finish to the database.
+    if value.unconfirmed_assets and "unconfirmed_assets" not in row.request:
+        row.request = {**row.request, "unconfirmed_assets": value.unconfirmed_assets}
     row.seconds = value.seconds
     row.model_version = value.model_version
     row.cost_micros = cost
