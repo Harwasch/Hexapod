@@ -1,11 +1,12 @@
 import DroneKit
 import DroneSimulated
 import Testing
+
 @testable import ScanSim
 
 @Test func floodThroughBarnOpeningOnlyWhenOpen() {
   var world = SimulatedWorld(site: .barn)
-  let k = SIMD3<Int>(0,0,-8)
+  let k = SIMD3<Int>(0, 0, -8)
   let before = Reachability(world)
   #expect(before.occupied[before.index(k)] == 1)
   world.closeDoor()
@@ -21,8 +22,8 @@ import Testing
   let state = await drone.advance(by: 4)
   var model = NoiseModel(seed: 1)
   let video = state.video!
-  let truth = video.world.depth(camera: video.camera,width: 48,height: 27)
-  let noisy = model.view(video,estimate: video.camera)
+  let truth = video.world.depth(camera: video.camera, width: 48, height: 27)
+  let noisy = model.view(video, estimate: video.camera)
   #expect(truth.metres.contains(0))
   for i in truth.metres.indices where truth.metres[i] == 0 {
     #expect(noisy.clearRanges?.metres[i] == 0)

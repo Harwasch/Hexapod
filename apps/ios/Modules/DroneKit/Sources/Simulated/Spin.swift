@@ -4,7 +4,7 @@ import Foundation
 extension SimulatedWorld {
   /// A handheld sweep, including floor and ceiling tilts. Use an odd decimation
   /// so each range sample has exactly the same ray as its source colour pixel.
-  public func spinScan(range: Double = 5, rgb: Bool = true) -> SpinScan {
+  public func spinScan(range: Double = 5, rgb: Bool = true, extended: Bool = false) -> SpinScan {
     var scan = SpinScan(vertices: [], triangles: [], keyframes: [], launch: launch)
     var rng = Noise(state: seed)
     let lens = Self.lens
@@ -13,12 +13,15 @@ extension SimulatedWorld {
     for tilt in [0.0, -0.86, 0.86, -Double.pi / 2, Double.pi / 2] {
       for i in 0..<(abs(tilt) > 1 ? 1 : 8) {
         let yaw = Double(i) * Double.pi / 4
+        let radius = extended ? 0.32 : 0.10
         let pose = Self.pose(
           at: launch.position - V(0, 0.06, 0)
-            + V(0.10 * sin(yaw), (tilt < 0 ? 1.78 : 1.38), -0.10 * cos(yaw)), yaw: yaw, pitch: tilt)
+            + V(radius * sin(yaw), (tilt < 0 ? (extended ? 2.05 : 1.78) : 1.38), -radius * cos(yaw)),
+          yaw: yaw, pitch: tilt)
         let cam = Camera(pose)
         let time = Double(scan.keyframes.count) * 0.5
         let (view, faces) = raster(pose, lens, 480, 270, time, rgb, true)
+        var ranges = [Float](repeating: 0, count: w * h)
         var indices = [UInt32](repeating: .max, count: w * h)
         var values = [Float](repeating: 0, count: w * h)
         for y in 0..<h {
@@ -26,6 +29,9 @@ extension SimulatedWorld {
             let j = y * w + x
             let k = (5 * y + 2) * 480 + 5 * x + 2
             let d = Double(view.depth.metres[k])
+            if extended, d > 5, d < 25, rng.sample() > -0.75 {
+              ranges[j] = Float(min(5.4, d * 0.85))
+            }
             guard d > 0, faces[k] >= 0, rng.sample() > -0.90 else { continue }
             let material = boxes[faces[k] / 3].finish
             if material == .glass && rng.sample() < 0.65 { continue }
@@ -51,9 +57,13 @@ extension SimulatedWorld {
             }
           }
         }
-        let depth = DepthView(
+        var depth = DepthView(
           time: time, width: w, height: h, metres: values, lens: lens,
           camera: pose, relativeError: 0.008)
+        if extended {
+          depth.clearRanges = ClearRanges(
+            metres: ranges, confidence: .init(repeating: 0.9, count: ranges.count))
+        }
         scan.keyframes.append(.init(picture: view.picture, depth: depth))
       }
     }

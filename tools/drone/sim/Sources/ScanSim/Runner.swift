@@ -39,7 +39,7 @@ struct NoiseModel {
         d.metres[i] = 0
       } else if d.metres[i] > 5 {
         // A far, resolved surface supplies a lower bound, never a sky ray.
-        ranges[i] = min(6, d.metres[i]) * 0.9
+        if d.metres[i] < 25 { ranges[i] = min(6, d.metres[i]) * 0.9 }
         d.metres[i] = 0
       } else {
         d.metres[i] *= Float(1 + 0.025 * (random() + random() + random()))
@@ -55,8 +55,8 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
 {
   let drone = SimulatedDrone(world: world)
   let explorer = DroneExplorer()
-  let controls = MissionControls(aircraftCeiling: 15,legalCeiling: 12,tieError: 0)
-  var guardCore = FlightGuardCore(profile: drone.profile,controls: controls)
+  let controls = MissionControls(aircraftCeiling: 15, legalCeiling: 12, tieError: 0)
+  var guardCore = FlightGuardCore(profile: drone.profile, controls: controls)
   var noise = NoiseModel(seed: world.seed)
   var surface = Surface(world)
   var scene = Scene(boxes: world.boxes.map { [$0.low, $0.high] }, seed: world.seed)
@@ -78,12 +78,13 @@ func run(_ world: SimulatedWorld, fault: SimulationFault?, output: URL?, trace: 
       scan: [area], mayFly: [area], avoid: avoid, launches: [world.launch.position],
       heightLimit: world.space.ceiling)
     guard let shown = guardCore.previewMission(draft, at: 0),
-      let mission = guardCore.confirmByPersonPress(shown,current: draft,using: controls,at: 0.1)
+      let mission = guardCore.confirmByPersonPress(shown, current: draft, using: controls, at: 0.1)
     else { throw DroneFailure.refused("Invalid site") }
     try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
   }
   try await explorer.begin(
-    scan: world.spinScan(rgb: false), space: world.space, profile: drone.profile, resume: nil)
+    scan: world.spinScan(rgb: false, extended: true), space: world.space, profile: drone.profile,
+    resume: nil)
   _ = await drone.connect()
   var state = await drone.advance(by: 0.25)
   var timings = [Double]()
