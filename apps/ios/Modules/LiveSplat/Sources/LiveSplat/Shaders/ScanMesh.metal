@@ -74,16 +74,13 @@ fragment float4 scanMeshFragment(float4 position [[position]],
     if (style.sensorX.w > 0) {
         float3 color = scanRGB(camera.sample(sensor, xy).r, chroma.sample(sensor, xy).rg,
                                style.sensorX.w == 2, style.sensorY.w == 1);
-        if (style.screen.z > 0) {
-            color = select(color / 12.92f, pow((color + .055f) / 1.055f, float3(2.4f)),
-                           color > .04045f);
-        }
+        if (style.screen.z > 0) color = scanLinear(color);
         background = float4(color, 1);
     } else {
         background = camera.sample(pixel, uv);
     }
     float2 need = style.screen.w > 0 ? mask.sample(sensor, xy).rg : float2(1, 0);
-    return scanVeil(background, need, style.luma);
+    return scanVeil(background, need, style.luma, style.screen.z > 0);
 }
 
 struct MeshVertex {

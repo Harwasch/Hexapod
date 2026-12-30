@@ -294,6 +294,8 @@
         encoder.setBytes(&uniforms, length: MemoryLayout<PreviewUniforms>.stride, index: 0)
         encoder.setBytes(&luma, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
         encoder.setBytes(&mode, length: MemoryLayout<UInt32>.stride, index: 2)
+        var linear: UInt32 = target.pixelFormat.holdsLinearColour ? 1 : 0
+        encoder.setBytes(&linear, length: MemoryLayout<UInt32>.stride, index: 3)
         encoder.dispatchThreads(
           MTLSize(width: target.width, height: target.height, depth: 1),
           threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))

@@ -11,9 +11,11 @@
       map.observe(point: [0,0,-1.25], normal: [0,0,1], camera: .zero,
         time: t, blurPixels: 0)
     }
-    let first = try #require(map.publish(at: 0.25, { ScanCellBuffer($0, device: device) }))
+    let made = map.publish(at: 0.25) { ScanCellBuffer($0, device: device) }
+    let first = try #require(made)
     map.observe(point: [0,0,-1.25], normal: [0,0,1], camera: [0.1,0,0], time: 0.75, blurPixels: 0)
-    let second = try #require(map.publish(at: 0.75, { ScanCellBuffer($0, device: device) }))
+    let updated = map.publish(at: 0.75) { ScanCellBuffer($0, device: device) }
+    let second = try #require(updated)
     return (first, second)
   }
 
@@ -28,8 +30,15 @@
       == Data(bytes: second.buffer.contents(), count: second.buffer.length))
   }
 
-  // Resolve a real 1×1 depth mask and read back the displayed camera pixel.
-  private func pixel(at time: Double, splat: Bool = false) async throws -> SIMD4<UInt8> {
+  private func encoded(_ value: Float) -> Float {
+    value > 0.0031308 ? 1.055 * pow(value, 1 / 2.4) - 0.055 : value * 12.92
+  }
+
+  // Resolve a real 1×1 depth mask and read back the pixel as shown on screen,
+  // in 8-bit display values whatever the format stores.
+  private func pixel(at time: Double, format: MTLPixelFormat = .rgba8Unorm,
+    splat: Bool = false) async throws -> SIMD4<UInt8>
+  {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let queue = try #require(device.makeCommandQueue())
     let library = try await device.makeDefaultLibrary(bundle: .module)
@@ -41,9 +50,10 @@
       d.usage = usage
       return try #require(device.makeTexture(descriptor: d))
     }
-    let camera = try texture(.rgba8Unorm, .shaderRead)
+    // An sRGB source reads as linear light, as RealityKit's does.
+    let camera = try texture(format.holdsLinearColour ? .rgba8Unorm_srgb : .rgba8Unorm, .shaderRead)
     let depth = try texture(.r32Float, .shaderRead)
-    let target = try texture(.rgba8Unorm, splat ? .shaderWrite : .renderTarget)
+    let target = try texture(format, splat ? .shaderWrite : .renderTarget)
     let region = MTLRegionMake2D(0, 0, 1, 1)
     var grey = SIMD4<UInt8>(128,128,128,192)
     var distance: Float = 1.25
@@ -71,6 +81,8 @@
         encoder.setBytes(&u, length: MemoryLayout<PreviewUniforms>.stride, index: 0)
         encoder.setBytes(&luma, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
         encoder.setBytes(&mode, length: MemoryLayout<UInt32>.stride, index: 2)
+        var linear: UInt32 = format.holdsLinearColour ? 1 : 0
+        encoder.setBytes(&linear, length: MemoryLayout<UInt32>.stride, index: 3)
         for (i, input) in [camera, target, camera, mask].enumerated() { encoder.setTexture(input, index: i) }
         let one = MTLSize(width: 1, height: 1, depth: 1)
         encoder.dispatchThreads(one, threadsPerThreadgroup: one)
@@ -82,6 +94,13 @@
       command.commit()
     }
     try #require(command.status == .completed)
+    if format == .rgba16Float {
+      var half = SIMD4<UInt16>.zero
+      target.getBytes(&half, bytesPerRow: 8, from: region, mipmapLevel: 0)
+      func value(_ bits: UInt16) -> Float { Float(Float16(bitPattern: bits)) }
+      let shown = SIMD4(encoded(value(half.x)), encoded(value(half.y)), encoded(value(half.z)), value(half.w))
+      return SIMD4<UInt8>((shown * 255).rounded(.toNearestOrAwayFromZero))
+    }
     var rgba = SIMD4<UInt8>.zero
     target.getBytes(&rgba, bytesPerRow: 4, from: region, mipmapLevel: 0)
     return rgba
@@ -103,13 +122,30 @@
     #expect(end == [128,128,128,192])
   }
 
+  private func near(_ a: SIMD4<UInt8>, _ b: SIMD4<UInt8>) -> Bool {
+    (0..<4).allSatisfy { abs(Int(a[$0]) - Int(b[$0])) <= 1 }
+  }
+
+  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"),
+    arguments: [MTLPixelFormat.rgba8Unorm_srgb, .rgba16Float])
+  func washLooksTheSameOnLinearTargets(format: MTLPixelFormat) async throws {
+    let revealed = try await pixel(at: 0.5, format: format)
+    let middle = try await pixel(at: 0.875, format: format)
+    let end = try await pixel(at: 1, format: format)
+    #expect(near(revealed, [109,128,147,192]))
+    #expect(near(middle, [118,128,138,192]))
+    #expect(near(end, [128,128,128,192]))
+  }
+
   #if canImport(RealityKit) && os(iOS)
     @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
     func splatPreviewUsesTheSameCameraWash() async throws {
-      let revealed = try await pixel(at: 0.5, splat: true)
-      let end = try await pixel(at: 1, splat: true)
-      #expect(revealed == [109,128,147,192])
-      #expect(end == [128,128,128,192])
+      for format in [MTLPixelFormat.rgba8Unorm, .rgba16Float] {
+        let revealed = try await pixel(at: 0.5, format: format, splat: true)
+        let end = try await pixel(at: 1, format: format, splat: true)
+        #expect(near(revealed, [109,128,147,192]))
+        #expect(near(end, [128,128,128,192]))
+      }
     }
   #endif
 #endif

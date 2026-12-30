@@ -24,6 +24,16 @@
     }
   }
 
+  extension MTLPixelFormat {
+    // Shaders read and write linear colour in these. All others hold display values.
+    var holdsLinearColour: Bool {
+      switch self {
+      case .bgra8Unorm_srgb, .rgba8Unorm_srgb, .rgba16Float, .bgr10_xr_srgb, .bgra10_xr_srgb: true
+      default: false
+      }
+    }
+  }
+
   public struct ScanCameraPlanes {
     fileprivate let luma, chroma: (any MTLTexture)?
     fileprivate let x, y: SIMD4<Float>
@@ -243,12 +253,7 @@
       }
       encoder.setRenderPipelineState(pipeline)
       if let camera {
-        let linear: Float
-        switch target.pixelFormat {
-        case .bgra8Unorm_srgb, .rgba8Unorm_srgb, .rgba16Float, .bgr10_xr_srgb, .bgra10_xr_srgb:
-          linear = 1
-        default: linear = 0
-        }
+        let linear: Float = target.pixelFormat.holdsLinearColour ? 1 : 0
         var style = (SIMD4(Float(target.width), Float(target.height), linear, mask == nil ? 0 : 1),
           planes?.x ?? SIMD4(1, 0, 0, 0), planes?.y ?? SIMD4(0, 1, 0, 0), CoverageAppearance.luma)
         withUnsafeBytes(of: &style) {

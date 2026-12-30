@@ -202,7 +202,12 @@ private extension ScanCoverage {
   #expect(shader.contains("tint.wash * wash * (1 - need.x)"))
   #expect(shader.contains("mask.sample(sensor, xy).rg"))
   #expect(try source("Shaders/LiveSplat.metal").contains("mask.sample(linear, uv).rg"))
-  #expect(try source("Shaders/ScanRGB.h").contains("float2 need"))
+  let veil = try source("Shaders/ScanRGB.h")
+  #expect(veil.contains("float2 need"))
+  // The wash is mixed in display space on both kinds of target.
+  #expect(veil.contains("linear ? scanLinear(scanEncoded(base) + cool) : base + cool"))
+  #expect(try source("Shaders/LiveSplat.metal").contains("need, luma, isLinear != 0"))
+  #expect(try source("MetalPreview.swift").contains("holdsLinearColour"))
   let app = package.deletingLastPathComponent().deletingLastPathComponent()
   let worker = try String(contentsOf: app.appendingPathComponent("App/MeshScan.swift"), encoding: .utf8)
   #expect(worker.contains("coverage.publish(at:"))

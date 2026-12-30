@@ -21,7 +21,8 @@ of all cells seen so far. Discovering more surfaces can lower the percentage.
   the preceding sampled frame, capped at 2/15 s (alternate frames at 15 Hz).
   A pause cannot supply a whole look or erase earlier credit. Cleared cells
   persist independently of mesh anchors, shutter decisions and preview geometry.
-- Revealed colour carries a 15% cool wash until a second good view. The camera
+- Revealed colour carries a 15% cool wash until a second good view. The wash is
+  mixed in display colour, so linear and plain targets look the same. The camera
   must move sideways relative to the first good ray by its squared range in metres
   divided by 48, bounded to 6–30 cm. Within 1.2 m, a 3 cm lean after a total
   second of good views also works. A step before colour appears skips the wash.
