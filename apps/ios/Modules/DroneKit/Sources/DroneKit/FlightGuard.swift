@@ -70,7 +70,7 @@ public struct FlightGuardCore: Sendable {
       clockOK && value >= 0 && value <= time && time - value <= age
     }
     let motion = fresh(t.receivedAt)
-      && (t.receivedAt > (lastMotion?.receivedAt ?? -.infinity) || t == lastMotion)
+      && (lastMotion == nil || t.newer(than: lastMotion!) || t == lastMotion)
     if motion {
       lastMotion = t
       if t.flight == .flying || t.flight == .landing { airborne = true }
@@ -84,7 +84,7 @@ public struct FlightGuardCore: Sendable {
     if command == .stop { landing = .stopped }
     if landing == nil {
       if command == .land { landing = .operatorLand }
-      else if t.flight == .landing || t.batteryCritical || t.landingReason != nil {
+      else if t.flight == .landing || t.landingDemanded || t.batteryCritical || t.landingReason != nil {
         landing = .aircraft
       } else if !fresh(appAt, 3) || time - appAt >= 3 { landing = .silent }
       else if !Self.eligible(profile) {
@@ -232,6 +232,13 @@ public struct FlightGuardCore: Sendable {
   }
 }
 
+private extension Telemetry {
+  func newer(than old: Self) -> Bool {
+    if let sourceOrder, let prior = old.sourceOrder { return sourceOrder > prior }
+    return receivedAt > old.receivedAt
+  }
+}
+
 private extension SIMD3 where Scalar == Double {
   var valid: Bool { max() < 1e6 && min() > -1e6 && x.isFinite && y.isFinite && z.isFinite }
   var length: Double { sqrt((self * self).sum()) }
@@ -276,7 +283,7 @@ public actor FlightGuard {
 
   public func observe(_ sample: Telemetry) {
     guard sample.receivedAt.isFinite, sample.receivedAt <= ProcessInfo.processInfo.systemUptime,
-      sample.receivedAt > telemetry.receivedAt else { return }
+      sample.newer(than: telemetry) || sample.landingDemanded else { return }
     telemetry = sample
   }
 

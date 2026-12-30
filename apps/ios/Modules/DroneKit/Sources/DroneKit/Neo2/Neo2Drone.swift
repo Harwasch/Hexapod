@@ -209,7 +209,7 @@ public actor Neo2Drone: Drone {
 
   private func process(_ bytes: Bytes, arrival: Double) async throws {
     for outer in decoder.ingest(bytes) {
-      let (responses, inner) = service.handle(outer, now: arrival)
+      let (responses, inner) = service.handle(outer, now: now)
       for reply in responses { try await send(reply) }
       guard let p = inner else { continue }
       if let request = commands[p.seq], p.replies(to: request.packet), arrival >= request.sent,
@@ -217,7 +217,7 @@ public actor Neo2Drone: Drone {
         commands[p.seq]?.response = status
       }
       if let sample = observations.receive(p, at: arrival) {
-        if sample.flight == .landing || sample.batteryCritical {
+        if sample.flight == .landing || sample.landingDemanded || sample.batteryCritical {
           landing = true
           input = StickInput()
         }
@@ -339,7 +339,7 @@ struct StickInput {
   func value(at now: Double, telemetry: Telemetry?, profile: DroneProfile, landing: Bool) -> Sticks {
     guard (0..<0.25).contains(now - time), !landing, FlightGuardCore.eligible(profile),
       let telemetry, (0...0.5).contains(now - telemetry.receivedAt), telemetry.flight == .flying,
-      telemetry.motorsOn == true, telemetry.landingReason == nil, !telemetry.batteryCritical,
+      telemetry.motorsOn == true, telemetry.landingReason == nil, !telemetry.landingDemanded, !telemetry.batteryCritical,
       let percent = telemetry.batteryPercent, (0...100).contains(percent), percent > 20,
       [sticks.forward, sticks.turn, sticks.up, sticks.right].allSatisfy({ (-1...1).contains($0) })
     else { return .neutral }

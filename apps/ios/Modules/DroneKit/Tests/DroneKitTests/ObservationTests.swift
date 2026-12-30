@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import DroneKit
 
-private func motion(_ body: Bytes) -> DUML {
-  DUML(from: 3, to: 14, seq: 9, flags: 0, set: 3, id: 67, body: body)
+private func motion(_ body: Bytes, _ seq: UInt16 = 9) -> DUML {
+  DUML(from: 3, to: 14, seq: seq, flags: 0, set: 3, id: 67, body: body)
 }
 
 @Test func telemetryNeedsIndependentFreshMotionAndPower() {
@@ -23,14 +23,14 @@ private func motion(_ body: Bytes) -> DUML {
   #expect(observations.fresh(2) == nil)
   fc[30] = 12
   fc[37] = 20
-  let second = observations.receive(motion(fc), at: 2.1)
+  let second = observations.receive(motion(fc, 10), at: 2.1)
   #expect(second?.batteryPercent == 13)
   #expect(second?.batteryCritical == true)
   #expect(second?.landingReason != nil)
   #expect(second?.flight == .landing)
   fc[32] = 0
   #expect(observations.receive(motion(fc), at: 1.9) == nil)
-  #expect(observations.receive(motion(fc), at: 6)?.batteryPercent == nil)
+  #expect(observations.receive(motion(fc, 11), at: 6)?.batteryPercent == nil)
   #expect(observations.latest?.flight == .unknown)
   _ = observations.receive(DUML(from: 7, to: 2, seq: 4, flags: 0, set: 36, id: 8,
     body: [0, 0, 1, 0, 2, 0, 1, 0, 10, 0]), at: 6)
@@ -80,4 +80,21 @@ private func motion(_ body: Bytes) -> DUML {
   #expect(input.value(at: 10, telemetry: sample, profile: testProfile, landing: true) == .neutral)
   sample.landingReason = "FC 20"
   #expect(input.value(at: 10, telemetry: sample, profile: testProfile, landing: false) == .neutral)
+}
+
+@Test func replayCannotRefreshOrReverseFlightEvidence() {
+  var obs = Observations()
+  var b = Bytes(repeating: 0, count: 85)
+  b[32] = 12
+  _ = obs.receive(motion(b, .max), at: 0)
+  b[32] = 0
+  #expect(obs.receive(motion(b, .max), at: 1) == nil)
+  #expect(obs.latest?.flight == .flying)
+  #expect(obs.fresh(1) == nil)
+  b[30] = 12
+  b[32] = 12
+  #expect(obs.receive(motion(b, 0), at: 0)?.landingDemanded == true)
+  b[30] = 6
+  #expect(obs.receive(motion(b, 1), at: 0.1)?.landingDemanded == true)
+  #expect(obs.latest?.sourceOrder == 3)
 }

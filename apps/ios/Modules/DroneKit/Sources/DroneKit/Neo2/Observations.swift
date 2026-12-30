@@ -1,6 +1,6 @@
 import Foundation
 
-/// Only motion reports produce samples. An unrelated push must never refresh a stale flight state.
+/// DUML sequence controls source order. Receipt time controls age, even after SWUDP gap repair.
 struct Observations {
   private var battery: Double?
   private var batteryTime = -Double.infinity
@@ -11,7 +11,16 @@ struct Observations {
   func movieMode(_ now: Double) -> Bool { mode == 1 && (0...1).contains(now - cameraTime) }
   private var pitchTime = -Double.infinity
   private var pitch: Double?
-  private var lastMotion = -Double.infinity
+  private var sequences: [UInt8: UInt16] = [:]
+  private var demanded = false
+  private var order: UInt64
+  init(order: UInt64 = 0) { self.order = order }
+
+  private mutating func admit(_ p: DUML) -> Bool {
+    if let last = sequences[p.id], !(1..<0x8000).contains(p.seq &- last) { return false }
+    sequences[p.id] = p.seq
+    return true
+  }
   private(set) var ring: Data?
   private(set) var latest: Telemetry?
 
@@ -20,7 +29,7 @@ struct Observations {
     let b = p.body
     switch (p.from, p.set, p.id) {
     case (3, 3, 0x55):
-      guard [2, 14].contains(p.to), now >= batteryTime, b.count == 10 else { return nil }
+      guard [2, 14].contains(p.to), b.count == 10, admit(p) else { return nil }
       batteryTime = now
       battery = b[8] <= 100 ? Double(b[8]) : nil
       critical = b[0] & 0x28 != 0
@@ -38,8 +47,17 @@ struct Observations {
       guard (10...728).contains(b.count), b.count == 8 + 2 * Int(b.word(6)) else { return nil }
       ring = Data(b) // Archive raw units only. Never populate Telemetry.proximity from this.
     case (3, 3, 0x43):
-      guard [2, 14, 0xaa].contains(p.to), b.count == 85, now > lastMotion else { return nil }
-      lastMotion = now
+      guard [2, 14, 0xaa].contains(p.to), b.count == 85 else { return nil }
+      let requiresLanding = b[30] & 127 == 12 && b[32] & 8 != 0
+      demanded = demanded || requiresLanding
+      guard admit(p) else {
+        // A conflict may revoke authority but never refresh height, velocity or ground evidence.
+        guard requiresLanding else { return nil }
+        latest?.landingDemanded = true
+        latest?.flight = .landing
+        return latest
+      }
+      order += 1
       let flags = b[32] & 14
       let motors = flags & 8 != 0
       let height = b.signed(16) / 10
@@ -66,7 +84,7 @@ struct Observations {
         height: height, velocity: velocity, attitude: angles,
         gimbalPitch: (0...0.5).contains(now - pitchTime) ? pitch : nil,
         recording: (0...1).contains(now - cameraTime) ? recording : nil,
-        landingReason: flight == .landing ? "FC \(b[37])" : nil)
+        landingReason: flight == .landing ? "FC \(b[37])" : nil, sourceOrder: order, landingDemanded: demanded)
       latest = sample
       return sample
     default: break
