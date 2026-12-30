@@ -587,7 +587,47 @@ canvas.onwheel = (e) => {
 };
 canvas.onkeydown = (e) => {
   if (activeCam >= 0) return;
+  if (
+    pro() &&
+    pointKeys() &&
+    ["ArrowUp", "ArrowRight", "ArrowDown", "ArrowLeft", "Enter", " "].includes(e.key)
+  ) {
+    e.preventDefault();
+    const p = crosshair(),
+      n = e.shiftKey ? 1 : 12;
+    p.x = clamp(
+      p.x + n * (Number(e.key === "ArrowRight") - Number(e.key === "ArrowLeft")),
+      10,
+      viewWidth() - 10,
+    );
+    p.y = clamp(
+      p.y + n * (Number(e.key === "ArrowDown") - Number(e.key === "ArrowUp")),
+      10,
+      $(".overlay").offsetHeight - 8,
+    );
+    if (e.key === "Enter" || e.key === " ") {
+      if (section === "Measure") measureAt(p);
+      else putTarget(p);
+    }
+    invalidate();
+    return;
+  }
+  if (simMesh && selected && pro() && ["r", "h"].includes(e.key.toLowerCase())) {
+    gesture++;
+    if (e.key.toLowerCase() === "h") releaseAction("hide-object");
+    else {
+      editObject("turn", (turns[selected.name] ?? 0) + (e.shiftKey ? -15 : 15));
+      panel();
+    }
+    return;
+  }
   if (simMesh && editByKey(e)) return;
+  if (e.key === "+" || e.key === "-") {
+    orbit.zoom = clamp(orbit.zoom * (e.key === "+" ? 1.1 : 1 / 1.1), 0.6, 2.7);
+    moved();
+    invalidate();
+    return;
+  }
   if (!e.key.startsWith("Arrow")) return;
   e.preventDefault();
   if (capturing) {
@@ -878,7 +918,7 @@ let kindFilter = -1,
   camFilter = -1;
 const visible = (name) => !muted.has(name);
 function marks() {
-  return [...(isLive() ? events : []), ...scanMarks()]
+  return [...(isLive() ? events.filter((m) => feeds[m.cam]) : []), ...scanMarks()]
     .filter(
       (m) =>
         m.t <= endTime() &&
@@ -1195,7 +1235,9 @@ function openCamera(i) {
     );
     $(".enlarged").focus({ preventScroll: true });
   } else if (previous >= 0) {
-    document.querySelectorAll(".feed")[previous]?.focus({ preventScroll: true });
+    (pro() ? $("[data-act=enlarge]") : document.querySelectorAll(".feed")[previous])?.focus({
+      preventScroll: true,
+    });
   }
   invalidate();
 }
@@ -1957,12 +1999,16 @@ dialog.onsubmit = (e) => {
 function act(a) {
   if (!a) return;
   control(a);
+  if (a === "toggle-keep") {
+    current.keep = !current.keep;
+    panel();
+  }
   if (a === "scan") {
     if (phone.matches) startScan();
     else qrSheet();
   }
   if (a === "again" || a === "use-camera") startScan();
-  if (a === "simulate" && !simulation) simulate();
+  if (a === "simulate" && !simulation && !document.body.classList.contains("building")) simulate();
   if (a === "undo") undoMove();
   if (a === "save") saveSim();
   if (a === "build-model") buildModel();
@@ -2037,6 +2083,7 @@ function act(a) {
     updateTime();
   }
   if (a === "live") {
+    pause();
     if (simulation) restorePlace();
     scrub = 1;
     expanded = false;
@@ -2067,7 +2114,34 @@ function act(a) {
     if (section === "Events") panel();
   }
   if (a === "add-camera" && room?.userData.photo) startScan();
-  else if (a === "add-camera") form("Camera", "Add", "camera", "Window");
+  else if (a === "add-camera" && pro()) deviceOptions();
+  else if (a === "add-camera" || a === "local-camera") form("Camera", "Add", "camera", "Window");
+  if (a === "pair-phone" || a === "pair-tapo") pairDevice(a === "pair-phone");
+  if (a === "unpair") {
+    current.paired = false;
+    deviceOptions();
+  }
+  if (a === "pair-approve") {
+    current.paired = true;
+    form("Camera", "Add", "camera", "Bridge");
+  }
+  if (a === "pair-deny") deviceOptions();
+  if (a === "copy-local") copySample();
+  if (a === "remove-account")
+    sheet(
+      "Delete account",
+      line("Simulated", "h@example.com") + button("delete-sample", "Delete", "", "primary full"),
+    );
+  if (a === "delete-sample") {
+    const sample = places;
+    places = [];
+    dialog.close();
+    showPlaces();
+    toast("Deleted", () => {
+      places = sample;
+      showPlaces();
+    });
+  }
 }
 document.addEventListener("click", (e) => {
   const el = e.target.closest("button");
@@ -2091,6 +2165,17 @@ document.addEventListener("keydown", (e) => {
     !e.target.matches("input,select,textarea")
   ) {
     const k = e.key.toUpperCase();
+    if (
+      e.key === " " &&
+      !e.defaultPrevented &&
+      !simulation &&
+      activeCam < 0 &&
+      !e.target.closest("button")
+    ) {
+      e.preventDefault();
+      play();
+      return;
+    }
     if (k === "E" && activeCam < 0) {
       e.preventDefault();
       toggleExpert(!expert);
@@ -2104,7 +2189,39 @@ document.addEventListener("keydown", (e) => {
       }
     }
   }
+  if (
+    !dialog.open &&
+    (e.ctrlKey || e.metaKey) &&
+    e.key.toLowerCase() === "z" &&
+    !e.target.matches("input,textarea")
+  ) {
+    if (simulation || pro()) {
+      e.preventDefault();
+      if (simulation) undoMove();
+      else if (section === "Measure") {
+        options.points.pop();
+        invalidate();
+      } else selectedAction("undo-pose");
+    }
+  }
   if (e.key === "Escape" && !dialog.open) {
+    if (pro() && options.full) {
+      setSheet(false);
+      focusForKeys(".sheet-size");
+      return;
+    }
+    if (pro() && options.picking >= 0) {
+      options.picking = -1;
+      panel();
+      focusForKeys('[data-act="fold-Robot"]');
+      return;
+    }
+    if (pro() && section && (!simulation || section !== "Simulate") && !expanded) {
+      const last = section;
+      activate("");
+      focusForKeys('[data-act="fold-' + last + '"]');
+      return;
+    }
     if (simulation && selected) cancelDrag();
     else if (simulation) {
       exitSimulation();
@@ -2295,6 +2412,8 @@ function route() {
   capturing = false;
   recording = 0;
   clearInterval(buildTimer);
+  pause();
+  peek = null;
   const name = location.hash.slice(1) || "places";
   expert =
     ["expert", "expert-simulate", "compare", "measure"].includes(name) ||
@@ -2482,6 +2601,8 @@ function dissolve() {
   layer.addEventListener("animationend", () => layer.remove());
 }
 function startBuild() {
+  if (simulation) resetSimulation();
+  pause();
   clearInterval(buildTimer);
   setHash("building");
   capturing = false;
@@ -2752,7 +2873,10 @@ function pickItem(e) {
 function selectGroup(name) {
   selected = objectGroup(name);
   if (pro()) {
-    activate("Simulate");
+    if (keyboard && document.activeElement === canvas) {
+      section = "Simulate";
+      panel();
+    } else activate("Simulate");
   }
   const size = selected.box.getSize(new T.Vector3());
   selection.scale.set(size.x * 0.61 + 0.1, size.y * 0.61 + 0.1, 1);
@@ -2792,7 +2916,9 @@ function editByKey(e) {
   }
   return true;
 }
+canvas.onfocus = invalidate;
 canvas.onblur = () => {
+  invalidate();
   if (drag?.keyboard) {
     finishDrag();
     selected = null;
@@ -3036,6 +3162,37 @@ function placeMenu() {
       "</footer>",
   );
 }
+// Service-bound choices are local examples. No pairing secret or command is generated.
+function deviceOptions() {
+  sheet(
+    "Camera",
+    row("local-camera", "Camera") +
+      row("pair-phone", "Phone") +
+      row(current.paired ? "unpair" : "pair-tapo", current.paired ? "Revoke Tapo" : "Pair Tapo"),
+  );
+}
+function pairDevice(phone) {
+  const action = phone ? "pair-phone" : "pair-tapo";
+  const sample = "Demo " + (options.serial = (options.serial ?? 0) + 1);
+  const link = location.href.split("#")[0] + "#scan";
+  sheet(
+    "Simulated",
+    (phone ? qrCode(link) : "") +
+      line(escapeText(current.name), '<output id="sample-text">' + sample + "</output>") +
+      button("copy-local", "Copy") +
+      button(action, "New code") +
+      row("pair-approve", "Approve") +
+      row("pair-deny", "Deny"),
+  );
+}
+async function copySample() {
+  try {
+    await navigator.clipboard.writeText($("#sample-text").textContent);
+    $("[data-act=copy-local]").textContent = "Copied";
+  } catch {
+    window.getSelection().selectAllChildren($("#sample-text"));
+  }
+}
 function account() {
   sheet(
     "Account",
@@ -3103,7 +3260,7 @@ function menuAction(a) {
       sheet("Storage", '<p>4.2 / 10 GB</p><div class="meter"><i style="width:42%"></i></div>');
       break;
     case "email":
-      sheet("Email", "<p>h@example.com</p>");
+      sheet("Email", "<p>h@example.com</p>" + row("remove-account", "Delete account", "trash", ""));
       break;
     case "signout":
       sheet("Sign out", button("signin", "Sign in", "", "primary full"));
@@ -3158,7 +3315,17 @@ function menuAction(a) {
         date = list.splice(scanIndex, 1)[0],
         index = scanIndex;
       dialog.close();
-      toast("Deleted", () => list.splice(index, 0, date));
+      const refresh = () => {
+        if (!gallery) {
+          updateTime();
+          panel();
+        }
+      };
+      refresh();
+      toast("Deleted", () => {
+        list.splice(index, 0, date);
+        refresh();
+      });
       break;
     }
     case "rename":
@@ -3209,7 +3376,16 @@ function menuAction(a) {
       p.scans = [];
       places.push(p);
     }
-    scans(p).unshift(scans(current).splice(scanIndex, 1)[0]);
+    const index = scanIndex,
+      source = scans(current),
+      dest = scans(p),
+      date = source.splice(index, 1)[0];
+    dest.unshift(date);
+    gesture++;
+    rememberPose(() => {
+      source.splice(index, 0, date);
+      dest.splice(dest.indexOf(date), 1);
+    });
     dialog.close();
     toast("Moved");
     if (gallery) showPlaces();
@@ -3284,6 +3460,7 @@ const prefs = () => ({
   picking: -1,
   agent: true,
   host: 0,
+  setup: 0,
   agentType: 0,
   style: 0,
   hiddenCamera: 0,
@@ -3471,14 +3648,19 @@ function activate(name) {
     expanded = false;
     updateTime();
   }
-  if (name === "Camera") options.savedMount = current.calibration?.[options.camera];
+  if (name !== "Robot") options.picking = -1;
+  if (name === "Camera" && section !== "Camera")
+    options.savedMount = current.calibration?.[options.camera];
   section = name;
   if (!simulation && name !== "Time") options.compare = false;
   panel();
   const el = $(".fold[aria-expanded=true]");
   if (el) {
     el.closest(".group").scrollIntoView({ block: phone.matches ? "start" : "nearest" });
-    if (keyboard) el.focus({ preventScroll: true });
+    if (keyboard) {
+      if (name === "Measure") canvas.focus({ preventScroll: true });
+      else el.focus({ preventScroll: true });
+    }
   }
 }
 function setSheet(full) {
@@ -3595,6 +3777,11 @@ function panel() {
       }
       return;
     }
+    if (key === "job" || key === "cargo") {
+      options.done = false;
+      options.miss = null;
+      options.driving = false;
+    }
     if (key === "camera") {
       selectCamera(n);
       return;
@@ -3706,6 +3893,7 @@ function control(a) {
     options.points = [];
     panel();
   }
+  if (a.startsWith("measure-")) focusForKeys("#world");
   if (a === "clear-points") options.points = [];
   if (a === "remove-point") options.points.pop();
   if (a.startsWith("event-")) {
@@ -3821,6 +4009,11 @@ function measureAt(e) {
   options.points.push(point.clone());
   invalidate();
 }
+const pointKeys = () => section === "Measure" || (section === "Robot" && options.picking >= 0);
+function crosshair() {
+  const { x, y } = stage();
+  return (options.reticle ??= { x, y });
+}
 function annotations() {
   const svg = $("#annotations");
   if (!svg || !pro()) return;
@@ -3887,6 +4080,10 @@ function annotations() {
       $("#result").textContent = result || "—";
       $("#count").textContent = pts.length;
     }
+  }
+  if (pointKeys() && document.activeElement === canvas && keyboard) {
+    const { x, y } = crosshair();
+    html += '<path d="M' + x + " " + (y - 10) + 'v20m-10 -10h20"/>';
   }
   if (svg.innerHTML !== html) svg.innerHTML = html;
 }
@@ -3964,7 +4161,7 @@ function placed(model) {
       p.y + Math.sin(yaw) * Math.cos(tilt),
       p.z + Math.sin(tilt),
     ];
-    return { eye, target, point: new T.Vector3(...eye), lens: p.lens };
+    return { eye, target, point: new T.Vector3(...eye), lens: p.lens, side: cam.side };
   });
 }
 function changedPose() {
@@ -3984,6 +4181,11 @@ function editPose(map, id, initial, key, value) {
   if ((before ?? initial)[key] === value) return;
   rememberPose(() => (map[id] = before));
   map[id] = { ...(before ?? initial), [key]: value };
+  if (key === "fps" && $("#bitrate"))
+    $("#bitrate").textContent =
+      (((connected(id, cursor()) ? [2.4, 1, 2.4, 4.8][options.quality] : 0) * value) / 24).toFixed(
+        2,
+      ) + " Mbit/s";
   changedPose();
 }
 function poseRows(map, id, initial, spec) {
@@ -4029,7 +4231,7 @@ function cameraTool() {
       "Stream",
       choose("quality", "Stream", ["Auto", "Low", "Medium", "High"], options.quality),
     ) +
-    line("Rate", (online ? rate : 0).toFixed(2) + " Mbit/s") +
+    line("Rate", '<output id="bitrate">' + (online ? rate : 0).toFixed(2) + " Mbit/s</output>") +
     poseRows((current.calibration ??= {}), i, initial, [
       ["x", "Position X", -1, 6],
       ["y", "Position Y", -1, 6],
@@ -4157,6 +4359,12 @@ function improveTool() {
   return (
     line("Method", choose("method", "Method", ["Mesh", "Texture", "Model"], n)) +
     line("Area", choose("area", "Area", ["Whole place", "1 m", "2 m", "4 m"], options.area)) +
+    line(
+      "Keep improving",
+      '<button data-act="toggle-keep" role="switch" aria-checked="' +
+        !!current.keep +
+        '" aria-label="Keep improving"><i></i></button>',
+    ) +
     line("Price", "$" + Math.ceil([3, 9, 15][n] * factor)) +
     line("Time", Math.ceil([5, 20, 30][n] * factor) + " min") +
     line("", button("order", "Improve"))
@@ -4165,7 +4373,7 @@ function improveTool() {
 function exportTool() {
   if (room?.userData.photo) return button("scan", "Scan");
   return (
-    line("Source", dateAt(cursor())) +
+    line("Source", dateAt(chosenScan()?.t ?? cursor())) +
     line(
       "Format",
       button("file-glb", "GLB") + button("file-usdz", "USDZ") + button("file-ply", "PLY"),
@@ -4177,7 +4385,7 @@ function selectedAction(a) {
     openCamera(options.camera);
     return;
   }
-  if (a === "undo-pose") {
+  if (a === "undo-pose" && current.history?.length) {
     current.history?.pop()?.undo();
     changedPose();
     updateTime();
@@ -4475,6 +4683,12 @@ function modelTool() {
     (o.agent
       ? line("Run on", choose("host", "Run on", ["Computer", "Cloud"], o.host)) +
         line("Agent", choose("agentType", "Agent", ["Claude Code", "Codex"], o.agentType)) +
+        (o.host
+          ? ""
+          : line(
+              "Setup",
+              choose("setup", "Setup", ["Kit", "MCP"], o.setup) + button("config", "Open"),
+            )) +
         line(
           "Simulated",
           button("agent-job", o.jobActive ? "Stop" : o.started ? "Continue" : "Agree and start"),
@@ -4566,6 +4780,18 @@ function releaseAction(a) {
     drawing().score = n;
     panel();
   }
+  if (a === "config")
+    sheet(
+      "Simulated",
+      line(
+        "Setup",
+        '<output id="sample-text">' +
+          (o.agentType ? "Codex" : "Claude Code") +
+          " · " +
+          (o.setup ? "MCP" : "Kit") +
+          "</output>",
+      ) + button("copy-local", "Copy", "", "full"),
+    );
   if (a === "agent-job") {
     o.jobActive = !o.jobActive;
     o.started = true;

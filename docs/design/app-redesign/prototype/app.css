@@ -2612,3 +2612,19 @@ body {
 .advanced .expert.full {
   background: rgb(23 25 25 / 98%);
 }
+/* End a half sheet on a whole parameter row when it opens at a section. */
+@media (max-width: 699px) and (min-height: 710px) and (orientation: portrait) {
+  .advanced:not(.sim):has(.dock:not(.open)):has(
+      .fold[aria-expanded="true"]:not([data-act="fold-View"])
+    ) {
+    --half: calc(50px + round(nearest, calc((100% - var(--edge)) * 0.42 - 50px), 44px));
+  }
+}
+@media (max-width: 699px) and (max-height: 709px) and (orientation: portrait) {
+  .advanced:has(.dock.open) .expert {
+    display: none;
+  }
+  .advanced:has(.dock.open) .overlay {
+    bottom: var(--edge);
+  }
+}
