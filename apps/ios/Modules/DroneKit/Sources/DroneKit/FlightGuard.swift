@@ -15,6 +15,7 @@ public struct FlightGuardCore: Sendable {
     public fileprivate(set) var action: Action = .none
     public fileprivate(set) var gimbalPitch: Double?
     public fileprivate(set) var landing = false
+    public fileprivate(set) var needsHelp = false
     public var landed: Bool { reason == .landed && !landing }
   }
 
@@ -56,7 +57,9 @@ public struct FlightGuardCore: Sendable {
   private var lastLand = -Double.infinity
   private var stalledSince: Double?
   private var height: Double?
-  private var repeats = 0
+  private var accepted: Double?
+  private var previousEvidence = -Double.infinity
+  private var progress: Double?
 
   public init(profile: DroneProfile, outdoors: Bool = false) {
     self.profile = profile
@@ -100,6 +103,17 @@ public struct FlightGuardCore: Sendable {
         lockSample = pose
       } else { lockStart = nil; lockSample = nil }
     }
+    let tracked = fresh(pose.time) && fresh(pictureAt) && pose.time <= pictureAt
+      && pictureAt >= lastPicture && pose.usableLock && pose.body.map { plausible(pose, $0.position) } == true
+    let margin = 0.08 + 2 * pose.error
+    let footprint = SIMD3(repeating: profile.halfExtents.length + margin)
+    func safeShaft(_ p: SIMD3<Double>) -> Bool {
+      guard tracked, p.valid, footprint.valid,
+        case let .clear(y, seen) = space.landingShaft(at: p, halfExtents: footprint)
+      else { return false }
+      return fresh(seen) && y.isFinite && y <= p.y && y >= p.y - 100
+    }
+    let clear = pose.body.map { safeShaft($0.position) } == true
     if command == .stop { landing = .stopped }
     if landing == nil {
       if command == .land { landing = .operatorLand }
@@ -114,7 +128,8 @@ public struct FlightGuardCore: Sendable {
       } else if let start, !airborne && time - start >= 8 { landing = .takeOffTimeout }
     }
     if landing != nil {
-      return descend(time, t, down: down, canPush: flying || (motion && t.flight == .landing && t.motorsOn == true))
+      let protected = motion && t.flight == .landing && t.motorsOn == true
+      return descend(time, t, down: down, canPush: flying || protected, clear: clear)
     }
     if down && (airborne || command != .takeOff) {
       if airborne { landing = .landed }
@@ -261,27 +276,38 @@ public struct FlightGuardCore: Sendable {
     return dt > 0 && angle <= rate * min(dt, 0.5) + 0.05 && (previous.position - position).length <= 2 * min(dt, 0.5) + old.error + pose.error + 0.05
   }
 
-  private mutating func descend(_ now: Double, _ t: Telemetry, down: Bool, canPush: Bool) -> Decision {
+  /// Only a successful response to our ordinary LAND can begin stall evidence.
+  public mutating func landAccepted(at time: Double) {
+    guard landing != nil, lastLand.isFinite, time.isFinite, time >= lastLand else { return }
+    accepted = accepted ?? time
+  }
+
+  private mutating func descend(_ now: Double, _ t: Telemetry, down: Bool, canPush: Bool,
+    clear: Bool = false) -> Decision
+  {
     if down { return Decision(reason: .landed) }
     var decision = Decision(reason: landing ?? .stale, landing: true)
-    // Acknowledgements and mode changes don't prove descent. Require fresh evidence of a stall
-    // before escalating. Loss of telemetry continues ordinary LAND only.
+    let stationary = canPush && t.velocity?.valid == true && (t.velocity?.length ?? .infinity) <= 0.03
     if canPush, let h = t.height, h.isFinite {
-      if height == nil || h <= (height ?? h) - 0.05 {
-        stalledSince = now
+      if height == nil || h <= (height ?? h) - 0.05 || (t.velocity?.y ?? 0) < -0.03 {
+        progress = now
         height = h
-        repeats = 0
+        stalledSince = nil
       }
+      if stationary, let accepted, t.receivedAt >= accepted {
+        if !(0...0.5).contains(t.receivedAt - previousEvidence) { stalledSince = nil }
+        stalledSince = stalledSince ?? t.receivedAt
+        previousEvidence = t.receivedAt
+      } else { stalledSince = nil }
     } else {
       height = nil
       stalledSince = nil
     }
-    // Let an observed descent continue. Redeliver after a second without progress,
-    // including when motion evidence disappears altogether.
-    if now - lastLand >= 1 && (lastLand == -.infinity || now - (stalledSince ?? lastLand) >= 1) {
-      decision.action = repeats >= 2 && now - (stalledSince ?? now) >= 2.5 ? .forceLand : .land
+    let stalled = t.receivedAt - (stalledSince ?? t.receivedAt) >= 3
+    decision.needsHelp = !clear || (now - (accepted ?? lastLand) >= 3 && !stalled)
+    if now - lastLand >= 1 && (lastLand == -.infinity || now - (progress ?? lastLand) >= 1) {
+      decision.action = stalled && stationary && clear && Self.eligible(profile) ? .forceLand : .land
       lastLand = now
-      repeats += 1
     }
     return decision
   }
@@ -474,7 +500,10 @@ public actor FlightGuard {
       Task {
         do {
           if result.action == .forceLand { try await drone.forceLand() }
-          else { try await drone.land() }
+          else {
+            try await drone.land()
+            core.landAccepted(at: ProcessInfo.processInfo.systemUptime)
+          }
         } catch { failure = error as? DroneFailure ?? .notConnected }
       }
     }

@@ -4,6 +4,11 @@ import Testing
 struct Corridor: FreeSpace {
   var distance: Double = 10
   var ceiling: Double? = 10
+  var seen = 0.0
+  var shaft: LandingShaft?
+  func landingShaft(at p: SIMD3<Double>, halfExtents: SIMD3<Double>) -> LandingShaft {
+    shaft ?? (distance > 0 ? .clear(surfaceHeight: -1, seenAt: seen) : .blocked)
+  }
   func freeTravel(from: SIMD3<Double>, along: SIMD3<Double>, halfExtents: SIMD3<Double>,
     limit: Double) -> Double
   {
@@ -45,6 +50,7 @@ struct Fixture {
   {
     telemetry.receivedAt = (motion ?? now) + offset
     pose.time = (at ?? now) + offset
+    space.seen = pose.time
     return core.step(now: now + offset, wish: wish, pose: pose, telemetry: telemetry,
       pictureAt: (picture ?? now) + offset, space: space, appAt: (app ?? now) + offset,
       command: command, returnSeconds: budget)
@@ -82,7 +88,7 @@ struct Fixture {
   f.telemetry.batteryCritical = false
   #expect(f.step(1).action == .land)
   #expect(f.step(2).action == .land)
-  #expect(f.step(3).action == .forceLand)
+  #expect(f.step(3).action == .land)
   #expect(f.step(4, motion: 2).action == .land)
   f.telemetry.flight = .grounded
   f.telemetry.motorsOn = nil
@@ -343,4 +349,25 @@ struct Fixture {
   #expect(f.step(0.2).sticks == .neutral)
   f.pose.velocity = .zero
   #expect(f.step(0.3).sticks.forward > 0)
+}
+
+@Test func overrideRequiresAckContinuousStallAndCurrentSupport() {
+  for scenario in 0...5 {
+    var f = Fixture()
+    f.prime()
+    #expect(f.step(0, .stop).action == .land)
+    if scenario != 0 { f.core.landAccepted(at: 1.01) }
+    var pushed = false
+    for i in 1...20 {
+      if scenario == 1 { f.space.shaft = .unknown }
+      if scenario == 2 { f.space.shaft = .clear(surfaceHeight: -1, seenAt: 0) }
+      if scenario == 3 && i == 10 { continue }
+      if scenario == 4 { f.telemetry.velocity = SIMD3(0, -0.1, 0) }
+      if scenario == 3 && i == 11 { continue }
+      let d = f.step(Double(i) / 4)
+      if d.action == .forceLand { pushed = true }
+      #expect(d.sticks == .neutral)
+    }
+    #expect(pushed == (scenario == 5))
+  }
 }
