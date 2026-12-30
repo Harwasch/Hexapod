@@ -459,7 +459,8 @@ public actor FlightGuard {
     }
     telemetry.batteryCritical = critical
     telemetry.landingDemanded = demanded
-    if !running && (sample.motorsOn == true || sample.flight == .flying || sample.flight == .landing) {
+    if !running && (sample.motorsOn == true || sample.flight == .flying || sample.flight == .landing
+      || (sample.landingDemanded && decision?.landed != true)) {
       let result = decide(.none)
       supervise()
       Task { await apply(result) }

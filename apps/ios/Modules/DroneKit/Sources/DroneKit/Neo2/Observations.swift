@@ -14,7 +14,7 @@ struct Observations {
   private var sequences: [UInt8: UInt16] = [:]
   private var demanded = false
   private var confirmation: Double?
-  private var order: UInt64
+  private(set) var order: UInt64
   init(order: UInt64 = 0) { self.order = order }
 
   private mutating func admit(_ p: DUML) -> Bool {

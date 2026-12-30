@@ -92,14 +92,15 @@ public actor Neo2Drone: Drone, MotionRevoking {
     connection = UUID()
     wire = SWUDP()
     service = Service(identity: identity, expectedPeer: unresolved)
-    observations = Observations(order: observations.latest?.sourceOrder ?? 0)
+    observations = Observations(order: observations.order)
     touchdown = Touchdown()
     decoder = DUMLStream()
     video = HEVC()
     ready = false
     landing = recovering
     landAccepted = false
-    lifted = recovering
+    lifted = false
+    takeOffAt = recovering ? now : nil
     started = nil
     input = StickInput()
     nextSticks = 0
@@ -179,7 +180,8 @@ public actor Neo2Drone: Drone, MotionRevoking {
   private var nextAck = 0.0
 
   private func tick(_ time: Double) async throws {
-    if ready && !service.ready(time) {
+    if ready && (!service.ready(time) || (unresolved != nil
+      && time - (observations.latest?.receivedAt ?? started ?? time) > 2)) {
       ready = false
       input = StickInput()
       throw DroneFailure.notConnected
@@ -254,7 +256,8 @@ public actor Neo2Drone: Drone, MotionRevoking {
           landing = true
           input = StickInput()
         }
-        if touchdown.observe(sample), unresolved != nil, lifted || now - (takeOffAt ?? now) >= 8 {
+        if touchdown.observe(sample), unresolved != nil, (0...0.5).contains(now - sample.receivedAt),
+          lifted || now - (takeOffAt ?? now) >= 8 {
           try journal.clear()
           unresolved = nil
         }

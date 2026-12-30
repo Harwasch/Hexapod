@@ -129,3 +129,12 @@ private func motion(_ body: Bytes, _ seq: UInt16 = 9) -> DUML {
   #expect(obs.fresh(2) == nil)
   #expect(DUML.action(.confirmLanding, 1).body == [0x1e])
 }
+
+@Test func emptyReconnectCannotRollBackSourceOrder() {
+  var obs = Observations()
+  let report = motion(Bytes(repeating: 0, count: 85))
+  #expect(obs.receive(report, at: 1)?.sourceOrder == 1)
+  obs = Observations(order: obs.order)
+  obs = Observations(order: obs.order)
+  #expect(obs.receive(report, at: 3)?.sourceOrder == 2)
+}
