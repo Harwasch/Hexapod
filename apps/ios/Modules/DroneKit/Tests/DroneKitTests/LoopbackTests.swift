@@ -43,6 +43,10 @@ private actor Socket: Neo2BLE, Neo2UDP {
 
   func write(_ message: Data) throws { try send(message) }
 
+  func send(_ data: Data, submission: Neo2Submission) throws {
+    try submission.submit { try send(data) }
+  }
+
   func send(_ data: Data) throws {
     let n = data.withUnsafeBytes { Glibc.send(fd, $0.baseAddress, $0.count, 0) }
     if n != data.count { throw DroneFailure.notConnected }

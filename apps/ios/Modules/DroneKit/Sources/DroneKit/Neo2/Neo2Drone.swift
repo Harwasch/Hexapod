@@ -2,7 +2,9 @@ import Foundation
 
 /// A single connection owner. The public initializer is always bench locked. Even direct calls
 /// through the Drone protocol cannot arm this uncalibrated model or send a movement command.
-public actor Neo2Drone: Drone {
+public actor Neo2Drone: Drone, MotionRevoking {
+  private let gate = SendGate()
+  nonisolated func revokeMotion() { gate.revoke(stop: true) }
   public nonisolated let profile: DroneProfile
   private let ble: any Neo2BLE
   private let udp: any Neo2UDP
@@ -67,6 +69,7 @@ public actor Neo2Drone: Drone {
       return AsyncStream { $0.yield(.link(.lost("Already connected"))); $0.finish() }
     }
     let (stream, output) = AsyncStream.makeStream(of: DroneEvent.self, bufferingPolicy: .bufferingNewest(2))
+    gate.reset()
     events = output
     connection = UUID()
     wire = SWUDP()
@@ -141,7 +144,7 @@ public actor Neo2Drone: Drone {
           if wire.flags == nil {
             if time >= nextSyn {
               nextSyn = time + 0.25
-              try await udp.send(Data(wire.syn))
+              try await gate.ticket(until: now + 0.65).send(Data(wire.syn), via: udp)
             }
           } else {
             try await tick(time)
@@ -170,21 +173,23 @@ public actor Neo2Drone: Drone {
       if sample?.flight != .landing && sample?.flight != .grounded && (lifted || sample?.motorsOn == true) {
         let value = input.value(at: time, telemetry: sample, profile: profile, landing: landing)
         let packet = DUML.sticks(value, numbers.next())
-        try await send(service.wrap(packet))
+        let expiry = value == .neutral ? time + 0.05 : min(time + 0.05, input.time + 0.25)
+        do { try await send(service.wrap(packet), moving: value != .neutral, expiry: expiry) }
+        catch DroneFailure.timedOut { /* Discard an expired or revoked tick. */ }
       }
     }
     for message in service.tick(time) { try await send(message) }
     if time >= nextAck {
       nextAck = time + 0.02
-      try await udp.send(Data(wire.qos()))
+      try await gate.ticket(until: now + 0.65).send(Data(wire.qos()), via: udp)
     }
   }
 
-  private func send(_ packet: DUML) async throws {
+  private func send(_ packet: DUML, moving: Bool = false, expiry: Double? = nil) async throws {
     try Task.checkCancellation()
     let bytes = wire.qos(packet.encode())
     guard !bytes.isEmpty else { throw DroneFailure.unsupported }
-    try await udp.send(Data(bytes))
+    try await gate.ticket(until: expiry ?? now + 0.65, moving: moving).send(Data(bytes), via: udp)
   }
 
   private func receive(_ bytes: Bytes, at time: Double) async throws {
@@ -222,6 +227,7 @@ public actor Neo2Drone: Drone {
       }
       if let sample = observations.receive(p, at: arrival) {
         if sample.flight == .landing || sample.landingDemanded || sample.batteryCritical {
+          revokeMotion()
           landing = true
           input = StickInput()
         }
@@ -240,7 +246,8 @@ public actor Neo2Drone: Drone {
     let sent = now
     commands[packet.seq] = Pending(packet: packet, sent: sent)
     defer { if connection == id { commands[packet.seq] = nil } }
-    try await send(service.wrap(packet))
+    let launch = packet.set == 3 && packet.id == 42 && packet.body == [1]
+    try await send(service.wrap(packet), moving: launch, expiry: sent + (launch ? 0.2 : 0.25))
     while now - sent < 0.65 {
       guard connection == id else { throw DroneFailure.notConnected }
       if let result = commands[packet.seq]?.response {
@@ -265,6 +272,7 @@ public actor Neo2Drone: Drone {
   }
 
   public func land() async throws {
+    revokeMotion()
     landing = true
     input = StickInput()
     try await request(.action(.land, numbers.next()))
@@ -286,6 +294,7 @@ public actor Neo2Drone: Drone {
   }
 
   public func setSticks(_ value: Sticks) {
+    if value == .neutral { gate.revoke(stop: false) }
     input = StickInput(sticks: value, time: now)
   }
 
@@ -329,6 +338,8 @@ public actor Neo2Drone: Drone {
   }
 
   private func close() async {
+    gate.reset()
+    revokeMotion()
     connection = UUID()
     reader?.cancel()
     timer?.cancel()

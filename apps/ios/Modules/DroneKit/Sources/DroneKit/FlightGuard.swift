@@ -509,6 +509,7 @@ public actor FlightGuard {
   }
 
   private func interrupt(_ command: FlightGuardCore.OperatorCommand) async {
+    if command == .stop || command == .landHere { (drone as? any MotionRevoking)?.revokeMotion() }
     let result = decide(command)
     if !result.landed { supervise() }
     await apply(result)
