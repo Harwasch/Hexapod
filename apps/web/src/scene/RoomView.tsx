@@ -35,7 +35,6 @@ import { useRoomTools } from "./useRoomTools";
 import { RoomMenu } from "./RoomMenu";
 import { committed } from "./layers/agent";
 import { useRoomFraming } from "./useRoomFraming";
-import { usePanels } from "./usePanels";
 import { DeviceSheet } from "./DeviceSheet";
 import { SensorPanel } from "./SensorPanel";
 import { defaults, show, layersFor } from "./views";
@@ -163,7 +162,14 @@ export default function RoomView({
   // Known only once connected: until then a place full of sensors also counts none.
   const first = online && !history && empty && !isBrowserSession();
   const simulator = on.includes("Agent model");
-  const sheet = usePanels(simulator);
+  const resetLayers = useCallback(() => {
+    // Simulate has no layer switches. Its Photo fallback follows model availability below.
+    if (simulator) return;
+    if (session) show(session, defaults);
+    setOn(defaults);
+  }, [session, simulator]);
+  const tools = useRoomTools(session, simulator, resetLayers);
+  const { sheet } = tools;
   const { mobile, panel, close, show: open, picking } = sheet;
   const { reset, moved } = useRoomFraming(host, session, mobile);
   const owner = !isBrowserSession();
@@ -204,10 +210,9 @@ export default function RoomView({
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     if (!panel && !simulator) return toPlaces(event, model.scene.id);
     event.preventDefault();
-    if (panel) close();
+    if (panel) sheet.dismiss();
     else toggle();
   }
-  const tools = useRoomTools(session, open);
   useEffect(() => {
     session?.view.poseGuides(tools.expert || !!placing);
   }, [session, tools.expert, placing]);

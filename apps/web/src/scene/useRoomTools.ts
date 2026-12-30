@@ -1,25 +1,34 @@
 import { useCallback, useEffect, useState } from "react";
 import type { join } from "./room";
-import type { usePanels } from "./usePanels";
+import { usePanels } from "./usePanels";
 
 /** The preference follows this browser. Camera and guide settings belong to the open room. */
 export function useRoomTools(
   session: ReturnType<typeof join> | null,
-  show: ReturnType<typeof usePanels>["show"],
+  simulator: boolean,
+  resetLayers: () => void,
 ) {
   const [grid, setGrid] = useState(false);
   const [scale, setScale] = useState(false);
   const [expert, setExpert] = useState(() => localStorage.getItem("places.expert") === "on");
+  const disableExpert = useCallback(() => {
+    setExpert(false);
+    localStorage.setItem("places.expert", "off");
+    session?.view.grid(false);
+    setScale(false);
+    setGrid(false);
+    resetLayers();
+  }, [session, resetLayers]);
+  const sheet = usePanels(simulator, expert, disableExpert);
+  const { show } = sheet;
   const toggleExpert = useCallback(() => {
-    setExpert(!expert);
-    show(expert ? null : "expert");
-    if (expert) {
-      session?.view.grid(false);
-      setScale(false);
-      setGrid(false);
+    if (expert) disableExpert();
+    else {
+      setExpert(true);
+      localStorage.setItem("places.expert", "on");
     }
-    localStorage.setItem("places.expert", expert ? "off" : "on");
-  }, [expert, session, show]);
+    show(expert ? null : "expert");
+  }, [expert, disableExpert, show]);
   useEffect(() => {
     function keys(event: KeyboardEvent) {
       if (
@@ -40,6 +49,7 @@ export function useRoomTools(
     return () => document.removeEventListener("keydown", keys);
   }, [toggleExpert, show, expert]);
   return {
+    sheet,
     expert,
     toggleExpert,
     grid,

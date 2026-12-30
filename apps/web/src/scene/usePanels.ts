@@ -21,11 +21,11 @@ type Panel =
   | { camera: string };
 
 /** The dock, menu and camera tray all dismiss to the same place. */
-export function usePanels(simulator: boolean) {
+export function usePanels(simulator: boolean, expert: boolean, disableExpert: () => void) {
   const mobile = useSyncExternalStore(subscribe, () => compact?.matches ?? false);
-  const [panel, setPanel] = useState<Panel | null>(() =>
-    localStorage.getItem("places.expert") === "on" ? "expert" : null,
-  );
+  const [front, setPanel] = useState<Panel | null>(() => (expert ? "expert" : null));
+  // A desktop dock lives behind temporary panels. A phone sheet has to be opened explicitly.
+  const panel = front ?? (expert && !mobile ? "expert" : null);
   const opener = useRef<HTMLElement | null>(null);
   const show = useCallback((next: Panel | null) => {
     if (
@@ -37,6 +37,10 @@ export function usePanels(simulator: boolean) {
     setPanel(next);
   }, []);
   const close = useCallback(() => show(null), [show]);
+  const dismiss = useCallback(() => {
+    if (panel === "expert" && !mobile) disableExpert();
+    close();
+  }, [panel, mobile, disableExpert, close]);
   useEffect(() => {
     if (!panel) return;
     const escape = (event: KeyboardEvent) => {
@@ -45,13 +49,13 @@ export function usePanels(simulator: boolean) {
         !event.defaultPrevented &&
         !document.querySelector("dialog[open], .line-menu")
       )
-        close();
+        dismiss();
     };
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
-  }, [panel, close]);
+  }, [panel, dismiss]);
   useEffect(() => {
-    if (!panel && opener.current) {
+    if (!front && opener.current) {
       const fallback =
         document.querySelector<HTMLElement>(".devices-open") ??
         document.querySelector<HTMLElement>(".place-menu > button");
@@ -60,7 +64,7 @@ export function usePanels(simulator: boolean) {
       });
       opener.current = null;
     }
-  }, [panel]);
+  }, [front]);
   useEffect(() => {
     if (!mobile && panel === "cameras" && !simulator) close();
   }, [mobile, panel, simulator, close]);
@@ -75,5 +79,5 @@ export function usePanels(simulator: boolean) {
       if (previous.phase === "to" && next.to && next.phase === "idle") show("model");
     });
   }, [simulator, show, close]);
-  return { mobile, panel, show, close, picking };
+  return { mobile, panel, show, close, dismiss, picking };
 }

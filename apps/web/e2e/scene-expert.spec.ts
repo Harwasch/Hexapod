@@ -197,3 +197,64 @@ test("the four metre square fits beside the dock on a portrait tablet", async ({
     })
     .toBeGreaterThanOrEqual(Math.hypot(4, 4));
 });
+
+test("turning Expert off restores the normal layers without losing the selected view", async ({
+  page,
+}) => {
+  const { scene } = await days(page);
+  await page.goto("/scene.html#" + scene.id);
+  await expect(page.locator(".line-dock")).toBeVisible();
+  await page.keyboard.press("e");
+  const dock = page.locator(".expert");
+  const stage = page.locator(".stage");
+  for (const name of ["Real", "Live", "Mesh", "Camera path"])
+    await dock.getByRole("switch", { name, exact: true }).click();
+  await expect(stage).toHaveAttribute("data-photo-visible", "false");
+  await expect(stage).toHaveAttribute("data-live-visible", "false");
+  await dock.getByRole("button", { name: "Close Expert" }).click();
+  await expect(dock).toBeHidden();
+  for (const layer of ["photo", "live", "mesh", "cameras", "agent-model"])
+    await expect(stage).toHaveAttribute(
+      "data-" + layer + "-visible",
+      String(["photo", "live"].includes(layer)),
+    );
+  await page.keyboard.press("e");
+  await expect(dock.getByRole("switch", { name: "Real", exact: true })).toBeChecked();
+  await page.keyboard.press("e");
+  await page.getByRole("button", { name: "Simulate", exact: true }).click();
+  await page.keyboard.press("e");
+  await dock.getByRole("button", { name: "Close Expert" }).click();
+  await expect(stage).toHaveAttribute("data-agent-model-visible", "true");
+});
+
+test("the desktop Expert dock returns after a menu, camera or timeline closes", async ({
+  page,
+}) => {
+  const { scene } = await days(page);
+  await page.goto("/scene.html#" + scene.id);
+  await expect(page.locator(".line-dock")).toBeVisible();
+  await page.keyboard.press("e");
+  const dock = page.locator(".expert");
+  const menu = page.getByRole("button", { name: "Place menu" });
+  await expect(dock).toBeVisible();
+  await menu.click();
+  await expect(dock).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(dock).toBeVisible();
+  await expect(menu).toBeFocused();
+  const camera = page.locator(".camera-open").first();
+  await camera.click();
+  await expect(dock).toBeHidden();
+  await page.getByRole("button", { name: "Close panel" }).click();
+  await expect(dock).toBeVisible();
+  await expect(camera).toBeFocused();
+  await page.getByRole("button", { name: "Expand timeline" }).click();
+  await expect(dock).toBeHidden();
+  await page.getByRole("button", { name: "Shrink timeline" }).click();
+  await expect(dock).toBeVisible();
+  await expect(page.getByRole("button", { name: "Expand timeline" })).toBeFocused();
+  await dock.getByRole("button", { name: "Close Expert" }).click();
+  await expect(dock).toBeHidden();
+  await menu.click();
+  await expect(page.getByRole("switch", { name: "Expert" })).not.toBeChecked();
+});
