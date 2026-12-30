@@ -202,6 +202,7 @@ class Settings(BaseSettings):
     #: Customer sign-in: the Neon Auth (Managed Better Auth) base URL, e.g.
     #: https://ep-x.neonauth.us-east-2.aws.neon.tech/neondb/auth. Unset: no customer can
     #: sign in, and every request acts as today's founder credentials do.
+    organizations: bool = False
     customer_auth_base_url: str | None = None
     #: Override the JWT issuer / audience. Neon Auth sets both to the base URL's origin.
     customer_auth_issuer: str | None = None

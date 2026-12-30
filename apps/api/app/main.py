@@ -362,6 +362,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Accept",
             "Authorization",
             "X-Workspace-ID",
+            *(["X-Organization"] if settings.organizations else []),
             "Last-Event-ID",
         ],
         # A handoff-authorised response carries the next token in this header, and a
@@ -491,6 +492,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for busy in (scenes_router, tapo_router, scene_library_router, modeling_router):
         app.include_router(busy, prefix=api_v1.prefix, include_in_schema=False)
     app.include_router(api_v1)
+    if settings.organizations:
+        from app.api.v1.organizations import router as organizations_router
+
+        app.include_router(organizations_router, prefix=api_v1.prefix)
     app.include_router(scenes_router, prefix="/v1", include_in_schema=False)
     app.include_router(places_router, prefix="/v1", include_in_schema=False)
     app.include_router(ask_router, prefix="/v1", include_in_schema=False)

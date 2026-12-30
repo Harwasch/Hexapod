@@ -6,12 +6,13 @@ import json
 import sys
 from pathlib import Path
 
+from app.config import get_settings
 from app.main import create_app
 
 
 def main(argv: list[str]) -> int:
     target = Path(argv[1]) if len(argv) > 1 else Path("openapi.json")
-    document = create_app().openapi()
+    document = create_app(get_settings().model_copy(update={"organizations": True})).openapi()
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     sys.stdout.write(f"wrote {target}\n")
