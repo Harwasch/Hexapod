@@ -20,6 +20,7 @@ public struct FlightGuardCore: Sendable {
   }
 
   public static let requiredProof: Set<String> = [
+    "open-air", "gps", "slope", "wires", "sections",
     "link", "land", "link-loss", "lens", "sticks", "ring", "files", "track", "room",
   ]
 
@@ -37,7 +38,7 @@ public struct FlightGuardCore: Sendable {
   }
 
   public let profile: DroneProfile
-  private let cap: Double
+  private var boundary: MissionGuard
   private var touchdown = Touchdown()
   private var lastTime = -Double.infinity
   private var lastMotion: Telemetry?
@@ -63,9 +64,31 @@ public struct FlightGuardCore: Sendable {
   private var previousEvidence = -Double.infinity
   private var progress: Double?
 
-  public init(profile: DroneProfile, outdoors: Bool = false) {
+  public init(profile: DroneProfile, controls: MissionControls? = nil) {
     self.profile = profile
-    cap = outdoors ? 1.5 : 0.5
+    boundary = MissionGuard(controls)
+  }
+
+  public var mission: Mission? { boundary.mission }
+
+  public mutating func previewMission(_ draft: Mission, at now: Double) -> MissionPreview? {
+    guard now >= lastTime, landing == nil, seeking == nil else { return nil }
+    return boundary.preview(draft, at: now, flying: start != nil && airborne)
+  }
+
+  public mutating func confirmByPersonPress(_ shown: MissionPreview, current: Mission,
+    using controls: MissionControls, at now: Double) -> Mission?
+  {
+    guard now >= lastTime, landing == nil, seeking == nil,
+      start == nil || (airborne && lastMotion?.flight == .flying && unsafeSince == nil)
+    else { return nil }
+    return boundary.confirm(shown, current: current, using: controls, at: now)
+  }
+
+  public mutating func withdrawArea(_ id: String) { boundary.withdraw(id) }
+
+  public mutating func tightenTie(error: Double, displacement: Double) {
+    boundary.tighten(error: error, displacement: displacement)
   }
 
   /// Times use the same monotonic clock. appAt is the last mission update, independent of incoming
@@ -154,6 +177,7 @@ public struct FlightGuardCore: Sendable {
       return Decision(reason: airborne ? .landed : .grounded)
     }
 
+    if down && command == .takeOff && !boundary.ready(at: time) { return Decision(reason: .locked) }
     if !fresh(appAt, 0.25) { return Decision(reason: .silent) }
     let image = fresh(pictureAt) && pictureAt >= lastPicture
     if image { lastPicture = pictureAt }
@@ -210,7 +234,7 @@ public struct FlightGuardCore: Sendable {
         let delta = SIMD3(spot.x - position.x, 0, spot.z - position.z)
         if delta.length > 0.01 {
           diversion = delta.length
-          velocity = delta * min(1, cap / delta.length)
+          velocity = delta * min(1, 1.5 / delta.length)
         }
       }
     }
@@ -221,21 +245,45 @@ public struct FlightGuardCore: Sendable {
     let measured = [pose.velocity, t.velocity.map { body.rotation.rotate($0) }].compactMap { $0 }
     // Sweep lateral drift from heading uncertainty and residual cross-track momentum.
     let drift = measured.map { stop($0.cross(direction).length) }.max() ?? 0
-    let sideways = drift + (speed > 0 ? stop(cap) * sin(0.15 + 0.1 * reaction) : 0)
-    let swept = box + SIMD3(sideways, drift, sideways)
-    func travel(_ unit: SIMD3<Double>, _ limit: Double) -> Double {
-      let d = space.freeTravel(from: position, along: unit, halfExtents: swept, limit: limit)
-      return d.isFinite && d >= 0 && d <= limit ? d : 0
-    }
     let reportedY = home.y + altitude - (launch == nil ? altitude : launchHeight)
-    let high = max(position.y, reportedY) + box.y
-    let ceiling = space.ceiling ?? -.infinity
-    let agrees = abs(position.y - reportedY) <= 0.1 + min(0.1, 2 * pose.error)
-    let limit = launching ? rise : stop(cap)
+    let discrepancy = abs(position.y - reportedY)
+    let envelope = box + SIMD3(drift, drift + discrepancy, drift)
+    let high = position.y + envelope.y
+    let mapCeiling = space.ceiling ?? -.infinity
+    let ceiling = min(mapCeiling, boundary.ceiling)
+    let agrees = discrepancy <= 0.1 + min(0.1, 2 * pose.error)
     let requested = launching ? SIMD3(0, 1, 0) : direction
-    let overhead = requested.y > 0 ? (ceiling - high) / requested.y : limit
-    let free = min(travel(requested, limit), overhead)
-    var blocked = !agrees || !ceiling.isFinite || high > ceiling || free <= 0 || (launching && free < limit)
+    let local = space.speedLimit(at: position, along: requested)
+    let cap = local.isFinite && local > 0 ? min(1.5, local) : 0
+    let limit = launching ? rise : speed > 0 ? stop(cap) : 0.001
+
+    func travel(_ unit: SIMD3<Double>, _ limit: Double) -> Double {
+      guard limit.isFinite, limit > 0, envelope.valid else { return 0 }
+      // A direction-dependent drift bound should shrink with the distance we actually
+      // authorize. Otherwise a long hypothetical stop can seal even a short safe move.
+      func fits(_ distance: Double) -> Bool {
+        let spread = distance * hypot(unit.x, unit.z) * sin(0.15 + 0.1 * reaction)
+        let swept = envelope + SIMD3(spread, 0, spread)
+        let end = position + unit * distance
+        guard high + max(0, unit.y * distance) < ceiling,
+          boundary.allows(position, end, box: swept) else { return false }
+        let d = space.freeTravel(from: position, along: unit, halfExtents: swept, limit: distance)
+        return d == distance
+      }
+      if fits(limit) { return limit }
+      // Only translation may be shortened. Never truncate a launch, braking path or diversion.
+      guard !launching, speed > 0, unit == direction, limit == stop(cap) else { return 0 }
+      var lo = 0.0, hi = limit
+      for _ in 0..<14 {
+        let mid = (lo + hi) / 2
+        if fits(mid) { lo = mid } else { hi = mid }
+      }
+      return lo
+    }
+    let free = travel(requested, limit)
+    var blocked = !agrees || !mapCeiling.isFinite || cap <= 0 || free <= 0
+    if launching, let pads = mission?.launches, !pads.isEmpty,
+      !pads.contains(where: { ($0 - position).length < 0.05 }) { blocked = true }
     for actual in measured {
       let v = actual.length
       if v > 0 {
@@ -251,7 +299,7 @@ public struct FlightGuardCore: Sendable {
     if start != nil { exhaustion = min(exhaustion, time + available) }
     let seconds = min(available, exhaustion - time)
     let reserve = max(15, profile.flightSeconds * 0.2)
-    let returnSpeed = min(cap, full.right, full.up, full.forward) * pose.confidence
+    let returnSpeed = min(cap > 0 ? cap : 0.5, full.right, full.up, full.forward) * pose.confidence
     let route = returnSeconds.map(ReturnBudget.seconds) ?? returnBudget
     var budget = Double.infinity
     if case .seconds(let cost) = route, cost.isFinite, cost >= 0 {
@@ -289,8 +337,8 @@ public struct FlightGuardCore: Sendable {
     // when a single body axis saturates.
     let a = reaction * brake
     let allowed = min(cap * pose.confidence, sqrt(a * a + 2 * brake * free) - a)
-    let local = body.rotation.inverseRotate(direction * min(speed, allowed))
-    let scaled = local / SIMD3(full.right, full.up, full.forward)
+    let bodyMotion = body.rotation.inverseRotate(direction * min(speed, allowed))
+    let scaled = bodyMotion / SIMD3(full.right, full.up, full.forward)
     let axes = scaled / max(1, scaled.max(), -scaled.min())
     let turn = seeking != nil || wish.phase == .hover ? 0 : min(1, max(-1, wish.turn / full.turn)) * pose.confidence
     let pitch = wish.gimbalPitch.map { min(profile.gimbalRange.upperBound, max(profile.gimbalRange.lowerBound, $0)) }
@@ -469,9 +517,32 @@ public actor FlightGuard {
       limit: Double) -> Double { 0 }
   }
 
-  public init(drone: any Drone, outdoors: Bool = false) {
+  public init(drone: any Drone, controls: MissionControls? = nil) {
     self.drone = drone
-    core = FlightGuardCore(profile: drone.profile, outdoors: outdoors)
+    core = FlightGuardCore(profile: drone.profile, controls: controls)
+  }
+
+  public var mission: Mission? { core.mission }
+
+  public func previewMission(_ draft: Mission) -> MissionPreview? {
+    core.previewMission(draft, at: ProcessInfo.processInfo.systemUptime)
+  }
+
+  public func confirmByPersonPress(_ shown: MissionPreview, current: Mission,
+    using controls: MissionControls) -> Mission?
+  {
+    core.confirmByPersonPress(shown, current: current, using: controls,
+      at: ProcessInfo.processInfo.systemUptime)
+  }
+
+  public func withdrawArea(_ id: String) async {
+    core.withdrawArea(id)
+    await drone.setSticks(.neutral)
+  }
+
+  public func tightenTie(error: Double, displacement: Double) async {
+    core.tightenTie(error: error, displacement: displacement)
+    await drone.setSticks(.neutral)
   }
 
   public func observe(_ sample: Telemetry) {
