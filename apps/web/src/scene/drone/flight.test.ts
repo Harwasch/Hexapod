@@ -1,3 +1,4 @@
+import { Decision } from "./decision";
 import type { WebGLRenderer } from "three";
 import { describe, expect, it } from "vitest";
 import { blend, connected, Flight, sample, valid, type Frame } from "./flight";
@@ -159,4 +160,49 @@ it("keeps the airframe separate from the gimbal and retires the cone on tracking
   layer.frame(Infinity);
   expect(layer.group.visible).toBe(false);
   layer.dispose();
+});
+
+describe("owner answer", () => {
+  function prompt() {
+    const f = new Flight("sim");
+    f.accept(log(row(2)), 0, 0);
+    const q = new Decision("q", "exact");
+    expect(q.observe(0, epoch, epoch + 5000)).toBe(true);
+    return { q, f };
+  }
+  it("charges transport time, ignores reordered reads and never revives expiry", () => {
+    const { q, f } = prompt();
+    expect(q.observe(1000, epoch - 1000, epoch + 50_000)).toBe(false);
+    q.observe(2250, epoch + 1500, epoch + 5000);
+    expect(q.view(2250, f, true).seconds).toBe(3);
+    expect(q.view(5000, f, true).status).toBe("Expired");
+    expect(q.take(5000, f, true)).toBe(false);
+  });
+  it("locks synchronously, and no late answer can replace a receipt", () => {
+    const { q, f } = prompt();
+    expect(q.take(1000, f, true)).toBe(true);
+    expect(q.take(1000, f, true)).toBe(false);
+    q.settle("notNow", true, 1100);
+    q.settle("scan", false, 1200);
+    expect(q.view(1200, f, true).receipt).toMatchObject({ choice: "notNow", other: true });
+    expect(q.view(5600, f, true).hidden).toBe(true);
+    expect(q.take(1200, f, true)).toBe(false);
+  });
+  it("sends nothing on disconnect, untrusted telemetry, landing or timeout", () => {
+    const { q, f } = prompt();
+    expect(q.take(0, f, false)).toBe(false);
+    expect(q.take(3001, f, true)).toBe(false);
+    f.frames[0]!.drone.flight = "landing";
+    expect(q.take(1, f, true)).toBe(false);
+    f.frames[0]!.drone.flight = "flying";
+    f.frames[0]!.drone.tracking = "weak";
+    expect(q.take(2, f, true)).toBe(false);
+    expect(q.observe(5, NaN, Infinity)).toBe(false);
+    f.frames[0]!.drone.tracking = "locked";
+    expect(q.take(10, f, true)).toBe(true);
+    q.failed();
+    expect(q.take(15, f, true)).toBe(false);
+    q.observe(20, epoch + 20, epoch + 5000);
+    expect(q.take(25, f, true)).toBe(true);
+  });
 });
