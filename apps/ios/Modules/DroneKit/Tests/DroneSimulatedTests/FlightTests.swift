@@ -43,3 +43,15 @@ import Testing
   #expect(await drone.advance(by: 5).flight == .grounded)
   try await drone.disconnect()
 }
+
+@Test func collisionIsReportedEvenBetweenFrames() async throws {
+  let drone = SimulatedDrone()
+  _ = await drone.connect()
+  try await drone.takeOff()
+  _ = await drone.advance(by: 3)
+  for _ in 0..<30 {
+    await drone.setSticks(.init(right: 0, up: 0, forward: 1, turn: 0))
+    _ = await drone.advance(by: 0.15)
+  }
+  #expect(await drone.state().contact)
+}

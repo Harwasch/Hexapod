@@ -127,7 +127,8 @@ public struct SimulatedWorld: Sendable {
         add(V(-w, 0, far), V(w, 0.85, far + 0.55), .oak, accent)
       }
     }
-    let back = split ? -d : far
+    // In the split level the right bay is the doorway. Hang the print in the far room.
+    let back = split && id != 6 ? -d : far
     // A framed print, a floating shelf and individually coloured books.
     add(V(0.84, 0.98, back), V(1.96, 1.94, back + 0.04), .enamel, 0x343136)
     add(V(0.89, 1.03, back + 0.04), V(1.91, 1.89, back + 0.05), .art, accent)
