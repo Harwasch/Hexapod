@@ -3,8 +3,8 @@ import Foundation
 /// One instance per sortie. Drive this directly on a virtual clock, or use FlightGuard on the phone.
 /// Only the person's slide supplies .takeOff. Neither new wishes nor recovered links clear a landing.
 public struct FlightGuardCore: Sendable {
-  public enum OperatorCommand: Sendable { case none, takeOff, stop, land }
-  public enum Action: Sendable { case none, takeOff, land, forceLand }
+  public enum OperatorCommand: Sendable { case none, takeOff, stop, land, landHere }
+  public enum Action: Sendable { case none, takeOff, land, confirmLanding, forceLand }
   public enum Reason: Sendable {
     case stopped, operatorLand, aircraft, silent, stale, blocked, battery, locked
     case grounded, takingOff, takeOffTimeout, explorer, landed
@@ -15,7 +15,8 @@ public struct FlightGuardCore: Sendable {
     public fileprivate(set) var action: Action = .none
     public fileprivate(set) var gimbalPitch: Double?
     public fileprivate(set) var landing = false
-    public var landed: Bool { reason == .landed }
+    public fileprivate(set) var needsHelp = false
+    public var landed: Bool { reason == .landed && !landing }
   }
 
   public static let requiredProof: Set<String> = [
@@ -30,26 +31,37 @@ public struct FlightGuardCore: Sendable {
       (0...1).contains(lens.cx), (0...1).contains(lens.cy),
       profile.halfExtents.valid, profile.halfExtents.min() > 0, profile.halfExtents.max() < 10,
       profile.flightSeconds.isFinite, profile.flightSeconds > 0,
-      let s = profile.fullStick
+      let s = profile.fullStick, let brake = s.braking, let rise = s.takeOffExcursion
     else { return false }
-    return [s.right, s.up, s.forward, s.turn].allSatisfy { $0.isFinite && $0 > 0 }
+    return [s.right, s.up, s.forward, s.turn, brake, rise].allSatisfy { $0.isFinite && $0 > 0 }
   }
 
   public let profile: DroneProfile
   private let cap: Double
+  private var touchdown = Touchdown()
   private var lastTime = -Double.infinity
-  private var lastMotion = -Double.infinity
+  private var lastMotion: Telemetry?
   private var lastPicture = -Double.infinity
   private var lastPose: PoseEstimate?
+  private var headingOffset: Double?
+  private var reacquiring: Double?
+  private var lockStart: Double?
+  private var lockSample: PoseEstimate?
   private var launch: SIMD3<Double>?
+  private var launchHeight = 0.0
   private var start: Double?
   private var airborne = false
   private var unsafeSince: Double?
+  private var exhaustion = Double.infinity
+  private var seeking: Reason?
   private var landing: Reason?
+  private var firstLand: Double?
   private var lastLand = -Double.infinity
   private var stalledSince: Double?
   private var height: Double?
-  private var repeats = 0
+  private var accepted: Double?
+  private var previousEvidence = -Double.infinity
+  private var progress: Double?
 
   public init(profile: DroneProfile, outdoors: Bool = false) {
     self.profile = profile
@@ -60,7 +72,7 @@ public struct FlightGuardCore: Sendable {
   /// telemetry. Supply the planner's conservative route time, including detours, when available.
   public mutating func step(now: Double, wish: FlightWish, pose: PoseEstimate,
     telemetry t: Telemetry, pictureAt: Double, space: any FreeSpace, appAt: Double,
-    command: OperatorCommand = .none, returnSeconds: Double = 0) -> Decision
+    command: OperatorCommand = .none, returnSeconds: Double? = nil, returnBudget: ReturnBudget = .noKnownWayHome) -> Decision
   {
     let clockOK = now.isFinite && now >= 0 && now >= lastTime
     let time = clockOK ? now : max(0, lastTime)
@@ -68,20 +80,59 @@ public struct FlightGuardCore: Sendable {
     func fresh(_ value: Double, _ age: Double = 0.5) -> Bool {
       clockOK && value >= 0 && value <= time && time - value <= age
     }
-    let motion = fresh(t.receivedAt) && t.receivedAt >= lastMotion
+    let motion = fresh(t.receivedAt)
+      && (lastMotion == nil || t.newer(than: lastMotion!) || t == lastMotion)
     if motion {
-      lastMotion = t.receivedAt
-      if t.flight == .flying || t.flight == .landing { airborne = true }
+      lastMotion = t
+      if t.flight == .flying || t.flight == .landing || (start == nil && t.motorsOn == true) {
+        airborne = true
+      }
     }
     let ground = motion && t.flight == .grounded && t.motorsOn == false
-    let down = ground && (start == nil || (airborne && t.receivedAt > (start ?? time))
-      || time - (start ?? time) >= 8)
+      && abs(t.height ?? .infinity) <= 0.1 && (t.velocity?.length ?? .infinity) <= 0.1
+    let confirmed = motion && touchdown.observe(t)
+    let down = ground && ((!airborne && start == nil && !t.landingDemanded)
+      || (confirmed && (airborne || start == nil || time - (start ?? time) >= 8)))
     let flying = motion && t.flight == .flying && t.motorsOn == true
 
+    if ground && start == nil {
+      unsafeSince = nil
+      reacquiring = nil
+      if pose.usableLock, fresh(pose.time), fresh(pictureAt), pose.time <= pictureAt,
+        let body = pose.body {
+        if let old = lockSample, let previous = old.body,
+          (0...0.5).contains(pose.time - old.time),
+          (body.position - previous.position).length <= 0.05,
+          abs((body.rotation * previous.rotation).sum()) >= cos(0.05) {
+          // Continue the same stationary lock.
+        } else { lockStart = pose.time }
+        lockSample = pose
+      } else { lockStart = nil; lockSample = nil }
+    }
+    let localized = pose.body.map { body in
+      guard let yaw = t.attitude?.y, yaw.isFinite, headingConsistent(body, yaw),
+        let h = t.height, h.isFinite else { return false }
+      return launch.map { abs(body.position.y - $0.y - h + launchHeight) <= 0.2 } ?? true
+    } == true
+    let tracked = localized && fresh(pose.time) && fresh(pictureAt) && pose.time <= pictureAt
+      && pictureAt >= lastPicture && pose.usableLock && pose.body.map { plausible(pose, $0.position) } == true
+    let margin = 0.08 + 2 * pose.error
+    let footprint = SIMD3(repeating: profile.halfExtents.length + margin)
+    func safeShaft(_ p: SIMD3<Double>) -> Bool {
+      guard tracked, p.valid, footprint.valid,
+        case let .clear(y, seen) = space.landingShaft(at: p, halfExtents: footprint)
+      else { return false }
+      return fresh(seen) && y.isFinite && y <= p.y && y >= p.y - 100
+    }
+    let clear = pose.body.map { safeShaft($0.position) } == true
+    if command == .landHere { landing = .operatorLand }
     if command == .stop { landing = .stopped }
+    let mandatory = t.confirmationRequestedAt != nil || t.flight == .landing || t.landingDemanded || t.batteryCritical || t.landingReason != nil
+    if command == .land { seeking = .operatorLand }
     if landing == nil {
-      if command == .land { landing = .operatorLand }
-      else if t.flight == .landing || t.batteryCritical || t.landingReason != nil {
+      if mandatory {
+        landing = .aircraft
+      } else if start == nil && (airborne || t.motorsOn == true || t.flight == .takingOff) {
         landing = .aircraft
       } else if !fresh(appAt, 3) || time - appAt >= 3 { landing = .silent }
       else if !Self.eligible(profile) {
@@ -89,8 +140,14 @@ public struct FlightGuardCore: Sendable {
         landing = .locked
       } else if let start, !airborne && time - start >= 8 { landing = .takeOffTimeout }
     }
+    if landing == .stopped && !down && !mandatory && !clear && tracked && !lastLand.isFinite {
+      return Decision(reason: .stopped, landing: true, needsHelp: true)
+    }
+    if landing == nil && seeking != nil && (!tracked || !motion || !flying) { landing = seeking }
     if landing != nil {
-      return descend(time, t, down: down, canPush: flying || (motion && t.flight == .landing && t.motorsOn == true))
+      let protected = motion && t.flight == .landing && t.motorsOn == true
+      return descend(time, t, down: down, canPush: flying || protected, clear: clear,
+        person: command == .landHere)
     }
     if down && (airborne || command != .takeOff) {
       if airborne { landing = .landed }
@@ -104,14 +161,16 @@ public struct FlightGuardCore: Sendable {
     let validFlight = flying || ground || (takingOff && motion && t.flight == .takingOff && t.motorsOn == true)
     guard validFlight, image, fresh(pose.time), pose.time <= pictureAt,
       let battery = t.batteryPercent, (0...100).contains(battery),
-      t.height?.isFinite != false, t.velocity?.valid != false,
-      pose.state == .locked || pose.state == .weak, (0.15...1).contains(pose.confidence),
+      let altitude = t.height, altitude.isFinite, t.velocity?.valid == true, t.attitude?.valid != false,
+      t.gimbalPitch?.isFinite != false, let yaw = t.attitude?.y,
+      pose.usableLock,
       (0...0.3).contains(pose.error), pose.velocity?.valid != false,
       let body = pose.body, body.position.valid, body.rotation.unitRotation,
-      plausible(pose, body.position), wish.velocity.valid, wish.turn.isFinite,
-      wish.gimbalPitch?.isFinite != false, returnSeconds.isFinite, returnSeconds >= 0,
-      let full = profile.fullStick
+      plausible(pose, body.position), headingConsistent(body, yaw), wish.velocity.valid, wish.turn.isFinite,
+      wish.gimbalPitch?.isFinite != false,
+      let full = profile.fullStick, let brake = full.braking, let rise = full.takeOffExcursion
     else {
+      reacquiring = nil
       unsafeSince = unsafeSince ?? time
       if time - (unsafeSince ?? time) >= 2 && !down {
         landing = .stale
@@ -119,6 +178,14 @@ public struct FlightGuardCore: Sendable {
       }
       return Decision(reason: .stale)
     }
+    if unsafeSince != nil {
+      reacquiring = reacquiring ?? pose.time
+      if pose.time - (reacquiring ?? pose.time) < 0.2 {
+        lastPose = pose
+        return Decision(reason: .stale)
+      }
+    }
+    reacquiring = nil
     unsafeSince = nil
     lastPose = pose
     let position = body.position
@@ -132,45 +199,86 @@ public struct FlightGuardCore: Sendable {
     let box = SIMD3(radius + extents.y * tilt, extents.y + radius * tilt,
       radius + extents.y * tilt) + SIMD3(repeating: clearance)
     let launching = down && command == .takeOff
-    let velocity = (wish.phase == .explore || wish.phase == .goHome) ? wish.velocity : .zero
+    if !launching && (wish.phase == .land || wish.phase == .done) { seeking = seeking ?? .explorer }
+    let turning = seeking == nil && abs(wish.turn) > 0.1 && wish.phase != .hover
+    var velocity = !turning && (wish.phase == .explore || wish.phase == .goHome) ? wish.velocity : .zero
+    var diversion: Double?
+    if seeking != nil {
+      velocity = .zero
+      if !clear, let spot = space.nearestLandingSpot(from: position, halfExtents: footprint),
+        spot.valid, abs(spot.y - position.y) <= 0.01, safeShaft(spot) {
+        let delta = SIMD3(spot.x - position.x, 0, spot.z - position.z)
+        if delta.length > 0.01 {
+          diversion = delta.length
+          velocity = delta * min(1, cap / delta.length)
+        }
+      }
+    }
     let speed = velocity.length
     let direction = speed > 0 ? velocity / speed : SIMD3(0.0, 1, 0)
     let reaction = 0.35 + time - pose.time
-    // Conservative 0.6 m/s² deceleration assumption. BENCH.sticks must establish this per model.
-    let brake = 0.6
     func stop(_ v: Double) -> Double { reaction * v + v * v / (2 * brake) }
+    let measured = [pose.velocity, t.velocity.map { body.rotation.rotate($0) }].compactMap { $0 }
+    // Sweep lateral drift from heading uncertainty and residual cross-track momentum.
+    let drift = measured.map { stop($0.cross(direction).length) }.max() ?? 0
+    let sideways = drift + (speed > 0 ? stop(cap) * sin(0.15 + 0.1 * reaction) : 0)
+    let swept = box + SIMD3(sideways, drift, sideways)
     func travel(_ unit: SIMD3<Double>, _ limit: Double) -> Double {
-      let d = space.freeTravel(from: position, along: unit, halfExtents: box, limit: limit)
+      let d = space.freeTravel(from: position, along: unit, halfExtents: swept, limit: limit)
       return d.isFinite && d >= 0 && d <= limit ? d : 0
     }
-    let limit = launching ? 1.2 : stop(cap)
-    let free = travel(launching ? SIMD3(0, 1, 0) : direction, limit)
-    var blocked = free <= 0 || (launching && free < limit)
-    for actual in [pose.velocity, t.velocity.map { body.rotation.rotate($0) }].compactMap({ $0 }) {
+    let reportedY = home.y + altitude - (launch == nil ? altitude : launchHeight)
+    let high = max(position.y, reportedY) + box.y
+    let ceiling = space.ceiling ?? -.infinity
+    let agrees = abs(position.y - reportedY) <= 0.1 + min(0.1, 2 * pose.error)
+    let limit = launching ? rise : stop(cap)
+    let requested = launching ? SIMD3(0, 1, 0) : direction
+    let overhead = requested.y > 0 ? (ceiling - high) / requested.y : limit
+    let free = min(travel(requested, limit), overhead)
+    var blocked = !agrees || !ceiling.isFinite || high > ceiling || free <= 0 || (launching && free < limit)
+    for actual in measured {
       let v = actual.length
       if v > 0 {
+        if v > 0.03 && (turning || (speed > 0 && (actual * direction).sum() < v * cos(0.1))) {
+          blocked = true
+        }
         let distance = stop(v)
-        if travel(actual / v, distance) < distance { blocked = true }
+        if high + distance * max(0, actual.y / v) > ceiling || travel(actual / v, distance) < distance { blocked = true }
       }
     }
-    if blocked && wish.phase != .land && wish.phase != .done {
-      return Decision(reason: .blocked)
-    }
-
-    let seconds = profile.flightSeconds * (battery / 100)
+    // A frozen or inflated reading must never move the deadline into the future.
+    let available = profile.flightSeconds * (battery / 100)
+    if start != nil { exhaustion = min(exhaustion, time + available) }
+    let seconds = min(available, exhaustion - time)
     let reserve = max(15, profile.flightSeconds * 0.2)
-    let budget = max(returnSeconds, (home - position).length / (cap * pose.confidence))
-    if seconds <= reserve || (seconds <= reserve + budget && wish.phase != .goHome) {
+    let returnSpeed = min(cap, full.right, full.up, full.forward) * pose.confidence
+    let route = returnSeconds.map(ReturnBudget.seconds) ?? returnBudget
+    var budget = Double.infinity
+    if case .seconds(let cost) = route, cost.isFinite, cost >= 0 {
+      budget = max(cost, (home - position).length / returnSpeed)
+    }
+    if seconds <= reserve || seconds <= reserve + budget {
       if down { return Decision(reason: .battery) }
       landing = .battery
       return descend(time, t, down: false, canPush: false)
     }
-    if wish.phase == .land || wish.phase == .done {
-      landing = .explorer
-      return descend(time, t, down: down, canPush: false)
+    if let seeking {
+      if clear {
+        landing = seeking
+        return descend(time, t, down: down, canPush: flying, clear: true)
+      }
+      guard let diversion, !blocked, seconds > reserve + diversion / returnSpeed + 3,
+        travel(direction, diversion) >= diversion else {
+        return Decision(reason: seeking, landing: true, needsHelp: true)
+      }
     }
+    if blocked { return Decision(reason: .blocked) }
     if launching {
+      guard let lockStart, pose.time - lockStart >= 0.2 else { return Decision(reason: .locked) }
+      exhaustion = time + available
       start = time
+      headingOffset = body.rotation.heading - yaw
+      launchHeight = altitude
       launch = position
       return Decision(reason: .takingOff, action: .takeOff)
     }
@@ -184,40 +292,114 @@ public struct FlightGuardCore: Sendable {
     let local = body.rotation.inverseRotate(direction * min(speed, allowed))
     let scaled = local / SIMD3(full.right, full.up, full.forward)
     let axes = scaled / max(1, scaled.max(), -scaled.min())
-    let turn = wish.phase == .hover ? 0 : min(1, max(-1, wish.turn / full.turn)) * pose.confidence
+    let turn = seeking != nil || wish.phase == .hover ? 0 : min(1, max(-1, wish.turn / full.turn)) * pose.confidence
     let pitch = wish.gimbalPitch.map { min(profile.gimbalRange.upperBound, max(profile.gimbalRange.lowerBound, $0)) }
-    return Decision(reason: .explorer,
-      sticks: Sticks(right: axes.x, up: axes.y, forward: -axes.z, turn: turn), gimbalPitch: pitch)
+    return Decision(reason: seeking ?? .explorer,
+      sticks: Sticks(right: axes.x, up: axes.y, forward: -axes.z, turn: turn),
+      gimbalPitch: seeking == nil ? pitch : nil, landing: seeking != nil)
+  }
+
+  private func headingConsistent(_ body: Pose, _ yaw: Double) -> Bool {
+    guard let headingOffset else { return true }
+    let delta = body.rotation.heading - yaw - headingOffset
+    return abs(atan2(sin(delta), cos(delta))) <= 0.15
   }
 
   private func plausible(_ pose: PoseEstimate, _ position: SIMD3<Double>) -> Bool {
     guard let old = lastPose, let previous = old.body else { return true }
     let dt = pose.time - old.time
     if dt == 0 { return pose == old }
-    return dt > 0 && (previous.position - position).length <= 2 * dt + old.error + pose.error + 0.05
+    guard let q = pose.body?.rotation, let rate = profile.fullStick?.turn else { return false }
+    let angle = 2 * acos(min(1, abs((previous.rotation * q).sum())))
+    return dt > 0 && angle <= rate * min(dt, 0.5) + 0.05 && (previous.position - position).length <= 2 * min(dt, 0.5) + old.error + pose.error + 0.05
   }
 
-  private mutating func descend(_ now: Double, _ t: Telemetry, down: Bool, canPush: Bool) -> Decision {
+  /// Only a successful response to our ordinary LAND can begin stall evidence.
+  public mutating func landAccepted(at time: Double) {
+    guard landing != nil, lastLand.isFinite, time.isFinite, time >= lastLand else { return }
+    accepted = accepted ?? time
+  }
+
+  private mutating func descend(_ now: Double, _ t: Telemetry, down: Bool, canPush: Bool,
+    clear: Bool = false, person: Bool = false) -> Decision
+  {
     if down { return Decision(reason: .landed) }
     var decision = Decision(reason: landing ?? .stale, landing: true)
-    // Acknowledgements and mode changes don't prove descent. Require fresh evidence of a stall
-    // before escalating. Loss of telemetry continues ordinary LAND only.
+    let stationary = canPush && t.velocity?.valid == true && (t.velocity?.length ?? .infinity) <= 0.03
     if canPush, let h = t.height, h.isFinite {
-      if height == nil || h <= (height ?? h) - 0.05 {
-        stalledSince = now
+      if height == nil || h <= (height ?? h) - 0.05 || (t.velocity?.y ?? 0) < -0.03 {
+        progress = now
         height = h
-        repeats = 0
+        stalledSince = nil
       }
+      if stationary, let accepted, t.receivedAt >= accepted {
+        if !(0...0.5).contains(t.receivedAt - previousEvidence) { stalledSince = nil }
+        stalledSince = stalledSince ?? t.receivedAt
+        previousEvidence = t.receivedAt
+      } else { stalledSince = nil }
     } else {
       height = nil
       stalledSince = nil
     }
-    if now - lastLand >= 1 {
-      decision.action = repeats >= 2 && now - (stalledSince ?? now) >= 2.5 ? .forceLand : .land
+    let stalled = t.receivedAt - (stalledSince ?? t.receivedAt) >= 3
+    let waiting = t.confirmationRequestedAt != nil
+    let unattended = now - (firstLand ?? now) >= 3 && now - (progress ?? now) >= 3
+    decision.needsHelp = !clear || waiting || unattended
+    if let request = t.confirmationRequestedAt, (0...0.5).contains(now - request),
+      canPush, t.flight == .landing, accepted != nil, (clear || person),
+      (person || now - lastLand >= 1) {
+      decision.action = .confirmLanding
       lastLand = now
-      repeats += 1
+    } else if person && !waiting && canPush && accepted != nil {
+      decision.action = .forceLand
+      lastLand = now
+    } else if now - lastLand >= 1 && (lastLand == -.infinity || now - (progress ?? lastLand) >= 1) {
+      firstLand = firstLand ?? now
+      decision.action = !waiting && stalled && stationary && clear && Self.eligible(profile) ? .forceLand : .land
+      lastLand = now
     }
     return decision
+  }
+}
+
+/// Ground must persist across independent reports. A repeated frame, a telemetry gap or
+/// an implausibly sudden drop to zero cannot end a sortie.
+struct Touchdown: Sendable {
+  private var last: Telemetry?
+  private var since: Double?
+  private var count = 0
+  private var earliest = -Double.infinity
+  private(set) var confirmed = false
+
+  mutating func observe(_ t: Telemetry) -> Bool {
+    guard t.receivedAt.isFinite else { return false }
+    if let last, !t.newer(than: last) { return confirmed && t == last }
+    if let last, !(0...0.5).contains(t.receivedAt - last.receivedAt) {
+      since = nil
+      count = 0
+    }
+    last = t
+    confirmed = false
+    guard t.flight == .grounded, t.motorsOn == false, abs(t.height ?? .infinity) <= 0.1,
+      (t.velocity?.length ?? .infinity) <= 0.1 else {
+      since = nil
+      count = 0
+      if let h = t.height, h.isFinite, h > 0.1 {
+        earliest = max(earliest, t.receivedAt + (h - 0.1) / 2)
+      }
+      return false
+    }
+    since = since ?? t.receivedAt
+    count += 1
+    confirmed = count >= 3 && t.receivedAt - (since ?? t.receivedAt) >= 0.5 && t.receivedAt >= earliest
+    return confirmed
+  }
+}
+
+private extension Telemetry {
+  func newer(than old: Self) -> Bool {
+    if let sourceOrder, let prior = old.sourceOrder { return sourceOrder > prior }
+    return receivedAt > old.receivedAt
   }
 }
 
@@ -228,6 +410,10 @@ private extension SIMD3 where Scalar == Double {
 }
 
 private extension SIMD4 where Scalar == Double {
+  var heading: Double {
+    let nose = rotate(SIMD3(0, 0, -1))
+    return atan2(nose.x, -nose.z)
+  }
   var unitRotation: Bool { abs((self * self).sum() - 1) <= 1e-5 }
   func inverseRotate(_ v: SIMD3<Double>) -> SIMD3<Double> { Self(-x, -y, -z, w).rotate(v) }
   func rotate(_ v: SIMD3<Double>) -> SIMD3<Double> {
@@ -247,7 +433,7 @@ public actor FlightGuard {
   private var pictureAt = -Double.infinity
   private var appAt = -Double.infinity
   private var space: any FreeSpace = Closed()
-  private var returnSeconds = 0.0
+  private var returnBudget = ReturnBudget.noKnownWayHome
   private var running = false
   private var lastPitch: Double?
   public private(set) var decision: FlightGuardCore.Decision?
@@ -264,20 +450,44 @@ public actor FlightGuard {
   }
 
   public func observe(_ sample: Telemetry) {
-    guard sample.receivedAt.isFinite, sample.receivedAt <= ProcessInfo.processInfo.systemUptime,
-      sample.receivedAt > telemetry.receivedAt else { return }
-    telemetry = sample
+    let critical = sample.batteryCritical || telemetry.batteryCritical
+    let demanded = telemetry.landingDemanded || sample.landingDemanded || sample.flight == .landing
+      || sample.landingReason != nil
+    if sample.receivedAt.isFinite, sample.receivedAt <= ProcessInfo.processInfo.systemUptime {
+      if sample.newer(than: telemetry) { telemetry = sample }
+      else if sample.sourceOrder == telemetry.sourceOrder && sample.receivedAt == telemetry.receivedAt {
+        telemetry.batteryPercent = sample.batteryPercent
+        telemetry.confirmationRequestedAt = sample.confirmationRequestedAt
+      }
+    }
+    telemetry.batteryCritical = critical
+    telemetry.landingDemanded = demanded
+    if !running && (sample.motorsOn == true || sample.flight == .flying || sample.flight == .landing
+      || (sample.landingDemanded && decision?.landed != true)) {
+      let result = decide(.none)
+      supervise()
+      Task { await apply(result) }
+    }
   }
 
   public func update(wish: FlightWish, pose: PoseEstimate, pictureAt: Double, space: any FreeSpace,
-    returnSeconds: Double = 0)
+    returnSeconds: Double? = nil, returnBudget: ReturnBudget = .noKnownWayHome)
   {
+    // A queued mission update on resume must not erase a missed watchdog interval.
+    if running && ProcessInfo.processInfo.systemUptime - appAt >= 3 && decision?.landing != true {
+      (drone as? any MotionRevoking)?.revokeMotion()
+      let overdue = decide(.none)
+      Task { await apply(overdue) }
+    }
     self.wish = wish
     self.pose = pose
     self.pictureAt = pictureAt
     self.space = space
-    self.returnSeconds = returnSeconds
+    self.returnBudget = returnSeconds.map(ReturnBudget.seconds) ?? returnBudget
     appAt = ProcessInfo.processInfo.systemUptime
+    if !running && telemetry.flight == .grounded && decision?.landed != true {
+      _ = decide(.none)
+    }
   }
 
   @discardableResult
@@ -299,6 +509,8 @@ public actor FlightGuard {
   }
 
   public func stop() async { await interrupt(.stop) }
+  /// One explicit operator press. Permission never carries over to a later request.
+  public func landHere() async { await interrupt(.landHere) }
   public func land() async { await interrupt(.land) }
 
   public func setRecording(_ on: Bool) async throws {
@@ -311,6 +523,7 @@ public actor FlightGuard {
   }
 
   private func interrupt(_ command: FlightGuardCore.OperatorCommand) async {
+    if command == .stop || command == .landHere { (drone as? any MotionRevoking)?.revokeMotion() }
     let result = decide(command)
     if !result.landed { supervise() }
     await apply(result)
@@ -319,7 +532,7 @@ public actor FlightGuard {
   private func decide(_ command: FlightGuardCore.OperatorCommand) -> FlightGuardCore.Decision {
     let value = core.step(now: ProcessInfo.processInfo.systemUptime, wish: wish, pose: pose,
       telemetry: telemetry, pictureAt: pictureAt, space: space, appAt: appAt, command: command,
-      returnSeconds: returnSeconds)
+      returnBudget: returnBudget)
     decision = value
     return value
   }
@@ -330,8 +543,10 @@ public actor FlightGuard {
     // Retain the watchdog through app silence. A suspended ACK must never hold up the next tick.
     Task {
       let clock = ContinuousClock()
+      var next = clock.now
       while running {
-        try? await clock.sleep(for: .milliseconds(50))
+        next = max(next + .milliseconds(50), clock.now)
+        try? await clock.sleep(until: next)
         if !running { break }
         let result = decide(.none)
         await apply(result)
@@ -341,11 +556,15 @@ public actor FlightGuard {
 
   private func apply(_ result: FlightGuardCore.Decision) async {
     if result.landed { running = false }
-    if result.action == .land || result.action == .forceLand {
+    if result.action == .land || result.action == .forceLand || result.action == .confirmLanding {
       Task {
         do {
-          if result.action == .forceLand { try await drone.forceLand() }
-          else { try await drone.land() }
+          if result.action == .confirmLanding { try await drone.confirmLanding() }
+          else if result.action == .forceLand { try await drone.forceLand() }
+          else {
+            try await drone.land()
+            core.landAccepted(at: ProcessInfo.processInfo.systemUptime)
+          }
         } catch { failure = error as? DroneFailure ?? .notConnected }
       }
     }

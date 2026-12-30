@@ -1,0 +1,173 @@
+#if os(Linux) && DEBUG
+import Foundation
+import Glibc
+import Testing
+@testable import DroneKit
+
+/// One connected loopback socket per channel. GATT notification chunks travel on a distinct port.
+private actor Socket: Neo2BLE, Neo2UDP {
+  var fd: Int32 = -1
+  var task: Task<Void, Never>?
+
+  func open() throws -> AsyncStream<Data> { try open(host: "127.0.0.1", port: 9004) }
+
+  func open(host: String, port: UInt16) throws -> AsyncStream<Data> {
+    guard host == "127.0.0.1", fd == -1 else { throw DroneFailure.refused("Loopback only") }
+    fd = socket(AF_INET, Int32(SOCK_DGRAM.rawValue), 0)
+    var address = sockaddr_in()
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_addr = in_addr(s_addr: in_addr_t(INADDR_LOOPBACK).bigEndian)
+    address.sin_port = port.bigEndian
+    let result = withUnsafePointer(to: &address) { pointer in
+      pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        Glibc.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+      }
+    }
+    guard result == 0 else { throw DroneFailure.notConnected }
+    let (stream, output) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingNewest(256))
+    task = Task {
+      var buffer = Bytes(repeating: 0, count: 2048)
+      while !Task.isCancelled {
+        let n = recv(fd, &buffer, 2048, Int32(MSG_DONTWAIT))
+        if n > 0 { output.yield(Data(buffer.prefix(n))) }
+        else { try? await Task.sleep(for: .milliseconds(2)) }
+      }
+      output.finish()
+    }
+    return stream
+  }
+
+  func join(ssid: String, passphrase: String) throws {
+    guard ssid == "Simulated", passphrase == "loopback" else { throw DroneFailure.notConnected }
+  }
+
+  func write(_ message: Data) throws { try send(message) }
+
+  func send(_ data: Data, submission: Neo2Submission) throws {
+    try submission.submit { try send(data) }
+  }
+
+  func send(_ data: Data) throws {
+    let n = data.withUnsafeBytes { Glibc.send(fd, $0.baseAddress, $0.count, 0) }
+    if n != data.count { throw DroneFailure.notConnected }
+  }
+
+  func close() {
+    task?.cancel()
+    if fd >= 0 { _ = Glibc.close(fd); fd = -1 }
+  }
+}
+
+private let scenario = ProcessInfo.processInfo.environment["NEO2_LOOPBACK"]
+
+private actor Reports {
+  var links: [DroneEvent.Link] = []
+  var video: VideoUnit?
+  var telemetry: Telemetry?
+  var moved = false
+  var recorded = false
+  var critical = false
+  var landed = false
+  var tookOff = false
+  var force = false
+
+  func consume(_ event: DroneEvent, guard pilot: FlightGuard) async {
+    switch event {
+    case .link(let link): links.append(link)
+    case .video(let unit):
+      if unit.keyframe && unit.annexB.count > 100 { video = unit }
+    case .telemetry(let sample):
+      telemetry = sample
+      if sample.flight == .flying { tookOff = true }
+      if sample.flight == .grounded && tookOff { landed = true }
+      if sample.flight == .flying { landed = false }
+      if (sample.velocity?.z ?? 0) < -0.1 { moved = true }
+      if sample.recording == true { recorded = true }
+      if sample.batteryCritical { critical = true }
+      await pilot.observe(sample)
+    }
+  }
+
+  func until(_ predicate: @Sendable (isolated Reports) -> Bool, seconds: Double = 8) async throws {
+    let end = ProcessInfo.processInfo.systemUptime + seconds
+    while !predicate(self) {
+      if ProcessInfo.processInfo.systemUptime >= end {
+        print("Timed out", links, "flight", String(describing: telemetry?.flight),
+          "video", video != nil, "motion", moved, "recording", recorded)
+        throw DroneFailure.timedOut
+      }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+  }
+
+  func feed(_ pilot: FlightGuard) async {
+    while !Task.isCancelled {
+      if let sample = telemetry, let video {
+        let pose = PoseEstimate(time: video.receivedAt, state: .locked,
+          body: Pose(position: SIMD3(0, sample.height ?? 0, 0), rotation: SIMD4(0, 0, 0, 1)),
+          error: 0.02, confidence: 1)
+        let wish = FlightWish(phase: sample.flight == .flying ? .explore : .hover,
+          velocity: SIMD3(0, 0, -0.35), gimbalPitch: -Double.pi / 18)
+        await pilot.update(wish: wish, pose: pose, pictureAt: video.receivedAt, space: Corridor(seen: video.receivedAt), returnBudget: .seconds(5))
+        if await pilot.decision?.action == .forceLand { force = true }
+      }
+      try? await Task.sleep(for: .milliseconds(30))
+    }
+  }
+}
+
+@Test(.enabled(if: scenario != nil))
+func isolatedNeoFlight() async throws {
+  let aircraft = Neo2Drone(loopbackBLE: Socket(), loopbackUDP: Socket())
+  let pilot = FlightGuard(drone: aircraft)
+  let events = await aircraft.connect()
+  let reports = Reports()
+  let observer = Task { for await event in events { await reports.consume(event, guard: pilot) } }
+  let mission = Task { await reports.feed(pilot) }
+  defer { observer.cancel(); mission.cancel() }
+  try await reports.until { $0.video != nil && $0.telemetry?.flight == .grounded }
+  #expect(await reports.links.contains(.confirmOnDrone))
+  #expect(await reports.links.contains(.ready))
+  try await Task.sleep(for: .milliseconds(600))
+  try await pilot.takeOff()
+  try await reports.until { $0.tookOff && $0.moved && ($0.telemetry?.gimbalPitch ?? 0) < -0.1 }
+  await #expect(throws: DroneFailure.self) { try await aircraft.disconnect() }
+  try await pilot.setRecording(true)
+  try await reports.until { $0.recorded }
+  if scenario == "battery" {
+    try await reports.until { $0.critical }
+  } else if scenario == "suspend" {
+    // Stop this entire Linux test process, including both watchdogs. The jail harness resumes it.
+    _ = Glibc.raise(SIGSTOP)
+    await pilot.stop()
+  } else if scenario == "reconnect" {
+    try await reports.until({ $0.links.filter { $0 == .ready }.count >= 2 }, seconds: 14)
+    await #expect(throws: DroneFailure.self) { try await aircraft.takeOff() }
+  } else {
+    if scenario == "ground" {
+      try await Task.sleep(for: .milliseconds(400))
+      #expect(await pilot.decision?.landed == false)
+      await #expect(throws: DroneFailure.self) { try await aircraft.disconnect() }
+    }
+    if scenario == "frozen" { try await Task.sleep(for: .seconds(7)) }
+    try await pilot.setRecording(false)
+    try await reports.until { $0.telemetry?.recording == false }
+    await pilot.stop()
+  }
+  try await reports.until { $0.landed }
+  for _ in 0..<100 {
+    if await pilot.decision?.landed == true { break }
+    try await Task.sleep(for: .milliseconds(30))
+  }
+  #expect(await pilot.decision?.landed == true)
+  if scenario == "stall" || scenario == "protected" { #expect(await reports.force) }
+  try await aircraft.disconnect()
+}
+
+@Test func productionAdapterCannotBeArmed() async {
+  let real = Neo2Drone(ble: Socket(), udp: Socket())
+  #expect(!FlightGuardCore.eligible(real.profile))
+  #expect(!real.profile.simulated)
+  await #expect(throws: DroneFailure.refused("Take-off locked")) { try await real.takeOff() }
+}
+#endif

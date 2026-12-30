@@ -32,6 +32,12 @@ public struct Telemetry: Sendable, Equatable, Codable {
   }
   /// Arrival on the phone. A drone's own clock is never mistaken for it.
   public var receivedAt: Double
+  /// Increasing motion sample number, unwrapped by the adapter. Never a freshness clock.
+  public var sourceOrder: UInt64?
+  /// Safety can change without another motion sample. Demands persist through link recovery.
+  public var landingDemanded: Bool
+  /// Receipt of the aircraft's current confirmation request. Nil outside that state.
+  public var confirmationRequestedAt: Double?
   public var flight: Flight
   public var motorsOn: Bool?
   public var batteryPercent: Double?
@@ -51,9 +57,13 @@ public struct Telemetry: Sendable, Equatable, Codable {
   public init(receivedAt: Double, flight: Flight, motorsOn: Bool? = nil,
     batteryPercent: Double? = nil, batteryCritical: Bool = false, height: Double? = nil,
     velocity: SIMD3<Double>? = nil, attitude: SIMD3<Double>? = nil, gimbalPitch: Double? = nil,
-    proximity: [Double?]? = nil, recording: Bool? = nil, landingReason: String? = nil)
+    proximity: [Double?]? = nil, recording: Bool? = nil, landingReason: String? = nil,
+    sourceOrder: UInt64? = nil, landingDemanded: Bool = false, confirmationRequestedAt: Double? = nil)
   {
     self.receivedAt = receivedAt
+    self.sourceOrder = sourceOrder
+    self.landingDemanded = landingDemanded
+    self.confirmationRequestedAt = confirmationRequestedAt
     self.flight = flight
     self.motorsOn = motorsOn
     self.batteryPercent = batteryPercent
@@ -96,6 +106,19 @@ public struct VideoUnit: Sendable, Equatable {
   }
 }
 
+/// Physical rates in m/s and clockwise rad/s. Never clamp these to actuator fractions.
+public struct StickCalibration: Sendable, Equatable, Codable {
+  public var right, up, forward, turn: Double
+  /// Lower bound on braking (m/s²) and upper bound on automatic climb (m).
+  public var braking, takeOffExcursion: Double?
+  public init(right: Double, up: Double, forward: Double, turn: Double,
+    braking: Double? = nil, takeOffExcursion: Double? = nil)
+  {
+    (self.right, self.up, self.forward, self.turn) = (right, up, forward, turn)
+    (self.braking, self.takeOffExcursion) = (braking, takeOffExcursion)
+  }
+}
+
 public struct DroneProfile: Sendable, Equatable, Codable {
   public var model: String
   public var simulated: Bool
@@ -104,14 +127,17 @@ public struct DroneProfile: Sendable, Equatable, Codable {
   public var lens: Lens
   public var gimbalRange: ClosedRange<Double>
   /// Metres per second and radians per second at full stick, measured, or nil.
-  public var fullStick: Sticks?
+  public var fullStick: StickCalibration?
+  /// Optical centre relative to airframe centre in body metres.
+  public var cameraOffset: SIMD3<Double>
   public var flightSeconds: Double
   /// Every item on docs/drone/BENCH.md this airframe has passed. Autonomy needs them all.
   public var proven: Set<String>
   public init(model: String, simulated: Bool, halfExtents: SIMD3<Double>, lens: Lens,
-    gimbalRange: ClosedRange<Double>, fullStick: Sticks?, flightSeconds: Double,
-    proven: Set<String> = [])
+    gimbalRange: ClosedRange<Double>, fullStick: StickCalibration?, flightSeconds: Double,
+    proven: Set<String> = [], cameraOffset: SIMD3<Double> = .zero)
   {
+    self.cameraOffset = cameraOffset
     self.model = model
     self.simulated = simulated
     self.halfExtents = halfExtents
@@ -120,6 +146,18 @@ public struct DroneProfile: Sendable, Equatable, Codable {
     self.fullStick = fullStick
     self.flightSeconds = flightSeconds
     self.proven = proven
+  }
+
+  /// Source compatibility for older simulated clients. Fractional input cannot prove real rates.
+  @_disfavoredOverload
+  public init(model: String, simulated: Bool, halfExtents: SIMD3<Double>, lens: Lens,
+    gimbalRange: ClosedRange<Double>, fullStick s: Sticks, flightSeconds: Double,
+    proven: Set<String> = [])
+  {
+    self.init(model: model, simulated: simulated, halfExtents: halfExtents, lens: lens,
+      gimbalRange: gimbalRange, fullStick: simulated
+        ? StickCalibration(right: s.right, up: s.up, forward: s.forward, turn: s.turn) : nil,
+      flightSeconds: flightSeconds, proven: proven)
   }
 }
 
@@ -152,9 +190,15 @@ public protocol Drone: Sendable {
   func land() async throws
   /// Pushes down when an ordinary landing is acknowledged but not flown. Never cuts motors in the air.
   func forceLand() async throws
+  func confirmLanding() async throws
   /// The adapter repeats the newest value at the model's rate and falls to neutral after 250 ms
   /// without a new one, so a stalled app hovers instead of drifting.
   func setSticks(_ sticks: Sticks) async
   func setGimbal(pitch: Double) async throws
   func setRecording(_ on: Bool) async throws
+}
+
+
+public extension Drone {
+  func confirmLanding() async throws { throw DroneFailure.unsupported }
 }
