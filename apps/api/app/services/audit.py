@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import Request
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models.account import AuditEvent
 from app.services.ratelimit import client_address
 
@@ -33,10 +34,21 @@ def context(db: Session, request: Request) -> None:
     )
     db.info["audit"] = dict(
         actor_id=person or getattr(key, "key_id", None),
-        actor_kind="person" if person else "key" if caller else "system",
+        actor_kind="person"
+        if person
+        else "key"
+        if caller and caller.kind != "anonymous"
+        else "system",
         ip=ip,
         user_agent=family,
     )
+
+
+def enabled(db: Session) -> bool:
+    """Workers have no HTTP context. They use the process switch."""
+    if "audit" in db.info:
+        return db.info["audit"] is not None
+    return get_settings().organizations
 
 
 def record(
@@ -48,9 +60,9 @@ def record(
     role: str | None = None,
     person: UUID | None = None,
 ) -> None:
-    if "audit" not in db.info:
+    if not enabled(db):
         return
-    fields = db.info["audit"].copy()
+    fields = db.info.get("audit", {"actor_kind": "system"}).copy()
     if person:
         fields.update(actor_kind="person", actor_id=person)
     db.add(

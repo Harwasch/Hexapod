@@ -388,6 +388,7 @@ def test_activity_is_scoped_and_content_free(api: TestClient, db: Session, sent:
     assert api.delete(path, headers=t).is_success
     log = api.get(V + "/activity", headers=t)
     assert log.status_code == 200
+    assert "X-Organization" in log.headers["vary"] and "no-store" in log.headers["cache-control"]
     for sensitive in (sent[-1], key["key"], "Private", "z@example.com"):
         assert sensitive not in log.text
     actions = {e["action"] for e in log.json()}
@@ -417,6 +418,8 @@ def test_every_operation_by_role_and_place(
     from starlette.routing import compile_path
 
     from app.api import gate
+    from app.models import Capture, Site
+    from app.models.enums import CaptureKind
     from app.models.scene import SceneScan
     from app.services.errors import ForbiddenError, NotFoundError
     from tests.test_scan_lockdown import fill, routes
@@ -442,7 +445,17 @@ def test_every_operation_by_role_and_place(
         scan = SceneScan(scene_id=scene.id)
         db.add(scan)
         db.flush()
-        locations.append((org.id, scene.id, scan.id))
+        site = Site(
+            owner_id=org.id,
+            slug=uuid4().hex,
+            name="Site",
+            boundary="SRID=4326;MULTIPOLYGON(((0 0,0 1,1 1,1 0,0 0)))",
+            centroid="SRID=4326;POINT(0.5 0.5)",
+        )
+        capture = Capture(owner_id=org.id, slug=uuid4().hex, name="Capture", kind=CaptureKind.VIDEO)
+        db.add_all([site, capture])
+        db.flush()
+        locations.append((org.id, scene.id, scan.id, site.id, capture.id))
     db.add(
         PlaceShare(
             scene_id=locations[-1][1], account_id=shared, email="share@example.com", role="viewer"
@@ -461,12 +474,14 @@ def test_every_operation_by_role_and_place(
         monkeypatch.setattr(gate, "identify", identify)
         for (method, path), route in operations.items():
             minimum = policy[method, path]
-            for tenant_id, place, visit in locations:
+            for tenant_id, place, visit, site_id, capture_id in locations:
                 walked += 1
                 if minimum == "docs":
                     assert api.get(path, follow_redirects=False).status_code in (200, 307)
                     continue
                 ids = {
+                    "site_id": str(site_id),
+                    "capture_id": str(capture_id),
                     "scene_id": str(place),
                     "place_id": str(place),
                     "scan_id": str(visit),
@@ -622,3 +637,63 @@ def test_founder_link_and_replacement(api: TestClient, db: Session) -> None:
 
     db.execute(delete(Membership).where(Membership.account_id == FOUNDER_ACCOUNT_ID))
     db.commit()
+
+
+def test_off_uses_existing_sign_in_without_a_person(api: TestClient, db: Session) -> None:
+    from app.services.identity import principal_id
+
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    settings.organizations = False
+    subject = uuid4().hex
+    caller = login(api, "one", subject=subject)
+    identity = principal_id("https://example.com", subject)
+    home = db.scalar(select(Account).where(Account.principal_id == identity))
+    assert home and home.age_confirmed_at
+    assert api.get(V + "/me", headers=caller | {"X-Organization": str(uuid4())}).json()[
+        "accountId"
+    ] == str(home.id)
+    assert not db.scalar(select(Person).where(Person.principal_id == identity))
+    assert not db.scalar(select(AuditEvent).where(AuditEvent.account_id == home.id))
+    settings.organizations = True
+    assert profile(api, caller)["organization"]["id"] == str(home.id)
+
+
+def test_signup_and_audit_are_atomic(api: TestClient, db: Session) -> None:
+    from app.services.identity import principal_id
+
+    subject = uuid4().hex
+
+    def fail(*args: Any) -> None:
+        raise RuntimeError("audit unavailable")
+
+    event.listen(AuditEvent, "before_insert", fail)
+    try:
+        with pytest.raises(RuntimeError, match="audit unavailable"):
+            login(api, "atomic", subject=subject)
+    finally:
+        event.remove(AuditEvent, "before_insert", fail)
+    identity = principal_id("https://example.com", subject)
+    assert not db.scalar(select(Account).where(Account.principal_id == identity))
+    assert not db.scalar(select(Person).where(Person.principal_id == identity))
+
+
+def test_system_key_lifecycle(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.config import get_settings
+    from app.services import place_keys
+
+    monkeypatch.setattr(get_settings(), "organizations", True)
+    place = Scene(name="System")
+    db.add(place)
+    db.flush()
+    row, _ = place_keys.issue(
+        db, owner_id=place.owner_id, scene_id=place.id, label="Automation", scopes=["place:read"]
+    )
+    assert place_keys.revoke(db, scene_id=place.id) == 1
+    db.flush()
+    assert set(
+        db.scalars(
+            select(AuditEvent.action).where(
+                AuditEvent.target_id == row.id, AuditEvent.actor_kind == "system"
+            )
+        )
+    ) == {"key.issued", "key.revoked"}

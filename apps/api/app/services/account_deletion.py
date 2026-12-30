@@ -43,7 +43,7 @@ def request(db: Session, account_id: uuid.UUID, now: datetime | None = None) -> 
             .where(model.owner_id == account_id, model.revoked_at.is_(None))
             .values(revoked_at=now)
         )
-        if "audit" in db.info:
+        if audit.enabled(db):
             for key in db.scalars(stmt.returning(model.id)):
                 audit.record(db, account_id, action, key)
         else:

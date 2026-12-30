@@ -15,3 +15,8 @@ def limits(settings: Settings, plan: str = "default") -> Entitlements:
         sso=False,
         activity_log=settings.organizations,
     )
+
+
+def daily_signups(settings: Settings) -> int:
+    """Service-wide, including new teams."""
+    return settings.customer_new_accounts_per_day

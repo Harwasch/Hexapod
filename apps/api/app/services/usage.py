@@ -23,7 +23,7 @@ from app.config import Settings
 from app.models.account import Account, UsageEvent
 from app.models.base import utcnow
 from app.models.scene import Scene
-from app.services.entitlements import limits
+from app.services.entitlements import daily_signups, limits
 from app.services.ratelimit import RateLimited
 
 Kind = Literal["build", "scan"]
@@ -74,5 +74,5 @@ def admit_new_place(db: Session, settings: Settings, owner_id: uuid.UUID) -> Non
 def admit_new_account(db: Session, settings: Settings) -> None:
     """The service-wide daily total, checked before a new account's row is made."""
     made = db.scalar(select(func.count()).where(Account.created_at > utcnow() - DAY))
-    if (made or 0) >= settings.customer_new_accounts_per_day:
+    if (made or 0) >= daily_signups(settings):
         raise RateLimited(3600)

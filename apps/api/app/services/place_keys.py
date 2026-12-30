@@ -198,7 +198,7 @@ def revoke(db: Session, *, scene_id: uuid.UUID, key_id: uuid.UUID | None = None)
     stmt = update(PlaceKey).where(PlaceKey.scene_id == scene_id, PlaceKey.revoked_at.is_(None))
     if key_id is not None:
         stmt = stmt.where(PlaceKey.id == key_id)
-    if "audit" in db.info:
+    if audit.enabled(db):
         revoked = db.execute(
             stmt.values(revoked_at=utcnow()).returning(PlaceKey.id, PlaceKey.owner_id)
         ).all()

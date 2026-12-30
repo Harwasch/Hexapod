@@ -391,6 +391,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response.headers["Vary"] = ", ".join(
                 dict.fromkeys([*vary, "Authorization", "X-Workspace-ID"])
             )
+        if (
+            settings.organizations
+            and getattr(getattr(request.state, "caller", None), "kind", None) == "customer"
+        ):
+            response.headers["Cache-Control"] = "private, no-store"
+            response.headers.add_vary_header("Authorization")
+            response.headers.add_vary_header("X-Organization")
         if elapsed_ms > 500:
             logger.warning(
                 "slow request %s %s took %.0f ms", request.method, request.url.path, elapsed_ms

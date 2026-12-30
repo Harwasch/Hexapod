@@ -39,7 +39,7 @@ def delete_place(db: Session, place: Scene, now: datetime | None = None) -> None
 def delete_scan(db: Session, scan: SceneScan, now: datetime | None = None) -> None:
     if not scan.stopped_at:
         raise ConflictError("Stop the scan before deleting it")
-    if "audit" in db.info:
+    if audit.enabled(db):
         audit.record(db, db.get_one(Scene, scan.scene_id).owner_id, "scan.deleted", scan.id)
     scan.deleted_at = now or utcnow()
 
