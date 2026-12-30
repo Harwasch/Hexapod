@@ -22,7 +22,9 @@ final class RadioOwner: @unchecked Sendable {
 struct RecoveryJournal: Sendable {
   let file: URL?
   static var device: Self {
-    Self(file: URL.applicationSupportDirectory.appendingPathComponent("neo2.pending"))
+    let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+      .first ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+    return Self(file: directory.appendingPathComponent("neo2.pending"))
   }
   func pending() throws -> Bytes? {
     guard let file else { return nil }
