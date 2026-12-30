@@ -447,3 +447,17 @@ struct Fixture {
     if i >= 12 { #expect(result.needsHelp) }
   }
 }
+
+@Test func reconnectRequiresNewAcceptanceBeforeConfirmation() {
+  var f = Fixture()
+  f.prime()
+  _ = f.step(0, .stop)
+  f.core.landAccepted(at: 1.01)
+  _ = f.step(1, motion: 0)
+  f.telemetry.flight = .landing
+  f.telemetry.confirmationRequestedAt = 3
+  #expect(f.step(2).action == .land)
+  f.core.landAccepted(at: 3.01)
+  f.telemetry.confirmationRequestedAt = 4
+  #expect(f.step(3).action == .confirmLanding)
+}
