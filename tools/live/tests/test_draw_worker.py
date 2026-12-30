@@ -246,7 +246,7 @@ async def test_glb_before_fused_texture_and_pose():
     assert result.depth.max() == 2 and result.rgb.max() == 153
 
 
-def job():
+def job(simulated=()):
     client = MagicMock(spec=worker.Client)
     deadline = (datetime.now(UTC) + timedelta(seconds=30)).isoformat()
     claim = {
@@ -275,10 +275,37 @@ def job():
         3000,
     )
     ring.add("other", RAW, 3000)
-    client.evidence.return_value = collect(ring, [{"id": "held"}, {"id": "other"}], 3000, "held")
+    roster = [{"id": sid, "simulated": sid in simulated} for sid in ("held", "other", "s", "s2")]
+    client.evidence.return_value = collect(ring, roster, 3000, "held")
     return worker.Job(
         client, claim, AsyncMock(return_value=(np.ones((720, 1280), np.float32), 1.0))
     )
+
+
+@pytest.mark.parametrize("real", [None, "held", "other", "s2", "mesh"])
+async def test_atlas_checks_live_scan_and_geometry_before_remote_depth(monkeypatch, real):
+    monkeypatch.setenv("WORLDLABS_API_KEY", "test")
+    monkeypatch.setenv("ATLAS_USD_PER_PICTURE", "0.04")
+    monkeypatch.delenv("ATLAS_REAL_PHOTOS", raising=False)
+    task = job({"held", "other", "s", "s2"} - {real})
+    task.client.get.return_value = [element("s"), element("s2", 2)]
+    if real == "mesh":
+        # A missing sensor in the roster must fail closed even for geometry alone.
+        task.client.get.return_value.append(element("unknown", 3, "mesh", "chunk"))
+        packet = Packet("add", 0, (-3, -3, -2, 3, -3, -2, 0, 3, -2), indices=(0, 1, 2))
+        task.client.preview.side_effect = lambda v: packet.encode() if v == 3 else patch_data()
+    draw = AsyncMock(side_effect=DrawError("provider_error", billed=False))
+    monkeypatch.setattr(worker.Atlas, "draw", draw)
+    await task.run()
+    if real is None:
+        assert draw.await_args.args[0].simulated is True
+        task.estimate.assert_awaited()
+    else:
+        draw.assert_not_awaited()
+        task.estimate.assert_not_awaited()
+        path, body = task.client.post.await_args.args
+        assert path.endswith("/fail") and body["errorCode"] == "unavailable"
+        assert not body["billed"] and task.client.post.await_count == 2
 
 
 async def test_hidden_never_enters_ranking_depth_bundle_or_adapter(monkeypatch):
@@ -456,7 +483,8 @@ async def test_simulated_chair_and_replay(tmp_path):
     for source in ("live", "scan"):
         assert report[source]["chair_pixels_exact"] and sum(report[source]["chair_pixels"])
         assert report[source]["reprojection_px"]["max"] < 0.5
-    assert DrawBundle.load(tmp_path).photos[0].depth_source == "estimated"
+    replay = DrawBundle.load(tmp_path)
+    assert replay.simulated is True and replay.photos[0].depth_source == "estimated"
 
 
 def test_portrait_phone_waits_for_its_own_orientation():
@@ -563,6 +591,7 @@ async def test_registry_ambiguous_billing_through_fail(monkeypatch, name, code):
 
     monkeypatch.setenv("WORLDLABS_API_KEY", "test")
     monkeypatch.setenv("ATLAS_USD_PER_PICTURE", "0.1")
+    monkeypatch.setenv("ATLAS_REAL_PHOTOS", "on")
     task = job()
     task.job["model"] = name
     monkeypatch.setattr(worker, "read_scene", AsyncMock(return_value=([], wall(), set())))

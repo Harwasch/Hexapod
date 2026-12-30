@@ -211,7 +211,15 @@ async def scenario(count: int, folder: Path) -> Row:
 
     fake = Simulated("atlas")
     bundle = await build(
-        target, INSTANT, evidence.live, scans, evidence.skipped, before, fake.max_photos, simulated
+        target,
+        INSTANT,
+        evidence.live,
+        scans,
+        evidence.skipped,
+        before,
+        fake.max_photos,
+        simulated,
+        classify=lambda _: True,
     )
     skipped = {s.sensor_id: s.reason for s in bundle.skipped}
     assert skipped["stale"] == "stale" and skipped["unplaced"] == "unplaced"

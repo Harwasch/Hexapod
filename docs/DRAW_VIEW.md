@@ -74,6 +74,20 @@ reservation. Unknown Atlas billing, lost authorized jobs, paid WorldVerse
 timeouts or provider errors and cancellation after authorization retain it.
 A cancelled lease cannot finish.
 
+## Atlas privacy
+
+By default, every sensor supplying a photo, depth geometry or the target
+camera must be marked simulated. Unknown sources and older bundles count as
+real. Only `ATLAS_REAL_PHOTOS=on` on the worker permits real inputs. Each real
+upload must report `transient: true` before its bytes leave the worker.
+Simulated bundles also work without account purging. Request purge only
+for transient uploads and reject mixed uploads.
+
+After success, failure or cancellation, delete every upload and output and
+confirm each with GET 404. The worker logs only the unconfirmed count.
+From `tools/live`, `python -m draw.atlas BUNDLE OUTPUT.png` reports time,
+cost and leftovers. Free signup credits lack training opt-out coverage.
+
 ## Turn it on / undo
 
 1. Deploy the API with `DRAW_VIEW=off` and Alembic head `0075_draw_views`
@@ -86,9 +100,9 @@ A cancelled lease cannot finish.
    deploying `infra/modal/worldverse.py`. Match `WORLDVERSE_APP` on both sides.
 3. Roll out the scene-room services image with the supervisor and workers.
    Keep `API_BASE_URL`, the live service `API_WRITE_TOKEN`, `VISION_MODAL_TOKEN_ID`,
-   `VISION_MODAL_TOKEN_SECRET` and matching `VISION_MODAL_APP`. For Atlas enable
-   provider purging and set worker-only `WORLDLABS_API_KEY` and positive
-   `ATLAS_USD_PER_PICTURE` (credits per picture divided by 1,000).
+   `VISION_MODAL_TOKEN_SECRET` and matching `VISION_MODAL_APP`. For Atlas set
+   worker-only `WORLDLABS_API_KEY` with asset read and delete scopes and
+   `ATLAS_USD_PER_PICTURE=0.04` for one 720p picture without output depth.
 4. Update the Tapo bridge and deploy the web bundle. Neither needs a new
    setting. The LiveKit server and native app need no change.
 5. On the API set `DRAW_REQUEST_CAP_CENTS` to cover the chosen models

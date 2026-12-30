@@ -311,6 +311,7 @@ class Evidence:
     live: list[Frame]
     skipped: list[SkippedSensor]
     held: Frame | None
+    simulated_sensors: frozenset[str]
 
 
 def collect(ring: Ring, roster: list[Row], instant: int, hidden: str | None) -> Evidence:
@@ -334,4 +335,6 @@ def collect(ring: Ring, roster: list[Row], instant: int, hidden: str | None) -> 
             ):
                 item = "unplaced"
             skipped.append(SkippedSensor(sid, item))
-    return Evidence(live, skipped, held)
+    # Include offline sensors too. Their scans may still supply photos or geometry.
+    simulated = frozenset(s["id"] for s in roster if s.get("simulated") is True)
+    return Evidence(live, skipped, held, simulated)

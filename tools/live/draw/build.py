@@ -153,6 +153,8 @@ async def build(
     mesh: Mesh | None,
     limit: int,
     estimate: Estimate,
+    *,
+    classify: Callable[[set[str]], bool] | None = None,
 ) -> DrawBundle:
     guide = await asyncio.to_thread(render, mesh, target) if mesh else None
     if guide:
@@ -169,6 +171,8 @@ async def build(
     chosen, extra = await asyncio.to_thread(choose, target, live, scans, mesh, points, limit)
     if not chosen:
         raise DrawError("no_context", billed=False)
+    # Check the selected sources before remote depth estimation sees any pixels.
+    simulated = classify({c.frame.sensor for c in chosen}) if classify else False
     photos = []
     for candidate in chosen:
         frame, camera = candidate.frame, candidate.window
@@ -200,4 +204,4 @@ async def build(
                 scale,
             )
         )
-    return DrawBundle(target, photos, instant, skipped + extra, guide, mesh)
+    return DrawBundle(target, photos, instant, skipped + extra, guide, mesh, simulated=simulated)

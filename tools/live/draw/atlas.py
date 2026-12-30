@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import base64
 import hashlib
@@ -14,11 +15,12 @@ import random
 import re
 import time
 from asyncio import sleep
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from time import monotonic
 from urllib.parse import quote
-from uuid import UUID
+from uuid import UUID, uuid4
 from weakref import WeakKeyDictionary
 
 import aiohttp
@@ -179,6 +181,8 @@ class Atlas:
         self._key = hashlib.sha256(str(job_id).encode()).hexdigest()
         self._deadline = deadline
         self._assets: list[str] = []
+        self.leftover = 0
+        self._transient: bool | None = None
         self._pending: str | None = None
         self._billing: bool | None = False
         self._used = False
@@ -194,7 +198,12 @@ class Atlas:
             0 < self._cost < math.inf and key.isascii() and key.isprintable() and bool(key.strip())
         )
 
+    def check_inputs(self, simulated: bool) -> None:
+        if simulated is not True and os.environ.get("ATLAS_REAL_PHOTOS") != "on":
+            raise AtlasError("unavailable", False, "real_photos_disabled")
+
     def estimate_usd(self, bundle: DrawBundle) -> float:
+        self.check_inputs(bundle.simulated)
         if not self.available:
             raise AtlasError("unavailable", False, "configuration")
         if len(bundle.photos) > self.max_photos:
@@ -212,6 +221,7 @@ class Atlas:
         data: bytes | None = None,
     ) -> bytes:
         submit = path == _SUBMIT
+        cleanup = method == "DELETE" or (method == "GET" and path.startswith("/assets/"))
         started = False
 
         async def send() -> tuple[int, bytes, str]:
@@ -221,7 +231,7 @@ class Atlas:
             # Cleanup has its own bounded window, even if the job just expired.
             if (
                 attempt
-                and method != "DELETE"
+                and not cleanup
                 and not path.endswith(":cancel")
                 and datetime.now(UTC) >= self._deadline
             ):
@@ -236,9 +246,7 @@ class Atlas:
                 json=body,
                 data=data,
                 allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=1.5)
-                if method == "DELETE"
-                else self._http.timeout,
+                timeout=aiohttp.ClientTimeout(total=1.5) if cleanup else self._http.timeout,
             ) as response:
                 raw = await response.read()
                 if path == "/assets" and 200 <= response.status < 300:
@@ -309,14 +317,21 @@ class Atlas:
             raise AtlasError("provider_error", self._billing, "invalid_signed_url")
         return await self._request(method, target, headers, data=data)
 
-    async def _upload(self, name: str, data: bytes, *, first: bool = False) -> dict:
+    def _check_transient(self, asset: dict) -> None:
+        transient = asset.get("transient", False)
+        if type(transient) is not bool or (
+            self._transient is not None and transient is not self._transient
+        ):
+            raise AtlasError("unavailable", False, "purge_precondition_failed")
+        self._transient = transient
+
+    async def _upload(self, name: str, data: bytes, *, inline: bool = False) -> dict:
         fields = {"displayName": name}
-        if not first and len(data) < _INLINE_LIMIT:
+        if inline and len(data) < _INLINE_LIMIT:
             fields["base64"] = base64.b64encode(data).decode("ascii")
         asset = await self._api("POST", "/assets", {"asset": fields})
         asset_id = _resource(asset["id"])
-        if asset.get("transient") is not True:
-            raise AtlasError("unavailable", False, "purge_precondition_failed")
+        self._check_transient(asset)
         if "base64" not in fields:
             path = "/assets/" + asset_id
             upload = await self._api(
@@ -326,16 +341,17 @@ class Atlas:
             )
             await self._signed(upload["method"], upload["uploadUrl"], data, upload["headers"])
             asset = await self._api("POST", path + ":completeUpload", {})
-            if asset.get("transient") is not True:
-                raise AtlasError("unavailable", False, "purge_precondition_failed")
+            self._check_transient(asset)
         if asset["state"] != "READY" or asset["id"] != asset_id:
             raise AtlasError("provider_error", False, "upload_failed")
         return {"assetId": asset_id}
 
     async def _frames(self, bundle: DrawBundle) -> list[dict]:
-        # Complete the first signed upload before allowing any inline bytes.
+        # Only simulated inputs can adopt the account setting or send inline bytes.
+        if not bundle.simulated:
+            self._transient = True
         rgb = await asyncio.to_thread(_png, bundle.photos[0].rgb)
-        first = await self._upload("image.png", rgb, first=True)
+        first = await self._upload("image.png", rgb)
         limit = asyncio.Semaphore(4)
 
         async def frame(index: int, photo: ContextPhoto) -> dict:
@@ -343,10 +359,12 @@ class Atlas:
                 image = first
                 if index:
                     image = await self._upload(
-                        "image.png", await asyncio.to_thread(_png, photo.rgb)
+                        "image.png",
+                        await asyncio.to_thread(_png, photo.rgb),
+                        inline=bundle.simulated,
                     )
                 data, near, far = await asyncio.to_thread(encode_depth, photo.depth)
-                depth = await self._upload("depth.png", data)
+                depth = await self._upload("depth.png", data, inline=bundle.simulated)
                 return {
                     "imageAsset": image,
                     "depth": {"logDepthAsset": depth, "zMin": near, "zMax": far},
@@ -371,18 +389,16 @@ class Atlas:
 
     async def _generate(self, bundle: DrawBundle) -> bytes:
         frames = await self._frames(bundle)
-        op = await self._api(
-            "POST",
-            _SUBMIT,
-            {
-                "contextFrames": frames,
-                "targetCameras": [_camera(bundle.target)],
-                "returnDepth": False,
-                "purgeContentOnOperationCompletion": True,
-                "prompt": _PROMPT,
-                "enhancePrompt": False,
-            },
-        )
+        body = {
+            "contextFrames": frames,
+            "targetCameras": [_camera(bundle.target)],
+            "returnDepth": False,
+            "prompt": _PROMPT,
+            "enhancePrompt": False,
+        }
+        if self._transient:
+            body["purgeContentOnOperationCompletion"] = True
+        op = await self._api("POST", _SUBMIT, body)
         attempt = 0
         while op["done"] is False:
             await _backoff(attempt)
@@ -425,20 +441,37 @@ class Atlas:
                 _LOG.warning("Atlas cancellation unconfirmed")
 
         async def delete(asset: str) -> None:
+            if not asset or asset in (".", ".."):
+                return
             try:
-                if not asset or asset in (".", ".."):
-                    raise ValueError("invalid asset id")
-                await self._api("DELETE", "/assets/" + quote(asset, safe=""))
-            except (AtlasError, *_RESPONSE_ERRORS):
-                _LOG.warning("Atlas asset deletion unconfirmed")
+                path = "/assets/" + quote(asset, safe="")
+            except _RESPONSE_ERRORS:
+                return
+            try:
+                await self._api("DELETE", path)
+                deleted = True
+            except AtlasError as exc:
+                deleted = exc.reason == "http_404"
+            except _RESPONSE_ERRORS:
+                deleted = False
+            try:
+                await self._api("GET", path)
+            except AtlasError as exc:
+                if deleted and exc.reason == "http_404":
+                    self.leftover -= 1
+            except _RESPONSE_ERRORS:
+                pass
 
         # One shared budget for all paced deletes, including backoff. The supervisor
         # allows 12 s: 2 to drain a POST, 2 to cancel, 5 to delete and 2 to report.
+        self.leftover = len(self._assets)
         try:
             async with asyncio.timeout(5):
                 await asyncio.gather(*(delete(asset) for asset in self._assets))
         except TimeoutError:
-            _LOG.warning("Atlas asset deletion unconfirmed")
+            pass
+        if self.leftover:
+            _LOG.warning("Atlas asset deletion unconfirmed: %d", self.leftover)
 
     async def draw(self, bundle: DrawBundle) -> Picture:
         cost = self.estimate_usd(bundle)
@@ -472,3 +505,22 @@ class Atlas:
                     await cleanup
                     raise
         raise failure
+
+
+async def main() -> None:
+    parser = argparse.ArgumentParser(description="Draw a saved bundle with Atlas")
+    parser.add_argument("bundle", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    model = Atlas(uuid4(), datetime.now(UTC) + timedelta(seconds=600))
+    try:
+        picture = await model.draw(DrawBundle.load(args.bundle))
+    except DrawError as exc:
+        raise SystemExit(f"{exc.code} leftover={model.leftover}") from None
+    with Image.open(io.BytesIO(picture.data)) as image:
+        image.save(args.output, "PNG")
+    print(f"{picture.seconds:.2f}s ${picture.cost_usd:.6f} leftover={model.leftover}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

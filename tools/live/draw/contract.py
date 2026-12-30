@@ -212,6 +212,7 @@ class DrawBundle:
     skipped: Sequence[SkippedSensor] = ()
     guide: Render | None = None
     mesh: Mesh | None = None
+    simulated: bool = False
 
     def __post_init__(self) -> None:
         self.validate()
@@ -219,6 +220,7 @@ class DrawBundle:
     def validate(self) -> None:
         _check(self.target.size == TARGET, "target must be 1280x720")
         _check(type(self.instant) is int and self.instant >= 0, "invalid instant")
+        _check(type(self.simulated) is bool, "invalid simulated flag")
         _check(len(self.photos) > 0, "empty context")
         excluded = {s.sensor_id: s.reason for s in self.skipped}
         _check(
@@ -307,6 +309,7 @@ class DrawBundle:
         manifest = {
             "version": 1,
             "instant": self.instant,
+            "simulated": self.simulated,
             "target": pack(self.target, "target_"),
             "photos": [pack(p, f"photo{i}_") for i, p in enumerate(self.photos)],
             "skipped": [vars(s) for s in self.skipped],

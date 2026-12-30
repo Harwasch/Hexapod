@@ -48,7 +48,7 @@ def scene() -> DrawBundle:
     z[0, 0] = 0
     rgb = np.stack([x, y, x + y], -1).astype(np.uint8)
     photo = ContextPhoto(rgb, camera, z, "live", "private-source", CAPTURED, 10, "sensor", 1.1, 0.9)
-    return DrawBundle(TARGET_CAMERA, [photo], CAPTURED - 10)
+    return DrawBundle(TARGET_CAMERA, [photo], CAPTURED - 10, simulated=True)
 
 
 class Server:
@@ -58,6 +58,9 @@ class Server:
         self.sizes: dict[str, int] = {}
         self.created: list[str] = []
         self.deleted: list[str] = []
+        self.checked: list[str] = []
+        self.retained = ""
+        self.requests = 0
         self.submits: list[tuple[str, bytes]] = []
         self.statuses: list[int] = []
         self.upload_status = 200
@@ -139,6 +142,13 @@ class Server:
             self.deleted.append(path.split("/")[1])
             return web.Response(status=self.delete_status)
         if req.method == "GET":
+            if path.startswith("assets/"):
+                key = path.split("/")[1]
+                assert not raw and key in self.deleted
+                self.checked.append(key)
+                if key == self.retained or self.delete_status != 204:
+                    return web.json_response({"id": key})
+                return web.Response(status=404)
             assert not raw and path == "operations/op_1"
             self.polls += 1
             return web.json_response(self.terminal())
@@ -174,9 +184,8 @@ class Server:
             if key == self.hold_asset:
                 self.started.set()
                 await self.release.wait()
-            return web.json_response(
-                {"id": key, "state": state, "transient": self.transient and key != self.bad_asset}
-            )
+            transient = not self.transient if key == self.bad_asset else self.transient
+            return web.json_response({"id": key, "state": state, "transient": transient})
         if path.startswith("assets/"):
             key, action = path.split("/")[1].split(":")
             assert key in self.created
@@ -198,7 +207,8 @@ class Server:
             assert body["requestId"] == self.submits[0][0]
             return web.json_response({})
         assert req.path_qs == "/api/v2/tasks:atlasGenerate?wait=true"
-        assert body["purgeContentOnOperationCompletion"] is True
+        if self.transient:
+            assert body.pop("purgeContentOnOperationCompletion") is True
         assert body["returnDepth"] is body["enhancePrompt"] is False
         assert set(body) == {
             "contextFrames",
@@ -206,7 +216,6 @@ class Server:
             "prompt",
             "returnDepth",
             "enhancePrompt",
-            "purgeContentOnOperationCompletion",
         }
         key = req.headers["Idempotency-Key"]
         assert 0 < len(key) <= 128 and str(JOB) not in key
@@ -230,12 +239,14 @@ class Server:
 
 @pytest.fixture
 async def server(monkeypatch):
+    monkeypatch.delenv("ATLAS_REAL_PHOTOS", raising=False)
     monkeypatch.setenv("WORLDLABS_API_KEY", SECRET)
     monkeypatch.setenv("ATLAS_USD_PER_PICTURE", "0.012")
     fake = Server()
     request = aiohttp.ClientSession.request
 
     def observe(session, method, url, **kwargs):
+        fake.requests += 1
         if method != "GET":
             fake.mutations.append((method + " " + str(url).split("/")[-1], fake.now))
         return request(session, method, url, **kwargs)
@@ -433,11 +444,54 @@ async def test_no_replay_or_redirect(server, status, code, caplog):
     )
 
 
-async def test_library_refused_before_sending_bytes(server):
+@pytest.mark.parametrize("setting", [None, "ON", "true", "1", "on "])
+async def test_real_refused_before_network(server, monkeypatch, setting):
+    if setting is not None:
+        monkeypatch.setenv("ATLAS_REAL_PHOTOS", setting)
+    with pytest.raises(AtlasError, match="unavailable") as exc:
+        await adapter().draw(replace(scene(), simulated=False))
+    assert exc.value.billing is False and server.requests == 0
+
+
+@pytest.mark.parametrize("transient", [True, False])
+async def test_simulated_account_purge_and_cleanup(server, transient):
+    server.transient = transient
+    model = adapter()
+    await model.draw(scene())
+    body = json.loads(server.submits[0][1])
+    assert ("purgeContentOnOperationCompletion" in body) is transient
+    assert sorted(server.checked) == sorted(server.deleted) == [*server.created, "asset_result"]
+    assert model.leftover == 0
+
+
+async def test_real_requires_transient_before_each_upload(server, monkeypatch):
+    monkeypatch.setenv("ATLAS_REAL_PHOTOS", "on")
+    await adapter().draw(replace(scene(), simulated=False))
+    assert not server.inline_count and len(server.sizes) == 2
+    assert json.loads(server.submits[0][1])["purgeContentOnOperationCompletion"] is True
+    assert sorted(server.checked) == [*server.created, "asset_result"]
+
+
+@pytest.mark.parametrize(("simulated", "transient"), [(True, True), (True, False), (False, True)])
+async def test_mixed_uploads_never_submitted(server, monkeypatch, simulated, transient):
+    monkeypatch.setenv("ATLAS_REAL_PHOTOS", "on")
+    server.transient = transient
+    server.bad_asset = "asset_1"
+    with pytest.raises(AtlasError, match="unavailable") as exc:
+        await adapter().draw(replace(scene(), simulated=simulated))
+    assert not exc.value.billed and not server.submits
+    if not simulated:
+        assert list(server.inputs) == ["asset_0"]
+    assert sorted(server.checked) == server.created
+
+
+async def test_library_refused_before_sending_bytes(server, monkeypatch):
+    monkeypatch.setenv("ATLAS_REAL_PHOTOS", "on")
     server.transient = False
     with pytest.raises(AtlasError, match="unavailable") as exc:
-        await adapter().draw(scene())
+        await adapter().draw(replace(scene(), simulated=False))
     assert exc.value.reason == "purge_precondition_failed"
+    assert not exc.value.billed and server.checked == server.created
     assert not server.inputs and not server.submits and server.deleted == server.created
     assert [name for name, _ in server.mutations] == ["POST assets", "DELETE asset_0"]
 
@@ -445,11 +499,59 @@ async def test_library_refused_before_sending_bytes(server):
 async def test_partial_upload_failure(server, caplog):
     server.upload_status = 503
     server.delete_status = 500
+    model = adapter()
     with pytest.raises(AtlasError) as exc:
-        await adapter().draw(scene())
+        await model.draw(scene())
     assert not exc.value.billed and not server.submits
     assert server.created == ["asset_0"] and server.deleted == ["asset_0"] * 3
     assert "deletion unconfirmed" in caplog.text and SECRET not in caplog.text
+    assert model.leftover == 1 and server.checked == server.created
+
+
+@pytest.mark.parametrize("failure", ["delete", "verify"])
+async def test_leftovers_do_not_lose_picture(server, caplog, failure):
+    if failure == "delete":
+        server.delete_status = 500
+    else:
+        server.retained = "asset_result"
+    model = adapter()
+    pic = await model.draw(scene())
+    assert pic.data == server.output.getvalue()
+    assert sorted(server.checked) == [*server.created, "asset_result"]
+    assert model.leftover == (3 if failure == "delete" else 1)
+    assert str(model.leftover) in caplog.messages[-1]
+    assert not any(key in caplog.text for key in [SECRET, *server.checked])
+
+
+async def test_get_refusal_is_unconfirmed(server, monkeypatch, caplog):
+    route = server.route
+
+    async def unavailable(req):
+        if req.method == "GET" and req.path.endswith("/assets/asset_result"):
+            return web.json_response({"detail": SECRET}, status=403)
+        return await route(req)
+
+    monkeypatch.setattr(server, "route", unavailable)
+    model = adapter()
+    await model.draw(scene())
+    assert model.leftover == 1 and len(server.checked) == 2
+    assert SECRET not in caplog.text and "asset_result" not in caplog.text
+
+
+async def test_cli_replays_privately_as_png(server, tmp_path, capsys, monkeypatch):
+    output = tmp_path / "out.png"
+    monkeypatch.setattr("sys.argv", ["draw.atlas", str(tmp_path), str(output)])
+    replace(scene(), simulated=False).save(tmp_path)
+    with pytest.raises(SystemExit, match="unavailable"):
+        await atlas.main()
+    assert server.requests == 0 and not output.exists()
+    scene().save(tmp_path)
+    server.transient = False
+    await atlas.main()
+    assert output.read_bytes().startswith(b"\x89PNG")
+    out, err = capsys.readouterr()
+    assert "s $" in out and "0.012" in out and "leftover=0" in out
+    assert SECRET not in out + err
 
 
 @pytest.mark.parametrize("status", [429, 500, 503, 504])
@@ -558,6 +660,7 @@ async def test_interrupt_cancels_then_deletes_racing_output(server, monkeypatch,
             assert exc.value.billing is None and exc.value.billed
     assert server.cancelled and server.polls == 1 and len(server.submits) == 1
     assert sorted(server.deleted) == [*server.created, "asset_result"]
+    assert sorted(server.checked) == sorted(server.deleted)
 
 
 async def test_deadline_before_work(server):

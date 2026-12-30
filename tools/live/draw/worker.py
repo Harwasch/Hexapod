@@ -160,6 +160,16 @@ class Job:
         scans, mesh, sources = await read_scene(
             await self.client.get("/elements"), self.client.preview, hidden
         )
+        if held:
+            sources.add(held.sensor)  # Supplies the target camera.
+
+        def classify(selected: set[str]) -> bool:
+            sources.update(selected)
+            simulated = sources <= evidence.simulated_sensors
+            if isinstance(engine, Atlas):
+                engine.check_inputs(simulated)
+            return simulated
+
         bundle = await build(
             target,
             instant,
@@ -169,13 +179,11 @@ class Job:
             mesh,
             engine.max_photos,
             self.estimate,
+            classify=classify,
         )
         estimate = engine.estimate_usd(bundle)
         if not 0 <= estimate <= self.job["reservedUsd"]:
             raise DrawError("over_limit", billed=False)
-        sources.update(p.sensor_id for p in bundle.photos)
-        if held:
-            sources.add(held.sensor)
         allowed = await self.send(
             "progress",
             stage="drawing",

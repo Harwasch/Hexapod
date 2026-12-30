@@ -148,6 +148,12 @@ def test_replay_revalidates_private_metadata(tmp_path: Path) -> None:
     bundle.save(tmp_path)
     manifest = tmp_path / "bundle.json"
     data = json.loads(manifest.read_text())
+    assert data.pop("simulated") is False
+    manifest.write_text(json.dumps(data))
+    assert DrawBundle.load(tmp_path).simulated is False
+    manifest.write_text(json.dumps({**data, "simulated": "true"}))
+    with pytest.raises(ValueError, match="simulated"):
+        DrawBundle.load(tmp_path)
     data["photos"][0]["offset_ms"] += 1
     manifest.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="capture time"):
