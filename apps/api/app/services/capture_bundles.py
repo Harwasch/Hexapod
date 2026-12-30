@@ -13,7 +13,7 @@ from app.config import Settings
 from app.models import Capture, CaptureFile, Job
 from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.enums import CaptureKind, CaptureStatus, UploadStatus
-from app.models.scene import Scene, SceneScan
+from app.models.scene import Scene, SceneScan, Sensor
 from app.schemas.capture import CaptureCreate, CaptureFileCreate, CaptureFileRead
 from app.schemas.job import JobCreate
 from app.services import bundle_segments, captures, jobs, phone_access, phone_history
@@ -37,6 +37,7 @@ def begin(
     phone_settings: Settings | None = None,
     device: str | None = None,
     owner: uuid.UUID = FOUNDER_ACCOUNT_ID,
+    matched_drone: bool = False,
 ) -> Capture:
     # The client persists this UUID BEFORE its first request. A lost response must not
     # create a second capture. Transaction lock also covers simultaneous first requests.
@@ -50,6 +51,7 @@ def begin(
     requested = MODEL_FORMAT if version == 2 else FORMAT
     slug = f"hex-{bundle_id}"
     existing = db.scalar(select(Capture).where(Capture.slug == slug))
+    scan = None
     if phone_settings is not None:
         if existing is not None:
             phone_access.controlled_capture(db, existing.id, device)
@@ -67,6 +69,17 @@ def begin(
             raise ConflictError("bundle identifier belongs to another capture")
         bind(db, existing, device)
         return existing
+    # A phone already looked up this scan under the bundle lock.
+    if (
+        not matched_drone
+        and (phone_settings is None or scan is not None)
+        and db.scalar(
+            select(Sensor.id)
+            .join(SceneScan, SceneScan.sensor_id == Sensor.id)
+            .where(SceneScan.id == bundle_id, Sensor.kind == "drone")
+        )
+    ):
+        raise ConflictError("Match the drone recording first")
     if payload.kind != CaptureKind.VIDEO:
         raise InvalidInputError("a capture bundle must have kind video")
     if phone_settings is not None:
