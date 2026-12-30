@@ -7,12 +7,13 @@ test("pairing stays out of the URL and revoke targets this place", async () => {
   const code = crypto.randomUUID();
   const request = vi
     .fn()
-    .mockResolvedValueOnce(Response.json({ code, seconds: 180 }))
+    .mockResolvedValueOnce(Response.json({ code, seconds: 120 }))
     .mockResolvedValueOnce(new Response(null, { status: 204 }));
   vi.stubGlobal("fetch", request);
   const view = render(<Tapo id="studio" paired={false} />);
   fireEvent.click(screen.getByText("Pair Tapo"));
   expect(await screen.findByLabelText("Pairing code")).toHaveValue(code);
+  expect(screen.getByText("2 min")).toBeVisible();
   expect(screen.getByText(/WorldOps Bridge/)).toBeVisible();
   expect(screen.getByText(/Paste code/)).toBeVisible();
   expect(request).toHaveBeenCalledWith(

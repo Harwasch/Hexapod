@@ -4,13 +4,24 @@ import type { Sensor } from "./room";
 import type { Snapshot } from "./store";
 
 type Update = (name: string, list: Sensor[], state: string, scene: Snapshot["scene"]) => void;
-const room = vi.hoisted(() => ({ update: null as Update | null, elements: [] as object[] }));
+const room = vi.hoisted(() => ({
+  update: null as Update | null,
+  elements: [] as object[],
+  grid: vi.fn(),
+  look: vi.fn(),
+}));
 vi.mock("./room", () => ({
   join: (_host: unknown, _initial: unknown, update: Update) => {
     room.update = update;
     return {
       state: { store: { getState: () => ({ elements: room.elements }) } },
-      view: { cutaway: vi.fn(), visible: vi.fn(), look: vi.fn(), reset: vi.fn() },
+      view: {
+        cutaway: vi.fn(),
+        visible: vi.fn(),
+        look: room.look,
+        grid: room.grid,
+        reset: vi.fn(),
+      },
       dispose: vi.fn(),
     };
   },
@@ -67,6 +78,42 @@ test("a computer shows the code, then the scan, then offers to save it", () => {
   expect(screen.queryByText(SAVE)).toBeNull();
   act(() => room.update!("", phone(false), "Online", { ...scene, version: 1 }));
   expect(screen.getByText(SAVE)).toBeInTheDocument();
+});
+
+test("the phone frames the whole scan after Stop without a construction grid", () => {
+  let step: FrameRequestCallback;
+  vi.stubGlobal("requestAnimationFrame", (next: FrameRequestCallback) => {
+    step = next;
+    return 1;
+  });
+  const { container } = render(
+    <GuestView initial={initial} guest={null} still="" onFailure={vi.fn()} />,
+  );
+  const stage = container.querySelector(".stage")!;
+  let portrait = false;
+  Object.defineProperties(stage, {
+    clientWidth: { get: () => (portrait ? 390 : 1440) },
+    clientHeight: { get: () => (portrait ? 844 : 900) },
+  });
+  room.elements = [{ layer: "mesh", class: "chunk", bounds: [-2.5, 0, -2.3, 2.5, 2.6, 2.3] }];
+  act(() => room.update!("", phone(false), "Online", { ...scene, version: 1 }));
+  const now = performance.now();
+  step!(now);
+  const [wideEye, wideTarget] = room.look.mock.lastCall as [number[], number[]];
+  const wideDistance = Math.hypot(...wideEye.map((v, i) => v - wideTarget[i]!));
+  expect(2 * wideDistance * Math.tan((22 * Math.PI) / 180)).toBeGreaterThan(
+    Math.hypot(5, 2.6, 4.6),
+  );
+  expect(wideTarget[1]).toBeLessThan(2.6 / 2);
+  portrait = true;
+  window.dispatchEvent(new Event("resize"));
+  step!(now + 16);
+  const [eye, target] = room.look.mock.lastCall as [number[], number[]];
+  const distance = Math.hypot(...eye.map((v, i) => v - target[i]!));
+  // At the scan centre there must be room for its full diagonal, even in portrait.
+  const width = (2 * distance * Math.tan((22 * Math.PI) / 180) * 390) / 844;
+  expect(width).toBeGreaterThanOrEqual(Math.hypot(5, 2.6, 4.6));
+  expect(room.grid).toHaveBeenCalledWith(false);
 });
 
 test("saving asks who it is for, and waits for the upload", async () => {

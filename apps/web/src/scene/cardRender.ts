@@ -167,7 +167,8 @@ function cameras(model: ReturnType<typeof prepare>, frames: number) {
     width = Math.max(width, size.x, (size.y * 4) / 3);
     return { camera, mid: frame.getCenter(new T.Vector3()) };
   });
-  const half = width / (2 * 0.87);
+  // Leave 3% at either edge for the shadow on a frameless card.
+  const half = width / (2 * 0.94);
   return views.map(({ camera, mid }) => {
     camera.left = mid.x - half;
     camera.right = mid.x + half;

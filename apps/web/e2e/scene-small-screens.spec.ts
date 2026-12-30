@@ -228,6 +228,15 @@ test("Scan opens the phone code and Cameras scrolls a long roster", async ({ pag
   await page.goto("/scene.html#" + state.scene.id);
   await page.locator(".scan").tap();
   await expect(page.getByTestId("pair-code")).toHaveText("1234-5678");
+  const qr = page.getByTestId("pair-qr");
+  const renew = page.getByRole("button", { name: "New code" });
+  await expect(qr).toBeInViewport({ ratio: 1 });
+  await expect(renew).toBeInViewport({ ratio: 1 });
+  expect((await renew.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(qr).toBeInViewport({ ratio: 1 });
+  await expect(renew).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 390, height: 663 });
   await page.getByRole("button", { name: "Close", exact: true }).tap();
   await page.locator(".devices-open").tap();
   const sheet = page.getByRole("dialog", { name: "Cameras" });
@@ -328,14 +337,27 @@ test("a new place shows one start action before any tap, then yields to the firs
   });
   await page.setViewportSize({ width: 390, height: 663 });
   await page.goto("/scene.html#" + state.scene.id);
-  const start = page.getByRole("link", { name: "This device" });
+  const start = page.getByRole("link", { name: "Use this camera" });
   await expect(start).toBeInViewport({ ratio: 1 });
+  expect((await start.boundingBox())!.y).toBeGreaterThan(663 / 2);
   await expect(start).toHaveAttribute("href", "camera.html#" + state.scene.id);
   await expect(page.locator(".devices-open")).toBeHidden();
   await expect(page.getByTestId("phone-qr")).toBeHidden();
+  await expect(page.locator(".first-device .empty-room")).toBeVisible();
   await start.tap({ trial: true });
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(start).toBeInViewport({ ratio: 1 });
+  const waiting = page.locator(".scan-status");
+  await expect(waiting).toBeVisible();
+  await expect
+    .poll(async () => {
+      const button = (await start.boundingBox())!;
+      return (await waiting.boundingBox())!.y - button.y - button.height;
+    })
+    .toBeGreaterThanOrEqual(0);
   await page.setViewportSize({ width: 820, height: 1106 });
   await expect(page.getByTestId("phone-qr")).toBeInViewport({ ratio: 1 });
+  await expect(page.locator(".first-device .empty-room")).toBeHidden();
   await expect(page.getByTestId("pair-code")).toHaveText("1234-5678");
   await expect(page.locator(".first-device")).toHaveCount(1);
   expect(codes).toBe(1);

@@ -107,6 +107,42 @@ test("the index sorts by instant and marks only active and simulated scenes", as
   expect(join).not.toHaveBeenCalled();
 });
 
+test("Places promotes live, then newest scan, and shows only the server's stage fraction", async () => {
+  const request = setup();
+  const stoppedAt = "2026-12-25T13:00:00Z";
+  request.mockImplementation((url) => {
+    if (url.endsWith("/scenes"))
+      return json([
+        { ...scene, name: "Empty", createdAt: "2026-12-28T13:00:00Z" },
+        { ...scene, id: "old", name: "Earlier", scanId: "a", stoppedAt: scene.createdAt },
+        { ...scene, id: "new", name: "Latest", scanId: "b", stoppedAt },
+        { ...scene, id: "live", name: "Live room" },
+      ]);
+    if (url.endsWith("/active")) return json(["live"]);
+    if (url.endsWith("/progress"))
+      return json({
+        step: "meshing",
+        stage: "first",
+        updatedAt: stoppedAt,
+        fraction: 0.9,
+        stageFraction: url.includes("/new/") ? 0.389 : null,
+      });
+    return json([]);
+  });
+  render(<App />);
+  const list = within(await screen.findByRole("list"));
+  expect(await list.findByText("Building 38%")).toBeVisible();
+  expect(list.getAllByRole("heading").map((h) => h.textContent)).toEqual([
+    "Live room",
+    "Latest",
+    "Earlier",
+    "Empty",
+  ]);
+  expect(list.getByText("Building")).toBeVisible();
+  expect(list.getByRole("progressbar")).toHaveAttribute("value", "0.389");
+  expect(list.getByText("Live")).toBeVisible();
+});
+
 test("Places dates the latest scan and keeps policy links in the account frame", async () => {
   const request = setup();
   const stoppedAt = new Date().toISOString();
@@ -425,7 +461,8 @@ test("a folded visit stays accessible under the surviving place", async () => {
   render(<App />);
   const list = await screen.findByRole("list");
   expect(within(list).getAllByRole("listitem")).toHaveLength(1);
-  expect(list).toHaveTextContent("2 scans");
+  fireEvent.contextMenu(screen.getByRole("link", { name: /Studio/ }));
+  expect(within(list).getByText("2 scans")).toBeVisible();
   expect(list.querySelector('a[href="scene.html#old"]')).toHaveTextContent("December");
 });
 
@@ -494,7 +531,7 @@ test("New place names the place and opens it without showing a code", async () =
   );
   render(<App />);
   await screen.findByText("No places");
-  fireEvent.click(screen.getByRole("button", { name: "New place" }));
+  fireEvent.click(screen.getByRole("button", { name: "Scan · New place" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Name", hidden: true }), {
     target: { value: "Kitchen" },
   });
@@ -536,6 +573,7 @@ test("a spent code can be replaced before expiry in both views of a place", asyn
   expect(screen.getAllByText("WXYZ-2345")).toHaveLength(2);
   await act(() => vi.advanceTimersByTimeAsync(600_000));
   expect(screen.queryByTestId("pair-qr")).toBeNull();
+  expect(screen.getAllByText("Expired")).toHaveLength(2);
   expect(request).toHaveBeenCalledTimes(1);
 });
 
@@ -814,6 +852,18 @@ test("an API without the progress route shows no bar and stops asking", async ()
   expect(request.mock.calls.filter(([url]) => url.endsWith("/progress"))).toHaveLength(1);
   expect(screen.queryByRole("status")).toBeNull();
   expect(screen.queryByRole("button", { name: /Improve/ })).toBeNull();
+});
+
+test("a phone-authorized browser can read the scan count without delete access", async () => {
+  const request = setup();
+  useSettings.getState().set({ writeToken: "hex_browser_" + crypto.randomUUID() });
+  request.mockImplementation((url) =>
+    json(url.endsWith("/scenes") ? [{ ...scene, visitCount: 2 }] : []),
+  );
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Options for Studio" }));
+  expect(screen.getByText("2 scans")).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
 });
 
 test("phone-authorized browsers only see the place actions they can use", async () => {

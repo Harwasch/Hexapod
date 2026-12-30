@@ -26,7 +26,7 @@ test.each([null, { test: true, guest: false }, { test: false, guest: false }])(
       await waitFor(() =>
         expect(posted.mock.calls.map(([url]) => url)).toEqual([api.apiBase + path]),
       );
-      expect(!!screen.queryByRole("link", { name: "This device" })).toBe(!!offer);
+      expect(!!screen.queryByRole("link", { name: "Use this camera" })).toBe(!!offer);
       fireEvent.click(screen.getByText("Camera"));
       expect(screen.getByText("Pair Tapo")).toBeInTheDocument();
     } finally {

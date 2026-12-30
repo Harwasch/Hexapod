@@ -281,6 +281,16 @@ test("sign out and delete account work by touch, and say when they don't", async
   world.broken.clear();
   await button(page, "Delete account").tap();
   await expect(page.getByText("Delete your account and every place?")).toBeVisible();
+  const confirm = page.getByRole("dialog", { name: "Confirm delete" });
+  await expect(confirm.getByRole("button", { name: "Delete" })).toHaveCSS(
+    "justify-content",
+    "center",
+  );
+  expect(
+    await confirm
+      .locator("footer")
+      .evaluate((row) => row.firstElementChild!.clientWidth < row.clientWidth / 2),
+  ).toBe(true);
   await fits(page, "delete");
   await button(page, "Delete").tap();
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();

@@ -128,7 +128,7 @@ function Guidance({ heading, pitch, turnRate, placed, track, tooDark }: ScanGuid
 }
 
 /** Mount beside .cap-record inside .cap.walks.
- * The strip it stands in belongs to `.cap.walks`, so the picture keeps its size at the press.
+ * The preview keeps its size as the guide appears.
  * Unmounting the active guide clears the dial and return point between takes. */
 export function ScanGuide(props: ScanGuideProps) {
   if (!props.recording) return null;

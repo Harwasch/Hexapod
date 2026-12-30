@@ -97,8 +97,12 @@ sys.stdout.buffer.write(cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR
   await expect(cards.first().getByText("Live")).toBeVisible();
   await expect(list.getByText("Live", { exact: true })).toHaveCount(1);
   await expect(list.getByText("Simulated")).toHaveCount(2);
-  await expect(cards.nth(1)).toContainText("Studio");
-  await expect(cards.nth(1).locator("img")).toHaveCount(0);
+  // A place without a scan follows the two scanned rooms.
+  await expect(cards.nth(1)).toContainText("Reading corner");
+  const studio = cards.getByRole("heading", { name: "Studio" });
+  await expect(studio).toBeVisible();
+  const empty = cards.filter({ has: page.getByRole("heading", { name: "Studio" }) });
+  await expect(empty.locator("img")).toHaveCount(0);
   await expect(page.locator(".stage,footer")).toHaveCount(0);
   expect(snapshots).toBe(0);
   if (shots)
@@ -108,7 +112,7 @@ sys.stdout.buffer.write(cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR
         Promise.all(images.map((img) => (img as HTMLImageElement).decode())),
       );
   await shot(page, "index");
-  await cards.nth(1).click();
+  await empty.click();
   await expect(page.getByRole("heading", { name: idle.name })).toBeVisible();
   await expectOffline();
   await expect(page.getByRole("slider")).toHaveCount(0);
@@ -117,12 +121,63 @@ sys.stdout.buffer.write(cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR
   await expect(page.locator(".stage,footer")).toHaveCount(0);
 });
 
+test("one to many places stay centred, with a full row for the newest scan on a phone", async ({
+  page,
+}) => {
+  await operator(page);
+  const places = Array.from({ length: 12 }, (_, i) => ({
+    id: randomUUID(),
+    name: i === 0 ? "A very long room name ".repeat(6) : "Room " + String(i),
+    createdAt: new Date(Date.now() - i * 86400000).toISOString(),
+    version: 0,
+  }));
+  let count = 1;
+  await page.route("**/api/v1/**", (route) =>
+    route.fulfill({
+      json: route.request().url().endsWith("/scenes") ? places.slice(0, count) : [],
+    }),
+  );
+  for (count of [1, 2, 3, 4, 12]) {
+    await page.goto("/scene.html");
+    const cards = page.locator(".place-link");
+    await expect(cards).toHaveCount(count);
+    for (const [width, height] of [
+      [390, 844],
+      [1440, 900],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      const first = (await cards.first().boundingBox())!;
+      if (width === 390 || count === 1) {
+        expect(first.width).toBeGreaterThan(width * 0.9);
+        expect(Math.abs(first.x + first.width / 2 - width / 2)).toBeLessThan(2);
+      }
+      if (count > 1) {
+        const next = (await cards.nth(1).boundingBox())!;
+        expect(first.width * first.height).toBeGreaterThan(next.width * next.height);
+        if (width === 390) expect(next.y).toBeGreaterThanOrEqual(first.y + first.height);
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+      await expect(page.locator(".new-place")).toBeInViewport({ ratio: 1 });
+    }
+  }
+  const first = page.locator(".place-link").first();
+  await first.dispatchEvent("pointerdown", { pointerType: "touch" });
+  await expect(page.getByRole("button", { name: /^Delete / })).toBeVisible();
+  await first.dispatchEvent("pointerup", { pointerType: "touch" });
+  await first.dispatchEvent("click");
+  expect(new URL(page.url()).hash).toBe("");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".place-options")).toHaveCount(0);
+});
+
 test("an empty catalog shows only the empty state", async ({ page }) => {
   await operator(page);
   await page.route("**/api/v1/scenes", (route) => route.fulfill({ json: [] }));
   await page.goto("/scene.html");
   await expect(page.getByRole("heading")).toHaveText("No places");
   await expect(page.locator(".stage,footer,form,ul")).toHaveCount(0);
+  await expect(page.locator(".empty-room")).toBeVisible();
+  await expect(page.getByRole("button", { name: "New place" })).toHaveText("Scan");
   await shot(page, "index-empty");
 });
 
@@ -298,6 +353,14 @@ test("a ragged scan fills the middle of the card and reuses the rendered picture
   await page.goto("/scene.html");
   const image = page.locator(".scene-thumbnail img");
   await expect(image).toBeVisible();
+  const cover = page.locator(".scene-thumbnail");
+  const rect = await cover.boundingBox();
+  const viewport = page.viewportSize()!;
+  expect(rect!.width).toBeGreaterThan(Math.min(viewport.width, viewport.height) * 0.65);
+  expect(Math.abs(rect!.x + rect!.width / 2 - viewport.width / 2)).toBeLessThan(2);
+  await cover.click({ button: "right" });
+  await expect(page.getByRole("button", { name: /^Delete / })).toBeVisible();
+  await page.keyboard.press("Escape");
   const stats = await image.evaluate(async (element: HTMLImageElement) => {
     await element.decode();
     const canvas = document.createElement("canvas");

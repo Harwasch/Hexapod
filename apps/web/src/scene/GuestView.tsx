@@ -137,6 +137,7 @@ export default function GuestView({
       onFailure,
     );
     setRoom(session);
+    session.view.grid(false);
     session.view.cutaway(true);
     show(session, defaults);
     return () => session.dispose();
@@ -155,13 +156,16 @@ export default function GuestView({
     const step = (now: number) => {
       if (now - read > 1000) {
         read = now;
-        const found = framing(
-          room.state.store.getState().elements,
-          box.clientWidth / box.clientHeight,
-        );
+        const aspect = box.clientWidth / box.clientHeight;
+        const found = framing(room.state.store.getState().elements, aspect);
+        if (found) {
+          // Match the place view's margins. On wide screens reserve the bottom for actions.
+          found.distance *= aspect < 1 ? 1.25 : 1.32;
+          if (aspect >= 1) found.target[1] -= found.distance * 0.08;
+        }
         // Ease to a scan that is still growing rather than jump.
         view =
-          view && found
+          !still && view && found
             ? {
                 target: found.target.map(
                   (v, i) => v * 0.3 + (view?.target[i] ?? v) * 0.7,
@@ -176,8 +180,19 @@ export default function GuestView({
       // Not for ever: every frame costs a phone's battery.
       if (now - started < SWAY_MS) frame = requestAnimationFrame(step);
     };
+    const resize = () => {
+      // A turn of the phone changes the field of view immediately, even after the sway ends.
+      cancelAnimationFrame(frame);
+      read = -Infinity;
+      view = null;
+      frame = requestAnimationFrame(step);
+    };
+    window.addEventListener("resize", resize);
     frame = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      window.removeEventListener("resize", resize);
+      cancelAnimationFrame(frame);
+    };
   }, [room, shown, held]);
 
   const arriving = sensors.some((s) => s.fresh);
@@ -263,7 +278,6 @@ export default function GuestView({
           </span>
         )}
         <span className="guest-gap" />
-        {sending && <Doing sending={sending} build={build} />}
         {shown && (
           <button
             className="guest-round"
@@ -291,7 +305,7 @@ export default function GuestView({
         )}
         <AccountFrame place={id} />
       </div>
-      {!shown && !showCode && (scanned || status !== "Online" || arriving) && (
+      {!shown && !showCode && !sending && (status !== "Online" || arriving) && (
         <Busy label="Building your scan" />
       )}
       {showCode && (
@@ -301,6 +315,7 @@ export default function GuestView({
         </section>
       )}
       <div className="guest-bottom">
+        {sending && <Doing sending={sending} build={build} />}
         {error && <p role="alert">{error}</p>}
         {!guest ? (
           <>

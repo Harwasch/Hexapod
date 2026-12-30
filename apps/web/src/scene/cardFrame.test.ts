@@ -46,6 +46,8 @@ test("a half-scanned room is seen from the side that has no walls", () => {
   const { direction, shown } = corner(walls(), room);
   expect(direction.x).toBeGreaterThan(0);
   expect(direction.z).toBeGreaterThan(0);
+  expect(Math.asin(direction.y)).toBeCloseTo(0.44);
+  expect(Math.atan2(direction.x, direction.z)).toBeCloseTo(0.66);
   expect(shown).toHaveLength(walls().length);
 });
 

@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import {
+  Camera,
   CameraOff,
   CloudOff,
   Crosshair,
@@ -17,7 +18,6 @@ import {
   Lock,
   QrCode,
   Rotate3d,
-  RotateCw,
   WifiOff,
   X,
 } from "lucide-react";
@@ -131,7 +131,7 @@ function Sending({ fraction, retry }: { fraction: number; retry: () => void }) {
   if (fraction < 0)
     return (
       <button className="cap-sending" aria-label="Upload failed. Try again" onClick={retry}>
-        <CloudOff />
+        <CloudOff /> Retry
       </button>
     );
   const pct = Math.floor(fraction * 100);
@@ -178,7 +178,7 @@ function CopyLink({ link }: { link: string }) {
 function clock(seconds: number) {
   const m = Math.floor(seconds / 60),
     s = seconds % 60;
-  return `${String(m)}:${String(s).padStart(2, "0")}`;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
 /** The camera's picture now, small: what the 3D fades in over. */
@@ -262,7 +262,9 @@ export function Capture() {
         video.current.srcObject = media;
         await video.current.play().catch(() => undefined);
       }
-      setProblem(null);
+      // The room may have reported a sign-in or connection error during the camera prompt.
+      // A successful preview clears only the camera warning.
+      setProblem((current) => (current === "camera" ? null : current));
       setCamera(true);
       return true;
     } catch {
@@ -581,8 +583,10 @@ export function Capture() {
   if (problem === "idle")
     return (
       <div className="cap-problem">
+        <Camera />
+        <span>Camera paused</span>
         <button aria-label="Continue" onClick={() => location.reload()}>
-          <RotateCw />
+          Continue
         </button>
       </div>
     );
@@ -591,6 +595,7 @@ export function Capture() {
       <div className="cap-problem">
         <QrCode />
         <span>Scan a new code</span>
+        <a href="scene.html">Places</a>
       </div>
     );
   if (problem === "browser")
@@ -605,6 +610,13 @@ export function Capture() {
     return (
       <div className="cap-problem">
         {problem === "token" ? <Lock /> : problem === "offline" ? <WifiOff /> : <CameraOff />}
+        <span>
+          {problem === "token"
+            ? "Signed out"
+            : problem === "offline"
+              ? "Offline"
+              : "Place not found"}
+        </span>
         <a href={problem === "token" ? "scene.html" : back}>
           {problem === "token" ? "Sign in" : problem === "offline" ? "Back" : "Places"}
         </a>
@@ -618,10 +630,20 @@ export function Capture() {
       data-recording={recording || undefined}
     >
       <video ref={video} playsInline muted autoPlay aria-label="Camera" />
-      {problem === "camera" ? (
+      {!camera && !problem && !recording && (
+        <div className="cap-problem" role="status">
+          <Camera />
+          <span>Allow camera</span>
+        </div>
+      )}
+      {problem === "camera" && !recording ? (
         <div className="cap-problem">
           <CameraOff />
-          <span>Allow the camera to scan</span>
+          <span>
+            {typeof navigator.mediaDevices?.getUserMedia === "function"
+              ? "Camera access needed"
+              : "Camera unsupported"}
+          </span>
           <button onClick={() => location.reload()}>Try again</button>
         </div>
       ) : null}
@@ -629,24 +651,30 @@ export function Capture() {
         <X />
       </a>
       {test ? <div className="cap-test">Test</div> : null}
-      <Meter c={caps} />
-      {recording ? <div className="cap-clock">{clock(seconds)}</div> : null}
+      {camera && !problem && <Meter c={caps} />}
+      {(recording || (camera && !problem && sent === null)) && (
+        <time className="cap-clock">{clock(recording ? seconds : 0)}</time>
+      )}
       {sent !== null ? <Sending fraction={sent} retry={() => void send()} /> : null}
-      <button
-        className={"cap-record" + (recording ? " on" : waiting ? " waiting" : "")}
-        aria-label={recording ? "Stop" : waiting ? "Getting ready. Cancel" : "Use this camera"}
-        aria-busy={waiting !== null}
-        disabled={
-          // Where the phone measures its own position, that needs the room from the start.
-          (visit ? !camera || !seated || (caps.position && !live) : !live) || sent !== null
-        }
-        onClick={() => {
-          if (waiting) waiting.abort();
-          else void (recording ? stop() : start());
-        }}
-      >
-        <span />
-      </button>
+      {(recording || (camera && !problem)) && (
+        <button
+          className={"cap-record" + (recording ? " on" : waiting ? " waiting" : "")}
+          aria-label={
+            recording ? "Stop" : waiting ? "Getting ready. Cancel" : "Record · Use this camera"
+          }
+          aria-busy={waiting !== null}
+          disabled={
+            // Where the phone measures its own position, that needs the room from the start.
+            (visit ? !camera || !seated || (caps.position && !live) : !live) || sent !== null
+          }
+          onClick={() => {
+            if (waiting) waiting.abort();
+            else void (recording ? stop() : start());
+          }}
+        >
+          <span>{recording ? "Stop" : waiting ? "Cancel" : "Record"}</span>
+        </button>
+      )}
       {visit && !recording && camera ? (
         <p className="cap-legal">
           By scanning you accept the{" "}

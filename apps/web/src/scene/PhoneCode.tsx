@@ -84,9 +84,13 @@ export function PhoneCode({ id, thisDevice = false }: { id: string; thisDevice?:
         <div className="pair-meta">
           {link?.code && <code data-testid="pair-code">{link.code}</code>}
           {thisDevice && (
-            <a className="button" href={"camera.html#" + encodeURIComponent(id)}>
+            <a
+              className="button"
+              title="This device"
+              href={"camera.html#" + encodeURIComponent(id)}
+            >
               <Camera />
-              This device
+              Use this camera
             </a>
           )}
         </div>

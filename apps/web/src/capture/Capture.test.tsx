@@ -42,7 +42,9 @@ test.each([true, false])("ten minutes idle with a fixed camera = %s", async (fix
     render(<Capture />);
     await vi.advanceTimersByTimeAsync(0);
   });
-  expect(screen.getByLabelText("Use this camera")).toBeEnabled();
+  expect(screen.getByLabelText("Record · Use this camera")).toBeEnabled();
+  expect(screen.getByLabelText("Record · Use this camera")).toHaveTextContent("Record");
+  expect(screen.getByText("00:00")).toBeVisible();
   const advance = () => act(() => vi.advanceTimersByTime(600_000));
   await advance();
   if (fixed) {

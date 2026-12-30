@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, CircleAlert, Plus, Smartphone, Upload, Video, X } from "lucide-react";
 import { apiBase, browserCamera, sceneHeaders } from "./api";
+import { EmptyRoom } from "./EmptyRoom";
 import { Tapo } from "./Tapo";
-import { PairCode } from "./Pairing";
+import { PairCode, ScanIcon } from "./Pairing";
 import { PhoneCode } from "./PhoneCode";
+
 function Observations({ id }: { id: string }) {
   const [status, setStatus] = useState<"" | "busy" | "done" | "failed">("");
   async function upload(file: File) {
@@ -77,6 +79,7 @@ function useOffer(id: string, asked: boolean) {
 export function FirstDevice({ id }: { id: string }) {
   return (
     <div className="first-device">
+      <EmptyRoom />
       <Code id={id} offer={useOffer(id, true)} />
     </div>
   );
@@ -137,16 +140,7 @@ export function AddDevice({
           </>
         ) : (
           <>
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M3 8V4a1 1 0 0 1 1-1h4m8 0h4a1 1 0 0 1 1 1v4m0 8v4a1 1 0 0 1-1 1h-4m-8 0H4a1 1 0 0 1-1-1v-4M7 9l5-3 5 3v6l-5 3-5-3zM7 9l5 3 5-3m-5 3v6" />
-            </svg>
+            <ScanIcon />
             {more ? "Scan more" : "Scan"}
           </>
         )}

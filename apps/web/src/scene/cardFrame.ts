@@ -1,8 +1,9 @@
 import * as T from "three";
 import { CEILING_BAND, hidden, vertexCount, worldVertex, type Room, type Surface } from "./cutaway";
 
-/** How far the camera looks down, radians: the classic isometric angle. */
-const TILT = Math.atan(Math.SQRT1_2);
+/** The gallery view, in radians relative to the open corner. */
+const TILT = 0.44;
+const YAW = 0.66;
 /** Points read from the surfaces: enough to frame a room, few enough for one frame. */
 const POINTS = 20_000;
 // Coarse tiles share seams within a 3 cm cell.
@@ -60,7 +61,7 @@ export function corner(points: readonly T.Vector3[], room: Room, partial = false
   const centre = new T.Box3().setFromPoints([...points]).getCenter(new T.Vector3());
   const wall = room.walls[0]?.n ?? [0, 1];
   const turn = Math.atan2(wall[0], wall[1]);
-  const yaw = partial ? partialView(points, turn) : Math.PI / 4;
+  const yaw = partial ? partialView(points, turn) : YAW;
   const tilt = partial ? T.MathUtils.degToRad(20) : TILT;
   let best = { direction: new T.Vector3(1, 1, 1).normalize(), shown: [] as T.Vector3[] };
   for (let quarter = 0; quarter < 4; quarter++) {

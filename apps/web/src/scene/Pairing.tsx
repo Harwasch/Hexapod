@@ -68,7 +68,9 @@ export function PairCode({
       )}
       <div className="pair-meta">
         <Smartphone />
-        <code data-testid="pair-code">{live ? value.code : "––––-––––"}</code>
+        <code data-testid="pair-code">
+          {live ? value.code : state === "failed" ? "Unavailable" : value ? "Expired" : "––––-––––"}
+        </code>
         {live && <time data-testid="pair-left">{clock(seconds)}</time>}
         <button
           aria-label="New code"
@@ -83,7 +85,22 @@ export function PairCode({
   );
 }
 
-/** "+" on the index: name a new place, then open it. */
+export function ScanIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M3 8V4a1 1 0 0 1 1-1h4m8 0h4a1 1 0 0 1 1 1v4m0 8v4a1 1 0 0 1-1 1h-4m-8 0H4a1 1 0 0 1-1-1v-4M7 9l5-3 5 3v6l-5 3-5-3zM7 9l5 3 5-3m-5 3v6" />
+    </svg>
+  );
+}
+
+/** Name the scan destination before opening its device choices. */
 export function NewPlace() {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -97,11 +114,11 @@ export function NewPlace() {
     <>
       <button
         className="new-place"
-        aria-label="New place"
+        aria-label="Scan · New place"
         title="New place"
         onClick={() => setOpen(true)}
       >
-        <Plus /> New place
+        <ScanIcon /> Scan
       </button>
       {open && (
         <dialog
@@ -145,8 +162,16 @@ export function NewPlace() {
               <button type="button" aria-label="Cancel" onClick={() => setOpen(false)}>
                 <X />
               </button>
-              <button type="submit" aria-label="Create" disabled={busy}>
-                {failed ? <RotateCw /> : <Check />}
+              <button type="submit" aria-label={failed ? "Retry" : "Create"} disabled={busy}>
+                {failed ? (
+                  <>
+                    <RotateCw /> Retry
+                  </>
+                ) : (
+                  <>
+                    <Check /> Create
+                  </>
+                )}
               </button>
             </footer>
           </form>

@@ -1,32 +1,28 @@
-/* Reserve the controls' own strip. The camera stream and stop hit area are untouched. */
-.cap.walks {
-  --scan-strip: calc(178px + env(safe-area-inset-bottom));
-  --scan-center: calc(67px + env(safe-area-inset-bottom));
-}
-.cap.walks > video {
-  height: calc(100% - var(--scan-strip));
-}
-.cap.walks > .cap-record {
-  z-index: 1;
-}
+/* All guidance overlays the preview. The dial shares the shutter's centre. */
 .scan-guide {
   position: absolute;
-  inset: auto 0 0;
-  height: var(--scan-strip);
-  background: var(--ground);
-  color: var(--ink);
+  inset: 0;
   pointer-events: none;
+  color: var(--ink);
 }
 .scan-guide-cue {
   position: absolute;
-  bottom: calc(var(--scan-center) + 72px);
-  width: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  top: calc(env(safe-area-inset-top) + 15px);
   display: flex;
-  justify-content: center;
   align-items: center;
+  justify-content: center;
   gap: 8px;
+  min-height: 42px;
+  padding: 0 14px;
   font-size: var(--type-label);
   font-weight: 600;
+  border-radius: var(--round);
+  background: var(--glass);
+}
+.cap:has(.cap-test) .scan-guide-cue {
+  top: calc(env(safe-area-inset-top) + 65px);
 }
 .scan-guide-cue[data-warning] {
   text-decoration: underline;
@@ -76,41 +72,12 @@
   border: 6px solid transparent;
   border-top: 8px solid var(--ink);
 }
-@media (orientation: landscape) {
-  .cap.walks {
-    --scan-strip: calc(154px + env(safe-area-inset-right));
-    --scan-center: calc(77px + env(safe-area-inset-right));
+@media (max-height: 500px) {
+  .cap:has(.cap-test) .scan-guide-cue {
+    top: calc(env(safe-area-inset-top) + 13px);
   }
-  .cap.walks > video {
-    width: calc(100% - var(--scan-strip));
-    height: 100%;
-  }
-  .scan-guide {
-    inset: 0 0 0 auto;
-    width: var(--scan-strip);
-    height: auto;
-  }
-  .cap.walks > .cap-record,
-  .scan-guide-ring {
-    left: auto;
-    right: var(--scan-center);
-    bottom: 50%;
-    transform: translate(50%, 50%);
-  }
-  .scan-guide-cue {
-    bottom: calc(50% + 72px);
-    right: env(safe-area-inset-right);
-    width: 154px;
-  }
-  .cap.walks .cap-meter > button,
-  .cap.walks .cap-meter > ul {
-    right: calc(var(--scan-strip) + 14px);
-  }
-  .cap.walks > .cap-close {
-    left: calc(env(safe-area-inset-left) + 14px);
-  }
-  .cap.walks > .cap-clock {
-    left: calc((100% - var(--scan-strip) + env(safe-area-inset-left)) / 2);
+  .cap:has(.scan-guide) .cap-test {
+    left: calc(max(14px, env(safe-area-inset-left)) + 88px);
   }
 }
 @media (prefers-reduced-motion: no-preference) {

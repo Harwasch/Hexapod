@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { RotateCcw, ScanLine, Trash2 } from "lucide-react";
+import { RotateCcw, Trash2 } from "lucide-react";
 import { daysLeft, trash, UNDO_KEY } from "./trash";
 import { Confirm, Undo } from "./Confirm";
+import { current, fractionOf, progressWord } from "./progress";
+import { useScanProgress } from "./useScanProgress";
+import { EmptyRoom } from "./EmptyRoom";
 import { day } from "./timeline/times";
 import { PlaceMenu } from "./PlaceMenu";
 import { markVisit, watchStarts } from "./follow";
@@ -41,18 +44,72 @@ function useIntent() {
   );
 }
 
-/** The list's title, the same while loading, so nothing moves when the cards arrive. */
 function Head({ children }: { children?: ReactNode }) {
   return (
-    <div className="scene-head">
-      <h1>
-        <span className="logo">
-          <ScanLine />
-        </span>
-        Places
-      </h1>
+    <>
+      <h1 className="places-heading">Places</h1>
       {children}
-    </div>
+    </>
+  );
+}
+
+function hasScan(row: Scene) {
+  return (
+    !!row.stoppedAt ||
+    !!row.scanId ||
+    !!row.captureId ||
+    row.version > 0 ||
+    !!row.thumbnailVersion ||
+    !!row.visitCount
+  );
+}
+
+/** Only follow builds on visible cards. A missing progress route leaves the scan date. */
+function CardStatus({ scene, live }: { scene: Scene; live: boolean | undefined }) {
+  const target = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    if (!target.current || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => setVisible(!!entry?.isIntersecting));
+    observer.observe(target.current);
+    return () => observer.disconnect();
+  }, []);
+  const { progress } = useScanProgress(
+    scene.id,
+    scene.scanId,
+    visible && live === false && !!scene.stoppedAt,
+  );
+  const job = progress && current(progress);
+  const updated = latest(scene);
+  const share = job && job.step !== "failed" && job.step !== "ready" ? fractionOf(job) : null;
+  let status: ReactNode = hasScan(scene) ? (
+    <time dateTime={updated}>{day(Date.parse(updated))}</time>
+  ) : (
+    "No scans"
+  );
+  if (live)
+    status = (
+      <span className="scene-live">
+        <i className="live-dot" />
+        Live
+      </span>
+    );
+  else if (job && job.step !== "ready") {
+    const word = progressWord(job);
+    status =
+      share === null || word === "Uploaded" ? (
+        word
+      ) : (
+        <>
+          {word + " " + String(Math.floor(share * 100)) + "%"}
+          <progress aria-label={word} value={share} />
+        </>
+      );
+  }
+  return (
+    <span ref={target} className="card-status">
+      {status}
+    </span>
   );
 }
 
@@ -204,6 +261,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
           row.id === other?.id &&
           row.scanId === other.scanId &&
           row.stoppedAt === other.stoppedAt &&
+          row.updatedAt === other.updatedAt &&
           row.name === other.name &&
           row.mergedInto === other.mergedInto &&
           row.visitCount === other.visitCount &&
@@ -336,7 +394,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
         <details className="scene-deleted">
           <summary>
             <Trash2 />
-            {deleted.length}
+            Deleted places · {deleted.length}
           </summary>
           {deleted.map((row) => (
             <div key={row.id}>
@@ -357,12 +415,12 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
   if (!scenes.length)
     return (
       <>
-        <h1 className="scene-prompt">
-          <ScanLine aria-hidden />
-          No places
-        </h1>
-        <ExistingPlaces linked={reload} />
-        <div className="scene-new">{!isBrowserSession() && <NewPlace />}</div>
+        <h1 className="places-heading">No places</h1>
+        <div className="empty-places">
+          <EmptyRoom />
+          {!isBrowserSession() && <NewPlace />}
+          <ExistingPlaces linked={reload} />
+        </div>
         {extras}
       </>
     );
@@ -375,16 +433,29 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
     archives.set(row.mergedInto, visits);
     return false;
   });
+  // A live place leads, then the newest scan. An empty place never displaces a scan.
+  const liveIds = new Set(active);
+  places.sort(
+    (a, b) =>
+      Number(liveIds.has(b.id)) - Number(liveIds.has(a.id)) ||
+      Number(hasScan(b)) - Number(hasScan(a)) ||
+      Date.parse(latest(b)) - Date.parse(latest(a)),
+  );
   return (
     <>
       <Head>{!isBrowserSession() && <NewPlace />}</Head>
-      <ul className="scene-cards">
+      <ul className="scene-cards" data-count={places.length > 4 ? "many" : places.length}>
         {places.map((scene) => {
-          const updated = latest(scene);
-          const live = active?.includes(scene.id);
+          const live = active && liveIds.has(scene.id);
           return (
-            <li key={scene.id}>
+            <PlaceMenu
+              key={scene.id}
+              name={scene.name}
+              count={scene.visitCount}
+              onDelete={() => setDeleting(scene)}
+            >
               <a
+                className="place-link"
                 href={"scene.html#" + encodeURIComponent(scene.id)}
                 // Intent: a pointer resting on the card, a press, or keyboard focus.
                 onPointerEnter={() => intent.rest(scene.id)}
@@ -393,30 +464,22 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
                 onFocus={() => prefetchPlace(scene.id)}
               >
                 <div className="scene-thumbnail">
-                  <CardCover
-                    live={live}
-                    scene={scene}
-                    fallback={scene.captureId ? images.get(scene.captureId) : undefined}
-                  />
-                  {live && (
-                    <span className="scene-live">
-                      <i />
-                      Live
-                    </span>
-                  )}
+                  <div className="card-frame">
+                    <CardCover
+                      live={live}
+                      scene={scene}
+                      fallback={scene.captureId ? images.get(scene.captureId) : undefined}
+                    />
+                  </div>
                 </div>
                 <div className="scene-meta">
-                  <h2>{scene.name}</h2>
-                  {simulated.has(scene.id) && <small>Simulated</small>}
-                  <time dateTime={updated}>{day(Date.parse(updated))}</time>
-                  {!!scene.visitCount && (
-                    <small>
-                      {scene.visitCount} {scene.visitCount === 1 ? "scan" : "scans"}
-                    </small>
-                  )}
+                  <h2 title={scene.name}>{scene.name}</h2>
+                  <div className="card-caption">
+                    <CardStatus scene={scene} live={live} />
+                    {simulated.has(scene.id) && <small>Simulated</small>}
+                  </div>
                 </div>
               </a>
-              <PlaceMenu name={scene.name} onDelete={() => setDeleting(scene)} />
               {archives.has(scene.id) && (
                 <details className="merged-visits">
                   <summary>Merged scans</summary>
@@ -427,7 +490,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
                   ))}
                 </details>
               )}
-            </li>
+            </PlaceMenu>
           );
         })}
       </ul>

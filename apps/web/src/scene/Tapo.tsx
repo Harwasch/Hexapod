@@ -62,7 +62,11 @@ export function Tapo({ id, paired }: { id: string; paired: boolean }) {
             <Copy />
             Copy
           </button>
-          <small>3 min</small>
+          <small>
+            {pair.seconds % 60 === 0
+              ? String(pair.seconds / 60) + " min"
+              : String(pair.seconds) + " s"}
+          </small>
           <div className="bridge-step">
             <Monitor />
             WorldOps Bridge <ArrowRight /> <ClipboardPaste />

@@ -10,6 +10,20 @@ body,
   position: fixed;
   inset: 0;
   overflow: hidden;
+  isolation: isolate;
+  --shutter: calc(max(10px, env(safe-area-inset-bottom)) + 36px);
+  --scan-center: calc(var(--shutter) + 44px);
+}
+.cap:before {
+  position: absolute;
+  inset: 0;
+  content: "";
+  pointer-events: none;
+  z-index: 0;
+  background: linear-gradient(var(--shade), transparent 18%, transparent 64%, var(--shade));
+}
+.cap:not([data-recording]) video {
+  filter: grayscale(1);
 }
 .cap > img {
   width: 100%;
@@ -18,6 +32,8 @@ body,
   filter: blur(14px) brightness(0.55);
 }
 .cap video {
+  position: relative;
+  z-index: -1;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -25,6 +41,11 @@ body,
 .cap a,
 .cap button {
   color: var(--ink);
+  cursor: pointer;
+}
+.cap-close svg {
+  width: 20px;
+  height: 20px;
 }
 .cap-close,
 .cap-meter > button {
@@ -39,21 +60,21 @@ body,
   background: var(--glass);
 }
 .cap-close {
-  left: 14px;
+  left: max(14px, env(safe-area-inset-left));
 }
 .cap-test {
   position: absolute;
-  top: calc(env(safe-area-inset-top) + 24px);
+  top: calc(env(safe-area-inset-top) + 22px);
   left: 50%;
   transform: translateX(-50%);
-  padding: 1px 12px;
+  padding: 5px 12px;
   border-radius: var(--radius);
-  background: var(--ink);
-  color: var(--ground);
+  background: var(--glass);
+  color: var(--ink);
   font-weight: 600;
 }
 .cap-meter > button {
-  right: 14px;
+  right: max(14px, env(safe-area-inset-right));
   width: 56px;
 }
 .cap-meter svg {
@@ -67,9 +88,10 @@ body,
   fill: var(--ink);
 }
 .cap-meter ul {
+  z-index: 3;
   position: absolute;
   top: calc(env(safe-area-inset-top) + 66px);
-  right: 14px;
+  right: max(14px, env(safe-area-inset-right));
   display: flex;
   gap: 6px;
   margin: 0;
@@ -93,50 +115,80 @@ body,
   background: repeating-linear-gradient(135deg, transparent 0 6px, var(--veil) 6px 8px);
 }
 .cap-clock {
-  color: var(--ground);
+  color: var(--ink);
   position: absolute;
-  top: calc(env(safe-area-inset-top) + 22px);
+  bottom: calc(var(--shutter) + 104px);
   left: 50%;
   transform: translateX(-50%);
-  padding: 2px 10px;
-  border-radius: var(--radius);
-  background: var(--recording);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: var(--round);
+  background: var(--glass);
+  font-size: var(--type-label);
   font-variant-numeric: tabular-nums;
 }
-/* The page after Stop loads during the scan, with its own look for plain buttons and icons. */
+.cap[data-recording] .cap-clock:before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--recording);
+}
+/* The scene stylesheet loads during a scan. Keep the same 88px camera control throughout. */
 .cap .cap-record {
   position: absolute;
-  bottom: calc(env(safe-area-inset-bottom) + 28px);
+  bottom: var(--shutter);
   left: 50%;
   transform: translateX(-50%);
   display: grid;
   place-items: center;
-  width: 78px;
-  height: 78px;
-  border: 5px solid var(--ink);
-  border-radius: var(--round);
-  background: transparent;
+  padding: 0;
+  width: 88px;
+  height: 88px;
+  border: 3px solid var(--ink);
+  border-radius: 50%;
+  background: var(--shade);
+  box-shadow: var(--shadow);
 }
 .cap-record span {
-  width: 60px;
-  height: 60px;
-  border-radius: var(--round);
+  display: grid;
+  place-items: center;
+  font: 600 var(--type-body) var(--font);
+  color: var(--ground);
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
   background: var(--ink);
-  transition: all 0.2s;
+  transition:
+    width 0.2s,
+    height 0.2s,
+    border-radius 0.2s,
+    background 0.2s;
 }
 .cap-record.on span {
   background: var(--recording);
-  width: 30px;
-  height: 30px;
+  width: 58px;
+  height: 58px;
   border-radius: var(--radius);
 }
-.cap-record.waiting {
-  border-top-color: transparent;
+.cap-record.waiting span {
+  background: transparent;
+  color: var(--ink);
+}
+.cap-record.waiting:after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  border: 3px solid transparent;
+  border-top-color: var(--ink);
   animation: cap-wait 1s linear infinite;
 }
 @keyframes cap-wait {
   to {
-    transform: translateX(-50%) rotate(1turn);
+    transform: rotate(1turn);
   }
 }
 .cap-record:disabled {
@@ -151,27 +203,35 @@ body,
 .cap-problem {
   position: fixed;
   inset: 0;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 20px;
+  font-size: var(--type-title);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  background: var(--ground);
 }
-.cap-problem svg {
-  width: 48px;
-  height: 48px;
+.cap-problem > svg {
+  width: 44px;
+  height: 44px;
+  color: var(--mute);
+  stroke-width: 1.5;
 }
-.cap-problem a {
-  color: var(--ink);
-}
-.cap .cap-problem button {
-  min-height: 48px;
-  padding: 0 22px;
+.cap-problem :is(a, button) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+  cursor: pointer;
+  min-height: 52px;
+  padding: 0 28px;
   border: 0;
   border-radius: var(--round);
   background: var(--ink);
   color: var(--ground);
-  font: inherit;
-  font-weight: 600;
+  font: 600 var(--type-label) var(--font);
 }
 .cap-link {
   width: min(80vw, 360px);
@@ -185,31 +245,45 @@ body,
 }
 .cap-legal {
   position: absolute;
-  right: 20px;
-  bottom: calc(env(safe-area-inset-bottom) + 2px);
-  left: 20px;
+  bottom: env(safe-area-inset-bottom);
+  left: 0;
+  right: 0;
   margin: 0;
   font-size: var(--type-small);
   text-align: center;
   text-shadow: 0 1px 3px var(--ground);
 }
 .cap .cap-legal a {
-  display: inline-block;
-  padding: 2px 0;
+  display: inline-flex;
+  min-width: 44px;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  text-decoration: underline;
+  font: inherit;
 }
-@media (prefers-reduced-motion: reduce) {
-  .cap-record span {
-    transition: none;
+@media (max-width: 700px), (max-height: 500px) {
+  .cap-problem :is(a, button) {
+    position: absolute;
+    bottom: max(24px, env(safe-area-inset-bottom));
   }
-  .cap-record.waiting {
-    animation: none;
+}
+@media (max-height: 500px) {
+  .cap {
+    --shutter: calc(env(safe-area-inset-bottom) + 12px);
+  }
+  .cap-legal {
+    right: auto;
+    left: max(12px, env(safe-area-inset-left));
+    width: calc(50% - 84px);
   }
 }
 .cap-sending {
   border: 0;
   padding: 0 16px 0 10px;
   position: absolute;
-  bottom: calc(env(safe-area-inset-bottom) + 118px);
+  bottom: calc(var(--shutter) + 100px);
   left: 50%;
   display: flex;
   align-items: center;
