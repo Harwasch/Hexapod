@@ -9,6 +9,8 @@ const parts = (path) =>
 // Observe successful indexed draws by program and index range. A nonempty canvas
 // alone could be the original kit, or even just the rays over the LiDAR.
 test.beforeEach(async ({ page }) => {
+  page.faults = [];
+  page.on("pageerror", (e) => page.faults.push(e.message));
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.addInitScript(() => {
     const proto = WebGLRenderingContext.prototype;
@@ -40,6 +42,8 @@ test.beforeEach(async ({ page }) => {
     };
   });
 });
+
+test.afterEach(({ page }) => expect(page.faults).toEqual([]));
 
 async function drawn(page, path, keys, mode = "studio") {
   const ranges = parts(path);
@@ -88,6 +92,24 @@ test("loads studio assemblies at their sections and draws their moving parts", a
   }
 });
 
+// Reduced-motion tiles keep their last frame. Verify that it has pixels,
+// then request a fresh draw by turning the model with a real pointer.
+async function turnFallback(page, tile) {
+  const before = await tile.evaluate((c) => {
+    const pixels = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    return pixels.some((v, i) => i % 4 === 3 && v > 200) ? c.toDataURL() : null;
+  });
+  expect(before).not.toBeNull();
+  const { x, y, width, height } = await tile.boundingBox();
+  const dx = x > page.viewportSize().width / 2 ? -80 : 80;
+  await page.evaluate(() => (window.draws = []));
+  await page.mouse.move(x + width / 2, y + height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + width / 2 + dx, y + height / 2);
+  await page.mouse.up();
+  return before;
+}
+
 test("an undecodable texture leaves both parts of the old gauge drawing", async ({ page }) => {
   const failed = page.waitForResponse(/gauge-normal-.*\.webp/, { timeout: 60000 });
   await page.route(/gauge-normal-.*\.webp/, (route) =>
@@ -102,13 +124,203 @@ test("an undecodable texture leaves both parts of the old gauge drawing", async 
     .locator("#s-gauge")
     .evaluate((e) => e.scrollIntoView({ block: "center", behavior: "instant" }));
   await Promise.all([failed, fallback]);
-  await page.evaluate(() => (window.draws = []));
   await drawn(page, "sensors/gear", ["gauge", "needle"], "kit");
+  const gauge = page.locator("#s-gauge");
+  const before = await turnFallback(page, gauge);
+  await drawn(page, "sensors/gear", ["gauge", "needle"], "kit");
+  expect(await gauge.evaluate((c) => c.toDataURL())).not.toBe(before);
   const count = parts("studio/gauge").gauge[1];
   expect(
     await page.evaluate(
       (count) => window.draws.some(([m, , c]) => m === "studio" && c === count),
       count,
+    ),
+  ).toBe(false);
+});
+
+const sensors = ".kinds li:not(.node) canvas";
+const samples = ["phone", "thermal", "air", "motion", "puck"];
+async function section(page) {
+  await page.goto("/");
+  await page
+    .locator("#net")
+    .evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+}
+async function frames(page, n) {
+  await page.evaluate(async (n) => {
+    for (let i = 0; i < n; i++) await new Promise(requestAnimationFrame);
+  }, n);
+}
+
+test("upgrades visible tiles, leaves reduced-motion copies still, and turns all 18", async ({
+  page,
+}) => {
+  const requests = [];
+  page.on("request", (r) => requests.push(r.url()));
+  await page.addInitScript(() => {
+    const p = CanvasRenderingContext2D.prototype,
+      copy = p.drawImage;
+    window.copies = {};
+    p.drawImage = function (...args) {
+      const id = this.canvas.id;
+      if (id.startsWith("s-") && id !== "s-twin") window.copies[id] = (window.copies[id] || 0) + 1;
+      return copy.apply(this, args);
+    };
+  });
+  await page.goto("/");
+  // Leave one tile inside the preload margin, entirely outside the viewport.
+  await page
+    .addStyleTag({ content: "#s-air{position:fixed!important;top:calc(100vh + 5px)!important}" })
+    .then((style) => style.evaluate((s) => (s.id = "outside")));
+  await page
+    .locator("#net")
+    .evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  for (const name of samples.filter((n) => n !== "air"))
+    await drawn(page, "studio/" + name, [name]);
+  expect(requests.some((url) => url.includes("/air-base-"))).toBe(false);
+  expect(await page.evaluate(() => window.copies["s-air"] || 0)).toBe(0);
+  await page.evaluate(() => document.getElementById("outside").remove());
+  await drawn(page, "studio/air", ["air"]);
+  for (const [path, key] of [
+    ["camera", "cam"],
+    ["lidar", "lidarhead"],
+    ["gauge", "needle"],
+  ])
+    await drawn(page, "studio/" + path, [key]);
+  for (const map of ["normal", "orm"])
+    expect(requests.filter((url) => url.includes("/instruments-" + map + "-"))).toHaveLength(1);
+  await frames(page, 3);
+  const counts = await page.evaluate(() => window.copies);
+  expect(Object.keys(counts)).toHaveLength(18);
+  await frames(page, 5);
+  expect(await page.evaluate(() => window.copies)).toEqual(counts);
+  const tiles = page.locator(sensors);
+  const initial = await tiles.evaluateAll((nodes) =>
+    nodes.map((c) => {
+      const before = c.toDataURL();
+      for (const [type, x] of [
+        ["pointerdown", 100],
+        ["pointermove", 195],
+        ["pointerup", 195],
+      ])
+        c.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX: x, clientY: 40 }));
+      return before;
+    }),
+  );
+  await frames(page, 4);
+  expect(
+    await tiles.evaluateAll(
+      (nodes, before) => nodes.filter((c, i) => c.toDataURL() === before[i]).map((c) => c.id),
+      initial,
+    ),
+  ).toEqual([]);
+  await page.locator("#s-puck").evaluate((c) => {
+    c.style.width = "103px";
+  });
+  await expect
+    .poll(() => page.locator("#s-puck").evaluate((c) => c.width), { timeout: 60000 })
+    .toBe(103);
+});
+
+test("a vertical swipe starting on a sensor scrolls the page", async ({ page }) => {
+  const session = await page.context().newCDPSession(page);
+  await session.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await section(page);
+  await drawn(page, "studio/puck", ["puck"]);
+  const { x, y, width, height } = await page.locator("#s-puck").boundingBox();
+  const top = await page.evaluate(() => scrollY);
+  for (let i = 0; i < 7; i++) {
+    await session.send("Input.dispatchTouchEvent", {
+      type: i ? "touchMove" : "touchStart",
+      touchPoints: [{ x: x + width / 2, y: y + height / 2 - 20 * i }],
+    });
+  }
+  await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await expect.poll(() => page.evaluate(() => scrollY), { timeout: 60000 }).toBeGreaterThan(top);
+});
+
+for (const fault of ["derivatives", "shader", "texture size", "context loss"]) {
+  test("keeps complete original sensor assemblies on " + fault, async ({ page }) => {
+    await page.addInitScript((fault) => {
+      const p = WebGLRenderingContext.prototype;
+      const extension = p.getExtension,
+        parameter = p.getParameter,
+        source = p.shaderSource;
+      p.getExtension = function (key) {
+        window.graphics = this;
+        if (fault === "derivatives" && key === "OES_standard_derivatives") return null;
+        return extension.call(this, key);
+      };
+      p.getParameter = function (key) {
+        if (fault === "texture size" && key === this.MAX_TEXTURE_SIZE) return 512;
+        return parameter.call(this, key);
+      };
+      p.shaderSource = function (shader, text) {
+        if (fault === "shader" && text.includes("normalMap,orm,studio")) text = "invalid";
+        source.call(this, shader, text);
+      };
+    }, fault);
+    await section(page);
+    if (fault === "context loss") {
+      await drawn(page, "studio/puck", ["puck", "glass"]);
+      await page.evaluate(() => {
+        window.graphics.getExtension("WEBGL_lose_context").loseContext();
+        window.draws = [];
+      });
+    }
+    await drawn(
+      page,
+      "sensors/gear",
+      ["gauge", "needle", "lidar", "lidarhead", "air", "motion", "thermal"],
+      "kit",
+    );
+    await drawn(page, "bots", ["puck"], "kit");
+    await drawn(page, "drone/gear", ["phone"], "kit");
+    await frames(page, 3);
+    expect(await page.evaluate(() => window.draws.some(([mode]) => mode === "studio"))).toBe(false);
+    expect(
+      await page.locator(sensors).evaluateAll((nodes) =>
+        nodes
+          .filter(
+            (c) =>
+              !c
+                .getContext("2d")
+                .getImageData(0, 0, c.width, c.height)
+                .data.some((a, i) => i % 4 === 3 && a > 200),
+          )
+          .map((c) => c.id),
+      ),
+    ).toEqual([]);
+  });
+}
+
+test("a missing phone mesh stays turnable while other upgrades and animations continue", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.route(/\/phone-.*\.mesh$/, (r) => r.abort());
+  const failed = page.waitForEvent("console", {
+    predicate: (m) => m.text().includes("Studio model unavailable phone"),
+    timeout: 60000,
+  });
+  await section(page);
+  await failed;
+  await drawn(page, "studio/air", ["air"]);
+  await drawn(page, "studio/gauge", ["needle"]);
+  const tile = page.locator("#s-phone");
+  const before = await turnFallback(page, tile);
+  await drawn(page, "drone/gear", ["phone"], "kit");
+  await drawn(page, "studio/gauge", ["needle"]);
+  expect(await tile.evaluate((c) => c.toDataURL())).not.toBe(before);
+  const still = [parts("studio/air").air, parts("studio/phone").phone];
+  expect(
+    await page.evaluate(
+      (ranges) =>
+        window.draws.some(
+          ([mode, start, count]) =>
+            mode === "studio" && ranges.some(([s, c]) => s === start && c === count),
+        ),
+      still,
     ),
   ).toBe(false);
 });

@@ -1,3 +1,4 @@
+import { drawTiles, registerTiles, redrawTile } from "./tiles.js";
 import { studioReady } from "./studio.js";
 import { checkout } from "./checkout.js";
 import { file } from "./files.js";
@@ -31,10 +32,6 @@ const {
   RZ,
   RY,
   SK,
-  RX,
-  four,
-  human,
-  at,
 } = window.Place;
 const TAU = Math.PI * 2;
 const $ = (id) => document.getElementById(id),
@@ -560,179 +557,12 @@ anew.push(() => {
 });
 
 // ---------- what keeps the twin live
-// how much bigger each model may be where its column is narrow, on a phone, and still fit
-const ROOM = {
-  cam: 1.5,
-  phone: 1.5,
-  any: 1.15,
-  robot: 1.5,
-  thermal: 1.42,
-  lidar: 1.15,
-  state: 1.25,
-  plc: 1.24,
-  vib: 1.12,
-  gauge: 1.18,
-  puck: 1.5,
-  air: 1.5,
-  motion: 1.35,
-  leak: 1.05,
-  weather: 1.05,
-  scale: 1.22,
-};
-const mini = (id, need, d, el, az, draw) => {
-  const tile = view(id, need, (v, w, h, dt, now) => {
-    if (!v.need.every(ready)) return;
-    v.orbit?.step(dt);
-    const angle = v.orbit?.el ?? el;
-    const a = (v.orbit?.az ?? az) + (calm ? 0 : 0.3 * Math.sin(now * 0.45)),
-      c = Math.cos(angle),
-      D =
-        ((v.orbit?.d ?? d) * Math.max(1, (1.2 * h) / w)) /
-        (h > w * 0.9 ? ROOM[id.slice(2)] || 1 : 1);
-    draw(
-      viewProj(
-        [Math.cos(a) * c * D, Math.sin(a) * c * D, Math.sin(angle) * D],
-        [0, 0, 0],
-        0.5,
-        w / h,
-        0.02,
-        30,
-      ),
-      calm ? 2 : now,
-    );
-  });
-  if (["s-cam", "s-lidar", "s-gauge"].includes(id)) {
-    control(
-      tile,
-      new Orbit({
-        az,
-        el,
-        d,
-        to: [0, 0, 0],
-        lim: { el: [-0.3, 1.2], d: [d * 0.8, d * 1.25], az: [-Infinity, Infinity] },
-      }),
-    );
-    tile.el.removeAttribute("tabindex");
-  }
-};
-mini("s-cam", ["bots"], 0.86, 0.14, -0.65, (cam, t) =>
-  kit.draw(cam, [["cam", chain(RZ(0.25 * Math.sin(t * 0.7)), RY(0.2), SK(2.1))]], {
-    studio: "camera",
-  }),
+registerTiles(
+  view,
+  control,
+  (name) => (name === "bots" ? kit : name === "drone" ? air : sens),
+  calm,
 );
-mini("s-phone", ["drone"], 0.46, 0.16, -0.65, (cam) => air.draw(cam, [["phone", SK(1)]]));
-mini("s-any", ["drone"], 0.66, 0.16, -0.65, (cam) =>
-  air.draw(cam, [["tricam", T(-0.03, 0, 0.035)]]),
-);
-mini("s-robot", ["bots"], 2.0, 0.2, -0.75, (cam, t) => {
-  const m = { p: [0, 0, 0], h: 0, s: t * 0.5, sp: 0.8, v: 1 };
-  kit.draw(
-    cam,
-    four(m, t, 0).L.map((q) => {
-      const o = q.slice();
-      o[1] = chain(T(0, 0, -0.33), q[1]);
-      return o;
-    }),
-  );
-});
-mini("s-puck", ["bots"], 0.8, 0.12, -1.0, (cam) => kit.draw(cam, [["puck", SK(2.6)]]));
-
-const show1 = (id, d, el, az, draw) => mini("s-" + id, ["sensors"], d, el, az, draw),
-  wob = (t) => Math.sin(t * 0.6),
-  AQUA = [0.25, 0.82, 0.79];
-show1("thermal", 0.74, 0.14, -0.7, (cam, t) => sens.draw(cam, [["thermal", RZ(0.2 * wob(t))]]));
-show1("lidar", 0.78, 0.3, -0.65, (cam, t) => {
-  sens.draw(
-    cam,
-    [
-      ["lidar", SK(1)],
-      ["lidarhead", RZ(t * 3)],
-    ],
-    { studio: "lidar" },
-  );
-  const S = [],
-    a = t * 3;
-  for (let i = -3; i < 4; i++)
-    S.push([
-      [0.1 * Math.cos(a), 0.1 * Math.sin(a), 0],
-      [0.34 * Math.cos(a + i * 0.09), 0.34 * Math.sin(a + i * 0.09), 0],
-      0.9,
-      0,
-    ]);
-  sens.wire(cam, S, 0.006, AQUA, 0.8, true);
-});
-mini("s-state", ["bots"], 3.5, 0.12, -0.7, (cam, t) => {
-  const q = human({ p: [0, 0, 0], h: 0, s: t * 0.5, sp: 0.85, v: 1 }, t, 0, 0, 0).L.map((x) => {
-    const o = x.slice();
-    o[1] = chain(T(0, 0, -0.68), x[1]);
-    return o;
-  });
-  kit.draw(cam, q);
-  const P = [];
-  q.forEach(([n, m], i) => {
-    if (n === "uhead" || n === "ubody") return;
-    const p = at(m, [0, 0, 0]);
-    P.push(p[0], p[1], p[2], 0.55 + 0.45 * Math.sin(t * 4 - i));
-  });
-  E.lines(cam, P, [...AQUA, 1], E.gl.POINTS, 5.5 * scale, false);
-});
-show1("tag", 0.66, 0.12, -0.55, (cam, t) => {
-  const p = [0.05, 0.055, -0.055];
-  sens.draw(cam, [
-    ["tagcard", T(-0.02, -0.02, 0.02)],
-    ["tagdisc", T(...p)],
-  ]);
-  for (let i = 0; i < 2; i++) {
-    const u = (t * 0.45 + i / 2) % 1,
-      S = [];
-    for (let k = 0; k < 40; k++) {
-      const a = (k / 40) * TAU,
-        b = ((k + 1) / 40) * TAU,
-        R = 0.068 + 0.075 * u;
-      S.push([
-        [p[0], p[1] + R * Math.cos(a), p[2] + R * Math.sin(a)],
-        [p[0], p[1] + R * Math.cos(b), p[2] + R * Math.sin(b)],
-      ]);
-    }
-    sens.wire(cam, S, 0.007, AQUA, (1 - u) * 0.9, true);
-  }
-});
-show1("plc", 0.86, 0.18, -0.62, (cam) => sens.draw(cam, [["plc", T(0, 0.01, 0.03)]]));
-show1("power", 0.92, 0.24, -0.75, (cam) => sens.draw(cam, [["clamp", RZ(0.5)]]));
-show1("vib", 0.84, 0.3, -0.7, (cam, t) =>
-  sens.draw(cam, [["vib", T(0.0025 * Math.sin(t * 61), 0, 0.01 + 0.003 * Math.sin(t * 47))]]),
-);
-show1("gauge", 0.92, 0.14, -0.5, (cam, t) =>
-  sens.draw(
-    cam,
-    [
-      ["gauge", SK(1)],
-      [
-        "needle",
-        chain(T(0.0275, 0, 0.05), RX(0.55 + 0.3 * Math.sin(t * 0.9) + 0.05 * Math.sin(t * 5))),
-      ],
-    ],
-    { studio: "gauge" },
-  ),
-);
-show1("air", 0.82, 0.12, -0.6, (cam) => sens.draw(cam, [["air", SK(1)]]));
-show1("motion", 0.72, 0.1, -0.45, (cam, t) => sens.draw(cam, [["motion", RZ(0.12 * wob(t))]]));
-show1("leak", 0.76, 0.42, -0.7, (cam, t) => {
-  const u = (t * 0.7) % 1;
-  sens.draw(cam, [["leak", T(0, 0, 0.02)]]);
-  if (u < 0.62) sens.draw(cam, [["drop", T(0.13, -0.1, 0.19 - 0.24 * (u / 0.62) ** 2)]]);
-  else {
-    const q = (u - 0.62) / 0.38;
-    sens.ring(cam, [0.13, -0.1, -0.038], 0.02 + 0.05 * q, [0.6, 0.85, 1], 1 - q, 0.006, true);
-  }
-});
-show1("weather", 0.92, 0.14, -0.8, (cam, t) =>
-  sens.draw(cam, [
-    ["weather", T(0, 0, 0.04)],
-    ["cups", chain(T(0, 0.08, 0.2), RZ(t * 3.4))],
-  ]),
-);
-show1("scale", 0.92, 0.24, -0.6, (cam, t) => sens.draw(cam, [["scale", SK(1)]]));
 
 // every sensor feeds one living picture. A thread leaves each one, drifts in and goes on behind the 3D
 // place, which is drawn over it. The lower ones part around the name under the place
@@ -2182,6 +2012,7 @@ function frame(now) {
   const dt = Math.min(0.05, (now - (frame.l || now)) / 1000);
   frame.l = now;
   if (document.hidden || gone) return;
+  const dirtyTiles = [];
   let busy = 0;
   const t0 = performance.now();
   views.forEach((v) => {
@@ -2202,6 +2033,7 @@ function frame(now) {
       Math.min(r.bottom, innerHeight) - Math.max(r.top, 0) < v.min * Math.min(r.height, innerHeight)
     )
       return;
+    if (v.sensor && !redrawTile(v, r, w, h, dt, innerWidth, innerHeight)) return;
     if (v.el.width !== w || v.el.height !== h) {
       v.el.width = w;
       v.el.height = h;
@@ -2211,6 +2043,11 @@ function frame(now) {
       glc.height = Math.max(glc.height, h);
     }
     E.dpr = scale;
+    if (v.sensor) {
+      dirtyTiles.push(v);
+      busy++;
+      return;
+    }
     E.wind = W.wind ? { parts: W.wind, amount: 0.05, t: calm ? 0 : now / 1000 } : null;
     E.open = v.open || (v.open = [0, 0]);
     E.begin(w, h);
@@ -2234,6 +2071,7 @@ function frame(now) {
     v.ctx.globalAlpha = 1;
     busy++;
   });
+  if (dirtyTiles.length) drawTiles(E, dirtyTiles, dt, now / 1000);
   if (busy && dt > 0.034) {
     frame.slow = (frame.slow || 0) + 1;
     if (frame.slow > 45 && scale > 1) {
@@ -2248,7 +2086,7 @@ if (!calm) {
   lv.hint = hint(lv.el, lv.orbit, [2.5]);
   time.hint = hint(time.el, time.orbit, [2.5]);
 }
-function boot() {
+function renderer() {
   glc = document.createElement("canvas");
   glc.width = glc.height = 16;
   const gl = glc.getContext("webgl", {
@@ -2260,10 +2098,35 @@ function boot() {
   });
   if (!gl) throw new Error("no webgl");
   E = new Engine(gl, glc);
-  glc.addEventListener("webglcontextlost", () => {
-    views.length = 0;
-    flat();
-  });
+  glc.addEventListener("webglcontextlost", recoverTiles, { once: true });
+}
+
+// A lost context invalidates all GL objects. The existing 2D copies stay
+// visible until the original kits have drawn into a fresh context.
+function recoverTiles() {
+  flat();
+  const tiles = views.filter((v) => v.sensor);
+  views.length = 0;
+  seen.disconnect();
+  try {
+    renderer();
+  } catch (e) {
+    console.warn(e);
+    return;
+  }
+  kit = air = sens = shared = flying = sensing = null;
+  for (const key of ["bots", "drone", "sensors"]) delete wait[key];
+  for (const tile of tiles) {
+    tile.sensor.studio = null;
+    tile.on = false;
+    tile.dirty = true;
+    views.push(tile);
+    seen.observe(tile.el);
+  }
+}
+
+function boot() {
+  renderer();
   route();
   views.forEach((v) => seen.observe(v.el));
   load("dec")
@@ -2275,7 +2138,7 @@ function boot() {
 }
 function flat() {
   $("poster").style.opacity = 1;
-  $("acts").hidden = $("how").hidden = true;
+  $("acts").hidden = true;
 }
 try {
   boot();

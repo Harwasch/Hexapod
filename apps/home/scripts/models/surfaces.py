@@ -31,3 +31,23 @@ patches["guard"] = (768, 512, 128, 128)
 patches["trim"] = (896, 512, 128, 128)
 patches["boot"] = (768, 640, 128, 128)
 patches["flange"] = (896, 640, 128, 128)
+
+# Instruments share the same material channels. Only the colour of the optics
+# and the markings on each face vary between models.
+instruments = {"thermal", "puck", "air", "motion", "phone"}
+patches.update(
+    objective=(0, 0, 512, 512),
+    fresnel=(512, 0, 256, 512),
+    lcd=(0, 512, 512, 256),
+    grille=(512, 512, 256, 256),
+    anodised=(896, 256, 128, 128),
+)
+resins = {
+    "satin": ("d7d8d4", 0.38, 0, "powder"),
+    "boot": ("25292e", 0.6, 0, "powder"),
+    "guard": ("505861", 0.39, 0.47, "powder"),
+    "trim": ("31363b", 0.44, 0.22, "powder"),
+    "coat": ("aeb4ba", 0.48, 0.20, "powder"),
+    "flange": ("858d99", 0.36, 0.64, "powder"),
+    "anodised": ("b66021", 0.3, 0.56, "powder"),
+}

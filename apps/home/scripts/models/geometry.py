@@ -10,7 +10,7 @@ import bmesh
 import bpy
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
-from surfaces import patches
+from surfaces import instruments, patches
 
 X = Matrix.Rotation(pi / 2, 3, "Y") @ Matrix.Rotation(pi / 2, 3, "Z")
 Y = Matrix.Rotation(-pi / 2, 3, "X")
@@ -175,7 +175,13 @@ def export(folder, name):
                             "trim",
                             "boot",
                             "flange",
+                            "objective",
+                            "fresnel",
+                            "lcd",
+                            "grille",
+                            "anodised",
                         )
+                        and not (name == "phone" and mat == "label")
                         and n.length > 0
                         and key not in ("glass", "shadow")
                         and not key.startswith("far")
@@ -211,6 +217,7 @@ def export(folder, name):
         json.dumps(
             {
                 "studio": 1,
+                **({"finishMaps": "instruments"} if name in instruments else {}),
                 "verts": len(vertices),
                 "idx": len(indices),
                 "parts": ranges,
@@ -278,3 +285,33 @@ def decal(mat, p, width, height, A=Z):
         [(0, 1, 2, 3)],
         [(0, 1), (1, 1), (1, 0), (0, 0)],
     )
+
+
+def panel(mat, p, width, height, depth, radius, bevel, A=X, n=8, steps=3):
+    """Filleted rectangular moulding. Separate plan radius and tooling radius.
+
+    Devote a whole edge to each straight. Arc normals are analytic so a thin
+    face or an irregular triangulation cannot bend the highlight.
+    """
+    assert 0 < bevel < min(radius, depth / 2) and radius < min(width, height) / 2
+    vs, fs, uv, normals = [], [], [], []
+    count = (n + 1) * 4
+    rings = [(-1, (i / steps - 1) * pi / 2) for i in range(steps + 1)]
+    rings += [(1, i / steps * pi / 2) for i in range(steps + 1)]
+    for row, (sign, b) in enumerate(rings):
+        r = radius - bevel + bevel * cos(b)
+        z = sign * (depth / 2 - bevel) + bevel * sin(b)
+        for q, (sx, sy) in enumerate(((1, 1), (-1, 1), (-1, -1), (1, -1))):
+            for j in range(n + 1):
+                a = (q + j / n) * pi / 2
+                x = sx * (width / 2 - radius) + r * cos(a)
+                y = sy * (height / 2 - radius) + r * sin(a)
+                vs.append((x, y, z))
+                normals.append(Vector((cos(a) * cos(b), sin(a) * cos(b), sin(b))))
+                uv.append((0.5 + x / width, 0.5 - y / height))
+                if row:
+                    i = len(vs) - 1
+                    k = row * count + (i + 1) % count
+                    fs.append((i - count, k - count, k, i))
+    fs.extend([tuple(reversed(range(count))), tuple(range(len(vs) - count, len(vs)))])
+    mesh(mat, p, A, vs, fs, uv, custom_normals=normals)

@@ -1,0 +1,40 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { it, expect } from "vitest";
+import { decode } from "./mesh.js";
+
+const read = (name) => readFileSync("models/studio/" + name);
+it.each(["phone", "thermal", "air", "motion", "puck"])(
+  "packs a complete %s kit using the common instrument finishes",
+  (name) => {
+    const packed = read(name + ".mesh");
+    const { meta, geometry } = decode(Uint8Array.from(gunzipSync(packed)).buffer);
+    expect(meta.finishMaps).toBe("instruments");
+    expect(meta.parts[name][1]).toBeGreaterThan(0);
+    expect(meta.parts.shadow[1]).toBeGreaterThan(0);
+    expect(meta.idx / 3).toBeLessThanOrEqual(15000);
+    const indices = new Uint16Array(geometry, meta.verts * 16);
+    expect(indices.every((i) => i < meta.verts)).toBe(true);
+    const maps = [name + "-base", meta.finishMaps + "-normal", meta.finishMaps + "-orm"];
+    const bytes = maps.reduce((n, map) => n + gzipSync(read(map + ".webp")).length, packed.length);
+    expect(bytes).toBeLessThanOrEqual(350000);
+  },
+);
+
+it("keeps the complete sensor download including the studio environment under 3 MB", () => {
+  // Vite emits identical maps once. Count the original kit files as well,
+  // even on a cold load that hasn't visited the other sections yet.
+  const files = readdirSync("models/studio")
+    .filter((name) => !name.startsWith("drone"))
+    .map((name) => "studio/" + name);
+  files.push("bots.mesh", "drone/gear.mesh", "sensors/gear.mesh");
+  const seen = new Set();
+  let total = 0;
+  for (const name of files) {
+    const data = readFileSync("models/" + name);
+    const key = data.toString("base64");
+    if (!seen.has(key)) total += name.endsWith(".mesh") ? data.length : gzipSync(data).length;
+    seen.add(key);
+  }
+  expect(total).toBeLessThan(3000000);
+});

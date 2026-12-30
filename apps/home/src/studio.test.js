@@ -20,3 +20,31 @@ it("leaves a failed program link on the old path before requesting maps", async 
   await Promise.resolve();
   expect(studioReady(kit, "lidar")).toBe(false);
 });
+
+it("declines the whole assembly when the light probe would exceed the texture limit", async () => {
+  const gl = {
+    getExtension: () => true,
+    getProgramParameter: () => true,
+    MAX_TEXTURE_SIZE: 3379,
+    getParameter: vi.fn(() => 512),
+  };
+  const kit = { E: { gl, prog: () => ({ p: {} }) } };
+  studioDraw(kit, "phone", {}, [], {});
+  await Promise.resolve();
+  expect(gl.getParameter).toHaveBeenCalledWith(gl.MAX_TEXTURE_SIZE);
+  expect(studioReady(kit, "phone")).toBe(false);
+});
+
+it("doesn't start a queued upgrade after its tile scrolls away", async () => {
+  const gl = { getExtension: vi.fn(() => null) };
+  const kit = { E: { gl } };
+  const settled = vi.fn();
+  const options = { tile: true, near: () => false, settled };
+  studioDraw(kit, "air", {}, [], options);
+  await Promise.resolve();
+  expect(gl.getExtension).not.toHaveBeenCalled();
+  expect(settled).toHaveBeenCalledOnce();
+  studioDraw(kit, "air", {}, [], { ...options, near: () => true });
+  await Promise.resolve();
+  expect(gl.getExtension).toHaveBeenCalledOnce();
+});

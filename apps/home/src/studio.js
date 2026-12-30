@@ -106,9 +106,9 @@ void main(){
 
 const contexts = new WeakMap();
 
-async function imageFor(E, name) {
+async function imageFor(E, url) {
   const image = new Image();
-  image.src = file("studio/" + name + ".webp");
+  image.src = url;
   await image.decode();
   if (
     image.width > E.gl.getParameter(E.gl.MAX_TEXTURE_SIZE) ||
@@ -125,28 +125,40 @@ function upload(E, image, mip = true) {
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   }
+  if (!t || gl.getError() !== gl.NO_ERROR) throw new Error("studio texture upload failed");
   return t;
 }
 
 async function create(E, name) {
   const gl = E.gl;
-  if (!gl.getExtension("OES_standard_derivatives")) return null;
   if (!contexts.has(E)) {
+    // A failed program applies to the whole context. Avoid recompiling for
+    // each tile. Individual map failures only affect users of that map.
+    contexts.set(E, null);
+    if (!gl.getExtension("OES_standard_derivatives")) return null;
     const program = E.prog(vertex, fragment);
     if (!gl.getProgramParameter(program.p, gl.LINK_STATUS)) return null;
-    contexts.set(E, {
-      program,
-      environment: imageFor(E, "studio").then((image) => upload(E, image, false)),
-    });
+    if (gl.getParameter(gl.MAX_TEXTURE_SIZE) < 1024) return null;
+    contexts.set(E, { program, maps: new Map() });
   }
-  const { program, environment } = contexts.get(E);
-  const [{ meta, geometry }, env, ...images] = await Promise.all([
-    fetchMesh(file("studio/" + name + ".mesh")),
-    environment,
-    ...["base", "normal", "orm"].map((s) => imageFor(E, name + "-" + s)),
-  ]);
+  const context = contexts.get(E);
+  if (!context) return null;
+  const { program, maps } = context;
+  const { meta, geometry } = await fetchMesh(file("studio/" + name + ".mesh"));
   if (meta.studio !== 1) throw new Error("unknown studio mesh");
-  const textures = [...images.map((image) => upload(E, image)), env];
+  const finish = meta.finishMaps ?? name;
+  const textures = await Promise.all(
+    [name + "-base", finish + "-normal", finish + "-orm", "studio"].map((key) => {
+      const url = file("studio/" + key + ".webp");
+      if (!maps.has(url))
+        maps.set(
+          url,
+          imageFor(E, url).then((image) => upload(E, image, key !== "studio")),
+        );
+      return maps.get(url);
+    }),
+  );
+  if (gl.isContextLost()) return null;
   const samplers = ["base", "normalMap", "orm", "studio"].map((key) => program.u[key]);
   const buffer = (type, bytes) => {
     const b = gl.createBuffer();
@@ -157,6 +169,8 @@ async function create(E, name) {
   const offset = meta.verts * 16;
   const vertices = buffer(gl.ARRAY_BUFFER, new Uint8Array(geometry, 0, offset));
   const indices = buffer(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(geometry, offset));
+  if (!vertices || !indices || gl.getError() !== gl.NO_ERROR)
+    throw new Error("studio buffer upload failed");
   const drawModel = (cam, list, options) => {
     const { p, u, a } = program;
     const { parts, verts } = meta;
@@ -232,6 +246,21 @@ export function studioShadow(kit, list) {
   return { model, casters };
 }
 
+// Limit simultaneous tile upgrades when a full row scrolls into view.
+// A tile scrolled away while queued can try again on its next visible frame.
+const pending = [];
+let active = 0;
+function drain() {
+  while (active < 2 && pending.length) {
+    const job = pending.shift();
+    active++;
+    job().finally(() => {
+      active--;
+      drain();
+    });
+  }
+}
+
 // One request per assembly per context. Failed upgrades stay on the original kit.
 const loads = new WeakMap();
 export function studioDraw(kit, name, cam, list, options) {
@@ -239,9 +268,26 @@ export function studioDraw(kit, name, cam, list, options) {
   if (!models) loads.set(kit, (models = new Map()));
   if (!models.has(name)) {
     models.set(name, null);
-    create(kit.E, name)
-      .then((model) => models.set(name, model))
-      .catch((e) => console.warn("Studio model unavailable", name, e));
+    const load = async () => {
+      if (options.near && !options.near()) {
+        models.delete(name);
+        options.settled();
+        return;
+      }
+      try {
+        const model = await create(kit.E, name);
+        if (model) {
+          models.set(name, model);
+          options.settled?.();
+        }
+      } catch (e) {
+        console.warn("Studio model unavailable", name, e);
+      }
+    };
+    if (options.tile) {
+      pending.push(load);
+      drain();
+    } else load();
   }
   return models.get(name)?.draw(cam, list, options);
 }

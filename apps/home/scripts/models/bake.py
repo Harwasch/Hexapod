@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
-from surfaces import finishes, patches
+from surfaces import finishes, instruments, patches, resins
 
 output = Path(sys.argv[1])
 asset = sys.argv[2]
@@ -65,6 +65,15 @@ def atlas():
     orm = np.full_like(rgb, [255, 110, 0])
     normal = np.full_like(rgb, [128, 128, 255])
     materials = finishes.copy()
+    if asset in instruments:
+        # Leave unused patches empty. Don't encode high frequency grain
+        # for finishes that none of these housings use.
+        for unused in ["chrome", "rubber", "shell", "carbon", "copper", "red", "amber"]:
+            del materials[unused]
+        materials.update(resins)
+        materials["black"] = ("212429", 0.38, 0.58, "powder")
+        materials["steel"] = ("a7aeb3", 0.34, 0.79, "powder")
+        materials["alloy"] = ("5f656b", 0.39, 0.75, "powder")
     if asset == "drone":
         materials["satin"] = ("c8cccf", 0.365, 0, "")
         materials["boot"] = ("20252a", 0.63, 0, "")
@@ -205,10 +214,22 @@ def atlas():
             ridge = np.sin((r - radius) * 0.8) * np.exp(-(((r - radius) / 3) ** 2)) * 39
             normal[:768, :768, 0] += x / radius * ridge
             normal[:768, :768, 1] += y / radius * ridge
+    if asset in instruments:
+        instrument_maps(base, normal, orm)
     for name, data, q in [("base", base, 94), ("orm", orm, 90), ("normal", normal, 93)]:
         if name != "base":
             data = Image.fromarray(np.clip(data, 0, 255).astype("uint8"))
-        data.save(output / f"{asset}-{name}.webp", quality=q, method=6)
+        prefix = asset
+        if asset in instruments:
+            data = data.resize((512, 512), Image.Resampling.LANCZOS)
+            if name != "base":
+                prefix = "instruments"
+        data.save(
+            output / f"{prefix}-{name}.webp",
+            quality=q,
+            lossless=asset in instruments and (name != "base" or asset == "phone"),
+            method=6,
+        )
 
 
 def environment():
@@ -254,5 +275,155 @@ def environment():
     )
 
 
-environment()
+def lcd(base):
+    # Passive segmented display with a small inactive margin under the bezel.
+    d = ImageDraw.Draw(base)
+    y, x = np.mgrid[:256, :512]
+    dist = np.minimum.reduce([x - 10, 501 - x, y - 10, 245 - y])
+    light = (
+        1
+        - 0.4 * np.exp(-np.maximum(dist, 0) / 11)
+        - 0.06 * y / 256
+        + 0.07 * np.exp(-(((x - y * 0.55 - 38) / 85) ** 2))
+    )
+    base.paste(Image.fromarray(np.uint8(light[:, :, None] * [186, 195, 176])), (0, 512))
+    ink = "#182322"
+
+    def digit(x, y, c, w, h, t):
+        def bar(x, y, length, vertical):
+            points = [
+                (0, 0),
+                (t / 2, -t / 2),
+                (length - t / 2, -t / 2),
+                (length, 0),
+                (length - t / 2, t / 2),
+                (t / 2, t / 2),
+            ]
+            d.polygon(
+                [
+                    (x + (v if vertical else u), y + (u if vertical else v))
+                    for u, v in points
+                ],
+                ink,
+            )
+
+        for i in {"2": "abged", "6": "afgecd", "4": "fgbc"}[c]:
+            if i in "agd":
+                bar(x + 1, y + "agd".index(i) * h / 2, w - 2, False)
+            else:
+                bar(
+                    x + (w if i in "bc" else 0),
+                    y + (h / 2 if i in "ce" else 0) + 1,
+                    h / 2 - 2,
+                    True,
+                )
+
+    for j, c in enumerate("22"):
+        digit(47 + j * 95, 571, c, 71, 135, 14)
+    text(d, (264, 586), "°C", 50, ink)
+    d.line((319, 548, 319, 732), "#758070", 2)
+    for j, c in enumerate("46"):
+        digit(350 + j * 58, 590, c, 42, 91, 10)
+    text(d, (428, 717), "% RH", 31, ink)
+
+
+def instrument_maps(base, normal, orm):
+    orm[512:768, :512] = [255, 121, 0]
+    if asset == "puck":
+        lcd(base)
+    # Staggered punched holes. Keep the relief in the mip chain rather
+    # than putting hundreds of subpixel cylinders on the front panel.
+    y, x = np.mgrid[:256, :256]
+    dx = (x - 128 + np.round((y - 128) / 13) * 7.5 + 7.5) % 15 - 7.5
+    dy = (y - 128 + 6.5) % 13 - 6.5
+    r = np.hypot(dx, dy)
+    cut = np.hypot(x - 128 - dx, y - 128 - dy) < 110
+    hole = (r < 4.8) & cut
+    orm[512:768, 512:768] = [255, 106, 117]
+    orm[512:768, 512:768][hole] = [110, 205, 0]
+    slope = np.exp(-(((r - 4.8) / 1.25) ** 2)) * cut
+    normal[512:768, 512:768, 0] -= dx * slope * 12
+    normal[512:768, 512:768, 1] += dy * slope * 12
+    normal[512:768, 512:768, 0] += (x - 128) * 0.22
+    normal[512:768, 512:768, 1] += (y - 128) * 0.22
+    if asset == "air":
+        grille = np.full((256, 256, 3), [48, 54, 60], dtype="uint8")
+        grille[hole] = [7, 9, 11]
+        base.paste(Image.fromarray(grille), (512, 512))
+    # Five rows of individually focused lenslets on the inside face.
+    y, x = np.mgrid[:512, :256]
+    u = (x - 128) / 236
+    v = (y - 256) / 492
+    row = np.round(v * 5)
+    dx = ((u * (7 + row) + row * 0.5 + 0.5) % 1) - 0.5
+    dy = (v * 5 + 0.5) % 1 - 0.5
+    rr = np.hypot(dx, dy)
+    ridge = np.sin(50 * rr)
+    seam = np.maximum(abs(dx), abs(dy)) > 0.475
+    orm[:512, 512:768] = [255, 98, 0]
+    normal[:512, 512:768, 0] += dx * (29 + ridge * 42)
+    normal[:512, 512:768, 1] += dy * (29 + ridge * 42)
+    if asset == "motion":
+        level = (
+            185
+            + ridge * 10
+            + dy * 14
+            + np.cos(dx * 5) * 4
+            - row * 5
+            - seam * 26
+            + 12 * np.cos(u * 5)
+        )
+        base.paste(Image.fromarray(np.uint8(level[:, :, None] + [0, 4, 4])), (512, 0))
+    # Frosted rear panel. A gentle edge roll in the roughness catches
+    # a broad highlight, with a shadow under the raised camera deck.
+    y, x = np.mgrid[:256, :256]
+    orm[:256, 768:] = [255, 119, 68]
+    orm[:256, 768:, 1] += 12 * np.sin(x * 0.012 + y * 0.004)
+    if asset == "phone":
+        d = np.hypot(np.maximum(abs(x - 166) - 46, 0), np.maximum(abs(y - 49) - 17, 0))
+        level = (
+            1
+            - 0.32 * np.exp(-np.maximum(0, d - 16) / 5)
+            + 0.1 * np.cos((y + x) * 0.014)
+        )
+        base.paste(
+            Image.fromarray(np.uint8(level[:, :, None] * [139, 148, 151])), (768, 0)
+        )
+    # Wide aperture with a multilayer coating. The normal field bends the
+    # reflections of the common studio cards across the front element.
+    y, x = (np.mgrid[:512, :512] - 256) / 246
+    r = np.hypot(x, y)
+    orm[:512, :512] = [255, 24, 132]
+    normal[:512, :512, 0] += x * 63
+    normal[:512, :512, 1] += y * 63
+    if asset in ("thermal", "phone"):
+        warm = asset == "thermal"
+        tint = np.array([142, 87, 23] if warm else [18, 55, 83])
+        rim = np.exp(-(((r - 0.83) / 0.19) ** 2))
+        field = np.maximum(0, 1 - r**2)
+        glint = np.exp(-((x + 0.25) ** 2 + (y + 0.32) ** 2) / 0.014)
+        rgb = ([31, 17, 37] if warm else [3, 5, 11]) + tint * (
+            rim * 0.6 + field * 0.35
+        )[:, :, None]
+        rgb += glint[:, :, None] * [54, 68, 96]
+        if not warm:
+            rgb += np.exp(-(((r - 0.67) / 0.085) ** 2))[:, :, None] * [11, 35, 35]
+            rgb *= np.clip((r - 0.33) * 7, 0, 1)[:, :, None]
+            rgb += np.exp(-((x - 0.34) ** 2 + (y - 0.34) ** 2) / 0.028)[:, :, None] * [
+                32,
+                75,
+                145,
+            ]
+        if warm:
+            rgb += (
+                np.exp(-(((r - 0.76) / 0.14) ** 2))[:, :, None]
+                * np.maximum(0, y)[:, :, None]
+                * [70, 45, 11]
+            )
+            rgb *= np.clip((1.04 - r) * 6, 0.24, 1)[:, :, None]
+        base.paste(Image.fromarray(np.uint8(rgb)))
+
+
+if asset not in instruments:
+    environment()
 atlas()

@@ -82,7 +82,7 @@ import { studioDraw, studioShadow } from "./studio.js";
   const FS = (
     live,
   ) => `precision highp float; varying vec3 w,N,O; varying vec4 C; ${window.Place.NOISE} uniform vec3 eye; uniform float eve,only,k,red; uniform vec3 wa,wb,wc,ws,wh,wt,lamp; uniform mat4 ca,cb; uniform sampler2D da,db; uniform vec2 ck; uniform float tall; ${live}
-    void main(){ if((eye.x<0.&&w.x<(w.z>tall?.45:-.03))||(eye.y>4.6&&w.y>(w.z>tall?4.3:4.63))) discard; // goes away together with its wall
+    void main(){ if(tall>0.&&((eye.x<0.&&w.x<(w.z>tall?.45:-.03))||(eye.y>4.6&&w.y>(w.z>tall?4.3:4.63)))) discard; // goes away together with its wall
       vec3 n=normalize(N),v=normalize(eye-w); if(dot(n,v)<0.) n=normalize(n-1.1*dot(n,v)*v); float a=k;
       if(only>0.){ float s=max(sees(ca,da,w,ck.x),sees(cb,db,w,ck.y)); a*=mix(1.,smoothstep(.25,.6,s),only); if(a<.02) discard; }
       float up=n.z*.5+.5; vec3 L=normalize(vec3(-.8,-.25,.62)),F=normalize(vec3(.35,-.85,.45));
@@ -144,7 +144,7 @@ import { studioDraw, studioShadow } from "./studio.js";
       gl.uniform3fv(P.u.eye, cam.eye);
       gl.uniform1f(P.u.eve, o.eve || 0);
       gl.uniform1f(P.u.k, o.k == null ? 1 : o.k);
-      gl.uniform1f(P.u.tall, Math.min(1.2, 1.95 * ((W && W.k) || 1)));
+      gl.uniform1f(P.u.tall, o.tile ? 0 : Math.min(1.2, 1.95 * ((W && W.k) || 1)));
       gl.uniform3fv(P.u.lamp, (W && W.lamp) || [3.83, 4.1, 1.4]);
       gl.uniform1f(P.u.only, o.live ? o.live.mix : 0);
       this.E.eyes(P, o.live);
