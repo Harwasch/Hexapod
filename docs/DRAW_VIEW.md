@@ -158,3 +158,34 @@ The simulator projects the moved chair's own geometry into each live window
 and samples that sensor's RGB. Live depth simulates a 0.55× estimate
 after bounded ±5 mm noise.
 This checks the input geometry. It does not measure provider image quality.
+
+## Simulated Atlas context bench
+
+From `tools/live`, use an output directory outside the repository. Each seed
+places 6–10 fixed furnishings and moves one or two objects. Each old and new
+silhouette needs 12,000 exclusive target pixels and at least 85% visibility.
+`S` is scan, `L` current and `P` earlier after the move. `gaps` keeps scans
+adding at least 1% of target samples beyond current coverage, scans first.
+Selection uses scan geometry. Live depth uses the fitted estimate except
+in the depth comparison.
+
+```sh
+out=~/.cache/draw-view/context
+lp=~/.cache/bench-lpips-env/bin/python
+heavy uv run python -m sim.context "$out" build
+heavy uv run python -m sim.context "$out" check
+heavy uv run python -m sim.context "$out" archive ~/.cache/draw-view/atlas/cases --lpips-python "$lp"
+heavy uv run python -m sim.context "$out" plan
+heavy uv run python -m sim.context "$out" run --dry-run
+heavy uv run python -m sim.context "$out" summary --dry-run --lpips-python "$lp"
+```
+
+Inspect `scorer-check.json`, `archive.json`, `plan.json` and the sheets.
+Dry runs save stale JPEG simulations and `simulated.json` in `dry/`.
+For authorized runs use `run --paid`
+with the Atlas service settings above. Filter with `--test 3 --layout hard-1 --variant gaps`.
+All paid runs share `~/.cache/draw-view/context/ledger.json` and stop on
+unresolved reservations or deletions. Preserve the ledger. Omit `--dry-run`
+from `summary` for paid pictures. After choosing a recipe, rerun `plan` with
+`--winner` and the ordered letters or `gaps` to add test 7 against today's
+eight scans then eight live views. Run only `--test 7` for the holdout.

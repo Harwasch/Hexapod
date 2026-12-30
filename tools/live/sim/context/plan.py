@@ -1,0 +1,140 @@
+"""Bind recipes to anonymous Atlas inputs. A repeat is the only cache bypass."""
+
+import hashlib
+import json
+from dataclasses import replace
+from itertools import groupby
+from pathlib import Path
+
+import numpy as np
+
+from draw.atlas import _PROMPT, _camera, encode_depth
+from draw.contract import ContextPhoto, DrawBundle
+
+from .layout import LAYOUTS
+
+DEFAULT = "SSSSLLLL"
+TODAY = "S" * 8 + "L" * 8
+MODES = ("exact", "estimated", "fit")
+
+
+def recipes(name: str, winner: str | None) -> list[dict]:
+    rows = []
+
+    def add(test: int, recipe: str, depth="fit", repeat=1, variant=None) -> None:
+        rows.append(
+            {
+                "test": test,
+                "layout": name,
+                "variant": variant or recipe,
+                "recipe": recipe,
+                "depth": depth,
+                "repeat": repeat,
+            }
+        )
+
+    match name.split("-")[0]:
+        case "base":
+            if name in ("base-1", "base-2"):
+                for repeat in range(1, 5):
+                    add(1, DEFAULT, repeat=repeat)
+            for order in ("LLLLSSSS", "LSLSLSLS", DEFAULT):
+                add(2, order)
+            for depth in MODES:
+                add(5, DEFAULT, depth, variant=depth)
+        case "hard":
+            for mix in (DEFAULT, "SSLLLL", "gaps", "LLLL"):
+                add(3, mix)
+        case "big":
+            for n in (2, 4, 8):
+                add(4, "S" * n + "L" * n)
+        case "earlier":
+            for order in (DEFAULT, "SSPPLLLL"):
+                add(6, order)
+        case "fresh" if winner:
+            add(7, TODAY, variant="today")
+            add(7, winner, variant="winner")
+    return rows
+
+
+def frame_hash(photo: ContextPhoto) -> str:
+    # Lossless RGB PNG has a unique decoded pixel grid. Hash that grid, plus
+    # the actual quantized depth payload and its decode range.
+    depth, near, far = encode_depth(photo.depth)
+    h = hashlib.sha256(photo.rgb)
+    h.update(depth)
+    h.update(json.dumps([near, far, _camera(photo.camera)]).encode())
+    return h.hexdigest()
+
+
+class Pool:
+    def __init__(self, folder: Path):
+        self.folder = folder
+        self.pool = DrawBundle.load(folder)
+        if not self.pool.simulated:
+            raise ValueError("Only simulated bundles")
+        self.meta = json.loads((folder / "room.json").read_text())
+        self.photos = {p.sensor_id: p for p in self.pool.photos}
+        self.frames: dict[tuple[str, str], tuple[ContextPhoto, str]] = {}
+
+    def order(self, recipe: str) -> list[str]:
+        if recipe == "gaps":
+            return self.meta["gaps"] + self.meta["L"][:4]
+        if not 1 <= len(recipe) <= 16 or not set(recipe) <= set("SLP"):
+            raise ValueError("Expected 1–16 S/L/P letters or gaps")
+        sources = {k: iter(self.meta[k]) for k in "SLP"}
+        try:
+            return [next(sources[k]) for k in recipe]
+        except StopIteration:
+            raise ValueError("Recipe exceeds pool") from None
+
+    def bind(self, row: dict) -> tuple[DrawBundle, str]:
+        photos = []
+        hashes = []
+        for key in self.order(row["recipe"]):
+            p = self.photos[key]
+            mode = row["depth"] if p.source == "live" else "exact"
+            if (key, mode) not in self.frames:
+                if mode != "exact":
+                    factor = self.meta["scale"][key] if mode == "fit" else 1.0
+                    p = replace(
+                        p,
+                        depth=np.load(self.folder / f"{key}.npy") * factor,
+                        depth_source="estimated",
+                        depth_scale=factor,
+                    )
+                self.frames[key, mode] = p, frame_hash(p)
+            photo, digest = self.frames[key, mode]
+            photos.append(photo)
+            hashes.append(digest)
+        data = json.dumps([_PROMPT, False, False, _camera(self.pool.target), hashes]).encode()
+        return replace(self.pool, photos=photos), hashlib.sha256(data).hexdigest()
+
+
+def key(row: dict) -> str:
+    return f"{row['hash']}-{row['repeat']}"
+
+
+def plan(root: Path, winner: str | None = None) -> list[dict]:
+    rows = []
+    for name in LAYOUTS:
+        variants = recipes(name, winner)
+        if not variants:
+            continue
+        pool = Pool(root / "cases" / name)
+        for row in variants:
+            bundle, digest = pool.bind(row)
+            rows.append(dict(**row, photos=[p.sensor_id for p in bundle.photos], hash=digest))
+    rows.sort(key=lambda r: r["test"])
+    counts(rows)
+    (root / "plan.json").write_text(json.dumps(rows, indent=2))
+    return rows
+
+
+def counts(rows: list[dict]) -> None:
+    used: set[str] = set()
+    for test, group in groupby(rows, lambda r: r["test"]):
+        ids = {key(r) for r in group}
+        print(f"Test {test}   {len(ids)} unique   {len(ids - used)} additional")
+        used.update(ids)
+    print(f"Total {len(used)} unique   ${len(used) * 0.04:.2f}", flush=True)
