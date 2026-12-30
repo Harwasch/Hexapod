@@ -112,7 +112,6 @@ VARIANTS = {
     },
     # The surface in four parts side by side (surface_areas.py): today's recipe.
     "areas": {**CURRENT, "areas": 4},
-    "areas8": {**CURRENT, "areas": 8},
     # As it was: every area reads the whole cloud, so a long scan got two.
     "uncut": {**CURRENT, "areas": 4, "uncut": True},
     "uncut2": {**CURRENT, "areas": 2, "uncut": True},
