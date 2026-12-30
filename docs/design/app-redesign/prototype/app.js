@@ -64,14 +64,14 @@ texture.flipY=false
 texture.anisotropy=4
 texture.needsUpdate=true
 const material=new T.ShaderMaterial({
-side:T.DoubleSide, uniforms:{picture:{value:texture},cut:{value:new T.Vector2(4,4)}},
+side:T.DoubleSide, uniforms:{sweep:{value:0},mini:{value:0},picture:{value:texture},cut:{value:new T.Vector2(4,4)}},
 vertexShader:`attribute float wall;
 varying vec3 point; varying vec2 st; varying float surface;
 void main(){
 point=position;st=uv;surface=wall;
 gl_Position=projectionMatrix*modelViewMatrix*vec4(point,1.);
 }`,
-fragmentShader:`uniform sampler2D picture;
+fragmentShader:`uniform sampler2D picture;uniform float sweep,mini;
 uniform vec2 cut;
 varying vec3 point; varying vec2 st; varying float surface;
 void main(){
@@ -85,6 +85,16 @@ if(surface>.5){
 vec3 color=texture2D(picture,st).rgb;
 color=(color-.36)*1.065+.376;
 if(h<2.7 && point.z>.012)color=mix(vec3(.18),vec3(.76),smoothstep(h-.028,h-.01,point.z));
+if(sweep>0.){
+ vec2 v=point.xy-vec2(4.45,.38);
+ float angle=atan(v.y,v.x);if(angle<0.)angle+=6.283;
+ float d=sweep-angle+.001*sin(point.z*86.)+.001*sin(point.y*61.);
+ float seen=smoothstep(-.014,.014,d);
+ if(mini>.5&&d<0.)discard;
+ float l=dot(color,vec3(.2126,.7152,.0722));
+ color=mix(vec3(.08+.68*l),color,seen);
+ color+=.24*(1.-smoothstep(.001,.006,abs(d)));
+}
 gl_FragColor=vec4(color,1.);
 }`})
 const mesh=new T.Mesh(geo,material)
@@ -113,6 +123,7 @@ camera.setViewOffset(box.w,box.h,box.w/2-box.x,box.h/2-box.y,width,height)
 const phone=matchMedia('(max-width:699px), (max-height:500px) and (max-width:950px)')
 let camerasShown=true
 function stage(){
+ if(document.body.classList.contains("building")&&height>500){const s=Math.min(width*.935,(height-197)*1.18);return {w:s,h:s,x:width*.512,y:height*.43}}
  const landscape=phone.matches&&width>height
  const w=landscape?width*.52:phone.matches?width:width-clamp(width*.20,216,290)
  const top=phone.matches?(past()?107:68):past()?100:74
@@ -135,13 +146,14 @@ function renderRoom(model,view,box){
 let room
 let lastFrame=0,delta=0
 function draw(time){
+ if(frame)cancelAnimationFrame(frame)
 delta=clamp(time-lastFrame,10,48);lastFrame=time
  frame=0
  renderer.clear()
  if(transition){drawTransition(time);return}
  if(gallery){drawGallery();return}
  if(!room)return
- drawPlace(time)
+ if(capturing)drawScan(time);else drawPlace(time)
  document.body.dataset.ready='true'
 }
 
@@ -151,6 +163,7 @@ canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);fingers.set(e.poi
 canvas.onpointerup=canvas.onpointercancel=e=>fingers.delete(e.pointerId)
 canvas.onpointermove=e=>{
 if(activeCam>=0)return
+if(capturing){panScan(e);return}
 const last=fingers.get(e.pointerId)
 if(!last)return
 const d=fingers.size===2?distance():0
@@ -408,6 +421,12 @@ dialog.onsubmit=e=>{
  dialog.close()
 }
 function act(a){
+ if(a==='scan'||a==='again')startScan()
+ if(a==='record')toggleRecord()
+ if(a==='cancel-scan')cancelScan()
+ if(a==='choose'&&!recording)choosePlace()
+ if(a.startsWith('choose-')){current=places[+a.slice(7)]??newPlace();dialog.close();startScan()}
+ if(a==='built')finishBuild()
  if(a.startsWith("pick-"))enterPlace(+a.slice(5))
  if(a==="Back")leavePlace()
  if(a.startsWith("options-")){current=places[+a.slice(8)];act("more")}
@@ -537,12 +556,14 @@ async function enterPlace(i){
  invalidate()
 }
 function leavePlace(){
+ clearInterval(buildTimer)
  const from={box:stage(),view:orbit},i=places.indexOf(current)
  setHash('places')
  showPlaces()
  if(i>=0&&room)transition={from,to:cardPose(i),mesh:room,start:performance.now()}
 }
 function route(){
+ capturing=false;recording=0;clearInterval(buildTimer)
  const name=location.hash.slice(1)||'places'
  dialog.close()
  transition=null
@@ -557,7 +578,134 @@ function route(){
  scrub=name==='past'?.44:1
  expanded=name==='past'
  activeCam=name==='camera'?1:-1
+ if(name==='scan'){startScan();return}
+ if(name==='building'){startBuild();return}
  place()
+}
+
+// Scan previews are synthetic. The same angular mask reveals both the room and the miniature.
+let capturing=false,recording=0,buildTimer,pan=0,scanStart,origin
+paths.down='M6 9l6 6 6-6'
+function newPlace(){
+ return {name:'New place',id:'living',model:'living-now',fresh:true}
+}
+function choosePlace(){
+ sheet('Places',places.map((p,i)=>button('choose-'+i,escapeText(p.name),'','row')).join('')+button('choose-new','New place','plus','row'))
+}
+function startScan(){
+ if(!capturing){
+ origin={gallery,current}
+ if(gallery)current=places[0]||newPlace()
+ }
+ clearInterval(buildTimer)
+ setHash('scan')
+ gallery=false;transition=null;activeCam=-1;flight=0;expanded=false;scrub=1;pan=0
+ capturing=true;recording=0;scanStart=performance.now()
+ document.body.className='capturing'
+ dialog.close()
+ main.innerHTML=`<header class="scan-head">${button('cancel-scan','','close','round glass')}${button('choose',escapeText(current.name),'down','glass choice')}<span class="sim-label">Simulated</span></header>
+ <div class="mini"><canvas width="360" height="300"></canvas></div>
+ <div class="recorder"><time>00:00</time><button class="record" data-act="record"><span>Record</span></button></div>`
+ refreshModel()
+ invalidate()
+}
+function cancelScan(){
+ capturing=false;recording=0
+ current=origin.current
+ document.body.className=''
+ if(origin.gallery){setHash('places');showPlaces()}
+ else{setHash('place');place()}
+}
+function panScan(e){
+ const last=fingers.get(e.pointerId)
+ if(!last)return
+ pan=clamp(pan+(e.x-last.x)*.003,-.76,.76)
+ fingers.set(e.pointerId,e)
+ invalidate()
+}
+function toggleRecord(){
+ if(recording){
+ if(current.fresh){current.fresh=false;places.unshift(current)}
+ dissolve()
+ startBuild()
+ return
+ }
+ recording=performance.now()
+ document.body.classList.add('recording')
+ $('.choice').disabled=true
+ $('.record span').textContent='Stop'
+ invalidate()
+}
+function drawScan(time){
+ const elapsed=recording?Math.max(0,(time-recording)/1000):0
+ const wait=motion.matches?0:(time-scanStart)/1000
+ const sweep=recording?Math.min(6.4,2.25+elapsed*.175):2.25+.12*Math.sin(wait*.8)
+ const heading=clamp((recording&&!motion.matches?Math.min(2.84,2.17+elapsed*.13):2.28+.08*Math.sin(wait*.8))+pan,1.45,3.12)
+ const u=room.material.uniforms
+ u.cut.value.set(4,4)
+ u.sweep.value=sweep
+ if(recording){
+ const map=$('.mini canvas')
+ const w=Math.min(canvas.width,360),h=w*5/6
+ renderer.setViewport(0,0,w/renderer.getPixelRatio(),h/renderer.getPixelRatio())
+ u.mini.value=1
+ pose({...natural,zoom:1.12},{w:1.2,h:1,x:.6,y:.45})
+ // Match the miniature's viewport instead of the full canvas.
+ camera.clearViewOffset();camera.aspect=1.2;camera.updateProjectionMatrix()
+ renderer.render(room,camera)
+ const ctx=map.getContext('2d')
+ ctx.clearRect(0,0,360,300)
+ ctx.drawImage(canvas,0,canvas.height-h,w,h,0,0,360,300)
+ u.mini.value=0
+ renderer.setViewport(0,0,width,height);renderer.clear()
+ $('time').textContent=[Math.floor(elapsed/60),Math.floor(elapsed%60)].map(t=>String(t).padStart(2,'0')).join(':')
+ }
+ interior({eye:[4.45,.38,1.42],target:[4.45+Math.cos(heading)*3,.38+Math.sin(heading)*3,.91]})
+ camera.aspect=width/height
+ camera.fov=clamp(78/Math.sqrt(camera.aspect),52,82)
+ camera.updateProjectionMatrix()
+ renderInterior()
+ u.sweep.value=0
+ if(recording||!motion.matches)invalidate()
+}
+function dissolve(){
+ if(motion.matches||!room)return
+ const layer=document.createElement('canvas')
+ layer.width=canvas.width;layer.height=canvas.height
+ layer.className='dissolve'
+ draw(performance.now())
+ layer.getContext('2d').drawImage(canvas,0,0)
+ document.body.append(layer)
+ layer.addEventListener('animationend',()=>layer.remove())
+}
+function startBuild(){
+ setHash('building')
+ capturing=false;recording=0;activeCam=-1;expanded=false;scrub=1
+ orbit={...natural};changed=false
+ document.body.className='building'
+ place()
+ $('.dock').remove()
+ main.insertAdjacentHTML('beforeend',`<section class="build glass"><div><span role="status"></span><div class="meter"><i></i></div></div>${button('again','Scan more','scan','primary')}</section>`)
+ const start=performance.now()
+ function progress(){
+ const t=Math.min(1,(performance.now()-start)/11000)
+ const status=t<.18?'Uploading':t<.38?'Aligning':t<1?'Building':'Ready'
+ $('.build span').textContent=status
+ $('.meter i').style.width=t*100+'%'
+ if(t===1){
+ clearInterval(buildTimer)
+ current.status='Live'
+ $('.build').insertAdjacentHTML('beforeend',button('built','','close','round'))
+ }
+ }
+ progress()
+ clearInterval(buildTimer)
+ buildTimer=setInterval(progress,120)
+}
+function finishBuild(){
+ clearInterval(buildTimer)
+ document.body.classList.remove('building')
+ setHash('place');place()
 }
 window.onhashchange=route
 route()
