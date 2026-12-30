@@ -1,37 +1,64 @@
 #pragma once
 #include "Features.hpp"
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 namespace vision {
 // Zero-mean normalized correlation on a 13 px footprint. Integer candidate
 // sampling keeps epipolar search cheap. Reject low contrast on either side.
 struct Patch {
-  int values[49], sum = 0;
+  alignas(16) int16_t values[7][8] = {};
+  int sum = 0;
   double energy = 0;
   Patch(const Image &image, Pixel p, double scale = 1) {
     if (!image.k.inside(p, int(std::ceil(scale * 6))))
       return;
-    int n = 0, ss = 0;
+    int ss = 0;
     for (int j = -3; j <= 3; j++)
       for (int i = -3; i <= 3; i++) {
         int v = int(image.sample(p.x + i * 2 * scale, p.y + j * 2 * scale) + 0.5);
-        values[n++] = v;
+        values[j + 3][i + 3] = int16_t(v);
         sum += v;
         ss += v * v;
       }
     energy = ss - sum * sum / 49.;
   }
   double at(const Image &image, int x, int y) const {
-    int s = 0, ss = 0, xy = 0, n = 0;
+    int s = 0, ss = 0, xy = 0;
     int w = image.k.w;
     auto p = image.pixels.data() + w * (y - 6) + x - 6;
+#if defined(__SSE2__)
+    // Seven alternate bytes per row. Both loads stay within the same
+    // 13-pixel footprint, even in the bottom right of the last row.
+    __m128i sums = _mm_setzero_si128(), squares = sums, products = sums;
+    for (int j = 0; j < 7; j++) {
+      const auto *row = p + 2 * w * j;
+      auto lo = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(row));
+      auto hi = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(row + 5));
+      auto v = _mm_and_si128(_mm_unpacklo_epi64(lo, _mm_srli_si128(hi, 3)), _mm_set1_epi16(255));
+      auto u = _mm_load_si128(reinterpret_cast<const __m128i *>(values[j]));
+      sums = _mm_add_epi16(sums, v);
+      squares = _mm_add_epi32(squares, _mm_madd_epi16(v, v));
+      products = _mm_add_epi32(products, _mm_madd_epi16(u, v));
+    }
+    auto reduce = [](__m128i x) {
+      x = _mm_add_epi32(x, _mm_srli_si128(x, 8));
+      return _mm_cvtsi128_si32(_mm_add_epi32(x, _mm_srli_si128(x, 4)));
+    };
+    s = reduce(_mm_madd_epi16(sums, _mm_set1_epi16(1)));
+    ss = reduce(squares);
+    xy = reduce(products);
+#else
     for (int j = 0; j < 7; j++) {
       for (int i = 0; i < 7; i++) {
         int v = p[j * 2 * w + i * 2];
         s += v;
         ss += v * v;
-        xy += v * values[n++];
+        xy += v * values[j][i];
       }
     }
+#endif
     double var = ss - s * s / 49.;
     return var < 1200 ? 0 : (xy - s * sum / 49.) / std::sqrt(energy * var);
   }

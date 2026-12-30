@@ -1,8 +1,9 @@
 import DroneKit
 import DroneSimulated
-import DroneTrack
 import Foundation
 import Testing
+
+@testable import DroneTrack
 
 private let arm = 0.09
 
@@ -85,8 +86,10 @@ private func runHome(_ id: Int, _ path: String, _ limit: Int) async throws {
   }
   try plan.write(toFile: base + "-floor.csv", atomically: true, encoding: .utf8)
   let file = base + ".csv"
-  try "flight,t,x,y,z,px,py,pz,confidence,error,ms,rss,returning,speed,state,delay,depth\n".write(
-    toFile: file, atomically: true, encoding: .utf8)
+  try
+    "flight,t,x,y,z,px,py,pz,confidence,error,ms,rss,returning,speed,state,delay,depth,usable,far,textured,keys,points,loops,rays,metric,anchor,path,sigma,gain,bx,bz\n"
+    .write(
+      toFile: file, atomically: true, encoding: .utf8)
   let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: file))
   defer { try? handle.close() }
   try handle.seekToEnd()
@@ -96,7 +99,7 @@ private func runHome(_ id: Int, _ path: String, _ limit: Int) async throws {
   // Home 6 is also the endurance case. Keep the same tracker over three
   // batteries. No call to begin() at the intervening landings.
   for flight in 0..<(id == 6 && limit == .max ? 3 : 1) {
-    let frames = try await sortie(world, scan, seconds: id == 6 ? 300 : 240, offset: offset)
+    let frames = try sortie(world, seconds: id == 6 ? 300 : 240, offset: offset)
     var errors = [Double]()
     var worst = 0.0
     var confident = 0
@@ -113,26 +116,29 @@ private func runHome(_ id: Int, _ path: String, _ limit: Int) async throws {
       let elapsed = s.time - frames[0].time
       let picture = sensor.picture(s, elapsed: elapsed)
       let telemetry = sensor.telemetry(s)
+      let textured = hasTexture(picture)
+      let far = id != 3 && s.video.body.position.z < (world.doorway?.z ?? -.infinity) - 0.12
       let start = DispatchTime.now().uptimeNanoseconds
       let result = await tracker.track(picture, telemetry: telemetry)
       let depth = await tracker.takeDepth()
       let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+      let stats = await tracker.mapStats!
       if i % 50 == 0 { rss = residentKB() }
       let p = s.video.body.position
       let q = result.body?.position ?? XYZ(repeating: .nan)
       let e = distance(p - q)
       if e.isFinite { errors.append(e) }
-      if result.confidence > 0.5 {
+      if result.usableLock {
         worst = max(worst, e)
         confident += 1
       }
-      if elapsed < 3.1 && result.state == .locked { seenLock = true }
+      if elapsed < 3.1 && result.usableLock { seenLock = true }
       if seenLock && elapsed >= 3.1 && elapsed <= 3.6 && result.state == .lost { lost = true }
       if (3.6..<3.9).contains(elapsed) { #expect(result.state == .lost && result.body == nil) }
-      if lost && elapsed >= 3.9 && result.state == .locked { regained = true }
+      if lost && elapsed >= 3.9 && result.usableLock { regained = true }
       lastError = e
       rows +=
-        "\(flight),\(s.time),\(p.x),\(p.y),\(p.z),\(q.x),\(q.y),\(q.z),\(result.confidence),\(result.error),\(ms),\(rss),\(s.returning ? 1:0),\(distance(s.video.velocity)),\(result.state.rawValue),\(s.time-offset-s.video.time),\(depth == nil ? 0:1)\n"
+        "\(flight),\(s.time),\(p.x),\(p.y),\(p.z),\(q.x),\(q.y),\(q.z),\(result.confidence),\(result.error),\(ms),\(rss),\(s.returning ? 1:0),\(distance(s.video.velocity)),\(result.state.rawValue),\(s.time-offset-s.video.time),\(depth == nil ? 0:1),\(result.usableLock ? 1:0),\(far ? 1:0),\(textured ? 1:0),\(stats.keyframes),\(stats.landmarks),\(stats.loops),\(stats.bearings),\(stats.metric),\(stats.anchored),\(stats.path),\(stats.sigma),\(stats.speedScale),\(stats.bias.x),\(stats.bias.z)\n"
       if i % 50 == 49 || i + 1 == min(limit, frames.count) {
         try handle.write(contentsOf: Data(rows.utf8))
         rows = ""

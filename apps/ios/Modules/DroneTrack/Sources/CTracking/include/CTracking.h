@@ -31,6 +31,12 @@ typedef struct {
   DTVec velocity;
   int hasVelocity;
 } DTResult;
+typedef struct {
+  int keyframes, landmarks, loops, bearings, metric, anchored;
+  double path, sigma, speedScale;
+  DTVec bias;
+} DTMapStats;
+DTMapStats dt_stats(const DTState *);
 DTState *dt_create(void);
 void dt_free(DTState *);
 int dt_add(DTState *, DTLens, const uint8_t *, DTLens, const float *, DTPose, double);

@@ -125,6 +125,8 @@ struct Fit {
   Matches inliers;
   int cells = 0;
   double rms = 0;
+  int bearings = 0;
+  int support() const { return std::max(bearings, count()); }
   int count() const { return int(inliers.size()); }
 };
 

@@ -143,6 +143,10 @@ public actor DroneTracker: DroneTracking {
     return result
   }
 
+  // Read only after the timed call. These counters let replay tests
+  // distinguish registrations from propagation through the local map.
+  var mapStats: DTMapStats? { engine.map { dt_stats($0.handle) } }
+
   public func takeDepth() -> DepthView? {
     defer { pending = nil }
     return pending

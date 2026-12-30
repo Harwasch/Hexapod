@@ -33,7 +33,7 @@ struct Epipolar {
       return 0;
     double rho = -dot(a, b) / dot(b, b);
     V projected = direction + offset * rho;
-    if (!(rho > 0.125 && rho < 3 && projected.z > 0.25 &&
+    if (!(rho > 0.025 && rho < 3 && projected.z > 0.25 &&
           image.k.project(projected).squared(p) < 1.5))
       return 0;
     double disparity = std::sqrt(image.k.project(direction).squared(p));
@@ -50,10 +50,10 @@ struct Epipolar {
     double pixels = norm(cross(direction, offset)) * k.fx / (direction.z * direction.z);
     if (pixels < 8)
       return 0;
-    double step = std::max(0.015, 1 / pixels);
+    double step = std::max(0.004, 1 / pixels);
     double best = 0, other = 0, winner = 0;
     Pixel peak{};
-    for (double rho = 0.125; rho < 3; rho += step) {
+    for (double rho = 0.025; rho < 3; rho += std::max(step, 0.055 * rho)) {
       V h = direction + offset * rho;
       if (h.z < 0.5 || h.z > 1.6)
         continue;
@@ -79,6 +79,7 @@ struct Epipolar {
 
 struct Window {
   std::deque<Observation> history;
+  int nextPhase = 0;
   double lastDepth = -1e10;
   void append(const Observation &view) {
     if (!history.empty() && view.time - history.back().time < 0.12)
@@ -158,13 +159,13 @@ struct Window {
 
   double measure(Observation &now, float *out, int width, int height, double spinSigma) {
     // Pick two independent baselines with overlapping fields of view.
-    if (now.time - lastDepth < 0.4)
+    if (now.time - lastDepth < 0.30 - 1e-9)
       return 0;
     const Observation *far = nullptr, *near = nullptr;
     double baseline = 0, mid = 0;
     for (auto &ref : history) {
       double d = norm(ref.pose.p - now.pose.p);
-      if (d > 0.10 && d < 0.55 && d > baseline &&
+      if (d > 0.10 && d < 1.8 && d > baseline &&
           norm((ref.pose.q.inverse() * now.pose.q).v) < 0.21) {
         baseline = d;
         far = &ref;
@@ -182,7 +183,11 @@ struct Window {
     }
     if (!near)
       return 0;
-    lastDepth = now.time;
+    // Interleave depth sites across updates. Keep the output grid and
+    // mark untested sites unknown. Bound cost on dense, close surfaces.
+    int phase = nextPhase;
+    nextPhase = (nextPhase + 1) % 2;
+
     const Camera &k = now.image.k;
     int count = 0;
     double variance = 0;
@@ -190,7 +195,7 @@ struct Window {
     // be divided by the number of successful patch matches.
     const double common = 0.045 + std::sqrt(2.) * spinSigma;
     for (int y = 0; y < height; y++)
-      for (int x = 0; x < width; x++) {
+      for (int x = (y + phase) % 2; x < width; x += 2) {
         Pixel p = {(x + 0.5) * k.w / width - 0.5, (y + 0.5) * k.h / height - 0.5};
         Patch patch(now.image, p);
         if (patch.energy < 3200)
@@ -217,7 +222,10 @@ struct Window {
           now.points.push_back({now.pose.world(r * z), p});
         count++;
       }
-    return count >= 16 ? std::sqrt(variance / count) : 0;
+    if (count < 16)
+      return 0;
+    lastDepth = now.time;
+    return std::sqrt(variance / count);
   }
 };
 } // namespace vision
