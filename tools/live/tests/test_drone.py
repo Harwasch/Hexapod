@@ -64,6 +64,7 @@ def test_two_batteries_preserve_video_and_camera_order(tmp_path) -> None:
         assert metadata and frames and rgb
         manifest = json.load(metadata)
         assert manifest["frameCount"] == 10
+        assert manifest["depthFrameCount"] == manifest["smoothedDepthFrameCount"] == 0
         rows = [json.loads(row) for row in frames]
         assert [row["transform"][3] for row in rows] == [0] * 5 + [1] * 5
         assert [row["timestamp"] for row in rows] == [i / 25 for i in range(10)]

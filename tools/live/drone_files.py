@@ -181,6 +181,8 @@ def bundle(
             "video": movie.name,
             "startedAt": started.astimezone(UTC).isoformat(),
             "frameCount": len(pts),
+            "depthFrameCount": 0,
+            "smoothedDepthFrameCount": 0,
             "frameLog": files[1],
             "files": [{"path": name, "bytes": (root / name).stat().st_size} for name in files],
         }
