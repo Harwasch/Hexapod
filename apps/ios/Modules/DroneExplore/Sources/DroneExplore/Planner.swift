@@ -173,8 +173,13 @@ struct Routes {
         ? 1.0
         : map.fits(p, box + Point(repeating: 0.10)) ? 0.73 : 0.24
       let area = Key(p).tile
+      // Obtain a second angle in a newly entered alcove before
+      // spending the return leg crossing a narrow gap again.
+      let nearby = visited.filter { ($0 - p).length < 3.1 }
+      let paired = nearby.count == 1 && (start - p).length < 3.1 ? 2.5 : 1.0
+      let high = min(1.55, max(1, (p.y - map.padHeight) / 1.8))
       let score =
-        total * min(2.2, distance) * comfort * sqrt(areas[area] ?? 0)
+        total * paired * high * min(2.2, distance) * comfort * sqrt(areas[area] ?? 0)
         / (1 + 0.055 * cost)
       if score > (best?.score ?? 0) {
         best = .init(position: p, yaw: yaw, pitch: pitch, score: score)

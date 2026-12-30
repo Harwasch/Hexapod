@@ -14,7 +14,7 @@ private struct Closed: FreeSpace {
 }
 
 /// A new station commits the battery to a round trip over the checked
-/// detour, including turns and five gimbal sweeps. The reserve is separate.
+/// detour, including turns and gimbal sweeps. The reserve is separate.
 struct FlightBudget {
   static func travel(from start: Point, path: [Point]) -> Double {
     var last = start
@@ -249,8 +249,11 @@ public actor DroneExplorer: DroneExploring {
     budget = max(0, remaining)
     // Follow a checked polyline, including intermediate turns. Revalidate
     // after every map change. A path to the nearer side of a door is not home.
-    if routeHome.count > 1, (p-routeHome[0]).length < 0.11,
-      map.clear(p,routeHome[1],box) { routeHome.removeFirst() }
+    if routeHome.count > 1, (p - routeHome[0]).length < 0.11,
+      map.clear(p, routeHome[1], box)
+    {
+      routeHome.removeFirst()
+    }
     if let first = routeHome.first, map.clear(p, first, box),
       zip(routeHome, routeHome.dropFirst()).allSatisfy({ map.clear($0, $1, box) })
     {
@@ -260,6 +263,7 @@ public actor DroneExplorer: DroneExploring {
       returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12
     } else {
       routeHome = Routes(map: map, box: box, from: p, home: home).path(to: home)
+      if routeHome.isEmpty { routeHome = map.fineReturn(from: p, to: home, box: box) }
       if routeHome.isEmpty { return .init(phase: .hover, gimbalPitch: -1.48) }
       returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12
     }
@@ -267,27 +271,32 @@ public actor DroneExplorer: DroneExploring {
       if reacquireUntil == 0 { reacquireUntil = now + 1.5 }
       if now < reacquireUntil {
         let familiar = visited.last ?? home
-        let bearing = atan2(familiar.x-p.x,p.z-familiar.z)
-        return .init(phase: .turn,turn: max(-0.6,min(0.6,wrapped(bearing-body.yaw))),gimbalPitch: -0.45)
+        let bearing = atan2(familiar.x - p.x, p.z - familiar.z)
+        return .init(
+          phase: .turn, turn: max(-0.6, min(0.6, wrapped(bearing - body.yaw))), gimbalPitch: -0.45)
       }
       headHome()
-    } else { reacquireUntil = 0 }
+    } else {
+      reacquireUntil = 0
+    }
     if remaining <= returnSeconds + 15 { headHome() }
-    if returning, (p-home).length < 0.06 || inspectingPad {
+    if returning, (p - home).length < 0.06 || inspectingPad {
       inspectingPad = true
-      if case .clear = map.landingShaft(at: p,halfExtents: Point(repeating: profile.halfExtents.length + 0.08 + 2*pose.error)) {
+      if case .clear = map.landingShaft(
+        at: p, halfExtents: Point(repeating: profile.halfExtents.length + 0.08 + 2 * pose.error))
+      {
         return land()
       }
-      if now - sinceProgress > 3, map.nearestLandingSpot(from: p,halfExtents: box) != nil {
+      if now - sinceProgress > 3, map.nearestLandingSpot(from: p, halfExtents: box) != nil {
         // Request discretionary landing. Guard selects and rechecks any diversion.
         return land()
       }
-      return .init(phase: .hover,gimbalPitch: profile.gimbalRange.lowerBound)
+      return .init(phase: .hover, gimbalPitch: profile.gimbalRange.lowerBound)
     }
     if now - sinceProgress > 10 {
       if returning {
-        if case .clear = map.landingShaft(at: p,halfExtents: box) { return land() }
-        return .init(phase: .hover,gimbalPitch: profile.gimbalRange.lowerBound)
+        if case .clear = map.landingShaft(at: p, halfExtents: box) { return land() }
+        return .init(phase: .hover, gimbalPitch: profile.gimbalRange.lowerBound)
       }
       headHome()
       sinceProgress = now
@@ -296,7 +305,7 @@ public actor DroneExplorer: DroneExploring {
     if !returning, let view = target, path.isEmpty {
       if pitches.isEmpty {
         let limits = profile.gimbalRange
-        let choices = [0.0, -0.75, -1.35, 0.78, 1.05]
+        let choices = [0.0, -0.78, -1.38, 0.91]
         pitches = choices.sorted { abs($0 - view.pitch) < abs($1 - view.pitch) }
           .map { max(limits.lowerBound, min(limits.upperBound, $0)) }
         previousYaw = nil
@@ -378,7 +387,7 @@ public actor DroneExplorer: DroneExploring {
     }
     // Hold yaw for the final approach. Small cross-track errors otherwise
     // make the estimated bearing oscillate and repeatedly trigger braking.
-    let heading = hypot(delta.x,delta.z) < 0.6 ? body.yaw : atan2(delta.x, -delta.z)
+    let heading = hypot(delta.x, delta.z) < 0.6 ? body.yaw : atan2(delta.x, -delta.z)
     let speed = map.speedLimit(at: p, along: delta / distance)
     let velocity = delta * min(speed * pose.confidence / distance, 1.45)
     return .init(

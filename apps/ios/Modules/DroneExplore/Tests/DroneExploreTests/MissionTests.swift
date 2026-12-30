@@ -51,3 +51,21 @@ import Testing
     #expect(section.stations.allSatisfy { $0.z < 1 })
   }
 }
+
+@Test func fineReturnRetainsBoxAndChecksEverySegment() {
+  let w = SimulatedWorld()
+  var map = Volume(space: w.space, launch: .zero)
+  let a = Point(-1, 1, 0.08)
+  let b = Point(1, 1, 0.08)
+  let box = Point(0.36, 0.23, 0.36)
+  for x: Int32 in -10...10 {
+    for z: Int32 in -2...2 {
+      for y: Int32 in 3...10 { map.mark(Key(x, y, z), solid: false) }
+    }
+  }
+  let path = map.fineReturn(from: a, to: b, box: box)
+  #expect(path.last == b)
+  for (u, v) in zip([a] + path, path) { #expect(map.clear(u, v, box)) }
+  map.mark(Key(0, 6, 0), solid: true)
+  #expect(map.fineReturn(from: a, to: b, box: box).isEmpty)
+}

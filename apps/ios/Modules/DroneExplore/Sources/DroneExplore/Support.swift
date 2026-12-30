@@ -2,7 +2,7 @@ import DroneKit
 import Foundation
 
 struct Support: Sendable {
-  var sum = 0.0, squares = 0.0, count = 0
+  var sum = 0.0, count = 0
   var high = -Double.infinity, low = Double.infinity
   var error = 0.0
   let seen: Double
@@ -10,7 +10,6 @@ struct Support: Sendable {
   mutating func add(_ y: Double, sigma: Double) {
     count += 1
     sum += y
-    squares += y * y
     high = max(y, high)
     low = min(y, low)
     error = max(error, sigma)
@@ -60,7 +59,8 @@ extension Volume {
         guard let s = support[col], s.seen >= 0, s.count >= 2,
           s.error <= 0.05, observation - s.seen <= 0.4
         else { return .unknown }
-        guard s.high - s.low <= 0.18 else { return .blocked }
+        guard let prior = terrain[col], abs(prior - s.height) <= 0.10,
+          s.high - s.low <= 0.18 else { return .blocked }
         oldest = min(oldest, s.seen)
         top = max(top, s.height)
         bottom = min(bottom, s.height)
