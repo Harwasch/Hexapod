@@ -2346,3 +2346,269 @@ nav button {
 .expert .camline .feed:focus-visible {
   outline-offset: -3px;
 }
+.sheet-size {
+  display: none;
+}
+.expert header {
+  background: rgb(23 25 25 / 99.6%);
+}
+.sim .place-head > div:nth-child(2) {
+  display: flex;
+}
+.sim .place-head .scan {
+  display: none;
+}
+.sim .sim-label {
+  margin-left: auto;
+  order: 1;
+}
+.sim .place-head > div:nth-child(2) {
+  order: 2;
+}
+.sim.no-model.advanced .sim-actions {
+  display: none;
+}
+.advanced .expert .camline .feeds {
+  max-height: none;
+  visibility: visible;
+}
+.advanced .expert .feed {
+  order: initial;
+}
+.advanced .expert .feed span {
+  white-space: nowrap;
+}
+@media (max-width: 699px), (max-height: 500px) and (max-width: 950px) {
+  .expert {
+    --row: 44px;
+    scroll-padding-top: 46px;
+    scrollbar-width: none;
+  }
+  .expert header {
+    height: 46px;
+    gap: 6px;
+    padding: 0 6px 0 16px;
+    border-bottom: 1px solid #313434;
+  }
+  .expert strong {
+    font-size: 15px;
+  }
+  .expert kbd {
+    display: none;
+  }
+  .expert .tool {
+    padding-bottom: 6px;
+  }
+  .expert .group {
+    scroll-margin: 0;
+  }
+  .expert .fold,
+  .expert .param,
+  .expert button,
+  .expert select,
+  .expert input {
+    min-height: var(--row);
+  }
+  .expert .param button,
+  .expert header button {
+    min-width: 44px;
+  }
+  .expert [role="switch"] {
+    width: 44px;
+  }
+  .expert .number,
+  .expert input {
+    font-size: 15px;
+  }
+  .expert .event-list {
+    max-height: none;
+  }
+  .expert .camline .feeds {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow: auto;
+    align-items: center;
+    gap: 8px;
+    margin: 9px 16px;
+    justify-content: flex-start;
+  }
+  .expert .camline .feed {
+    width: calc((100% - 84px) / 2);
+    flex: none;
+  }
+  .expert .camline .add {
+    flex: none;
+    min-width: 64px;
+  }
+  .expert .feed small {
+    display: none;
+  }
+  .advanced .sim-label {
+    padding: 3px 0;
+    background: none;
+  }
+  .expert header .sheet-size {
+    display: flex;
+    justify-content: center;
+    position: absolute;
+    inset: 0 49px 0 78px;
+    width: auto;
+    touch-action: none;
+  }
+  .sheet-size:after {
+    content: "";
+    display: block;
+    width: 36px;
+    height: 3px;
+    background: #858b89;
+    border-radius: 2px;
+  }
+  .advanced .place-head h1 {
+    max-width: 38vw;
+  }
+  .advanced .centre {
+    font-size: 13px;
+    min-height: 36px;
+    padding-inline: 10px;
+  }
+}
+@media (max-width: 699px) and (orientation: portrait) {
+  .advanced {
+    --half: calc((100% - var(--edge)) * 0.42);
+  }
+  .advanced:has(.dock.open) {
+    --half: 46px;
+  }
+  .advanced .expert {
+    height: var(--half);
+    border-left: none;
+    border-top: 1px solid #414544;
+  }
+  .advanced .expert.full {
+    height: calc(100% - var(--edge) - 12px);
+    box-shadow: 0 -12px 36px #0006;
+    z-index: 8;
+  }
+  .advanced .overlay {
+    bottom: calc(var(--edge) + var(--half));
+  }
+  .advanced .sim-actions {
+    bottom: calc(var(--edge) + var(--half) + 4px);
+    padding: 2px;
+    gap: 2px;
+    border-radius: 9px;
+  }
+  .advanced .sim-actions button {
+    font-size: 13px;
+    border-radius: 7px;
+  }
+  .advanced .scale {
+    left: 12px;
+  }
+  .advanced.past .centre {
+    right: auto;
+  }
+}
+@media (max-width: 950px) and (max-height: 500px) {
+  .advanced .expert {
+    top: 0;
+    width: 280px;
+    height: auto;
+  }
+  .advanced .expert.full {
+    width: 50vw;
+  }
+  .advanced:has(.dock.open) .expert {
+    display: none;
+  }
+  .advanced:not(:has(.dock.open)) .place-head {
+    right: 292px;
+  }
+  .advanced:not(:has(.dock.open)) .dock nav {
+    right: 344px;
+    gap: 4px;
+  }
+  .advanced .dock nav [data-act="cameras"] {
+    display: none;
+  }
+  .advanced .dock nav button {
+    font-size: 13px;
+    padding-inline: 6px;
+  }
+  .advanced .place-head h1 {
+    max-width: 144px;
+  }
+  .advanced .sim-label {
+    display: none;
+  }
+  .advanced .sim-actions {
+    top: auto;
+    left: 46%;
+    right: auto;
+    bottom: calc(var(--edge) + 5px);
+    padding: 2px;
+    border-radius: 9px;
+  }
+  .advanced .sim-actions button {
+    font-size: 13px;
+    border-radius: 7px;
+  }
+  .advanced .expert.full {
+    z-index: 8;
+  }
+  .advanced .overlay {
+    right: 280px;
+  }
+}
+@media (max-height: 500px) and (max-width: 950px) {
+  .sim .dock {
+    min-height: 0;
+    height: 0;
+    padding: 0;
+    border: none;
+  }
+  .advanced .sim-label {
+    display: block;
+    position: fixed;
+    top: 66px;
+    left: 16px;
+  }
+  .advanced .sim-actions {
+    left: 53%;
+  }
+}
+@media (max-width: 699px) and (orientation: portrait) and (max-height: 700px) {
+  .advanced {
+    --half: calc((100% - var(--edge)) * 0.47);
+  }
+}
+@media (max-width: 699px) and (orientation: portrait) {
+  .sim:not(.no-model) .sim-label {
+    font-size: 13px;
+  }
+  .sim .identity h1 {
+    max-width: 37vw;
+  }
+}
+#app,
+body {
+  overflow: clip;
+}
+.expert {
+  scroll-padding-bottom: 10px;
+}
+.expert.full {
+  background: rgb(23 25 25 / 99.6%);
+}
+@media (max-height: 500px) and (max-width: 950px) {
+  .advanced .sim-actions {
+    left: calc((100vw - 280px) / 2);
+    right: auto;
+  }
+}
+.expert :focus-visible {
+  outline-offset: -2px;
+}
+.advanced .expert.full {
+  background: rgb(23 25 25 / 98%);
+}

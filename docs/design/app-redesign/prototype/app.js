@@ -412,6 +412,14 @@ function stage() {
     return { w: s, h: s, x: width * 0.512, y: height * 0.43 };
   }
   const landscape = phone.matches && width > height;
+  if (phone.matches && pro() && $(".expert") && !expanded) {
+    const visible = height - ($(".dock")?.offsetHeight ?? 110);
+    const top = landscape ? 61 : 70;
+    const available =
+      (landscape ? visible : visible * (height < 665 ? 0.53 : 0.58)) - top - (simulation ? 38 : 12);
+    const s = Math.min((landscape ? width - 280 : width) * 0.89, available * 1.16);
+    return { w: s, h: s, x: landscape ? (width - 280) / 2 : width / 2, y: top + available * 0.47 };
+  }
   const w = phone.matches
     ? width
     : width - Math.max(expert && width < 1100 ? 280 : 0, clamp(width * 0.2, 216, 290));
@@ -1095,11 +1103,13 @@ function leaders() {
       drawing()?.hidden === i + 1 ||
       !pin.point ||
       cut[pin.side] < pin.point.z ||
-      (row
-        ? r.left < rail.left || r.right > rail.right
-        : r.top < rail.top || r.bottom > rail.bottom);
+      (!pro() &&
+        (row
+          ? r.left < rail.left || r.right > rail.right
+          : r.top < rail.top || r.bottom > rail.bottom));
     point.style.display = hide ? "none" : "";
-    path.style.display = !hide && el.matches(":hover,:focus-visible") ? "" : "none";
+    path.style.display =
+      !hide && !(pro() && phone.matches) && el.matches(":hover,:focus-visible") ? "" : "none";
     if (hide) return;
     const p = pin.point.clone().applyMatrix4(room.matrixWorld).project(camera);
     const x = ((1 + p.x) * width) / 2,
@@ -1574,6 +1584,7 @@ function updateTime() {
   const date = dateAt(cursor()),
     stamp = clockAt(cursor());
   document.body.classList.toggle("past", past());
+  if (expanded && options.full) setSheet(false);
   const layoutChanged = $(".dock").classList.contains("open") !== expanded;
   $(".dock").classList.toggle("open", expanded);
   $(".go-live").setAttribute("aria-pressed", !past() && !simulation);
@@ -1978,6 +1989,14 @@ function act(a) {
   }
   if (a === "exit-camera") openCamera(-1);
   if (a === "Close") dialog.close();
+  if (a === "cameras" && pro()) {
+    expanded = false;
+    updateTime();
+    setSheet(false);
+    $(".expert").scrollTop = 0;
+    focusForKeys(".expert .feeds button");
+    return;
+  }
   if (a === "cameras") {
     camerasShown = !camerasShown;
     document.body.classList.toggle("no-feeds", !camerasShown);
@@ -2595,6 +2614,7 @@ async function simulate() {
   simulation = true;
   updateTime();
   document.body.className = "sim";
+  document.body.style.setProperty("--edge", $(".dock").offsetHeight + "px");
   $(".place-head").querySelector(".sim-label")?.remove();
   $(".place-head").insertAdjacentHTML("beforeend", '<span class="sim-label">Simulated</span>');
   $(".sim-actions")?.remove();
@@ -2653,7 +2673,7 @@ const selection = new T.Mesh(
   new T.MeshBasicMaterial({ color: 0xf5f4f0, transparent: true, opacity: 0.96 }),
 );
 function drawSimulation(time) {
-  renderRoom(simMesh || room, orbit, simBox);
+  renderRoom(simMesh || room, orbit, phone.matches ? stage() : simBox);
   if (!simMesh) return;
   if (simMesh.userData.rug) renderer.render(simMesh.userData.rug, camera);
   if (pro() && options.running) options.run = (options.run + delta * 0.001 * options.speed) % 3600;
@@ -2732,8 +2752,7 @@ function pickItem(e) {
 function selectGroup(name) {
   selected = objectGroup(name);
   if (pro()) {
-    section = "Simulate";
-    panel();
+    activate("Simulate");
   }
   const size = selected.box.getSize(new T.Vector3());
   selection.scale.set(size.x * 0.61 + 0.1, size.y * 0.61 + 0.1, 1);
@@ -3448,15 +3467,52 @@ function eventTool() {
   );
 }
 function activate(name) {
+  if (phone.matches && expanded) {
+    expanded = false;
+    updateTime();
+  }
   if (name === "Camera") options.savedMount = current.calibration?.[options.camera];
   section = name;
   if (!simulation && name !== "Time") options.compare = false;
   panel();
   const el = $(".fold[aria-expanded=true]");
   if (el) {
-    el.closest(".group").scrollIntoView({ block: "nearest" });
+    el.closest(".group").scrollIntoView({ block: phone.matches ? "start" : "nearest" });
     if (keyboard) el.focus({ preventScroll: true });
   }
+}
+function setSheet(full) {
+  const panel = $(".expert");
+  if (!panel) return;
+  if (expanded && full) {
+    expanded = false;
+    updateTime();
+  }
+  options.full = full;
+  panel.classList.toggle("full", full);
+  $(".sheet-size").setAttribute("aria-label", full ? "Half height" : "Full height");
+  invalidate();
+}
+function bindSheet() {
+  const grip = $(".sheet-size");
+  setSheet(!!options.full && !expanded);
+  let y,
+    moved = false;
+  grip.onpointerdown = (e) => {
+    y = e.clientY;
+    moved = false;
+    grip.setPointerCapture(e.pointerId);
+  };
+  grip.onpointerup = (e) => {
+    if (Math.abs(y - e.clientY) > 16) {
+      moved = true;
+      setSheet(y > e.clientY);
+    }
+  };
+  grip.onclick = (e) => {
+    if (!moved || !e.detail) setSheet(!options.full);
+    moved = false;
+  };
 }
 function panel() {
   const old = $(".expert"),
@@ -3494,13 +3550,16 @@ function panel() {
   main.insertAdjacentHTML(
     "beforeend",
     `<div class="overlay"><svg id="annotations"></svg><div class="scale"></div><input type="range" id="split" min="0" max="100" value="${options.split}" aria-label="Compare split" hidden></div>
- <section class="expert" aria-label="Expert"><header><strong>Expert</strong><kbd>E</kbd>${button("expert-close", "", "close", "round")}</header>
+ <section class="expert" aria-label="Expert"><header><strong>Expert</strong><kbd>E</kbd><button class="sheet-size"></button>${button("expert-close", "", "close", "round")}</header>
  <div class="camline"></div>${folds}</section>`,
   );
   $(".camline").append(tiles);
   const el = $(".expert");
+  bindSheet();
   el.dataset.date = cursor();
-  el.scrollTop = scroll;
+  if (!old && phone.matches && ["Time", "Measure"].includes(section)) {
+    $(".fold[aria-expanded=true]")?.scrollIntoView({ block: "start" });
+  } else el.scrollTop = scroll;
   el.onscroll = invalidate;
   if (focused) {
     const id = focused.act ? "act" : focused.choice ? "choice" : focused.number ? "number" : null;
@@ -3597,6 +3656,10 @@ function bindNumber(input) {
   };
   input.onpointermove = (e) => {
     if (!input.hasPointerCapture(e.pointerId) || Math.abs(e.clientX - origin) < 3) return;
+    if (options.full && phone.matches) {
+      setSheet(false);
+      input.scrollIntoView({ block: "center" });
+    }
     write(value + Math.round((e.clientX - origin) / (e.shiftKey ? 8 : 2)) * step);
   };
 }
@@ -3738,7 +3801,8 @@ function drawExpert() {
   renderRoom(b, orbit, box);
   renderer.setScissorTest(false);
 }
-const viewWidth = () => (phone.matches ? width : width - ($(".expert")?.offsetWidth || 0));
+const viewWidth = () =>
+  phone.matches && width < height ? width : width - ($(".expert")?.offsetWidth || 0);
 const splitPosition = () => Math.round((viewWidth() * options.split) / 100);
 function project(v) {
   const p = v.clone().project(camera);
@@ -3780,7 +3844,7 @@ function annotations() {
     split.value = o.split;
     split.style.width = viewWidth() + "px";
     const x = splitPosition();
-    html = `<path d="M${x} 0V${height}"/>`;
+    html = `<path d="M${x} ${phone.matches ? 66 : 83}V${height}"/>`;
     if (!drawing())
       for (const [dir, i] of [
         [-1, o.left],
