@@ -492,6 +492,7 @@ def test_the_worker_publishes_a_finished_mesh_run(
     db: Session, sessions: sessionmaker[Session], storage: S3Storage, tmp_path: Path
 ) -> None:
     head, scan, capture = mesh_place(db)
+    capture.metadata_ = {"bundleFormat": "hex-capture-v1"}
     capture.files = [
         CaptureFile(
             filename="capture.hexcap",
@@ -514,6 +515,10 @@ def test_the_worker_publishes_a_finished_mesh_run(
     found = meshes(db, head)
     assert sorted(e.lod or 0 for e in found.values()) == [0, 1]
     assert scan_progress.job_progress(db, done).step == "ready"
+    # No photo arrived while it was recorded: the pass that adds them is next in line.
+    follow = select(Job).where(Job.capture_id == capture.id, Job.id != job.id)
+    queued = db.scalars(follow).all()
+    assert [(j.recipe, j.status) for j in queued] == [("photo-fullres", RunStatus.NOT_STARTED)]
 
 
 def test_bounds_follow_the_scan_pose() -> None:

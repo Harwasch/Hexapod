@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import Job
+from app.models.base import utcnow
 from app.models.enums import RunStatus, UploadStatus
 from app.models.scene import Scene, SceneScan
 from app.schemas.job import JobCreate
@@ -38,11 +39,15 @@ from app.services.errors import (
     NotFoundError,
     UnauthorizedError,
 )
+from app.services.scene_history import visible_elements
 
 logger = logging.getLogger(__name__)
 
 FULLRES_RECIPE = "photo-fullres"
 MESH_RECIPE = "photo-mesh"
+#: A walked scan streams a photo about every 1 to 3 s (52 s: 17, 87 s: 28, 104 s: 80). Two
+#: whose depth reached the live builder late kept one each in 43 and 86 s.
+PHOTO_EVERY_S = 8.0
 
 
 def authorize(head: Scene, *, phone: bool) -> None:
@@ -244,6 +249,59 @@ def dispatch_fullres(db: Session, head: SceneScan, background: BackgroundTasks) 
         logger.warning("Full-resolution photo not queued for %s (%s)", cid, exc)
         return
     worker_wake.schedule(background)
+
+
+def lacks_photos(db: Session, scan: SceneScan) -> bool:
+    """Whether most of a scan's photos never reached its place while it was recorded."""
+    if scan.stopped_at is None or scan.sensor_id is None:
+        return False
+    now = utcnow()
+    prefix = f"kf:{scan.sensor_id}:"
+    timed = sum(
+        row.id.startswith(prefix) and not row.id.startswith(prefix + "start")
+        for row in visible_elements(
+            db, scan.scene_id, now, now, layer="photo", class_name="keyframe"
+        )
+    )
+    return timed < (scan.stopped_at - scan.started_at).total_seconds() / PHOTO_EVERY_S
+
+
+def fill_photos(db: Session, capture_id: UUID) -> bool:
+    """After an automatic build: queue the CPU photo pass for a scan that lacks photos.
+
+    Its place's line-up reads them, and runs again once they are there. Best effort, at
+    most once: the job id is deterministic, and a run in flight is left alone.
+    """
+    from app.services import browser_scan
+
+    scan = db.scalar(select(SceneScan).where(SceneScan.capture_id == capture_id))
+    if (
+        scan is None
+        or scan.quality != "auto"
+        or scan.deleted_at is not None
+        or not lacks_photos(db, scan)
+        or db.scalar(
+            select(Job.id).where(
+                Job.capture_id == capture_id,
+                (Job.recipe == FULLRES_RECIPE) | Job.status.in_(jobs.ACTIVE_STATUSES),
+            )
+        )
+    ):
+        return False
+    try:
+        capture = capture_bundles.completed_capture(db, capture_id)
+        meta = capture.metadata_ or {}
+        # The pass reads the phone's video and LiDAR: a photo scan has no video, a browser's
+        # recording no depth.
+        browser = meta.get("origin") == browser_scan.ORIGIN
+        if browser or meta.get("bundleFormat") != capture_bundles.FORMAT:
+            return False
+        _queue_fullres(db, capture_id)
+    except (ConflictError, InvalidInputError, NotFoundError) as exc:
+        db.rollback()
+        logger.warning("Missing photos not queued for %s (%s)", capture_id, exc)
+        return False
+    return True
 
 
 def dispatch_mesh(db: Session, head: SceneScan, background: BackgroundTasks) -> None:

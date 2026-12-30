@@ -276,6 +276,88 @@ def test_a_scan_with_no_live_photos_uses_its_pose(
     assert kf.device_ms is None
 
 
+def lost(db: Session, head: Scene, scan: SceneScan, keep: int) -> None:
+    """An automatic scan whose live photos stopped after the first `keep`."""
+    live = sorted(k for k in current(db, head) if k.startswith(f"kf:{scan.sensor_id}:1"))
+    for key in live[keep:]:
+        version = current(db, head)[key].version
+        gone = s.RevisionCreate(op="remove", id=key, expected_version=version)
+        append(db, head, gone, STARTED + timedelta(seconds=40))
+        db.flush()
+    scan.quality = "auto"
+    db.commit()
+
+
+def test_an_automatic_scan_only_gains_the_photos_it_lacks(
+    db: Session, scan_files: tuple[Path, Path, list[dict[str, Any]]]
+) -> None:
+    _, out, frames = scan_files
+    head, scan = place(db, frames)
+    lost(db, head, scan, keep=1)
+    before = current(db, head)
+    summary = photo.publish(db, scan.capture_id, out)  # type: ignore[arg-type]
+    db.commit()
+    assert summary["alignment"] == "scan-pose"
+    assert summary["removed"] == summary["tiles"] == 0
+    after = current(db, head)
+    assert before.items() <= after.items()  # what the live scan saved stays
+    added = [after[k] for k in after.keys() - before.keys()]
+    assert len(added) == summary["keyframes"] >= 5
+    assert {e.class_name for e in added} == {"keyframe"}
+    # In the place frame, where the phone was.
+    by_index = {int(f["index"]): f for f in frames}
+    for e in added:
+        truth = PLACE @ arkit(by_index[int(e.id[-5:])])
+        assert np.allclose(matrix(e.pose), truth, atol=1e-6)
+    again = photo.publish(db, scan.capture_id, out)  # type: ignore[arg-type]
+    assert again["alignment"] == "previous"
+
+
+def test_only_a_scan_that_lacks_photos_queues_them(
+    db: Session,
+    scan_files: tuple[Path, Path, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from app.scripts import fill_photos as script
+    from app.services import scan_build
+
+    _, _, frames = scan_files
+    capture = Capture(slug=f"hex-{uuid4()}", name="Office", kind=CaptureKind.VIDEO)
+    capture.files = [
+        CaptureFile(
+            filename="capture.hexcap",
+            content_type="application/x-hex-capture",
+            storage_key=f"captures/{uuid4()}/capture.hexcap",
+            status=UploadStatus.COMPLETE,
+        )
+    ]
+    capture.metadata_ = {"bundleFormat": "hex-capture-v2"}
+    head, scan = place(db, frames, capture=capture)
+    assert scan.capture_id
+    assert not scan_build.fill_photos(db, scan.capture_id)  # a Fast scan has its own pass
+    scan.quality = "auto"
+    scan.stopped_at = STARTED + timedelta(seconds=20)
+    db.commit()
+    assert not scan_build.fill_photos(db, scan.capture_id)
+    lost(db, head, scan, keep=1)
+    assert not scan_build.fill_photos(db, scan.capture_id)  # photos only, no video to read
+    capture.metadata_ = {"bundleFormat": "hex-capture-v1"}
+    db.commit()
+    monkeypatch.setattr(script, "get_session_factory", lambda: lambda: db)
+    monkeypatch.setattr("app.services.worker_wake.after_enqueue", lambda: None)
+    key, upload = str(scan.id), str(scan.capture_id)
+    script.main(["--scan", key])  # a dry run queues nothing
+    assert not db.scalars(select(Job).where(Job.capture_id == scan.capture_id)).all()
+    script.main(["--scan", key, "--apply"])
+    out = capsys.readouterr().out
+    assert out.endswith(f"{key}: queued\n{script.DONE}\n")
+    assert upload not in out  # the log is public
+    jobs = db.scalars(select(Job).where(Job.capture_id == capture.id)).all()
+    assert [j.recipe for j in jobs] == ["photo-fullres"]
+    assert not scan_build.fill_photos(db, scan.capture_id)  # once
+
+
 def test_the_worker_runs_the_recipe_and_publishes(
     db: Session,
     sessions: sessionmaker[Session],

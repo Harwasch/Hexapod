@@ -1947,6 +1947,10 @@ place's models that need it.
 for one whose build ran out of time to. The dry run prints how each comparison came out; with
 `apply` it moves the scan and prints the batch that undoes it.
 
+`fill-photos` (`ids`: scans) adds the photos a scan lost while it was recorded, from its upload,
+then lines it up again. Builds do this by themselves since 2026-12-30; this is for older scans.
+CPU only. `python -m app.scripts.fullres_photo --undo` takes the photos out again.
+
 `offload-previews` (`ids`: places) moves those places' finished models from the database to
 object storage (see "Finished models in R2" above; `PREVIEW_OFFLOAD` must be on). Each file is
 read back and compared before its row is emptied, and every run, dry or not, ends by reading
