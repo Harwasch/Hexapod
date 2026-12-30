@@ -343,7 +343,7 @@ export default function GuestView({
                   if (event.currentTarget.href === location.href) location.reload();
                 }}
               >
-                Scan more
+                {build?.step === "failed" ? "Scan again" : "Scan more"}
               </a>
             )}
           </>

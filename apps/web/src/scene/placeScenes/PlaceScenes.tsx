@@ -102,16 +102,23 @@ export function PlaceScenes({
   }, [session, refresh]);
 
   const visible = !!shown.choices.length || (active && at === null);
-  useEffect(() => {
-    const layer = overlay.current;
-    layer?.select(visible ? selected : null);
-    if (visible || !selected) return;
-    drag.current = null;
-    layer?.preview(selected, null);
+  if (!visible && selected) {
     setTarget(null);
     setFailed(false);
     setSelected(null);
-  }, [selected, scenes, visible]);
+  }
+  // Revert a hand preview on dismissal without interrupting a confirmed slide.
+  const preview = useRef<string | null>(null);
+  const editing = target ? selected : null;
+  useEffect(() => {
+    const layer = overlay.current;
+    layer?.select(selected);
+    if (!visible) {
+      drag.current = null;
+      if (preview.current) layer?.preview(preview.current, null);
+    }
+    preview.current = editing;
+  }, [selected, scenes, visible, editing]);
 
   const loose = new Set(shown.choices.filter((c) => !c.aligned).map((c) => c.key));
   const apart = loose.has(shown.current ?? "");

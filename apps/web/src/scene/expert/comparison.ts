@@ -46,7 +46,12 @@ function at({ t, snapshot }: Instant) {
 }
 
 function limit(instant: Instant, rows: LodRow[][], detail: number) {
-  const omit = new Set(rows.slice(detail).flat().map((row) => row.element));
+  const omit = new Set(
+    rows
+      .slice(detail)
+      .flat()
+      .map((row) => row.element),
+  );
   if (!omit.size) return instant;
   const { snapshot } = instant;
   const elements = snapshot.elements.filter((element) => !omit.has(element));

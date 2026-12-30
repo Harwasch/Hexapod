@@ -25,7 +25,10 @@ function missing(error: unknown) {
   return error instanceof SceneError && error.status === 404;
 }
 
-type Props = { id: string; onMissing?: (missing: boolean) => void };
+interface Props {
+  id: string;
+  onMissing?: (missing: boolean) => void;
+}
 
 export function AgentCard({ id, onMissing }: Props) {
   return (

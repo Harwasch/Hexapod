@@ -132,7 +132,11 @@ export function SensorPanel({
     reportReplay?.(s.id, true);
     return () => reportReplay?.(s.id, false);
   }, [s.id, available, reportReplay]);
-  const { ref: panel, open: details, setOpen: setDetails } = usePopover<HTMLElement>(".device-sheet");
+  const {
+    ref: panel,
+    open: details,
+    setOpen: setDetails,
+  } = usePopover<HTMLElement>(".device-sheet");
   useEffect(() => {
     if (!expanded) setDetails(false);
   }, [expanded, setDetails]);

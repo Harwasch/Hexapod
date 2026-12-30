@@ -13,7 +13,6 @@ export function ScanStatus({
   arriving,
   empty,
   progress,
-  retry,
 }: {
   online: boolean;
   history: boolean;
@@ -24,7 +23,6 @@ export function ScanStatus({
   /** No sensor and nothing committed yet. */
   empty: boolean;
   progress: ScanProgress | null;
-  retry?: () => Promise<void>;
 }) {
   const description = useId();
   const job = progress && current(progress);
@@ -49,7 +47,6 @@ export function ScanStatus({
         >
           <CircleAlert aria-hidden />
           {label(job)}
-          {retry && <Retry key={job.updatedAt} run={retry} />}
         </div>
       );
     if (job.step === "ready")
@@ -100,23 +97,4 @@ export function ScanStatus({
       </div>
     );
   return null;
-}
-
-function Retry({ run }: { run: () => Promise<void> }) {
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-  return (
-    <button
-      disabled={busy}
-      onClick={() => {
-        setBusy(true);
-        setFailed(false);
-        void run()
-          .catch(() => setFailed(true))
-          .finally(() => setBusy(false));
-      }}
-    >
-      {failed ? "Retry failed" : "Retry"}
-    </button>
-  );
 }

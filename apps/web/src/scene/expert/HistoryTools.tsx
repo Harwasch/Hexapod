@@ -51,9 +51,13 @@ export function HistoryTools({
         key={String(simulator)}
         pins={pins}
         session={session}
-        dates={simulator ? [] : [
-          ...new Set(scans.flatMap((s) => (s.stoppedAt ? [Date.parse(s.stoppedAt)] : []))),
-        ].sort((a, b) => a - b)}
+        dates={
+          simulator
+            ? []
+            : [
+                ...new Set(scans.flatMap((s) => (s.stoppedAt ? [Date.parse(s.stoppedAt)] : []))),
+              ].sort((a, b) => a - b)
+        }
       >
         <div className="tool-read">
           {day(at)}, {clock(at, true)}

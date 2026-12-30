@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useEffect, useRef, useState, type MouseEvent } from "react";
+import { Vector3 } from "three";
 import {
   ArrowLeft,
   Box,
@@ -16,7 +17,7 @@ import type { Snapshot } from "./store";
 import { Timeline } from "./timeline/Timeline";
 import { stamp } from "./timeline/times";
 import { tints } from "./timeline/recordings";
-import { isBrowserSession, operatorSession, retryBuild, type Failure } from "./api";
+import { isBrowserSession, type Failure } from "./api";
 import { devices } from "./devices";
 import { trash, UNDO_KEY } from "./trash";
 import { Confirm, Undo } from "./Confirm";
@@ -115,6 +116,8 @@ export default function RoomView({
       Object.assign(window, {
         sceneBench: {
           stats: session.stats,
+          project: (point: number[]) =>
+            session.view.project(new Vector3().fromArray(point)).toArray(),
           samples: session.view.samples,
           look: (eye: number[], target: number[]) => session.view.look(eye, target),
           visible: (name: LayerName, on: boolean) => session.view.visible(name, on),
@@ -227,19 +230,6 @@ export default function RoomView({
     online && !history && !simulator && busy ? phaseOf(job) : null,
     job ? fractionOf(job) : null,
   );
-  const build = model.scene.buildJobId;
-  const retry =
-    build &&
-    progress?.step === "failed" &&
-    !progress.improve &&
-    progress.failedStep !== "uploading" &&
-    progress.error !== "Scan again" &&
-    operatorSession()
-      ? async () => {
-          await retryBuild(build);
-          refresh();
-        }
-      : undefined;
   const status = (
     <ScanStatus
       online={online}
@@ -248,18 +238,12 @@ export default function RoomView({
       arriving={arriving}
       empty={empty}
       progress={progress}
-      retry={retry}
     />
   );
   const canScan = !first && !simulator && !history && owner;
   const more = canScan && online && busy;
   const scan = canScan && (
-    <AddDevice
-      {...add}
-      more={more}
-      again={online && progress?.step === "failed"}
-      onOpen={close}
-    />
+    <AddDevice {...add} more={more} again={online && job?.step === "failed"} onOpen={close} />
   );
   const [section, select] = useState<Section>("View");
   const [outlet, setOutlet] = useState<HTMLDivElement | null>(null);
