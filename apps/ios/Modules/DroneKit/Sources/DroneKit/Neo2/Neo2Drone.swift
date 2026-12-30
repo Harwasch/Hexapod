@@ -3,6 +3,7 @@ import Foundation
 /// A single connection owner. The public initializer is always bench locked. Even direct calls
 /// through the Drone protocol cannot arm this uncalibrated model or send a movement command.
 public actor Neo2Drone: Drone, MotionRevoking {
+  private let owner = UUID()
   private let gate = SendGate()
   nonisolated func revokeMotion() { gate.revoke(stop: true) }
   public nonisolated let profile: DroneProfile
@@ -65,7 +66,7 @@ public actor Neo2Drone: Drone, MotionRevoking {
   public var rawProximity: Data? { observations.ring }
 
   public func connect() -> AsyncStream<DroneEvent> {
-    guard events == nil else {
+    guard events == nil, RadioOwner.shared.acquire(owner) else {
       return AsyncStream { $0.yield(.link(.lost("Already connected"))); $0.finish() }
     }
     let (stream, output) = AsyncStream.makeStream(of: DroneEvent.self, bufferingPolicy: .bufferingNewest(2))
@@ -352,6 +353,7 @@ public actor Neo2Drone: Drone, MotionRevoking {
     await ble.close()
     events?.finish()
     events = nil
+    RadioOwner.shared.release(owner)
   }
 }
 

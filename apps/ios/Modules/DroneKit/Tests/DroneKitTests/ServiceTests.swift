@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import DroneKit
 
@@ -61,4 +62,27 @@ import Testing
   _ = service.handle(beacon(nonce: 3, destination: .max), now: 3)
   #expect(service.failed)
   #expect(service.tick(4).isEmpty)
+}
+
+@Test func oneOwnerAndPinnedRouteOnly() {
+  let lease = RadioOwner()
+  let first = UUID(), second = UUID()
+  #expect(lease.acquire(first))
+  lease.release(second)
+  #expect(!lease.acquire(second))
+  lease.release(first)
+  #expect(lease.acquire(second))
+  var service = Service(identity: testIdentity, expectedPeer: [0, 0, 36] + Bytes(repeating: 1, count: 20))
+  var b = Bytes(repeating: 0, count: 55)
+  b[0] = 5
+  b[3] = 36
+  b.replaceSubrange(4..<23, with: testIdentity.serial)
+  b[24] = 4
+  b[49] = 1
+  b[51] = 64
+  b[52] = 2
+  let message = DUML(from: 233, to: 238, seq: 0, flags: 0, set: 81, id: 19, body: b)
+  let body = testIdentity.forward(message, sequence: 1).body
+  _ = service.handle(DUML(from: 39, to: 238, seq: 1, flags: 0, set: 81, id: 1, body: body), now: 1)
+  #expect(service.failed && service.peer.isEmpty)
 }
