@@ -79,6 +79,7 @@ class Frame:
     moving: bool = False
     jpeg: bytes | None = None  # encoded scan, full resolution only after selection
     turns: int = 0
+    mesh_depth: np.ndarray | None = None  # visibility on the whole scan camera, before cropping
 
     @property
     def live(self) -> bool:
@@ -113,6 +114,7 @@ class Frame:
             camera=c,
             rgb=np.rot90(self.rgb, n),
             turns=n,
+            mesh_depth=None if self.mesh_depth is None else np.rot90(self.mesh_depth, n),
             depth=None if self.depth is None else np.rot90(self.depth, n),
         )
 
@@ -134,12 +136,15 @@ class Frame:
         f = float(max((w - 1) / width, (h - 1) / height))
         # Count by full pixel footprints, avoiding an extra sliver for a native 16:9 view.
         count = 1
-        if not single and self.live:
+        if not single:
             if any(self.radial):
                 count = math.ceil(max((f * width + 1) / w, (f * height + 1) / h))
             else:
                 x, y = c.width * h * c.fy, c.height * w * c.fx
                 count = math.ceil(max(x, y) / min(x, y))
+            if not self.live and count > 1:
+                # Include halfway positions between the minimum covering crops.
+                count = min(5, 2 * count - 1)
         return [
             Camera(
                 w,
