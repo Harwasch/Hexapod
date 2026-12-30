@@ -1,6 +1,6 @@
 # Build plan: the new design in the website
 
-Waiting for the owner's go-ahead. The design is `prototype/` on `codex/research-app-redesign` (1a142382a): Activity timeline that
+The owner chose "Website and iPhone together" on 2026-12-30; `BUILD-IPHONE.md` is the other half. The design is `prototype/` on `codex/research-app-redesign` (1a142382a): Activity timeline that
 opens into tracks, phone layout 1, Expert off by default. `prototype/CONTROLS.md` maps each control to today's code.
 
 Base: the newest `origin/claude/release`. Branch: `codex/feat-app-redesign`. Website only (`apps/web/src/scene`, `capture`). No API
@@ -24,4 +24,4 @@ only (never in this public repo); a real iPhone in Safari before release.
 **Meets other work:** "Draw this view", live scan, browser scanner and phone threads touch the same folders: rebase on `claude/release`
 before each step and tell them before step 2 lands.
 
-**iPhone after that:** same layout in SwiftUI, one TestFlight build when it is complete.
+**Together:** website and phone app are shown and released together. Neither goes live before the owner's word.
