@@ -247,11 +247,13 @@ All three smoke flows retain screenshots. The duration with the new place boards
 still needs measurement on the simulator.
 
 - `testRecordUploadAndOpenCapture` launches the camera, records a fixture scan,
-  waits for upload, opens the place directly and checks the native viewer,
+  checks the place chip, inset, timer, simulated warnings and resume,
+  waits for the saved mesh and upload, opens transfer details and checks the native viewer,
   Walls, Centre, scan options, cancellation and deletion.
 - `testPlaceStates` captures empty Places, signed out, no scans, on phone,
   uploading, building, failed, ready, offline, incomplete, several scans,
-  a second selection and cloud history. Only the DEBUG yard provider with
+  camera pictures, the closed and open line, the earlier scan, playback,
+  year, row choices, a second selection and cloud history. Only the DEBUG yard provider with
   `-uiTestPlaceStates` uses these rooms. It builds the simulated meshes under
   UITest/PlaceBoards, separate from the fixture inventory and upload queue.
 - `testSettingsLiveSplatToggle` changes Live splat, reopens Settings to check the

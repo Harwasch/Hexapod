@@ -1,0 +1,118 @@
+@preconcurrency import ARKit
+import Capture
+import Foundation
+import LiveSplat
+import RealityKit
+import SwiftUI
+import UIKit
+
+/// Resolve the ARView already in this window, once. Only the surface with
+/// this camera's delegate is eligible. No new session or delegate, and
+/// neither the window nor the camera is kept alive by the inset.
+@MainActor private final class CameraWindow {
+  weak var marker: UIView?
+  weak var session: ARSession?
+
+  private func find(_ view: UIView, feed: CameraFrameFeed) -> ARSession? {
+    if let ar = view as? ARView, ar.session.delegate === feed { return ar.session }
+    for child in view.subviews {
+      if let found = find(child, feed: feed) { return found }
+    }
+    return nil
+  }
+
+  func sample(_ feed: CameraFrameFeed) -> (points: [SIMD3<Float>], lost: Bool) {
+    if session?.delegate !== feed, let window = marker?.window {
+      session = find(window, feed: feed)
+    }
+    guard let frame = session?.currentFrame else { return ([], false) }
+    guard case .normal = frame.camera.trackingState else { return ([], true) }
+    return (frame.rawFeaturePoints?.points ?? [], false)
+  }
+}
+
+@MainActor private struct WindowMarker: UIViewRepresentable {
+  let owner: CameraWindow
+  func makeUIView(context: Context) -> UIView {
+    let view = UIView()
+    owner.marker = view
+    return view
+  }
+  func updateUIView(_ view: UIView, context: Context) {}
+}
+
+@MainActor struct FeaturePointPreview: View {
+  let model: CameraModel
+  @Binding var warnings: [String]
+  @State private var camera = CameraWindow()
+  @State private var points = [SIMD3<Float>]()
+  @Environment(\.scenePhase) private var phase
+
+  var body: some View {
+    let dots = points
+    Canvas { context, size in
+      for point in dots {
+        let rect = CGRect(x: CGFloat(point.x) * (size.width - 2), y: CGFloat(point.y) * (size.height - 2),
+          width: 2, height: 2)
+        context.fill(Path(ellipseIn: rect), with: .color(HexStyle.ink.opacity(Double(point.z))))
+      }
+    }
+    .padding(8).frame(width: 88, height: 88)
+    .background(HexStyle.bg.opacity(0.75), in: RoundedRectangle(cornerRadius: HexStyle.large))
+    .opacity(dots.isEmpty ? 0 : 1)
+    .background { WindowMarker(owner: camera) }
+    .allowsHitTesting(false)
+    .accessibilityElement(children: .ignore).accessibilityLabel("Scan preview")
+    .accessibilityIdentifier("scan.inset")
+    .task(id: phase == .active && !model.capturePhase.isPaused) {
+      guard phase == .active && !model.capturePhase.isPaused else { return }
+      var footprint = ScanFootprint()
+      if LaunchMode.current.isUITest {
+        #if DEBUG
+          if LaunchMode.current.usesFixtureProviders,
+            ProcessInfo.processInfo.arguments.contains("-uiTestScanWarnings") {
+            warnings = ScanReadout.warnings(motion: "Slow down", trackingLost: true, hot: true,
+              shortfall: 1, remaining: 100 << 20)
+          }
+        #endif
+        return
+      }
+      var remaining: Int64?
+      var count = 0
+      while !Task.isCancelled {
+        let sample = camera.sample(model.frameFeed)
+        let hot = PhoneModel.tooHot
+        if !hot && !sample.points.isEmpty {
+          footprint.observe(sample.points)
+          points = footprint.projected()
+        }
+        if count % 10 == 0 {
+          let folder = CaptureRow.root
+          remaining = await Task.detached(priority: .utility) {
+            try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+              .volumeAvailableCapacityForImportantUsage
+          }.value
+        }
+        guard !Task.isCancelled else { return }
+        warnings = ScanReadout.warnings(motion: nil, trackingLost: sample.lost, hot: hot,
+          shortfall: model.frameFeed.camera.settings.1.shortfallEV, remaining: remaining)
+        count += 1
+        do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+      }
+    }
+    .onChange(of: model.previewGeneration, initial: true) { _, generation in
+      guard LaunchMode.current.isUITest, generation > 0, let renderer = model.liveSplat else { return }
+      var footprint = ScanFootprint()
+      footprint.observe(renderer.splats.map {
+        SIMD3(Float($0.position.x), Float($0.position.y), Float($0.position.z))
+      })
+      #if DEBUG
+        if renderer.splats.isEmpty, LaunchMode.current.usesFixtureProviders {
+          footprint.observe(FixtureCaptureRecording.simulatedRoom().vertices)
+        }
+      #endif
+      points = footprint.projected()
+    }
+    .onDisappear { warnings = [] }
+  }
+}

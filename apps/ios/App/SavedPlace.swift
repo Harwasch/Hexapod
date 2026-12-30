@@ -4,9 +4,9 @@
   import SwiftUI
   import Upload
 
-  /// After Stop: no quality choice. The upload is already running; the automatic build is
-  /// submitted once the place is known, and one step bar says what is happening.
-  @MainActor struct ScanBuildSheet: View {
+  /// Keep the automatic build attached to the saved place until the owner
+  /// returns to the camera, scans more, or opens the full place history.
+  @MainActor struct SavedPlace: View {
     let capture: LocalCapture
     let siteName: String?
     let siteID: UUID?
@@ -27,6 +27,8 @@
     @State private var server: ScanProgress?
     @State private var poster: UIImage?
     @State private var improving = false
+    @State private var details = false
+    @State private var viewer = PlaceViewer()
 
     private var configuration: ServiceConfiguration { ServiceConfiguration(defaults: .standard) }
     private var offline: Bool { LaunchMode.current.usesFixtureProviders ? false : queue.offline }
@@ -38,7 +40,7 @@
       let started = queue.states[capture.id] != nil || capture.upload != nil
       return BuildStatus.of(upload: transfer, started: started, offline: offline, server: server)
     }
-    private var title: String { placeName ?? row?.placeName ?? siteName ?? "Places" }
+    private var title: String { placeName ?? row?.placeName ?? siteName ?? "New place" }
 
     /// Stop the server-side scan and submit the automatic build. Detached: closing this
     /// screen never loses the build. Retry shows only when that pass did not get a build in.
@@ -66,27 +68,33 @@
     }
 
     var body: some View {
-      GeometryReader { geometry in
-        ZStack(alignment: .bottom) {
-          HexStyle.bg
-          if let poster {
-            Image(uiImage: poster).resizable().scaledToFill()
-              .frame(width: geometry.size.width, height: geometry.size.height).clipped()
-          }
-          HexStyle.bg.opacity(0.55)
-          VStack {
-            HStack {
-              Button(action: close) { TextPill(title: "Done", solid: false) }
-                .accessibilityIdentifier("build.close")
-              Spacer()
-              if row?.manifest?.simulated == true || capture.isSimulated { SimulatedTag() }
-            }.padding(.top, 58).padding(.horizontal, 20)
-            Spacer()
-            sheet
-          }
+      ZStack {
+        HexStyle.bg.ignoresSafeArea()
+        if ModelQueue.shared.active == nil, row != nil {
+          ScanViewer(capture: capture, source: nil, placeViewer: viewer).ignoresSafeArea()
+        } else if let poster {
+          Image(uiImage: poster).resizable().scaledToFit()
         }
-      }.ignoresSafeArea().preferredColorScheme(.dark).buttonStyle(.plain)
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        VStack(spacing: 8) {
+          HStack(spacing: 10) {
+            Button(action: close) { RoundIcon(symbol: "arrow.left") }
+              .accessibilityLabel("Done").accessibilityIdentifier("build.close")
+            Button(action: open) { Text(title).placeTitle().frame(minHeight: 44) }
+              .accessibilityIdentifier("build.place")
+            Spacer(minLength: 0)
+            Button { details = true } label: { RoundIcon(symbol: "ellipsis") }
+              .accessibilityLabel("More").accessibilityIdentifier("build.more")
+          }.padding(.horizontal, 16)
+          if row?.manifest?.simulated == true || capture.isSimulated { SimulatedTag() }
+          if viewer.moved {
+            Button { viewer.centre() } label: { RoundIcon(symbol: "scope") }
+              .accessibilityLabel("Recenter")
+          }
+          Spacer()
+          retryActions
+          progress
+        }
+      }.preferredColorScheme(.dark).buttonStyle(.plain)
         .task {
           let local = capture
           row = await Task.detached(priority: .utility) { CaptureRow(local) }.value
@@ -119,116 +127,88 @@
         }
         .onChange(of: siteID) { _, _ in Task { await upload() } }
         .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await upload() } } }
-        .sheet(isPresented: $improving) {
-          if let sceneID {
-            ImproveSheet(scanID: capture.id, sceneID: sceneID, focus: focus)
-          }
+        .sheet(isPresented: $details) {
+          NavigationStack {
+            ScrollView {
+              VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                  Text(title).placeTitle()
+                  Spacer()
+                  Button { details = false } label: { RoundIcon(symbol: "xmark") }
+                    .accessibilityLabel("Close").accessibilityIdentifier("build.hide")
+                }
+                if let duration = row?.details?.duration {
+                  Text(CapturePhase.time(duration)).font(.counter(.body))
+                }
+                Text(status.label).font(.instrument(.label)).accessibilityIdentifier("build.detail")
+                if ScanReadout.canImprove(scene: sceneID, networked: networked, failed: failed) {
+                  Button { improving = true } label: { Text("Improve").panelAction() }
+                    .accessibilityIdentifier("build.improve")
+                }
+              }.padding(16)
+            }
+            .navigationDestination(isPresented: $improving) {
+              if let sceneID {
+                ImproveSheet(scanID: capture.id, sceneID: sceneID, focus: focus)
+              }
+            }
+          }.presentationDetents([.medium, .large]).presentationBackground(HexStyle.up)
+            .foregroundStyle(HexStyle.ink).buttonStyle(.plain)
         }
     }
 
-    private var sheet: some View {
-      VStack(spacing: 16) {
-        HStack(spacing: 12) {
-          Button(action: open) {
-            HStack(spacing: 12) {
-              CaptureThumbnail(video: capture.directory.appendingPathComponent("rgb.mov"))
-                .frame(width: 52, height: 52).clipShape(RoundedRectangle(cornerRadius: HexStyle.small))
-              VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                  Text(title).placeTitle(.label)
-                  Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(HexStyle.mute)
-                }
-                Text(CapturePhase.time(row?.details?.duration ?? 0))
-                  .font(.counter(.caption)).foregroundStyle(HexStyle.mute)
-              }
-            }
-          }.accessibilityIdentifier("build.place")
-          Spacer(minLength: 0)
-          if transfer.canRetry, let issue = queue.issues[capture.id] {
-            Button {
-              if issue == "Sign in" { onSettings?() }
-              else if issue == "Location needed" { onSite() }
-              else { Task { await upload(manual: true) } }
-            } label: {
-              TextPill(title: issue == "Sign in" ? "Sign in" : issue == "Location needed" ? "Pick place" : "Retry")
-            }.accessibilityLabel(issue)
-          }
-        }
-        StepBar(status: status)
-        HStack(spacing: 10) {
-          Button { resume(sceneID ?? row?.visit?.sceneID) } label: {
-            Text("Keep scanning").panelAction()
-          }.accessibilityIdentifier("build.resume")
-          if failed {
-            Button {
-              failed = false
-              retry += 1
-            } label: {
-              Label("Retry", systemImage: "arrow.clockwise").panelAction()
-            }.accessibilityIdentifier("build.retry")
-          } else {
-            Button { improving = true } label: {
-              Text("Improve").font(.instrument(.label, strong: true)).lineLimit(1).minimumScaleFactor(0.75)
-                .frame(maxWidth: .infinity, minHeight: 56)
-                .foregroundStyle(HexStyle.bg)
-                .background(HexStyle.ink, in: RoundedRectangle(cornerRadius: HexStyle.large))
-            }.disabled(sceneID == nil || !networked).accessibilityIdentifier("build.improve")
-          }
-        }
-      }.scanSheet(0.96)
+    @ViewBuilder private var retryActions: some View {
+      if transfer.canRetry, let issue = queue.issues[capture.id] {
+        Button {
+          if issue == "Sign in" { onSettings?() }
+          else if issue == "Location needed" { onSite() }
+          else { Task { await upload(manual: true) } }
+        } label: {
+          TextPill(title: issue == "Sign in" ? "Sign in" : issue == "Location needed" ? "Pick place" : "Retry")
+        }.accessibilityLabel(issue)
+      }
+      if failed {
+        Button {
+          failed = false
+          retry += 1
+        } label: { TextPill(title: "Retry") }.accessibilityIdentifier("build.retry")
+      }
+    }
+
+    private var progress: some View {
+      HStack(spacing: 18) {
+        ProgressLine(status: status)
+        Button { resume(sceneID ?? row?.visit?.sceneID) } label: {
+          Label("Scan more", systemImage: "viewfinder")
+            .font(.instrument(.body, strong: true)).padding(.horizontal, 16)
+            .frame(minHeight: 44).foregroundStyle(HexStyle.bg).background(HexStyle.ink, in: Capsule())
+        }.accessibilityLabel("Keep scanning").accessibilityIdentifier("build.resume")
+      }.padding(.leading, 20).padding(.trailing, 14).padding(.vertical, 14)
+        .background(HexStyle.up, in: RoundedRectangle(cornerRadius: HexStyle.large))
+        .overlay { RoundedRectangle(cornerRadius: HexStyle.large).strokeBorder(HexStyle.line) }
+        .padding(.horizontal, 12).padding(.bottom, 12)
     }
   }
 
-  /// Upload → Align → First model → Final model, then Ready. One label under it, in words.
-  @MainActor struct StepBar: View {
+  struct ProgressLine: View {
     let status: BuildStatus
 
     var body: some View {
-      VStack(alignment: .leading, spacing: 10) {
-        HStack(spacing: 6) {
-          ForEach(status.steps, id: \.rawValue) { step in
-            VStack(alignment: .leading, spacing: 6) {
-              GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                  Capsule().fill(HexStyle.ink.opacity(0.14))
-                  Capsule().fill(color(step)).frame(width: geometry.size.width * fill(step))
-                }
-              }.frame(height: 6)
-              Text(Self.name(step)).font(.instrument(.caption, strong: true)).lineLimit(1).minimumScaleFactor(0.8)
-                .foregroundStyle(step == status.stage ? HexStyle.ink : HexStyle.mute)
+      let line = status.line
+      VStack(alignment: .leading, spacing: 8) {
+        Text(line.word).font(.instrument(.body))
+        GeometryReader { geometry in
+          Capsule().fill(HexStyle.mute.opacity(0.3))
+            .overlay(alignment: .leading) {
+              if let fraction = line.fraction {
+                Capsule().fill(HexStyle.ink).frame(width: geometry.size.width * CGFloat(fraction))
+              }
             }
-          }
-        }
-        Text(status.label).font(.instrument(.label, strong: true))
-          .foregroundStyle(HexStyle.ink)
+        }.frame(height: 3)
       }.accessibilityElement(children: .ignore)
         .accessibilityLabel(status.label)
         .accessibilityValue(status.label)
         .accessibilityIdentifier("build.step")
-    }
-
-    /// Upload the scan, line up its photos, show a first model, then the full one.
-    static func name(_ step: BuildStatus.Stage) -> String {
-      switch step {
-      case .upload: "Upload"
-      case .align: "Align"
-      case .first: "First model"
-      case .final: "Final model"
-      case .ready: "Ready"
-      }
-    }
-
-    private func fill(_ step: BuildStatus.Stage) -> CGFloat {
-      if status.stage == .ready || step.rawValue < status.stage.rawValue { return 1 }
-      guard step == status.stage else { return 0 }
-      if status.failed { return 1 }
-      return CGFloat(min(1, max(0.04, status.fraction ?? 0.04)))
-    }
-
-    private func color(_ step: BuildStatus.Stage) -> Color {
-      guard step == status.stage else { return HexStyle.ink }
-      return status.held ? HexStyle.mute : HexStyle.ink
     }
   }
 

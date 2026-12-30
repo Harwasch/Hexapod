@@ -1,0 +1,49 @@
+import Foundation
+import Testing
+@testable import AppSupport
+
+@Test func savedPlaceShowsOneMeasuredStageAndRetainsDetails() {
+  for (stage, word) in [(BuildStatus.Stage.upload, "Uploading"), (.align, "Aligning"),
+    (.first, "Building"), (.final, "Building"), (.ready, "Ready")] {
+    let status = BuildStatus(stage: stage, label: "Detail", fraction: 0.6, failed: false)
+    #expect(status.line == PlaceStatus(word, stage == .ready ? 1 : 0.6))
+    #expect(status.label == "Detail")
+  }
+  #expect(BuildStatus.failure("aligning").line == PlaceStatus("Failed"))
+  for (label, word) in [("Paused · iPhone storage full", "Paused"), ("Waiting for network", "Waiting"),
+    ("Upload paused", "Paused"), ("Preparing", "Preparing"), ("Restarting", "Restarting")] {
+    let status = BuildStatus(stage: .upload, label: label, fraction: nil, failed: false)
+    #expect(status.line == PlaceStatus(word))
+  }
+}
+
+@Test func scanReadoutKeepsWarningsAndNeverFillsInMissingCoverage() {
+  #expect(ScanReadout.coverage(0.5, measured: false) == nil)
+  #expect(ScanReadout.coverage(.nan, measured: true) == nil)
+  #expect(ScanReadout.coverage(0.78, measured: true) == 78)
+  #expect(ScanReadout.warnings(motion: nil, trackingLost: false, hot: false,
+    shortfall: nil, remaining: nil).isEmpty)
+  #expect(ScanReadout.warnings(motion: "Slow down", trackingLost: true, hot: true,
+    shortfall: 1, remaining: 500 << 20) == ["Low storage", "Too hot", "Tracking lost", "Too dark", "Slow down"])
+}
+
+@Test func scanFootprintAccumulatesOnlyMeasuredCellsAndBoundsWork() {
+  var room = ScanFootprint()
+  #expect(room.projected().isEmpty)
+  room.observe([.zero, .zero, SIMD3(.nan, 0, 0), SIMD3(1, 1, 1)])
+  #expect(room.projected().count == 2)
+  for y in 0...5 {
+    room.observe((0..<500).map { SIMD3(Float($0), Float(y), 0) })
+  }
+  let points = room.projected()
+  #expect(points.count == ScanFootprint.limit)
+  #expect(points.allSatisfy { (0...1).contains($0.x) && (0...1).contains($0.y) && (0...1).contains($0.z) })
+}
+
+@Test func improveIsReachableExactlyWhenItCanReadOptions() {
+  let scene = UUID()
+  #expect(ScanReadout.canImprove(scene: scene, networked: true, failed: false))
+  #expect(!ScanReadout.canImprove(scene: nil, networked: true, failed: false))
+  #expect(!ScanReadout.canImprove(scene: scene, networked: false, failed: false))
+  #expect(!ScanReadout.canImprove(scene: scene, networked: true, failed: true))
+}

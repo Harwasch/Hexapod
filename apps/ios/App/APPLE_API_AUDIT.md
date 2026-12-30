@@ -466,3 +466,38 @@ covers the common View, Foundation, AVKit and Metal calls.
   [double tap](<https://developer.apple.com/documentation/xcuiautomation/xcuielement/doubletap()>) for iOS
   without an introduction number. The synthetic Workshop waits for the
   selected frame and the existing viewer.canvas draw signal.
+
+## Recording and the saved place (2026-12-30)
+
+- FeaturePointPreview is a passive SwiftUI [Canvas](https://developer.apple.com/documentation/swiftui/canvas)
+  (15, as in BuildingScreen) using [Path ellipses](<https://developer.apple.com/documentation/swiftui/path/init(ellipsein:)>) (13).
+  A [UIViewRepresentable](https://developer.apple.com/documentation/swiftui/uiviewrepresentable)
+  (13, like ARCameraView) supplies the [window](https://developer.apple.com/documentation/uikit/uiview/window).
+  The main actor searches its [subviews](https://developer.apple.com/documentation/uikit/uiview/subviews)
+  for the existing [ARView.session](https://developer.apple.com/documentation/realitykit/arview/session)
+  (13) with this exact [delegate](https://developer.apple.com/documentation/arkit/arsession/delegate)
+  (11). UIKit lists the view properties without a separate iOS introduction,
+  available with UIView (2). Both references are weak. Verify discovery,
+  rotation and the view hierarchy on a LiDAR phone. A missing surface yields
+  no inset. This uses no second session, frame delegate or camera configuration.
+- Like CameraModel and MeshScan, the inset reads
+  [currentFrame](https://developer.apple.com/documentation/arkit/arsession/currentframe)
+  and [trackingState](https://developer.apple.com/documentation/arkit/arcamera/trackingstate-6i3pt)
+  (11). [rawFeaturePoints](https://developer.apple.com/documentation/arkit/arframe/rawfeaturepoints)
+  is optional and [points](https://developer.apple.com/documentation/arkit/arpointcloud/points-4vkif)
+  returns an array of SIMD3 floats (11). No frame crosses an await.
+  The projection samples at most 500 points twice a second, retains at most
+  1,500 occupied cells and skips updates while hot. Coverage uses the
+  camera model's surface credit, independently of these points.
+- The existing PhoneModel [thermal state](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.property)
+  (11), capture exposure shortfall and motion warning feed the readout.
+  [Available capacity for important usage](https://developer.apple.com/documentation/foundation/urlresourcevalues/volumeavailablecapacityforimportantusage)
+  (11, as in AppleReconstruction) is checked in a utility task using only
+  the directory URL. The 512 MiB warning has no effect on the writer.
+  Verify warnings, a call, background and Stop on device.
+- SavedPlace uses the place's ScanViewer and PlaceViewer. More presents
+  the detailed status and [navigationDestination](<https://developer.apple.com/documentation/swiftui/view/navigationdestination(ispresented:destination:)>)
+  (16, as in the app host) for Improve. The status line uses GeometryReader
+  (13) and an aligned overlay (15). [onChange with initial](<https://developer.apple.com/documentation/swiftui/view/onchange(of:initial:_:)>) (17)
+  handles an already seeded fixture. All files are under the App source
+  glob. Only ScanPresentation joins AppSupport. No new project resources.

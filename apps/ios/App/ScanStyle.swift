@@ -162,10 +162,15 @@ struct RecordMark: View {
       .frame(width: size, height: size)
       .overlay {
         if stopping {
-          RoundedRectangle(cornerRadius: HexStyle.small).fill(HexStyle.rec).frame(width: 32, height: 32)
+          RoundedRectangle(cornerRadius: HexStyle.small).fill(HexStyle.rec).frame(width: 58, height: 58)
+            .overlay { Text("Stop").font(.instrument(.body, strong: true)).foregroundStyle(HexStyle.bg) }
         } else {
           let diameter: CGFloat = size == 88 ? 72 : size == 56 ? 38 : 30
           Circle().fill(HexStyle.ink).frame(width: diameter, height: diameter)
+            .overlay {
+              Text("Record").font(.instrument(.body, strong: true)).lineLimit(1)
+                .minimumScaleFactor(0.7).foregroundStyle(HexStyle.bg)
+            }
         }
       }.contentShape(Circle())
   }

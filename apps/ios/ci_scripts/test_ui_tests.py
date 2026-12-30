@@ -512,8 +512,15 @@ esac
         boards = (ROOT / 'apps/ios/design/redesign/reference').glob('*.png')
         expected = {board.stem for board in boards}
         self.assertEqual(len(expected), 9)
-        for name in expected:
+        # Both Stop checkpoints now show the place. Still require a separate
+        # attachment for the initial mesh and the confirmed transfer.
+        after_stop = {'Quality': 'Saved place', 'Building': 'Place with progress'}
+        current = {after_stop.get(name, name) for name in expected}
+        self.assertEqual(len(current), 9)
+        for name in current:
             self.assertIn(f'screenshot("{name}")', shots)
+        self.assertLess(shots.index('visible("viewer.canvas")'), shots.index('screenshot("Saved place")'))
+        self.assertLess(shots.index('"Uploading 100%"'), shots.index('screenshot("Place with progress")'))
 
     def test_place_boards_are_isolated_and_wait_for_the_native_viewer(self):
         ios = ROOT / 'apps/ios'
@@ -566,12 +573,39 @@ esac
         self.assertIn('if LaunchMode.current.isUITest || capture.cloudReady { return }', home)
         self.assertIn('if LaunchMode.current.isUITest { return }', camera)
 
+    def test_stop_uses_the_native_place_and_keeps_the_recording_boundary(self):
+        ios = ROOT / 'apps/ios'
+        camera = (ios / 'App/CameraScreen.swift').read_text()
+        saved = (ios / 'App/SavedPlace.swift').read_text()
+        flow = (ios / 'UITests/HexUITests.swift').read_text()
+        self.assertIn('ScanViewer(capture: capture, source: nil, placeViewer: viewer)', saved)
+        self.assertIn('ScanReadout.canImprove(scene: sceneID, networked: networked, failed: failed)', saved)
+        self.assertIn('.accessibilityIdentifier("build.improve")', saved)
+        for shot in ('Scanning', 'Recording warnings', 'Saved place', 'Place with progress', 'Transfer details'):
+            self.assertIn(f'"{shot}"', flow)
+        self.assertIn('if choosingOnly { choosingOnly = false; return }', camera)
+        self.assertEqual(camera.count('model.toggleRecording()'), 1)
+        self.assertEqual(camera.count('model.suspend()'), 2)
+        self.assertIn('if !model.usesLiveCapture || !model.capturePhase.preservesSession', camera)
+        self.assertIn('await model.followFrameCount()', camera)
+        self.assertIn('resume: model.resumeScan, close: model.dismissCapture', camera)
+        self.assertIn('ScanReadout.coverage(model.surfaceCredit', camera)
+        self.assertIn('ScanGuidance.hint(for: model.motionLevel)', camera)
+        self.assertIn('let count = model.stillCount', camera)
+        self.assertIn('await RecoveredBuild.shared.submit(directory, configuration: configuration)', saved)
+        for source in (camera, saved):
+            self.assertEqual(source.count('await queue.refresh(capture, reconcile: true)'), 1)
+            self.assertEqual(source.count('await queue.enqueue(capture, siteName: siteName, siteID: siteID, manual: manual)'), 1)
+        inset = (ios / 'App/FeaturePointPreview.swift').read_text()
+        self.assertIn('ar.session.delegate === feed', inset)
+        self.assertNotRegex(inset, r'\.delegate\s*=(?!=)|\.run\(|\.pause\(|\.offer\(')
+
     def test_queried_controls_keep_their_accessibility_constructs(self):
         ios = ROOT / 'apps/ios'
         camera = (ios / 'App/CameraScreen.swift').read_text()
         home = (ios / 'App/HomeScreen.swift').read_text()
         training = (ios / 'App/TrainingScreen.swift').read_text()
-        build = (ios / 'App/ScanBuildSheet.swift').read_text()
+        build = (ios / 'App/SavedPlace.swift').read_text()
         self.assertNotIn('TrainingID.start', camera)
         # Source-level guards complement the identifier inventory: Text, Image and
         # Button are not interchangeable in XCUI queries (run 23 refine.progress).
@@ -588,7 +622,7 @@ esac
             (camera, r'Button\(action: record\)[\s\S]*?\.accessibilityIdentifier\(model.recording \? "scan.stop" : "home.record"\)'),
             # Train on phone lives in scan options; the post-scan screen has no sparkle button.
             (home, r'Button \{ operation.active = \.training \}[\s\S]*?\.accessibilityIdentifier\(TrainingID.start\)'),
-            (build, r'StepBar[\s\S]*?\.accessibilityValue\(status.label\)\s*\.accessibilityIdentifier\("build.step"\)'),
+            (build, r'ProgressLine[\s\S]*?\.accessibilityValue\(status.label\)\s*\.accessibilityIdentifier\("build.step"\)'),
             (camera, r'Button\(action: done\)[\s\S]*?\.accessibilityIdentifier\("upload.done"\)'),
             (camera, r'\.accessibilityLabel\("Subject \\\(pin.id \+ 1\)"\)\s*\.accessibilityIdentifier\("answer.pin.'),
             (training, r'ShareLink\(item: url\)[^\n]*\n\s*\.accessibilityLabel\("Share splat"\)\.accessibilityIdentifier\(TrainingID.share\)'),
