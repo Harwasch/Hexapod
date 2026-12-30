@@ -8,6 +8,7 @@ struct Volume: FreeSpace {
   let launch: Point
   // Negative = solid. Three distinct observations through it to re-open.
   var evidence: [Key: Int8] = [:]
+  var floorReturns: Set<Key> = []
   var pad: Set<Key> = []
   var padObstacle: Set<Key> = []
   var lintels: Set<Key> = []
@@ -91,10 +92,43 @@ struct Volume: FreeSpace {
     return evidence[key] == 1
   }
 
+  /// Require recent or spin evidence of a level floor in every touchdown
+  /// column, and an empty shaft above the surface uncertainty layer.
+  func canLand(_ p: Point, _ box: Point) -> Bool {
+    guard fits(p, box) else { return false }
+    let low = Key(p - box)
+    let high = Key(p + box)
+    let bottom = Key(Point(0, space.floor + Key.size + 0.04, 0)).y
+    guard bottom <= high.y else { return false }
+    for x in low.x...high.x {
+      for z in low.z...high.z {
+        let column = Key(x, 0, z)
+        guard floorReturns.contains(column), !padObstacle.contains(column) else { return false }
+        for y in bottom...high.y where !open(Key(x, y, z), lifting: false) { return false }
+      }
+    }
+    return true
+  }
+
+  // A forced LAND can interrupt any segment. Also avoid flying directly
+  // above furniture or steps even when there is clearance at cruise height.
+  private func hazardBelow(_ lo: Key, _ hi: Key) -> Bool {
+    let bottom = Key(Point(0, space.floor, 0)).y + 2
+    guard bottom < lo.y else { return false }
+    if lo.y - bottom > 128 { return true }
+    for x in lo.x...hi.x {
+      for z in lo.z...hi.z {
+        for y in bottom..<lo.y where state(Key(x, y, z)) == .solid { return true }
+      }
+    }
+    return false
+  }
+
   func fits(_ p: Point, _ h: Point) -> Bool {
     let lo = Key(p - h)
     let hi = Key(p + h)
-    guard !exhausted, p.y - h.y > space.floor, p.y + h.y < space.ceiling else { return false }
+    guard !exhausted, p.y - h.y > space.floor, p.y + h.y < space.ceiling, !hazardBelow(lo, hi)
+    else { return false }
     for x in lo.x...hi.x {
       for z in lo.z...hi.z {
         for y in lo.y...hi.y where !open(Key(x, y, z), lifting: false) { return false }
@@ -120,6 +154,7 @@ struct Volume: FreeSpace {
       if (!lift && l.y <= space.floor) || r.y >= space.ceiling { return d }
       let lo = Key(l)
       let hi = Key(r)
+      if !lift && hazardBelow(lo, hi) { return d }
       for x in lo.x...hi.x {
         for z in lo.z...hi.z {
           for y in lo.y...hi.y where !open(Key(x, y, z), lifting: lift) { return d }
@@ -186,7 +221,10 @@ struct Survey: Sendable {
         let end = p + ray
         let hit = Key(end)
         volume.overhead(end, uncertainty: 2 * view.relativeError * distance)
-        if spin && abs(end.y - volume.space.floor) < 0.04 { volume.pad.insert(hit.column) }
+        if abs(end.y - volume.space.floor) < 0.04 {
+          volume.floorReturns.insert(hit.column)
+          if spin { volume.pad.insert(hit.column) }
+        }
         if volume.ground && end.y > volume.space.floor + 0.04
           && end.y < volume.space.floor + Key.size + 0.04
         {

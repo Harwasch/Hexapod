@@ -92,3 +92,31 @@ import Testing
       lens: SimulatedWorld.lens, camera: camera, relativeError: 0.02))
   #expect(!s.volume.lintels.isEmpty)
 }
+
+@Test func landingNeedsShaftAndFloor() {
+  let w = SimulatedWorld(home: 6)
+  var s = Survey(volume: Volume(space: w.space, launch: w.launch.position))
+  let h = Point(0.37, 0.23, 0.37)
+  let home = Point(0, 1.26, 0)
+  #expect(!s.volume.canLand(home, h))
+  for f in w.spinScan().keyframes { s.observe(f.depth, spin: true) }
+  #expect(s.volume.canLand(home, h))
+  s.volume.mark(Key(Point(0, 0.5, 0)), solid: true)
+  #expect(!s.volume.canLand(home, h))
+}
+
+@Test func anEmergencyDescentCannotCrossFurniture() {
+  let w = SimulatedWorld()
+  var map = Volume(space: w.space, launch: w.launch.position)
+  let a = Point(-1, 1.5, 0)
+  let b = Point(1, 1.5, 0)
+  let h = Point(0.30, 0.18, 0.30)
+  for x: Int32 in -10...10 {
+    for z: Int32 in -4...4 {
+      for y: Int32 in 0...12 { map.mark(Key(x, y, z), solid: false) }
+    }
+  }
+  #expect(map.clear(a, b, h))
+  map.mark(Key(Point(0, 0.46, 0)), solid: true)
+  #expect(!map.clear(a, b, h))
+}

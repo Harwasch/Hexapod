@@ -122,7 +122,12 @@ struct Routes {
       }
       // Prefer a useful baseline, and penalize travel and hovering near boundaries.
       let cost = Double(costs[k] ?? 0) * Self.spacing
-      let comfort = map.fits(p, box + Point(repeating: 0.09)) ? 1.0 : 0.72
+      // Favour mid-room stations. Reserve room for stopping, delayed
+      // observations and wall push even when a narrower passage is traversable.
+      let comfort =
+        map.fits(p, box + Point(repeating: 0.20))
+        ? 1.0
+        : map.fits(p, box + Point(repeating: 0.10)) ? 0.73 : 0.24
       let score = total * min(2.2, distance) * comfort / (1 + 0.055 * cost)
       if score > (best?.score ?? 0) {
         best = .init(position: p, yaw: yaw, pitch: pitch, score: score)
