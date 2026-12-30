@@ -36,10 +36,10 @@ def main(argv: list[str] | None = None) -> None:
             scan = db.get(SceneScan, key)
             if scan is None or scan.deleted_at or scan.capture_id is None:
                 raise SystemExit(f"{key}: no uploaded scan")
-            if not scan_build.lacks_photos(db, scan):
+            if not scan_build.needs_photos(db, scan):
                 sys.stdout.write(f"{key}: has its photos\n")
             elif not args.apply:
-                sys.stdout.write(f"{key}: lacks photos, would queue\n")
+                sys.stdout.write(f"{key}: needs photos, would queue\n")
             else:
                 queued = scan_build.fill_photos(db, scan.capture_id)
                 sys.stdout.write(f"{key}: {'queued' if queued else 'not queued'}\n")

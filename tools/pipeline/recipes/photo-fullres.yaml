@@ -33,4 +33,6 @@ stages:
       min_confidence: 1
       # auto: the stream's tag (tv = video range; pc, yuvj or untagged = full range).
       colour_range: auto
+      # The phone's path put right from its LiDAR, as in photo-mesh: photos and model agree.
+      true_path: true
       threads: 2

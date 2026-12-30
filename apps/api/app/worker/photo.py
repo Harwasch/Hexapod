@@ -19,7 +19,9 @@ still sees them.
 
 A scan with an automatic build keeps its live photos. It runs this pass only when most of
 them never arrived (`scan_build.fill_photos`): its place's line-up and its cameras' search
-read keyframes, so the missing ones are added, without tiles, and nothing is removed.
+read keyframes, so the missing ones are added, without tiles, and nothing is removed. When
+the phone's path was put right (`truePath`, tools/pipeline/true_path.py) its live keyframes
+stand on the wrong path and are replaced too: the finished model is on the corrected one.
 """
 
 from __future__ import annotations
@@ -313,6 +315,7 @@ def _publish(db: Session, capture_id: UUID, directory: Path) -> dict[str, Any]:
         }
 
     live = _video_frames(db, head.id, sensor, current)
+    timed = live
     if fill and len(live) < MIN_PAIRS:
         live = {}  # Too few to check against: the scan's pose is the grant the phone used.
     started = _started_ms(document)
@@ -326,7 +329,11 @@ def _publish(db: Session, capture_id: UUID, directory: Path) -> dict[str, Any]:
     # usable depth. Require the same minimum share of replacement views.
     if len(frames) < MIN_SHARE * len(live):
         raise PhotoRefusedError("too few depth keyframes to replace live coverage")
-    matched = {key for key, (ms, _) in live.items() if ms in alignment.matched and not fill}
+    if fill:
+        moved = bool((document.get("truePath") or {}).get("corrected"))
+        matched = set(timed) if moved else set()
+    else:
+        matched = {key for key, (ms, _) in live.items() if ms in alignment.matched}
     removed = [
         e
         for e in current

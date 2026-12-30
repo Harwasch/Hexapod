@@ -18,6 +18,7 @@ An explicit upgrade can follow Fast. While the photo pass owns the capture,
 upgrade_quality records the request and upgrade_job_id stays empty.
 """
 
+import json
 import logging
 from typing import Literal
 from uuid import UUID, uuid4, uuid5
@@ -27,7 +28,7 @@ from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import Job
+from app.models import Job, JobStep
 from app.models.base import utcnow
 from app.models.enums import RunStatus, UploadStatus
 from app.models.scene import Scene, SceneScan
@@ -266,8 +267,31 @@ def lacks_photos(db: Session, scan: SceneScan) -> bool:
     return timed < (scan.stopped_at - scan.started_at).total_seconds() / PHOTO_EVERY_S
 
 
+def path_corrected(db: Session, capture_id: UUID) -> bool:
+    """Whether a build put the phone's path right (tools/pipeline/true_path.py), so that the
+    live photos stand on another path than the finished model."""
+    for metrics in db.scalars(
+        select(JobStep.metrics)
+        .join(Job, Job.id == JobStep.job_id)
+        .where(Job.capture_id == capture_id, JobStep.metrics.has_key("truePath"))
+    ):
+        try:
+            if json.loads(metrics["truePath"])["corrected"] is True:
+                return True
+        except (KeyError, TypeError, ValueError):
+            continue
+    return False
+
+
+def needs_photos(db: Session, scan: SceneScan) -> bool:
+    return scan.capture_id is not None and (
+        lacks_photos(db, scan) or path_corrected(db, scan.capture_id)
+    )
+
+
 def fill_photos(db: Session, capture_id: UUID) -> bool:
-    """After an automatic build: queue the CPU photo pass for a scan that lacks photos.
+    """After an automatic build: queue the CPU photo pass for a scan that lacks photos, or
+    whose path the build put right.
 
     Its place's line-up reads them, and runs again once they are there. Best effort, at
     most once: the job id is deterministic, and a run in flight is left alone.
@@ -279,7 +303,7 @@ def fill_photos(db: Session, capture_id: UUID) -> bool:
         scan is None
         or scan.quality != "auto"
         or scan.deleted_at is not None
-        or not lacks_photos(db, scan)
+        or not needs_photos(db, scan)
         or db.scalar(
             select(Job.id).where(
                 Job.capture_id == capture_id,

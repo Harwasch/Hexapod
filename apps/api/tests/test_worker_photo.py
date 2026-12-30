@@ -12,6 +12,7 @@ import base64
 import gzip
 import io
 import json
+import shutil
 import struct
 import sys
 from datetime import UTC, datetime, timedelta
@@ -29,7 +30,7 @@ from sqlalchemy.orm import Session, sessionmaker
 import app.worker.pipeline_bridge  # noqa: F401 - puts tools/pipeline on sys.path
 from app.api.v1.scenes import append, revise
 from app.config import get_settings
-from app.models import Capture, CaptureFile, Job
+from app.models import Capture, CaptureFile, Job, JobStep
 from app.models.enums import CaptureKind, RunStatus, UploadStatus
 from app.models.scene import Revision, Scene, ScenePreview, SceneScan, Sensor
 from app.schemas import scene as s
@@ -311,6 +312,66 @@ def test_an_automatic_scan_only_gains_the_photos_it_lacks(
         assert np.allclose(matrix(e.pose), truth, atol=1e-6)
     again = photo.publish(db, scan.capture_id, out)  # type: ignore[arg-type]
     assert again["alignment"] == "previous"
+
+
+def test_photos_on_a_corrected_path_replace_the_live_ones(
+    db: Session, scan_files: tuple[Path, Path, list[dict[str, Any]]], tmp_path: Path
+) -> None:
+    _, out, frames = scan_files
+    corrected = tmp_path / "corrected"
+    shutil.copytree(out, corrected)
+    document = json.loads((corrected / "photo.json").read_text())
+    document["truePath"] = {"corrected": True}
+    (corrected / "photo.json").write_text(json.dumps(document))
+    head, scan = place(db, frames)
+    scan.quality = "auto"
+    db.commit()
+    sensor = str(scan.sensor_id)
+    summary = photo.publish(db, scan.capture_id, corrected)  # type: ignore[arg-type]
+    after = current(db, head)
+    assert summary["removed"] >= 4 and summary["tiles"] == 0
+    assert not [k for k in after if k.startswith(f"kf:{sensor}:1")]
+    assert f"kf:{sensor}:start0" in after  # where the scan began, right on either path
+    assert f"mesh:{sensor}:1" in after
+
+
+@pytest.mark.parametrize(
+    ("report", "queued"), [({"corrected": True}, True), ({"corrected": False}, False)]
+)
+def test_a_corrected_path_asks_for_photos_of_its_own(
+    db: Session,
+    scan_files: tuple[Path, Path, list[dict[str, Any]]],
+    report: dict[str, Any],
+    queued: bool,
+) -> None:
+    from app.services import scan_build
+
+    _, _, frames = scan_files
+    _, scan = place(db, frames)
+    scan.quality = "auto"
+    scan.stopped_at = STARTED + timedelta(seconds=20)
+    assert scan.capture_id and not scan_build.lacks_photos(db, scan)
+    job = Job(
+        id=uuid4(),
+        capture_id=scan.capture_id,
+        recipe="photo-mesh",
+        recipe_version="1",
+        params={},
+        status=RunStatus.COMPLETE,
+    )
+    db.add(job)
+    db.flush()
+    db.add(
+        JobStep(
+            job_id=job.id,
+            stage_id="normalize",
+            impl="phone_frames",
+            ordinal=0,
+            metrics={"truePath": json.dumps(report)},
+        )
+    )
+    db.commit()
+    assert scan_build.needs_photos(db, scan) is queued
 
 
 def test_only_a_scan_that_lacks_photos_queues_them(
