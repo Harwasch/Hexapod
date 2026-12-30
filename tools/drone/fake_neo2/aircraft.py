@@ -283,6 +283,10 @@ class Aircraft:
         if self.args.suspend and self.coasted and now - self.last_stick > 3 and not self.faulted:
             self.faulted = True
             print("Still airborne without watchdog", flush=True)
+            # The owner stopped acknowledging both streams. Retire only the transport,
+            # preserving the simulated aircraft and its motion for the next session.
+            self.dropped = True
+            self.queue.clear()
         timeout = 0.8 if inertial else 0.25
         right, forward, up, turn = self.axes if now - self.last_stick < timeout else (0.0,) * 4
         vx = vz = 0.0
