@@ -1110,32 +1110,25 @@ def test_bad_depth_rejected_even_if_inventory_size_matches(tmp_path: Path, bad: 
         bundle.read_bundle(directory)
 
 
+def said(observations: int, off: float | None, error: float = 1.2, status: str = "accepted") -> Any:
+    return {"observations": observations, "off": off, "error": error, "status": status}
+
+
 @pytest.mark.parametrize(
     ("true", "phone", "corrected"),
     [
-        # observations matched, and how far the photos' depth is from the LiDAR
-        ((90, 0.01), (85, 0.12), True),
-        ((100, 0.40), (100, 0.01), False),  # a moving wall stretched the path
-        ((60, 0.01), (100, 0.02), False),  # shaken cameras lose their matches
-        ((90, None), (100, None), True),
+        (said(294_861, 0.01, 1.17), said(308_523, 0.12, 1.20), True),  # a real doubled room
+        (said(100, 0.40), said(100, 0.01), False),  # a moving wall stretched the path
+        (said(60, 0.01), said(100, 0.02), False),  # shaken cameras lose their matches
+        (said(100, 0.01, 1.5), said(100, 0.02), False),  # or keep them less sharply
+        (said(90, None), said(100, None), True),
+        (said(100, 0.01, status="fallback"), said(100, 0.12), False),
+        (said(100, 0.01), {"status": "failed"}, True),
+        ({"status": "failed"}, said(100, 0.12), False),
     ],
 )
-def test_the_photos_can_refuse_a_corrected_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, true: Any, phone: Any, corrected: bool
-) -> None:
-    said = [{"observations": n, "off": off} for n, off in (true, phone)]
-    monkeypatch.setattr(arkit_ingest, "_against_lidar", lambda poses, lidar: said.pop(0))
-    seeded: list[Any] = []
-    monkeypatch.setattr(
-        arkit_ingest, "seed_model", lambda db, rows, out, suffix: seeded.append(rows)
-    )
-    ctx = pose_context(tmp_path, [])
-    ctx.run = lambda argv: None
-    with (tmp_path / "lidar.npz").open("wb") as handle:
-        np.savez(handle, none=np.zeros(1))
-    choice = arkit_ingest._photos_say(ctx, [{"a": 1}], [{"a": 2}], ".jpg", tmp_path / "db")
-    assert choice["corrected"] is corrected
-    assert seeded == [[{"a": 1}], [{"a": 2}]]
+def test_the_photos_can_refuse_a_corrected_path(true: Any, phone: Any, corrected: bool) -> None:
+    assert arkit_ingest._borne_out(true, phone) is corrected
 
 
 def test_a_failed_path_correction_leaves_the_phones_path(
@@ -1155,9 +1148,9 @@ def test_a_failed_path_correction_leaves_the_phones_path(
     assert len(meta["arkit"]) == 10 and "phoneTransform" not in meta["arkit"][0]
 
 
-@pytest.mark.parametrize("corrected", [True, False])
-def test_the_pose_step_solves_on_the_path_it_chose_and_says_so(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, corrected: bool
+@pytest.mark.parametrize("wrong", [None, "matches", "crash"])
+def test_the_pose_step_refines_both_paths_and_keeps_the_one_the_photos_bear_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrong: str | None
 ) -> None:
     from types import SimpleNamespace
 
@@ -1169,25 +1162,36 @@ def test_the_pose_step_solves_on_the_path_it_chose_and_says_so(
     for record in records:
         record["trackingState"] = "normal"
     ctx = pose_context(tmp_path, records)
-    (tmp_path / "lidar.npz").touch()
+    with (tmp_path / "lidar.npz").open("wb") as handle:
+        np.savez(handle, none=np.zeros(1))
     ctx.has_input = lambda name: (tmp_path / name).exists()
-    ctx.run = ctx.log = lambda _: None
-    solved: list[Any] = []
+    ctx.log = lambda _: None
 
-    def refined(ctx: Any, tracked: Any, *_: Any) -> Any:
-        solved.extend(row["transform"][3] for row in tracked)
+    def run(argv: Any) -> None:
+        (tmp_path / "arkit.db").touch()
+
+    def refined(ctx: Any, rows: Any, out: Path, *_: Any) -> Any:
+        last = rows[-1]["transform"][3]
+        if wrong == "crash" and last > 2:
+            raise ValueError("no usable points")
+        (out / "points3D.bin").write_text(str(last))
         model = SimpleNamespace(
             registered=12, points3d=1, mean_reprojection_error=1.0, cameras=[], images=[]
         )
         return model, arkit_refine.empty_report("disabled")
 
-    def seed(_: Any, rows: Any, out: Path, suffix: str) -> None:
-        out.mkdir(exist_ok=True)
+    def against(poses: Path, lidar: Any) -> Any:
+        # Which path these cameras stand on; before they are refined, nothing is asked.
+        true = float((poses / "points3D.bin").read_text()) > 2
+        return {"observations": 60 if true and wrong else 100, "off": 0.01 if true else 0.1}
 
-    monkeypatch.setattr(arkit_ingest, "_photos_say", lambda *_: {"corrected": corrected})
+    ctx.run = run
+    monkeypatch.setattr(arkit_ingest, "_against_lidar", against)
     monkeypatch.setattr(arkit_ingest, "_refined", refined)
-    monkeypatch.setattr(arkit_ingest, "seed_model", seed)
+    monkeypatch.setattr(arkit_ingest, "seed_model", lambda *_: None)
     monkeypatch.setattr("sfm.vocab_tree_path", lambda: None)
     outcome = arkit_ingest.pose(ctx)
-    assert json.loads(str(outcome.metrics["truePath"])) == {"corrected": corrected}
-    assert solved[-1] == pytest.approx(11 * (0.2 if corrected else 0.1))
+    path = json.loads(str(outcome.metrics["truePath"]))
+    assert path["corrected"] is (wrong is None)
+    kept = float((tmp_path / "poses" / "points3D.bin").read_text())
+    assert kept == pytest.approx(11 * (0.1 if wrong else 0.2))

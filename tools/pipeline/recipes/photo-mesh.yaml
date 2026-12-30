@@ -87,8 +87,8 @@ stages:
       # Size the finished mesh by the phone's LiDAR when two comparisons agree on it.
       true_scale: true
       # Share of LiDAR readings two frames must agree on within 2 cm, else no finished model.
-      # Measured: 0.40 on a scan whose room came out bent, 0.66 or more on usable ones.
-      min_surface_fit: 0.55
+      # Measured on three scans: 0.53-0.55 with a doubled room, 0.64 or more on usable ones.
+      min_surface_fit: 0.60
       # The size the web gets, built directly and not refined: refining a bigger surface and
       # simplifying it afterwards left thousands of pinholes.
       surface_triangles: 1000000
