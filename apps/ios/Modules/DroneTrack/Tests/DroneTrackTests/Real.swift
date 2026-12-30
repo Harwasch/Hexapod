@@ -42,10 +42,14 @@ func freiburgXYZ() async throws {
         profile.lens = lens
         try await tracker.begin(scan: Room.scan(keys), profile: profile)
       }
-      await log.run(tracker, view)
+      // The handheld sensor looks down at a desk. Model a fixed 45° mount
+      // so a tilted camera does not imply an inverted aircraft.
+      let mount = Telemetry(receivedAt: f.time, flight: .unknown, gimbalPitch: -Double.pi / 4)
+      await log.run(tracker, view, mount)
     }
     index += 1
   }
   try log.report("freiburg")
-  #expect(log.confident > 0)
+  #expect(log.confident > log.ms.count / 2)
+  #expect(log.worst <= 0.2)
 }

@@ -8,6 +8,7 @@ func distance(_ v: SIMD3<Double>) -> Double { (v * v).sum().squareRoot() }
 
 struct FlightLog {
   var errors = [Double](), claimed = [Double](), ms = [Double](), depths = [Double]()
+  var depthClaims = [Double]()
   var confident = 0, worst = 0.0, worstFrame = 0, maps = 0
   var csv = "i,x,y,z,px,py,pz,confidence,error,ms\n"
   mutating func run(
@@ -38,7 +39,10 @@ struct FlightLog {
         let col = (2 * (i % map.width) + 1) * view.depth.width / (2 * map.width)
         let row = (2 * (i / map.width) + 1) * view.depth.height / (2 * map.height)
         let z = view.depth.metres[row * view.depth.width + col]
-        if z > 0 { depths.append(Double(abs(d - z) / z)) }
+        if z > 0 {
+          depths.append(Double(abs(d - z) / z))
+          depthClaims.append(map.relativeError)
+        }
       }
     }
   }
@@ -49,13 +53,17 @@ struct FlightLog {
     if let path = ProcessInfo.processInfo.environment["TRACK_OUT"] {
       try csv.write(toFile: path + "/" + name + ".csv", atomically: true, encoding: .utf8)
     }
+    func rms(_ v: [Double]) -> Double {
+      v.isEmpty ? .infinity : sqrt(v.reduce(0) { $0 + $1 * $1 } / Double(v.count))
+    }
     print(
       name, "frames", ms.count, "poses", errors.count, "confident", confident,
       "median/p95/worst", percentile(errors, 0.5), percentile(errors, 0.95), worst, "at",
       worstFrame,
-      "mean claimed", claimed.reduce(0, +) / Double(claimed.count),
+      "RMS actual/claimed", rms(errors), rms(claimed),
       "ms mean/p95/max", ms.reduce(0, +) / Double(ms.count), percentile(ms, 0.95), ms.max()!,
-      "maps", maps, depths.count, percentile(depths, 0.5), percentile(depths, 0.95))
+      "maps", maps, depths.count, percentile(depths, 0.5), percentile(depths, 0.95),
+      "depth RMS actual/claimed", rms(depths), rms(depthClaims))
   }
 }
 
@@ -92,6 +100,8 @@ func simulatedFlights() async throws {
     }
     try log.report("home-\(id)")
     #expect(log.confident > 75)
+    #expect(log.maps >= 10 && log.maps <= 30)
+    #expect(log.percentile(log.depths, 0.5) < log.percentile(log.depthClaims, 0.5))
     #expect(log.percentile(log.errors, 0.5) < 0.05)
     #expect(log.percentile(log.errors, 0.95) < 0.12)
     #expect(log.worst <= 0.2)
