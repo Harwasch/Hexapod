@@ -37,18 +37,33 @@ public actor DroneTracker: DroneTracking {
   private var launchHeight = 0.0
   private var gimbalRange = 0.0...0.0
 
+  public nonisolated let globeTie: GlobeTie?
+  private var gps = GPSStream()
   private let cameraOffset: SIMD3<Double>
 
   /// Vector from airframe centre to optical centre, in metres, in the
   /// tilting camera frame (right, up, back). Zero preserves coincident
   /// centres for unmounted recordings. Use a measured offset for flight.
-  public init(cameraOffset: SIMD3<Double> = .zero) { self.cameraOffset = cameraOffset }
+  public init(cameraOffset: SIMD3<Double> = .zero, globeTie: GlobeTie? = nil) {
+    self.cameraOffset = cameraOffset
+    self.globeTie = globeTie
+  }
+
+  /// Submit each measurement once, in phone monotonic time. A fix needs
+  /// an independently surveyed tie and a concurrent visual lock.
+  public func observeGPS(_ fix: GPSMeasurement) {
+    guard engine != nil, lastTime.isFinite, fix.time > lastTime, fix.time - lastTime <= 0.5 else {
+      return
+    }
+    gps.observe(fix)
+  }
 
   public func begin(scan: SpinScan, profile: DroneProfile) throws {
     engine = nil
     pending = nil
     acquired = false
     lastAccepted = nil
+    gps = GPSStream()
     lastTime = -.infinity
     calibrated = profile.lens.calibrated
     guard (cameraOffset * cameraOffset).sum() <= 1, scan.launch.checked != nil,
@@ -84,6 +99,7 @@ public actor DroneTracker: DroneTracking {
       dt_reset(engine.handle)
       return failure
     }
+    let gpsFix = gps.take(at: t, tie: globeTie)
     lastTime = t
     var prior = DTPrior(
       velocity: DTVec(x: .nan, y: .nan, z: .nan),
@@ -105,13 +121,13 @@ public actor DroneTracker: DroneTracking {
     var map = [Float](repeating: 0, count: w * h)
     let fit = dt_track(engine.handle, lens, frame.luma, t, prior, &map, Int32(w), Int32(h))
     let p = fit.pose
-    let camera = Pose(position: [p.p.x, p.p.y, p.p.z], rotation: [p.x, p.y, p.z, p.w])
+    var camera = Pose(position: [p.p.x, p.p.y, p.p.z], rotation: [p.x, p.y, p.z, p.w])
     guard fit.support > 0, camera.checked != nil, fit.error.isFinite else {
       pending = nil
       return failure
     }
     let b = fit.body
-    let body = Pose(position: [b.p.x, b.p.y, b.p.z], rotation: [b.x, b.y, b.z, b.w])
+    var body = Pose(position: [b.p.x, b.p.y, b.p.z], rotation: [b.x, b.y, b.z, b.w])
     // Preserve the last physically possible position across resets. After
     // a blackout, even a geometrically excellent match cannot move the
     // aircraft farther than the intervening time permits.
@@ -127,18 +143,28 @@ public actor DroneTracker: DroneTracking {
     let v = fit.velocity
     let velocity: SIMD3<Double>? = fit.hasVelocity == 0 ? nil : [v.x, v.y, v.z]
     let confidence = calibrated && frame.lens.calibrated ? fit.confidence : 0
-    if confidence <= 0.5 {
+    var result = PoseEstimate(
+      time: t, state: confidence > 0.5 ? .locked : .weak, body: body, camera: camera,
+      velocity: velocity, error: fit.error, confidence: confidence)
+    // Fuse only after the independent visual lock gate. This correction
+    // cannot seed recognition, populate the landmark map or raise confidence.
+    if result.usableLock, let gpsFix {
+      let d = gpsFix.correction(from: body.position, error: fit.error)
+      body.position += d
+      camera.position += d
+      result.body = body
+      result.camera = camera
+      result.error = sqrt(fit.error * fit.error + (d * d).sum())
+    }
+    if !result.usableLock {
       pending = nil
+      result.state = .weak
     } else if fit.relative > 0 {
       pending = DepthView(
         time: t, width: w, height: h, metres: map, lens: frame.lens, camera: camera,
         relativeError: fit.relative)
     }
     acquired = true
-    let result = PoseEstimate(
-      time: t, state: confidence > 0.5 ? .locked : .weak, body: body, camera: camera,
-      velocity: velocity,
-      error: fit.error, confidence: confidence)
     lastAccepted = result
     return result
   }
