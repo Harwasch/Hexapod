@@ -336,12 +336,13 @@ def test_photos_on_a_corrected_path_replace_the_live_ones(
 
 
 @pytest.mark.parametrize(
-    ("report", "queued"), [({"corrected": True}, True), ({"corrected": False}, False)]
+    ("reports", "queued"),
+    [([True], True), ([False], False), ([True, False], False), ([True, True], True)],
 )
 def test_a_corrected_path_asks_for_photos_of_its_own(
     db: Session,
     scan_files: tuple[Path, Path, list[dict[str, Any]]],
-    report: dict[str, Any],
+    reports: list[bool],
     queued: bool,
 ) -> None:
     from app.services import scan_build
@@ -361,15 +362,16 @@ def test_a_corrected_path_asks_for_photos_of_its_own(
     )
     db.add(job)
     db.flush()
-    db.add(
-        JobStep(
-            job_id=job.id,
-            stage_id="normalize",
-            impl="phone_frames",
-            ordinal=0,
-            metrics={"truePath": json.dumps(report)},
+    for ordinal, corrected in enumerate(reports):
+        db.add(
+            JobStep(
+                job_id=job.id,
+                stage_id=f"step{ordinal}",
+                impl="any",
+                ordinal=ordinal,
+                metrics={"truePath": json.dumps({"corrected": corrected})},
+            )
         )
-    )
     db.commit()
     assert scan_build.needs_photos(db, scan) is queued
 

@@ -20,7 +20,7 @@ upgrade_quality records the request and upgrade_job_id stays empty.
 
 import json
 import logging
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID, uuid4, uuid5
 
 from fastapi import BackgroundTasks
@@ -211,8 +211,13 @@ def dispatch_waiting_upgrade(db: Session) -> None:
         db.commit()
 
 
-def _queue_fullres(db: Session, cid: UUID) -> None:
-    jobs.create_job(db, cid, JobCreate(recipe=FULLRES_RECIPE), job_id=uuid5(cid, FULLRES_RECIPE))
+def _queue_fullres(db: Session, cid: UUID, params: dict[str, Any] | None = None) -> None:
+    jobs.create_job(
+        db,
+        cid,
+        JobCreate(recipe=FULLRES_RECIPE, params=params or {}),
+        job_id=uuid5(cid, FULLRES_RECIPE),
+    )
 
 
 def dispatch_fullres(db: Session, head: SceneScan, background: BackgroundTasks) -> None:
@@ -268,19 +273,23 @@ def lacks_photos(db: Session, scan: SceneScan) -> bool:
 
 
 def path_corrected(db: Session, capture_id: UUID) -> bool:
-    """Whether a build put the phone's path right (tools/pipeline/true_path.py), so that the
-    live photos stand on another path than the finished model."""
+    """Whether the newest build stands on a corrected phone path (tools/pipeline
+    true_path.py), so that the live photos stand on another path than the finished model.
+
+    The first step corrects it and the camera step may refuse that: the last word counts.
+    """
+    said = False
     for metrics in db.scalars(
         select(JobStep.metrics)
         .join(Job, Job.id == JobStep.job_id)
         .where(Job.capture_id == capture_id, JobStep.metrics.has_key("truePath"))
+        .order_by(Job.created_at, JobStep.ordinal)
     ):
         try:
-            if json.loads(metrics["truePath"])["corrected"] is True:
-                return True
+            said = json.loads(metrics["truePath"])["corrected"] is True
         except (KeyError, TypeError, ValueError):
-            continue
-    return False
+            said = False
+    return said
 
 
 def needs_photos(db: Session, scan: SceneScan) -> bool:
@@ -320,7 +329,9 @@ def fill_photos(db: Session, capture_id: UUID) -> bool:
         browser = meta.get("origin") == browser_scan.ORIGIN
         if browser or meta.get("bundleFormat") != capture_bundles.FORMAT:
             return False
-        _queue_fullres(db, capture_id)
+        # On the path the finished model stands on, whichever that is.
+        corrected = path_corrected(db, capture_id)
+        _queue_fullres(db, capture_id, {"photo": {"true_path": corrected}})
     except (ConflictError, InvalidInputError, NotFoundError) as exc:
         db.rollback()
         logger.warning("Missing photos not queued for %s (%s)", capture_id, exc)

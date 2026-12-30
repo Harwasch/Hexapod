@@ -313,16 +313,14 @@ def test_photos_stand_on_the_corrected_path_and_the_trajectory_on_the_phones(
     scan: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     capture = bundle.read_bundle(scan)
-    asked: list[int] = []
 
-    def find(records: list[dict[str, Any]], lidar: Any, names: list[str]) -> Any:
-        assert all(f"{name}.depth" in lidar for name in names)
-        asked.append(len(records))
-        shift = np.array([0.0, 0.0, 0.5])
-        times = (float(records[0]["timestamp"]), float(records[-1]["timestamp"]))
-        return [(t, np.eye(3), shift) for t in times], {"corrected": True}
+    def correct(given: bundle.Bundle) -> Any:
+        rows = [dict(row, transform=list(row["transform"])) for row in given.frames]
+        for row in rows:
+            row["transform"][11] += 0.5
+        return rows, {"corrected": True}
 
-    monkeypatch.setattr("true_path.find", find)
+    monkeypatch.setattr("arkit_ingest.correct_path", correct)
     documents = []
     for name, on in (("phone", False), ("true", True)):
         out = tmp_path / name
@@ -330,7 +328,7 @@ def test_photos_stand_on_the_corrected_path_and_the_trajectory_on_the_phones(
         fp.build(capture, out, fp.Settings(true_path=on))
         documents.append(json.loads((out / "photo.json").read_text()))
     phone, true = documents
-    assert asked and phone["truePath"] is None and true["truePath"]["corrected"]
+    assert phone["truePath"] is None and true["truePath"]["corrected"]
     assert true["trajectory"] == phone["trajectory"]
     for a, b in zip(phone["keyframes"], true["keyframes"], strict=True):
         assert np.allclose(np.subtract(b["pose"][:3], a["pose"][:3]), [0, 0, 0.5], atol=1e-6)
