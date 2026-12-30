@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import contextlib
 import io
 from contextlib import suppress
 from datetime import datetime
@@ -55,6 +56,11 @@ def adapter(name: Model, job_id: str, deadline: datetime) -> Adapter:
         if atlas.available:
             return atlas
     raise DrawError("unavailable", billed=False)
+
+
+#: Asking for work. Every place that is awake asks, and the API runs on a fraction of a core:
+#: once a second, with the roster each time, was two requests in five it answered (2026-12-30).
+CLAIM_EVERY_S = 4
 
 
 async def unknown(rgb: np.ndarray, camera: Camera) -> tuple[np.ndarray, float]:
@@ -399,6 +405,10 @@ class Job:
 async def poll(client: Client, estimate: Estimate, simulate: bool) -> None:
     claim = await client.post("/claim", {})
     if claim:
+        # Who is in the room now. The capture starts right after this.
+        with contextlib.suppress(aiohttp.ClientError, TimeoutError):
+            # The last roster will do. A lost claim would leave the owner waiting.
+            await client.refresh()
         await Job(client, claim, estimate, simulate).run()
 
 
@@ -418,8 +428,7 @@ async def run(scene: str, simulate: bool = False) -> None:
                 if listener.done():
                     listener.result()
                     raise RuntimeError("Room disconnected")
-                await asyncio.sleep(1)
-                await client.refresh()
+                await asyncio.sleep(CLAIM_EVERY_S)
         finally:
             listener.cancel()
             for task in client.cleanups:
