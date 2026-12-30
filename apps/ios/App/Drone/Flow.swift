@@ -58,8 +58,8 @@ extension Telemetry {
     guard flight == .grounded, motorsOn == false, abs(height ?? .infinity) <= 0.1 else {
       return false
     }
-    if let velocity { return sqrt(dot(velocity, velocity)) <= 0.1 }
-    return true
+    guard let velocity else { return false }
+    return sqrt(dot(velocity, velocity)) <= 0.1
   }
 }
 

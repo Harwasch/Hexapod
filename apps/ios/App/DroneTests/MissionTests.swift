@@ -124,7 +124,7 @@ private func rigMission(_ rig: Rig, flow: DroneFlow? = nil, time: FakeClock = Fa
   await rig.release()
   _ = await ack.value
   var iterator = mission.displays.makeAsyncIterator()
-  let landed = await iterator.next()
+  let landed = await iterator.next()?.display
   #expect(landed?.flow.stage == .swap)
   #expect(landed?.checkpoint == Data([7]))
   #expect(await rig.steers == 1)

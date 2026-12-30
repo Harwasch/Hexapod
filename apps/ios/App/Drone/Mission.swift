@@ -39,6 +39,13 @@ struct MissionDisplay: Sendable {
   var canLaunch = false
 }
 
+/// Buffer one immutable snapshot by reference. Never carry the entire set of
+/// SIMD values in AsyncStream's internal queue or across iterator suspension.
+final class MissionSnapshot: Sendable {
+  let display: MissionDisplay
+  init(_ display: MissionDisplay) { self.display = display }
+}
+
 /// One actor per battery. Incoming telemetry bypasses decoding, tracking and networking.
 /// Stop has its own path directly to the guard, including while the launch ACK is suspended.
 actor DroneMission {
@@ -50,8 +57,8 @@ actor DroneMission {
   private let preview: (any DronePreview)?
   private let clock: @Sendable () -> Double
   private let cancelled = Mutex(false)
-  private let output: AsyncStream<MissionDisplay>.Continuation
-  nonisolated let displays: AsyncStream<MissionDisplay>
+  private let output: AsyncStream<MissionSnapshot>.Continuation
+  nonisolated let displays: AsyncStream<MissionSnapshot>
   nonisolated let profile: DroneProfile
   private var display: MissionDisplay
   private var watching: Task<Void, Never>?
@@ -170,7 +177,7 @@ actor DroneMission {
           && $0.confirmedGround && !$0.batteryCritical
           && $0.landingReason == nil && (0...100).contains($0.batteryPercent ?? -1)
       } == true
-    output.yield(display)
+    output.yield(MissionSnapshot(display))
   }
 
   private func refresh() {
@@ -223,61 +230,105 @@ actor DroneMission {
     }
   }
 
+  /// Keep SIMD poses and the matching telemetry together across suspension points.
+  /// Large inlined async frames overflowed Swift 6.2's task allocation under ASan.
+  private final class Observation: Sendable {
+    let frame: CameraFrame
+    let telemetry: Telemetry
+    let pose: PoseEstimate
+    let depth: DepthView?
+
+    init(_ frame: CameraFrame, _ t: Telemetry, _ estimate: PoseEstimate, _ view: DepthView?) {
+      self.frame = frame
+      telemetry = t
+      guard estimate.time == frame.time, estimate.state == .locked, estimate.body?.sound == true,
+        (0...0.3).contains(estimate.error), (0.15...1).contains(estimate.confidence)
+      else {
+        pose = PoseEstimate(time: frame.time, state: .lost)
+        depth = nil
+        return
+      }
+      pose = estimate
+      depth =
+        view?.usable == true && view?.time == frame.time
+          && view?.camera == estimate.camera && view?.lens == frame.lens ? view : nil
+    }
+  }
+
   private func drain() async {
     defer { busy = false }
     while let unit = pending, prepared {
       pending = nil
       guard let frame = try? await decoder.decode(unit, lens: profile.lens), frame.usable,
         frame.time == unit.receivedAt, frame.lens == profile.lens,
-        DroneFlow.fresh(frame.time, at: clock()), let t = display.flow.telemetry
+        prepared, DroneFlow.fresh(frame.time, at: clock()), let t = display.flow.telemetry
       else { continue }
       display.picture = frame
-      let pose = await tracking.track(frame, telemetry: t)
-      let depth = await tracking.takeDepth()
-      let valid =
-        pose.time == frame.time && pose.state == .locked && pose.body?.sound == true
-        && (0...0.3).contains(pose.error) && (0.15...1).contains(pose.confidence)
-      let measured =
-        valid && depth?.usable == true && depth?.time == frame.time
-          && depth?.camera == pose.camera && depth?.lens == frame.lens ? depth : nil
-      if let measured, DroneFlow.fresh(frame.time, at: clock()) {
-        await explorer.observe(measured)
-        display.depth = measured
+      let observation = await track(frame, t)
+      guard prepared, DroneFlow.fresh(frame.time, at: clock()) else { continue }
+      if let depth = observation.depth {
+        await explorer.observe(depth)
+        display.depth = depth
       }
-      let wish =
-        valid && t.flight == .flying
-        ? await explorer.wish(pose: pose, telemetry: t, now: clock()) : FlightWish(phase: .hover)
-      let space = await explorer.freeSpace()
-      let now = clock()
-      guard prepared, DroneFlow.fresh(frame.time, at: now), DroneFlow.fresh(t.receivedAt, at: now)
-      else { continue }
-      let trusted = valid ? pose : PoseEstimate(time: frame.time, state: .lost)
-      lastLock = valid ? frame.time : -.infinity
-      if hasStarted, t.flight == .flying,
-        let camera = trusted.camera, camera.sound, let body = trusted.body, log.count < 250_000
-      {
-        log.append(
-          FlightSample(
-            leg: display.flow.leg, time: frame.time, camera: camera, body: body,
-            signature: FrameIdentity.signature(frame)))
-      }
-      display.body = trusted.body
-      display.flow.tracked(trusted, phase: wish.phase, now: now)
-      if !cancelled.withLock({ $0 }) {
-        await safety.steer(wish, pose: trusted, at: frame.time, space: space)
-      }
-      if let preview, hasStarted, !sending, now - lastPreview >= 1 {
-        sending = true
-        lastPreview = now
-        let leg = display.flow.leg
-        Task {
-          await preview.send(frame: frame, depth: measured, pose: trusted, telemetry: t, leg: leg)
-          sending = false
-        }
-      }
-      let progress = await explorer.progress()
-      if (0...1).contains(progress.coverage) { display.progress = progress }
-      publish()
+      await guide(observation)
+    }
+  }
+
+  private func track(_ frame: CameraFrame, _ t: Telemetry) async -> Observation {
+    let pose = await tracking.track(frame, telemetry: t)
+    return Observation(frame, t, pose, await tracking.takeDepth())
+  }
+
+  private func guide(_ observation: Observation) async {
+    guard prepared else { return }
+    let wish: FlightWish
+    if observation.pose.state == .locked && observation.telemetry.flight == .flying {
+      wish = await explorer.wish(
+        pose: observation.pose, telemetry: observation.telemetry, now: clock())
+    } else {
+      wish = FlightWish(phase: .hover)
+    }
+    let space = await explorer.freeSpace()
+    let now = clock()
+    guard prepared, DroneFlow.fresh(observation.frame.time, at: now),
+      DroneFlow.fresh(observation.telemetry.receivedAt, at: now)
+    else { return }
+    record(observation, phase: wish.phase, now: now)
+    if !cancelled.withLock({ $0 }) {
+      await safety.steer(wish, pose: observation.pose, at: observation.frame.time, space: space)
+    }
+    sendPreview(observation, now: now)
+    let progress = await explorer.progress()
+    if (0...1).contains(progress.coverage) { display.progress = progress }
+    publish()
+  }
+
+  private func record(_ observation: Observation, phase: FlightWish.Phase, now: Double) {
+    let pose = observation.pose
+    let frame = observation.frame
+    lastLock = pose.state == .locked ? frame.time : -.infinity
+    if hasStarted, observation.telemetry.flight == .flying,
+      let camera = pose.camera, camera.sound, let body = pose.body, log.count < 250_000
+    {
+      log.append(
+        FlightSample(
+          leg: display.flow.leg, time: frame.time, camera: camera, body: body,
+          signature: FrameIdentity.signature(frame)))
+    }
+    display.body = pose.body
+    display.flow.tracked(pose, phase: phase, now: now)
+  }
+
+  private func sendPreview(_ observation: Observation, now: Double) {
+    guard let preview, hasStarted, !sending, now - lastPreview >= 1 else { return }
+    sending = true
+    lastPreview = now
+    let leg = display.flow.leg
+    Task {
+      await preview.send(
+        frame: observation.frame, depth: observation.depth, pose: observation.pose,
+        telemetry: observation.telemetry, leg: leg)
+      sending = false
     }
   }
 }

@@ -7,7 +7,7 @@ import Testing
 func sample(_ time: Double, _ flight: Telemetry.Flight = .grounded) -> Telemetry {
   Telemetry(
     receivedAt: time, flight: flight, motorsOn: flight != .grounded, batteryPercent: 90,
-    height: flight == .grounded ? 0 : 1)
+    height: flight == .grounded ? 0 : 1, velocity: .zero)
 }
 func estimate(_ time: Double) -> PoseEstimate {
   PoseEstimate(
@@ -112,13 +112,14 @@ func placedFlow() -> DroneFlow {
   f.receive(sample(1), now: 1)
   #expect(f.slide(1, now: 1) == true)
   f.receive(sample(1.1, .flying), now: 1.1)
-  for (i, h) in [Double.nan, 1.0, 0].enumerated() {
+  for (i, h) in [Double.nan, 1.0, 0, 0].enumerated() {
     var t = sample(2 + Double(i))
     t.height = h
     if i == 2 { t.velocity = World(1, 0, 0) }
+    if i == 3 { t.velocity = nil }
     f.receive(t, now: t.receivedAt)
     #expect(f.stage.needsStop)
   }
-  f.receive(sample(5), now: 5)
+  f.receive(sample(6), now: 6)
   #expect(f.stage == .swap)
 }

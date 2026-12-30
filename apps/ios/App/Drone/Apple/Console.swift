@@ -214,7 +214,8 @@
         try? await previous?.close()
         guard !Task.isCancelled else { return }
         await next.connect()
-        for await value in next.displays {
+        for await snapshot in next.displays {
+          let value = snapshot.display
           guard !Task.isCancelled, generation == id else { break }
           display = value
           if value.flow.stage.needsStop {
