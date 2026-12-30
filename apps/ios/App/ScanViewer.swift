@@ -334,7 +334,7 @@
       else { throw LiveSplatError.invalidFrame }
       let mesh = try ScanMesh(data: Data(contentsOf: meshURL, options: .alwaysMapped))
       guard let device = MTLCreateSystemDefaultDevice(),
-        let buffers = ScanMeshBuffers(mesh, opacity: [], device: device)
+        let buffers = ScanMeshBuffers(mesh, device: device)
       else {
         throw LiveSplatError.unavailable
       }

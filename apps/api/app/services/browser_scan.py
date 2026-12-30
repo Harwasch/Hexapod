@@ -1,8 +1,10 @@
 """A finished browser recording becomes a scan of its place, and its 3D build starts.
 
 The page uploads its poses (when it measured any) and then the recording, as one capture
-naming the place and the sensor it streamed as. When the last file lands, that capture
-gets a `SceneScan` like a phone's, and one `browser-mesh` run
+naming the place and the sensor it streamed as. The scan exists from the moment the
+recording's upload begins, so the place shows how far that is; it is `pending` and has no
+sensor, so nothing builds on it. When the last file lands it becomes a scan like a phone's
+and gets one `browser-mesh` run
 (tools/pipeline/recipes/browser-mesh.yaml), which publishes through the same path as the
 phone's automatic build (app/worker/mesh_publish.py).
 
@@ -39,6 +41,10 @@ logger = logging.getLogger(__name__)
 ORIGIN = "browser-camera"
 KIND = "browser"
 RECIPE = "browser-mesh"
+#: `SceneScan.method` until the recording is stored.
+UPLOADING = "browser-upload"
+#: An upload silent for this long is over: the page that sent it is closed.
+SILENT = timedelta(minutes=5)
 #: Live poses handed to the run, spread over the recording.
 MAX_POSES = 400
 #: A browser scan is placed by a track that is only estimated.
@@ -102,26 +108,82 @@ def allowed(settings: Settings, owner_id: UUID) -> bool:
     )
 
 
-def recording_ready(
-    db: Session, settings: Settings, capture_id: UUID, background: BackgroundTasks
-) -> SceneScan | None:
-    """Make the scan once every file of a browser recording is stored, and start its build.
-    At most once. A visitor's scan waits for them to sign up (guest_scans.claim)."""
+def _place_of(db: Session, settings: Settings, capture: Capture) -> Scene | None:
+    """The recording's place, locked, or None where browsers may not be cameras."""
     from app.api.v1.scenes import scene
 
-    capture = db.get(Capture, capture_id)
-    if capture is None:
-        return None
-    metadata = capture.metadata_ or {}
-    place = scene(db, _id(metadata, "sceneId"), lock=True)
+    place = scene(db, _id(capture.metadata_ or {}, "sceneId"), lock=True)
     # The place's lock serializes two completions of one capture, and a visitor's sign-up.
     db.refresh(capture)
     # The page named the place in the capture's metadata, which any signed-in uploader can write.
     if capture.owner_id != place.owner_id:
         raise NotFoundError("scene", place.id)
-    if not allowed(settings, place.owner_id):
+    return place if allowed(settings, place.owner_id) else None
+
+
+def _new_scan(place: Scene, capture: Capture) -> SceneScan:
+    start, end = recorded(capture)
+    return SceneScan(
+        scene_id=place.id,
+        started_at=start,
+        stopped_at=end,
+        joined=True,
+        result="pending",
+        method=UPLOADING,
+        capture_id=capture.id,
+    )
+
+
+def recording_started(db: Session, settings: Settings, capture_id: UUID) -> SceneScan | None:
+    """The scan of a recording whose upload begins. Trying again after a failure uploads the
+    same recording as another capture: it takes the first try's scan over."""
+    capture = db.get(Capture, capture_id)
+    if capture is None:
         return None
-    if db.scalar(select(SceneScan.id).where(SceneScan.capture_id == capture_id)):
+    place = _place_of(db, settings, capture)
+    if place is None or db.scalar(select(SceneScan.id).where(SceneScan.capture_id == capture_id)):
+        return None
+    sensor_id = str(_id(capture.metadata_ or {}, "sensorId"))
+    again = select(SceneScan).join(Capture, Capture.id == SceneScan.capture_id)
+    scan = db.scalar(
+        again.where(
+            SceneScan.scene_id == place.id,
+            SceneScan.method == UPLOADING,
+            SceneScan.started_at == capture.captured_at,
+            SceneScan.deleted_at.is_(None),
+            Capture.metadata_["sensorId"].astext == sensor_id,
+        ).limit(1)
+    )
+    if scan is None:
+        scan = _new_scan(place, capture)
+        db.add(scan)
+    else:
+        scan.capture_id = capture_id
+        scan.upload_fraction = scan.upload_bytes_per_second = None
+        scan.upload_confirmed_bytes = scan.upload_reported_at = None
+    db.commit()
+    return scan
+
+
+def recording_ready(
+    db: Session, settings: Settings, capture_id: UUID, background: BackgroundTasks
+) -> SceneScan | None:
+    """Make the scan once every file of a browser recording is stored, and start its build.
+    At most once. A visitor's scan waits for them to sign up (guest_scans.claim)."""
+    capture = db.get(Capture, capture_id)
+    if capture is None:
+        return None
+    metadata = capture.metadata_ or {}
+    place = _place_of(db, settings, capture)
+    if place is None:
+        return None
+    scan = db.scalar(
+        select(SceneScan)
+        .where(SceneScan.capture_id == capture_id)
+        .execution_options(populate_existing=True)
+    )
+    # Made already, or deleted while it uploaded.
+    if scan is not None and (scan.method != UPLOADING or scan.deleted_at is not None):
         return None
     done = [f.filename for f in capture.files if f.status is UploadStatus.COMPLETE]
     waiting = any(
@@ -132,7 +194,6 @@ def recording_ready(
     sensor = db.get(Sensor, _id(metadata, "sensorId"))
     if sensor is None or sensor.scene_id != place.id or sensor.kind != KIND or sensor.retired:
         raise NotFoundError("browser camera", metadata.get("sensorId"))
-    start, end = recorded(capture)
     if db.scalar(select(SceneScan.id).where(SceneScan.sensor_id == sensor.id)):
         # One scan per sensor, and a sensor's mesh replaces its last one. A second
         # recording by the same browser is another scan, so it publishes as its own.
@@ -140,21 +201,16 @@ def recording_ready(
         db.add(sensor)
         db.flush()
     founding = not place_graph.place_scans(db, place.id)
-    scan = SceneScan(
-        scene_id=place.id,
-        sensor_id=sensor.id,
-        started_at=start,
-        stopped_at=end,
-        joined=True,
-        result="new" if founding else "approximate",
-        method="origin" if founding else "browser-track",
-        placement="locked" if founding else "approximate",
-        uncertainty_m=None if founding else UNCERTAINTY_M,
-        uncertainty_deg=None if founding else UNCERTAINTY_DEG,
-        quality="auto",
-        capture_id=capture_id,
-    )
-    db.add(scan)
+    if scan is None:
+        scan = _new_scan(place, capture)
+        db.add(scan)
+    scan.sensor_id = sensor.id
+    scan.result = "new" if founding else "approximate"
+    scan.method = "origin" if founding else "browser-track"
+    scan.placement = "locked" if founding else "approximate"
+    scan.uncertainty_m = None if founding else UNCERTAINTY_M
+    scan.uncertainty_deg = None if founding else UNCERTAINTY_DEG
+    scan.quality = "auto"
     db.flush()
     scan.scene_group = scan.id
     if place.owner_id == GUEST_ACCOUNT_ID:

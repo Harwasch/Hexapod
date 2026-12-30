@@ -44,6 +44,8 @@ class Active(list[str]):
     """Active scene ids, plus seconds since the API last saw a wake (None: never)."""
 
     wanted_age: float | None = None
+    draw: frozenset[str] = frozenset()
+    draw_only: frozenset[str] = frozenset()
 
 
 def wanted_age(value: object) -> float | None:
@@ -70,6 +72,8 @@ def discover(
     request.add_unredirected_header("Authorization", "Bearer " + os.environ["API_WRITE_TOKEN"])
     with urlopen(request, timeout=9) as response:
         ids = json.load(response)
+        draw = response.headers.get("X-Live-Draw")
+        draw_only = response.headers.get("X-Live-Draw-Only")
         age = wanted_age(response.headers.get("X-Live-Wanted-Age"))
         if builder and response.headers.get("X-Live-Builder") != builder:
             raise NotAssigned
@@ -77,6 +81,10 @@ def discover(
         raise ValueError("Invalid scene list")
     active = Active(str(UUID(i)) for i in ids)
     active.wanted_age = age
+    if isinstance(draw, str):
+        active.draw = frozenset(draw.split(","))
+    if isinstance(draw_only, str):
+        active.draw_only = frozenset(draw_only.split(","))
     return active
 
 
@@ -88,6 +96,7 @@ _EXCEPTION = re.compile(
     r"(?:Error|Exception|Exit|Interrupt|Timeout|TimeoutError|Expired))(?::|$)"
 )
 _EVENT_FIELDS = {
+    "draw_step": {"worker", "scene", "step", "ms", "ok"},
     "room_joined": {"worker", "scene", "path"},
     "room_join_failed": {"worker", "scene", "stage", "reason"},
     "gpu_budget": {"state"},
@@ -182,6 +191,12 @@ def spawn(name: str, url: str, folder: Path) -> subprocess.Popen:
             stdout=subprocess.PIPE,
             stderr=err,
         )
+    if name != "draw" and hasattr(os, "setpriority"):
+        # The supervisor already has relay threads, so avoid preexec_fn.
+        try:
+            os.setpriority(os.PRIO_PROCESS, child.pid, 10)
+        except OSError:
+            pass
     if child.stdout is not None:
         Thread(target=relay, args=(child.stdout, path), daemon=True).start()
     return child
@@ -248,7 +263,7 @@ class Supervisor:
         return self.idle_exit > 0 and now - self.busy >= self.idle_exit
 
     def measured(self, seconds: float) -> None:
-        """API round trips, logged every 60 polls (~2 min): the region choice's evidence."""
+        """API round trips, logged every 60 polls (2 to 4 min): the region choice's evidence."""
         self.latencies.append(seconds * 1000)
         self.polls += 1
         if self.polls % 60 == 0:
@@ -314,11 +329,26 @@ class Supervisor:
                         self.stop(scene)
                     path.unlink(missing_ok=True)
             for scene in active:
-                if len(self.groups) >= self.limit:
-                    break
                 if scene not in self.groups:
-                    self.groups[scene] = Group()
+                    if len(self.groups) >= self.limit:
+                        continue
+                    self.groups[scene] = Group(children={})
                     log("scene_start", scene=scene)
+                children = self.groups[scene].children
+                if scene not in getattr(active, "draw_only", ()):
+                    for name in WORKERS:
+                        children.setdefault(name, Child())
+                if scene in getattr(active, "draw", ()):
+                    children.setdefault("draw", Child())
+                elif "draw" in children:
+                    process = children.pop("draw").process
+                    if process is not None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=12)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait()
         for scene, group in self.groups.items():
             for name, child in group.children.items():
                 if child.process is not None:
@@ -367,7 +397,8 @@ def main() -> None:
                     # stopped until the API starts it again.
                     log("services_idle_exit", idle_seconds=round(now - supervisor.busy))
                     break
-                stopped.wait(2)
+                # A machine that already builds a scan is seldom the one a new scan needs.
+                stopped.wait(4 if supervisor.groups else 2)
         finally:
             for scene in list(supervisor.groups):
                 supervisor.stop(scene)

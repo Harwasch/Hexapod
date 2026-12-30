@@ -324,6 +324,12 @@ answer. Slot ids run on across both kinds (`host:pid/0` general, `host:pid/1` CP
 The test file runs a stand-in training run in the general slot and an ingest in the
 CPU-only one, and checks the CPU-only slot never takes the second training run.
 
+**Scan slots.** `WORKER_SCAN_SLOTS=N` adds N slots that claim only a scan's build
+(`loop.SCAN_RECIPES`: `photo-mesh`, `browser-mesh`). Production runs one, so two scans are
+built at once. Their long stages run on Modal; at worst both cut frames here at the start,
+~0.46 GB each. All three slots at their peak together are ~1.4 GB of the 2 GB (added up from
+the table below, not measured).
+
 **Why the lease has a thread of its own (the 2026-09-27 dead-letters).** With N = 2 on
 Fly, jobs were taken by the other slot every ~40-60 s and dead-lettered with "stage
 'normalize' has been attempted 3 times" though nothing had failed. The heartbeat in
@@ -414,7 +420,7 @@ if it found one still up -- the worker may have been exiting at that moment
 `WORKDIR`, `RUNNER` (`stub` until A8 makes Lane 1's stages real), `RECIPE_DIR`,
 `IMPL_MODULES`, `LEASE_S`, `POLL_S`, `IDLE_S`, `IDLE_BACKOFF_AFTER_S`, `IDLE_MAX_S`,
 `IDLE_EXIT_S`, `MAX_ATTEMPTS`, `RETRY_BACKOFF_S`, `CONCURRENCY` (general slots, 1-8,
-default 1), `CPU_ONLY_SLOTS` (0-4, default 0), `JOB_COST_CAP_USD` (20; 0 off),
+default 1), `CPU_ONLY_SLOTS` and `SCAN_SLOTS` (0-4, default 0), `JOB_COST_CAP_USD` (20; 0 off),
 `DEADLINE_FACTOR` (2; 0 off), `HEARTBEAT_URL` (unset: no pings), `MIN_FREE_GB` (5; 0
 off), `EVICT_AFTER_DAYS` (2). And `QUEUE_CHECK_URL`, unprefixed because the API reads it
 too.

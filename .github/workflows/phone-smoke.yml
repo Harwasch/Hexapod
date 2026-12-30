@@ -8,9 +8,10 @@ on:
         type: string
         default: ""
       check:
-        description: "upload = phone key smoke (writes a test upload); before/access = read-only release check; web = public pages; sim = robot physics of each place; models = every finished model downloads whole; requests = recent API requests, routes and statuses only; unfinished = what storage holds of unfinished uploads; guest = a visitor's scan at /scan in a real browser with a made-up camera (uses one of the day's visitor scans)"
+        description: "upload = phone key smoke (writes a test upload); before/access = read-only release check; web = public pages; sim = robot physics of each place; models = every finished model downloads whole; requests = recent API requests, routes and statuses only; unfinished = what storage holds of unfinished uploads; guest = a visitor's scan at /scan in a real browser with a made-up camera (uses one of the day's visitor scans); draw = the live services' Modal login reaches WorldVerse and its inbox (no GPU), and who is offered Draw this view; machines = when the live machines started, stopped or crashed"
         type: choice
-        options: [upload, before, access, web, sim, models, requests, unfinished, guest]
+        options:
+          [upload, before, access, web, sim, models, requests, unfinished, guest, draw, machines]
         default: upload
 
 permissions:
@@ -34,6 +35,21 @@ jobs:
           curl -fsSL https://fly.io/install.sh | sh >/dev/null 2>&1
           export PATH="$HOME/.fly/bin:$PATH"
           timeout 60 flyctl logs --app twin-api --no-tail 2>/dev/null | python3 scripts/api_requests.py
+      - name: Live machine events
+        if: inputs.check == 'machines'
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://fly.io/install.sh | sh >/dev/null 2>&1
+          export PATH="$HOME/.fly/bin:$PATH"
+          # The build worker's own start line; a build or a stop may have pushed it out.
+          timeout 60 flyctl logs --app twin-api --no-tail 2>/dev/null \
+            | grep -oE "[0-9]+ slots?\b" | tail -1 | sed 's/^/build worker: /' || true
+          for app in hex-scene-services hex-scene-room; do
+            echo "$app"
+            timeout 60 flyctl machine list --app "$app" --json 2>/dev/null | python3 scripts/live_machine_events.py
+          done
       - name: Unfinished uploads
         if: inputs.check == 'unfinished'
         env:
@@ -42,6 +58,16 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           BUCKET: ${{ vars.R2_BUCKET || 'twin-assets' }}
         run: python3 scripts/unfinished_uploads.py "$BUCKET"
+      # The same login scene_room.py stages on the live services as VISION_MODAL_TOKEN_*.
+      - name: WorldVerse within reach
+        if: inputs.check == 'draw'
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+        run: |
+          set -euo pipefail
+          pip install --quiet "modal>=1,<2"
+          python3 scripts/draw_reach.py | tee -a "$GITHUB_STEP_SUMMARY"
       - name: A visitor's scan
         if: inputs.check == 'guest'
         run: |
@@ -54,7 +80,8 @@ jobs:
           npm install --silent --no-save --prefix scripts playwright@1.63.0
           npx --prefix scripts playwright install --with-deps chromium >/dev/null
           node scripts/guest_scan_check.mjs https://twin-web-f57.pages.dev \
-            "$RUNNER_TEMP/room.mjpeg" "$RUNNER_TEMP/pictures" | tee -a "$GITHUB_STEP_SUMMARY"
+            "$RUNNER_TEMP/room.mjpeg" "$RUNNER_TEMP/pictures" \
+            https://home.twin-web-f57.pages.dev | tee -a "$GITHUB_STEP_SUMMARY"
       # Made-up pictures only, of a scan that nobody owns and that is erased within a day.
       - name: Keep the pictures
         if: always() && inputs.check == 'guest'
@@ -65,7 +92,7 @@ jobs:
           retention-days: 3
           if-no-files-found: ignore
       - name: Phone upload, Ask and scope refusals
-        if: ${{ !contains(fromJSON('["requests","unfinished","guest"]'), inputs.check) }}
+        if: ${{ !contains(fromJSON('["requests","unfinished","guest","machines"]'), inputs.check) }}
         env:
           PHONE_API_TOKEN: ${{ secrets.PHONE_API_TOKEN }}
           API_WRITE_TOKEN: ${{ inputs.check != 'upload' && secrets.API_WRITE_TOKEN || '' }}

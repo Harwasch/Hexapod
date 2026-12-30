@@ -83,13 +83,57 @@ async function serve(page: Page, physics: boolean, modelled = true, box = false)
   });
 }
 
+async function openControls(page: Page) {
+  await page.locator("nav[aria-label=View]").getByRole("button", { name: "Simulator" }).click();
+  const panel = page.getByRole("button", { name: /Simulator and devices/ });
+  if (await panel.isVisible()) await panel.click();
+}
+
+async function chooseSpots(page: Page) {
+  const card = page.getByRole("region", { name: "Robot" });
+  const canvas = page.locator("canvas").first();
+  const box = await canvas.boundingBox();
+  if (!box) throw Error("no canvas");
+  await card.getByRole("button", { name: "Start" }).click();
+  await expect(page.getByRole("dialog", { name: "Simulator and devices" })).toBeHidden();
+  await page.mouse.click(
+    box.x + box.width * 0.45,
+    box.y + box.height * (box.width < box.height ? 0.48 : 0.6),
+  );
+  if (await page.locator(".devices-open").isVisible())
+    await expect(page.locator(".devices-open")).toHaveText("Goal");
+  else
+    await expect(card.getByRole("button", { name: "Goal" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  await page.mouse.click(
+    box.x + box.width * 0.55,
+    box.y + box.height * (box.width < box.height ? 0.5 : 0.55),
+  );
+}
+
+test("on a phone the panel yields to the two taps, then returns to Run", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 663 });
+  await serve(page, true);
+  await page.goto("/scene.html#" + scene.id);
+  await openControls(page);
+  const panel = page.getByRole("dialog", { name: "Simulator and devices" });
+  const card = panel.getByRole("region", { name: "Robot" });
+  await expect(panel).toBeVisible();
+  await chooseSpots(page);
+  await expect(panel).toBeVisible();
+  await expect(card.getByRole("button", { name: "Run" })).toBeEnabled();
+  await expect(card.getByText("Simulated")).toBeInViewport();
+});
+
 test("a robot drives to a tapped goal and reports how it went", async ({ page }) => {
   test.setTimeout(200_000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await serve(page, true);
   await page.goto("/scene.html#" + scene.id);
-  await page.locator("nav[aria-label=View]").getByRole("button", { name: "Simulator" }).click();
+  await openControls(page);
   const card = page.getByRole("region", { name: "Robot" });
   await expect(card).toBeVisible({ timeout: 20_000 });
   await expect(card.getByText("Simulated")).toBeVisible();
@@ -97,13 +141,7 @@ test("a robot drives to a tapped goal and reports how it went", async ({ page })
   const run = card.getByRole("button", { name: "Run" });
   await expect(run).toBeDisabled();
 
-  const canvas = page.locator("canvas").first();
-  const box = await canvas.boundingBox();
-  if (!box) throw Error("no canvas");
-  await card.getByRole("button", { name: "Start" }).click();
-  await page.mouse.click(box.x + box.width * 0.45, box.y + box.height * 0.6);
-  await expect(card.getByRole("button", { name: "Goal" })).toHaveAttribute("aria-pressed", "true");
-  await page.mouse.click(box.x + box.width * 0.55, box.y + box.height * 0.55);
+  await chooseSpots(page);
   await expect(run).toBeEnabled();
   await run.click();
   // Three tries at real speed are 38 s at best, and 72 s measured with five browsers drawing in
@@ -126,7 +164,7 @@ test("a robot drives to a tapped goal and reports how it went", async ({ page })
 test("no robot card for a place without a physics scene", async ({ page }) => {
   await serve(page, false);
   await page.goto("/scene.html#" + scene.id);
-  await page.locator("nav[aria-label=View]").getByRole("button", { name: "Simulator" }).click();
+  await openControls(page);
   await expect(page.getByRole("region", { name: "Model agent" })).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole("region", { name: "Robot" })).toHaveCount(0);
 });
@@ -137,16 +175,10 @@ test("a plain scan shows its building, and a robot drives on it", async ({ page 
   page.on("pageerror", (e) => errors.push(e.message));
   await serve(page, true, false);
   await page.goto("/scene.html#" + scene.id);
-  await page.locator("nav[aria-label=View]").getByRole("button", { name: "Simulator" }).click();
+  await openControls(page);
   const card = page.getByRole("region", { name: "Robot" });
   await expect(card).toBeVisible({ timeout: 20_000 });
-  const canvas = page.locator("canvas").first();
-  const box = await canvas.boundingBox();
-  if (!box) throw Error("no canvas");
-  await card.getByRole("button", { name: "Start" }).click();
-  await page.mouse.click(box.x + box.width * 0.45, box.y + box.height * 0.6);
-  await expect(card.getByRole("button", { name: "Goal" })).toHaveAttribute("aria-pressed", "true");
-  await page.mouse.click(box.x + box.width * 0.55, box.y + box.height * 0.55);
+  await chooseSpots(page);
   await card.getByRole("button", { name: "Run" }).click();
   await expect(card.getByLabel("Result")).toContainText(/\d\/3/, { timeout: 150_000 });
   if (process.env.ROBOT_SHOT)
@@ -160,7 +192,7 @@ test("Stretch 3 picks something up and puts it down where it was told to", async
   page.on("pageerror", (e) => errors.push(e.message));
   await serve(page, true, true, true);
   await page.goto("/scene.html#" + scene.id);
-  await page.locator("nav[aria-label=View]").getByRole("button", { name: "Simulator" }).click();
+  await openControls(page);
   const card = page.getByRole("region", { name: "Robot" });
   await expect(card).toBeVisible({ timeout: 20_000 });
   await card.getByRole("combobox", { name: "Robot" }).selectOption("stretch-3");

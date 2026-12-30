@@ -79,6 +79,24 @@ def test_a_repeated_counter_is_its_next_pass_and_ffmpeg_reads_its_clock() -> Non
     assert len(track.spent) == MAX_PHASES
 
 
+def test_a_tool_running_side_by_side_is_one_phase() -> None:
+    """As a real build of 2026-12-30 logged it: two of its areas' counters in turn, 35 "passes"."""
+    track = StageTrack(0.0)
+    track.line("$ DensifyPointCloud dense.mvs", 1)
+    track.line("Fused depth-maps 9 (100%, 48s)", 50)
+    for now in range(60, 100, 2):  # the tool's own line did not arrive
+        track.line("Points inserted 900 (90.00%, 9s, ETA 1s)...", now)
+        track.line("Points weighted 100 (10.00%, 1s, ETA 9s)...", now)
+        track.line("$ ReconstructMesh dense.mvs", now)
+    assert (track.name, track.fraction) == ("ReconstructMesh", None)
+    track.line("$ TextureMesh dense.mvs", 110)
+    track.line("Decimated faces 5 (50.00%, 1s, ETA 1s)...", 112)
+    assert (track.name, track.fraction) == ("TextureMesh: Decimated faces", 0.5)
+    names = [name for name, _ in track.spent]
+    assert names[-2:] == ["ReconstructMesh", "TextureMesh"] and len(names) == 6
+    assert ["ReconstructMesh", 50] in track.spent
+
+
 STAGES = [
     ("normalize", "phone_frames"),
     ("pose", "colmap"),
@@ -256,12 +274,44 @@ def test_no_comparable_build_makes_nothing_up(db: Session, now: datetime) -> Non
     job, _ = running_build(db, now, 1, 100)
     shown = scan_progress.job_progress(db, job)
     assert (shown.stage, shown.stage_fraction, shown.remaining_s) == ("aligning", None, None)
-    # Another option's build is not comparable.
+
+
+def test_another_options_builds_say_how_far_but_not_how_long(db: Session, now: datetime) -> None:
     finished_build(db, now)
+    job, step = running_build(db, now, 1, 100)
     job.params = {"quick": {"enabled": False}, "mesh": {"max_texture_size": 8192}}
     db.commit()
     shown = scan_progress.job_progress(db, job)
     assert shown.stages == ["aligning", "final"] and shown.remaining_s is None
+    assert shown.stage_fraction == pytest.approx(0.75, abs=0.002)
+    # Nor whether it is slow.
+    step.started_at = now - timedelta(seconds=2000)
+    db.commit()
+    assert scan_progress.job_progress(db, job).pace == "running"
+
+
+def test_the_first_build_of_a_recipe_borrows_the_phone_scans_stages(
+    db: Session, now: datetime
+) -> None:
+    finished_build(db, now)
+    job, _ = running_build(db, now, 1, 100)
+    job.recipe = "browser-mesh"
+    db.commit()
+    shown = scan_progress.job_progress(db, job)
+    assert shown.stages == ["aligning", "final"]
+    assert shown.stage_fraction == pytest.approx(0.75, abs=0.002)
+    assert shown.remaining_s is None
+
+
+def test_a_scans_own_track_does_not_make_its_build_another_kind(db: Session, now: datetime) -> None:
+    past = finished_build(db, now)
+    job, _ = running_build(db, now, 1, 100)
+    past.recipe = job.recipe = "browser-mesh"
+    past.params, job.params = ({"pose": {"track": [{"t": t}]}} for t in (1, 2))
+    db.commit()
+    shown = scan_progress.job_progress(db, job)
+    assert shown.stage_fraction == pytest.approx(0.75, abs=0.002)
+    assert shown.remaining_s == pytest.approx(100, abs=2)
 
 
 def test_a_queued_build_waits(db: Session, now: datetime) -> None:

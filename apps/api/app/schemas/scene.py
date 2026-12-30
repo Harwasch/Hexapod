@@ -52,6 +52,10 @@ class ScanRead(CamelModel):
     uncertainty_deg: FiniteFloat | None = None
 
 
+class ScanStop(CamelModel):
+    stopped_at: AwareDatetime | None = None
+
+
 class ScanBuild(CamelModel):
     scan_id: UUID | None = None
     sensor_id: UUID | None = None
@@ -690,3 +694,89 @@ class AlertCheck(CamelModel):
 class AlertHit(CamelModel):
     event: EventCreate
     revision: RevisionRead
+
+
+class PlacementStep(CamelModel):
+    gate: Literal[
+        "scan",
+        "texture",
+        "photo",
+        "coarse",
+        "refineCount",
+        "refineLens",
+        "refined",
+        "count",
+        "ratio",
+        "coverage",
+        "spread",
+        "behind",
+        "score",
+        "rms",
+        "centre",
+        "winner",
+        "patchCount",
+        "patch",
+        "bundleLens",
+        "bundleSingular",
+        "bundleSpread",
+        "stability",
+        "agreement",
+        "nightCount",
+        "nightLens",
+        "nightResidual",
+        "final",
+        "drift",
+        "stale",
+    ]
+    values: Annotated[
+        dict[
+            Literal[
+                "photos",
+                "usable",
+                "features",
+                "view",
+                "matches",
+                "inliers",
+                "fx",
+                "fy",
+                "cx",
+                "cy",
+                "k1",
+                "k2",
+                "ratio",
+                "minimum",
+                "coveragePct",
+                "spreadM2",
+                "rms",
+                "radius",
+                "success",
+                "clipped",
+                "behind",
+                "groups",
+                "cm",
+                "deg",
+                "iteration",
+                "fraction",
+                "median",
+                "zoom",
+                "shift",
+                "sigmaM",
+                "reported",
+                "anchored",
+                "score",
+                "best",
+                "version",
+                "timeMs",
+            ],
+            Annotated[float, Field(strict=True, allow_inf_nan=False)],
+        ],
+        Field(max_length=16),
+    ]
+
+
+class PlacementAttempt(CamelModel):
+    frames: Annotated[int, Field(strict=True, ge=1, le=30)]
+    decision: Literal[
+        "registered", "scan", "texture", "matches", "geometry", "patch", "night", "error"
+    ]
+    steps: Annotated[list[PlacementStep], Field(min_length=1, max_length=128)]

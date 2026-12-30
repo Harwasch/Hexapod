@@ -25,17 +25,17 @@ import uuid
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from botocore.exceptions import ClientError
 from fastapi import BackgroundTasks
-from sqlalchemy import func, select
+from sqlalchemy import String, and_, cast, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models import BundleSegment, Capture, CaptureDevice
 from app.models.base import utcnow
 from app.models.enums import CaptureStatus, UploadStatus
-from app.models.scene import SceneScan
+from app.models.scene import Scene, SceneScan
 from app.schemas.capture import CaptureFileComplete, PresignedPart, UploadWindow
 from app.schemas.scene import SegmentCreate, SegmentMember, SegmentRead, SegmentUpload
 from app.services import captures, upload_diff
@@ -58,6 +58,9 @@ ARCHIVE_INCOMPLETE = "archive_incomplete"
 #: Capture metadata, set once and never cleared: this bundle takes full archives only.
 #: `rejectedBytes` is the size of the shortened archive that cannot be completed.
 FULL_ARCHIVE = "fullArchive"
+#: How long finished segments outlive a scan whose archive never came. The phone may have
+#: failed to save it, and then these are the only copy until an app update repairs it.
+KEEP_WITHOUT_CAPTURE = timedelta(days=14)
 
 
 def photos_enabled() -> bool:
@@ -126,11 +129,32 @@ def _window(storage: ObjectStorage, segment: BundleSegment) -> UploadWindow:
 
 def expire_unused(db: Session, storage: ObjectStorage, now: datetime, limit: int = 8) -> int:
     """Sweep abandoned uploads and objects. A positive diff pins a segment:
-    even a phone offline for weeks can resume its already shortened archive.
+    even a phone offline for weeks can resume its already shortened archive. Finished
+    segments of a scan still without a capture stay for `KEEP_WITHOUT_CAPTURE`.
     """
+    awaited = and_(
+        BundleSegment.status == UploadStatus.COMPLETE,
+        BundleSegment.updated_at >= now - KEEP_WITHOUT_CAPTURE,
+        select(SceneScan.id)
+        .join(Scene, Scene.id == SceneScan.scene_id)
+        .where(
+            SceneScan.id == BundleSegment.bundle_id,
+            SceneScan.capture_id.is_(None),
+            SceneScan.deleted_at.is_(None),
+            Scene.deleted_at.is_(None),
+        )
+        .exists(),
+        ~select(Capture.id)
+        .where(Capture.slug == func.concat("hex-", cast(BundleSegment.bundle_id, String)))
+        .exists(),
+    )
     stale = db.scalars(
         select(BundleSegment)
-        .where(~BundleSegment.promised, BundleSegment.updated_at < now - captures.STALE_UPLOAD)
+        .where(
+            ~BundleSegment.promised,
+            BundleSegment.updated_at < now - captures.STALE_UPLOAD,
+            ~awaited,
+        )
         .order_by(BundleSegment.updated_at)
         .limit(limit)
         .with_for_update(skip_locked=True)

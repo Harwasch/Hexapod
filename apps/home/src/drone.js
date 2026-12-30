@@ -169,9 +169,11 @@
     P = soften(P, 70);
     return (m.route = soften(even(P, 0.05), 60));
   };
-  // The person walks between a few open spots and looks round from each
-  const walk = (E, W) => {
-    if (W.stroll) return W.stroll;
+  // The person walks between a few open spots and looks round from each. `back`: the other way round, so that a drone
+  // that sets off at the same time starts at the other end
+  const walk = (E, W, back) => {
+    const kept = back ? "strollBack" : "stroll";
+    if (W[kept]) return W[kept];
     const k = W.k || 1,
       G = new Map2(E.states.dec.parts, 0.3 * k),
       spots = [
@@ -183,6 +185,7 @@
       ],
       L = [];
     let from = null;
+    if (back) spots.reverse();
     spots.forEach(([x, y, a]) => {
       const f = G.free([x, y]);
       if (!f) return;
@@ -203,7 +206,7 @@
       from = p;
     });
     const pl = plan(L, 1);
-    return (W.stroll = { pl, spots: L.filter((q) => q.stay), k });
+    return (W[kept] = { pl, spots: L.filter((q) => q.stay), k });
   };
 
   // ---- video: the camera's depth picture decides what each frame reaches; frames are weakest at their edges, so colour grows in smoothly
@@ -317,7 +320,7 @@
         this.v = 0;
         this.pose();
       } else {
-        this.G = walk(E, W);
+        this.G = walk(E, W, cov.back);
         this.pose();
       }
     }
@@ -425,7 +428,8 @@
         );
         this.wait = 0;
       }
-      if (!on && this.part > 0.5)
+      // once it is done, what no camera saw comes in too; with two at work, once both are
+      if (!on && this.part > 0.5 && (!this.mate || this.mate.part >= 0.99))
         E.paint("dec", this.cov.name, [2.5, 2.3, 1], { rad: [30, 30], amt: [1.6 * dt, 0.9 * dt] });
     }
     // jump ahead without showing it
@@ -461,5 +465,36 @@
       view(tool, cam, this.eye, this.f, this.fov, this.asp, len, this.beam * k);
     }
   }
-  window.Place.Drone = { Scan, map, route, walk, view, body, show, lens, aim, size };
+  // The drone and a person with a phone, scanning the same place together
+  class Pair {
+    constructor(E, W, air, kit, cov) {
+      this.cov = cov;
+      this.all = [
+        new Scan(E, W, "drone", air, null, cov),
+        new Scan(E, W, "hand", air, kit, { ...cov, back: true }),
+      ];
+      const [a, b] = this.all;
+      a.mate = b;
+      b.mate = a;
+    }
+    get part() {
+      return Math.min(...this.all.map((s) => s.part));
+    }
+    get over() {
+      return Math.min(...this.all.map((s) => s.over));
+    }
+    step(dt) {
+      this.all.forEach((s) => s.step(dt));
+    }
+    skip(t) {
+      for (let i = 0; i < t * 30; i++) this.step(1 / 30);
+    }
+    finish() {
+      this.all[0].finish();
+    }
+    draw(cam, k) {
+      this.all.forEach((s) => s.draw(cam, k));
+    }
+  }
+  window.Place.Drone = { Scan, Pair, map, route, walk, view, body, show, lens, aim, size };
 })();

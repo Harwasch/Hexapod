@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import io
 import json
 import logging
@@ -28,16 +29,19 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 import cv2
 import numpy as np
 from livekit import rtc
 
-from buildup.budget import Budget, GpuMeter, sensor_kind
+from buildup.budget import Budget, GpuMeter, Lease, sensor_kind
 from buildup.geometry import COLORS, decoded_rgb
 from buildup.worker import Camera, VideoPairing, yuv_planes
 from link import join, post
 from protocol import Packet
+from vision.depth_filter import DepthFilter
+from vision.relock import Anchor, Features, recognize
 from vision.track import Track, camera_up, depth_grid, gl_from_w2c, metric_scale, pose7
 
 logger = logging.getLogger(__name__)
@@ -71,9 +75,6 @@ READY_TOPIC = "vision"
 #: pair an estimate with its frame (tools/live/buildup). About a cold GPU's start.
 HOLD_MS = 20_000
 
-#: How long a call waits when other people's scans have every GPU.
-BUSY_WAIT_S = 15.0
-
 Remote = Callable[[list[bytes], bool], Awaitable[bytes]]
 
 
@@ -100,8 +101,12 @@ class Browser:
     color: str = "bt601-video"
     last_key: int = 0
     track: Track = field(default_factory=Track)
+    depth_filter: DepthFilter = field(default_factory=DepthFilter)
+    anchors: deque[Anchor] = field(default_factory=lambda: deque(maxlen=32))
     focals: list[float] = field(default_factory=list)
     busy: bool = False
+    # Cameras placed so far, for the page's guide.
+    placed: int = 0
     # Seconds this page has had the GPU kept up without scanning, and when its scan began.
     idled: float = 0.0
     scan_began: float | None = None
@@ -126,7 +131,12 @@ class Browser:
             return None
         stride = min(MAX_STRIDE, len(self.pending) // STEP)
         taken = [self.pending.popleft() for _ in range(stride * STEP)]
-        return self.tail + taken[stride - 1 :: stride]
+        fresh = taken[stride - 1 :: stride]
+        # A long outage leaves valid stamps but no reason to believe the new
+        # pictures see the same scene. Don't feed stale anchors to the model.
+        if self.tail and fresh[0].ms - self.tail[-1].ms > STEP * KEY_MS * MAX_STRIDE:
+            return fresh
+        return self.tail + fresh
 
     def hold(self) -> None:
         """Keep the newest HOLD_MS of what waited for the GPU to start."""
@@ -200,9 +210,15 @@ class Vision:
             logger.warning("Vision GPU did not start (%s)", type(error).__name__)
             await self.tell(sid, None)
 
-    async def tell(self, sid: str, up: bool | None) -> None:
+    async def follow(self, sid: str, b: Browser, track: str) -> None:
+        """Tell the person walking how it goes: pictures placed so far, and whether the last
+        window still fitted on ("good") or not ("lost")."""
+        with contextlib.suppress(Exception):  # only a hint: never costs the window
+            await self.tell(sid, True, placed=b.placed, track=track)
+
+    async def tell(self, sid: str, up: bool | None, **more: object) -> None:
         await self.room.local_participant.publish_data(
-            json.dumps({"ready": up}).encode(),
+            json.dumps({"ready": up, **more}).encode(),
             topic=READY_TOPIC,
             reliable=True,
             destination_identities=["sensor:" + sid],
@@ -300,12 +316,18 @@ class Vision:
             b.tail = keys[-OVERLAP:]
         except Exception as error:  # noqa: BLE001 - one lost window never stops the track
             logger.warning("Vision window failed (%s)", type(error).__name__)
+            await self.follow(sid, b, "lost")
         finally:
             b.busy = False
         if not b.camera.scanning:
             self.work(sid, b)
 
     async def place(self, sid: str, b: Browser, keys: list[Key], result: bytes) -> None:
+        before = b.placed
+        await self._place(sid, b, keys, result)
+        await self.follow(sid, b, "good" if b.placed > before else "lost")
+
+    async def _place(self, sid: str, b: Browser, keys: list[Key], result: bytes) -> None:
         with np.load(io.BytesIO(result), allow_pickle=False) as out:
             depth, extrinsics = out["depth"].astype(np.float32), out["extrinsics"]
             metric = out.get("metric", None)
@@ -322,22 +344,70 @@ class Vision:
                 frames = raw * (b.lens(lens, w, h) * max(size) / 300)
             resized = np.stack([cv2.resize(m.astype(np.float32), (w, h)) for m in frames])
             metres = metric_scale(depth[: len(resized)], resized)
-        placed = b.track.add(
-            [k.ms for k in keys], cameras, list(depth), up=keys[0].up, metres=metres
-        )
-        if not placed:
-            if b.track.cameras:
-                b.track.cameras.clear()  # lost the overlap: start again from the next window
+        stamps = [k.ms for k in keys]
+        anchor = None
+        shared = [i for i, t in enumerate(stamps) if t in b.track.cameras]
+        start = shared[-1] + 1 if shared else 0
+        if start == len(keys):
             return
+        # Don't use a good match on one side of a fast turn to vouch for
+        # unrelated pictures on the other. A cut at the overlap boundary can
+        # be recovered by recognizing the new side alone.
+        for i in range(1, len(keys)):
+            relative = cameras[i - 1][:3, :3].T @ cameras[i][:3, :3]
+            if (
+                np.trace(relative) < 1 + 2 * np.cos(np.deg2rad(50))
+                or stamps[i] - stamps[i - 1] > STEP * KEY_MS * MAX_STRIDE
+            ):
+                if i != start:
+                    return
+                shared = []
+        if b.track.cameras and not shared:
+            if not b.anchors or metres is None:
+                return
+            for i in (start, len(keys) - 1):
+                f = await asyncio.to_thread(Features.read, keys[i].jpeg, depth[i] * metres, lens[i])
+                if f is not None:
+                    recovered = await asyncio.to_thread(recognize, b.anchors, f, keys[i].up)
+                    if recovered is not None:
+                        anchor = (i, recovered)
+                        break
+            if anchor is None:
+                return
+        # Transform each observation out of its own moving camera before taking
+        # the median. One bad accelerometer sample cannot flip the whole scan.
+        ups = [
+            c[:3, :3] @ k.up
+            for c, k in zip(cameras, keys, strict=True)
+            if k.up is not None and np.isfinite(k.up).all()
+        ]
+        up = cameras[0][:3, :3].T @ np.median(ups, axis=0) if ups else None
+        placed = b.track.add(stamps, cameras, list(depth), up=up, metres=metres, anchor=anchor)
+        if not placed:
+            return
+        # Both ends of a turn can be useful on the way back. Thin older
+        # views in place rather than forgetting the start on a long walk.
+        for stamp, prior, z in (placed[0], placed[-1]):
+            i = stamps.index(stamp)
+            features = await asyncio.to_thread(Features.read, keys[i].jpeg, z, lens[i])
+            if features is not None:
+                if len(b.anchors) == b.anchors.maxlen:
+                    b.anchors = deque(list(b.anchors)[::2], maxlen=b.anchors.maxlen)
+                b.anchors.append(Anchor.make(features, prior))
         for stamp, c2w, d in placed:
             portrait = next(k.portrait for k in keys if k.ms == stamp)
+            if b.camera.k is not None:
+                d = b.depth_filter.clean(c2w, b.camera.k, d)
             gw, gh, mm = depth_grid(d, portrait)
+            if not np.any((mm >= 150) & (mm <= 10000)):
+                continue
             pose = Packet("pose", stamp, tuple(pose7(c2w)))
             depth_packet = Packet(
                 "depth", stamp, indices=tuple(int(v) for v in mm.ravel()), width=gw, height=gh
             )
             await self.publish(sid, pose, reliable=False)
             await self.publish(sid, depth_packet)
+            b.placed += 1
 
     async def publish(self, sid: str, packet: Packet, *, reliable: bool = True) -> None:
         """One estimate for the named sensor on `geometry.v1` (protocol v1.10): its own
@@ -397,16 +467,15 @@ async def run(scene: str, remote: Remote) -> None:
     await stopped.wait()
 
 
-async def reserved(budget: Budget, wait: float = BUSY_WAIT_S, pause: float = 0.5) -> None:
-    """The budget's yes for one call. Waits its turn while others have every GPU."""
-    until = time.monotonic() + wait
-    while not await budget.allowed():
-        if budget.state != "busy" or time.monotonic() >= until:
-            raise RuntimeError("Live GPU budget closed")
-        await asyncio.sleep(pause)
+async def modal_client() -> Any:
+    """Use the live services credentials staged by scene_room.py."""
+    import modal
+
+    token = os.getenv("VISION_MODAL_TOKEN_ID", ""), os.getenv("VISION_MODAL_TOKEN_SECRET", "")
+    return await modal.Client.from_credentials.aio(*token) if all(token) else None
 
 
-def modal_remote(scene: str) -> Callable[[], Awaitable[Remote]]:
+def modal_remote(scene: str, *, dense: bool = False) -> Callable[[], Awaitable[Remote]]:
     """The deployed L4 class (`modal deploy infra/modal/live_vision.py`), metered
     against the live GPU budget. Without the budget's yes no call is made."""
 
@@ -414,29 +483,24 @@ def modal_remote(scene: str) -> Callable[[], Awaitable[Remote]]:
         import modal
 
         app = os.getenv("VISION_MODAL_APP", "worldops-live-vision")
-        # On the live services this worker alone has a Modal login (scene_room.py). Without
-        # one of its own it uses the machine's.
-        token = os.getenv("VISION_MODAL_TOKEN_ID"), os.getenv("VISION_MODAL_TOKEN_SECRET")
-        client = await modal.Client.from_credentials.aio(*token) if all(token) else None
-        vision = modal.Cls.from_name(app, "Vision", client=client)()
-        budget, meter = Budget(scene), GpuMeter()
-        # One call at a time from this room: a budget holds one reservation.
+        vision = modal.Cls.from_name(app, "Vision", client=await modal_client())()
+        lease, meter = Lease(Budget(scene)), GpuMeter()
+        # One call at a time from this room: a scan's windows follow each other.
         turn = asyncio.Lock()
 
         async def remote(jpegs: list[bytes], metric: bool) -> bytes:
-            async with turn:
-                return await call(jpegs, metric)
-
-        async def call(jpegs: list[bytes], metric: bool) -> bytes:
-            await reserved(budget)
-            began = time.monotonic()
-            try:
-                result: bytes = await vision.window.remote.aio(jpegs, metric, False)
-            except Exception as error:
-                await budget.settle(meter.finish(began, time.monotonic()))
-                raise RuntimeError("Vision accelerator unavailable") from error
-            await budget.settle(meter.finish(began, time.monotonic()))
-            return result
+            async with turn, lease:
+                began = time.monotonic()
+                try:
+                    if dense:
+                        result: bytes = await vision.window.remote.aio(jpegs, metric, False, True)
+                    else:
+                        result = await vision.window.remote.aio(jpegs, metric, False)
+                except Exception as error:
+                    raise RuntimeError("Vision accelerator unavailable") from error
+                finally:
+                    lease.spend(meter.finish(began, time.monotonic()))
+                return result
 
         return remote
 

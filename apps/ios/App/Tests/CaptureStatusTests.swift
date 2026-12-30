@@ -165,7 +165,10 @@ private struct WaitingUpload: FixtureCaptureServing {
   upload.partSize = 8 * 1024 * 1024
   try upload.acknowledge(part: 1, etag: "one")
   upload.lastError = "Upload failed"
-  let capture = LocalCapture(directory: URL(fileURLWithPath: "/fixture"), upload: upload)
+  // The queue saves its back-off beside the scan, which a later run must not find.
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let capture = LocalCapture(directory: root.appendingPathComponent("Captures/fixture"), upload: upload)
   let api = WaitingUpload()
   let queue = CaptureUploadQueue(fixtureAPI: api)
   let attempt = Task { await queue.enqueue(capture) }

@@ -1,5 +1,6 @@
 import { checkout } from "./checkout.js";
 import { file } from "./files.js";
+import { hint, known } from "./hint.js";
 import { fetchMesh } from "./mesh.js";
 import { reel } from "./reel.js";
 
@@ -7,7 +8,7 @@ import { reel } from "./reel.js";
 const CODE = import.meta.glob(["./places/*.js", "!./places/factory.js"]);
 
 const NAME = "Earthling",
-  APP = "Earthling Atlas"; // the company and the app: change them here and in the page title
+  APP = "Teloverse"; // the company and the app: change them here and in the page title
 const {
   Engine,
   Orbit,
@@ -42,11 +43,9 @@ const calm = matchMedia("(prefers-reduced-motion: reduce)").matches,
 all("[data-name]").forEach((e) => {
   e.textContent = NAME;
 });
-// the last word of the app's name has a line drawn under it
+// the app's name has a line drawn under it, which stays
 all("[data-app]").forEach((e) => {
-  const cut = APP.lastIndexOf(" ") + 1;
-  e.firstChild.data = APP.slice(0, cut);
-  e.querySelector("em").firstChild.data = APP.slice(cut);
+  e.firstChild.data = APP;
 });
 
 // every place, in the order of the line at the top
@@ -283,7 +282,8 @@ const cover = (key, state, size) => {
 // Turn with a drag, pinch or ctrl+wheel to zoom. The page still scrolls with a finger or wheel.
 function control(v, orbit, on) {
   const P = new Map();
-  let gap = 0;
+  let gap = 0,
+    far = 0; // how far this drag has gone: a tap or a shaky finger turns nothing worth counting
   const el = v.el;
   v.orbit = orbit;
   const nd = (e) => {
@@ -292,6 +292,7 @@ function control(v, orbit, on) {
   };
   el.addEventListener("pointerdown", (e) => {
     P.set(e.pointerId, [e.clientX, e.clientY]);
+    far = 0;
     try {
       el.setPointerCapture(e.pointerId);
     } catch (_) {
@@ -321,6 +322,8 @@ function control(v, orbit, on) {
       return;
     }
     orbit.turn(dx * 0.006, dy * 0.005);
+    far += Math.abs(dx) + Math.abs(dy);
+    if (far > 12) known();
     if (on && on.hover) on.hover(nd(e));
   });
   const up = (e) => {
@@ -367,18 +370,20 @@ function control(v, orbit, on) {
     if (k) {
       e.preventDefault();
       orbit.turn(k[0] * 0.006, k[1] * 0.005);
+      known();
     }
   });
 }
 // How much further back the camera stands so a place fits a narrow picture. A phone brings it `closer`, as
 // far as each picture has room to spare: its corners then just reach the edges of the screen.
 const phone = matchMedia("(max-width:560px)");
-const fit = (w, h, k, closer = 1) => Math.max(1, (k / (w / h)) * (phone.matches ? closer : 1));
+// `far`: how far back the 3D must at least stand for its corners to stay inside a low, wide picture
+const fit = (w, h, k, closer = 1, far = 1) =>
+  Math.max(far, (k / (w / h)) * (phone.matches ? closer : 1));
 
 // ---------- hero: scan it, see it live, let a robot try it
 const LEN = [0, 17, 21],
   chap = all("#acts .ch"),
-  ways = all("#how button"),
   fills = all("#acts i");
 let twinH = null,
   simH = null;
@@ -397,14 +402,12 @@ const act = (v, n) => {
   }
   chap.forEach((b, i) => b.setAttribute("aria-pressed", i === n));
 };
-// scanning by drone or by hand. Until someone picks, each round shows the other way. The last scan stays behind the line of light
+// a drone and a person with a phone scan it together. The last scan stays behind the line of light
 let fly = null,
-  last = null,
-  way = "drone",
-  picked = false;
+  last = null;
 const takeoff = () => {
   last = fly;
-  fly = new Drone.Scan(E, W, way, air, way === "hand" ? kit : null, {
+  fly = new Drone.Pair(E, W, air, kit, {
     name: last && last.cov.name === "heroA" ? "heroB" : "heroA",
     size: 1024,
   });
@@ -413,35 +416,26 @@ const takeoff = () => {
     fly.finish();
   }
 };
-const choose = (h) => {
-  way = h;
-  ways.forEach((b) => b.setAttribute("aria-pressed", b.dataset.h === h));
-};
-const hero = view("c-hero", ["dec", "drone"], (v, w, h, dt) => {
+const hero = view("c-hero", ["dec", "drone", "bots"], (v, w, h, dt) => {
   if (!v.need.every(ready)) return;
   // What the next two need. Asked for each by itself: other pictures on the page load some of them too.
-  ["bots", "eve", "sim"].forEach(load);
+  ["eve", "sim"].forEach(load);
   if (!E.states.simH && ready("sim")) copy("sim", "simH");
-  const can = [
-      way === "drone" || ready("bots"),
-      ready("bots") && ready("eve"),
-      ready("bots") && ready("simH"),
-    ],
+  const can = [true, ready("eve"), ready("simH")],
     o = v.orbit;
   o.step(dt);
   v.cam = o.cam(
     w / h,
-    [0, w > h ? 0.062 : 0.03],
-    fit(w, h, 1.62, 0.86) * clamp((w / h) * 0.75, 1.03, 1.2),
+    [0, w > h ? 0.045 : 0.03],
+    0.85 * fit(w, h, 1.62, 0.86) * clamp((w / h) * 0.75, 1.03, 1.2),
   );
   if (!v.go) {
     v.go = true;
     v.act = 0;
     v.at = 0;
     last = fly = null;
-    if (way === "hand" && !kit) choose("drone");
     takeoff();
-    if (!calm) fly.skip(way === "hand" ? 2 : 6.6);
+    if (!calm) fly.skip(3.4);
     $("poster").style.opacity = 0;
   }
   v.at += dt;
@@ -490,10 +484,7 @@ const hero = view("c-hero", ["dec", "drone"], (v, w, h, dt) => {
     simH.draw(v.cam, { ...neu, k: x == null ? 1 : smooth((v.at - 0.9) / 0.8) });
     p = v.at / LEN[2];
   }
-  if (v.act && !calm && v.at > LEN[v.act] && v.next == null) {
-    v.next = (v.act + 1) % 3;
-    if (!v.next && !picked) choose(way === "drone" ? "hand" : "drone");
-  }
+  if (v.act && !calm && v.at > LEN[v.act] && v.next == null) v.next = (v.act + 1) % 3;
   fills.forEach((f, i) => {
     f.style.transform = `scaleX(${i === v.act ? clamp(calm ? 1 : p, 0, 1).toFixed(3) : 0})`;
   });
@@ -520,14 +511,6 @@ chap.forEach((b, i) => {
     hero.next = i;
     // Shown at once, also while it is still on its way.
     chap.forEach((c) => c.setAttribute("aria-pressed", c === b));
-  };
-});
-ways.forEach((b) => {
-  b.onclick = () => {
-    picked = true;
-    if (b.dataset.h === way && hero.act === 0) return;
-    choose(b.dataset.h);
-    hero.next = 0;
   };
 });
 
@@ -565,7 +548,7 @@ const both = new Orbit({
       v.scan = null;
       if (mate.on) mate.scan = null;
     }
-    const cam = (v.cam = both.cam(w / h, [0, 0.01], fit(w, h, 1.5, 0.9)));
+    const cam = (v.cam = both.cam(w / h, [0, 0.01], fit(w, h, 1.5, 0.9, 1.13)));
     E.draw("dec", cam, { cov: "w" + how, dim: 0.42 });
     S.draw(cam, how === "hand" ? 1 - out : 1);
   }));
@@ -858,7 +841,7 @@ const lv = view("c-live", ["dec", "bots", "eve"], (v, w, h, dt) => {
       twin.k[i] = +twin.on[i];
     });
   v.orbit.step(dt);
-  v.cam = v.orbit.cam(w / h, [0, 0.03], fit(w, h, w / h > 1.25 ? 1.95 : 1.4, 0.94));
+  v.cam = v.orbit.cam(w / h, [0, 0.03], fit(w, h, w / h > 1.25 ? 1.95 : 1.4, 0.94, 1.13));
   twin.draw(v.cam);
   const r = twin.read(),
     up = twin.t > 3.4;
@@ -920,7 +903,7 @@ const part = (id, need, still, min, draw, o) => {
     control(v, new Orbit(o));
     return v;
   },
-  wideOf = (w, h) => Math.max(1, 1.5 / (w / h));
+  wideOf = (w, h, k = 1.5) => Math.max(1, k / (w / h));
 
 const inHand = (cam, eye, to, k) => {
   const d = V.sub(to, eye);
@@ -1124,7 +1107,7 @@ part(
     const o = v.orbit;
     if (!calm && !o.held && o.quiet > 0.6) o.taz -= dt * 0.24;
     o.step(dt);
-    const cam = o.cam(w / h, [0, 0.02], Math.max(1, 1.5 / (w / h))),
+    const cam = o.cam(w / h, [0, 0.02], wideOf(w, h, 1.65)),
       C = W.cast(v.t, true),
       M = C.move || {};
     E.states.now.parts.forEach((p) => {
@@ -1191,7 +1174,7 @@ part(
     if (!o.held)
       o.to = V.mix(o.to, [1.2 + m[0] * 0.45, 0.95 + m[1] * 0.5, 0.62], 1 - Math.exp(-dt * 1.6));
     o.step(dt);
-    mover.draw(o.cam(w / h, [0, 0.02], wideOf(w, h)));
+    mover.draw(o.cam(w / h, [0, 0.02], wideOf(w, h, 1.75)));
   },
   {
     az: 0.62,
@@ -1242,7 +1225,7 @@ let goal = null,
   touched = false;
 const time = view("c-time", ["dec", "jul", "mar", "drone"], (v, w, h, dt) => {
   v.orbit.step(dt);
-  const c = v.orbit.cam(w / h, [0, 0.03], fit(w, h, w / h > 1.25 ? 2.05 : 1.45, 0.97)),
+  const c = v.orbit.cam(w / h, [0, 0.03], fit(w, h, w / h > 1.25 ? 2.05 : 1.45, 0.97, 1.13)),
     S = ["mar", "jul", "dec"];
   if (S.every(ready)) {
     if (!touched && !calm) {
@@ -1357,7 +1340,7 @@ const jobs = all("#jobs button"),
 const sim = view("c-sim", ["sim", "bots"], (v, w, h, dt) => {
   if (!v.need.every(ready)) return;
   v.orbit.step(dt);
-  v.cam = v.orbit.cam(w / h, [0, 0.03], fit(w, h, w / h > 1.25 ? 1.95 : 1.4, 0.94));
+  v.cam = v.orbit.cam(w / h, [0, 0.03], fit(w, h, w / h > 1.25 ? 1.95 : 1.4, 0.94, 1.13));
   if (!bots) {
     bots = new Sim(kit, "sim");
     if (job !== "tidy") bots.pick(job);
@@ -2202,6 +2185,7 @@ function frame(now) {
     E.wind = W.wind ? { parts: W.wind, amount: 0.05, t: calm ? 0 : now / 1000 } : null;
     E.open = v.open || (v.open = [0, 0]);
     E.begin(w, h);
+    if (v.hint && !chooser.open) v.hint(dt);
     v.draw(v, w, h, dt, now / 1000);
     E.flush();
     if (E.cam)
@@ -2228,6 +2212,12 @@ function frame(now) {
       frame.slow = 0;
     }
   } else if (frame.slow) frame.slow -= 0.5;
+}
+// The first picture hints twice, the two big ones further down once each. Not where motion is unwelcome.
+if (!calm) {
+  hero.hint = hint(hero.el, hero.orbit, [3, 20]);
+  lv.hint = hint(lv.el, lv.orbit, [2.5]);
+  time.hint = hint(time.el, time.orbit, [2.5]);
 }
 function boot() {
   glc = document.createElement("canvas");

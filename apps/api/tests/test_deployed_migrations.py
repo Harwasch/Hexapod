@@ -158,5 +158,6 @@ def test_released_0043_data_upgrades_to_head(
         assert enabled.pop(k["after"]) is False
         assert all(enabled.values())
         assert db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-            "0069_live_gpu_calls"
+            "0075_draw_views"
         )
+        db.execute(text("SELECT heartbeat FROM draw_views LIMIT 0"))

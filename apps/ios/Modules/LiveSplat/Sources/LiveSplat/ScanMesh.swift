@@ -1,35 +1,5 @@
 import Foundation
 
-// Match Metal packed_float3, float, char4 without SIMD3 padding. The
-// signed bytes store a unit world vector and a separate closer flag.
-struct ScanVertex: Equatable {
-  let x, y, z: Float
-  var fade: Float
-  var hint: SIMD4<Int8>
-  var position: SIMD3<Float> { SIMD3(x, y, z) }
-
-  init(_ point: SIMD3<Float>, fade: Float, hint: MeshHint = .diagonal,
-    previous: Self? = nil, blend: Float = 1, rule: MeshCoverageRule = .init())
-  {
-    (x, y, z) = (point.x, point.y, point.z)
-    self.fade = fade
-    self.hint = .zero
-    guard fade > 0 else { return }
-    if hint == .closer { self.hint.w = 1 }
-    guard var direction = hint.direction, meshDot(direction, direction).isFinite else { return }
-    if let previous, previous.hint.w == 0, previous.hint != .zero,
-      meshDot(point, point) < 1e12, meshDot(previous.position, previous.position) < 1e12,
-      rule.key(previous.position) == rule.key(point)
-    {
-      let old = SIMD4<Float>(previous.hint).xyz3
-      let unit = old / sqrt(meshDot(old, old))
-      direction = hint.smoothed(from: .move(unit), blend: blend).direction ?? direction
-    }
-    let scale = 127 / max(1, sqrt(meshDot(direction, direction)))
-    self.hint = SIMD4<Int8>((SIMD4(direction, 0) * scale).rounded(.toNearestOrAwayFromZero))
-  }
-}
-
 /// Local binary PLY, ARKit world metres. Preserve the per-face ARMeshClassification
 /// byte even for classes that are not room boundaries.
 public struct ScanMesh: Equatable, Sendable {
@@ -47,18 +17,6 @@ public struct ScanMesh: Equatable, Sendable {
     self.vertices = vertices
     self.faces = faces
   }
-  func packedVertices(opacity: [Float], hints: [MeshHint] = [],
-    previous: UnsafeBufferPointer<ScanVertex>? = nil, blend: Float = 1,
-    rule: MeshCoverageRule = .init()) -> [ScanVertex]?
-  {
-    guard opacity.count == vertices.count, hints.isEmpty || hints.count == vertices.count else { return nil }
-    return vertices.indices.map { i in
-      let old = i < (previous?.count ?? 0) ? previous?[i] : nil
-      return ScanVertex(vertices[i], fade: opacity[i], hint: hints.isEmpty ? .diagonal : hints[i],
-        previous: old, blend: blend, rule: rule)
-    }
-  }
-
   public mutating func append(_ mesh: ScanMesh) {
     let offset = UInt32(vertices.count)
     vertices.append(contentsOf: mesh.vertices)

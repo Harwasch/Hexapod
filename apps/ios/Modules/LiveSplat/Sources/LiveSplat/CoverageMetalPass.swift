@@ -1,81 +1,74 @@
-#if canImport(RealityKit) && os(iOS)
-  @preconcurrency import Metal
+#if canImport(Metal)
   import Foundation
+  @preconcurrency import Metal
+  import simd
 
-  /// Fixed storage; high-confidence depth updates direction masks before surfel fusion.
+  /// Publish colour and tint together. In-flight commands retain the old buffers.
+  public struct ScanCellBuffer: @unchecked Sendable {
+    let buffer, pending, fades: any MTLBuffer
+    let tint: TintUniforms
+    let origin: Double
+    let count: Int
+
+    public init?(_ map: ScanCoverage, device: any MTLDevice) {
+      func copy<T>(_ values: [T]) -> (any MTLBuffer)? {
+        values.withUnsafeBytes {
+          device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+        }
+      }
+      let recent = map.tintFades
+      guard let origin = map.origin, let buffer = copy(map.slots),
+        let pending = copy(map.pendingTint), let fades = copy(recent) else { return nil }
+      self.origin = origin
+      self.buffer = buffer
+      self.pending = pending
+      self.fades = fades
+      tint = TintUniforms(mask: UInt32(recent.count - 1), wash: CoverageAppearance.wash)
+      count = map.slots.count
+    }
+  }
+
+  /// Resolve once per depth pixel, then upsample the mask linearly. The camera
+  /// and depth use the same frame, even between updates of the coverage map.
   final class CoverageMetalPass {
-    let cells: MTLBuffer, development: MTLBuffer
-    private let claims: MTLBuffer, summary: MTLBuffer
-    private let observe: MTLComputePipelineState, reduce: MTLComputePipelineState,
-      finish: MTLComputePipelineState
-    init(device: MTLDevice, library: MTLLibrary) throws {
-      func buffer(_ length: Int, shared: Bool = false) throws -> MTLBuffer {
-        guard
-          let b = device.makeBuffer(
-            length: length, options: shared ? .storageModeShared : .storageModePrivate)
-        else { throw LiveSplatError.unavailable }
-        return b
+    private let pipeline: any MTLComputePipelineState
+    private var mask: (any MTLTexture)?
+
+    init(device: any MTLDevice, library: any MTLLibrary) throws {
+      guard let function = library.makeFunction(name: "scanCoverageMask") else {
+        throw LiveSplatError.unavailable
       }
-      cells = try buffer(CoverageHash.capacity * MemoryLayout<CoverageGPUCell>.stride)
-      development = try buffer(SurfelHash.capacity * MemoryLayout<CoverageDevelopment>.stride)
-      claims = try buffer(CoverageHash.capacity)
-      summary = try buffer(129 * MemoryLayout<CoverageSummary>.stride, shared: true)
-      func pipeline(_ name: String) throws -> MTLComputePipelineState {
-        guard let f = library.makeFunction(name: name) else { throw LiveSplatError.unavailable }
-        return try device.makeComputePipelineState(function: f)
+      pipeline = try device.makeComputePipelineState(function: function)
+    }
+
+    func encode(_ command: any MTLCommandBuffer, depth: any MTLTexture, world: simd_float4x4,
+      intrinsics: SIMD4<Float>, cells: ScanCellBuffer, time: Double) -> (any MTLTexture)?
+    {
+      if mask?.width != depth.width || mask?.height != depth.height {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg16Float,
+          width: depth.width, height: depth.height, mipmapped: false)
+        d.usage = [.shaderRead, .shaderWrite]
+        d.storageMode = .private
+        mask = pipeline.device.makeTexture(descriptor: d)
       }
-      observe = try pipeline("observeCoverageCells")
-      reduce = try pipeline("reduceCoverageSummary")
-      finish = try pipeline("finishCoverageSummary")
-    }
-    func reset(_ command: MTLCommandBuffer) throws {
-      guard let b = command.makeBlitCommandEncoder() else { throw LiveSplatError.unavailable }
-      for buffer in [cells, claims, summary] {
-        b.fill(buffer: buffer, range: 0..<buffer.length, value: 0)
-      }
-      b.endEncoding()
-    }
-    func fuse(
-      _ command: MTLCommandBuffer, uniforms: inout PreviewUniforms,
-      style: inout CoverageStyleUniforms, textures: [MTLTexture]
-    ) throws {
-      guard let b = command.makeBlitCommandEncoder() else { throw LiveSplatError.unavailable }
-      b.fill(buffer: claims, range: 0..<claims.length, value: 0)
-      b.endEncoding()
-      guard let e = command.makeComputeCommandEncoder() else { throw LiveSplatError.unavailable }
-      e.setComputePipelineState(observe)
-      e.setBuffer(cells, offset: 0, index: 0)
-      e.setBuffer(claims, offset: 0, index: 1)
-      e.setBytes(&uniforms, length: MemoryLayout<PreviewUniforms>.stride, index: 3)
-      e.setTexture(textures[0], index: 0)
-      e.setTexture(textures[1], index: 1)
-      e.dispatchThreads(
-        MTLSize(width: Int(uniforms.settings.x), height: 1, depth: 1),
-        threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
-      e.endEncoding()
-      guard let r = command.makeComputeCommandEncoder() else { throw LiveSplatError.unavailable }
-      r.setComputePipelineState(reduce)
-      r.setBuffer(cells, offset: 0, index: 0)
-      r.setBuffer(summary, offset: 0, index: 1)
-      r.setBytes(&style, length: MemoryLayout<CoverageStyleUniforms>.stride, index: 2)
-      r.dispatchThreads(
-        MTLSize(width: 128, height: 1, depth: 1),
-        threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
-      r.memoryBarrier(scope: .buffers)
-      r.setComputePipelineState(finish)
-      r.setBuffer(summary, offset: 0, index: 0)
-      r.dispatchThreads(
-        MTLSize(width: 1, height: 1, depth: 1),
-        threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
-      r.endEncoding()
-    }
-    func sample(camera: SIMD3<Float>, timestamp: Double) -> ScanGuidanceSample? {
-      let s = summary.contents().assumingMemoryBound(to: CoverageSummary.self)[128]
-      guard s.centerCount.w > 0 else { return nil }
-      return ScanGuidanceSample(
-        center: SIMD3(s.centerCount.x, s.centerCount.y, s.centerCount.z),
-        camera: camera, observedCells: Int(s.centerCount.w),
-        shortSpreadFraction: Float(s.counts.x) / s.centerCount.w, timestamp: timestamp)
+      guard let mask, let encoder = command.makeComputeCommandEncoder() else { return nil }
+      var pose = world, k = intrinsics
+      var tint = cells.tint
+      var style = CoverageUniforms(time: time, origin: cells.origin, slotCount: cells.count)
+      encoder.setComputePipelineState(pipeline)
+      encoder.setBuffer(cells.buffer, offset: 0, index: 0)
+      encoder.setBytes(&style, length: MemoryLayout<CoverageUniforms>.stride, index: 1)
+      encoder.setBytes(&pose, length: MemoryLayout<simd_float4x4>.stride, index: 2)
+      encoder.setBytes(&k, length: MemoryLayout<SIMD4<Float>>.stride, index: 3)
+      encoder.setBuffer(cells.pending, offset: 0, index: 4)
+      encoder.setBuffer(cells.fades, offset: 0, index: 5)
+      encoder.setBytes(&tint, length: MemoryLayout<TintUniforms>.stride, index: 6)
+      encoder.setTexture(depth, index: 0)
+      encoder.setTexture(mask, index: 1)
+      encoder.dispatchThreads(MTLSize(width: depth.width, height: depth.height, depth: 1),
+        threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+      encoder.endEncoding()
+      return mask
     }
   }
 #endif

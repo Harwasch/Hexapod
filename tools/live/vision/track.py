@@ -198,16 +198,23 @@ class Track:
         *,
         up: np.ndarray | None = None,
         metres: float | None = None,
+        anchor: tuple[int, np.ndarray] | None = None,
     ) -> list[tuple[int, np.ndarray, np.ndarray]]:
         """Place one window; return its new cameras (stamp, c2w, depth in metres).
 
         `up` is gravity's up in each window frame's first camera axes, `metres` the
         window's metres per model unit. A window that shares no camera with the track,
-        once the track exists, is dropped: the caller starts a fresh overlap."""
-        if not self.cameras:
+        once the track exists, needs a visually verified camera in that track."""
+        if anchor is not None:
             if metres is None:
                 return []
-            rotation = level(c2w[0][:3, :3] @ up) if up is not None else np.eye(3)
+            i, prior = anchor
+            rotation = prior[:3, :3] @ c2w[i][:3, :3].T
+            sim = Sim3(metres, rotation, prior[:3, 3] - metres * rotation @ c2w[i][:3, 3])
+        elif not self.cameras:
+            if metres is None:
+                return []
+            rotation = np.eye(3) if up is not None else c2w[0][:3, :3].T
             sim = Sim3(metres, rotation, -metres * rotation @ c2w[0][:3, 3])
             self.scale = metres
         else:
@@ -219,16 +226,33 @@ class Track:
             if self.pull > 0 and metres is not None and metres > 0:
                 # Each window has its own model unit: compare its depth's scale with the
                 # overlap's for this window alone, never across windows.
-                scale = sim.scale * (metres / sim.scale) ** self.pull
+                # A still overlap fixes the turn but gives no baseline for scale.
+                scale = metres if sim.scale <= 0 else sim.scale * (metres / sim.scale) ** self.pull
                 window = np.array([a[:3, 3] for a, _ in shared]).mean(0)
                 track = np.array([b[:3, 3] for _, b in shared]).mean(0)
                 sim = Sim3(scale, sim.rotation, track - scale * sim.rotation @ window)
+        # Remove tilt about the overlap, never about the scan origin. Preserve
+        # yaw and the position of the visually matched camera on a return.
+        if up is not None and np.isfinite(up).all() and np.linalg.norm(up) > 0:
+            if anchor is not None:
+                pivot = c2w[anchor[0]][:3, 3]
+            elif self.cameras:
+                pivot = np.mean([a[:3, 3] for a, _ in shared], axis=0)
+            else:
+                pivot = c2w[0][:3, 3]
+            correction = level(sim.rotation @ c2w[0][:3, :3] @ up)
+            corrected = correction @ sim.rotation
+            sim = Sim3(
+                sim.scale,
+                corrected,
+                sim.translation + sim.scale * (sim.rotation - corrected) @ pivot,
+            )
         out = []
         for stamp, camera, d in zip(stamps, c2w, depth, strict=True):
             placed = sim.apply(camera)
             if stamp not in self.cameras:
                 out.append((stamp, placed, d * sim.scale))
-            self.cameras[stamp] = placed
+                self.cameras[stamp] = placed
         # Keep only what the next overlap can use.
         for old in sorted(self.cameras)[:-64]:
             del self.cameras[old]

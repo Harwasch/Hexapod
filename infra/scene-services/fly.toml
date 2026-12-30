@@ -27,8 +27,10 @@ kill_timeout = "30s"
   # the API (X-Live-Wanted-Age). "0" runs forever, the old behaviour.
   SERVICES_IDLE_EXIT_S = "600"
 
+# One guaranteed core. Four shared ones ran out of burst credit with three cameras on and
+# fell to about 0.3 of a core. Harrison chose about 7 cents an hour awake on 2026-12-30.
 [[vm]]
-  size = "shared-cpu-4x"
+  size = "performance-1x"
   memory = "4gb"
 
 # `on-failure`, not `always`: an idle exit is exit 0 and must leave the machine stopped.

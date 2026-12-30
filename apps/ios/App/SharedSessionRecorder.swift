@@ -216,8 +216,15 @@
           }
         } catch {
           ModelDiagnostics.failure(error, stage: stage, directory: directory)
-          await worker.preservePartialVideo()
-          fail(error)
+          switch await worker.recover(details: details) {
+          case .saved:
+            reset()
+            onPhase?(.saved(directory))
+          case .deferred:
+            reset()
+            onPhase?(.idle)
+          case .failed: fail(error)
+          }
         }
       }
     }

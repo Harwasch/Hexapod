@@ -6,9 +6,10 @@ import {
   Track,
   type RemoteParticipant,
 } from "livekit-client";
-import { encode } from "@twin/live";
+import { Dial, encode } from "@twin/live";
 import { apiBase } from "@/scene/api";
 import { type Access, accessHeaders } from "./access";
+import { type Tilt, upright } from "./bearing";
 import { encoderColor, lumaPrint, printBase64 } from "./print";
 import { Readiness } from "./ready";
 import { Stillness } from "./still";
@@ -103,6 +104,17 @@ export async function connect(joined: Joined, signal: AbortSignal): Promise<Sess
   }
 }
 
+/** Mean of the green channel, which is most of what an eye calls bright. */
+export function brightness(rgba: ArrayLike<number>): number {
+  let sum = 0,
+    count = 0;
+  for (let i = 1; i < rgba.length; i += 64) {
+    sum += rgba[i] ?? 0;
+    count++;
+  }
+  return count ? sum / count : 255;
+}
+
 /** Normalized [fx/w, fy/h, cx/w, cy/h] for a frame of this size and field of view. */
 export function lens(width: number, height: number, fovDeg = FOV_DEG): number[] {
   // The field of view belongs to the camera's longer side, whichever way it is held.
@@ -112,13 +124,13 @@ export function lens(width: number, height: number, fovDeg = FOV_DEG): number[] 
 }
 
 /** The size to publish: the camera's aspect, longer side at most LONG_SIDE, even. */
-export function frameSize(width: number, height: number): [number, number] {
-  const scale = Math.min(1, LONG_SIDE / Math.max(width, height));
+export function frameSize(width: number, height: number, limit = LONG_SIDE): [number, number] {
+  const scale = Math.min(1, limit / Math.max(width, height));
   const even = (n: number) => Math.max(2, Math.round((n * scale) / 2) * 2);
   return [even(width), even(height)];
 }
 
-export type Level = "Watch" | "Scan";
+export type Level = "Idle" | "Watch" | "Scan";
 
 export interface Geometry {
   /** Camera-to-place translation xyz and unit quaternion xyzw, metres (WebXR). */
@@ -129,18 +141,42 @@ export interface Geometry {
   depth?: { width: number; height: number; mm: Uint16Array };
 }
 
+/** How the walk goes, for the person holding the phone. */
+export interface Walk {
+  /** Pictures already turned into 3D. */
+  placed: number;
+  track: "starting" | "good" | "lost";
+}
+
+/** How long to ask someone to go back. The recording is fine without, so the finished 3D is too. */
+export const LOST_MS = 10_000;
+
+/** Older than this, an orientation no longer says which way a gravity reading points. */
+const TILT_MS = 1000;
+/** Mean brightness, 0 to 255, below which a room is too dark to follow. */
+const DARK = 32;
+
 export class Session {
   readonly room = new Room({ adaptiveStream: false, dynacast: false });
   readonly canvas = document.createElement("canvas");
   private readonly small = document.createElement("canvas");
-  private track?: LocalVideoTrack;
-  private level: Level = "Watch";
+  private track: LocalVideoTrack | undefined;
+  private readonly dial = new Dial("Watch");
+  private lastIdle = -Infinity;
+  private get level() {
+    return this.dial.step(performance.now(), 0);
+  }
   private budgetTimer = 0;
   private lastMotion = 0;
   private wasFixed = false;
   private readonly color = encoderColor();
   readonly still = new Stillness(Date.now(), navigator.maxTouchPoints === 0);
+  private tilt: Tilt | null = null;
+  private tilted = 0;
   sent = 0;
+  private lostAt = 0;
+  walk: Walk = { placed: 0, track: "starting" };
+  tooDark = false;
   readonly ready = new Readiness();
 
   constructor(readonly joined: Joined) {}
@@ -180,14 +216,20 @@ export class Session {
   }
 
   setLevel(level: Level) {
-    this.level = level;
+    this.dial.base = level;
     this.budget();
   }
 
   /** Draw one frame, announce it and hand it to the encoder. */
   push(source: CanvasImageSource, width: number, height: number, geometry: Geometry = {}) {
     if (!this.track) return;
-    const [w, h] = frameSize(width, height);
+    const idle = this.level === "Idle";
+    if (idle) {
+      const now = performance.now();
+      if (now - this.lastIdle < 1000) return;
+      this.lastIdle = now;
+    }
+    const [w, h] = frameSize(width, height, idle ? 640 : LONG_SIDE);
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
@@ -200,6 +242,7 @@ export class Session {
     ctx.drawImage(source, 0, 0, w, h);
     tiny.drawImage(this.canvas, 0, 0, this.small.width, this.small.height);
     const pixels = tiny.getImageData(0, 0, this.small.width, this.small.height);
+    if (this.sent % FPS === 0) this.tooDark = brightness(pixels.data) < DARK;
     const ms = Date.now();
     const notice = {
       ms,
@@ -228,6 +271,24 @@ export class Session {
     this.sent++;
   }
 
+  /** Which way the phone is held: what the gravity reading is checked against. */
+  orient(event: Tilt) {
+    this.tilt = { alpha: event.alpha, beta: event.beta, gamma: event.gamma };
+    this.tilted = Date.now();
+  }
+
+  /** Going back to something seen would help the live 3D right now. */
+  get goBack() {
+    return this.walk.track === "lost" && Date.now() - this.lostAt < LOST_MS;
+  }
+
+  /** Take the camera off the place's screens. The room stays, for what it still has to place. */
+  async hide() {
+    const track = this.track;
+    this.track = undefined;
+    if (track) await this.room.localParticipant.unpublishTrack(track).catch(() => undefined);
+  }
+
   /** Gravity and turn rate, for the vision worker's up direction and scale check. */
   motion(event: DeviceMotionEvent) {
     const now = Date.now();
@@ -240,9 +301,13 @@ export class Session {
     if (this.still.fixed(now) !== this.wasFixed) this.budget();
     const body = {
       ms: now,
-      g: [g.x, g.y, g.z],
+      g: upright([g.x, g.y, g.z], now - this.tilted < TILT_MS ? this.tilt : null),
       r: r ? [r.alpha ?? 0, r.beta ?? 0, r.gamma ?? 0] : null,
-      screen: screen.orientation?.angle ?? 0,
+      // iPhones before iOS 16.4 have only the older name, with -90 for 270.
+      screen:
+        ((screen.orientation?.angle ?? (window as { orientation?: number }).orientation ?? 0) +
+          360) %
+        360,
     };
     this.publish(encoder.encode(JSON.stringify(body)), "motion", false);
   }
@@ -271,9 +336,29 @@ export class Session {
     if (!participant) return;
     if (topic === "vision" && participant.identity === "worker:vision") {
       try {
-        this.ready.answer((JSON.parse(decoder.decode(payload)) as { ready: unknown }).ready);
+        const said = JSON.parse(decoder.decode(payload)) as Partial<Walk> & { ready: unknown };
+        this.ready.answer(said.ready);
+        if (typeof said.placed === "number" && (said.track === "good" || said.track === "lost")) {
+          if (said.track === "lost" && this.walk.track !== "lost") this.lostAt = Date.now();
+          this.walk = { placed: said.placed, track: said.track };
+        }
       } catch {
         // Not an answer this sensor understands.
+      }
+      return;
+    }
+    if (topic === "boost" && participant.identity.startsWith("worker:")) {
+      try {
+        const { sensorId, ms } = JSON.parse(decoder.decode(payload)) as {
+          sensorId: unknown;
+          ms: unknown;
+        };
+        if (sensorId === this.joined.sensorId && typeof ms === "number") {
+          this.dial.boost(performance.now(), ms);
+          this.budget();
+        }
+      } catch {
+        // Ignore malformed room controls.
       }
       return;
     }

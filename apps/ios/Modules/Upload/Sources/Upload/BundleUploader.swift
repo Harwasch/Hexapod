@@ -185,6 +185,7 @@ public actor BundleUploader {
       virtual = source
       state = try UploadState(bundleID: scanID ?? UUID(), name: name, totalBytes: source.totalBytes)
       state.virtualArchive = true
+      if source.manifest.recovered != nil { state.recoverySession = UUID() }
       state.apiBase = apiBase.absoluteString
       state.placement = try placement.resolve(manifest: source.manifest, siteID: siteID)
       state.siteID = siteID
@@ -256,7 +257,7 @@ public actor BundleUploader {
       bytes > 0, ledger.contains(part) else { return }
     ledger.sawProgress(part)
   }
-  public var sessionIdentifier: String { "hex.bundle." + state.bundleID.uuidString.lowercased() }
+  public var sessionIdentifier: String { state.sessionIdentifier }
 
   /// Reattach first. Wait for iOS to deliver outstanding ETags before planning a new window.
   /// Retain this uploader until events have drained. No App or UI dependency is needed.

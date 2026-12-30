@@ -93,6 +93,99 @@ class Budget:
         return state == "gpu"
 
 
+class Lease:
+    """One reservation held across a run of short calls, renewed behind them.
+
+    A live scan makes a call every 1.6 s. Asking the API around each one put its video in the
+    hands of one slow answer: a real scan lost its last minute of 3D to two of them. Here the
+    calls run on a reservation already granted, and only a renewal that fails for a whole
+    minute stops them. Every call still runs inside a reservation: one starts within `HOLD_S`
+    of the grant and lasts at most 60 s (infra/modal/live_vision.py), and the API counts a
+    reservation for 180 s (`CALL_SECONDS`)."""
+
+    RENEW_S = 60.0
+    HOLD_S = 120.0
+    #: Settled this long after the last call, so an ended scan frees its place.
+    IDLE_S = 8.0
+
+    def __init__(self, budget: Budget, clock: Callable[[], float] = time.monotonic) -> None:
+        self.budget, self.clock = budget, clock
+        self.granted = 0.0
+        self.seconds = 0.0
+        self.calls = 0
+        self.renewal: asyncio.Task[None] | None = None
+        self.idle: asyncio.Task[None] | None = None
+
+    def age(self) -> float:
+        return self.clock() - self.granted
+
+    async def __aenter__(self) -> None:
+        self.calls += 1
+        if self.idle:
+            self.idle.cancel()
+            self.idle = None
+        try:
+            if self.renewal and (self.budget.reservation is None or self.age() >= self.HOLD_S):
+                await asyncio.wait([self.renewal])
+            if self.budget.reservation is not None and self.age() >= self.HOLD_S:
+                await self.close()
+            if self.budget.reservation is None:
+                began = self.clock()
+                await reserved(self.budget)
+                self.granted = began
+            elif self.age() >= self.RENEW_S and self.renewal is None:
+                self.renewal = asyncio.create_task(self.renew())
+        except BaseException:
+            self.calls -= 1
+            raise
+
+    async def __aexit__(self, *_: object) -> None:
+        self.calls -= 1
+        if not self.calls:
+            self.idle = asyncio.create_task(self.rest())
+
+    def spend(self, seconds: float) -> None:
+        self.seconds += seconds
+
+    async def renew(self) -> None:
+        old, began = self.budget.reservation, self.clock()
+        try:
+            if not await self.budget.allowed():
+                # Asked again with the next call. The old one still covers it.
+                self.budget.reservation = old
+                return
+            new, self.budget.reservation = self.budget.reservation, old
+            await self.close()
+            self.budget.reservation, self.granted = new, began
+        finally:
+            self.renewal = None
+
+    async def rest(self) -> None:
+        await asyncio.sleep(self.IDLE_S)
+        self.idle = None
+        if self.renewal:
+            await asyncio.wait([self.renewal])
+        if not self.calls:
+            await self.close()
+
+    async def close(self) -> None:
+        seconds, self.seconds = self.seconds, 0.0
+        await self.budget.settle(seconds)
+
+
+#: How long a call waits when other people's scans have every GPU, or the API is slow.
+BUSY_WAIT_S = 15.0
+
+
+async def reserved(budget: Budget, wait: float = BUSY_WAIT_S, pause: float = 0.5) -> None:
+    """The budget's yes for one call. Waits its turn while others have every GPU."""
+    until = time.monotonic() + wait
+    while not await budget.allowed():
+        if budget.state not in ("busy", "unavailable") or time.monotonic() >= until:
+            raise RuntimeError("Live GPU budget closed")
+        await asyncio.sleep(pause)
+
+
 class Policy:
     """Scanning phones and browsers always; other sensors only inside a change burst."""
 

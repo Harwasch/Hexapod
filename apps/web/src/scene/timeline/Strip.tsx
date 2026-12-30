@@ -264,6 +264,7 @@ export function Strip({
 
   const hands = useRef(new Map<number, number>());
   const drag = useRef({ from: 0, offset: 0, moved: false, knob: false, pinch: 0 });
+  const finger = useRef(false);
   const skipClick = useRef(false);
   const xOf = (event: { clientX: number }) =>
     event.clientX - (line.current?.getBoundingClientRect().left ?? 0);
@@ -471,7 +472,10 @@ export function Strip({
               opacity: p.buried || covered ? 0 : open && !p.fanned ? 0.35 : 1,
               pointerEvents: covered ? "none" : undefined,
             }}
-            onPointerDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => {
+              event.stopPropagation();
+              finger.current = event.pointerType === "touch";
+            }}
             onPointerEnter={(event) => {
               if (event.pointerType !== "mouse") return;
               if (p.stack && p.stack !== stack) {
@@ -485,9 +489,11 @@ export function Strip({
               setPoint({ x: p.x, y: p.y - size / 2, t: p.mark.t, mark: p.mark });
             }}
             onBlur={() => setPoint(null)}
-            onClick={(event) => {
-              // A finger opens the stack first; a key or a mouse already has.
-              const touch = (event.nativeEvent as globalThis.PointerEvent).pointerType === "touch";
+            onClick={() => {
+              // A finger opens the stack first; a key or a mouse already has. Safari's click
+              // doesn't say what clicked, so the press that led to it does.
+              const touch = finger.current;
+              finger.current = false;
               if (touch && p.stack && p.stack !== stack) return setStack(p.stack);
               setPoint(null);
               onPick(p.mark);

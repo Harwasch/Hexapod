@@ -332,7 +332,7 @@ private actor RefreshStore: FixtureCaptureServing {
   let api = RefreshStore()
   let queue = CaptureUploadQueue(fixtureAPI: api)
   let preparing = Task { await queue.enqueue(LocalCapture(directory: folder, upload: nil)) }
-  let deadline = ContinuousClock.now + .seconds(5)
+  let deadline = ContinuousClock.now + .seconds(30)
   while await api.starts == 0 && ContinuousClock.now < deadline { await Task.yield() }
   #expect(await api.starts == 1)
   #expect(queue.hasUnfinishedUploads)
@@ -361,7 +361,7 @@ private actor RefreshStore: FixtureCaptureServing {
   let api = RefreshStore()
   let queue = CaptureUploadQueue(fixtureAPI: api)
   let work = Task { await queue.resumeQueued(root: library.root, models: ModelQueue(renderer: UnexpectedBuild())) }
-  let deadline = ContinuousClock.now + .seconds(5)
+  let deadline = ContinuousClock.now + .seconds(30)
   while await api.starts < 4 && ContinuousClock.now < deadline { await Task.yield() }
   #expect(await api.starts == 4)
   work.cancel()

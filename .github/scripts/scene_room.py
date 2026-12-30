@@ -28,7 +28,9 @@ WAKE_SECRETS = {SERVICES: "LIVE_SERVICES_FLY_TOKEN", ROOM: "LIVE_ROOM_FLY_TOKEN"
 
 def fly(*args, stdin=None):
     # No CLI output on failure either. Fly errors may contain the submitted data.
-    result = subprocess.run(["flyctl", *args], input=stdin, capture_output=True, text=True)
+    result = subprocess.run(
+        ["flyctl", *args], input=stdin, capture_output=True, text=True, check=False
+    )
     if result.returncode:
         raise SystemExit(
             f"flyctl {args[0]} {args[1]} failed (exit {result.returncode})"
@@ -117,6 +119,23 @@ def vision_modal():
     return pair
 
 
+def atlas():
+    key = os.environ.get("WORLDLABS_API_KEY")
+    settings = {}
+    if key:
+        mask(key)
+        settings = {"WORLDLABS_API_KEY": key, "ATLAS_USD_PER_PICTURE": "0.04"}
+        if not STAGE and os.environ.get("ATLAS_REAL_PHOTOS") == "true":
+            settings["ATLAS_REAL_PHOTOS"] = "on"
+    # Fly merges imports. Explicitly remove any settings no longer requested.
+    names = {row["name"] for row in rows("secrets", "list", "--app", SERVICES)}
+    stale = names & {"WORLDLABS_API_KEY", "ATLAS_USD_PER_PICTURE", "ATLAS_REAL_PHOTOS"}
+    stale.difference_update(settings)
+    if stale:
+        fly("secrets", "unset", *sorted(stale), "--stage", "--app", SERVICES)
+    return settings
+
+
 def wake_tokens():
     """Give the API one token per live app that may start its machines, once each."""
     names = {row["name"] for row in rows("secrets", "list", "--app", API)}
@@ -132,6 +151,11 @@ def wake_tokens():
 
 
 def provision(target):
+    if (
+        os.environ.get("ATLAS_REAL_PHOTOS") == "true"
+        and not os.environ.get("WORLDLABS_API_KEY", "").strip()
+    ):
+        raise SystemExit("atlas_real_photos requires WORLDLABS_API_KEY")
     apps = {row["name"] for row in rows("apps", "list")}
     if API not in apps:
         raise SystemExit(
@@ -182,7 +206,7 @@ def provision(target):
     if target != "room" or bootstrap:
         key = live_service_key(os.environ["API_WRITE_TOKEN"])
         mask(key)
-        stage(SERVICES, API_WRITE_TOKEN=key, API_BASE_URL=BASE, **vision_modal())
+        stage(SERVICES, API_WRITE_TOKEN=key, API_BASE_URL=BASE, **vision_modal(), **atlas())
         wake_tokens()
         if target != "room":
             relocate()

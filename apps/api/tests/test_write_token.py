@@ -384,6 +384,7 @@ def test_only_the_upload_endpoints_accept_anything_but_the_write_token(
         "POST /api/v1/captures/{capture_id}/files/{file_id}/parts",
         "POST /api/v1/captures/{capture_id}/files/{file_id}/complete",
         "POST /api/v1/captures/{capture_id}/files/{file_id}/abort",
+        "POST /api/v1/captures/{capture_id}/upload-progress",
     }
 
 

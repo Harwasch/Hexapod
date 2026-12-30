@@ -186,7 +186,8 @@ without them.
 - **the worker stops itself when idle.** `WORKER_IDLE_EXIT_S=300`: with nothing running
   or queued for five minutes it exits 0 and its machine stays stopped; queueing a job starts
   it again. See [waking the worker](#waking-the-worker-and-letting-neon-sleep).
-- **two worker slots**: `WORKER_CONCURRENCY=1` general slot and `WORKER_CPU_ONLY_SLOTS=1`,
+- **three worker slots**: `WORKER_SCAN_SLOTS=1`, which claims only the build of a scan, so two
+  scans are built side by side; the `WORKER_CONCURRENCY=1` general slot; and `WORKER_CPU_ONLY_SLOTS=1`,
   which claims only recipes with no `gpu:` stage, so a one-minute `splat-ingest` is not
   queued behind a two-hour training run and two training runs never share the machine.
 - **a liveness check** on `GET /healthz`, returning status and API version
@@ -635,7 +636,7 @@ Independent archived captures and their R2 objects survive scene deletion.
   **Deploy the API before the services, and roll the services back before the
   API**: a builder refuses an API that does not assign scans and logs
   `discovery_failed` with `NotAssigned`.
-  The supervisor polls `GET /api/v1/scenes/active` every two seconds. Only
+  The supervisor polls `GET /api/v1/scenes/active` every two seconds (four while it builds a scan). Only
   connected, non-retired sensors count. Stop ends recording while observation
   may continue. Empty scenes retain a slot for 30 seconds. `MAX_SCENES` defaults
   to 2. Check JSON `scene_start`, `worker_start`, `worker_exit`, `scene_stop`
@@ -706,8 +707,8 @@ apps to stop naturally, wakes them once as the app does, starts the scan at once
 ### Cost and rollback
 
 For planning, allow approximately $2/month for one dedicated IPv4, $10–15/month
-for the `shared-cpu-2x` room with 2 GB and $20–30/month for the
-`shared-cpu-4x` supervisor with 4 GB if they ran around the clock; with idle
+for the `shared-cpu-2x` room with 2 GB and about $54/month for each
+`performance-1x` builder with 4 GB if they ran around the clock; with idle
 stop they bill only while scanning, observing or within the idle windows above
 (not yet measured). These are budget assumptions.
 Confirm current regional prices before dispatch. Add inter-region media

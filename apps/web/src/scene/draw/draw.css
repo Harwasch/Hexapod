@@ -1,0 +1,204 @@
+/* Give the tools their own row. Absolute stage controls retain their insets
+   relative to the second row. The overlay and canvas share that same box. */
+main:has(> .draw-bar) {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+}
+main:has(> .draw-bar) > :not(.draw-bar) {
+  grid-area: 2 / 1;
+}
+.draw-bar,
+.draw-bar > div,
+.draw-history button span,
+.draw-layer > [role] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.draw-bar {
+  grid-area: 1 / 1;
+  min-height: 64px;
+  padding: 6px 16px;
+  background: #15181e;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.draw-bar .segments {
+  gap: 2px;
+  margin: 0;
+  padding: 2px;
+}
+.draw-bar button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.draw-bar > [role="status"] {
+  margin: auto;
+  min-height: 50px;
+}
+.draw-bar [role="alert"] button,
+.draw-layer [role="alert"] button {
+  color: #aaceff;
+}
+main:has(.stage canvas[inert]) .reset {
+  opacity: 0.5;
+  cursor: default;
+}
+.draw-sensor {
+  position: relative;
+  display: flex;
+  align-items: center;
+  color: var(--muted);
+}
+.draw-sensor svg {
+  position: absolute;
+  left: 12px;
+  pointer-events: none;
+}
+.draw-sensor select {
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  background: #1a2029;
+  border: 1px solid #353c46;
+  border-radius: 9px;
+  padding-left: 36px;
+  max-width: 170px;
+  height: 38px;
+}
+.draw-sensor[data-active="true"] {
+  color: #aaceff;
+}
+.draw-sensor[data-active="true"] select {
+  background: #213552;
+  border-color: #4389ff;
+}
+.draw-history {
+  min-width: 0;
+  margin-left: auto;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.draw-history button {
+  padding: 0;
+  flex: none;
+  background: #0d1118;
+  overflow: hidden;
+}
+.draw-history button span {
+  width: 80px;
+  height: 45px;
+  justify-content: center;
+}
+.draw-history img,
+.draw-frame img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.draw-history button:is(:hover, [aria-pressed="true"]) {
+  outline: 2px solid #4389ff;
+  outline-offset: -2px;
+}
+.draw-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  container-type: size;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+.draw-layer > [role] {
+  background: #15181e;
+  border-radius: 9px;
+  padding: 6px 12px;
+  pointer-events: auto;
+}
+.draw-frame {
+  position: relative;
+  width: min(100cqw, 100cqh * 16 / 9);
+  aspect-ratio: 16 / 9;
+  outline: 1px solid #ffffff52;
+}
+.draw-frame img {
+  position: absolute;
+  inset: 0;
+}
+.draw-frame span {
+  position: absolute;
+  top: min(68px, 25%);
+  padding: 5px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  background: #10151ce6;
+  border-radius: 7px;
+}
+.draw-frame span:first-of-type {
+  left: 12px;
+}
+.draw-frame span:last-of-type {
+  right: 12px;
+}
+.draw-frame [role="slider"] {
+  position: absolute;
+  inset-block: 0;
+  width: 44px;
+  transform: translateX(-50%);
+  display: grid;
+  place-items: center;
+  background: linear-gradient(white, white) center / 2px 100% no-repeat;
+  filter: drop-shadow(0 1px 3px #0008);
+  pointer-events: auto;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+.draw-frame svg {
+  width: 38px;
+  height: 38px;
+  padding: 8px;
+  color: #10151c;
+  border-radius: 50%;
+  background: white;
+}
+.draw-frame [role="slider"]:focus-visible svg {
+  outline: 3px solid var(--blue);
+}
+@media (min-width: 1001px) {
+  main:has(> .draw-bar) > :is(.stage, .draw-layer) {
+    bottom: var(--lift, 0);
+  }
+}
+@media (max-width: 1000px), (pointer: coarse) {
+  .draw-sensor select {
+    height: 44px;
+  }
+}
+@media (max-width: 760px) {
+  .draw-bar {
+    min-height: 60px;
+    justify-content: center;
+    padding: 4px 8px;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .draw-bar button {
+    font-size: 13px;
+    padding-inline: 9px;
+  }
+  .draw-history {
+    flex-basis: 100%;
+    justify-content: safe center;
+  }
+  .draw-sensor select {
+    appearance: none;
+    width: 44px;
+    padding: 0;
+    color: transparent;
+  }
+  .draw-sensor option {
+    color: #e9edf2;
+  }
+}

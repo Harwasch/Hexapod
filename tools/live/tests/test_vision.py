@@ -151,8 +151,20 @@ def test_metric_scale_and_grid() -> None:
 class FakeParticipant:
     def __init__(self) -> None:
         self.sent: list[tuple[str, bytes, bool]] = []
+        self.told: list[dict[str, object]] = []
 
-    async def publish_data(self, data: bytes, *, topic: str, reliable: bool = True) -> None:
+    async def publish_data(
+        self,
+        data: bytes,
+        *,
+        topic: str,
+        reliable: bool = True,
+        destination_identities: list[str] | None = None,
+    ) -> None:
+        if topic == "vision":
+            assert destination_identities == ["sensor:abc"]
+            self.told.append(json.loads(data))
+            return
         self.sent.append((topic, data, reliable))
 
 
@@ -204,6 +216,11 @@ def test_a_window_goes_back_to_the_room_for_its_sensor() -> None:
     assert all(len(data) < 15 * 1024 for _, data, _ in sent)
     assert pose7(np.eye(4)) == [0, 0, 0, 0, 0, 0, 1]
     assert not room.local_participant.sent[0][2]  # pose is lossy, like the phone's
+    # The person walking hears that it works, and when it no longer fits on.
+    assert room.local_participant.told == [{"ready": True, "placed": STEP, "track": "good"}]
+    strangers = [Key(k.ms + 5000, k.jpeg, k.portrait, k.up) for k in keys]
+    asyncio.run(vision.window("abc", b, strangers))
+    assert room.local_participant.told[-1] == {"ready": True, "placed": STEP, "track": "lost"}
 
 
 def test_only_moving_cameras_without_their_own_pose_are_estimated() -> None:
@@ -542,8 +559,7 @@ def test_decoded_colour_follows_the_senders_encoding(color: str) -> None:
 
 
 async def test_a_call_waits_while_other_scans_have_every_gpu() -> None:
-    from buildup.budget import Budget
-    from vision.worker import reserved
+    from buildup.budget import Budget, reserved
 
     states = ["busy", "busy", "gpu", "capped", "busy"]
 

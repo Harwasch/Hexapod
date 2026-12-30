@@ -60,7 +60,7 @@ test("saving asks who it is for, and waits for the upload", async () => {
   const view = render(
     <GuestView initial={initial} guest={guest} still="" sending={sending} onFailure={vi.fn()} />,
   );
-  expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "40");
+  expect(screen.getByRole("progressbar")).toHaveTextContent("Uploading 40%");
   fireEvent.click(screen.getByText(SAVE));
   expect(screen.getByText("Save your scan")).toBeInTheDocument();
   expect(claim).not.toHaveBeenCalled();

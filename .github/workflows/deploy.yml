@@ -21,6 +21,10 @@ name: Deploy
 on:
   workflow_dispatch:
     inputs:
+      atlas_real_photos:
+        description: Allow real photos on Atlas for scene services
+        type: boolean
+        default: false
       target:
         description: What to deploy
         type: choice
@@ -83,6 +87,10 @@ on:
   # that still has none fails instead of shipping. See docs/DEPLOYMENT.md § Handover.
   workflow_call:
     inputs:
+      atlas_real_photos:
+        description: Allow real photos on Atlas for scene services
+        type: boolean
+        default: false
       target:
         description: What to deploy
         type: string
@@ -143,6 +151,7 @@ jobs:
     uses: ./.github/workflows/scene-room.yml
     with:
       target: both
+      atlas_real_photos: ${{ inputs.atlas_real_photos }}
       skip_smoke: ${{ inputs.scene_skip_smoke || false }}
       full_smoke: ${{ inputs.scene_full_smoke || false }}
       cold_smoke: ${{ inputs.scene_cold_smoke || false }}
@@ -151,6 +160,7 @@ jobs:
       API_WRITE_TOKEN: ${{ secrets.API_WRITE_TOKEN }}
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      WORLDLABS_API_KEY: ${{ secrets.WORLDLABS_API_KEY }}
 
   # The two Modal apps behind customers' agent runs (docs/agent-customers.md § Putting it
   # live). Run it before the API deploy that applies the staged hash. It starts no build.
@@ -477,6 +487,12 @@ jobs:
           got=$(curl -sf https://home.twin-web-f57.pages.dev/deposit)
           echo "$got" # the public key, or null
           echo "$got" | jq -e --arg want "$WANT" '.key == (if $want == "" then null else $want end)'
+      - name: A scan request reaches the API
+        run: |
+          # Fills in the field only bots see, so the API answers as usual and keeps nothing.
+          curl -sf https://home.twin-web-f57.pages.dev/request -H 'Origin: https://home.twin-web-f57.pages.dev' \
+            --json '{"where":"Inside","kind":"Other","size":"check","place":"check","name":"check","email":"check@example.com","website":"check"}' |
+            jq -e '.status == "received"'
 
   # Two websites from apps/web (apps/web/src/sites.ts). `web` and `everything` ship the app to the
   # project's own address. `globe` ships the earlier globe app to the Pages branch `globe`

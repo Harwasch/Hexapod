@@ -9,6 +9,9 @@ import Voice
 
 @MainActor struct CameraHost: View {
   let registry: PieceRegistry
+  @Environment(\.scenePhase) private var phase
+  @State private var links = PairingLink.Inbox()
+  @State private var appeared = false
   @State private var model: CameraModel?
   @AppStorage("hex.camera.revision") private var providers = ""
   @State private var revision = UUID()
@@ -19,6 +22,7 @@ import Voice
   @State private var browser: BrowserRequest?
   @State private var pendingBrowser: BrowserRequest?
   @State private var showPair = false
+  @State private var pairCode = ""
   @State private var pairing: Task<Void, Never>?
   @State private var pairFailed = false
   @AppStorage("hex.testflight.debugEnabled") private var testFlightDebug = false
@@ -32,7 +36,7 @@ import Voice
       debug: debug, receipt: Bundle.main.appStoreReceiptURL?.lastPathComponent,
       enabled: testFlightDebug)
   }
-  var body: some View {
+  private var content: some View {
     Group {
       if !camera {
         CapturesScreen(registry: registry, initialScan: model?.requestedPlace,
@@ -54,24 +58,6 @@ import Voice
         }
       }
     }
-    .onAppear { if model == nil { apply() } }
-    .onChange(of: providers) { _, _ in apply() }
-    .onChange(of: testFlightDebug) { _, _ in apply() }
-    .onOpenURL { url in
-      if let destination = PairingLink.destination(url) { handle(destination) }
-    }
-    .sheet(item: $browser) { request in
-      BrowserApproval(code: request.id, configuration: registry.configuration)
-    }
-    .sheet(isPresented: $showPair, onDismiss: {
-      cancelPairing()
-      if let pendingBrowser {
-        browser = pendingBrowser
-        self.pendingBrowser = nil
-      }
-    }) {
-      PairSheet(busy: pairing != nil, failed: pairFailed, scanned: handle, submit: pair)
-    }
     .navigationDestination(isPresented: $showSettings) {
       SettingsScreen(registry: registry, scanFromStorage: model?.savedCapture == nil ? { row in
         showSettings = false
@@ -79,6 +65,53 @@ import Voice
       } : nil)
     }
   }
+
+  // Keep both handlers mounted when navigating away from Places or changing cameras.
+  var body: some View {
+    NavigationStack { content }
+      .onAppear {
+        if model == nil { apply() }
+        appeared = true
+        deliver()
+      }
+      .onChange(of: providers) { _, _ in apply() }
+      .onChange(of: testFlightDebug) { _, _ in apply() }
+      .onOpenURL { receive(.openURL($0)) }
+      .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) {
+        receive(.browsingWeb($0.webpageURL))
+      }
+      .onChange(of: phase == .active && readyForLink) { _, ready in
+        if ready { deliver() }
+      }
+      .sheet(item: $browser) { request in
+        BrowserApproval(code: request.id, configuration: registry.configuration)
+      }
+      .sheet(isPresented: $showPair, onDismiss: {
+        cancelPairing()
+        links.dismissed()
+        pairCode = ""
+        if let pendingBrowser {
+          browser = pendingBrowser
+          self.pendingBrowser = nil
+        }
+      }) {
+        PairSheet(busy: pairing != nil, failed: pairFailed, scanned: handle, submit: pair, code: $pairCode)
+      }
+  }
+
+  private var readyForLink: Bool { appeared && pairing == nil && browser == nil && pendingBrowser == nil }
+
+  private func receive(_ delivery: PairingLink.Delivery) {
+    links.receive(delivery)
+    deliver()
+  }
+
+  private func deliver() {
+    if let destination = links.take(active: phase == .active, ready: readyForLink) {
+      handle(destination)
+    }
+  }
+
   private func handle(_ destination: PairingLink.Destination) {
     switch destination {
     case .pair(let code): pair(code)
@@ -102,9 +135,15 @@ import Voice
   private func pair(_ code: String) {
     guard pairing == nil else { return }
     if model == nil { apply() }
-    guard let model, !model.capturePhase.isBusy, model.savedCapture == nil,
-      !model.scanRequested, !model.trainingBusy else { return }
+    pairCode = code
     showPair = true
+    guard let model else { pairFailed = true; return }
+    switch PairingLink.action(model.capturePhase, requested: model.scanRequested || model.findingPlace != nil,
+      training: model.trainingBusy, saved: model.savedCapture != nil, hasWriter: RecordingDirectories.shared.hasActive) {
+    case .failed: pairFailed = true; return
+    case .dismissAndPair: model.dismissCapture()
+    case .pair: break
+    }
     pairFailed = false
     let configuration = registry.configuration
     pairing = Task {
@@ -113,6 +152,7 @@ import Voice
         if LaunchMode.current.isUITest { throw PairingError.unavailable }
         let place = try await PairingHTTP.redeem(code, configuration: configuration)
         guard !Task.isCancelled, showPair else { return }
+        links.redeemed(code)
         pairing = nil
         PairingHTTP.remember(place)
         showPair = false

@@ -303,3 +303,32 @@ async def test_idle_teardown_does_not_interrupt_an_inflight_scene_job(tmp_path, 
     assert not sup.groups
     assert not sup.idle(1300)
     assert sup.idle(1301)
+
+
+def test_draw_priority_and_filtered_steps(monkeypatch, tmp_path, capsys):
+    import io
+
+    priority = MagicMock()
+    monkeypatch.setattr(service.os, "setpriority", priority, raising=False)
+    monkeypatch.setattr(
+        service.subprocess, "Popen", lambda *a, **kw: MagicMock(pid=82, stdout=None)
+    )
+    for name in (*service.WORKERS, "draw"):
+        service.spawn(name, "local/test", tmp_path)
+    assert priority.call_count == len(service.WORKERS)
+    priority.assert_called_with(service.os.PRIO_PROCESS, 82, 10)
+    monkeypatch.delattr(service.os, "setpriority")
+    service.spawn("vision", "local/test", tmp_path)
+    event = {
+        "event": "draw_step",
+        "worker": "draw",
+        "scene": "test",
+        "step": "capture",
+        "ms": 50,
+        "ok": 1,
+    }
+    lines = [event, event | {"message": "private"}]
+    service.relay(
+        io.BytesIO("".join(json.dumps(e) + "\n" for e in lines).encode()), tmp_path / "stderr"
+    )
+    assert json.loads(capsys.readouterr().out) == event

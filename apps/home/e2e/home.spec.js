@@ -4,7 +4,7 @@ const PLACES =
   "factory warehouse depot construction store farm garden recovery lumberyard substation living";
 
 // Whatever a test does, nothing may break and nothing may be asked of another site. The built page here
-// has no payment account behind it, so the drone deposit is a preview that sends nothing.
+// has no payment account behind it, so the reservation page only sends a request.
 test.beforeEach(async ({ page, baseURL }) => {
   page.faults = [];
   page.on("pageerror", (e) => page.faults.push(e.message));
@@ -57,6 +57,7 @@ test("draws every section and never scrolls sideways", async ({ page }) => {
 
 test("fills a phone's width with the place", async ({ page }, info) => {
   test.skip(info.project.name !== "phone", "wider screens keep space around it");
+  await page.emulateMedia({ reducedMotion: "reduce" }); // as it stands, before anything turns it
   await page.goto("/");
   await drawn(page, "c-hero");
   const wide = await page.evaluate(() => {
@@ -79,6 +80,8 @@ test("goes on from Scan to the twin and the simulation, by itself and on a tap",
   // A tall phone, where the section below is near enough to start loading too, and a slow first picture:
   // the first screen once took what that section had started as its own and never fetched the rest.
   if (info.project.name === "phone") await page.setViewportSize({ width: 393, height: 852 });
+  // The show runs only as fast as a software renderer can draw it, which differs threefold by machine.
+  test.setTimeout(360_000);
   await page.route("**/dec-*.webp", async (r) => {
     await new Promise((ok) => setTimeout(ok, 2500));
     await r.continue();
@@ -88,13 +91,38 @@ test("goes on from Scan to the twin and the simulation, by itself and on a tap",
   const on = (b, timeout) => expect(b).toHaveAttribute("aria-pressed", "true", { timeout });
   await drawn(page, "c-hero");
   await on(scan, 1000);
-  await on(live, 100_000);
+  await on(live, 300_000);
   await sim.click();
   await on(sim, 5000);
   await live.click();
   await on(live, 5000);
   await scan.click();
   await on(scan, 5000);
+});
+
+test("hints that the 3D can be turned, until someone has turned it", async ({ page }) => {
+  await page.goto("/");
+  const ghost = page.locator(".hero .ghost");
+  const seen = () => ghost.evaluate((e) => +e.style.opacity);
+  await expect.poll(seen, { timeout: 60_000 }).toBeGreaterThan(0.9);
+  const box = await page.locator("#c-hero").boundingBox();
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await expect.poll(seen).toBe(0);
+  await page.mouse.move(x - 60, y, { steps: 4 });
+  await page.mouse.up();
+  // Nor at the pictures further down.
+  await page.evaluate(() =>
+    document.getElementById("c-live").scrollIntoView({ block: "center", behavior: "instant" }),
+  );
+  await drawn(page, "c-live");
+  await page.waitForTimeout(6000);
+  expect(
+    await page.evaluate(() =>
+      [...document.querySelectorAll(".ghost")].some((e) => +e.style.opacity),
+    ),
+  ).toBe(false);
 });
 
 test("keeps the scan button in the header, in line with the name", async ({ page }) => {
@@ -117,18 +145,6 @@ test("keeps the scan button in the header, in line with the name", async ({ page
     await expect(pill).not.toBeInViewport();
   }
   expect((await pill.boundingBox()).width).toBeLessThan(200);
-});
-
-test("has Drone / Manual above the steps, at their left edge", async ({ page }) => {
-  await page.goto("/");
-  const how = await page.locator("#how").boundingBox();
-  const acts = await page.locator("#acts").boundingBox();
-  expect(how.y + how.height).toBeLessThanOrEqual(acts.y + 1);
-  expect(Math.abs(how.x - acts.x)).toBeLessThan(2);
-  await expect(page.locator("#how [data-h=drone]")).toHaveAttribute("aria-pressed", "true");
-  await page.locator("#how [data-h=hand]").click();
-  await expect(page.locator("#how [data-h=hand]")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator("#how [data-h=drone]")).toHaveAttribute("aria-pressed", "false");
 });
 
 test("keeps the chosen place in the middle, with another on either side", async ({ page }) => {
@@ -277,20 +293,70 @@ test("the scan button opens the real scanner in this tab, on every device", asyn
   page.faults = page.faults.filter((f) => f !== scanner);
 });
 
-test("previews the drone deposit while no payment account is connected", async ({ page }) => {
+// Answers every question on the reservation page. `asked` collects what reaches /request.
+const listen = async (page, status = 202) => {
+  const asked = [];
+  await page.route("**/request", (r) => {
+    asked.push(r.request().postDataJSON());
+    return r.fulfill({ status, json: {} });
+  });
+  return asked;
+};
+const fill = async (page) => {
+  await page.getByLabel("Inside").check();
+  await page.getByLabel("Warehouse").check();
+  await page.getByLabel("Over 10,000 sq ft").check();
+  await page.getByLabel("Address").fill("1 Main St, Springfield");
+  await page.getByLabel("Name").fill("Ada");
+  await page.getByLabel("Email").fill("a@example.com");
+};
+const ANSWERS = {
+  where: "Inside",
+  kind: "Warehouse",
+  size: "Over 10,000 sq ft",
+  place: "1 Main St, Springfield",
+  name: "Ada",
+  email: "a@example.com",
+  website: "",
+};
+
+test("asks what to scan, and claims no payment while none can be taken", async ({ page }) => {
+  const asked = await listen(page);
   await page.goto("/#drone-scan");
   await drawn(page, "k-ship");
-  await expect(page.locator("#cost")).toHaveText("$50");
-  await expect(page.locator("#trial")).toBeVisible();
-  await page.locator("#by-card").click();
-  await page.locator("#o-mail").fill("not an address");
-  await page.locator("#next").click();
-  await expect(page.locator("#paid")).toBeHidden();
-  await page.locator("#o-mail").fill("a@example.com");
-  await page.locator("#next").click();
-  await expect(page.locator("#paid")).toBeVisible();
-  await expect(page.locator("#trial-paid")).toBeVisible();
+  await expect(page.locator("#cost")).toHaveText("$100");
+  await expect(page.locator("#order")).not.toContainText(/test mode/i);
+  await expect(page.locator("#q-size label").first()).toHaveText("Under 1 acre");
+  await page.locator("#send").click();
+  expect(asked).toEqual([]);
+  await fill(page);
   expect(await sideways(page)).toBeLessThanOrEqual(0);
+  await page.locator("#send").click();
+  await expect(page.locator("#done")).toHaveText("Request sent");
+  await expect(page.locator("#paid")).toContainText("arrange the $100 deposit");
+  expect(asked).toEqual([ANSWERS]);
+  expected(page);
+});
+
+test("a request that fails says so and keeps the answers", async ({ page }) => {
+  await listen(page, 502);
+  await page.goto("/#drone-scan");
+  await fill(page);
+  await page.locator("#send").click();
+  await expect(page.locator("#trouble")).toContainText("Please try again");
+  await expect(page.locator("#paid")).toBeHidden();
+  await expect(page.getByLabel("Email")).toHaveValue("a@example.com");
+  page.faults = page.faults.filter((f) => !/request|502/.test(f));
+});
+
+test("a test key never shows the public a way to pay", async ({ page }) => {
+  await connect(page, "pk_test_x");
+  await listen(page);
+  await page.goto("/#drone-scan");
+  await fill(page);
+  await page.locator("#send").click();
+  await expect(page.locator("#done")).toHaveText("Request sent");
+  expected(page);
 });
 
 // Stands in for Stripe's script: it records what the page asks and presses its own wallet button.
@@ -333,38 +399,47 @@ const connect = async (page, key) => {
   });
   return sent;
 };
-// These two do reach for Stripe and send the deposit; nothing else may go wrong.
+// These do send a request, and two reach for Stripe and the deposit; nothing else may go wrong.
 const expected = (page) => {
-  page.faults = page.faults.filter((f) => !/js\.stripe\.com|^POST .*\/deposit$/.test(f));
+  page.faults = page.faults.filter((f) => !/js\.stripe\.com|^POST .*\/(deposit|request)$/.test(f));
 };
 
 test("takes the deposit by Apple Pay or Google Pay", async ({ page }) => {
   const sent = await connect(page, "pk_live_x");
+  const asked = await listen(page);
   await page.goto("/#drone-scan");
+  await fill(page);
+  await page.locator("#send").click();
   await page.getByRole("button", { name: "expressCheckout" }).click();
   await expect(page.locator("#paid")).toBeVisible();
-  await expect(page.locator("#trial-paid")).toBeHidden();
+  await expect(page.locator("#done")).toHaveText("Your spot is reserved");
+  await expect(page.locator("#unpaid")).toBeHidden();
+  expect(asked).toEqual([ANSWERS]);
   expect(sent).toEqual([{ email: "wallet@example.com" }]);
   expect(await page.evaluate(() => window.asked)).toEqual({
     key: "pk_live_x",
-    confirmed: [[5000, "cs_1"]],
+    confirmed: [[10000, "cs_1"]],
   });
   expected(page);
 });
 
 test("a declined card says so, and trying again reuses the same payment", async ({ page }) => {
   const sent = await connect(page, "pk_test_x");
-  await page.goto("/#drone-scan");
-  await expect(page.locator("#trial")).toBeVisible();
+  const asked = await listen(page);
+  await page.goto("/?test#drone-scan");
+  await fill(page);
+  await page.locator("#send").click();
+  await page.locator("#edit").click();
+  await page.locator("#send").click();
   await page.evaluate(() => (window.decline = true));
   await page.locator("#by-card").click();
-  await page.locator("#o-mail").fill("a@example.com");
   await page.locator("#next").click();
   await expect(page.locator("#trouble")).toHaveText("Your card was declined.");
   await page.evaluate(() => (window.decline = false));
   await page.locator("#next").click();
   await expect(page.locator("#paid")).toBeVisible();
-  expect(sent).toHaveLength(1);
+  expect(sent).toEqual([{ email: "a@example.com" }]);
+  expect(asked).toHaveLength(1); // going back and on again doesn't ask twice
   expect(await page.evaluate(() => window.asked.confirmed.length)).toBe(2);
   expected(page);
 });
@@ -375,3 +450,76 @@ for (const id of ["help-scan", "help-fix", "help-delete"])
     await expect(page.locator(`#${id} h1, #${id} h2`).first()).toBeVisible();
     expect(await sideways(page)).toBeLessThanOrEqual(0);
   });
+
+test("shows every section whole on one screen, under the header", async ({ page }, info) => {
+  const sizes = {
+    desktop: [
+      [1450, 775],
+      [1280, 640],
+    ],
+    tablet: [
+      [820, 1100],
+      [1180, 740],
+    ],
+    phone: [
+      [393, 659],
+      [360, 600],
+    ],
+  }[info.project.name];
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  for (const [width, height] of sizes) {
+    await page.setViewportSize({ width, height });
+    const n = await page.locator("#home section").count();
+    expect(n).toBe(7);
+    for (let i = 0; i < n - 1; i++) {
+      const seen = await page.evaluate((i) => {
+        const s = document.querySelectorAll("#home section")[i];
+        s.scrollIntoView({ behavior: "instant" });
+        const all = [...s.querySelectorAll("h2, h3, p, li, button, input, .stage, .pic")]
+          .map((e) => e.getBoundingClientRect())
+          .filter((r) => r.width && r.height);
+        return {
+          top: Math.min(...all.map((r) => r.top)),
+          under: document.querySelector("header").getBoundingClientRect().bottom,
+          end: Math.max(...all.map((r) => r.bottom)),
+          pic: Math.min(
+            ...[...s.querySelectorAll(".stage, .pic, #s-twin")].map((e) => e.clientHeight),
+          ),
+        };
+      }, i);
+      const where = `section ${i + 1} at ${width} x ${height}`;
+      expect(seen.top, where).toBeGreaterThanOrEqual(seen.under);
+      expect(seen.end, where).toBeLessThanOrEqual(height);
+      expect(seen.pic, where).toBeGreaterThan(110);
+    }
+  }
+});
+
+test("says in one sentence what it is", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".hero h1")).toHaveText("Teloverse is your living digital twin");
+  await expect(page).toHaveTitle("Teloverse");
+  await expect(page.locator(".hero em svg")).toBeVisible();
+});
+
+test("the first scan is a drone's and a person's together, with nothing to choose", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await drawn(page, "c-hero");
+  await expect(page.locator(".hero button")).toHaveText(["Scan", "4D digital twin", "Simulate"]);
+  // Two at work, one coverage: the place is in full colour only once both are done.
+  const both = await page.evaluate(() => {
+    const { Pair } = window.Place.Drone;
+    const calls = [];
+    const pair = Object.create(Pair.prototype);
+    pair.all = [
+      { part: 1, over: 3, step: () => calls.push("drone") },
+      { part: 0.4, over: 0, step: () => calls.push("hand") },
+    ];
+    pair.step(0.1);
+    return { calls, part: pair.part, over: pair.over };
+  });
+  expect(both).toEqual({ calls: ["drone", "hand"], part: 0.4, over: 0 });
+});

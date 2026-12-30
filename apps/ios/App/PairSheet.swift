@@ -1,15 +1,16 @@
 import SwiftUI
 import VisionKit
 
-/// Type the pairing code shown in the web app on any device. The Camera app opens `hex://pair` links on its own.
+/// Keep the code available for Retry when a link arrives during a scan.
 @MainActor struct PairSheet: View {
   let busy: Bool
   let failed: Bool
   let scanned: (PairingLink.Destination) -> Void
+  @State private var rejected = false
   @State private var scanning = false
   @State private var destination: PairingLink.Destination?
   let submit: (String) -> Void
-  @State private var code = ""
+  @Binding var code: String
   @Environment(\.dismiss) private var dismiss
   private var valid: Bool { PairingLink.normalize(code) != nil }
 
@@ -20,7 +21,7 @@ import VisionKit
           .accessibilityLabel("Close").accessibilityIdentifier("pair.close")
         Spacer()
         if DataScannerViewController.isSupported && !LaunchMode.current.isUITest {
-          Button { scanning = true } label: {
+          Button { rejected = false; scanning = true } label: {
             Label("Scan QR code", systemImage: "qrcode.viewfinder").font(.inter(16, .medium))
               .foregroundStyle(HexStyle.teal).frame(minHeight: 44)
           }.disabled(busy)
@@ -55,8 +56,15 @@ import VisionKit
           scanned(destination)
         }
       }) {
-        PairScanner(onScan: { destination = $0; scanning = false }, unavailable: { scanning = false })
+        PairScanner(onScan: { destination = $0; scanning = false },
+          rejected: { rejected = true }, unavailable: { scanning = false })
           .ignoresSafeArea()
+          .overlay(alignment: .bottom) {
+            if rejected {
+              Text("Not a scan code").padding().background(.black.opacity(0.8), in: Capsule())
+                .foregroundStyle(.white).padding()
+            }
+          }
           .overlay(alignment: .topTrailing) {
             Button { scanning = false } label: { RoundIcon(symbol: "xmark", solid: true, size: 15) }
               .accessibilityLabel("Cancel").padding()

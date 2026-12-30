@@ -243,6 +243,7 @@ def test_presence_and_deletion(client: TestClient, monkeypatch: MonkeyPatch, db:
 
     monkeypatch.setattr(RoomService, "list_rooms", rooms)
     monkeypatch.setattr(RoomService, "list_participants", participants)
+    monkeypatch.setattr("app.api.v1.scenes.ROOMS_S", 0)  # The room changes between reads here.
     active = root + "/active"
     assert client.get(active).json() == []
     members.append("sensor:" + sid)
@@ -357,3 +358,33 @@ def test_manual_fix_wins_over_inflight_solve(client: TestClient) -> None:
     assert client.put(path + "?expectedVersion=1", json=manual).status_code == 200
     assert client.put(path + "?expectedVersion=1", json=lost).status_code == 409
     assert client.get(path).json()[-1]["method"] == "manual"
+
+
+def test_repaired_scan_stop(client: TestClient, db: Session) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    for seconds, root in [(-10, "scenes"), (105, "places"), (7200, "scenes"), (None, "places")]:
+        scan_id = uuid4()
+        client.post(
+            "/api/v1/scenes", json={"name": "Room", "scanId": str(scan_id)}
+        ).raise_for_status()
+        scan = db.get(SceneScan, scan_id)
+        assert scan
+        start = datetime.now(UTC) - timedelta(hours=1)
+        scan.started_at = start
+        db.commit()
+        path = f"/api/v1/{root}/phone/{scan_id}/stop"
+        before = datetime.now(UTC)
+        if seconds is None:
+            response = client.post(path)
+        else:
+            stop = start + timedelta(seconds=seconds)
+            response = client.post(path, json={"stoppedAt": stop.isoformat()})
+        assert response.is_success
+        recorded = datetime.fromisoformat(response.json()["stoppedAt"])
+        if seconds is None or seconds > 3600:
+            assert before <= recorded <= datetime.now(UTC)
+        else:
+            assert recorded == max(start, start + timedelta(seconds=seconds))
+        retry = client.post(path, json={"stoppedAt": (start + timedelta(seconds=1)).isoformat()})
+        assert retry.json()["stoppedAt"] == response.json()["stoppedAt"]

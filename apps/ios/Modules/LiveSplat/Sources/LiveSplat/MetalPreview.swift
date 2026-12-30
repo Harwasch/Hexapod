@@ -9,22 +9,20 @@
 
   /// RealityKit owns the only display loop and command queue. One preview submission
   /// may be outstanding; a busy GPU receives the camera unchanged, never a queued frame.
-  /// Mailbox/control/summary state is locked; GPU resources belong to the render callback.
+  /// Mailbox/control state is locked; GPU resources belong to the render callback.
   public final class ScanPreviewProcessor: @unchecked Sendable {
     private let lock = NSLock()
     private var input = PreviewInput()
     private var busy = false
-    private var fraction = 0.0
-    private var guidance: ScanGuidanceSample?
-    public var guidanceSample: ScanGuidanceSample? { lock.withLock { guidance } }
-    private var timeOrigin: Double?
+    public func setCoverage(_ cells: ScanCellBuffer?) {
+      lock.withLock { input.cleared = cells }
+    }
     private var quality = PreviewQuality()
     private var failure = false
-    public var coverageFraction: Double { lock.withLock { fraction } }
     public var unavailable: Bool { lock.withLock { failure } }
     private let device: MTLDevice
     private let cache: CVMetalTextureCache
-    private let cells: MTLBuffer, locks: MTLBuffer, counters: MTLBuffer
+    private let cells: MTLBuffer, locks: MTLBuffer
     private let fuse: MTLComputePipelineState, composite: MTLComputePipelineState
     private let renderPipeline: MTLRenderPipelineState
     private let gaussianPipeline: MTLRenderPipelineState
@@ -32,7 +30,6 @@
     private let attributes: MTLBuffer, order: MTLBuffer
     private let prepareSort: MTLComputePipelineState, sort: MTLComputePipelineState
     private let coveragePass: CoverageMetalPass
-    private var coverageGeneration: UInt64 = .max
     private let depthState: MTLDepthStencilState
     private var color: MTLTexture?, depth: MTLTexture?
     private var generation: UInt64 = .max
@@ -49,13 +46,11 @@
           length: SurfelHash.capacity * MemoryLayout<SurfelGPUCell>.stride,
           options: .storageModePrivate),
         let locks = device.makeBuffer(
-          length: SurfelHash.capacity / 4 * 4, options: .storageModePrivate),
-        let counters = device.makeBuffer(length: 8, options: .storageModeShared)
+          length: SurfelHash.capacity / 4 * 4, options: .storageModePrivate)
       else { throw LiveSplatError.unavailable }
       self.cache = cache
       self.cells = cells
       self.locks = locks
-      self.counters = counters
       guard
         let attributes = device.makeBuffer(
           length: GaussianSeed.attributeBytes, options: .storageModePrivate),
@@ -110,8 +105,7 @@
         input.enabled = enabled
         if !active {
           input.frame = nil
-          fraction = 0
-          guidance = nil
+          input.cleared = nil
         }
       }
     }
@@ -126,10 +120,8 @@
     public func reset() {
       lock.withLock {
         input.generation &+= 1
-        input.coverageGeneration &+= 1
         input.frame = nil
-        fraction = 0
-        guidance = nil
+        input.cleared = nil
         quality = PreviewQuality()
       }
     }
@@ -190,14 +182,11 @@
       else {
         lock.withLock {
           busy = false
-          fraction = 0
-          guidance = nil
         }
         copyCamera(context)
         return
       }
       var retained: [CVMetalTexture] = []
-      var fused = false
       var encodingFailed = false
       do {
         let map = sceneDepth.depthMap
@@ -227,16 +216,9 @@
           blit.fill(buffer: cells, range: 0..<cells.length, value: 0)
           blit.fill(buffer: locks, range: 0..<locks.length, value: 0)
           blit.fill(buffer: attributes, range: 0..<attributes.length, value: 0)
-          blit.fill(
-            buffer: coveragePass.development, range: 0..<coveragePass.development.length, value: 0)
           blit.endEncoding()
           generation = snapshot.generation
           lastFusion = -.infinity
-        }
-        if coverageGeneration != snapshot.coverageGeneration {
-          try coveragePass.reset(context.commandBuffer)
-          timeOrigin = frame.timestamp
-          coverageGeneration = snapshot.coverageGeneration
         }
         let t = frame.displayTransform(for: snapshot.orientation, viewportSize: snapshot.viewport)
         let inverse = t.inverted()
@@ -267,31 +249,26 @@
               ? 1 : 0,
             matrix == (kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String) ? 1 : 0,
             snapshot.splat ? 2 : 0))
-        var style = CoverageStyleUniforms()
-        style.timing.x = Float(frame.timestamp - (timeOrigin ?? frame.timestamp))
-        style.effects.w = snapshot.coverage ? 1 : 0
+        var mask: MTLTexture?
+        if snapshot.coverage, let cleared = snapshot.cleared {
+          mask = coveragePass.encode(context.commandBuffer, depth: textures[0], world: uniforms.world,
+            intrinsics: uniforms.intrinsics, cells: cleared, time: frame.timestamp)
+        }
         if frame.timestamp - lastFusion >= quality.fusionInterval {
           epoch &+= 1
           uniforms.settings.y = epoch
           guard let blit = context.commandBuffer.makeBlitCommandEncoder() else {
             throw LiveSplatError.unavailable
           }
-          blit.fill(buffer: counters, range: 0..<8, value: 0)
           blit.fill(buffer: locks, range: 0..<locks.length, value: 0)
           blit.endEncoding()
-          try coveragePass.fuse(
-            context.commandBuffer, uniforms: &uniforms, style: &style, textures: textures)
           guard let encoder = context.commandBuffer.makeComputeCommandEncoder() else {
             throw LiveSplatError.unavailable
           }
           encoder.setComputePipelineState(fuse)
           encoder.setBuffer(cells, offset: 0, index: 0)
           encoder.setBuffer(locks, offset: 0, index: 1)
-          encoder.setBuffer(counters, offset: 0, index: 2)
           encoder.setBuffer(attributes, offset: 0, index: 4)
-          encoder.setBuffer(coveragePass.cells, offset: 0, index: 5)
-          encoder.setBuffer(coveragePass.development, offset: 0, index: 6)
-          encoder.setBytes(&style, length: MemoryLayout<CoverageStyleUniforms>.stride, index: 7)
           encoder.setBytes(&uniforms, length: MemoryLayout<PreviewUniforms>.stride, index: 3)
           for (i, texture) in textures.enumerated() { encoder.setTexture(texture, index: i) }
           encoder.dispatchThreads(
@@ -299,10 +276,9 @@
             threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
           encoder.endEncoding()
           lastFusion = frame.timestamp
-          fused = true
         }
         try draw(
-          command: context.commandBuffer, uniforms: &uniforms, style: &style,
+          command: context.commandBuffer, uniforms: &uniforms,
           color: color!, depth: depth!, textures: textures, splat: snapshot.splat,
           enabled: snapshot.enabled, quality: quality)
         guard let encoder = context.commandBuffer.makeComputeCommandEncoder() else {
@@ -312,6 +288,14 @@
         encoder.setTexture(context.sourceColorTexture, index: 0)
         encoder.setTexture(target, index: 1)
         encoder.setTexture(color, index: 2)
+        encoder.setTexture(mask ?? textures[0], index: 3)
+        var luma = CoverageAppearance.luma
+        var mode: UInt32 = !snapshot.coverage ? 0 : mask == nil ? 1 : 2
+        encoder.setBytes(&uniforms, length: MemoryLayout<PreviewUniforms>.stride, index: 0)
+        encoder.setBytes(&luma, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
+        encoder.setBytes(&mode, length: MemoryLayout<UInt32>.stride, index: 2)
+        var linear: UInt32 = target.pixelFormat.holdsLinearColour ? 1 : 0
+        encoder.setBytes(&linear, length: MemoryLayout<UInt32>.stride, index: 3)
         encoder.dispatchThreads(
           MTLSize(width: target.width, height: target.height, depth: 1),
           threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
@@ -319,19 +303,14 @@
 
       } catch {
         generation = .max
-        coverageGeneration = .max
         copyCamera(context)
         encodingFailed = true
       }
-      // Retain texture wrappers and ARFrame until GPU reads finish. Only compact summaries return.
+      // Retain texture wrappers and ARFrame until GPU reads finish.
       let lifetime = PreviewLifetime(frame: transfer, textures: retained)
-      let pose = frame.camera.transform.columns.3
-      let frameTimestamp = frame.timestamp
-      let didFuse = fused
       let failedToEncode = encodingFailed
       context.commandBuffer.addCompletedHandler { [self, lifetime] command in
         withExtendedLifetime(lifetime) {
-          let counts = counters.contents().assumingMemoryBound(to: UInt32.self)
           let constrained =
             ProcessInfo.processInfo.isLowPowerModeEnabled
             || ProcessInfo.processInfo.thermalState == .serious
@@ -340,15 +319,9 @@
             if input.generation == snapshot.generation {
               qualityRecord(
                 seconds: command.gpuEndTime - command.gpuStartTime, constrained: constrained)
-              if didFuse && command.status == .completed && !failedToEncode {
-                fraction = counts[0] == 0 ? 0 : Double(counts[1]) / Double(counts[0])
-                guidance = coveragePass.sample(
-                  camera: SIMD3(pose.x, pose.y, pose.z), timestamp: frameTimestamp)
-              }
               failure = failedToEncode || command.status == .error
               if command.status == .error {
                 input.generation &+= 1
-                input.coverageGeneration &+= 1
               }
             }
             busy = false
@@ -391,7 +364,6 @@
     }
     private func draw(
       command: MTLCommandBuffer, uniforms: inout PreviewUniforms,
-      style: inout CoverageStyleUniforms,
       color: MTLTexture, depth: MTLTexture, textures: [MTLTexture], splat: Bool,
       enabled: Bool, quality: PreviewQuality
     ) throws {
@@ -420,8 +392,6 @@
       render.setVertexBytes(&uniforms, length: MemoryLayout<PreviewUniforms>.stride, index: 1)
       render.setVertexBuffer(attributes, offset: 0, index: 2)
       render.setVertexBuffer(order, offset: 0, index: 3)
-      render.setVertexBuffer(coveragePass.development, offset: 0, index: 6)
-      render.setVertexBytes(&style, length: MemoryLayout<CoverageStyleUniforms>.stride, index: 7)
       render.setFragmentBytes(&uniforms, length: MemoryLayout<PreviewUniforms>.stride, index: 1)
       render.setFragmentTexture(textures[0], index: 0)
       render.setFragmentTexture(textures[1], index: 1)

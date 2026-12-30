@@ -2,140 +2,96 @@
 using namespace metal;
 #include "ScanRGB.h"
 
-struct ScanVertex {
-    packed_float3 world;
-    float fade;
-    char4 hint;
-};
+struct CoverageUniforms { float4 timing; uint4 grid; };
+struct TintUniforms { uint mask; float wash; };
+
+// Same signed floor, wrapping products and linear probing as ScanCoverage.
+// The immutable table contains only cells which finished their dwell in Swift.
+inline float scanOpacity(float3 world, CoverageUniforms style, device const int4 *cells,
+                         thread uint &slot, float missing) {
+    int3 key = int3(floor(world * style.timing.z));
+    uint3 bits = as_type<uint3>(key) * style.grid.yzw;
+    slot = (bits.x ^ bits.y ^ bits.z) & style.grid.x;
+    for (uint n = 0; n <= style.grid.x; ++n) {
+        int4 entry = cells[slot];
+        if (entry.w == 0) break;
+        if (all(entry.xyz == key)) {
+            float age = style.timing.x - as_type<float>(entry.w);
+            float t = saturate(age / style.timing.y);
+            return 1 - t * t * (3 - 2 * t);
+        }
+        slot = (slot + 1) & style.grid.x;
+    }
+    return missing;
+}
+
+kernel void scanCoverageMask(device const int4 *cells [[buffer(0)]],
+    constant CoverageUniforms &style [[buffer(1)]], constant float4x4 &world [[buffer(2)]],
+    constant float4 &k [[buffer(3)]], device const uint *pending [[buffer(4)]],
+    device const int4 *fades [[buffer(5)]], constant TintUniforms &tint [[buffer(6)]],
+    texture2d<float, access::read> depth [[texture(0)]],
+    texture2d<float, access::write> mask [[texture(1)]], uint2 pixel [[thread_position_in_grid]]) {
+    if (pixel.x >= depth.get_width() || pixel.y >= depth.get_height()) return;
+    float d = depth.read(pixel).r;
+    float2 need = float2(1, 0);
+    if (d > 0 && d <= style.timing.w) {
+        float2 uv = (float2(pixel) + .5f) / float2(depth.get_width(), depth.get_height());
+        float2 xy = (uv - k.zw) / k.xy * d;
+        float3 point = (world * float4(xy.x, -xy.y, -d, 1)).xyz;
+        uint slot;
+        need.x = scanOpacity(point, style, cells, slot, 1);
+        if (need.x < 1) {
+            float wash = (pending[slot / 32] & (1u << (slot % 32))) ? 1 : 0;
+            if (wash == 0 && tint.mask != 0) {
+                CoverageUniforms recent = style;
+                recent.grid.x = tint.mask;
+                wash = scanOpacity(point, recent, fades, slot, 0);
+            }
+            // Weight before upsampling so the grey side of an edge adds no wash.
+            need.y = tint.wash * wash * (1 - need.x);
+        }
+    }
+    mask.write(float4(need, 0, 0), pixel);
+}
+
+vertex float4 scanMeshVertex(uint id [[vertex_id]]) {
+    return float4(id == 1 ? 3 : -1, id == 2 ? 3 : -1, 0, 1);
+}
+
+struct ScanStyle { float4 screen, sensorX, sensorY, luma; };
+
+fragment float4 scanMeshFragment(float4 position [[position]],
+                                 texture2d<float> camera [[texture(0)]],
+                                 texture2d<float> chroma [[texture(1)]],
+                                 texture2d<float> mask [[texture(2)]],
+                                 constant ScanStyle &style [[buffer(0)]]) {
+    constexpr sampler pixel(coord::normalized, address::clamp_to_edge, filter::nearest);
+    constexpr sampler sensor(coord::normalized, address::clamp_to_edge, filter::linear);
+    float2 uv = position.xy / style.screen.xy;
+    float3 view = float3(uv, 1);
+    float2 xy = float2(dot(style.sensorX.xyz, view), dot(style.sensorY.xyz, view));
+    float4 background;
+    if (style.sensorX.w > 0) {
+        float3 color = scanRGB(camera.sample(sensor, xy).r, chroma.sample(sensor, xy).rg,
+                               style.sensorX.w == 2, style.sensorY.w == 1);
+        if (style.screen.z > 0) color = scanLinear(color);
+        background = float4(color, 1);
+    } else {
+        background = camera.sample(pixel, uv);
+    }
+    float2 need = style.screen.w > 0 ? mask.sample(sensor, xy).rg : float2(1, 0);
+    return scanVeil(background, need, style.luma, style.screen.z > 0);
+}
 
 struct MeshVertex {
     float4 position [[position]];
     float3 world;
-    float fade;
-    float2 direction;
-    float closer;
 };
 
 vertex MeshVertex roomMeshVertex(uint id [[vertex_id]], device const float4 *vertices [[buffer(0)]],
                                  constant float4x4 &vp [[buffer(1)]]) {
     float4 v = vertices[id];
-    return {vp * float4(v.xyz, 1), v.xyz, 0, float2(0), 0};
-}
-
-// MeshCellTable uses the same wrapping products, floor for negative
-// coordinates and linear probing. Load is <= 1/2, with zero reserved for empty.
-inline float2 modelFade(float3 world, uint2 grid, device const int4 *cells) {
-    int3 key = int3(floor(world * as_type<float>(grid.y)));
-    uint3 bits = as_type<uint3>(key);
-    uint slot = (bits.x * 73856093u ^ bits.y * 19349663u ^ bits.z * 83492791u) & grid.x;
-    for (uint n = 0; n <= grid.x; ++n) {
-        int4 entry = cells[slot];
-        if (entry.w == 0) break;
-        if (all(entry.xyz == key)) {
-            // count saturated at 3, separated, head-on.
-            return float2((entry.w & 15) == 15 ? 0.0f : 0.5f, (entry.w & 16) ? 1.0f : 0.0f);
-        }
-        slot = (slot + 1) & grid.x;
-    }
-    return float2(1.0f, 0.0f);
-}
-
-vertex MeshVertex scanMeshVertex(uint id [[vertex_id]], device const ScanVertex *vertices [[buffer(0)]],
-                                 constant float4x4 &vp [[buffer(1)]],
-                                 constant float2 &targetSize [[buffer(2)]],
-                                 constant float4x4 &model [[buffer(3)]],
-                                 constant uint2 &grid [[buffer(4)]],
-                                 device const int4 *cells [[buffer(5)]],
-                                 constant float4x4 &coverageModel [[buffer(6)]]) {
-    ScanVertex v = vertices[id];
-    float3 world = (model * float4(float3(v.world), 1)).xyz;
-    if (grid.x != 0 && v.fade >= 0) {
-        float3 lookup = (coverageModel * float4(float3(v.world), 1)).xyz;
-        float2 state = modelFade(lookup, grid, cells);
-        v.fade = state.x;
-        v.hint.w = char(state.y); // Direction hints are used only outside still mode.
-    }
-    float4 clip = vp * float4(world, 1);
-    float4 delta = vp * float4(float3(v.hint.xyz), 0);
-    // Derivative of clip.xy / clip.w, up to a positive scale. Account for
-    // drawable aspect and Metal's downward screen Y before interpolation.
-    float2 pixels = (delta.xy * clip.w - clip.xy * delta.w) * float2(targetSize.x, -targetSize.y);
-    float2 direction = dot(pixels, pixels) > 0 ? normalize(pixels) : float2(0);
-    return {clip, world, v.fade, direction, float(v.hint.w)};
-}
-
-struct ScanStyle {
-    float4 stripe;  // width, period, opacity, camera multiplier
-    float4 edge;    // white width and opacity, red contour width and threshold
-    float4 ink;     // red RGB, dot radius
-    float4 screen;  // drawable width, height, crawl offset, still mode
-    float4 sensorX, sensorY, outputFlags;
-};
-
-fragment float4 scanMeshFragment(MeshVertex in [[stage_in]],
-                                 float3 bary [[barycentric_coord]],
-                                 texture2d<float> camera [[texture(0)]],
-                                 texture2d<float> chroma [[texture(1)]],
-                                 constant ScanStyle &style [[buffer(0)]]) {
-    // Derivatives must run before any lanes return the unmodified camera.
-    float gradient = fwidth(in.fade);
-    float2 targetSize = style.screen.xy;
-    constexpr sampler pixel(coord::normalized, address::clamp_to_edge, filter::nearest);
-    float2 uv = in.position.xy / targetSize;
-    float4 background;
-    if (style.sensorX.w > 0) {
-        constexpr sampler sensor(coord::normalized, address::clamp_to_edge, filter::linear);
-        float3 view = float3(uv, 1);
-        float2 xy = float2(dot(style.sensorX.xyz, view), dot(style.sensorY.xyz, view));
-        float3 color = scanRGB(camera.sample(sensor, xy).r, chroma.sample(sensor, xy).rg,
-                               style.sensorX.w == 2, style.sensorY.w == 1);
-        if (style.outputFlags.x > 0) {
-            color = select(color / 12.92f, pow((color + .055f) / 1.055f, float3(2.4f)),
-                           color > .04045f);
-        }
-        background = float4(color, 1);
-    } else {
-        background = camera.sample(pixel, uv);
-    }
-    if (style.screen.w > 0) {
-        float3 pixels = bary / max(fwidth(bary), float3(1e-6));
-        if (in.fade < 0) return background;
-        float edge = 1 - smoothstep(.4, 1.4, min(pixels.x, min(pixels.y, pixels.z)));
-        float3 color = in.fade < .25 ? float3(.1, 1, .5)
-                      : in.fade < .75 ? float3(1, .56, .05) : style.ink.rgb;
-        float2 cell = fract(in.position.xy / 9.0f) - .5f;
-        float stipple = 1 - smoothstep(.09f, .20f, length(cell));
-        float alpha = in.fade < .25 ? edge * .52
-                    : in.fade < .75 ? max(edge * .68f, .08f + stipple * .72f) : .035f + edge * .74f;
-        float pulse = style.outputFlags.y * saturate(in.closer);
-        color = mix(color, float3(.58f, 1.0f, .92f), pulse);
-        return float4(mix(background.rgb, color, max(alpha, pulse * .32f)), background.a);
-    }
-    if (in.fade <= 0) return background;
-
-    // Not yet covered = grey, covered = the camera's own colour (Harrison's pick over the
-    // red stripes, 2026-12-27). "Get closer" cells add white dots; a white contour marks
-    // the boundary between covered and not.
-    float need = saturate(in.fade);
-    float luma = dot(background.rgb, float3(.2126, .7152, .0722));
-    float3 grey = float3(luma) * style.stripe.w;
-    float3 color = mix(background.rgb, grey, need);
-    if (in.closer >= .5) {
-        float period = style.stripe.y;
-        float2 cell = (fract(in.position.xy / period) - .5) * period;
-        float spot = 1 - smoothstep(-.5, .5, length(cell) - style.ink.w);
-        color = mix(color, float3(1), spot * .8 * need);
-    }
-
-    // Centre the contour halfway between covered and the last quarter of
-    // need. Uniform triangles have no contour. Fade even subpixel slivers.
-    float threshold = style.edge.w;
-    float contour = 0;
-    if (gradient > 0) {
-        float pixels = abs(need - threshold) / gradient;
-        contour = saturate(.5 * style.edge.z + .5 - pixels) * smoothstep(0.0, .5 * threshold, need);
-    }
-    return float4(mix(color, float3(1), contour * style.edge.y), background.a);
+    return {vp * float4(v.xyz, 1), v.xyz};
 }
 
 #include "RoomSlab.h"

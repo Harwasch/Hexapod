@@ -1,0 +1,295 @@
+"""Time every step before the picture model on a made-up place of real scan size.
+
+    heavy uv run python -m sim.draw_bench [--no-mesh] [--cpu-limit 4]
+
+The default models a five-second capture wait. Steps overlap, so process CPU
+per step includes concurrent work. For a shared CPU run inside a quota scope:
+
+    systemd-run --user --scope -p CPUQuota=30% -p MemoryMax=4G -p AllowedCPUs=0-3 ...
+"""
+
+import argparse
+import asyncio
+import json
+import resource
+import struct
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from unittest.mock import MagicMock, patch
+
+import cv2
+import numpy as np
+
+from draw import build, worker, worldverse
+from draw.contract import TARGET, Camera
+from draw.frames import Evidence, Frame
+from draw.steps import step
+from protocol import Packet
+from register.mesh import native
+
+W, H, D = 9.0, 2.7, 11.0
+
+
+def boxes(rng: np.random.Generator) -> list[tuple[np.ndarray, np.ndarray]]:
+    out = [(np.array([0.0, 0, 0]), np.array([W, H, D]))]
+    for _ in range(14):
+        size = rng.uniform([0.4, 0.4, 0.4], [1.8, 1.6, 1.8])
+        out.append((np.append(rng.uniform([0.3, 0], [W - 2, 0.01]), rng.uniform(0.3, D - 2)), size))
+    return out
+
+
+def grid(lo: np.ndarray, size: np.ndarray, step: float) -> tuple[np.ndarray, np.ndarray]:
+    points, faces, n = [], [], 0
+    for axis in range(3):
+        a, b = [i for i in range(3) if i != axis]
+        u, v = (max(2, int(size[i] / step) + 1) for i in (a, b))
+        s, t = np.meshgrid(np.linspace(0, 1, u), np.linspace(0, 1, v), indexing="ij")
+        i = np.arange(u * v).reshape(u, v)
+        q = np.stack([i[:-1, :-1], i[1:, :-1], i[1:, 1:], i[:-1, 1:]], -1).reshape(-1, 4)
+        for side in (0, 1):
+            p = np.zeros((u * v, 3))
+            p[:, a], p[:, b], p[:, axis] = (
+                s.ravel() * size[a],
+                t.ravel() * size[b],
+                size[axis] * side,
+            )
+            points.append(p + lo)
+            faces += [q[:, [0, 1, 2]] + n, q[:, [0, 2, 3]] + n]
+            n += len(p)
+    return np.concatenate(points), np.concatenate(faces)
+
+
+def glb(points: np.ndarray, faces: np.ndarray, texture: bytes) -> bytes:
+    uv = np.mod(points[:, [0, 2]] / 12 + points[:, [1]] / 20, 1).astype("<f4")
+    blobs = [points.astype("<f4").tobytes(), uv.tobytes(), faces.astype("<u4").tobytes(), texture]
+    views, at = [], 0
+    for b in blobs:
+        views.append({"buffer": 0, "byteOffset": at, "byteLength": len(b)})
+        at += len(b) + -len(b) % 4
+    doc = {
+        "nodes": [{"mesh": 0}],
+        "meshes": [
+            {
+                "primitives": [
+                    {"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "indices": 2, "material": 0}
+                ]
+            }
+        ],
+        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+        "textures": [{"source": 0}],
+        "images": [{"bufferView": 3}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": len(points), "type": "VEC3"},
+            {"bufferView": 1, "componentType": 5126, "count": len(points), "type": "VEC2"},
+            {"bufferView": 2, "componentType": 5125, "count": faces.size, "type": "SCALAR"},
+        ],
+        "bufferViews": views,
+    }
+    head = json.dumps(doc).encode()
+    head += b" " * (-len(head) % 4)
+    body = b"".join(b + bytes(-len(b) % 4) for b in blobs)
+    return (
+        struct.pack("<4sIII4s", b"glTF", 2, 28 + len(head) + len(body), len(head), b"JSON")
+        + head
+        + struct.pack("<I4s", len(body), b"BIN\0")
+        + body
+    )
+
+
+def look(eye: np.ndarray, at: np.ndarray, width: int, height: int, f: float) -> Camera:
+    z = (at - eye) / np.linalg.norm(at - eye)
+    x = np.cross(z, [0, 1, 0])
+    x /= np.linalg.norm(x)
+    pose = np.eye(4)
+    pose[:3, :3] = np.column_stack([x, np.cross(z, x), z])
+    pose[:3, 3] = eye
+    return Camera(width, height, f, f, width / 2, height / 2, pose)
+
+
+def place(scans: int, parts: int, triangles: int, photo_mesh: bool = True) -> tuple[list, dict]:
+    """Element rows and preview bytes, the way the API serves them."""
+    rng = np.random.default_rng(7)
+    noise = cv2.GaussianBlur(rng.integers(0, 255, (2048, 2048, 3), np.uint8), (0, 0), 3)
+    noise = cv2.normalize(noise, None, 40, 230, cv2.NORM_MINMAX)
+    texture = cv2.imencode(".jpg", noise, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+    rows: list = []
+    blobs: dict = {}
+    room = boxes(rng)
+    area = sum(2 * (s[0] * s[1] + s[1] * s[2] + s[0] * s[2]) for _, s in room)
+    step = (2 * area / triangles) ** 0.5
+    for i in range(parts if photo_mesh else 1):
+        pieces, n = [], 0
+        for lo, size in room:
+            p, f = grid(lo, size, step)
+            pieces.append((p, f + n))
+            n += len(p)
+        points = np.concatenate([p for p, _ in pieces])
+        points = points + rng.normal(0, 0.008, points.shape)
+        faces = np.concatenate([f for _, f in pieces])
+        if not photo_mesh:
+            for j, chunk in enumerate(np.array_split(faces, 1400)):
+                ids, indices = np.unique(chunk.ravel(), return_inverse=True)
+                packet = Packet(
+                    "add", 0, tuple(points[ids].ravel()), anchor=j, indices=tuple(indices)
+                )
+                blobs[len(rows)] = packet.encode()
+                rows.append(
+                    {
+                        "id": f"chunk:{j}",
+                        "version": len(rows),
+                        "layer": "mesh",
+                        "class": "chunk",
+                        "pose": [0, 0, 0, 0, 0, 0, 1],
+                        "evidenceRefs": ["scan0"],
+                    }
+                )
+            break
+        blobs[len(rows)] = glb(points, faces, texture)
+        rows.append(
+            {
+                "id": f"real:{i}:lod0",
+                "version": len(rows),
+                "layer": "real",
+                "class": "mesh-lod",
+                "lod": 0,
+                "pose": [0, 0, 0, 0, 0, 0, 1],
+                "evidenceRefs": [f"scan{i}"],
+            }
+        )
+    photo = cv2.resize(noise, (1536, 2048))
+    jpeg = cv2.imencode(".jpg", photo, [cv2.IMWRITE_JPEG_QUALITY, 30])[1].tobytes()
+    for i in range(scans):
+        eye = np.array([rng.uniform(1, W - 1), rng.uniform(1.2, 1.7), rng.uniform(1, D - 1)])
+        c = look(eye, np.array([rng.uniform(0, W), 0.8, rng.uniform(0, D)]), 1536, 2048, 1500)
+        mm = np.full((192, 144), 2500, "<u2")
+        mm[::8, ::8] = 0  # Exercise full-size mesh hole filling for each selected scan.
+
+        data = struct.pack("<4sHH4f", b"T2KF", 144, 192, c.fx / c.width, c.fy / c.height, 0.5, 0.5)
+        blobs[len(rows)] = data + mm.tobytes() + jpeg
+        rows.append(
+            {
+                "id": f"photo:{i}",
+                "version": len(rows),
+                "layer": "photo",
+                "class": "keyframe",
+                "pose": c.to_pose7(),
+                "receivedMs": 1000 + i,
+                "evidenceRefs": [f"scan{i % max(1, parts)}"],
+            }
+        )
+    return rows, blobs
+
+
+def cameras(count: int) -> list[Frame]:
+    out = []
+    for i in range(count):
+        eye = np.array([0.3 if i % 2 else W - 0.3, 2.4, 0.3 + (D - 0.6) * (i // 2 % 2)])
+        c = look(eye, np.array([W / 2, 0.6, D / 2]), 1920, 1080, 1000)
+        rgb = np.random.default_rng(i).integers(0, 255, (1080, 1920, 3), np.uint8)
+        out.append(Frame(f"camera{i}", 2000, rgb, c, version=1))
+    return out
+
+
+class ReachedRemote(Exception):
+    pass
+
+
+async def main(args: argparse.Namespace) -> None:
+    native()  # The production image has already built the library.
+    rows, blobs = place(args.scans, args.parts, 46_000, not args.no_mesh)
+    live = cameras(args.live)
+    target = look(np.array([W / 2, 1.5, 1.0]), np.array([W / 2, 0.9, D - 2]), *TARGET, 800)
+    end = datetime.now(UTC) + timedelta(seconds=args.deadline)
+    engine = worldverse.WorldVerse("simulation", end)
+    client = MagicMock(spec=worker.Client)
+    client.get.return_value = rows
+    lens = {k: getattr(target, k) for k in ("width", "height", "fx", "fy", "cx", "cy")}
+    client.post.side_effect = [
+        {"camera": {**lens, "pose": target.to_pose7()}},
+        {"stage": "drawing", "deadline": end.isoformat(), "reservedUsd": 1},
+    ]
+    claim = {
+        "lease": "simulation",
+        "job": {"id": "simulation", "instant": 2000, "hiddenSensorId": None, "reservedUsd": 1},
+    }
+
+    async def read(version: int) -> bytes:
+        await asyncio.sleep(args.latency)
+        return blobs[version]
+
+    async def capture(instant: int, hidden: str | None) -> Evidence:
+        await asyncio.sleep(args.capture_wait)
+        return Evidence(live, [], None, frozenset())
+
+    async def estimate(rgb: np.ndarray, camera: Camera) -> tuple[np.ndarray, float]:
+        return np.full(rgb.shape[:2], 3, np.float32), 1.0
+
+    async def remote(*_args: object) -> None:
+        raise ReachedRemote
+
+    client.preview.side_effect = read
+    client.evidence.side_effect = capture
+    job = worker.Job(client, claim, estimate)
+    times: dict[str, dict[str, float]] = {}
+
+    def elapsed(start: tuple[float, float]) -> dict[str, float]:
+        return {
+            "cpu": round(time.process_time() - start[0], 3),
+            "wall": round(time.perf_counter() - start[1], 3),
+        }
+
+    @asynccontextmanager
+    async def timed(name: str) -> AsyncIterator[None]:
+        start = time.process_time(), time.perf_counter()
+        async with step("model" if name == "worldverse_cpu" else name):
+            yield
+        times[name] = elapsed(start)
+
+    start = time.process_time(), time.perf_counter()
+    with patch.object(worker, "step", timed), patch.object(build, "step", timed):
+        async with asyncio.timeout(min(args.deadline, 240)):
+            bundle, _, _ = await job.prepare(engine)
+    times["claim_to_drawing"] = elapsed(start)
+    with patch.object(worldverse, "_request", remote):
+        async with timed("worldverse_cpu"):
+            try:
+                await engine.draw(bundle)
+            except ReachedRemote:
+                pass
+    total = elapsed(start)
+    print(
+        json.dumps(
+            {
+                "live": args.live,
+                "scans": min(128, args.scans),
+                "triangles": len(bundle.mesh.triangles) if bundle.mesh else 0,
+                "photos": [(p.source, p.sensor_id, p.captured_at) for p in bundle.photos],
+                "peak_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024,
+                "seconds": times,
+                "total": total,
+            },
+        )
+    )
+    if args.cpu_limit and (total["cpu"] > args.cpu_limit or times["worldverse_cpu"]["cpu"] > 1):
+        raise SystemExit("CPU budget exceeded")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--live", type=int, default=3)
+    parser.add_argument("--scans", type=int, default=128)
+    parser.add_argument("--parts", type=int, default=7)
+    parser.add_argument("--latency", type=float, default=0.15)
+    parser.add_argument("--capture-wait", type=float, default=5)
+    parser.add_argument("--deadline", type=float, default=600)
+    parser.add_argument(
+        "--no-mesh", action="store_true", help="1400 TSDF chunks in place of photo GLBs"
+    )
+    parser.add_argument(
+        "--cpu-limit",
+        type=float,
+        help="fail above this total CPU time or 1 CPU second packaging WorldVerse",
+    )
+    asyncio.run(main(parser.parse_args()))

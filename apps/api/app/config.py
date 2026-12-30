@@ -122,6 +122,20 @@ class Settings(BaseSettings):
     # off, owner (the founder's places only, marked as a test version) or on for everyone.
     # Not on until its estimated positions are shown accurate on more than one real scan.
     browser_camera: Literal["off", "owner", "on"] = "off"
+    # Drawing is opt-in. List only models served by the live worker, comma separated.
+    draw_view: Literal["off", "owner"] = "off"
+    draw_models: tuple[Literal["atlas", "worldverse"], ...] = ()
+    draw_request_cap_cents: int = Field(default=0, ge=0)
+    draw_daily_cap_cents: int = Field(default=0, ge=0)
+    draw_timeout_seconds: int = Field(default=600, gt=0, le=86400)
+
+    @field_validator("draw_models", mode="before")
+    @classmethod
+    def draw_model_list(cls, value: object) -> object:
+        if isinstance(value, str):
+            return tuple(dict.fromkeys(v.strip() for v in value.split(",") if v.strip()))
+        return value
+
     # Lets a visitor scan before signing up (/scan, app/services/guest_scans.py), and how many
     # such scans may use the live GPU in 24 h: about $0.05 to $0.10 each (estimated).
     guest_scans: bool = False
@@ -398,6 +412,10 @@ class Settings(BaseSettings):
     # run, and two training runs (two GPUs billed, two videos on the 20 GB volume) never
     # share the machine. The worker reads the recipes at start-up to know which qualify.
     worker_cpu_only_slots: int = Field(default=0, ge=0, le=4)
+    # Slots on top of those that only claim the build of a scan (`photo-mesh`,
+    # `browser-mesh`), so two scans made close together do not wait for each other. Such a
+    # build runs on Modal and brings back a few hundred MB, unlike a training run.
+    worker_scan_slots: int = Field(default=0, ge=0, le=4)
     # An idle worker polls every `worker_idle_s` for this long, then backs off -- doubling
     # a period at a time -- to `worker_idle_max_s`. A queue checked every 2 s forever is a
     # database that never scales to zero.
@@ -438,6 +456,8 @@ class Settings(BaseSettings):
     # The Modal environment it is deployed in; None is the workspace's default. A test
     # copy uses its own (e.g. `staging`), never production's.
     build_modal_environment: str | None = None
+    # Check new automatic re-alignment links against observed surface appearance.
+    place_check: bool = True
     # Write finished models to object storage instead of their database row
     # (app/services/blob_store.py). Code older than migration 0059 cannot read such a
     # model, so turn it on only once a release that has it is staying.
