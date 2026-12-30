@@ -3,7 +3,7 @@
 Prints numbers only: the Actions log is public. Busy and steal are percent of one core;
 balance is the CPU credit left and throttle the time it was held back, as Fly reports them.
 
-Run: FLY_API_TOKEN=... python3 scripts/server_load.py twin-api 12
+Run: FLY_API_TOKEN=... python3 scripts/server_load.py twin-api 12 [seconds between points]
 """
 
 from __future__ import annotations
@@ -19,17 +19,17 @@ from datetime import UTC, datetime
 from typing import Any
 
 QUERIES = {
-    "busy": 'sum by (instance)(rate(fly_instance_cpu{{app="{app}",mode!~"idle|iowait|steal"}}[5m]))',
-    "steal": 'sum by (instance)(rate(fly_instance_cpu{{app="{app}",mode="steal"}}[5m]))',
+    "busy": 'sum by (instance)(rate(fly_instance_cpu{{app="{app}",mode!~"idle|iowait|steal"}}[{window}]))',
+    "steal": 'sum by (instance)(rate(fly_instance_cpu{{app="{app}",mode="steal"}}[{window}]))',
     "baseline": 'max by (instance)(fly_instance_cpu_baseline{{app="{app}"}})',
     "balance": 'max by (instance)(fly_instance_cpu_balance{{app="{app}"}})',
-    "throttle": 'sum by (instance)(rate(fly_instance_cpu_throttle{{app="{app}"}}[5m]))',
+    "throttle": 'sum by (instance)(rate(fly_instance_cpu_throttle{{app="{app}"}}[{window}]))',
     "load5": 'max by (instance)(fly_instance_load_average{{app="{app}",minutes="5"}})',
-    "answers/min": '60*sum(rate(fly_app_http_responses_count{{app="{app}"}}[5m]))',
+    "answers/min": '60*sum(rate(fly_app_http_responses_count{{app="{app}"}}[{window}]))',
     "p50 s": "histogram_quantile(0.5,sum by (le)"
-    '(rate(fly_app_http_response_time_seconds_bucket{{app="{app}"}}[5m])))',
+    '(rate(fly_app_http_response_time_seconds_bucket{{app="{app}"}}[{window}])))',
     "p95 s": "histogram_quantile(0.95,sum by (le)"
-    '(rate(fly_app_http_response_time_seconds_bucket{{app="{app}"}}[5m])))',
+    '(rate(fly_app_http_response_time_seconds_bucket{{app="{app}"}}[{window}])))',
 }
 
 
@@ -45,12 +45,12 @@ def ask(query: str, start: float, end: float, step: int) -> list[dict[str, Any]]
         return json.load(reply)["data"]["result"]
 
 
-def main(app: str, hours: float) -> None:
-    end, step = time.time(), 600
+def main(app: str, hours: float, step: int = 600) -> None:
+    end = time.time()
     machines: dict[str, int] = {}
     for name, query in QUERIES.items():
         try:
-            series = ask(query.format(app=app), end - hours * 3600, end, step)
+            series = ask(query.format(app=app, window=f"{max(120, step // 2)}s"), end - hours * 3600, end, step)
         except urllib.error.HTTPError as error:
             print(f"{name}: HTTP {error.code}")
             continue
@@ -66,4 +66,4 @@ def main(app: str, hours: float) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], float(sys.argv[2]))
+    main(sys.argv[1], float(sys.argv[2]), *map(int, sys.argv[3:]))
