@@ -35,7 +35,7 @@ export function ViewSwitch({
       aria-pressed={!simulator}
       onClick={simulator ? toggle : () => show("timeline")}
     >
-      {live && <i className="live-dot" />}
+      {live && <i className="live-dot pulse" />}
       {label}
     </button>
   );

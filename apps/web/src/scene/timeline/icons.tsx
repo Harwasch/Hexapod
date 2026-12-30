@@ -6,9 +6,7 @@ import {
   Minus,
   PawPrint,
   Plus,
-  Smartphone,
   User,
-  Video,
 } from "lucide-react";
 import type { Mark } from "./marks";
 
@@ -22,10 +20,7 @@ const MARKS = {
   alert: Bell,
   other: Circle,
 };
-export function MarkIcon({ icon }: { icon: Mark["icon"] }) {
+export function MarkIcon({ icon, size }: { icon: Mark["icon"]; size?: number }) {
   const Icon = MARKS[icon];
-  return <Icon />;
-}
-export function DeviceIcon({ phone, tint }: { phone: boolean; tint: string }) {
-  return phone ? <Smartphone color={`var(${tint})`} /> : <Video color={`var(${tint})`} />;
+  return <Icon size={size} />;
 }

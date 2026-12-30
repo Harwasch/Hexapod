@@ -132,7 +132,10 @@ for (const [width, height] of [
     await page.goto("/scene.html#" + state.scene.id);
     await button("Place menu").click();
     await expect(button("Improve")).toBeVisible();
-    await expect(button("Reset camera")).toBeVisible();
+    await expect(button("Reset camera")).toHaveCount(0);
+    await expect(page.getByRole("switch", { name: "Keep improving" })).toHaveCount(0);
+    await button("Improve").click();
+    await expect(page.getByRole("switch", { name: "Keep improving" })).toBeVisible();
     await expect(page.getByRole("switch", { name: "Walls" })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.locator(".scan-status")).toBeVisible();

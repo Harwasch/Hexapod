@@ -10,7 +10,7 @@ import { inOrder } from "./deltas";
 import { stage } from "./stage";
 import { previewCache } from "./previews";
 import { upright, type Rotation } from "./orientation";
-import { expandRoster, isCamera, receiving } from "./devices";
+import { expandRoster, isCamera, isVideoSource, receiving } from "./devices";
 import { trash } from "./trash";
 import { meshBundle, isManifest, LOD_FALLBACK_MS, type LodManifest } from "./lod";
 import { takeLod } from "./prefetch";
@@ -571,7 +571,7 @@ export function join(
       if (retired.has(person.identity.slice(7))) return;
       const s = sensor(person.identity.slice(7));
       s.dataBytes += bytes.length;
-      if (!isCamera(s.kind) && !s.bridge) s.lastSeen = received;
+      if (!isVideoSource(s.kind) && !s.bridge) s.lastSeen = received;
       if (topic === "frame") {
         const { ms } = JSON.parse(decoder.decode(bytes)) as { ms: number };
         if (!Number.isFinite(ms) || ms <= (s.captureMs ?? 0)) return;
@@ -688,7 +688,7 @@ export function join(
       if (receiving(s, s.lastDecoded)) s.lastSeen = s.lastDecoded;
     }
     s.framesDecoded = decoded;
-    if (!isCamera(s.kind) && !s.bridge && bytes > s.videoBytes) s.lastSeen = Date.now();
+    if (!isVideoSource(s.kind) && !s.bridge && bytes > s.videoBytes) s.lastSeen = Date.now();
     s.videoBytes = bytes;
     const total = bytes + s.dataBytes;
     if (before && time > before.time)

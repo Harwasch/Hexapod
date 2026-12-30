@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { isCamera } from "../devices";
+import { isVideoSource } from "../devices";
 import type { Activity } from "../progress";
 import type { Sensor } from "../room";
 import { merge, PAUSE_MS, type Span } from "./axis";
@@ -13,7 +13,7 @@ export function useSeen(sensors: Sensor[], activity: Activity | null) {
   const [here, setHere] = useState<ReadonlyMap<string, Span[]>>(new Map());
   const on = useRef<string[]>([]);
   useEffect(() => {
-    on.current = sensors.filter((s) => s.fresh && isCamera(s.kind)).map((s) => s.id);
+    on.current = sensors.filter((s) => s.fresh && isVideoSource(s.kind)).map((s) => s.id);
   });
   useEffect(() => {
     const timer = setInterval(() => {

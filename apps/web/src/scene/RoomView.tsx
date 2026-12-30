@@ -4,7 +4,7 @@ import { join, type Sensor } from "./room";
 import type { LayerName } from "./stage";
 import type { Snapshot } from "./store";
 import { Timeline } from "./timeline/Timeline";
-import { tints } from "./timeline/lanes";
+import { tints } from "./timeline/recordings";
 import { isBrowserSession, type Failure } from "./api";
 import { devices } from "./devices";
 import { trash, UNDO_KEY } from "./trash";
@@ -129,7 +129,22 @@ export default function RoomView({
   const past = history ? session?.state.store.getState().review?.sensors : null;
   const groups = useMemo(() => devices(model.sensors), [model.sensors]);
   const colours = tints(groups);
-  const count = past ? devices(past).length : groups.length;
+  const [replays, setReplays] = useState<Set<string>>(() => new Set());
+  const reportReplay = useCallback((id: string, present: boolean) => {
+    setReplays((before) => {
+      const next = new Set(before);
+      if (present) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+  const count = history
+    ? groups.filter(
+        ({ primary, members }) =>
+          replays.has(primary.id) &&
+          (!past || members.some((m) => past.some((p) => p.id === m.id))),
+      ).length
+    : groups.length;
   const arriving = model.sensors.some((s) => s.fresh);
   const recording = !!model.scene.scanId && !model.scene.stoppedAt;
   const empty = !model.sensors.length && !model.scene.version;
@@ -231,9 +246,10 @@ export default function RoomView({
           close={close}
           onDelete={() => setDeleting(true)}
         >
-          {session && !history && model.scene.scanId && (
+          {session && !history && (
             <AfterStop
               key={model.scene.scanId}
+              keep={improvement.control}
               scene={model.scene.id}
               scan={model.scene.scanId}
               progress={progress}
@@ -260,17 +276,19 @@ export default function RoomView({
             Walls
             <span />
           </button>
-          <button
-            className="reset"
-            aria-label="Reset camera"
-            onClick={() => {
-              close();
-              reset();
-            }}
-          >
-            <Focus />
-            Centre
-          </button>
+          {moved && (
+            <button
+              className="reset"
+              aria-label="Reset camera"
+              onClick={() => {
+                close();
+                reset();
+              }}
+            >
+              <Focus />
+              Centre
+            </button>
+          )}
           {simulator && owner && (
             <button className="model-open" onClick={() => open("model")}>
               <Box />
@@ -292,7 +310,6 @@ export default function RoomView({
             <Layers />
             Scenes
           </button>
-          {!history && improvement.control}
         </RoomMenu>
       </header>
       <main className="room-stage">
@@ -381,6 +398,7 @@ export default function RoomView({
                 sensor={s}
                 members={members}
                 cursor={cursor}
+                reportReplay={reportReplay}
                 spots={!simulator && !panel}
                 dismiss={close}
                 enlarge={() => open({ camera: s.id })}

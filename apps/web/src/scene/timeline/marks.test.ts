@@ -1,7 +1,9 @@
 import { expect, test } from "vitest";
 import type { Event } from "../store";
+import { histogram, neighbours, zoom, ticks, project } from "./scale";
+import { rowsOf } from "./rows";
 import { tidy } from "./alerts";
-import { inRow, mark, place, rowsOf, type Mark } from "./marks";
+import { mark, type Mark } from "./marks";
 
 const event = (kind: string, payload: Record<string, unknown> = {}): Event => ({
   id: kind,
@@ -13,7 +15,7 @@ const event = (kind: string, payload: Record<string, unknown> = {}): Event => ({
   sensorId: null,
   revises: null,
 });
-const at = (id: string, x: number) => ({ mark: { id } as Mark, x });
+const at = (id: string, x: number) => ({ id, t: x }) as Mark;
 
 test("a mark says what happened in words, and which camera saw it", () => {
   expect(mark(event("changed", { label: "Camera view", evidenceRefs: ["cam:17"] }))).toMatchObject({
@@ -33,22 +35,32 @@ test("a phone finding its place again is not an event for people", () => {
   expect(mark(event("relocalized"))).toBeNull();
 });
 
-test("marks apart stand alone; close ones form one stack with visible edges", () => {
-  const { placed, fan } = place([at("a", 10), at("b", 200), at("c", 205)], 20, 400, "");
-  expect(placed.map((p) => p.stack)).toEqual(["", "b+2", "b+2"]);
-  expect(placed[2]!.x - placed[1]!.x).toBeGreaterThanOrEqual(5);
-  expect(fan).toBeNull();
+const year = { start: 0, end: 365 * 86400000 };
+test("a single event counts once, close events share a bin and gaps stay empty", () => {
+  const view = { start: 0, end: 400 };
+  const bins = histogram([at("a", 10), at("b", 200), at("c", 202), at("end", 400)], view, 400);
+  expect(bins.filter(Boolean)).toEqual([1, 2, 1]);
+  expect(bins[20]).toBe(0);
+  expect(
+    histogram([at("a", 10), at("b", 200), at("c", 202)], { start: 199, end: 203 }, 400).filter(
+      Boolean,
+    ),
+  ).toEqual([1, 1]);
 });
-
-test("a big stack shows four, and opened it shows every one inside the line", () => {
-  const marks = Array.from({ length: 12 }, (_, i) => at(String(i), 390 + i / 4));
-  const closed = place(marks, 20, 400, "");
-  expect(closed.placed.filter((p) => !p.buried)).toHaveLength(4);
-  const { placed, fan } = place(marks, 20, 400, closed.placed[0]!.stack);
-  expect(placed.every((p) => p.fanned && !p.buried)).toBe(true);
-  expect(Math.max(...placed.map((p) => p.x))).toBeLessThanOrEqual(405);
-  expect(placed[1]!.x - placed[0]!.x).toBeGreaterThanOrEqual(24);
-  expect(fan).not.toBeNull();
+test("all twelve overlapping events can be picked, nearest first, at the edge", () => {
+  const events = Array.from({ length: 12 }, (_, i) => at(String(i), 390 + i / 4));
+  const found = neighbours(events, { start: 0, end: 400 }, 400, 393, 10);
+  expect(found).toHaveLength(12);
+  expect(found[0]).toBe(events.at(-1));
+  expect(neighbours(events, { start: 0, end: 400 }, 400, 350, 10)).toHaveLength(0);
+});
+test("year to second holds the pointer and adapts the ticks", () => {
+  const view = zoom(year, year, 1e-9, 0.4);
+  expect(view.end - view.start).toBe(1000);
+  expect(project(view, year.end * 0.4)).toBeCloseTo(0.4);
+  expect(zoom(year, view, year.end, 1)).toEqual(year);
+  expect(ticks(year, 960).length).toBeGreaterThan(3);
+  expect(ticks(view, 320)[0]?.label).toMatch(/\d+:\d+:\d+/);
 });
 
 test("a hit of an alert says it in the owner's words, on that alert's row", () => {
@@ -57,20 +69,15 @@ test("a hit of an alert says it in the owner's words, on that alert's row", () =
   expect(mark(event("alert"))).toBeNull();
 });
 
-test("up to three alerts have their own rows, more share one", () => {
-  const alerts = ["a", "b", "c", "d"].map((id) => ({ id, text: "Alert " + id }));
-  const hits = alerts.map(({ id }) => mark(event("alert", { alertId: id, label: id }))!);
+test("one or many alerts share Alerts and can still be filtered by id", () => {
+  const hits = ["a", "b", "c", "d"].map((id) => mark(event("alert", { alertId: id, label: id }))!);
   const change = mark(event("changed"))!;
-  expect(rowsOf([change, ...hits.slice(1)], alerts).map((r) => r.name)).toEqual([
-    "Alert b",
-    "Alert c",
-    "Alert d",
-    "Changes",
-  ]);
-  const [all] = rowsOf(hits, alerts);
-  expect(all).toMatchObject({ id: "alerts", name: "Alerts" });
-  expect(hits.every((h) => inRow(h, "alerts"))).toBe(true);
-  expect(inRow(change, "alerts")).toBe(false);
+  for (const count of [1, 3, 4]) {
+    const rows = rowsOf([], [change, ...hits.slice(0, count)], true);
+    expect(rows.map((r) => r.name)).toEqual(["Activity", "Scans", "People", "Changes", "Alerts"]);
+    expect(rows.at(-1)?.events).toEqual(hits.slice(0, count));
+    expect(rows.at(-1)?.events.filter((m) => m.row !== "alert:a")).toHaveLength(count - 1);
+  }
 });
 
 test("an alert is kept as what happens, however it was asked for", () => {

@@ -1,70 +1,3 @@
-/* Keep the clock and the stage alive while panels trade the available space. */
-.line {
-  display: block;
-  position: absolute;
-  inset: auto 0 0;
-  z-index: 9;
-}
-.line-dock {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  min-height: 55px;
-  padding: 0 calc(var(--edge) + 217px) 0 18px;
-  border-top: 1px solid var(--line);
-  background: var(--ground);
-  user-select: none;
-  -webkit-user-select: none;
-  -webkit-touch-callout: none;
-}
-.line-dock[data-open="true"] {
-  padding: 46px var(--edge) 14px;
-  box-shadow: 0 -12px 36px var(--shade);
-}
-.line button {
-  justify-content: center;
-  white-space: nowrap;
-}
-.line .play {
-  color: var(--ink);
-}
-.line .play svg {
-  width: 16px;
-  height: 16px;
-  fill: currentColor;
-}
-.line-grip {
-  position: absolute;
-  z-index: 6;
-  top: -44px;
-  left: 50%;
-  width: 72px;
-  height: 44px;
-  margin-left: -36px;
-  padding: 0;
-}
-.line-dock[data-open="true"] .line-grip {
-  top: 0;
-}
-.line-grip[aria-expanded="true"]::after,
-.line-grip:focus-visible::after,
-.line-grip:hover::after {
-  content: "";
-  width: 38px;
-  height: 3px;
-  border-radius: var(--radius);
-  background: var(--mute);
-}
-.line-grip:hover {
-  background: transparent;
-}
-#root .track {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-  touch-action: none;
-  cursor: pointer;
-}
 /* The slider is for keys and screen readers; the line is drawn and dragged itself. */
 #root .track input {
   position: absolute;
@@ -80,122 +13,6 @@
   outline-offset: -2px;
   border-radius: var(--radius);
 }
-#root .track > canvas {
-  position: absolute;
-  top: 0;
-  left: -22px;
-  width: calc(100% + 44px);
-  height: 100%;
-  pointer-events: none;
-}
-#root .line-name {
-  position: absolute;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  height: 16px;
-  margin-top: -8px;
-  color: var(--mute);
-  font-size: var(--type-small);
-  font-weight: 500;
-  white-space: nowrap;
-  pointer-events: none;
-}
-#root .line-name svg {
-  width: 14px;
-  height: 14px;
-}
-
-#root .knob {
-  position: absolute;
-  z-index: 4;
-  width: 44px;
-  height: 44px;
-  margin: -22px 0 0 -22px;
-  padding: 0;
-  cursor: grab;
-  background: none;
-}
-.line-dock[data-open="true"] .knob::after {
-  content: "";
-  width: 14px;
-  height: 14px;
-  border-radius: var(--round);
-  background: var(--ink);
-}
-.line-dock[data-open="true"] .knob.live::after {
-  background: var(--live);
-}
-#root .mark {
-  position: absolute;
-  z-index: 3;
-  padding: 0;
-  border-radius: var(--round);
-  background: var(--line);
-  color: var(--ink);
-  box-shadow: 0 0 0 2px var(--raised);
-  transform: translate(-50%, -50%);
-}
-#root .mark svg {
-  width: 13px;
-  height: 13px;
-  stroke-width: 2.4;
-}
-#root .mark.people {
-  background: var(--ink);
-  color: var(--ground);
-}
-#root .mark.alerts {
-  background: var(--ink);
-  color: var(--ground);
-}
-#root .mark[data-later] {
-  background: var(--line);
-  color: var(--mute);
-}
-#root .mark.people[data-later] {
-  background: var(--mute);
-  color: var(--ground);
-}
-#root .mark.alerts[data-later] {
-  background: var(--mute);
-  color: var(--ground);
-}
-#root .mark:is([data-on], :hover, :focus-visible) {
-  z-index: 5;
-  background: var(--line);
-  color: var(--ink);
-  box-shadow: 0 0 0 2px var(--ink);
-}
-#root .mark.people:is([data-on], :hover, :focus-visible) {
-  background: var(--ink);
-  color: var(--ground);
-}
-#root .mark.alerts:is([data-on], :hover, :focus-visible) {
-  background: var(--ink);
-  color: var(--ground);
-}
-#root .mark[data-fanned] {
-  z-index: 4;
-  transition: left 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.1);
-}
-#root .mark[data-fanned]::after {
-  content: "";
-  position: absolute;
-  inset: -9px -2px;
-}
-#root .fan {
-  position: absolute;
-  z-index: 3;
-  height: 32px;
-  margin-top: -16px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--line);
-  box-shadow: 0 3px 16px var(--shade);
-  transform: translateX(-50%);
-}
-
 #root .above {
   position: absolute;
   z-index: 8;
@@ -233,89 +50,11 @@
   color: var(--mute);
   font-size: var(--type-small);
 }
-#root .line-when {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 44px;
-  max-width: calc(100vw - 50px);
-  padding: 0 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--round);
-  background: var(--glass);
-  color: var(--ink);
-  font-size: var(--type-body);
-  font-weight: 600;
-  white-space: nowrap;
-}
-#root .line-when strong {
-  padding: 0;
-  background: none;
-  font-size: var(--type-body);
-}
-#root .line-when strong + time {
-  color: var(--mute);
-  font-weight: 500;
-}
-#root .scan-options {
-  position: relative;
-  margin-right: -14px;
-}
-#root .scan-options > button {
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  border-radius: var(--round);
-  background: none;
-}
-
-.line-side {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.line-side:empty {
-  display: none;
-}
-.line-side .now {
-  color: var(--ink);
-  padding: 0 12px;
-  background: var(--raised);
-}
-#root .line-show > button {
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  background: var(--line);
-}
-#root .line-show > button[aria-expanded="true"] {
-  background: var(--line);
-  color: var(--ink);
-}
-#root .line-show > button {
-  position: relative;
-}
-#root .line-show > button i {
-  position: absolute;
-  top: -7px;
-  right: -7px;
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: var(--round);
-  background: var(--ink);
-  color: var(--ground);
-}
-#root .line-show > button i svg {
-  width: 13px;
-  height: 13px;
-}
 #root .line-menu {
   position: absolute;
-  bottom: calc(100% + 10px);
+  bottom: 52px;
   z-index: 9;
-  min-width: max-content;
+  max-width: calc(100vw - 24px);
   padding: 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
@@ -323,11 +62,11 @@
   box-shadow: 0 12px 36px var(--shade);
 }
 #root .scan-options .line-menu {
-  right: -4px;
+  right: 0;
 }
 #root .line-show .line-menu {
-  right: 24px;
-  width: min(300px, calc(100% - 24px));
+  left: 24px;
+  width: min(360px, calc(100vw - 24px));
   max-height: 60vh;
   overflow-y: auto;
   scrollbar-width: thin;
@@ -490,119 +229,488 @@
 #root .line-menu input {
   font-size: var(--type-label);
 }
-#root .line-when {
-  max-width: calc(100vw - 16px);
-  height: 44px;
-}
-#root .line-when strong {
+.line {
   display: block;
-  text-overflow: ellipsis;
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 9;
+  --row: 24px;
+  --labels: 76px;
+  font-size: var(--type-small);
+  font-variant-numeric: tabular-nums;
+}
+.line-dock {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 55px;
+  padding: 0 calc(var(--edge) + 217px) 0 18px;
+  background: var(--ground);
+  border-top: 1px solid var(--line);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.line button {
+  justify-content: center;
+  white-space: nowrap;
+  position: relative;
+}
+.line .play {
+  color: var(--ink);
+  padding: 0;
+}
+.line .play svg {
+  fill: currentColor;
+}
+.line .line-grip {
+  position: absolute;
+  top: -44px;
+  left: calc(50% - 36px);
+  width: 72px;
+  height: 44px;
+  touch-action: none;
+  z-index: 2;
+  background: none;
+}
+.line-grip:focus-visible::after,
+.line-grip:hover::after,
+.line-grip[aria-expanded="true"]::after {
+  content: "";
+  width: 38px;
+  height: 3px;
+  border-radius: var(--round);
+  background: var(--mute);
+}
+.history {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: start;
+}
+.rail {
+  flex: 1;
+  position: relative;
+  min-width: 0;
+}
+.track {
+  position: relative;
+  cursor: crosshair;
+  touch-action: none;
+  min-height: 48px;
+}
+.track :is(.trace, .ruler),
+.overview svg {
+  display: block;
+  width: 100%;
+  stroke-width: 1;
+  height: var(--row);
   overflow: hidden;
 }
-#root .mark {
-  min-width: 0;
-  min-height: 0;
+.track .trace {
+  box-shadow: inset 0 1px color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--mute);
 }
-#root .mark::before {
+.trace[data-row="scans"] {
+  color: var(--ink);
+}
+.trace[data-row="activity"] {
+  color: color-mix(in srgb, var(--mute), var(--ink) 22%);
+}
+.trace[data-row="people"] {
+  color: var(--camera-3);
+}
+.trace[data-row="alerts"] {
+  color: var(--phone-2);
+}
+.trace svg {
+  width: 12px;
+  height: 12px;
+}
+.track .ruler {
+  height: 29px;
+  color: var(--mute);
+}
+.ruler .under-clock {
+  display: none;
+}
+.ruler text {
+  font: 500 var(--type-small) var(--font);
+  fill: currentColor;
+  font-variant-numeric: tabular-nums;
+}
+.line[data-open="false"] .trace {
+  position: absolute;
+  bottom: 0;
+  height: 26px;
+  box-shadow: none;
+}
+.line[data-open="false"] .trace[data-row="scans"] {
+  height: 14px;
+  bottom: 15px;
+}
+.track .selection {
+  position: absolute;
+  inset-block: 0;
+  background: var(--veil);
+  pointer-events: none;
+}
+.line .knob {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  transform: translateX(-50%);
+  padding: 0;
+  background: none;
+  cursor: ew-resize;
+  touch-action: none;
+  color: var(--ink);
+}
+.line .knob.live {
+  color: var(--live);
+}
+.knob::before,
+.knob::after {
   content: "";
   position: absolute;
-  width: 44px;
-  height: 44px;
-  border-radius: var(--round);
-  top: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: currentColor;
   left: 50%;
-  transform: translate(-50%, -50%);
+}
+.knob::after {
+  width: 7px;
+  height: 2px;
+  left: calc(50% - 3px);
+}
+.row-labels {
+  padding-top: 29px;
+  width: var(--labels);
+  flex: none;
+}
+.line-name {
+  height: var(--row);
+  display: block;
+  line-height: var(--row);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-right: 6px;
+}
+.limits {
+  display: none;
+}
+.readout {
+  position: absolute;
+  top: 0;
+  pointer-events: none;
+}
+.readout button {
+  pointer-events: auto;
+  color: var(--ink);
+  padding: 0 6px;
+}
+.line-when {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: pre;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 21px;
+}
+.line-when time {
+  min-width: max-content;
+}
+.line-when strong {
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  max-width: 260px;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.line-when .scan-options {
+  position: absolute;
+  top: -44px;
+  right: 0;
+}
+.line .scan-options > button {
+  background: var(--raised);
+  padding: 0;
+}
+.line .scan-options .line-menu {
+  pointer-events: auto;
+  min-width: max-content;
+}
+.line .overview {
+  display: flex;
+  align-items: center;
+  height: 44px;
+  cursor: grab;
+  touch-action: none;
+  margin-bottom: -12px;
+}
+.overview svg {
+  height: 4px;
+}
+.line-side,
+.line-show {
+  display: contents;
+}
+.line-side .now {
+  color: var(--ink);
+  background: var(--raised);
+  padding: 0 12px;
+}
+.line-show > button {
+  font-size: var(--type-small);
+}
+.line-show > .fit {
+  margin-left: auto;
+}
+.line-show > .time-more {
+  display: none;
+}
+.line-show > button i {
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: 20px;
+  height: 20px;
+  background: var(--ink);
+  color: var(--ground);
+}
+.line-show > button i svg {
+  width: 14px;
+  height: 14px;
+}
+#root .line-show .line-menu,
+#root .event-choice {
+  bottom: 56px;
+  max-height: min(60dvh, calc(100dvh - 80px));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#root .event-choice {
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(350px, 94vw);
+}
+.row-choice {
+  display: flex;
+  align-items: center;
+}
+#root .row-choice button:not([role="switch"]) {
+  width: 44px;
+  justify-content: center;
+}
+#root .row-choice button[role="switch"] {
+  min-width: 0;
 }
 .line[data-past="true"][data-open="false"] .line-dock {
   padding-right: calc(var(--edge) + 112px);
 }
-.line[data-open="true"] .track {
-  margin-inline: 12px;
+.line-dock[data-open="true"] {
+  flex-wrap: wrap;
+  padding: 0 18px 6px;
+  gap: 4px;
+  animation: reveal 0.22s ease-out;
 }
-.line[data-open="true"] .play {
-  order: 2;
-}
-.line[data-open="true"] .line-side {
-  order: 3;
-}
-.room[data-panel="timeline"] .line-dock {
-  max-height: calc(100dvh - var(--top) - 60px);
-}
-.room[data-panel="timeline"] .line-dock[data-scroll] {
+.line[data-open="true"] .history {
+  flex: 0 0 100%;
+  order: -1;
+  max-height: calc(100dvh - var(--top) - 130px);
   overflow: auto;
   scrollbar-width: thin;
 }
+.line[data-open="true"] .line-grip {
+  top: 0;
+  left: 14px;
+  width: 60px;
+  padding: 0;
+}
+.line[data-open="true"] .now {
+  order: 2;
+  margin-right: calc(96px + var(--edge));
+}
+.line[data-open="true"] .time-rows {
+  order: 0;
+}
+.line[data-open="true"] .scan-options {
+  position: fixed;
+  right: calc(50% - 22px);
+  top: auto;
+  bottom: 5px;
+  z-index: 4;
+}
+.line[data-open="true"] .scan-options > button {
+  background: transparent;
+}
+.line[data-open="true"] .line-when strong {
+  position: fixed;
+  right: calc(50% + 28px);
+  bottom: 14px;
+  max-width: 22vw;
+  background: none;
+  white-space: nowrap;
+}
+.line[data-open="true"] .line-card {
+  position: fixed;
+  left: 50% !important;
+  bottom: calc(var(--lift) + 62px) !important;
+}
+.line[data-open="true"] .line-menu {
+  white-space: normal;
+}
 @media (max-width: 700px), (max-height: 500px) and (max-width: 950px) {
-  .room:not([data-panel="timeline"]):is(
-      [data-panel="cameras"],
-      [data-panel="camera"],
-      [data-panel="model"]
-    )
-    .line-dock {
+  .line {
+    --labels: 68px;
+  }
+  .ruler .under-clock {
+    display: block;
+  }
+  .room:is([data-panel="cameras"], [data-panel="camera"], [data-panel="model"]) .line-dock {
     display: none;
   }
   .line[data-open="false"] {
     bottom: calc(var(--bottom) + 92px);
-    left: var(--edge);
-    right: var(--edge);
+    inset-inline: var(--edge);
   }
-  .line[data-open="false"] .line-dock,
-  .line[data-past="true"][data-open="false"] .line-dock {
+  .line[data-open="false"] .line-dock {
     min-height: 44px;
     padding: 0;
     gap: 0;
     background: none;
     border: none;
   }
-  .line[data-open="false"] .play {
+  .line[data-open="false"] .play,
+  .line[data-open="false"] .ruler,
+  .line[data-open="false"][data-past="false"] .readout {
     display: none;
   }
-  .line[data-open="false"] .line-side {
+  .line[data-open="false"] .now {
     position: absolute;
     top: calc(100% + 36px);
     left: 50%;
     transform: translateX(-50%);
   }
+  .line[data-open="false"] .track {
+    border-bottom: 1px solid var(--veil);
+  }
+  .limits {
+    display: flex;
+    justify-content: space-between;
+    padding-right: 10px;
+    color: var(--mute);
+  }
+  .line[data-open="false"][data-past="true"] .limits {
+    visibility: hidden;
+  }
+  .line[data-open="false"] .knob::before {
+    top: 8px;
+  }
+  .line[data-open="false"] .knob::after {
+    top: 8px;
+  }
   .line[data-open="true"] .line-dock {
+    position: relative;
     display: grid;
     grid-template-columns: 1fr 1fr 1fr;
-    padding: 54px 14px var(--bottom);
-    gap: 12px 0;
-    align-content: start;
+    padding: 64px 14px var(--bottom);
+    gap: 10px 0;
   }
-  .line[data-open="true"] .track {
+  .line[data-open="true"] .history {
     grid-column: 1/-1;
-    width: 100%;
-    margin: 0;
+    max-height: calc(100dvh - var(--top) - 215px);
+  }
+  .line[data-open="true"] .line-grip {
+    top: -5px;
+    left: calc(50% - 36px);
+    width: 72px;
   }
   .line[data-open="true"] .play {
     grid-column: 2;
+    grid-row: 2;
     justify-self: center;
-    grid-row: 2;
   }
-  .line[data-open="true"] .line-side {
-    display: contents;
-  }
-  .line-side .now {
-    grid-row: 2;
+  .line[data-open="true"] .now {
     grid-column: 1;
-    justify-self: start;
-  }
-  .line-show {
     grid-row: 2;
+    justify-self: start;
+    margin: 0;
+    background: none;
+    padding: 0 8px;
+  }
+  .line-show > button:not(.time-more) {
+    display: none;
+  }
+  .line-show > .time-more {
+    display: flex;
     grid-column: 3;
+    grid-row: 2;
     justify-self: end;
   }
   #root .line-show .line-menu {
-    bottom: 64px;
     right: 12px;
-    max-height: min(60dvh, 100% - 76px);
+    left: auto;
+    bottom: calc(48px + var(--bottom));
   }
-  .line[data-open="true"][data-past="true"] .line-dock {
-    padding-top: 98px;
+  .line[data-open="true"] .rail {
+    position: static;
+  }
+  .line[data-open="true"] .readout {
+    left: 14px !important;
+    top: 25px;
+    right: 14px;
+  }
+  .line[data-open="true"] .line-when {
+    height: 36px;
+    font-size: var(--type-label);
+  }
+  .line[data-open="true"] .line-when strong {
+    position: static;
+    margin-left: auto;
+    max-width: none;
+    font-size: var(--type-small);
+    padding: 0;
+    font-weight: 500;
+  }
+  .line[data-open="true"] .scan-options {
+    position: relative;
+    right: auto;
+    bottom: auto;
+    margin-left: auto;
+  }
+  .line[data-open="true"] .scan-options .line-menu {
+    position: fixed;
+    right: 12px;
+    bottom: calc(var(--bottom) + 52px);
+  }
+  .line[data-open="true"] .overview {
+    margin: 0;
+    height: 44px;
+  }
+  .line[data-open="true"] .line-card {
+    display: none;
+  }
+  .line[data-open="false"] .scan-options .line-menu {
+    position: fixed;
+    right: 12px;
+    bottom: calc(148px + var(--bottom));
+  }
+}
+@media (max-height: 680px) {
+  .line {
+    --row: 19px;
   }
 }
 @media (max-height: 500px) and (max-width: 950px) {
+  .line {
+    --row: 17px;
+  }
   .line[data-open="false"] {
     left: 46%;
     bottom: calc(92px + max(38px, env(safe-area-inset-bottom)));
@@ -612,5 +720,10 @@
   }
   .line[data-open="true"] .line-dock {
     padding-bottom: 4px;
+    gap: 0;
+    padding-top: 60px;
+  }
+  .line[data-open="true"] .history {
+    max-height: calc(100dvh - 174px);
   }
 }

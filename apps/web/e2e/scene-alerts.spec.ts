@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { shot } from "./clarityFixture";
+import { timeMenu } from "./timelineAxis";
 import { days } from "./lineFixture";
 
 // Alerts in the owner's own words, on the line under a place (Dec 28 2026).
@@ -13,8 +14,7 @@ test.afterEach(() => expect(errors).toEqual([]));
 
 const menu = (page: Page) => page.getByRole("group", { name: "What the line shows" });
 const news = (page: Page) => page.locator(".line-news");
-const hits = (page: Page) => page.getByRole("button", { name: "Jump to Back door opened" });
-
+const hits = (page: Page) => page.locator(".trace[data-row=alerts] > g");
 async function open(
   page: Page,
   width: number,
@@ -29,8 +29,7 @@ async function open(
   await page.getByRole("button", { name: "Expand timeline" }).click();
   return made;
 }
-const show = (page: Page) =>
-  page.getByRole("button", { name: "What the line shows", exact: true }).click();
+const show = (page: Page) => timeMenu(page, "alerts");
 
 /** What an open page gets the moment a camera's stills matched an alert. */
 async function happens(page: Page, made: Awaited<ReturnType<typeof open>>, ago = 1000) {
@@ -53,7 +52,10 @@ for (const [name, width, tall] of [
     const made = await open(page, width, tall);
     // Marks of an alert that no longer exists are not on the line.
     await expect(hits(page)).toHaveCount(2);
+    await timeMenu(page, "events");
     await expect(page.getByRole("button", { name: "Jump to Removed alert" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Jump to Back door opened" })).toHaveCount(2);
+    await page.keyboard.press("Escape");
     await show(page);
     await shot(page, "alerts-menu-" + name);
     const box = page.getByRole("textbox", { name: "Tell me every time" });
@@ -113,18 +115,21 @@ test("a silenced alert marks the line without a notice", async ({ page }) => {
   await expect(news(page)).toHaveCount(0);
 });
 
-test("opened, each alert has its own named row", async ({ page }) => {
+test("opened, Alerts groups the individually named rules", async ({ page }) => {
   await open(page, 1440, 850);
   await expect(page.getByRole("button", { name: "Shrink timeline" })).toBeVisible();
-  for (const label of ["Back door opened", "People and pets", "Changes"])
+  for (const label of ["Alerts", "People", "Changes"])
     await expect(page.locator(".line-name", { hasText: label })).toBeVisible();
-  await page.waitForTimeout(400);
+  await show(page);
+  await expect(page.getByRole("switch", { name: "Back door opened" })).toBeVisible();
+  await page.keyboard.press("Escape");
   await shot(page, "alerts-open");
 });
 
 test("where the cameras are not checked there is nothing to type into", async ({ page }) => {
   await open(page, 1440, 850, "off");
-  await show(page);
+  await expect(page.getByRole("button", { name: "Tell me when…" })).toHaveCount(0);
+  await timeMenu(page, "rows");
   await expect(page.getByRole("switch", { name: "Changes" })).toBeVisible();
   await expect(page.getByRole("textbox")).toHaveCount(0);
 });

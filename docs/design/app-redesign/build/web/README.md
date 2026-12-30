@@ -27,3 +27,11 @@ Across scene and capture styles, including guest and agent, the base had 156 dis
 The list still uses the current place cards. The activity line counts existing events and recording boundaries. Opening it retains the current event, device, replay and alert controls. The later timeline and place-card steps are separate. The space occupied by the prototype's layout picker is available to the room on the website.
 
 The pictures do not imply access to live site data. The page shows no estimated coverage, alignment error, camera delay or frame rate. Measured registration quality and residuals are shown only where available. It does not make up a historical video frame or a camera pose.
+
+## Activity and recordings
+
+The `after/` pictures are the starting point for step 3. The `step-3/` series adds a closer look at the ruler at each size. The Office pictures use the prototype's torn model, locally unpacked with its material colours. Office has only one model in the fixture. Its two views show the same geometry. The living room has different dated models. Its cameras have live pictures and no recording at the earlier date.
+
+Activity counts each visible event once at its start. Recording spans have separate rows. Drag Activity to zoom to an interval, the ruler to seek and the other rows to pan. Use the wheel or pinch to zoom. Double tap or choose Fit to see the whole period. Rows controls visibility and order. Events lists individual jumps. On a phone the time controls are in the open timeline's menu. The place menu nests Keep improving under Improve and shows Centre after the view moves.
+
+The scope check above was repeated for the timeline. Neither the 33 globe specs nor the seven worlds specs import the changed code. The unchanged pages have no dependency on the timeline, room, guest or capture styles or scripts.

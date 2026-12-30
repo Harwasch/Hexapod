@@ -52,3 +52,10 @@ test("a camera needs newly decoded video even when notices continue", () => {
     expect(receiving({ ...s, lastDecoded: 9500, lastFrame: 1000 }, 10000)).toBe(false);
   }
 });
+
+test("a new video source has its own tile and needs fresh decoded frames", () => {
+  const stream = { id: "feed", name: "Door", kind: "portable", track: {} };
+  expect(devices([stream, { id: "two", name: "Door", kind: "camera" }])).toHaveLength(2);
+  expect(receiving(stream, 10000)).toBe(false);
+  expect(receiving({ ...stream, lastDecoded: 9900 }, 10000)).toBe(true);
+});

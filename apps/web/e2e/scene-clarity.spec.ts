@@ -14,8 +14,8 @@ test("a recording scan says Live only while its phone sends, else Waiting for ph
   const { state } = await place(page, { track: true });
   state.lastChangeAt = new Date().toISOString();
   await page.goto("/scene.html#" + state.scene.id);
-  const status = page.locator(".scan-status");
-  await expect(status).toHaveAttribute("data-step", "live");
+  await expect(page.locator(".scan-status")).toHaveCount(0);
+  const status = page.locator(".return-place");
   await expect(status).toHaveText("Live");
   await expect(status.locator("i.pulse")).toHaveCount(1);
   await expect(status.locator("i.pulse")).toHaveCSS("background-color", "rgb(63, 208, 201)");

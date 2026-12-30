@@ -51,7 +51,7 @@ export function AlertRows({
         >
           <input
             aria-label="Tell me every time"
-            placeholder="Tell me every time…"
+            placeholder="Tell me when…"
             autoComplete="off"
             maxLength={120}
             value={text}

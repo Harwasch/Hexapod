@@ -50,18 +50,23 @@ export function isCamera(kind?: string) {
   return !!kind && ["tapo", "browser", "camera", "rtsp", "onvif"].includes(kind.toLowerCase());
 }
 
+/** Tiles accept any named video feed. Camera setup stays specific to supported devices. */
+export function isVideoSource(kind?: string) {
+  return !!kind && kind.toLowerCase() !== "phone";
+}
+
 export function receiving(
   s: { track?: unknown; kind?: string; bridge?: boolean; lastFrame?: number; lastDecoded?: number },
   now: number,
 ) {
   if (!s.track) return false;
-  if (isCamera(s.kind)) {
+  if (isVideoSource(s.kind)) {
     if (s.lastDecoded === undefined || now - s.lastDecoded >= 3500) return false;
     // Generic video-only publishers have no capture notices.
     if (!s.bridge && s.kind !== "browser" && s.lastFrame === undefined) return true;
   }
   return (
-    (!s.bridge && !isCamera(s.kind)) ||
+    (!s.bridge && !isVideoSource(s.kind)) ||
     (s.lastFrame !== undefined && now - s.lastFrame < 3500 && s.lastFrame <= now)
   );
 }

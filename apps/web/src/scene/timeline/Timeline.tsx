@@ -4,22 +4,25 @@ import { useStore } from "zustand";
 import "./timeline.css";
 import { Confirm } from "../Confirm";
 import { isBrowserSession } from "../api";
-import { devices, isCamera } from "../devices";
+import { devices, isVideoSource } from "../devices";
 import type { join, Sensor } from "../room";
 import { useAlerts, useNews } from "./alerts";
 import { axis as build } from "./axis";
 import { Card } from "./Card";
-import { geometry } from "./geometry";
-import { lanes as laneRows } from "./lanes";
+import { rowsOf } from "./rows";
+import { duration, windowAt } from "./scale";
+import type { Span } from "./axis";
+import { usePopover } from "../usePopover";
+import { recordings } from "./recordings";
 import { useHidden } from "./look";
-import { mark as markOf, rowsOf, type Mark } from "./marks";
+import { mark as markOf, type Mark } from "./marks";
 import { News } from "./News";
 import { ScanOptions } from "./ScanOptions";
-import { Show } from "./Show";
+import { Show, EventList } from "./Show";
 import { Strip } from "./Strip";
-import { day, stamp } from "./times";
+import { day } from "./times";
 import { useActivity } from "./useActivity";
-import { useGrow } from "./useGrow";
+
 import { useSeen } from "./useSeen";
 
 type Session = ReturnType<typeof join>;
@@ -29,9 +32,6 @@ const STEP_MS = 100;
 const HOLD_MS = 900;
 /** An event with no recording around it still gets a place on the line. */
 const EVENT_MS = 30_000;
-/** Room the date over the handle needs above the line. */
-const BUBBLE = 46;
-
 export function Timeline({
   session,
   place,
@@ -59,7 +59,7 @@ export function Timeline({
   const scans = useStore(store, (s) => s.scans);
   const start = useStore(store, (s) => s.start);
   const events = useStore(store, (s) => s.events);
-  const [cursor, setCursor] = useState<number | null>(null);
+  const [cursor, updateCursor] = useState<number | null>(null);
   const [play, setPlay] = useState(false);
   const [selected, select] = useState<Mark | null>(null);
   if (suspended && play) setPlay(false);
@@ -67,8 +67,8 @@ export function Timeline({
   const [deleting, setDeleting] = useState<string>();
   const [hidden, show] = useHidden();
   const alerts = useAlerts(place);
-  const e = useGrow(open);
-  const arriving = live || sensors.some((s) => s.fresh && isCamera(s.kind));
+
+  const arriving = live || sensors.some((s) => s.fresh && isVideoSource(s.kind));
 
   useEffect(() => {
     if (!arriving) return;
@@ -77,7 +77,10 @@ export function Timeline({
   }, [arriving]);
   const activity = useActivity(place, start, live);
   const seen = useSeen(sensors, activity);
-  const all = laneRows(devices(sensors), scans, seen, now);
+  const all = useMemo(
+    () => recordings(devices(sensors), scans, seen, now),
+    [sensors, scans, seen, now],
+  );
   const marks = useMemo(
     () =>
       events
@@ -89,27 +92,62 @@ export function Timeline({
     [events, alerts.list],
   );
   const [news, dismiss] = useNews(marks, alerts.list);
-  const spans = [
-    ...all.flatMap((l) => l.spans),
-    ...marks.map((m) => ({ start: m.t - EVENT_MS, end: Math.min(m.t + EVENT_MS, now) })),
-  ];
-  const axis = build(
-    // No device to show a line for: any time the place changed.
-    all.length
-      ? spans
-      : [
-          ...spans,
-          ...(activity?.spans ?? []).map((s) => ({
-            start: Date.parse(s.start),
-            end: Date.parse(s.end),
-          })),
-        ],
-    { start, end: Math.max(now, start + 1) },
-  );
-  const lanes = all.filter((l) => !hidden.has(l.id));
-  const shown = marks.filter((m) => !hidden.has(m.row));
-  const shownRows = rowsOf(shown, alerts.list);
-
+  const axis = useMemo(() => {
+    const spans = [
+      ...all.flatMap((l) => l.spans),
+      // An alert can arrive even when no camera is advancing the local clock.
+      ...marks.map((m) => ({
+        start: m.t - EVENT_MS,
+        end: Math.max(m.t, Math.min(m.t + EVENT_MS, now)),
+      })),
+    ];
+    return build(
+      // No device to show a line for: any time the place changed.
+      all.length
+        ? spans
+        : [
+            ...spans,
+            ...(activity?.spans ?? []).map((s) => ({
+              start: Date.parse(s.start),
+              end: Date.parse(s.end),
+            })),
+          ],
+      { start, end: Math.max(now, start + 1) },
+    );
+  }, [all, marks, now, start, activity]);
+  const sources = all.filter((s) => !hidden.has(s.id) && (!s.phone || !hidden.has("scans")));
+  const shown = marks.filter((m) => !hidden.has(m.row) && !(m.alert && hidden.has("alerts")));
+  const [order, setOrder] = useState<string[]>([]);
+  const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length);
+  const choices = rowsOf(all, marks, alerts.available || alerts.list.length > 0);
+  const rows = rowsOf(sources, shown, choices.length > 1)
+    .filter((r) => !hidden.has(r.id))
+    .sort((a, b) => rank(a.id) - rank(b.id));
+  const ordered = choices.sort((a, b) => rank(a.id) - rank(b.id));
+  function move(id: string, dir: number) {
+    const ids = ordered.map((r) => r.id);
+    const i = ids.indexOf(id);
+    ids.splice(i, 1);
+    ids.splice(i + dir, 0, id);
+    setOrder(ids);
+  }
+  const [range, setRange] = useState<Span | null>(null);
+  const view = range ? windowAt(axis, range.start, duration(range)) : axis;
+  const change = (s: Span) => setRange(duration(s) >= duration(axis) ? null : s);
+  const [group, setGroup] = useState<Mark[]>([]);
+  const { ref: chooser, open: choosing, setOpen: choose } = usePopover<HTMLDivElement>();
+  const at = cursor ?? axis.end;
+  // Follow explicit seeks and playback, while allowing a pan away from the playhead.
+  function setCursor(t: number | null, full: Span) {
+    updateCursor(t);
+    setRange((previous) => {
+      if (!previous) return null;
+      const time = t ?? full.end;
+      if (time >= previous.start && time <= previous.end) return previous;
+      const size = duration(previous);
+      return windowAt(full, time - size / 2, size);
+    });
+  }
   const latest = useRef({ axis, shown });
   useEffect(() => {
     latest.current = { axis, shown };
@@ -132,7 +170,7 @@ export function Timeline({
           const x = axis.toX(cursor) + seconds / axis.playSeconds;
           if (x >= 1) {
             setPlay(false);
-            setCursor(null);
+            setCursor(null, axis);
             select(null);
             return;
           }
@@ -140,7 +178,7 @@ export function Timeline({
           // At a stretch's end: on to the next one.
           if (t <= cursor) t = axis.stretches.find((s) => s.t0 > cursor)?.t0 ?? cursor + 1;
           const next = shown.find((m) => m.t > cursor && m.t <= t);
-          setCursor(next?.t ?? t);
+          setCursor(next?.t ?? t, axis);
           select(next ?? null);
         },
         holding ? HOLD_MS : Math.max(0, STEP_MS - (performance.now() - began)),
@@ -154,47 +192,35 @@ export function Timeline({
 
   function seek(t: number | null, mark?: Mark) {
     setPlay(false);
-    setCursor(t);
+    setCursor(t, axis);
     select(mark ?? null);
   }
   function toggle() {
-    if (!play && cursor === null) setCursor(axis.start);
+    if (!play && cursor === null) setCursor(axis.start, axis);
     if (!play) select(null);
     setPlay(!play);
   }
 
-  const g = geometry(shownRows.length, lanes.length, e);
   const past = cursor !== null;
-  // The model's own buttons move up out of the way of the opened line and the date.
   const footer = useRef<HTMLElement>(null);
-  const lift = Math.round(g.height - g.closed + (past ? BUBBLE : 0));
-  useEffect(() => {
-    const page = footer.current?.parentElement;
-    page?.style.setProperty("--lift", String(lift) + "px");
-    return () => void page?.style.removeProperty("--lift");
-  }, [lift]);
-
-  // A long roster needs scrolling. Leave shorter ones unclipped so hover
-  // previews and scan actions can extend above the line.
+  const grip = useRef(0);
   useLayoutEffect(() => {
-    const dock = footer.current?.querySelector<HTMLElement>(".line-dock");
-    const track = dock?.querySelector(".track");
-    if (!open || !dock || !track) return;
-    const observer = new ResizeObserver(() => {
-      const style = getComputedStyle(dock);
-      const available =
-        dock.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
-      const controls = style.display === "grid" ? 44 + parseFloat(style.rowGap) : 0;
-      dock.toggleAttribute("data-scroll", track.clientHeight + controls > available + 1);
-    });
-    observer.observe(dock);
-    observer.observe(track);
-    return () => observer.disconnect();
+    const node = footer.current;
+    const page = node?.parentElement;
+    if (!node || !page) return;
+    const resize = new ResizeObserver(() =>
+      page.style.setProperty(
+        "--lift",
+        String(open ? Math.max(0, node.offsetHeight - 55) : 0) + "px",
+      ),
+    );
+    resize.observe(node);
+    return () => {
+      resize.disconnect();
+      page.style.removeProperty("--lift");
+    };
   }, [open]);
-
-  const at = cursor ?? axis.end;
   const last = arriving ? "Live" : day(axis.end);
-  const text = past ? stamp(at, axis.at(at)) : last;
   const scan = past
     ? scans.findLast(
         (s) => s.stoppedAt && Date.parse(s.startedAt) <= at && at <= Date.parse(s.stoppedAt),
@@ -207,51 +233,70 @@ export function Timeline({
           className="line-grip"
           aria-label={open ? "Shrink timeline" : "Expand timeline"}
           aria-expanded={open}
-          onClick={() => setOpen(!open)}
+          onPointerDown={(e) => {
+            grip.current = e.clientY;
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }}
+          onPointerUp={(e) => {
+            if (Math.abs(e.clientY - grip.current) > 12) setOpen(e.clientY < grip.current);
+          }}
+          onClick={(e) => {
+            if (!e.detail || Math.abs(e.clientY - grip.current) <= 12) setOpen(!open);
+          }}
         />
         <button className="play" aria-label={play ? "Pause" : "Play"} onClick={toggle}>
           {play ? <Pause /> : <Play />}
         </button>
         <Strip
           axis={axis}
-          geometry={g}
-          e={e}
-          lanes={lanes}
-          rows={shownRows}
-          marks={shown}
+          view={view}
+          change={change}
+          open={open}
+          devices={sources.length}
+          spans={sources.reduce((n, l) => n + l.spans.length, 0)}
+          rows={rows}
+          events={shown}
           cursor={cursor}
           play={play}
           live={arriving}
-          arriving={arriving}
           selected={selected}
-          text={text}
           onToggle={toggle}
           onSeek={seek}
-          onPick={(m) => seek(m.t, m)}
-          onOpen={() => setOpen(true)}
+          onOpen={setOpen}
+          onGroup={(group) => {
+            setGroup(group);
+            choose(true);
+          }}
           onNear={() => session.prepare(at)}
           card={(point) => (
-            <Card session={session} axis={axis} lanes={lanes} sensors={sensors} point={point} />
+            <Card session={session} axis={axis} lanes={sources} sensors={sensors} point={point} />
           )}
-          bubble={
-            past && (
-              <>
-                {selected && <strong>{selected.text}</strong>}
-                <time>{text}</time>
-                {scan && !isBrowserSession() && (
-                  <ScanOptions
-                    key={scan.id}
-                    session={session}
-                    scan={scan}
-                    place={place}
-                    onMoved={() => seek(null)}
-                    onDelete={() => setDeleting(scan.id)}
-                  />
-                )}
-              </>
+          options={
+            scan &&
+            !isBrowserSession() && (
+              <ScanOptions
+                key={scan.id}
+                session={session}
+                scan={scan}
+                place={place}
+                onMoved={() => seek(null)}
+                onDelete={() => setDeleting(scan.id)}
+              />
             )
           }
         />
+        {open && choosing && (
+          <div className="line-menu event-choice" ref={chooser} role="group" aria-label="Events">
+            <EventList
+              sensors={sensors}
+              events={group}
+              pick={(m) => {
+                choose(false);
+                seek(m.t, m);
+              }}
+            />
+          </div>
+        )}
         <div className="line-side">
           {(past || open) && (
             <button
@@ -259,13 +304,26 @@ export function Timeline({
               aria-label={past ? "Now" : last}
               onClick={() => {
                 seek(null);
+                setRange(null);
                 setOpen(false);
               }}
             >
               {arriving && <i className="live-dot pulse" />} {last}
             </button>
           )}
-          {open && <Show lanes={all} alerts={alerts} marks={marks} hidden={hidden} show={show} />}
+          {open && (
+            <Show
+              rows={ordered}
+              move={move}
+              alerts={alerts}
+              marks={marks}
+              hidden={hidden}
+              show={show}
+              events={shown}
+              pick={(m) => seek(m.t, m)}
+              fit={() => setRange(null)}
+            />
+          )}
         </div>
       </div>
       {news && (

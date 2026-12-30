@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { usePopover } from "./usePopover";
 import { ChevronDown, Sparkles } from "lucide-react";
 import { Busy, Failed, Spinner } from "./Status";
@@ -22,13 +22,15 @@ const RADII = [1, 2, 4] as const;
  */
 export function AfterStop({
   scene,
+  keep,
   scan,
   progress,
   centre,
   onStarted,
 }: {
   scene: string;
-  scan: string;
+  keep: ReactNode;
+  scan?: string | null;
   progress: ScanProgress | null;
   centre: () => [number, number, number];
   onStarted: () => void;
@@ -38,8 +40,9 @@ export function AfterStop({
   const [area, setArea] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const ready = progress?.step === "ready" && finished(current(progress));
   useEffect(() => {
-    if (!open) return;
+    if (!open || !scan || !ready) return;
     const request = new AbortController();
     void readImproveOptions(scene, scan, request.signal)
       .then((rows) => {
@@ -49,8 +52,9 @@ export function AfterStop({
         if (!request.signal.aborted) setError(true);
       });
     return () => request.abort();
-  }, [open, scene, scan]);
+  }, [open, scene, scan, ready]);
   async function start(option: ImproveOption, radiusM?: number) {
+    if (!scan || !ready) return;
     setBusy(true);
     setError(false);
     try {
@@ -69,11 +73,25 @@ export function AfterStop({
       setBusy(false);
     }
   }
-  // Only a ready scan improves, and one job at a time.
-  if (progress?.step !== "ready" || !finished(current(progress))) return null;
+
   return (
     <section ref={ref} className="after-stop" aria-label="Improve scan">
-      {open && (
+      <button
+        className="primary"
+        aria-expanded={open}
+        disabled={busy}
+        onClick={() => {
+          setOpen(!open);
+          setArea(false);
+          setError(false);
+        }}
+      >
+        {busy ? <Spinner /> : <Sparkles />}
+        Improve
+        <ChevronDown />
+      </button>
+      {open && keep}
+      {open && ready && (
         <div className="prices" role="group" aria-label="Improve">
           {!options && !error && <Busy label="Loading" className="prices-busy" />}
           {options?.map((option) => (
@@ -101,20 +119,6 @@ export function AfterStop({
           {error && <Failed />}
         </div>
       )}
-      <button
-        className="primary"
-        aria-expanded={open}
-        disabled={busy}
-        onClick={() => {
-          setOpen(!open);
-          setArea(false);
-          setError(false);
-        }}
-      >
-        {busy ? <Spinner /> : <Sparkles />}
-        Improve
-        <ChevronDown />
-      </button>
     </section>
   );
 }

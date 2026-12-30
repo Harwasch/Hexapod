@@ -88,13 +88,7 @@ export function ScanStatus({
       </div>
     );
   }
-  if (recording && arriving)
-    return (
-      <div role="status" className="scan-status" data-step="live">
-        <i className="live-dot pulse" aria-hidden />
-        Live
-      </div>
-    );
+  if (recording && arriving) return null;
   if (recording || empty)
     return (
       <div role="status" className="scan-status" data-step="waiting">
