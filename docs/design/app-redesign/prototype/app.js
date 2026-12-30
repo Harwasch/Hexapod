@@ -475,10 +475,19 @@ function distance() {
 canvas.onpointerdown = (e) => {
   canvas.setPointerCapture(e.pointerId);
   fingers.set(e.pointerId, e);
-  if (simMesh) pickItem(e);
+  if (simMesh) {
+    if (fingers.size === 1) pickItem(e);
+    else cancelDrag();
+  }
 };
 canvas.onpointerup = canvas.onpointercancel = (e) => {
-  finishDrag();
+  if (drag?.start.pointerId === e.pointerId) {
+    if (e.type === "pointercancel") cancelDrag();
+    else {
+      dragItem(e);
+      finishDrag();
+    }
+  }
   fingers.delete(e.pointerId);
 };
 canvas.onpointermove = (e) => {
@@ -1696,7 +1705,7 @@ function floorAt(e) {
   return ray.ray.intersectPlane(floor, new T.Vector3());
 }
 const groups = { tabletop: "table", blanket: "sofa" };
-function itemAt() {
+function itemAt(includeFloor = false) {
   const cut = simMesh.material.uniforms.cut.value;
   const parts = simMesh.userData.parts;
   for (const hit of ray.intersectObject(simMesh)) {
@@ -1710,9 +1719,9 @@ function itemAt() {
         (hit.point.y > 4.42 && hit.point.z > cut.y)
       )
         continue;
-      return null;
+      return includeFloor && hit.point.z < 0.03 ? "floor" : null;
     }
-    if (["floor", "rug"].includes(part.name)) return null;
+    if (["floor", "rug"].includes(part.name)) return includeFloor ? "floor" : null;
     return groups[part.name] || part.name;
   }
   return null;
@@ -1734,20 +1743,22 @@ canvas.onpointerleave = () => {
 function pickItem(e) {
   const at = floorAt(e);
   if (!at) return;
-  const name = itemAt();
+  const name = itemAt(true);
   hovered = null;
-  if (!name) {
-    if (selected) {
-      drag = { at: selected.center };
-      dragItem(e);
-    }
+  if (!name || name === "floor") {
+    if (selected && name === "floor") drag = { at: selected.center, start: e, floorTap: true };
+    else selected = null;
+    highlight();
     return;
   }
+  selectGroup(name);
+  drag = { at, start: e };
+}
+function selectGroup(name) {
   selected = objectGroup(name);
   const size = selected.box.getSize(new T.Vector3());
   selection.scale.set(size.x * 0.61 + 0.1, size.y * 0.61 + 0.1, 1);
   selection.position.set(selected.center.x, selected.center.y, 0.025);
-  drag = { at };
   highlight();
 }
 function objectGroup(name) {
@@ -1771,28 +1782,47 @@ function highlight() {
   weights.needsUpdate = true;
   invalidate();
 }
+function cancelDrag() {
+  if (drag?.before) {
+    const attr = simMesh.geometry.attributes.position;
+    attr.array.set(drag.before);
+    attr.needsUpdate = true;
+  }
+  drag = null;
+  selected = null;
+  highlight();
+}
 function dragItem(e) {
-  if (!drag || !fingers.has(e.pointerId)) return false;
-  const next = floorAt(e);
-  if (!next) return true;
-  const shift = next.clone().sub(drag.at);
-  shift.z = 0;
-  if (!drag.before && shift.length() < 0.025) return true;
+  if (!drag || drag.start.pointerId !== e.pointerId) return false;
+  const distance = Math.hypot(e.x - drag.start.x, e.y - drag.start.y);
+  // A second tap drops the object. A swipe on that same floor orbits.
+  if (drag.floorTap) {
+    if (distance > 5) {
+      cancelDrag();
+      return false;
+    }
+    if (e.type !== "pointerup") return true;
+  } else if (!drag.before && distance < 4) return true;
+  const point = floorAt(e);
+  if (point) translateItem(point.sub(drag.at));
+  return true;
+}
+function translateItem(shift) {
   const attr = simMesh.geometry.attributes.position;
-  if (!drag.before) drag.before = attr.array.slice();
   const b = selected.box;
   const dx = clamp(shift.x, -b.min.x, 5 - b.max.x),
     dy = clamp(shift.y, -b.min.y, 4.6 - b.max.y);
+  if (!dx && !dy && !drag.before) return;
+  drag.before ??= attr.array.slice();
+  drag.moved = !!(dx || dy);
   selection.position.set(selected.center.x + dx, selected.center.y + dy, 0.025);
-  for (const i of selected.indices) {
+  for (const i of selected.indices)
     attr.setXY(i, drag.before[i * 3] + dx, drag.before[i * 3 + 1] + dy);
-  }
   attr.needsUpdate = true;
   invalidate();
-  return true;
 }
 function finishDrag() {
-  if (drag?.before) {
+  if (drag?.moved) {
     edits.push(drag.before);
     if (edits.length > 12) edits.shift();
     $(".sim-actions").hidden = false;
