@@ -393,11 +393,22 @@ function stage() {
   }
   const landscape = phone.matches && width > height;
   const w = landscape ? width * 0.52 : phone.matches ? width : width - clamp(width * 0.2, 216, 290);
+  if (landscape) {
+    if (!expanded) {
+      const s = height * 0.8;
+      return { w: s, h: s, x: width * 0.39, y: height * 0.5 };
+    }
+    const s = Math.min(
+      height * 0.49,
+      (height - Number.parseFloat(document.body.style.getPropertyValue("--edge") || "180")) * 1.05,
+    );
+    return { w: s, h: s, x: width * 0.423, y: s * 0.47 };
+  }
   // Reserve space once. Timeline and simulation state never enter the projection.
-  const top = landscape ? 82 : phone.matches ? 102 : 88;
-  const base = landscape ? 26 : phone.matches ? (height < 700 ? 263 : 333) : 226;
+  const top = phone.matches ? (height < 700 ? 76 : 94) : 88;
+  const base = phone.matches ? (height < 700 ? 326 : 357) : 226;
   const space = height - top - base;
-  const s = Math.min(w * 0.935, space * 1.27);
+  const s = Math.min(w * 0.935, space * 1.23);
   return { w: s, h: s, x: w * 0.512, y: top + space * 0.45 };
 }
 function renderRoom(model, view, box) {
@@ -1099,7 +1110,7 @@ function timeline() {
   return `<section class="dock">
  <div class="transport">${button("play", "Play")}</div>
  <div class="history">
- <div class="strip"><div class="labels"></div>
+ <div class="mobile-cue"></div><div class="strip"><div class="labels"></div>
  <div class="rail"><canvas class="track" role="slider" tabindex="0" aria-label="Time line" aria-valuemin="${start}" aria-valuemax="${endTime()}"></canvas>
  <span class="clock"></span></div></div>
  <div class="tools">${button("tracks", "Tracks")}<canvas class="overview" tabindex="0" role="slider" aria-label="Visible range"></canvas>${button("zoom-time", "Fit")}${button("alerts", "Tell me when…")}</div>
@@ -1263,7 +1274,8 @@ function renderAxis() {
     labels = $(".labels"),
     tracks = variant === 3;
   const labelHeight = tracks ? 24 : variant === 2 ? 19 : 16;
-  const labelKey = names.join("|") + labelHeight + expanded;
+  document.body.classList.toggle("tall-ruler", expanded && (names.length >= 6 || height < 760));
+  const labelKey = names.join("|") + labelHeight + expanded + phone.matches;
   if (labels.dataset.key !== labelKey) {
     labels.dataset.key = labelKey;
     labels.innerHTML = names
@@ -1285,7 +1297,10 @@ function renderAxis() {
       ? (event.kind === 5 ? alertText : kinds[event.kind]) +
         (event.cam >= 0 ? " · " + feeds[event.cam].name : "")
       : "";
-  stamp.innerHTML = `${label ? `<span>${escapeText(label)}</span>` : ""}${dateAt(cursor())}　${clockAt(cursor())}`;
+  const compact = w < 520;
+  const cue = $(".mobile-cue");
+  cue.textContent = compact && expanded ? label : "";
+  stamp.innerHTML = `${label && !compact ? `<span>${escapeText(label)}</span>` : ""}${dateAt(cursor())}\u2002${clockAt(cursor())}`;
   stamp.style.maxWidth = Math.max(px, w - px) - 8 + "px";
   const len = stamp.offsetWidth;
   const left = px + len + 6 < w ? px + 6 : Math.max(0, px - len - 6);
@@ -1398,7 +1413,11 @@ function preview() {
   if (!source) invalidate();
   if (source) target.getContext("2d").drawImage(source, 0, 0, target.width, target.height);
   frame.lastElementChild.textContent =
-    (source ? feeds[cam].name : "Scan") + "　" + dateAt(cursor()) + "　" + clockAt(cursor());
+    (source ? feeds[cam].name : "Scan") +
+    "\u2002" +
+    dateAt(cursor()) +
+    "\u2002" +
+    clockAt(cursor());
   frame.style.left = clamp(peek.x - frame.offsetWidth / 2, 8, width - frame.offsetWidth - 8) + "px";
 }
 
@@ -1475,6 +1494,22 @@ function wireTime() {
       updateTime();
     }
   };
+  // Expansion moves the lower controls under the finger. Consume the synthetic
+  // click so lifting a finger cannot activate a newly exposed button.
+  let lastTap = -Infinity;
+  $(".tools").addEventListener(
+    "touchend",
+    (e) => {
+      const b = e.target.closest("button");
+      if (!b || !e.cancelable) return;
+      const touch = e.changedTouches[0];
+      if (!b.contains(document.elementFromPoint(touch.clientX, touch.clientY))) return;
+      e.preventDefault();
+      b.click();
+    },
+    { passive: false },
+  );
+  track.addEventListener("touchend", (e) => e.cancelable && e.preventDefault(), { passive: false });
   const hands = new Map();
   let drag, hover;
   const local = (e) =>
@@ -1525,6 +1560,7 @@ function wireTime() {
     expanded = true;
     updateTime();
     if (hands.size === 2) {
+      scrub = drag.original;
       const [a, b] = hands.values();
       drag = {
         pinch: Math.max(1, Math.abs(a - b)),
@@ -1532,11 +1568,12 @@ function wireTime() {
         span,
       };
       peek = null;
-      preview();
+      updateTime();
       return;
     }
     const near =
-      Math.abs((start + original * total() - first) / span - local(e)) * track.clientWidth < 12;
+      Math.abs((start + original * total() - first) / span - local(e)) * track.clientWidth <
+      (e.pointerType === "touch" ? 23 : 12);
     drag = {
       x: e.clientX,
       from: first,
@@ -1591,6 +1628,10 @@ function wireTime() {
         selectionRange = null;
       }
       if (drag?.pan && !drag.moved) sample(e);
+      if (e.pointerType === "touch" && drag && !drag.pinch && Math.abs(e.clientX - drag.x) < 5) {
+        if (e.timeStamp - lastTap < 310) range(total(), start);
+        lastTap = e.timeStamp;
+      }
       drag = null;
       clearHover(true);
     }

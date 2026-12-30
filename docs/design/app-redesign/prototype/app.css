@@ -1652,3 +1652,238 @@ nav button {
     gap: 6px;
   }
 }
+.mobile-cue {
+  display: none;
+}
+.open .mobile-cue:not(:empty) {
+  display: block;
+  padding: 6px 0 1px;
+  color: #cdd2d0;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 699px) and (orientation: portrait) {
+  .open .mobile-cue {
+    display: block;
+    height: 24px;
+    text-align: center;
+  }
+  .open .history {
+    padding-top: 2px;
+  }
+  .dock .tools button {
+    padding-inline: 2px;
+  }
+  .dock .tools [data-act="tracks"] {
+    min-width: 48px;
+  }
+  .open .tools {
+    gap: 6px;
+  }
+  .dock:not(.open) .history {
+    padding: 0;
+  }
+  .dock:not(.open) .transport {
+    padding-right: 7px;
+  }
+  .dock .track {
+    height: 46px;
+  }
+  .dock .overview {
+    height: 44px;
+  }
+  .dock nav {
+    align-items: center;
+  }
+  .dock .shutter {
+    width: 58px;
+    height: 58px;
+    justify-self: center;
+  }
+  .dock nav button {
+    min-height: 54px;
+  }
+  .open .transport {
+    bottom: 65px;
+    left: 12px;
+  }
+  .dock:has(.open) .transport {
+    padding: 0;
+  }
+  body:has(.dock) .feeds {
+    bottom: calc(var(--edge) + 12px);
+  }
+  .tall-ruler .feeds {
+    --rail: 89px;
+    justify-content: center;
+  }
+  .tall-ruler .feed span {
+    left: 7px;
+    bottom: 5px;
+  }
+  .tall-ruler .feed small {
+    display: none;
+  }
+  .tall-ruler .feed {
+    border-radius: 7px;
+  }
+  .past:not(.sim) nav .go-live {
+    position: fixed;
+    top: 69px;
+    right: 16px;
+    min-width: 72px;
+  }
+}
+@media (max-width: 699px) and (max-height: 810px) {
+  .tall-ruler :is(.feeds, .leaders) {
+    display: none;
+  }
+}
+@media (max-width: 950px) and (max-height: 500px) {
+  .dock {
+    display: flex;
+    padding: 0 12px;
+    gap: 12px;
+  }
+  .dock nav {
+    display: flex;
+    position: fixed;
+    right: 84px;
+    top: var(--top);
+    gap: 12px;
+  }
+  .dock nav button,
+  .dock nav .shutter {
+    height: 44px;
+    min-height: 44px;
+    flex-direction: row;
+    border-radius: 6px;
+    padding: 0 10px;
+  }
+  .dock nav svg {
+    width: 18px;
+    height: 18px;
+  }
+  .dock nav .shutter {
+    gap: 6px;
+  }
+  .dock.open .history {
+    display: flex;
+  }
+  .dock.open .strip {
+    flex: 1;
+    min-width: 0;
+  }
+  .dock.open .transport {
+    position: static;
+  }
+  .dock.open .tools {
+    width: 128px;
+    flex: none;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    padding: 0 0 0 10px;
+    gap: 0;
+  }
+  .open .tools .overview,
+  .open .tools [data-act="alerts"] {
+    grid-column: 1/-1;
+  }
+  .open .tools [data-act="zoom-time"] {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .dock.open .labels {
+    width: 60px;
+  }
+  .open .mobile-cue:not(:empty) {
+    position: fixed;
+    top: 64px;
+    left: 16px;
+    max-width: 220px;
+  }
+  .past:not(.sim) nav .go-live {
+    top: 74px;
+  }
+  .feeds,
+  body:has(.open) .feeds {
+    bottom: auto;
+    top: 72px;
+    left: 58%;
+    right: 12px;
+    display: flex;
+    --rail: 104px;
+  }
+  .past:has(.open) .feeds {
+    right: 96px;
+  }
+  body:has(.open) .leaders {
+    display: block;
+  }
+  .centre,
+  .past .centre {
+    left: 12px;
+    top: 100px;
+    right: auto;
+  }
+  .sim-actions {
+    bottom: auto;
+    top: 85px;
+    right: 28px;
+  }
+  .place-head h1 {
+    max-width: 180px;
+  }
+  .dock .track {
+    height: 46px;
+  }
+  .dock:not(.open) .history {
+    padding: 0;
+  }
+  .dock .peek canvas {
+    width: 122px;
+  }
+}
+@media (max-width: 699px), (max-height: 500px) and (max-width: 950px) {
+  body:has(.peek:not([hidden])) :is(.feeds, .leaders) {
+    visibility: hidden;
+  }
+  .dock .peek canvas {
+    width: 147px;
+    margin: auto;
+  }
+  .dock .peek div {
+    padding: 4px 7px;
+  }
+}
+@media (max-height: 500px) and (max-width: 950px) {
+  body:has(.open) .feeds {
+    bottom: auto;
+    max-height: 70px;
+  }
+  body:has(.open) .leaders {
+    display: block;
+  }
+  .past .feeds {
+    right: 102px;
+  }
+  .dock .peek canvas {
+    width: 102px;
+  }
+}
+@media (max-width: 699px) and (max-height: 735px) {
+  .past:not(.sim) nav .go-live {
+    top: var(--top);
+    right: 66px;
+    padding: 0 8px;
+  }
+  .past .centre {
+    top: auto;
+    bottom: calc(var(--edge) + 6px);
+    right: 4px;
+    padding-inline: 7px;
+    font-size: 13px;
+  }
+}
