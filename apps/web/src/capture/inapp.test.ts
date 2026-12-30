@@ -10,6 +10,7 @@ describe("a browser with no camera to give", () => {
   it.each([
     ["Safari", IPHONE, camera, false],
     ["Chrome on Android", PIXEL + ") Chrome/140", camera, false],
+    ["standalone Chrome without camera support", PIXEL + ") Chrome/140", undefined, false],
     ["an iPhone app's page", IPHONE, undefined, true],
     ["an Android app's page", PIXEL + "; wv) Chrome/140", camera, true],
   ])("%s", (_name, userAgent, mediaDevices, without) => {

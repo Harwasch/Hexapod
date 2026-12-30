@@ -157,7 +157,15 @@ function Sending({ fraction, retry }: { fraction: number; retry: () => void }) {
 function CopyLink({ link }: { link: string }) {
   const [state, setState] = useState<"ready" | "copied" | "by-hand">("ready");
   if (state === "by-hand")
-    return <input className="cap-link" aria-label="Link" readOnly value={link} />;
+    return (
+      <input
+        className="cap-link"
+        aria-label="Link"
+        onFocus={(event) => event.currentTarget.select()}
+        readOnly
+        value={link}
+      />
+    );
   return (
     <button
       onClick={() => {
@@ -268,7 +276,8 @@ export function Capture() {
       setCamera(true);
       return true;
     } catch {
-      setProblem(cameraless() ? "browser" : "camera");
+      const warning = cameraless() ? "browser" : "camera";
+      setProblem((current) => current ?? warning);
       return false;
     }
   }, []);
@@ -602,7 +611,7 @@ export function Capture() {
     return (
       <div className="cap-problem">
         <CameraOff />
-        <span>Open this page in your browser to scan</span>
+        <span>Open in your browser</span>
         <CopyLink link={linkOf(access)} />
       </div>
     );

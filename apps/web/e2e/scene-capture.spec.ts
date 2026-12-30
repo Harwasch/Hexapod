@@ -68,6 +68,37 @@ async function open(
 
 test.use({ hasTouch: true, viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
 
+test("a blocked in-app camera offers the scan link at the bottom of the screen", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgent", { value: "Android; wv) Chrome/140" });
+    Object.defineProperty(navigator, "clipboard", { value: undefined });
+  });
+  await open(page, "denied");
+  const copy = page.getByRole("button", { name: "Copy link" });
+  await expect(copy).toBeVisible();
+  await expect(page.locator(".cap-problem span")).toHaveText("Open in your browser");
+  const position = (await copy.boundingBox())!;
+  expect(position.y).toBeGreaterThan(700);
+  await copy.tap();
+  const link = page.getByLabel("Link", { exact: true });
+  await expect(link).toHaveValue(/\/scan#[a-f0-9-]+$/);
+  expect((await link.boundingBox())!.y).toBeGreaterThan(700);
+});
+
+test("the static not-found page keeps a single way home in reach", async ({ page }) => {
+  await page.goto("/404.html");
+  await expect(page.getByRole("heading")).toHaveText("Page not found");
+  const home = page.getByRole("link");
+  await expect(home).toHaveAttribute("href", "/");
+  await expect(home).toHaveCSS("min-height", "52px");
+  expect((await home.boundingBox())!.y).toBeGreaterThan(700);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(home).toBeInViewport({ ratio: 1 });
+  expect((await home.boundingBox())!.y).toBeLessThan(650);
+});
+
 test("Record, quality and Stop stay clear of the guide and policy links after rotating", async ({
   page,
 }) => {

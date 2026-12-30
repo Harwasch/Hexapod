@@ -7,7 +7,10 @@ import type { Access } from "./access";
 export function cameraless(
   nav: { userAgent: string; mediaDevices?: Partial<MediaDevices> | undefined } = navigator,
 ): boolean {
-  return !nav.mediaDevices?.getUserMedia || nav.userAgent.includes("; wv)");
+  if (nav.userAgent.includes("; wv)")) return true;
+  if (nav.mediaDevices?.getUserMedia) return false;
+  // A standalone browser without camera support needs a different device.
+  return !/(?:Chrome|Firefox|CriOS|FxiOS|Version)[/]/.test(nav.userAgent);
 }
 
 /** This scan's address, with its key if the page came with one: it left the address bar. */
