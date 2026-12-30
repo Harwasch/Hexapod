@@ -36,3 +36,68 @@ private func tiltedView(_ angle: Double, _ pitch: Double, _ time: Double) -> Spi
     try await tracker.begin(scan: Room.scan([Room.view(Room.pose(), 0)]), profile: Room.profile)
   }
 }
+
+@Test func aLostFrameCannotAuthorizeATeleport() async throws {
+  let tracker = DroneTracker()
+  let near = Room.view(Room.pose(), 0)
+  var other = SimulatedWorld().render(camera: Room.pose(), time: 0, rgb: false)
+  other.depth.camera.position.x += 4
+  try await tracker.begin(scan: Room.scan([near, other]), profile: Room.profile)
+  let start = await tracker.track(near.picture, telemetry: nil)
+  #expect(start.state == .locked)
+  var blank = near.picture
+  blank.time = 0.05
+  blank.luma = Array(repeating: 100, count: blank.luma.count)
+  #expect(await tracker.track(blank, telemetry: nil).state == .lost)
+  var fake = other.picture
+  fake.time = 0.1
+  let result = await tracker.track(fake, telemetry: nil)
+  #expect(result.state == .lost && result.body == nil)
+  var correct = near.picture
+  correct.time = 0.15
+  #expect(await tracker.track(correct, telemetry: nil).state == .locked)
+}
+
+@Test func similarRoomsRequireMoreTurn() async throws {
+  // Repeated surfaces with different illumination and one replaced panel.
+  let tracker = DroneTracker()
+  let near = Room.view(Room.pose(), 0)
+  var other = near
+  other.depth.camera.position.x += 6
+  other.picture.luma = near.picture.luma.enumerated().map { i, v in
+    i % 480 < 85 ? 110 : UInt8(Int(v) * 4 / 5)
+  }
+  let unique = Room.view(Room.pose(yaw: 1.57), 1)
+  try await tracker.begin(scan: Room.scan([near, other, unique]), profile: Room.profile)
+  for i in 0..<4 {
+    let frame = Room.view(Room.pose(0.01 * Double(i)), 0.1 * Double(i)).picture
+    let result = await tracker.track(frame, telemetry: nil)
+    #expect(result.state == .searching && result.camera == nil)
+  }
+  #expect(await tracker.track(unique.picture, telemetry: nil).state == .locked)
+}
+
+@Test func blackoutDoesNotEraseTheRoom() async throws {
+  let tracker = DroneTracker()
+  let local = Room.view(Room.pose(), 0)
+  var distant = SimulatedWorld().render(camera: Room.pose(), time: 0, rgb: false)
+  distant.depth.camera.position.x += 4
+  try await tracker.begin(scan: Room.scan([local, distant]), profile: Room.profile)
+  for i in 0...42 {
+    let time = Double(i) * 0.1
+    let telemetry = Telemetry(
+      receivedAt: time, flight: .flying, height: 1.33, velocity: [0.004, 0, -0.012],
+      attitude: [0, 1.4 + time * 0.002, 0], gimbalPitch: 0)
+    var frame = i == 41 ? distant.picture : local.picture
+    frame.time = time
+    if (1...40).contains(i) {
+      frame.luma = Array(repeating: 10, count: frame.luma.count)
+    }
+    let value = await tracker.track(frame, telemetry: telemetry)
+    if (1...41).contains(i) {
+      #expect(value.state == .lost && value.body == nil)
+    } else {
+      #expect(value.state == .locked)
+    }
+  }
+}

@@ -32,6 +32,7 @@ public actor DroneTracker: DroneTracking {
   private var pending: DepthView?
   private var lastTime = -Double.infinity
   private var acquired = false
+  private var lastAccepted: PoseEstimate?
   private var calibrated = false
   private var launchHeight = 0.0
   private var gimbalRange = 0.0...0.0
@@ -47,6 +48,7 @@ public actor DroneTracker: DroneTracking {
     engine = nil
     pending = nil
     acquired = false
+    lastAccepted = nil
     lastTime = -.infinity
     calibrated = profile.lens.calibrated
     guard (cameraOffset * cameraOffset).sum() <= 1, scan.launch.checked != nil,
@@ -86,7 +88,7 @@ public actor DroneTracker: DroneTracking {
     var prior = DTPrior(
       velocity: DTVec(x: .nan, y: .nan, z: .nan),
       offset: DTVec(x: cameraOffset.x, y: cameraOffset.y, z: cameraOffset.z), altitude: .nan,
-      pitch: .nan, gimbal: .nan)
+      pitch: .nan, gimbal: .nan, yaw: .nan)
     if let info = telemetry, abs(info.receivedAt - t) <= 0.15 {
       if let v = info.velocity, (v * v).sum() <= 9 {
         prior.velocity = DTVec(x: v.x, y: v.y, z: v.z)
@@ -95,6 +97,7 @@ public actor DroneTracker: DroneTracking {
       if let angle = info.gimbalPitch, abs(angle) <= Double.pi / 2, gimbalRange.contains(angle) {
         prior.gimbal = angle
       }
+      if let yaw = info.attitude?.y, abs(yaw) < 1e5 { prior.yaw = yaw }
       if let pitch = info.attitude?.x, abs(pitch) < 0.6 { prior.pitch = pitch }
     }
     let w = 64
@@ -109,6 +112,18 @@ public actor DroneTracker: DroneTracking {
     }
     let b = fit.body
     let body = Pose(position: [b.p.x, b.p.y, b.p.z], rotation: [b.x, b.y, b.z, b.w])
+    // Preserve the last physically possible position across resets. After
+    // a blackout, even a geometrically excellent match cannot move the
+    // aircraft farther than the intervening time permits.
+    if let old = lastAccepted, let origin = old.body {
+      let delta = body.position - origin.position
+      let reachable = 2 * (t - old.time) + min(0.15, fit.error + old.error) + 0.05
+      if (delta * delta).sum() > reachable * reachable {
+        pending = nil
+        dt_reset(engine.handle)
+        return failure
+      }
+    }
     let v = fit.velocity
     let velocity: SIMD3<Double>? = fit.hasVelocity == 0 ? nil : [v.x, v.y, v.z]
     let confidence = calibrated && frame.lens.calibrated ? fit.confidence : 0
@@ -120,10 +135,12 @@ public actor DroneTracker: DroneTracking {
         relativeError: fit.relative)
     }
     acquired = true
-    return PoseEstimate(
+    let result = PoseEstimate(
       time: t, state: confidence > 0.5 ? .locked : .weak, body: body, camera: camera,
       velocity: velocity,
       error: fit.error, confidence: confidence)
+    lastAccepted = result
+    return result
   }
 
   public func takeDepth() -> DepthView? {
