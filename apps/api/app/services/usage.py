@@ -23,6 +23,7 @@ from app.config import Settings
 from app.models.account import Account, UsageEvent
 from app.models.base import utcnow
 from app.models.scene import Scene
+from app.services.entitlements import limits
 from app.services.ratelimit import RateLimited
 
 Kind = Literal["build", "scan"]
@@ -30,7 +31,7 @@ DAY = timedelta(hours=24)
 
 
 def limit_of(settings: Settings, kind: Kind) -> int:
-    return settings.customer_daily_builds if kind == "build" else settings.customer_daily_scans
+    return limits(settings).daily_builds if kind == "build" else limits(settings).daily_scans
 
 
 def _retry_after(db: Session, owner_id: uuid.UUID, kind: Kind) -> float:
@@ -66,7 +67,7 @@ def admit_new_place(db: Session, settings: Settings, owner_id: uuid.UUID) -> Non
     places = db.scalar(
         select(func.count()).where(Scene.owner_id == owner_id, Scene.deleted_at.is_(None))
     )
-    if (places or 0) >= settings.customer_max_places:
+    if (places or 0) >= limits(settings).places:
         raise RateLimited(24 * 3600)
 
 

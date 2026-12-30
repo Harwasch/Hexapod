@@ -19,12 +19,19 @@ from pydantic.alias_generators import to_camel
 from sqlalchemy import CursorResult, select, update
 
 from app.api.deps import DbSession, SettingsDep, limit_pairing
-from app.api.gate import Caller, caller_of
-from app.models.account import FOUNDER_ACCOUNT_ID, Account, PlaceKey, SupportGrant
+from app.api.gate import Caller, caller_of, lock_member
+from app.models.account import (
+    FOUNDER_ACCOUNT_ID,
+    Account,
+    Membership,
+    Person,
+    PlaceKey,
+    SupportGrant,
+)
 from app.models.base import utcnow
 from app.models.scene import Scene
-from app.services import account_deletion, customer_auth, place_keys
-from app.services.errors import ForbiddenError, NotFoundError, UnauthorizedError
+from app.services import account_deletion, audit, customer_auth, organizations, place_keys
+from app.services.errors import ConflictError, ForbiddenError, NotFoundError, UnauthorizedError
 
 router = APIRouter(tags=["account"])
 
@@ -126,7 +133,7 @@ def me(db: DbSession, settings: SettingsDep, caller: SignedIn) -> Me:
     confirmed = caller.age_confirmed
     return Me(
         account_id=caller.owner_id,
-        email=account.email if account else None,
+        email=caller.email if caller.person_id else account.email if account else None,
         places=len(places),
         age_confirmed=confirmed,
         min_age=settings.customer_min_age,
@@ -145,7 +152,30 @@ def link_founder(value: FounderLink, db: DbSession, settings: SettingsDep, calle
         or not hmac.compare_digest(value.operator_token.encode(), expected.encode())
     ):
         raise ForbiddenError("That key can't link this sign-in.")
-    customer_auth.link_founder(db, caller.owner_id)  # type: ignore[arg-type]
+    if caller.person_id and caller.owner_id != FOUNDER_ACCOUNT_ID:
+        org = lock_member(db, caller)
+        person = db.get_one(Person, caller.person_id)
+        organizations.sole_personal(db, org, person)
+        founder = organizations.locked(db, FOUNDER_ACCOUNT_ID)
+        previous = db.scalar(select(Person).where(Person.principal_id == founder.principal_id))
+        if previous and previous.id != person.id:
+            old = db.get(Membership, (founder.id, previous.id))
+            if old:
+                db.delete(old)
+                audit.record(db, founder.id, "membership.removed", previous.id)
+            replacement = Account(principal_id=None, email=previous.email)
+            db.add(replacement)
+            db.flush()
+            organizations.add_owner(db, replacement, previous)
+        customer_auth.link_founder(db, org.id)
+        if previous:
+            db.flush()
+            replacement.principal_id = previous.principal_id
+        person.age_confirmed_at = utcnow()
+        organizations.add_owner(db, founder, person)
+        audit.record(db, founder.id, "founder.linked", person.id)
+    else:
+        customer_auth.link_founder(db, caller.owner_id)  # type: ignore[arg-type]
     db.commit()
     caller.owner_id, caller.age_confirmed = FOUNDER_ACCOUNT_ID, True
     return me(db, settings, caller)
@@ -160,7 +190,17 @@ def confirm_age(
     if not value.confirmed:
         raise ForbiddenError(f"You must be {settings.customer_min_age} or older to use this.")
     account = db.get(Account, caller.owner_id)
-    if caller.kind == "customer" and account is not None and account.age_confirmed_at is None:
+    if caller.person_id and account:
+        person = db.get_one(Person, caller.person_id)
+        if person.age_confirmed_at is None:
+            person.age_confirmed_at = utcnow()
+            person.age_minimum = settings.customer_min_age
+            audit.record(db, account.id, "person.age", person.id)
+            if account.principal_id == person.principal_id:
+                account.age_confirmed_at = person.age_confirmed_at
+                account.age_minimum = person.age_minimum
+            db.commit()
+    elif caller.kind == "customer" and account is not None and account.age_confirmed_at is None:
         account.age_confirmed_at = utcnow()
         account.age_minimum = settings.customer_min_age
         db.commit()
@@ -174,6 +214,18 @@ def delete_me(db: DbSession, caller: SignedIn) -> dict[str, str]:
     restore window, and a receipt records it (services/account_deletion.py)."""
     if caller.kind != "customer" or caller.owner_id == FOUNDER_ACCOUNT_ID:
         raise ForbiddenError("The founder account can't be deleted from here.")
+    if caller.person_id:
+        org = lock_member(db, caller)
+        person = db.get_one(Person, caller.person_id, with_for_update=True)
+        organizations.sole_personal(db, org, person)
+        if db.scalar(
+            select(Membership.account_id).where(
+                Membership.person_id == person.id, Membership.account_id != org.id
+            )
+        ):
+            raise ConflictError("Leave your teams first.")
+        person.deleted_at = utcnow()
+        audit.record(db, org.id, "person.deleted", person.id)
     when = account_deletion.request(db, caller.owner_id)  # type: ignore[arg-type]
     db.commit()
     return {"purgeAfter": when.isoformat()}
@@ -190,6 +242,8 @@ def keys(scene_id: UUID, db: DbSession, caller: SignedIn) -> list[KeyRead]:
 
 @router.post("/places/{scene_id}/keys", status_code=201)
 def issue_key(scene_id: UUID, value: KeyRequest, db: DbSession, caller: SignedIn) -> IssuedKey:
+    if caller.person_id:
+        lock_member(db, caller)
     place = own_place(db, caller, scene_id)
     row, key = place_keys.issue(
         db,
@@ -205,6 +259,8 @@ def issue_key(scene_id: UUID, value: KeyRequest, db: DbSession, caller: SignedIn
 
 @router.delete("/places/{scene_id}/keys/{key_id}", status_code=204)
 def revoke_key(scene_id: UUID, key_id: UUID, db: DbSession, caller: SignedIn) -> None:
+    if caller.person_id:
+        lock_member(db, caller)
     own_place(db, caller, scene_id)
     if not place_keys.revoke(db, scene_id=scene_id, key_id=key_id):
         raise NotFoundError("key", key_id)
@@ -227,6 +283,8 @@ def allow_support(
     scene_id: UUID, value: SupportRequest, db: DbSession, caller: SignedIn
 ) -> SupportRead:
     """The owner's yes for us to open this place, for a few hours or days."""
+    if caller.person_id:
+        lock_member(db, caller)
     if caller.kind != "customer":
         raise ForbiddenError("Only a customer can let us in.")
     place = own_place(db, caller, scene_id)
@@ -239,13 +297,17 @@ def allow_support(
         expires_at=now + timedelta(hours=value.hours),
     )
     db.add(row)
+    db.flush()
+    audit.record(db, place.owner_id, "support.granted", row.id)
     db.commit()
     return SupportRead.model_validate(row)
 
 
 @router.delete("/places/{scene_id}/support/{grant_id}", status_code=204)
 def withdraw_support(scene_id: UUID, grant_id: UUID, db: DbSession, caller: SignedIn) -> None:
-    own_place(db, caller, scene_id)
+    if caller.person_id:
+        lock_member(db, caller)
+    place = own_place(db, caller, scene_id)
     done: CursorResult[Any] = db.execute(
         update(SupportGrant)
         .where(
@@ -257,4 +319,5 @@ def withdraw_support(scene_id: UUID, grant_id: UUID, db: DbSession, caller: Sign
     )  # type: ignore[assignment]
     if not done.rowcount:
         raise NotFoundError("grant", grant_id)
+    audit.record(db, place.owner_id, "support.revoked", grant_id)
     db.commit()
