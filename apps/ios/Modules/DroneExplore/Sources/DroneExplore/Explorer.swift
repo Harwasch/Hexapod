@@ -13,6 +13,24 @@ private struct Closed: FreeSpace {
   func freeTravel(from: Point, along: Point, halfExtents: Point, limit: Double) -> Double { 0 }
 }
 
+/// A new station commits the battery to a round trip over the checked
+/// detour, including turns and five gimbal sweeps. The reserve is separate.
+struct FlightBudget {
+  static func travel(from start: Point, path: [Point]) -> Double {
+    var last = start
+    var seconds = 0.0
+    for node in path {
+      seconds += (node - last).length / 0.22 + 2
+      last = node
+    }
+    return seconds
+  }
+
+  static func canSurvey(remaining: Double, returnSeconds: Double, detour: Double) -> Bool {
+    remaining >= returnSeconds + 50 + 2 * detour
+  }
+}
+
 public actor DroneExplorer: DroneExploring {
   private var survey: Survey?
   private var profile: DroneProfile?
@@ -263,20 +281,20 @@ public actor DroneExplorer: DroneExploring {
       } else {
         retracing = false
       }
-      var distance = 0.0
-      var last = p
-      for node in back {
-        distance += (node - last).length
-        last = node
-      }
-      returnSeconds = distance / 0.22 + Double(back.count) * 2 + 12
+      returnSeconds = FlightBudget.travel(from: p, path: back) + 12
       if remaining < returnSeconds + 50 { headHome() }
       if !returning && !retracing {
         if let next = routes.best(survey: survey, visited: visited) {
           target = next
           path = routes.path(to: next.position)
         }
-        if path.isEmpty { headHome() }
+        if path.isEmpty
+          || !FlightBudget.canSurvey(
+            remaining: remaining, returnSeconds: returnSeconds,
+            detour: FlightBudget.travel(from: p, path: path))
+        {
+          headHome()
+        }
       }
       if returning || retracing { path = back }
       closest = .infinity
