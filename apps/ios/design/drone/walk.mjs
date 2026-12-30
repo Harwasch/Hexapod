@@ -23,7 +23,7 @@ async function launch() {
   await wait("joining");
   await page.mouse.up();
   await wait("place");
-  await page.mouse.click(190, 428);
+  await click("Place drone at centre");
   await wait("ready");
   await slide(54, 770, 155);
   await wait("ready");
@@ -45,13 +45,14 @@ try {
   await click("Continue");
   await launch();
   await wait("swap");
+  await page.waitForTimeout(900);
   await click("Swap battery");
+  await page.waitForTimeout(800);
   await click("Continue");
   await launch();
-  await page.waitForTimeout(2000);
-  await click("Stop");
-  await wait("stop");
+  await wait("home");
   await wait("swap");
+  await page.waitForTimeout(900);
   await click("Copy files");
   await wait("done");
   await page.waitForTimeout(4500);

@@ -90,6 +90,8 @@ try {
   await page.mouse.up();
   await page.evaluate("draw(released+6000)");
   assert.ok(await page.evaluate("angle<.01 && pitch<.01"));
+  await page.getByRole("button", { name: "Stop" }).click();
+  assert.equal(await page.locator("h1").innerText(), "Stopping");
 } finally {
   await browser.close();
 }

@@ -412,33 +412,48 @@ function draw(now) {
     }
   } else {
     const flying = step === 3;
-    if (state === "explore") coverage = covered + ((resume ? 1 : 0.63) - covered) * t;
+    if (state === "explore") {
+      coverage = covered + ((resume ? 1 : 0.63) - covered) * t;
+      battery = Math.round(84 - (resume ? 44 : 68) * t);
+    }
     if (flying) pose = rehearsal(state, t, home, previous);
     const saved = state === "done";
     const follow = flying ? Math.min(1, pose.y / 1.32) : 0;
+    const returning = ["low", "home"].includes(state);
+    const blocked = state === "blocked";
+    const pullback = returning ? Math.min(1, t * 5) : 0;
+    const distance = returning ? Math.hypot(home[0] - pose.x, home[1] - pose.z) * pullback : 0;
     const yaw = map
       ? 0
       : angle +
         (flying
-          ? 0.41 + 0.09 * Math.sin(phase * 0.24) + 0.08 * pose.z
-          : 0.55 +
-            (saved && !reduced && !fixed ? (now - entered) / 9500 : 0.07 * Math.sin(phase * 0.36)));
+          ? 0.86 + 0.07 * Math.sin(phase * 0.24) - 0.12 * pose.z
+          : (saved ? 0.74 : 0.55) +
+            (saved && !reduced && !fixed
+              ? 0.58 * Math.sin((now - entered) / 5800)
+              : 0.07 * Math.sin(phase * 0.36)));
     const tilt = map
       ? Math.PI / 2
-      : Math.min(1.4, Math.max(0.32, pitch + (flying ? 1.04 - 0.31 * follow : 0.65)));
+      : Math.min(1.4, Math.max(0.32, pitch + (flying ? 1.04 - 0.36 * follow : 0.65)));
     const width = 5.2 * Math.abs(Math.cos(yaw)) + 4.4 * Math.abs(Math.sin(yaw));
     const scale = map
-      ? Math.min((w - 44) / 5.2, (h < 730 ? h * 0.385 : h * 0.43) / 4.4)
-      : zoom * (flying ? h * (0.35 - 0.086 * follow) : Math.min((w - 24) / width, (h * 0.38) / 6));
+      ? Math.min((w - 44) / 5.2, (h < 730 ? h * 0.372 : h * 0.43) / 4.4)
+      : zoom *
+        (flying
+          ? h * (0.31 - 0.108 * follow - Math.min(0.06, distance * 0.03))
+          : Math.min((w - 24) / width, (h * 0.38) / 6));
     const centre = flying ? [pose.x, pose.y, pose.z] : [0, 1.15, 0];
     const middle = map
       ? h < 730
-        ? h * 0.48
+        ? h * 0.465
         : h * 0.475
       : flying
-        ? h * (0.51 - 0.068 * follow)
+        ? h * (blocked ? 0.39 : 0.51 - 0.052 * follow - Math.min(0.065, distance * 0.06))
         : h * (state === "swap" ? 0.445 : 0.485);
-    const cx = flying ? w * (0.5 - 0.092 * follow) : x;
+    const cx = flying
+      ? w * (blocked ? 0.34 : 0.5 - 0.065 * follow) +
+        (returning ? (home[1] - pose.z) * Math.sin(yaw) * scale * 0.47 * pullback : 0)
+      : x;
     const orbit = state === "scanning" ? t * 2 * Math.PI : 0;
     const view = spin
       ? { eye: [0.34, 1.43, 1.21], tilt: 0.28, yaw: 0.53 + (reduced ? 0 : orbit), scale: w * 1.45 }
@@ -452,7 +467,7 @@ function draw(now) {
       scale: scale * 2,
       cx: cx * 2,
       cy: 2 * middle,
-      fill: flying || (step === 4 && !saved) ? 0.56 + 0.44 * coverage : 1,
+      fill: flying || (step === 4 && !saved) ? 0.58 + 0.42 * coverage : 1,
       ...view,
     });
     if (map) {
@@ -466,7 +481,7 @@ function draw(now) {
       art += `<path d="M${door + 24} ${b}H${r}V${a}H${l}V${b}H${door - 24}${doorways ? "" : "h48"}" stroke="#f5f4f0" stroke-width="2" fill="none"/>
         <g transform="translate(${spot})"><circle r="16" stroke="#f5f4f0" stroke-width="2" fill="#101515aa"/><path d="M-5 -6V6M5 -6V6M-5 0H5" stroke="#f5f4f0" stroke-width="2"/></g>`;
       if (doorways)
-        art += `<g class="door" transform="translate(${door} ${b})" fill="none" stroke="#f5f4f0"><path d="M-24 0v42M24 0A48 48 0 0 1 -24 48" stroke-dasharray="3 3"/><path d="M-24 0v46M0 -8v26m-6 -6 6 6 6 -6" stroke-width="2.5"/></g>`;
+        art += `<g class="door" transform="translate(${door} ${b}) scale(1 ${h < 730 ? 0.58 : 1})" fill="none" stroke="#f5f4f0"><path d="M-24 0v42M24 0A48 48 0 0 1 -24 48" stroke-dasharray="3 3"/><path d="M-24 0v46M0 -8v26m-6 -6 6 6 6 -6" stroke-width="2.5"/></g>`;
       [
         [(l + r) / 2, a],
         [r, (a + b) / 2],
@@ -537,7 +552,7 @@ function draw(now) {
       `<span class="${state === "scanning" || state === "explore" ? "rec" : ""}">${text}</span>` +
       (percent ? `<span>${Math.round(p * 100)}%</span>` : "") +
       (flight
-        ? `<span class="${battery <= 20 ? "low" : ""}">${icon("M2 7h17v10H2zM22 10v4M5 10v4")}${battery}%</span>`
+        ? `<span class="${battery <= 20 ? "low" : ""}">${icon("M2 7h17v10H2zM22 10v4M5 10v4" + (battery > 60 ? "M8 10v4M11 10v4M14 10v4" : battery > 20 ? "M8 10v4" : ""))}${battery}%</span>`
         : "");
     $("progress").value = p;
   }

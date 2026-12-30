@@ -377,3 +377,16 @@ progress::-webkit-progress-value {
 #edges .obstacle:before {
   display: none;
 }
+[data-state="done"] {
+  background: radial-gradient(ellipse at 52% 51%, #594634 0%, #252420 33%, var(--bg) 65%);
+}
+[data-state="done"] #world {
+  filter: drop-shadow(0 20px 20px #000b);
+}
+@media (max-height: 730px) {
+  [data-state="blocked"] aside {
+    bottom: 40%;
+    width: 96px;
+    height: 64px;
+  }
+}

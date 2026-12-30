@@ -23,9 +23,22 @@ function aircraft({ project, pose, yaw, tilt, scale, phase, state, home, boxOffs
     <linearGradient id="porcelain" x2=".3" y2="1"><stop stop-color="#fefff8"/><stop offset=".65" stop-color="#cdd2ce"/><stop offset="1" stop-color="#868d89"/></linearGradient>
     <radialGradient id="shade"><stop stop-color="#090907" stop-opacity=".72"/><stop offset="1" stop-color="#090907" stop-opacity="0"/></radialGradient>
     </defs>`;
+  if (state === "reconnect") {
+    for (let i = 0; i < 3; i++) {
+      const wave = (phase * 0.55 + i / 3) % 1;
+      art += `<circle cx="${px}" cy="${py}" r="${52 + wave * 85}" stroke="${ink}" fill="none" opacity="${0.5 * (1 - wave)}"/>`;
+    }
+  }
+  if (state === "lost") {
+    const extent = scale * 0.31 + Math.sin(phase * 4) * 4;
+    for (const side of [-1, 1])
+      for (const edge of [-1, 1])
+        art += `<path transform="translate(${px + extent * side} ${py + extent * edge * 0.65}) scale(${side} ${edge})" d="M-13 0H0V-13" stroke="${warm}" stroke-linecap="round" stroke-width="2" fill="none"/>`;
+  }
   if (!quiet) {
     const r = scale * (0.23 + 0.08 * y);
     art += `<ellipse cx="${fx}" cy="${fy}" rx="${r}" ry="${r * deck}" fill="url(#shade)"/>`;
+    if (["turn", "lock", "explore"].includes(state)) art += ring(scale * 0.12, 0.6);
     if (descent || state === "ready" || state === "launch") {
       art +=
         ring(scale * 0.3, 0.45) +
@@ -70,9 +83,9 @@ function aircraft({ project, pose, yaw, tilt, scale, phase, state, home, boxOffs
       [-1, 1],
     ].map(([a, b]) =>
       ray(
-        0.8 * a,
-        Math.cos(0.26) + b * 0.533 * Math.sin(0.26),
-        -0.257 + b * 0.533 * Math.cos(0.26),
+        0.8 * a * 0.62,
+        0.16 + 0.62 * (Math.cos(0.26) + b * 0.533 * Math.sin(0.26)),
+        0.62 * (-0.257 + b * 0.533 * Math.cos(0.26)),
       ),
     );
     corners.forEach((p, i) => {
@@ -82,12 +95,15 @@ function aircraft({ project, pose, yaw, tilt, scale, phase, state, home, boxOffs
         line([lens, p, q], 'opacity=".55"');
     });
   }
-  if (state === "stop") art += ring(scale * 0.32, 0.9) + ring(scale * 0.41, 0.5);
+  if (state === "stop") {
+    const radius = scale * (0.32 + 0.045 * Math.cos(phase * 4));
+    art += ring(radius, 0.9) + ring(radius + scale * 0.09, 0.5);
+  }
   // Local X/Z basis and vertical displacement for each height slice.
   const a = bearing - yaw,
     c = Math.cos(a),
     s = Math.sin(a),
-    k = (scale * 0.35) / 260;
+    k = (scale * 0.39) / 260;
   const plane = (h) =>
     `<g transform="matrix(${k * c} ${-k * s * deck} ${k * s} ${k * c * deck} ${px} ${py - h * k * Math.cos(tilt)})">`;
   const fans = [
@@ -128,7 +144,7 @@ function rehearsal(state, t, home, previous) {
   const hover = { ...ground, y: 1.32 };
   const traverse = (p) => ({
     ...hover,
-    x: home[0] + 0.63 * Math.sin(Math.PI * p),
+    x: home[0] + 0.36 * Math.sin(Math.PI * p),
     z: mix(home[1], -0.56, ease(p)),
     bearing: 0.95 + 0.57 * ease(p),
   });
