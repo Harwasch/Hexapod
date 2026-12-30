@@ -53,6 +53,7 @@ public struct FlightGuardCore: Sendable {
   private var airborne = false
   private var unsafeSince: Double?
   private var exhaustion = Double.infinity
+  private var seeking: Reason?
   private var landing: Reason?
   private var lastLand = -Double.infinity
   private var stalledSince: Double?
@@ -103,7 +104,12 @@ public struct FlightGuardCore: Sendable {
         lockSample = pose
       } else { lockStart = nil; lockSample = nil }
     }
-    let tracked = fresh(pose.time) && fresh(pictureAt) && pose.time <= pictureAt
+    let localized = pose.body.map { body in
+      guard let yaw = t.attitude?.y, yaw.isFinite, headingConsistent(body, yaw),
+        let h = t.height, h.isFinite else { return false }
+      return launch.map { abs(body.position.y - $0.y - h + launchHeight) <= 0.2 } ?? true
+    } == true
+    let tracked = localized && fresh(pose.time) && fresh(pictureAt) && pose.time <= pictureAt
       && pictureAt >= lastPicture && pose.usableLock && pose.body.map { plausible(pose, $0.position) } == true
     let margin = 0.08 + 2 * pose.error
     let footprint = SIMD3(repeating: profile.halfExtents.length + margin)
@@ -115,9 +121,10 @@ public struct FlightGuardCore: Sendable {
     }
     let clear = pose.body.map { safeShaft($0.position) } == true
     if command == .stop { landing = .stopped }
+    let mandatory = t.flight == .landing || t.landingDemanded || t.batteryCritical || t.landingReason != nil
+    if command == .land { seeking = .operatorLand }
     if landing == nil {
-      if command == .land { landing = .operatorLand }
-      else if t.flight == .landing || t.landingDemanded || t.batteryCritical || t.landingReason != nil {
+      if mandatory {
         landing = .aircraft
       } else if start == nil && (airborne || t.motorsOn == true || t.flight == .takingOff) {
         landing = .aircraft
@@ -127,6 +134,10 @@ public struct FlightGuardCore: Sendable {
         landing = .locked
       } else if let start, !airborne && time - start >= 8 { landing = .takeOffTimeout }
     }
+    if landing == .stopped && !down && !mandatory && !clear && tracked && !lastLand.isFinite {
+      return Decision(reason: .stopped, landing: true, needsHelp: true)
+    }
+    if landing == nil && seeking != nil && (!tracked || !motion || !flying) { landing = seeking }
     if landing != nil {
       let protected = motion && t.flight == .landing && t.motorsOn == true
       return descend(time, t, down: down, canPush: flying || protected, clear: clear)
@@ -181,8 +192,21 @@ public struct FlightGuardCore: Sendable {
     let box = SIMD3(radius + extents.y * tilt, extents.y + radius * tilt,
       radius + extents.y * tilt) + SIMD3(repeating: clearance)
     let launching = down && command == .takeOff
-    let turning = abs(wish.turn) > 0.1 && wish.phase != .hover
-    let velocity = !turning && (wish.phase == .explore || wish.phase == .goHome) ? wish.velocity : .zero
+    if !launching && (wish.phase == .land || wish.phase == .done) { seeking = seeking ?? .explorer }
+    let turning = seeking == nil && abs(wish.turn) > 0.1 && wish.phase != .hover
+    var velocity = !turning && (wish.phase == .explore || wish.phase == .goHome) ? wish.velocity : .zero
+    var diversion: Double?
+    if seeking != nil {
+      velocity = .zero
+      if !clear, let spot = space.nearestLandingSpot(from: position, halfExtents: footprint),
+        spot.valid, abs(spot.y - position.y) <= 0.01, safeShaft(spot) {
+        let delta = SIMD3(spot.x - position.x, 0, spot.z - position.z)
+        if delta.length > 0.01 {
+          diversion = delta.length
+          velocity = delta * min(1, cap / delta.length)
+        }
+      }
+    }
     let speed = velocity.length
     let direction = speed > 0 ? velocity / speed : SIMD3(0.0, 1, 0)
     let reaction = 0.35 + time - pose.time
@@ -231,9 +255,15 @@ public struct FlightGuardCore: Sendable {
       landing = .battery
       return descend(time, t, down: false, canPush: false)
     }
-    if wish.phase == .land || wish.phase == .done {
-      landing = .explorer
-      return descend(time, t, down: down, canPush: false)
+    if let seeking {
+      if clear {
+        landing = seeking
+        return descend(time, t, down: down, canPush: flying, clear: true)
+      }
+      guard let diversion, !blocked, seconds > reserve + diversion / returnSpeed + 3,
+        travel(direction, diversion) >= diversion else {
+        return Decision(reason: seeking, landing: true, needsHelp: true)
+      }
     }
     if blocked { return Decision(reason: .blocked) }
     if launching {
@@ -255,10 +285,11 @@ public struct FlightGuardCore: Sendable {
     let local = body.rotation.inverseRotate(direction * min(speed, allowed))
     let scaled = local / SIMD3(full.right, full.up, full.forward)
     let axes = scaled / max(1, scaled.max(), -scaled.min())
-    let turn = wish.phase == .hover ? 0 : min(1, max(-1, wish.turn / full.turn)) * pose.confidence
+    let turn = seeking != nil || wish.phase == .hover ? 0 : min(1, max(-1, wish.turn / full.turn)) * pose.confidence
     let pitch = wish.gimbalPitch.map { min(profile.gimbalRange.upperBound, max(profile.gimbalRange.lowerBound, $0)) }
-    return Decision(reason: .explorer,
-      sticks: Sticks(right: axes.x, up: axes.y, forward: -axes.z, turn: turn), gimbalPitch: pitch)
+    return Decision(reason: seeking ?? .explorer,
+      sticks: Sticks(right: axes.x, up: axes.y, forward: -axes.z, turn: turn),
+      gimbalPitch: seeking == nil ? pitch : nil, landing: seeking != nil)
   }
 
   private func headingConsistent(_ body: Pose, _ yaw: Double) -> Bool {

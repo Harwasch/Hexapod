@@ -6,8 +6,13 @@ struct Corridor: FreeSpace {
   var ceiling: Double? = 10
   var seen = 0.0
   var shaft: LandingShaft?
+  var spot: SIMD3<Double>?
+  func nearestLandingSpot(from p: SIMD3<Double>, halfExtents: SIMD3<Double>) -> SIMD3<Double>? {
+    spot
+  }
   func landingShaft(at p: SIMD3<Double>, halfExtents: SIMD3<Double>) -> LandingShaft {
-    shaft ?? (distance > 0 ? .clear(surfaceHeight: -1, seenAt: seen) : .blocked)
+    if p == spot { return .clear(surfaceHeight: -1, seenAt: seen) }
+    return shaft ?? (distance > 0 ? .clear(surfaceHeight: -1, seenAt: seen) : .blocked)
   }
   func freeTravel(from: SIMD3<Double>, along: SIMD3<Double>, halfExtents: SIMD3<Double>,
     limit: Double) -> Double
@@ -370,4 +375,37 @@ struct Fixture {
     }
     #expect(pushed == (scenario == 5))
   }
+}
+
+@Test func discretionaryLandingDivertsButStopNeverMoves() {
+  var f = Fixture()
+  f.prime()
+  f.space.shaft = .blocked
+  f.space.spot = SIMD3(0.5, 0, 0)
+  let move = f.step(0, .land)
+  #expect(move.sticks.right > 0 && move.action == .none)
+  var stopped = f
+  let d = stopped.step(0.1, .stop)
+  #expect(d.sticks == .neutral && d.action == .none && d.needsHelp)
+  #expect(stopped.step(1).sticks == .neutral)
+  stopped.pose.state = .lost
+  #expect(stopped.step(1.1).action == .land)
+  f.pose.body?.position.x = 0.5
+  #expect(f.step(1).action == .land)
+  f.space.spot = nil
+  let intruder = f.step(2)
+  #expect(intruder.needsHelp && intruder.action != .forceLand)
+}
+
+@Test func unknownOrInaccessibleSupportRequestsHelp() {
+  var f = Fixture()
+  f.prime()
+  f.wish.phase = .land
+  f.space.shaft = .unknown
+  #expect(f.step(0).needsHelp)
+  f.space.spot = SIMD3(1, 0, 0)
+  f.space.distance = 0.4
+  #expect(f.step(0.1).sticks == .neutral)
+  f.telemetry.batteryCritical = true
+  #expect(f.step(0.2).action == .land)
 }
