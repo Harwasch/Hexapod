@@ -672,7 +672,15 @@ async def test_deadline_before_work(server):
 async def test_full_context_pacing_and_order(server):
     bundle = scene()
     photo = bundle.photos[0]
-    photos = [replace(photo, rgb=photo.rgb + i, depth=photo.depth * (i + 1)) for i in range(16)]
+    photos = [
+        replace(
+            photo,
+            source="scan" if i % 2 else "live",
+            rgb=photo.rgb + i,
+            depth=photo.depth * (i + 1),
+        )
+        for i in range(16)
+    ]
     await adapter().draw(replace(bundle, photos=photos))
     assert server.inline_count == 31 and list(server.sizes) == ["asset_0"]
     # 34 asset API calls, one signed PUT, one submission, 33 deletes.
@@ -680,7 +688,7 @@ async def test_full_context_pacing_and_order(server):
     times = [t for _, t in server.mutations]
     assert all(b - a > 0.1 for a, b in pairwise(times))
     frames = json.loads(server.submits[0][1])["contextFrames"]
-    for frame, photo in zip(frames, photos, strict=True):
+    for frame, photo in zip(frames, photos[1::2] + photos[::2], strict=True):
         rgb = server.inputs[frame["imageAsset"]["assetId"]]
         np.testing.assert_array_equal(np.asarray(Image.open(io.BytesIO(rgb))), photo.rgb)
         assert frame["depth"]["zMax"] == float(photo.depth.max())

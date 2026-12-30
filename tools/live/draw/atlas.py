@@ -350,7 +350,9 @@ class Atlas:
         # Only simulated inputs can adopt the account setting or send inline bytes.
         if not bundle.simulated:
             self._transient = True
-        rgb = await asyncio.to_thread(_png, bundle.photos[0].rgb)
+        # In simulated moves Atlas more often drew the new position with live views last.
+        photos = sorted(bundle.photos, key=lambda p: p.source == "live")
+        rgb = await asyncio.to_thread(_png, photos[0].rgb)
         first = await self._upload("image.png", rgb)
         limit = asyncio.Semaphore(4)
 
@@ -373,7 +375,7 @@ class Atlas:
 
         try:
             async with asyncio.TaskGroup() as group:
-                tasks = [group.create_task(frame(i, p)) for i, p in enumerate(bundle.photos)]
+                tasks = [group.create_task(frame(i, p)) for i, p in enumerate(photos)]
         except ExceptionGroup as errors:
             # Siblings have stopped and all in-flight creates have been drained.
             raise errors.exceptions[0] from None

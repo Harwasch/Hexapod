@@ -17,13 +17,22 @@ import numpy as np
 from PIL import Image
 from scipy.spatial.transform import Rotation, Slerp  # type: ignore[import-untyped]
 
-from draw.contract import TARGET, Camera, DrawBundle, DrawError, Model, Picture
+from draw.contract import (
+    TARGET,
+    Camera,
+    ContextPhoto,
+    DrawBundle,
+    DrawError,
+    Model,
+    Picture,
+    Render,
+)
 from vision.worker import modal_class
 
 APP = "worldops-draw-worldverse"
 _cancellations: set[asyncio.Task[None]] = set()
 PATH_FRAMES = 4  # Anchor, two intermediate views and destination in one partial AR chunk.
-MAX_PHOTOS = 4
+MAX_PHOTOS = 16
 TIMEOUT = 420
 OVERHEAD_SECONDS = 5 + 10  # Estimated container startup plus the billed scaledown window.
 USD_PER_SECOND = 0.001386 + 4 * 0.0000131 + 64 * 0.00000222
@@ -77,15 +86,89 @@ def _npy(array: np.ndarray) -> bytes:
     return data.getvalue()
 
 
+def _slope(inverse_depth: np.ndarray, axis: int) -> np.ndarray:
+    """Limit the local slope to the smaller agreeing one-sided difference (minmod)."""
+    a = np.moveaxis(inverse_depth, axis, 0)
+    delta = np.diff(a, axis=0)
+    left, right = delta[:-1], delta[1:]
+    slope = np.zeros_like(a)
+    continuous = (a[:-2] > 0) & (a[2:] > 0) & (left * right > 0)
+    slope[1:-1] = np.where(continuous, np.where(abs(left) < abs(right), left, right), 0)
+    return np.moveaxis(slope, 0, axis)
+
+
+def _splat(photo: ContextPhoto, camera: Camera, z: np.ndarray, rgb: np.ndarray) -> None:
+    # Project (u, v, 1, 1/depth). Inverse depth is affine over a plane.
+    relative = np.linalg.inv(camera.c2w) @ photo.camera.c2w
+    projection = _intrinsics(camera) @ relative[:3]
+    projection[:, :3] = projection[:, :3] @ np.linalg.inv(_intrinsics(photo.camera))
+    x, y, w = projection.astype(np.float32)
+    depth = photo.depth
+    inv = np.divide(1, depth, out=np.zeros_like(depth), where=depth > 0)
+    du, dv = _slope(inv, 1), _slope(inv, 0)
+    v = np.arange(photo.camera.height, dtype=np.float32)[:, None]
+    u = np.arange(photo.camera.width, dtype=np.float32)[None, :]
+
+    def project(row: np.ndarray, i: float, j: float, d: np.ndarray) -> np.ndarray:
+        return row[0] * (u + i) + row[1] * (v + j) + row[2] + row[3] * d
+
+    # Splat the centre and cover its projected footprint. Evaluate the corners
+    # on the source grid so adjacent pixels share boundaries even at high zoom.
+    scale = project(w, 0.5, 0.5, inv)
+    distance = depth * scale
+    scale[distance <= 0] = 1
+    left = np.floor(project(x, 0.5, 0.5, inv) / scale)
+    top = np.floor(project(y, 0.5, 0.5, inv) / scale)
+    right, bottom = left + 1, top + 1
+    for i, j in ((0, 0), (1, 0), (0, 1), (1, 1)):
+        corner = inv + (i - 0.5) * du + (j - 0.5) * dv
+        scale = project(w, i, j, corner)
+        # Ignore corners behind the camera when extending the centre sample.
+        scale[scale <= 0] = np.nan
+        px = np.ceil(project(x, i, j, corner) / scale - 0.5)
+        py = np.ceil(project(y, i, j, corner) / scale - 0.5)
+        left, right = np.fmin(left, px), np.fmax(right, px)
+        top, bottom = np.fmin(top, py), np.fmax(bottom, py)
+
+    left, right = (a.clip(0, camera.width).astype(np.int32) for a in (left, right))
+    top, bottom = (a.clip(0, camera.height).astype(np.int32) for a in (top, bottom))
+    width = right - left
+    count = np.where(distance > 0, width * (bottom - top), 0)
+    # Bound the expanded footprints to one target image per batch.
+    end = count.cumsum()
+    for start in range(0, end[-1], z.size):
+        offset = np.arange(start, min(start + z.size, end[-1]))
+        source = np.searchsorted(end, offset, side="right")
+        offset -= end[source] - count.ravel()[source]
+        dy, dx = np.divmod(offset, width.ravel()[source])
+        index = (top.ravel()[source] + dy) * camera.width + left.ravel()[source] + dx
+        d = distance.ravel()[source]
+        np.minimum.at(z, index, d)
+        front = d == z[index]
+        rgb[index[front]] = photo.rgb.reshape(-1, 3)[source[front]]
+
+
+def _live_guide(photos: list[ContextPhoto], camera: Camera) -> Render:
+    shape = (camera.height, camera.width)
+    z = np.full(shape, np.inf, np.float32)
+    rgb = np.zeros((*shape, 3), np.uint8)
+    for photo in photos:
+        _splat(photo, camera, z.ravel(), rgb.reshape(-1, 3))
+    z[np.isinf(z)] = 0
+    return Render(rgb, z, (z > 0).astype(np.float32))
+
+
 def package(bundle: DrawBundle) -> dict[str, bytes]:
     """Only fresh image headers, pinholes and rendered arrays cross the boundary."""
     if len(bundle.photos) > MAX_PHOTOS:
         raise DrawError("over_limit", billed=False)
-    if bundle.mesh is None:
+    live = [p for p in bundle.photos if p.source == "live"]
+    if not live and bundle.mesh is None:
         raise DrawError("no_guide", billed=False)
     bundle.validate()
     refs = [p.camera for p in bundle.photos]
-    first = min(range(len(refs)), key=lambda i: _distance(refs[i], bundle.target))
+    anchors = (i for i, p in enumerate(bundle.photos) if not live or p.source == "live")
+    first = min(anchors, key=lambda i: _distance(refs[i], bundle.target))
     path = camera_path(refs[first], bundle.target)
     rp, rk = _cameras(refs)
     tp, tk = _cameras(path)
@@ -114,7 +197,7 @@ def package(bundle: DrawBundle) -> dict[str, bytes]:
     shape = (len(path), height, width)
     guide = np.empty((*shape, 5), np.float32)
     for frame, camera in zip(guide, path, strict=True):
-        render = bundle.render(camera)
+        render = _live_guide(live, camera) if live else bundle.render(camera)
         frame[..., :3] = render.rgb.astype(np.float32) / 255
         frame[..., 3] = render.depth
         frame[..., 4] = render.opacity

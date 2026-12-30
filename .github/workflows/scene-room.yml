@@ -45,6 +45,8 @@ on:
         required: false
       MODAL_TOKEN_SECRET:
         required: false
+      WORLDLABS_API_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -86,6 +88,7 @@ jobs:
           API_WRITE_TOKEN: ${{ secrets.API_WRITE_TOKEN }}
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          WORLDLABS_API_KEY: ${{ secrets.WORLDLABS_API_KEY }}
         run: python3 .github/scripts/scene_room.py
       - name: Deploy single-node LiveKit
         if: inputs.cold_smoke == false && inputs.target != 'services'

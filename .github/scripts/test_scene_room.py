@@ -5,17 +5,16 @@ import io
 import json
 import os
 import socket
-from contextlib import redirect_stdout
-from pathlib import Path
 import tempfile
 import tomllib
 import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-import yaml
-
 import scene_room as deploy
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -43,6 +42,7 @@ class RoomDeployTests(unittest.TestCase):
                 API_WRITE_TOKEN=self.token,
                 MODAL_TOKEN_ID="modal-id",
                 MODAL_TOKEN_SECRET="modal-secret",
+                WORLDLABS_API_KEY="",
                 GITHUB_OUTPUT=str(self.output),
             )
         )
@@ -80,6 +80,12 @@ class RoomDeployTests(unittest.TestCase):
         self.assertEqual(family, "secrets")
         if command == "list":
             return json.dumps([{"name": n} for n in self.keys.get(app, {})])
+        if command == "unset":
+            self.assertEqual(app, deploy.SERVICES)
+            self.assertIn("--stage", args)
+            for name in args[: args.index("--stage")]:
+                del self.keys[app][name]
+            return
         self.assertEqual(command, "import")
         self.assertIn("--stage", args)
         # Fly merges staged secrets into the app's existing ones.
@@ -147,6 +153,44 @@ class RoomDeployTests(unittest.TestCase):
         for value in (key, secret):
             self.assertNotIn(value, log.getvalue())
 
+    def test_atlas_is_optional(self):
+        with redirect_stdout(io.StringIO()):
+            deploy.provision("both")
+        self.assertNotIn(("secrets", "unset"), self.calls)
+        settings = {"WORLDLABS_API_KEY", "ATLAS_USD_PER_PICTURE", "ATLAS_REAL_PHOTOS"}
+        for values in self.keys.values():
+            self.assertTrue(settings.isdisjoint(values))
+
+    def test_omitting_a_previously_configured_key_disables_atlas(self):
+        with redirect_stdout(io.StringIO()):
+            with patch.dict(os.environ, WORLDLABS_API_KEY=uuid4().hex):
+                deploy.provision("services")
+            deploy.provision("services")
+        self.assertNotIn("WORLDLABS_API_KEY", self.keys[deploy.SERVICES])
+        self.assertNotIn("ATLAS_USD_PER_PICTURE", self.keys[deploy.SERVICES])
+        self.assertIn("VISION_MODAL_TOKEN_ID", self.keys[deploy.SERVICES])
+
+    def test_atlas_only_on_services(self):
+        key = uuid4().hex
+        log = io.StringIO()
+        with (
+            patch.dict(os.environ, WORLDLABS_API_KEY=key, GITHUB_ACTIONS="true"),
+            redirect_stdout(log),
+        ):
+            deploy.provision("both")
+        self.assertEqual(
+            [line for line in log.getvalue().splitlines() if key in line],
+            [f"::add-mask::{key}"],
+        )
+        self.assertEqual(self.keys[deploy.SERVICES]["WORLDLABS_API_KEY"], key)
+        self.assertEqual(self.keys[deploy.SERVICES]["ATLAS_USD_PER_PICTURE"], "0.04")
+        for app in (deploy.API, deploy.ROOM):
+            self.assertNotIn("WORLDLABS_API_KEY", self.keys[app])
+            self.assertNotIn("ATLAS_USD_PER_PICTURE", self.keys[app])
+            self.assertNotIn(key, self.keys[app].values())
+        for values in self.keys.values():
+            self.assertNotIn("ATLAS_REAL_PHOTOS", values)
+
     def test_the_live_key_is_the_one_the_api_derives(self):
         # apps/api/tests/test_scan_lockdown.py holds the same pair.
         self.assertEqual(
@@ -155,9 +199,12 @@ class RoomDeployTests(unittest.TestCase):
         )
 
     def test_no_deploy_without_the_gpu_login(self):
-        with patch.dict(os.environ, MODAL_TOKEN_SECRET=""), redirect_stdout(io.StringIO()):
-            with self.assertRaises(SystemExit):
-                deploy.provision("services")
+        with (
+            patch.dict(os.environ, MODAL_TOKEN_SECRET=""),
+            redirect_stdout(io.StringIO()),
+            self.assertRaises(SystemExit),
+        ):
+            deploy.provision("services")
         self.assertNotIn(("secrets", "import"), self.calls)
 
     def test_services_does_not_allocate_or_rotate(self):
@@ -186,6 +233,27 @@ class RoomDeployTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
             deploy.provision("room")
         self.assertNotIn(("secrets", "import"), self.calls)
+
+    def test_optional_atlas_secret_only_in_provision_step(self):
+        name = "WORLDLABS_API_KEY"
+        secret = "${{ secrets.WORLDLABS_API_KEY }}"
+        workflows = ROOT / ".github/workflows"
+        caller = yaml.safe_load((workflows / "deploy.yml").read_text())
+        self.assertEqual(caller["jobs"]["scene-room"]["secrets"][name], secret)
+        flow = yaml.safe_load((workflows / "scene-room.yml").read_text())
+        settings = flow.get("on", flow.get(True))["workflow_call"]["secrets"]
+        self.assertIs(settings[name]["required"], False)
+        staging = yaml.safe_load((workflows / "deploy-staging.yml").read_text())
+        for workflow, job, expected in (
+            (flow, "deploy", secret),
+            (staging, "scene", "${{ secrets.STAGING_WORLDLABS_API_KEY }}"),
+        ):
+            steps = workflow["jobs"][job]["steps"]
+            self.assertEqual(
+                [(s["id"], s["env"][name]) for s in steps if name in s.get("env", {})],
+                [("setup", expected)],
+            )
+            self.assertNotIn("ATLAS_REAL_PHOTOS", str(workflow))
 
     def test_dispatch_and_ports(self):
         flow = yaml.safe_load((ROOT / ".github/workflows/scene-room.yml").read_text())

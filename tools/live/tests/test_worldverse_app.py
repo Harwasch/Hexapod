@@ -5,7 +5,7 @@ import runpy
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import modal
 import numpy as np
@@ -27,12 +27,26 @@ def test_limits_and_pins(monkeypatch: pytest.MonkeyPatch) -> None:
         return original(app, **kwargs)
 
     monkeypatch.setattr(modal.App, "cls", capture)
-    app = runpy.run_path(str(APP_FILE))
+    with (
+        patch.object(modal.Image, "env", autospec=True, side_effect=modal.Image.env) as env,
+        patch.object(
+            modal.Volume,
+            "with_mount_options",
+            autospec=True,
+            side_effect=modal.Volume.with_mount_options,
+        ) as mount,
+    ):
+        app = runpy.run_path(str(APP_FILE))
+    assert env.call_args.args[1]["HF_HUB_OFFLINE"] == "1"
+    mount.assert_called_once_with(app["volume"], read_only=True)
     assert app["app"].name == name
     assert options["min_containers"] == 0 and options["max_containers"] == 1
     assert options["gpu"] == "H200" and options["cpu"] == 4 and options["memory"] == 65536
     assert options["timeout"] == wv.TIMEOUT == 420 and options["scaledown_window"] == 10
-    assert options["block_network"] and not options.get("secrets")
+    # Either one stops the container fetching inputs over 2 MiB.
+    assert not options.get("block_network") and not options.get("restrict_modal_access")
+    assert not options.get("secrets")
+    assert set(options["volumes"]) == {"/weights"}
     assert wv.USD_PER_SECOND == pytest.approx(0.00158048)
     assert app["MODE"] == "ar" and app["REVISION"] == "706672f6e8392e015944ab6d7c3cac0cd4b240dc"
     assert app["RELEASES"]["bidirectional"][1] == "002f4b009ca345f7cd5fa907469f493af38ef7ec"

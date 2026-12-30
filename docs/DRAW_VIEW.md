@@ -47,7 +47,20 @@ scan holes from geometry. For RGB-only live views, the existing GPU lease buys
 anonymous dense DA3METRIC samples scaled by mean focal at that grid divided
 by 300. Never compare live pixels or depth against a scan to detect changes.
 No content crops, object masks or room tuning. Only anonymous re-encoded
-model inputs leave the worker. WorldVerse requires a textured mesh for its path.
+model inputs leave the worker.
+
+## First pictures
+
+One simulated room, mostly single runs. Both adapters accept up to 16 photos.
+
+- Atlas took 6–18 s at $0.04. Sending scans first and live photos last put
+  the chair in its new position in four of five cases. This is observed
+  behaviour. A close scan can still dominate distant live views in a far corner.
+- [WorldVerse](WORLDVERSE.md) on H200 took about 14 s warm ($0.02 of GPU time)
+  and 60–120 s cold ($0.10–0.19). The nearest live view anchors the path. Live
+  RGB and depth alone guide it, leaving unseen pixels transparent. Bundles
+  without live photos require a textured mesh. The container has outbound network
+  access to download inputs. Offline model settings cannot prevent photo export.
 
 ## Job and money
 
@@ -100,9 +113,12 @@ cost and leftovers. Free signup credits lack training opt-out coverage.
    deploying `infra/modal/worldverse.py`. Match `WORLDVERSE_APP` on both sides.
 3. Roll out the scene-room services image with the supervisor and workers.
    Keep `API_BASE_URL`, the live service `API_WRITE_TOKEN`, `VISION_MODAL_TOKEN_ID`,
-   `VISION_MODAL_TOKEN_SECRET` and matching `VISION_MODAL_APP`. For Atlas set
-   worker-only `WORLDLABS_API_KEY` with asset read and delete scopes and
-   `ATLAS_USD_PER_PICTURE=0.04` for one 720p picture without output depth.
+   `VISION_MODAL_TOKEN_SECRET` and matching `VISION_MODAL_APP`. The scene-room
+   workflow stages optional `WORLDLABS_API_KEY` (include asset read and delete
+   scopes) and `ATLAS_USD_PER_PICTURE=0.04` only on services. Staging uses
+   `STAGING_WORLDLABS_API_KEY`. Omitting the key removes both settings on
+   the next services deploy. Omit Atlas from `DRAW_MODELS` in that case.
+   The workflow never enables real photos.
 4. Update the Tapo bridge and deploy the web bundle. Neither needs a new
    setting. The LiveKit server and native app need no change.
 5. On the API set `DRAW_REQUEST_CAP_CENTS` to cover the chosen models

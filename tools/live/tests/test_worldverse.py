@@ -18,8 +18,12 @@ from PIL import Image
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 from draw import worldverse as wv
-from draw.contract import TARGET, Adapter, Camera, ContextPhoto, DrawBundle, DrawError
+from draw.contract import TARGET, Adapter, Camera, ContextPhoto, DrawBundle, DrawError, render
 from register.mesh import Mesh
+from sim.draw import INSTANT, MOVE
+from sim.draw import camera as room_camera
+from sim.room import world
+from sim.tapo import baseline
 
 APP_FILE = Path(__file__).resolve().parents[3] / "infra/modal/worldverse.py"
 TARGET_CAMERA = Camera(*TARGET, 800, 700, 612.5, 301.5, np.eye(4))
@@ -42,7 +46,7 @@ def photo(c: Camera, i: int) -> ContextPhoto:
         rgb,
         c,
         np.ones(rgb.shape[:2], np.float32),
-        "live",
+        "scan",
         "private-source",
         987654321,
         -1,
@@ -150,7 +154,79 @@ def check_package(root: Path, b: DrawBundle) -> None:
     assert rendering[-1, 0, 0, 3] == rendering[-1, 0, 0, 4] == 0
 
 
-def test_package_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_live_guide_and_anchor_follow_moved_chair() -> None:
+    before = baseline()
+    before.uv = before.uv.astype(np.float32)
+    now = baseline(boxes=world(1, [{"at": 1, "op": "move", "name": "chair", "delta": MOVE}]))
+    target = room_camera(0.2)
+    scan = render(before, target)
+    photos = [ContextPhoto(scan.rgb, target, scan.depth, "scan", "old", INSTANT, 0, "model3d")]
+    for x in (-0.5, 0.3):
+        c = room_camera(x)
+        live = render(now, c)
+        photos.append(ContextPhoto(live.rgb, c, live.depth, "live", str(x), INSTANT, 0, "sensor"))
+    b = DrawBundle(target, photos, INSTANT, guide=scan, mesh=before, simulated=True)
+    files = wv.package(b)
+    assert json.loads(files["meta.json"])["first_frame"] == "reference/002.png"
+    with np.load(io.BytesIO(files["cameras.npz"])) as cameras:
+        np.testing.assert_array_equal(cameras["target_poses"][0], photos[2].camera.c2w.astype("f"))
+    live_only = replace(b, photos=photos[1:], mesh=None, guide=None)
+    assert wv.package(live_only)["rendering.npy"] == files["rendering.npy"]
+    frame = np.load(io.BytesIO(files["rendering.npy"]))[-1]
+    # Rays through the old front of the seat and the new seat centre.
+    points = np.array([[1.3, 0.555, 0.61], np.array([1.55, 0.555, 0.51]) + MOVE])
+    x, y = target.project(points)[:, :2].astype(int).T
+    truth = render(now, target)
+    assert np.all(frame[y, x, 4] == 1)
+    assert frame[y[0], x[0], 3] > scan.depth[y[0], x[0]]
+    assert frame[y[1], x[1], 3] < scan.depth[y[1], x[1]]
+    # One pixel footprint in depth on the sloping surfaces.
+    z = truth.depth[y, x]
+    assert np.all(abs(frame[y, x, 3] - z) < z / target.fx)
+
+
+def test_live_depth_edge_and_magnification() -> None:
+    c = camera(0, 0)
+    near = replace(photo(c, 51), source="live")
+    near.depth[:, 600:] = 2
+    near.depth[:, 601:606] = 0
+    far = replace(photo(c, 204), source="live", depth=np.full_like(near.depth, 4))
+    target = replace(camera(0.02, 0), fx=4000, fy=4000)
+    b = DrawBundle(target, [near], near.captured_at + 1)
+    frame = np.load(io.BytesIO(wv.package(b)["rendering.npy"]))[-1]
+    # At 5x zoom, the near and far sides shift left by 80 and 40 pixels.
+    assert np.all(frame[:, :520, 3:] == [1, 1])
+    assert not frame[:, 520:560].any()
+    assert np.all(frame[:, 560:565, 3:] == [2, 1])
+    assert not frame[:, 565:590].any()
+    assert np.all(frame[:, 590:, 3:] == [2, 1])
+    both = np.load(io.BytesIO(wv.package(replace(b, photos=[near, far]))["rendering.npy"]))[-1]
+    np.testing.assert_array_equal(both[:, :520], frame[:, :520])
+    assert np.all(both[:, 520:560, 3:] == [4, 1])
+    assert np.all(both[:, :520, :3] == np.float32(51 / 255))
+
+
+def test_close_plane_covers_fractional_pixel_boundaries() -> None:
+    c = Camera(*TARGET, 800, 800, 640, 360, np.eye(4))
+    live = replace(photo(c, 51), source="live")
+    pose = np.eye(4)
+    pose[:3, 3] = [0.15, 0, 0.3]
+    target = replace(c, fx=2500, fy=2500, c2w=pose)
+    b = DrawBundle(target, [live], live.captured_at + 1)
+    frames = np.load(io.BytesIO(wv.package(b)["rendering.npy"]))
+    assert np.all(frames[..., 4] == 1)
+    np.testing.assert_allclose(frames[-1, ..., 3], 0.7)
+
+
+def test_photo_limit() -> None:
+    b = bundle()
+    assert adapter_for_job().max_photos == 16
+    assert "reference/015.png" in wv.package(replace(b, photos=list(b.photos) * 8))
+    with pytest.raises(DrawError, match="over_limit"):
+        wv.package(replace(b, photos=[b.photos[0]] * 17))
+
+
+def test_scan_only_package_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     bundle().save(tmp_path / "private")
     b = DrawBundle.load(tmp_path / "private")
     files = wv.package(b)

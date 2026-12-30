@@ -28,7 +28,9 @@ WAKE_SECRETS = {SERVICES: "LIVE_SERVICES_FLY_TOKEN", ROOM: "LIVE_ROOM_FLY_TOKEN"
 
 def fly(*args, stdin=None):
     # No CLI output on failure either. Fly errors may contain the submitted data.
-    result = subprocess.run(["flyctl", *args], input=stdin, capture_output=True, text=True)
+    result = subprocess.run(
+        ["flyctl", *args], input=stdin, capture_output=True, text=True, check=False
+    )
     if result.returncode:
         raise SystemExit(
             f"flyctl {args[0]} {args[1]} failed (exit {result.returncode})"
@@ -117,6 +119,19 @@ def vision_modal():
     return pair
 
 
+def atlas():
+    key = os.environ.get("WORLDLABS_API_KEY")
+    if not key:
+        # Fly merges imports. Omission alone would keep an earlier key active.
+        names = {row["name"] for row in rows("secrets", "list", "--app", SERVICES)}
+        stale = names & {"WORLDLABS_API_KEY", "ATLAS_USD_PER_PICTURE"}
+        if stale:
+            fly("secrets", "unset", *sorted(stale), "--stage", "--app", SERVICES)
+        return {}
+    mask(key)
+    return {"WORLDLABS_API_KEY": key, "ATLAS_USD_PER_PICTURE": "0.04"}
+
+
 def wake_tokens():
     """Give the API one token per live app that may start its machines, once each."""
     names = {row["name"] for row in rows("secrets", "list", "--app", API)}
@@ -182,7 +197,7 @@ def provision(target):
     if target != "room" or bootstrap:
         key = live_service_key(os.environ["API_WRITE_TOKEN"])
         mask(key)
-        stage(SERVICES, API_WRITE_TOKEN=key, API_BASE_URL=BASE, **vision_modal())
+        stage(SERVICES, API_WRITE_TOKEN=key, API_BASE_URL=BASE, **vision_modal(), **atlas())
         wake_tokens()
         if target != "room":
             relocate()

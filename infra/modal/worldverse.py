@@ -173,7 +173,8 @@ def predict(pipe: Any, files: dict[str, bytes]) -> bytes:
 @app.cls(
     image=image.env({"HF_HUB_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false"}),
     volumes={"/weights": volume.with_mount_options(read_only=True)},
-    block_network=True,
+    # Modal fetches inputs over 2 MiB from its blob store inside the container, with the
+    # container's own login. Both block_network and restrict_modal_access break that.
     gpu="H200",
     cpu=4,
     memory=65536,
