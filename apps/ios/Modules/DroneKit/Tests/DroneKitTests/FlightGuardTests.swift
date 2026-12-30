@@ -44,6 +44,7 @@ struct Fixture {
     partial.proven.remove(key)
     var f = Fixture(core: FlightGuardCore(profile: partial))
     f.telemetry.flight = .grounded
+    f.telemetry.height = 0
     f.telemetry.motorsOn = false
     #expect(f.step(1, .takeOff).reason == .locked)
     f.telemetry.flight = .flying
@@ -67,6 +68,7 @@ struct Fixture {
   #expect(f.step(4, motion: 2).action == .land)
   f.telemetry.flight = .grounded
   f.telemetry.motorsOn = nil
+  f.telemetry.height = 0
   #expect(!f.step(5).landed)
   f.telemetry.motorsOn = false
   #expect(f.step(6).landed)
@@ -121,6 +123,7 @@ struct Fixture {
   var f = Fixture()
   f.telemetry.flight = .grounded
   f.telemetry.motorsOn = false
+  f.telemetry.height = 0
   f.space.distance = 1
   #expect(f.step(0, .takeOff).reason == .blocked)
   f.space.distance = 2
@@ -133,4 +136,52 @@ struct Fixture {
   #expect(f.step(4).sticks.forward > 0)
   #expect(f.step(5, app: 4).sticks == .neutral)
   #expect(f.step(7, app: 4).action == .land)
+}
+
+@Test func diagnosticsCannotAuthorizeContradictoryMotion() {
+  var f = Fixture()
+  _ = f.step(1)
+  f.telemetry.flight = .grounded
+  f.telemetry.motorsOn = false
+  #expect(!f.step(1.1, .stop, motion: 1).landed)
+  #expect(!f.step(1.2).landed)
+  f.telemetry.height = 0
+  #expect(f.step(1.3).landed)
+}
+
+@Test func outdoorVectorAndStaleMotion() {
+  var profile = testProfile
+  var full = Sticks.neutral
+  full.right = 2
+  full.forward = 2
+  full.up = 2
+  full.turn = 2
+  profile.fullStick = full
+  var f = Fixture(core: FlightGuardCore(profile: profile, outdoors: true))
+  f.wish.velocity = SIMD3(3, 4, 0)
+  let s = f.step(0).sticks
+  #expect(abs(s.right * 2 - 0.9) < 1e-10)
+  #expect(abs(s.up * 2 - 1.2) < 1e-10)
+  f.telemetry.height = nil
+  #expect(f.step(1).sticks == .neutral)
+}
+
+@Test func blockedSpaceCannotStarveAnEmergencyLanding() {
+  var f = Fixture()
+  f.space.distance = 0
+  f.telemetry.batteryPercent = 10
+  #expect(f.step(0).sticks == .neutral)
+  #expect(f.step(2).action == .land)
+}
+
+@Test func prolongedTakeOffNeverBecomesMotionAuthorization() {
+  var f = Fixture()
+  f.telemetry = Telemetry(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 85, height: 0)
+  #expect(f.step(0, .takeOff).action == .takeOff)
+  f.telemetry.flight = .takingOff
+  f.telemetry.motorsOn = true
+  #expect(f.step(7).sticks == .neutral)
+  #expect(f.step(8).action == .land)
+  f.telemetry.flight = .flying
+  #expect(f.step(9).sticks == .neutral)
 }
