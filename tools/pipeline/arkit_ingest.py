@@ -530,6 +530,7 @@ def _solve(
             vocab_tree=sfm.vocab_tree_path(),
         )
     )
+    choice: dict[str, Any] | None = None
     told = [{**r, "transform": r.get("phoneTransform", r["transform"])} for r in tracked]
     if told != tracked and ctx.has_input(fill_depth.LIDAR):
         choice = _photos_say(ctx, tracked, told, suffix, database)
@@ -538,7 +539,8 @@ def _solve(
             tracked[:] = told
             shutil.rmtree(seed)
             seed_model(database, tracked, seed, suffix)
-    return _refined(ctx, tracked, out, suffix, database, seed)
+    model, refinement = _refined(ctx, tracked, out, suffix, database, seed)
+    return model, refinement if choice is None else {**refinement, "truePath": choice}
 
 
 #: The corrected path may cost this share of the matched observations, and may be this much
@@ -692,6 +694,7 @@ def pose(ctx: StageContext) -> StageOutcome:
         model, refinement = sfm.read_model(out), arkit_refine.empty_report("disabled")
         if model.registered != len(tracked):
             raise ValueError("the tracked cameras did not all reach the model")
+    path = refinement.pop("truePath", None)
     if refinement.get("reprojectionBeforePx") is None:
         refinement["reprojectionBeforePx"] = model.mean_reprojection_error
     (out / "poses.json").write_text(
@@ -719,6 +722,8 @@ def pose(ctx: StageContext) -> StageOutcome:
             "registered": model.registered,
             "points3D": model.points3d,
             "excluded": len(records) - len(tracked),
+            # The last word on the scan's path: later passes over the scan follow it.
+            **({} if path is None else {"truePath": json.dumps(path, sort_keys=True)}),
             "excludedByState": json.dumps(excluded, sort_keys=True),
             "refinement": json.dumps(
                 {key: value for key, value in refinement.items() if key != "corrections"},
