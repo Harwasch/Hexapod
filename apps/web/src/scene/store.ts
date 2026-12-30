@@ -1,5 +1,6 @@
 import { createStore } from "zustand/vanilla";
 import type { components } from "@twin/contracts";
+import { newestScan, publisher, shownScenes, type Asked, type Shown } from "./placeScenes/shown";
 
 export type Snapshot = components["schemas"]["Snapshot"];
 export type Element = Snapshot["elements"][number];
@@ -41,6 +42,11 @@ function eventTime(e: Event) {
   return hit;
 }
 
+const plain = ({ choices, current }: Shown) => [
+  current,
+  choices.map((c) => [c.key, c.aligned, c.newest]),
+];
+
 export function memory() {
   const store = createStore(() => ({
     version: 0,
@@ -49,26 +55,60 @@ export function memory() {
     review: null as Snapshot | null,
     elements: [] as Element[],
     events: [] as Event[],
+    /** The scene a person chose to look at, if any. */
+    asked: null as Asked | null,
   }));
   // Every layer asks for the same instant each frame (the live head, or a seek), so the
   // answer is kept until the rows or the instant change. Callers only read it.
-  let last: { ms: number; source: object; elements: Element[]; events: Event[] } | undefined;
+  let last:
+    | {
+        ms: number;
+        source: object;
+        asked: Asked | null;
+        shown: Shown;
+        all: Element[];
+        elements: Element[];
+        events: Event[];
+      }
+    | undefined;
   const at = (ms: number) => {
-    const source = store.getState().review ?? store.getState();
-    if (last?.ms !== ms || last.source !== source) {
+    const state = store.getState();
+    const source = state.review ?? state;
+    // A choice made before the newest scan began does not hide that scan.
+    const asked = state.asked?.newest === newestScan(state.scans) ? state.asked : null;
+    if (last?.ms !== ms || last.source !== source || last.asked !== asked) {
       const { events, elements } = source;
+      const all = elements.filter((e) => {
+        const [created, superseded] = times(e);
+        return created <= ms && (superseded === null || ms < superseded);
+      });
+      const shown = shownScenes(source.scans ?? [], all, asked);
       last = {
         ms,
         source,
-        elements: elements.filter((e) => {
-          const [created, superseded] = times(e);
-          return created <= ms && (superseded === null || ms < superseded);
-        }),
+        asked,
+        shown,
+        all,
+        elements: shown.hidden.size
+          ? all.filter((e) => !shown.hidden.has(publisher(e.id) ?? ""))
+          : all,
         events: events.filter((e) => eventTime(e) <= ms),
       };
     }
-    return { elements: last.elements, events: last.events };
+    return last;
   };
+  /** Which of the place's scenes are on screen at an instant. The same object until it changes. */
+  let scenes: Shown | undefined;
+  function scenesAt(ms: number) {
+    const next = at(ms).shown;
+    if (JSON.stringify(plain(next)) !== JSON.stringify(scenes && plain(scenes))) scenes = next;
+    return scenes ?? next;
+  }
+  /** Look at one scene by itself, or (`over`) at one laid over the place to line it up. */
+  function choose(key: string | null, over = false) {
+    const newest = newestScan(store.getState().scans);
+    store.setState({ asked: key === null ? null : { key, newest, over } });
+  }
   function apply(d: Delta) {
     const state = store.getState();
     if (d.version <= state.version) return true;
@@ -113,5 +153,5 @@ export function memory() {
     if (s.scene.version > store.getState().version)
       store.setState({ version: s.scene.version, elements: s.elements, events: s.events });
   }
-  return { store, at, apply, load };
+  return { store, at, scenes: scenesAt, choose, apply, load };
 }
