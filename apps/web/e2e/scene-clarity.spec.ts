@@ -135,7 +135,8 @@ test("after Stop one word follows the build; failures are words", async ({ page 
   await shot(page, "processing");
   state.progress = progress("failed", null, { failedStep: "meshing", error: "Too few photos" });
   await expect(status).toHaveAttribute("data-step", "failed");
-  await expect(status).toHaveText("Mesh failed");
+  await expect(status).toHaveText("Scan failed");
+  await expect(status).toHaveAccessibleDescription("Mesh failed");
   const again = page.getByRole("button", { name: "Scan again" });
   await expect(again).toBeVisible();
   await shot(page, "failed");

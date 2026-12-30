@@ -35,6 +35,9 @@ function setup(width: number, height: number, span: number) {
     },
   );
   const host = { current: document.createElement("div") };
+  const room = document.createElement("div");
+  room.className = "room";
+  room.append(host.current);
   Object.defineProperties(host.current, {
     clientWidth: { value: width },
     clientHeight: { value: height },
@@ -56,6 +59,11 @@ function setup(width: number, height: number, span: number) {
   renderHook(() => useRoomFraming(host, session, width < 700));
   return {
     look,
+    simulate(span: number) {
+      room.dataset.sim = "true";
+      rows = surface(span);
+      frame();
+    },
     resize: (span: number) => {
       rows = surface(span);
       frame();
@@ -85,17 +93,22 @@ it("eases measured desktop updates and never zooms back in while growing", () =>
 });
 
 it.each([
-  [844, 4],
-  [420, 8],
-])("leaves 16px for each side of a wide phone scan at height %i", (height, span) => {
-  const { look } = setup(390, height, span);
-  expect(look).toHaveBeenCalled();
-  const [eye, target] = look.mock.calls.at(-1)!;
-  const camera = new PerspectiveCamera(44, 390 / height, 0.025, 150);
-  camera.position.fromArray(eye);
-  camera.lookAt(new Vector3().fromArray(target));
-  camera.updateMatrixWorld();
-  const projected = sample(surface(span)).map((p) => 195 * (1 + p.project(camera).x));
-  expect(Math.min(...projected)).toBeCloseTo(16, 1);
-  expect(Math.max(...projected)).toBeCloseTo(374, 1);
-});
+  [844, 4, false],
+  [420, 8, false],
+  [768, 7, true],
+] as const)(
+  "leaves 16px for each side at height %i and span %i, Simulate %s",
+  (height, span, sim) => {
+    const { look, simulate } = setup(390, height, sim ? 4 : span);
+    if (sim) simulate(span);
+    expect(look).toHaveBeenCalled();
+    const [eye, target] = look.mock.calls.at(-1)!;
+    const camera = new PerspectiveCamera(44, 390 / height, 0.025, 150);
+    camera.position.fromArray(eye);
+    camera.lookAt(new Vector3().fromArray(target));
+    camera.updateMatrixWorld();
+    const projected = sample(surface(span)).map((p) => 195 * (1 + p.project(camera).x));
+    expect(Math.min(...projected)).toBeCloseTo(16, 1);
+    expect(Math.max(...projected)).toBeCloseTo(374, 1);
+  },
+);

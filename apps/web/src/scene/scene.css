@@ -1353,7 +1353,7 @@ canvas[data-pressed]:focus-visible {
 .room-controls button[data-layer="Agent model"] svg {
   display: none;
 }
-.room[data-sim="true"] .room-controls {
+.room[data-sim="true"]:not([data-tools="dock"]) .room-controls {
   bottom: var(--bottom);
 }
 .room[data-past="true"][data-sim="false"] .room-controls .return-place,

@@ -63,7 +63,8 @@ export function useRoomFraming(
       cancel();
       if (
         manual.current ||
-        node.closest('.room:is([data-panel="camera"],[data-panel="draw"],[data-sim="true"])')
+        node.closest('.room:is([data-panel="camera"],[data-panel="draw"])') ||
+        (!mobile && node.closest('.room[data-sim="true"]'))
       )
         return;
       if (growing && session.state.store.getState().review) return;
@@ -115,13 +116,19 @@ export function useRoomFraming(
     observer.observe(node);
     // Mesh commits can arrive in bursts. Measure at most twice a second.
     let surface = session.view.liveSurface();
+    const room = node.closest(".room");
+    let simulator = room?.getAttribute("data-sim") === "true";
     const unwatch = session.view.watchFrame(() => {
       const rows = session.view.liveSurface();
       if (manual.current || surface === rows) return;
-      const first = !surface.length;
+      const sim = room?.getAttribute("data-sim") === "true";
+      const first = !surface.length || simulator !== sim;
+      simulator = sim;
       surface = rows;
       if (!rows.length) return;
-      if (first) fit();
+      // On phones Simulate uses a taller stage. Refit its geometry when the
+      // actual triangles replace the placeholder, even at the same size.
+      if (first || (sim && mobile)) fit();
       else timer ??= window.setTimeout(() => fit(true), 500);
     });
     const unsubscribe = session.state.store.subscribe((next, prev) => {

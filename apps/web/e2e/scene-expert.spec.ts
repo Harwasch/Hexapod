@@ -186,7 +186,12 @@ test("Compare reuses one history read, moves both marks and restores the previou
   await expect(canvas).not.toHaveAttribute("data-compare", /.+/);
   await expect(page.locator(".compare-pin")).toHaveCount(0);
   await expect(toggle).toHaveCount(0);
-  await page.locator(".return-place").click();
+  const live = page.locator(".return-place");
+  const dockBottom = await page
+    .locator(".expert")
+    .evaluate((node) => node.getBoundingClientRect().bottom);
+  expect((await live.boundingBox())!.y).toBeGreaterThanOrEqual(dockBottom);
+  await live.click();
   await expect(toggle).not.toBeChecked();
 });
 

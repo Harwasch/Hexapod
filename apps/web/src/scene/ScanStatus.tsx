@@ -43,10 +43,11 @@ export function ScanStatus({
           role="status"
           className="scan-status"
           data-step="failed"
+          aria-description={label(job)}
           title={job.error ?? undefined}
         >
           <CircleAlert aria-hidden />
-          {label(job)}
+          {progressWord(job)}
         </div>
       );
     if (job.step === "ready")

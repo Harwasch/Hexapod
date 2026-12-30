@@ -72,7 +72,8 @@ function Doing({ sending, build }: { sending: Sending; build: ScanProgress | nul
       className="guest-doing"
       role={pct === undefined ? "status" : "progressbar"}
       aria-valuenow={pct}
-      aria-label={words}
+      aria-label={job?.step === "failed" ? undefined : words}
+      aria-description={job?.step === "failed" ? words : undefined}
       title={job?.error ?? words}
     >
       {job ? progressWord(job) : "Uploading"}

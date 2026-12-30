@@ -121,6 +121,8 @@ export function phaseOf(job: Pick<JobProgress, "step" | "stage">) {
 }
 
 export function progressWord(job: JobProgress) {
+  if (job.step === "failed")
+    return job.failedStep === "uploading" ? "Upload failed" : "Scan failed";
   if (job.pace === "waiting") return "Waiting";
   if (job.pace === "restarting") return "Restarting";
   if (job.step === "uploading" && fractionOf(job) === 1) return "Uploaded";

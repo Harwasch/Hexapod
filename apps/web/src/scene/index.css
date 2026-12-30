@@ -376,6 +376,13 @@
     --scan-space: calc(var(--bottom) + 84px);
     padding-bottom: var(--scan-space);
   }
+  .scene-browser:has(.scene-undo):has(.scene-cards) {
+    /* Scan, the two 12px gaps and the Undo card. */
+    --clearance: calc(var(--bottom) + 52px + 24px + 64px);
+    padding-bottom: var(--clearance);
+    /* Keep the header and the Deleted places summary in the flow. */
+    --cards-height: calc(100dvh - var(--top) - 64px - 56px - var(--clearance));
+  }
   .scene-cards .place-link {
     scroll-margin-block: 84px var(--scan-space);
   }
@@ -401,22 +408,26 @@
     bottom: calc(64px + var(--bottom));
   }
   .scene-cards[data-count="1"] {
-    min-height: calc(100dvh - var(--top) - 144px - var(--bottom));
+    min-height: var(--cards-height, calc(100dvh - var(--top) - 144px - var(--bottom)));
   }
   .scene-cards[data-count="many"] {
     --row: min(44vw, 27dvh);
   }
   .scene-cards[data-count="2"] {
     row-gap: 3dvh;
+    --pair: max(300px, calc(var(--cards-height, 100dvh) - 3dvh));
+  }
+  .scene-cards[data-count="2"] li:first-child > .place-card {
+    height: min(88vw, 43dvh, var(--pair) * 0.64);
   }
   .scene-cards[data-count="2"] li:last-child .place-card {
-    height: min(60vw, 24dvh);
+    height: min(60vw, 24dvh, var(--pair) * 0.36);
   }
   .scene-cards li:first-child > .place-card {
     height: min(88vw, 43dvh);
   }
   .scene-cards li:only-child > .place-card {
-    height: min(92vw, 60dvh);
+    height: min(92vw, 60dvh, max(240px, var(--cards-height, 100dvh)));
   }
   .scene-cards[data-count="4"] .card-caption {
     column-gap: 3px;

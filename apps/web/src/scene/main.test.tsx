@@ -885,7 +885,8 @@ test("after Stop the status follows the build, then Improve starts one priced jo
   expect(screen.queryByRole("button", { name: /Improve/ })).toBeNull();
   progress = { ...job("ready"), improve: { ...job("failed"), failedStep: "texturing" } };
   await act(() => vi.advanceTimersByTimeAsync(2000));
-  expect(screen.getByRole("status")).toHaveTextContent("Texturing failed");
+  expect(screen.getByRole("status")).toHaveTextContent("Scan failed");
+  expect(screen.getByRole("status")).toHaveAccessibleDescription("Texturing failed");
   fireEvent.click(screen.getByRole("button", { name: "Place menu" }));
   expect(screen.getByRole("button", { name: /Improve/ })).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Improve" }));
@@ -920,7 +921,8 @@ test("a failed build only offers another scan, even with an operator key and a j
     ["b", "Scan again"],
   ] as const) {
     act(() => update(scene.name, [], "Online", { ...stopped, scanId }));
-    await screen.findByText(words, { selector: "[role=status]" });
+    await waitFor(() => expect(screen.getByRole("status")).toHaveAccessibleDescription(words));
+    expect(screen.getByRole("status")).toHaveTextContent("Scan failed");
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.getByRole("button", { name: "Scan again" })).toBeEnabled();
   }

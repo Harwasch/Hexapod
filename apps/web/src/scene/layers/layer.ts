@@ -3,7 +3,7 @@ import type { Packet } from "@twin/live";
 import type { memory } from "../store";
 import type { Chunk, LodManifest } from "../lod";
 import type { Source } from "./liveLens";
-import type { Cutaway } from "../cutaway";
+import type { Cutaway, Surface } from "../cutaway";
 import type { Look } from "./occupancy";
 import type { Models } from "./models";
 export interface Context {
@@ -43,6 +43,7 @@ export type Triangle = readonly [Vector3, Vector3, Vector3];
 
 export interface Layer {
   group: Group;
+  modelSurface?: () => Surface[];
   previewMesh?: (id: string, p: Chunk) => void;
   packet?: (id: string, p: Packet, color: number) => void;
   video?: (id: string, video?: HTMLVideoElement) => void;

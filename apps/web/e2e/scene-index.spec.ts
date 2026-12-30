@@ -616,7 +616,9 @@ test("Undo stays clear of Scan after deleting a place, including the last one", 
   await page.addInitScript(() =>
     sessionStorage.setItem("scene-undo", JSON.stringify({ id: "deleted", name: "Office" })),
   );
-  for (const rows of [[scene], []]) {
+  const deleted = { ...scene, id: "deleted", name: "Office", deletedAt: scene.createdAt };
+  await page.route("**/api/v1/scenes?deleted=true", (route) => route.fulfill({ json: [deleted] }));
+  for (const rows of [[scene, { ...scene, id: randomUUID(), name: "Loft" }], [scene], []]) {
     await page.route("**/api/v1/scenes", (route) => route.fulfill({ json: rows }));
     await page.goto("/scene.html");
     const scan = page.locator(".new-place");
@@ -631,6 +633,12 @@ test("Undo stays clear of Scan after deleting a place, including the last one", 
     ] as const) {
       await page.setViewportSize({ width, height });
       await expect(undo).toBeInViewport({ ratio: 1 });
+      if (rows.length === 2 && width === 390) {
+        const summary = page.locator(".scene-deleted summary");
+        await expect(summary).toBeVisible();
+        const end = await summary.evaluate((node) => node.getBoundingClientRect().bottom);
+        expect((await undo.boundingBox())!.y - end).toBeGreaterThanOrEqual(12);
+      }
       const bottom = await undo.evaluate((node) => node.getBoundingClientRect().bottom);
       const box = (await scan.boundingBox())!;
       if (!rows.length || box.y > height / 2)

@@ -73,12 +73,19 @@ test("only committed harness objects appear in live and historical snapshots", a
   const model = layer.group.getObjectByName(wall.id);
   expect(model?.children[0]).toBeInstanceOf(Mesh);
   expect(model?.children[0]?.position.toArray()).toEqual([1, 2, 3]);
+  const rows = layer.modelSurface?.();
+  expect(rows).toHaveLength(1);
+  expect(rows?.[0]?.matrix?.elements.slice(12, 15)).toEqual([1, 2, 3]);
+  expect(rows?.[0]?.position).toBe((model?.children[0] as Mesh).geometry.getAttribute("position"));
+  act(() => layer.frame?.(4));
+  expect(layer.modelSurface?.()).toBe(rows);
   expect(apply).toHaveBeenCalledWith((model?.children[0] as Mesh).material);
   state.store.setState({ review: snapshot });
   act(() => layer.frame?.(3));
   expect(layer.group.children).toHaveLength(0);
   expect(host.dataset.agentCommitted).toBe("0");
   expect(host.dataset.agentEmpty).toBe("true");
+  expect(layer.modelSurface?.()).toHaveLength(0);
   await act(async () => {
     await layer.dispose?.();
   });

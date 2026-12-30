@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import * as T from "three";
 import { agentPhoto } from "./agentPhoto";
-import { hidden, type Cutaway } from "../cutaway";
+import { hidden, type Cutaway, type Surface } from "../cutaway";
 import { modelPrefix } from "../store";
 import { AgentPanel, type Entry, type Item } from "./AgentPanel";
 import type { Factory } from "./layer";
@@ -110,6 +110,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
   host.append(panel);
   const ui = createRoot(panel);
   const items = new Map<string, Drawn>();
+  let modelSurface: Surface[] = [];
   const highlight = new T.Box3Helper(new T.Box3(), 0xffffff);
   if (highlight.material instanceof T.Material) cutaway?.apply(highlight.material, true);
   const ray = new T.Raycaster();
@@ -413,6 +414,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
   }
   return {
     group,
+    modelSurface: () => modelSurface,
     frame(ms) {
       const active = new Map(
         state
@@ -445,6 +447,21 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
       if (!dirty) return;
       dirty = false;
       const list = Array.from(items.values());
+      // Only the committed objects define the room, never the selection
+      // outline, robot or route. Keep references to the existing buffers.
+      modelSurface = [];
+      for (const { node } of list) {
+        node.updateWorldMatrix(true, true);
+        node.traverseVisible((part) => {
+          if (part instanceof T.Mesh) {
+            const geometry = part.geometry as T.BufferGeometry;
+            modelSurface.push({
+              position: geometry.getAttribute("position"),
+              matrix: part.matrixWorld,
+            });
+          }
+        });
+      }
       robots.building(list.some((row) => row.element.layer === shell));
       const chosen = selected ? items.get(selected) : undefined;
       highlight.removeFromParent();

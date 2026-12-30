@@ -456,7 +456,11 @@ export function stage(
       return surface(ray, scene, eye(), new T.Vector2(x * 2 - 1, 1 - y * 2), cut ? room : null);
     },
     project: (point: T.Vector3) => point.clone().project(eye()),
-    liveSurface: () => liveSurface,
+    liveSurface() {
+      const model = layersByName["Agent model"];
+      const rows = model.group.visible && model.modelSurface?.();
+      return rows && rows.length ? rows : liveSurface;
+    },
     watchFrame(update: () => void) {
       frames.add(update);
       return () => {

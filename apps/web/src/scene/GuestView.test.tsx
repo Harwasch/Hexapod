@@ -243,6 +243,7 @@ test("a failed build after upload offers Scan again in the same place", async ()
       onFailure={vi.fn()}
     />,
   );
+  expect(await screen.findByText("Scan failed")).toHaveAccessibleDescription("Alignment failed");
   expect(await screen.findByRole("link", { name: "Scan again" })).toHaveAttribute(
     "href",
     "/scan#p1",
