@@ -3,8 +3,8 @@ import Foundation
 /// One instance per sortie. Drive this directly on a virtual clock, or use FlightGuard on the phone.
 /// Only the person's slide supplies .takeOff. Neither new wishes nor recovered links clear a landing.
 public struct FlightGuardCore: Sendable {
-  public enum OperatorCommand: Sendable { case none, takeOff, stop, land }
-  public enum Action: Sendable { case none, takeOff, land, forceLand }
+  public enum OperatorCommand: Sendable { case none, takeOff, stop, land, landHere }
+  public enum Action: Sendable { case none, takeOff, land, confirmLanding, forceLand }
   public enum Reason: Sendable {
     case stopped, operatorLand, aircraft, silent, stale, blocked, battery, locked
     case grounded, takingOff, takeOffTimeout, explorer, landed
@@ -120,8 +120,9 @@ public struct FlightGuardCore: Sendable {
       return fresh(seen) && y.isFinite && y <= p.y && y >= p.y - 100
     }
     let clear = pose.body.map { safeShaft($0.position) } == true
+    if command == .landHere { landing = .operatorLand }
     if command == .stop { landing = .stopped }
-    let mandatory = t.flight == .landing || t.landingDemanded || t.batteryCritical || t.landingReason != nil
+    let mandatory = t.confirmationRequestedAt != nil || t.flight == .landing || t.landingDemanded || t.batteryCritical || t.landingReason != nil
     if command == .land { seeking = .operatorLand }
     if landing == nil {
       if mandatory {
@@ -140,7 +141,8 @@ public struct FlightGuardCore: Sendable {
     if landing == nil && seeking != nil && (!tracked || !motion || !flying) { landing = seeking }
     if landing != nil {
       let protected = motion && t.flight == .landing && t.motorsOn == true
-      return descend(time, t, down: down, canPush: flying || protected, clear: clear)
+      return descend(time, t, down: down, canPush: flying || protected, clear: clear,
+        person: command == .landHere)
     }
     if down && (airborne || command != .takeOff) {
       if airborne { landing = .landed }
@@ -314,7 +316,7 @@ public struct FlightGuardCore: Sendable {
   }
 
   private mutating func descend(_ now: Double, _ t: Telemetry, down: Bool, canPush: Bool,
-    clear: Bool = false) -> Decision
+    clear: Bool = false, person: Bool = false) -> Decision
   {
     if down { return Decision(reason: .landed) }
     var decision = Decision(reason: landing ?? .stale, landing: true)
@@ -335,9 +337,18 @@ public struct FlightGuardCore: Sendable {
       stalledSince = nil
     }
     let stalled = t.receivedAt - (stalledSince ?? t.receivedAt) >= 3
-    decision.needsHelp = !clear || (now - (accepted ?? lastLand) >= 3 && !stalled)
-    if now - lastLand >= 1 && (lastLand == -.infinity || now - (progress ?? lastLand) >= 1) {
-      decision.action = stalled && stationary && clear && Self.eligible(profile) ? .forceLand : .land
+    let waiting = t.confirmationRequestedAt != nil
+    decision.needsHelp = !clear || waiting || (now - (accepted ?? lastLand) >= 3 && !stalled)
+    if let request = t.confirmationRequestedAt, (0...0.5).contains(now - request),
+      canPush, t.flight == .landing, accepted != nil, (clear || person),
+      (person || now - lastLand >= 1) {
+      decision.action = .confirmLanding
+      lastLand = now
+    } else if person && !waiting && canPush && accepted != nil {
+      decision.action = .forceLand
+      lastLand = now
+    } else if now - lastLand >= 1 && (lastLand == -.infinity || now - (progress ?? lastLand) >= 1) {
+      decision.action = !waiting && stalled && stationary && clear && Self.eligible(profile) ? .forceLand : .land
       lastLand = now
     }
     return decision
@@ -439,6 +450,7 @@ public actor FlightGuard {
       if sample.newer(than: telemetry) { telemetry = sample }
       else if sample.sourceOrder == telemetry.sourceOrder && sample.receivedAt == telemetry.receivedAt {
         telemetry.batteryPercent = sample.batteryPercent
+        telemetry.confirmationRequestedAt = sample.confirmationRequestedAt
       }
     }
     telemetry.batteryCritical = critical
@@ -483,6 +495,8 @@ public actor FlightGuard {
   }
 
   public func stop() async { await interrupt(.stop) }
+  /// One explicit operator press. Permission never carries over to a later request.
+  public func landHere() async { await interrupt(.landHere) }
   public func land() async { await interrupt(.land) }
 
   public func setRecording(_ on: Bool) async throws {
@@ -527,10 +541,11 @@ public actor FlightGuard {
 
   private func apply(_ result: FlightGuardCore.Decision) async {
     if result.landed { running = false }
-    if result.action == .land || result.action == .forceLand {
+    if result.action == .land || result.action == .forceLand || result.action == .confirmLanding {
       Task {
         do {
-          if result.action == .forceLand { try await drone.forceLand() }
+          if result.action == .confirmLanding { try await drone.confirmLanding() }
+          else if result.action == .forceLand { try await drone.forceLand() }
           else {
             try await drone.land()
             core.landAccepted(at: ProcessInfo.processInfo.systemUptime)

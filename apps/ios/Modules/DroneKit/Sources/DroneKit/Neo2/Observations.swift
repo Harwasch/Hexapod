@@ -13,6 +13,7 @@ struct Observations {
   private var pitch: Double?
   private var sequences: [UInt8: UInt16] = [:]
   private var demanded = false
+  private var confirmation: Double?
   private var order: UInt64
   init(order: UInt64 = 0) { self.order = order }
 
@@ -28,6 +29,14 @@ struct Observations {
     guard now.isFinite, now >= 0, [0, 32, 64].contains(p.flags) else { return nil }
     let b = p.body
     switch (p.from, p.set, p.id) {
+    case (3, 3, 0x53):
+      // UAV158 landing-confirmation getter, FC03/53, bit 5 of the first LE word.
+      guard [2, 14].contains(p.to), b.count == 4, admit(p) else { return nil }
+      confirmation = b.word(0) & 0x20 != 0 ? now : nil
+      demanded = demanded || confirmation != nil
+      latest?.confirmationRequestedAt = confirmation
+      latest?.landingDemanded = demanded
+      return latest
     case (3, 3, 0x55):
       guard [2, 14].contains(p.to), b.count == 10 else { return nil }
       critical = critical || b[0] & 0x28 != 0
@@ -92,7 +101,8 @@ struct Observations {
         height: height, velocity: velocity, attitude: angles,
         gimbalPitch: (0...0.5).contains(now - pitchTime) ? pitch : nil,
         recording: (0...1).contains(now - cameraTime) ? recording : nil,
-        landingReason: flight == .landing ? "FC \(b[37])" : nil, sourceOrder: order, landingDemanded: demanded)
+        landingReason: flight == .landing ? "FC \(b[37])" : nil, sourceOrder: order, landingDemanded: demanded,
+        confirmationRequestedAt: confirmation)
       latest = sample
       return sample
     default: break

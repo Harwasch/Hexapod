@@ -409,3 +409,19 @@ struct Fixture {
   f.telemetry.batteryCritical = true
   #expect(f.step(0.2).action == .land)
 }
+
+@Test func confirmationRequiresCurrentRequestOrHumanClearance() {
+  var f = Fixture()
+  f.prime()
+  #expect(f.step(0, .stop).action == .land)
+  f.core.landAccepted(at: 1.01)
+  f.telemetry.flight = .landing
+  f.telemetry.confirmationRequestedAt = 2
+  var blocked = f
+  #expect(f.step(1).action == .confirmLanding)
+  blocked.space.shaft = .blocked
+  #expect(blocked.step(1).action == .land)
+  #expect(blocked.step(1.1, .landHere).action == .confirmLanding)
+  #expect(blocked.step(2.2, .landHere).action == .land)
+  #expect(blocked.step(3.3).action != .forceLand)
+}

@@ -21,6 +21,7 @@ public actor Neo2Drone: Drone {
   private var started: Double?
   private var ready = false
   private var landing = false
+  private var landAccepted = false
   private var touchdown = Touchdown()
   private var lifted = false
   private var nextSticks = 0.0
@@ -76,6 +77,7 @@ public actor Neo2Drone: Drone {
     video = HEVC()
     ready = false
     landing = false
+    landAccepted = false
     lifted = false
     started = nil
     input = StickInput()
@@ -266,11 +268,20 @@ public actor Neo2Drone: Drone {
     landing = true
     input = StickInput()
     try await request(.action(.land, numbers.next()))
+    landAccepted = true
+  }
+
+  public func confirmLanding() async throws {
+    guard landing, landAccepted, FlightGuardCore.eligible(profile), let t = observations.fresh(now),
+      t.flight == .landing, t.motorsOn == true, let at = t.confirmationRequestedAt,
+      (0...0.5).contains(now - at) else { throw DroneFailure.refused("No confirmation requested") }
+    try await request(.action(.confirmLanding, numbers.next()))
   }
 
   public func forceLand() async throws {
-    guard landing, FlightGuardCore.eligible(profile), let t = observations.fresh(now),
-      t.flight == .flying, t.motorsOn == true else { try await land(); return }
+    guard landing, landAccepted, FlightGuardCore.eligible(profile), let t = observations.fresh(now),
+      t.confirmationRequestedAt == nil, t.flight == .flying || t.flight == .landing,
+      t.motorsOn == true else { throw DroneFailure.refused("Protected landing") }
     try await request(.action(.forceLand, numbers.next()))
   }
 

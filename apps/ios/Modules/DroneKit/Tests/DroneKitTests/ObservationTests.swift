@@ -114,3 +114,18 @@ private func motion(_ body: Bytes, _ seq: UInt16 = 9) -> DUML {
   #expect(obs.receive(power(4, 8, 10), at: 2)?.receivedAt == 1.3)
   #expect(obs.fresh(2) == nil)
 }
+
+@Test func exactConfirmationSignalCannotRefreshMotion() {
+  var obs = Observations()
+  var fc = Bytes(repeating: 0, count: 85)
+  fc[30] = 12
+  fc[32] = 12
+  _ = obs.receive(motion(fc), at: 1)
+  let flag = DUML(from: 3, to: 14, seq: 1, flags: 0, set: 3, id: 0x53, body: [32, 0, 0, 0])
+  let t = obs.receive(flag, at: 1.2)
+  #expect(t?.confirmationRequestedAt == 1.2)
+  #expect(t?.receivedAt == 1)
+  #expect(obs.receive(flag, at: 2) == nil)
+  #expect(obs.fresh(2) == nil)
+  #expect(DUML.action(.confirmLanding, 1).body == [0x1e])
+}
