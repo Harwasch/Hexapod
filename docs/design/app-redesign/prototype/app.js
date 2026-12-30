@@ -528,7 +528,12 @@ let activeCam = -1,
   changed = false,
   flight = 0,
   flightCam = 0;
-const past = () => scrub < 0.995;
+const dates = ["Mar 4", "Jul 9", "Dec 28"];
+let zoomDay = null;
+const past = () => scrub < 1;
+const dayIndex = () => Math.min(2, Math.floor(scrub * 3));
+const tileDate = () => (past() ? "<small>" + dates[dayIndex()] + "</small>" : dot);
+
 function datedKey() {
   if (!past() || !["living", "factory"].includes(current.id)) return current.model;
   return current.id + "-" + (scrub < 1 / 3 ? "mar" : scrub < 2 / 3 ? "jul" : "dec");
@@ -547,7 +552,7 @@ function refreshModel() {
 let feeds = defaultFeeds;
 function cameraTiles() {
   return `<svg class="leaders" aria-hidden="true">${feeds.map(() => '<path/><circle r="5"/>').join("")}</svg>
-<section class="feeds" aria-label="Cameras">${feeds.map((c, i) => `<button class="feed" data-act="view-${i}"><canvas width="400" height="240"></canvas><span>${dot}${c.name}</span></button>`).join("")}${feeds.length < 4 ? button("add-camera", "Camera", "plus", "add") : ""}</section>`;
+<section class="feeds" aria-label="Cameras">${feeds.map((c, i) => `<button class="feed" data-act="view-${i}"><canvas width="400" height="240"></canvas><span>${tileDate()}${c.name}</span></button>`).join("")}${feeds.length < 4 ? button("add-camera", "Camera", "plus", "add") : ""}</section>`;
 }
 function interior(cam) {
   const { eye, target } = cam;
@@ -734,7 +739,7 @@ function openCamera(i) {
   if (i >= 0) {
     main.insertAdjacentHTML(
       "beforeend",
-      `<button class="enlarged" data-act="exit-camera"><span>${dot}${feeds[i].name}</span>${icon("close")}</button>`,
+      `<button class="enlarged" data-act="exit-camera"><span>${tileDate()}${feeds[i].name}</span>${icon("close")}</button>`,
     );
     $(".enlarged").focus({ preventScroll: true });
   }
@@ -745,7 +750,7 @@ paths.motion = "M12 9a3 3 0 1 0 0-6 3 3 0 1 0 0 6zm-6 12v-3a6 6 0 0 1 12 0v3";
 const events = [
   [0.12, "Door opened"],
   [0.29, "Scan"],
-  [0.44, "Motion"],
+  [0.44, "Scan"],
   [0.44, "Door opened"],
   [0.62, "Scan"],
   [0.79, "Motion"],
@@ -763,9 +768,9 @@ function timeline() {
 <div class="detail">${button("alerts", "Tell me when…", "bell")}<div class="names">${feeds.map((f) => `<span>${f.name}</span>`).join("")}</div></div>
 <div class="track" role="slider" tabindex="0" aria-label="Time line" aria-valuemin="0" aria-valuemax="100">
 <div class="rails">${feeds.map(() => "<i></i>").join("")}</div>
-${events.map(([x, label], i) => `<b title="${label}" class="mark ${events[i - 1]?.[0] === x ? "stack" : ""}" style="left:${100 * x}%">${icon(label === "Scan" ? "scan" : label === "Motion" ? "motion" : "door")}</b>`).join("")}
+<div class="marks"></div>
 <div class="handle"><span></span></div>
-<div class="hours"><span>Mar · 09:00</span><span>Jul · 12:00</span><span>Dec · 18:00</span><span>Live</span></div>
+<div class="hours"></div>
 </div></div>
 <nav>${button("live", dot + "Live", "", "go-live")}${phoneActions()}${button("simulate", "Simulate", "box")}</nav></section>`;
 }
@@ -774,19 +779,45 @@ function updateTime() {
   if (!t) return;
   document.body.classList.toggle("past", past());
   $(".dock").classList.toggle("open", expanded);
-  const month = ["Mar", "Jul", "Dec"][Math.min(2, Math.floor(scrub * 3))];
-  const day = 1 + Math.floor(((scrub * 3) % 1) * 28);
-  const date = day + " " + month;
-  const stamp = String(Math.floor(((scrub * 84) % 1) * 24)).padStart(2, "0") + ":00";
-  $(".date").innerHTML = past() ? date + ` <span>${stamp}</span>` : "";
+  const date = dates[dayIndex()];
+  const stamp = String(Math.floor(scrub * 72) % 24).padStart(2, "0") + ":00";
+  const zoomed = zoomDay !== null;
+  const heading = $(".date");
+  heading.hidden = !past();
+  heading.innerHTML = date + (zoomed ? " <span>" + stamp + "</span>" : "") + icon("down");
+  heading.setAttribute(
+    "aria-label",
+    date + " " + stamp + (zoomed ? ", show dates" : ", show hours"),
+  );
+  heading.setAttribute("aria-expanded", zoomed);
   t.setAttribute("aria-valuenow", Math.round(scrub * 100));
   t.setAttribute("aria-valuetext", past() ? date + " " + stamp : "Live");
+  document.querySelectorAll(".feed span").forEach((el, i) => {
+    el.innerHTML = tileDate() + feeds[i].name;
+  });
+  const offset = (x) => (zoomed ? x * 3 - zoomDay : x);
+  const marks = $(".marks");
+  if (marks.dataset.range !== String(zoomDay)) {
+    marks.dataset.range = String(zoomDay);
+    marks.innerHTML = events
+      .map(([x, label], i) => {
+        const at = offset(x);
+        return at < 0 || at >= 1
+          ? ""
+          : `<b title="${label}" class="mark ${events[i - 1]?.[0] === x ? "stack" : ""}" style="left:${100 * at}%">${icon(label === "Scan" ? "scan" : label === "Motion" ? "motion" : "door")}</b>`;
+      })
+      .join("");
+    $(".hours").innerHTML = (
+      zoomed ? ["00:00", "08:00", "16:00", zoomDay === 2 ? "Live" : "23:00"] : [...dates, "Live"]
+    )
+      .map((label, i) => '<span data-tick="' + i + '">' + label + "</span>")
+      .join("");
+  }
   const handle = $(".handle");
-  handle.style.left = scrub * 100 + "%";
-  const labels = events.filter(([x]) => Math.abs(scrub - x) < 0.035).map(([, label]) => label);
-  handle.firstChild.textContent = labels.join(" · ");
-  handle.classList.toggle("on-event", labels.length > 0);
-  handle.classList.toggle("end", scrub > 0.5);
+  handle.style.left = offset(scrub) * 100 + "%";
+  const event = events.findLast(([x]) => Math.abs(offset(scrub) - offset(x)) < 0.035);
+  handle.firstChild.textContent = event?.[1] || "";
+  handle.classList.toggle("end", offset(scrub) > 0.5);
   refreshModel();
   invalidate();
 }
@@ -795,7 +826,11 @@ function wireTime() {
   let start;
   function seek(e) {
     const r = track.getBoundingClientRect();
-    scrub = clamp((e.x - r.x) / r.width, 0, 1);
+    const tick = e.type === "pointerdown" ? e.target.dataset.tick : null;
+    const x = tick != null ? +tick / 3 : clamp((e.x - r.x) / r.width, 0, 1);
+    if (x >= 0.97 && (zoomDay === null || zoomDay === 2)) return act("live");
+    scrub = zoomDay === null ? x : (zoomDay + Math.min(x, 23 / 24)) / 3;
+
     updateTime();
   }
   track.onpointerdown = (e) => {
@@ -808,7 +843,7 @@ function wireTime() {
     }
   };
   track.onpointermove = (e) => {
-    if (track.hasPointerCapture(e.pointerId) && Math.abs(start - e.x) > 2) seek(e);
+    if (expanded && track.hasPointerCapture(e.pointerId) && Math.abs(start - e.x) > 2) seek(e);
   };
   track.onkeydown = (e) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End", "Enter", " "].includes(e.key)) return;
@@ -817,17 +852,19 @@ function wireTime() {
     if (e.key.startsWith("Arrow"))
       scrub = clamp(scrub + (e.key === "ArrowLeft" ? -0.01 : 0.01), 0, 1);
     if (e.key === "Home") scrub = 0;
-    if (e.key === "End") scrub = 1;
+    if (e.key === "End" || (e.key.startsWith("Arrow") && !past())) return act("live");
+    if (zoomDay !== null) zoomDay = dayIndex();
     updateTime();
   };
   updateTime();
 }
 function place() {
+  zoomDay = null;
   feeds = current.feeds ??= defaultFeeds.slice();
   canvas.tabIndex = 0;
   document.body.classList.toggle("no-feeds", !camerasShown);
   main.innerHTML = `<header class="place-head"><div>${backButton()}<h1>${escapeText(current.name)}</h1>${dot}</div><div>${scanButton()}${button("more", "", "more", "glass round")}</div></header>
-<div class="date"></div>
+<button class="date" data-act="zoom-time"></button>
 ${button("centre", "Centre", "centre", "glass centre")}
 ${cameraTiles()}${timeline()}`;
   $(".centre").hidden = !changed;
@@ -904,7 +941,13 @@ function act(a) {
     document.body.classList.toggle("no-feeds", !camerasShown);
     invalidate();
   }
+  if (a === "zoom-time") {
+    expanded = true;
+    zoomDay = zoomDay === null ? dayIndex() : null;
+    updateTime();
+  }
   if (a === "live") {
+    zoomDay = null;
     scrub = 1;
     expanded = false;
     updateTime();
@@ -924,7 +967,7 @@ document.addEventListener("click", (e) => {
   if (el) act(el.dataset.act);
 });
 document.addEventListener("pointerdown", (e) => {
-  if (expanded && !e.target.closest(".dock,dialog")) {
+  if (expanded && !e.target.closest(".dock,dialog,.date")) {
     expanded = false;
     updateTime();
   }

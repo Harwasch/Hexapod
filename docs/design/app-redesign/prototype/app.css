@@ -1545,3 +1545,66 @@ body.gallery:not(.empty) aside button {
     bottom: calc(100% + 8px);
   }
 }
+.rails {
+  gap: 2px;
+}
+.rails i {
+  height: 3px;
+}
+.open .hours {
+  font-size: 13px;
+}
+.hours span {
+  position: absolute;
+  bottom: -11px;
+  line-height: 44px;
+  cursor: pointer;
+  min-width: 44px;
+  text-align: center;
+}
+.hours span:nth-child(2) {
+  left: 33.33%;
+  transform: translateX(-50%);
+}
+.hours span:nth-child(3) {
+  left: 66.67%;
+  transform: translateX(-50%);
+}
+.hours span:last-child {
+  right: 0;
+  text-align: right;
+}
+.hours span:hover {
+  color: var(--ink);
+}
+.date {
+  padding: 0 4px;
+}
+.date[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.feed small,
+.enlarged small {
+  font-size: 13px;
+  order: 2;
+  font-weight: 500;
+}
+.past .go-live {
+  background: transparent;
+  color: var(--mute);
+}
+.past .feed span {
+  gap: 6px;
+}
+@media (max-width: 699px) {
+  .past .go-live {
+    background: var(--bg);
+    border: 1px solid var(--line);
+    color: var(--ink);
+  }
+  .past .feed span {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+  }
+}
