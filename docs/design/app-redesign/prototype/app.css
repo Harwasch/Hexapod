@@ -1608,3 +1608,30 @@ body.gallery:not(.empty) aside button {
     gap: 0;
   }
 }
+.sim :is(.feeds, .leaders, .place-head .dot, .place-head > div:nth-child(2)) {
+  display: none;
+}
+.sim nav .go-live {
+  background: none;
+  color: var(--mute);
+}
+.sim nav [data-act="simulate"] {
+  background: #ffffff18;
+  color: var(--ink);
+}
+.sim-actions {
+  bottom: 116px;
+}
+@media (max-width: 699px), (max-height: 500px) and (max-width: 950px) {
+  .sim nav .go-live {
+    display: flex;
+    flex-direction: row;
+    color: var(--ink);
+  }
+  .sim nav [data-act="cameras"] {
+    display: none;
+  }
+  .sim-actions {
+    bottom: calc(var(--foot) + 137px);
+  }
+}

@@ -188,6 +188,10 @@ async function loadModel(key) {
     if (["shell", "pane", "art", "door"].includes(p.name)) {
       for (let i = p.start; i < p.start + p.count; i++) wall[index[i]] = 1;
     }
+  if (key === "living-sim")
+    for (const p of parts) {
+      if (p.name === "rug") for (let i = p.start; i < p.start + p.count; i++) wall[index[i]] = 2;
+    }
   geo.setAttribute("wall", new T.BufferAttribute(wall, 1));
   geo.setAttribute("chosen", new T.BufferAttribute(new Uint8Array(wall.length), 1));
   const texture = new T.Texture(await image);
@@ -230,6 +234,7 @@ async function loadModel(key) {
   const material = new T.ShaderMaterial({
     side: T.DoubleSide,
     uniforms: {
+      furnished: { value: key === "living-sim" ? 1 : 0 },
       rough: { value: scan ? 1 : 0 },
       sweep: { value: 0 },
       mini: { value: 0 },
@@ -239,21 +244,58 @@ async function loadModel(key) {
     vertexShader: `attribute vec3 pigment;varying vec3 tint;attribute float wall,chosen;varying float lift;
 varying vec3 point; varying vec2 st; varying float surface;
 void main(){
-tint=pigment;point=position;st=uv;surface=wall;lift=chosen;
+tint=pigment;point=position;st=uv;surface=wall;lift=chosen*.5;point.z+=lift*.14;
 gl_Position=projectionMatrix*modelViewMatrix*vec4(point,1.);
 }`,
-    fragmentShader: `varying float lift;uniform sampler2D picture;uniform float sweep,mini,rough;varying vec3 tint;
+    fragmentShader: `varying float lift;uniform sampler2D picture;uniform float sweep,mini,rough,furnished;varying vec3 tint;
 uniform vec2 cut;
 varying vec3 point; varying vec2 st; varying float surface;
+// A woven runner in room coordinates keeps its scale through the dissolve.
+vec3 weave(vec2 xy){
+ vec2 p=xy-vec2(2.65,2.2);
+ vec2 edge=vec2(1.45,1.)-abs(p);
+ float d=min(edge.x,edge.y);
+ vec3 ink=vec3(.085,.17,.23), bone=vec3(.94,.82,.61), clay=vec3(.72,.256,.107);
+ vec2 cell=abs(fract((p+vec2(.405,.4))/vec2(.81,.80))-.5);
+ float r=cell.x+cell.y;
+ float aa=fwidth(r)*.55;
+ vec3 c=mix(clay,ink, smoothstep(.33-aa,.33+aa,r));
+ c=mix(c,bone,1.-smoothstep(.255-aa,.255+aa,r));
+ c=mix(c,ink,1.-smoothstep(.16-aa,.16+aa,r));
+ c=mix(c,clay,1.-smoothstep(.08-aa,.08+aa,r));
+ c=mix(c,bone,1.-smoothstep(.024-aa,.024+aa,abs(r-.485)));
+ c=mix(c,bone,1.-smoothstep(.04-aa,.04+aa,abs(r-.8)));
+ if(r>.86)c=clay;
+ if(d<.22)c=bone;
+ if(d<.19)c=ink;
+ if(d<.154)c=clay;
+ if(d<.13)c=ink;
+ float bead=abs(fract((edge.x<edge.y?p.y:p.x)*10.)-.5)+abs(d-.098)*10.;
+ if(d<.146&&bead<.32)c=bone;
+ if(d<.06)c=bone;
+ if(d<.035)c=ink;
+ return c+.018*sin(xy.x*320.)+.015*sin(xy.y*380.);
+}
 void main(){
 float h=4.;
-if(surface>.5){
+if(surface>.5&&surface<1.5){
  if(point.x<.31 && point.y<4.59)h=cut.x;
  if(point.y>4.42 && point.x>.01)h=min(h,cut.y);
  if(point.x<=.01&&point.y>=4.59)h=min(cut.x,cut.y);
  if(point.z>max(h,.00025)||(h<=.001&&(point.x<-.001||point.y>4.601)))discard;
 }
 vec3 color=texture2D(picture,st).rgb;
+if(furnished>.5){
+ if(surface>1.5)color=weave(point.xy)*(.36+.65*color.r);
+ else if(surface>.5&&abs(point.z)<.001){
+  float row=floor(point.y*7.);
+  float plank=floor(point.x*.75+row*.37);
+  float seam=min(fract(point.y*7.),fract(point.x*.75+row*.37));
+  float grain=sin(173.*point.y+sin(5.*point.x+row))+sin(point.y*76.+sin(point.x*3.));
+  color*=vec3(.91,.77,.63);
+  color+=.017*grain+.048*sin(row*41.+plank*31.)-.082*(1.-smoothstep(.0,.035,seam));
+ }
+}
 if(rough>.5){
  float haze=sin(dot(point,vec3(3.4,-2.4,3.6)))+.5*cos(point.y*5.+point.x*2.+point.z);
  color=mix(color,textureLod(picture,st,3.3).rgb,.77*smoothstep(.36,1.2,haze));
@@ -287,7 +329,7 @@ if(sweep>0.){
  color=mix(vec3(.08+.68*l),color,seen);
  color+=.24*(1.-smoothstep(.001,.006,abs(d)));
 }
-gl_FragColor=vec4(color+lift*.23,1.);
+gl_FragColor=vec4(color+lift*.18,1.);
 }`,
   });
   const mesh = new T.Mesh(geo, material);
@@ -396,9 +438,9 @@ function distance() {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 canvas.onpointerdown = (e) => {
-  if (simulation) pickItem(e);
   canvas.setPointerCapture(e.pointerId);
   fingers.set(e.pointerId, e);
+  if (simMesh) pickItem(e);
 };
 canvas.onpointerup = canvas.onpointercancel = (e) => {
   finishDrag();
@@ -406,6 +448,7 @@ canvas.onpointerup = canvas.onpointercancel = (e) => {
 };
 canvas.onpointermove = (e) => {
   if (activeCam >= 0 || dragItem(e)) return;
+  if (simMesh && !fingers.size && e.pointerType === "mouse") hoverItem(e);
   if (capturing) {
     panScan(e);
     return;
@@ -834,6 +877,7 @@ function wireTime() {
     updateTime();
   }
   track.onpointerdown = (e) => {
+    if (simulation) restorePlace();
     start = e.x;
     track.setPointerCapture(e.pointerId);
     if (expanded) seek(e);
@@ -848,6 +892,7 @@ function wireTime() {
   track.onkeydown = (e) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End", "Enter", " "].includes(e.key)) return;
     e.preventDefault();
+    if (simulation) restorePlace();
     expanded = true;
     if (e.key.startsWith("Arrow"))
       scrub = clamp(scrub + (e.key === "ArrowLeft" ? -0.01 : 0.01), 0, 1);
@@ -912,11 +957,11 @@ function act(a) {
     else qrSheet();
   }
   if (a === "again" || a === "use-camera") startScan();
-  if (a === "simulate") simulate();
+  if (a === "simulate" && !simulation) simulate();
   if (a === "undo") undoMove();
   if (a === "save") saveSim();
   if (a === "build-model") buildModel();
-  if (a === "exit-sim") exitSimulation();
+
   menuAction(a);
   if (a === "record" && room) toggleRecord();
   if (a === "cancel-scan") cancelScan();
@@ -947,6 +992,7 @@ function act(a) {
     updateTime();
   }
   if (a === "live") {
+    if (simulation) restorePlace();
     zoomDay = null;
     scrub = 1;
     expanded = false;
@@ -1370,12 +1416,15 @@ function finishBuild() {
 let simulation = false,
   simMesh,
   selected,
+  hovered,
   drag,
   simBox,
   simRequest = 0;
 let edits = [],
   robot;
 function resetSimulation() {
+  hovered = null;
+  canvas.style.cursor = "";
   if (simMesh) {
     selected = null;
     highlight();
@@ -1433,13 +1482,21 @@ async function simulate() {
   if (request !== simRequest || gallery || capturing) return;
   if (mesh && room) dissolve();
   setHash("simulate");
+  scrub = 1;
+  expanded = false;
+  zoomDay = null;
+  updateTime();
   simulation = true;
   document.body.className = "sim";
-  main.innerHTML = `<header class="place-head"><div>${button("exit-sim", "", "back", "round glass")}<h1>${escapeText(current.name)}</h1></div><span class="sim-label">Simulated</span></header>
- ${button("centre", "Centre", "centre", "glass centre")}
- <div class="sim-actions glass">${mesh ? button("undo", "Undo", "undo") + button("save", "Save", "", "primary") : button("build-model", "Build model", "", "primary")}</div>`;
-  $(".centre").hidden = !changed;
-  if (!mesh || mesh.userData.photo) {
+  $(".place-head").querySelector(".sim-label")?.remove();
+  $(".place-head").insertAdjacentHTML("beforeend", '<span class="sim-label">Simulated</span>');
+  $(".sim-actions")?.remove();
+  const usable = mesh && !mesh.userData.photo;
+  main.insertAdjacentHTML(
+    "beforeend",
+    `<div class="sim-actions glass" ${usable ? "hidden" : ""}>${usable ? button("undo", "Undo", "undo") + button("save", "Save", "", "primary") : button("build-model", "Build model", "", "primary")}</div>`,
+  );
+  if (!usable) {
     document.body.classList.add("no-model");
     invalidate();
     return;
@@ -1450,19 +1507,33 @@ async function simulate() {
   mesh.userData.original ??= attr.array.slice();
   attr.array.set(current.saved ?? mesh.userData.original);
   attr.needsUpdate = true;
-  $("[data-act=undo]").disabled = true;
+
   invalidate();
 }
 function buildModel() {
+  if (room?.userData.photo) {
+    startScan();
+    return;
+  }
   current.built = true;
   simulate();
 }
-function exitSimulation() {
+function restorePlace() {
   resetSimulation();
-  document.body.className = "";
+  document.body.className = camerasShown ? "" : "no-feeds";
+  $(".sim-actions")?.remove();
+  $(".sim-label")?.remove();
   setHash("place");
-  place();
+  invalidate();
 }
+function exitSimulation() {
+  restorePlace();
+  updateTime();
+}
+const selection = new T.Mesh(
+  new T.RingGeometry(0.94, 1, 80),
+  new T.MeshBasicMaterial({ color: 0xf5f4f0, transparent: true, opacity: 0.96 }),
+);
 function drawSimulation(time) {
   renderRoom(simMesh || room, orbit, simBox);
   if (!simMesh) return;
@@ -1470,6 +1541,7 @@ function drawSimulation(time) {
   robot.position.set(2.78 + 1.22 * Math.sin(t), 0.72 + 0.28 * Math.cos(t), 0.014);
   robot.rotation.z = Math.atan2(-0.28 * Math.sin(t), 1.22 * Math.cos(t));
   renderer.render(robot, camera);
+  if (selected) renderer.render(selection, camera);
   if (!motion.matches) invalidate();
 }
 const ray = new T.Raycaster();
@@ -1478,40 +1550,80 @@ function floorAt(e) {
   ray.setFromCamera({ x: (e.x / width) * 2 - 1, y: 1 - (e.y / height) * 2 }, camera);
   return ray.ray.intersectPlane(floor, new T.Vector3());
 }
+const groups = { tabletop: "table", blanket: "sofa" };
+function itemAt() {
+  const cut = simMesh.material.uniforms.cut.value;
+  const parts = simMesh.userData.parts;
+  for (const hit of ray.intersectObject(simMesh)) {
+    const part = parts.find(
+      (p) => hit.faceIndex * 3 >= p.start && hit.faceIndex * 3 < p.start + p.count,
+    );
+    if (!part) continue;
+    if (["shell", "pane", "art", "door"].includes(part.name)) {
+      if (
+        (hit.point.x < 0.31 && hit.point.z > cut.x) ||
+        (hit.point.y > 4.42 && hit.point.z > cut.y)
+      )
+        continue;
+      return null;
+    }
+    if (["floor", "rug"].includes(part.name)) return null;
+    return groups[part.name] || part.name;
+  }
+  return null;
+}
+function hoverItem(e) {
+  if (!floorAt(e)) return;
+  const name = itemAt();
+  if (name === hovered?.name || (!name && !hovered)) return;
+  hovered = name ? objectGroup(name) : null;
+  canvas.style.cursor = hovered ? "pointer" : "";
+  highlight();
+}
+canvas.onpointerleave = () => {
+  if (!hovered || !simMesh) return;
+  hovered = null;
+  canvas.style.cursor = "";
+  highlight();
+};
 function pickItem(e) {
-  if (!simMesh) return;
   const at = floorAt(e);
   if (!at) return;
-  const hit = ray.intersectObject(simMesh)[0];
-  const part = simMesh.userData.parts.find(
-    (p) => hit && hit.faceIndex * 3 >= p.start && hit.faceIndex * 3 < p.start + p.count,
-  );
-  if (selected && (!part || ["shell", "rug", "pane"].includes(part.name))) {
-    drag = { at: selected.center };
-    dragItem(e);
+  const name = itemAt();
+  hovered = null;
+  if (!name) {
+    if (selected) {
+      drag = { at: selected.center };
+      dragItem(e);
+    }
     return;
   }
-  if (!part || ["shell", "rug", "pane", "art"].includes(part.name)) return;
-  const group = { tabletop: "table", blanket: "sofa" };
-  const name = group[part.name] || part.name;
+  selected = objectGroup(name);
+  const size = selected.box.getSize(new T.Vector3());
+  selection.scale.set(size.x * 0.61 + 0.1, size.y * 0.61 + 0.1, 1);
+  selection.position.set(selected.center.x, selected.center.y, 0.025);
+  drag = { at };
+  highlight();
+}
+function objectGroup(name) {
   const geo = simMesh.geometry;
   const indices = new Set();
   for (const p of simMesh.userData.parts)
-    if ((group[p.name] || p.name) === name) {
+    if ((groups[p.name] || p.name) === name) {
       for (let i = p.start; i < p.start + p.count; i++) indices.add(geo.index.array[i]);
     }
   const box = new T.Box3();
   for (const i of indices)
     box.expandByPoint(new T.Vector3().fromBufferAttribute(geo.attributes.position, i));
-  selected = { indices, center: box.getCenter(new T.Vector3()), box };
-  drag = { at };
-  highlight();
+  return { name, indices, center: box.getCenter(new T.Vector3()), box };
 }
 function highlight() {
   const geo = simMesh.geometry;
-  const weights = new Float32Array(geo.attributes.position.count);
-  if (selected) for (const i of selected.indices) weights[i] = 1;
-  geo.setAttribute("chosen", new T.BufferAttribute(weights, 1));
+  const weights = geo.attributes.chosen;
+  weights.array.fill(0);
+  if (hovered) for (const i of hovered.indices) weights.array[i] = 1;
+  if (selected) for (const i of selected.indices) weights.array[i] = 2;
+  weights.needsUpdate = true;
   invalidate();
 }
 function dragItem(e) {
@@ -1520,12 +1632,13 @@ function dragItem(e) {
   if (!next) return true;
   const shift = next.clone().sub(drag.at);
   shift.z = 0;
-  if (shift.length() < 0.01) return true;
+  if (!drag.before && shift.length() < 0.025) return true;
   const attr = simMesh.geometry.attributes.position;
   if (!drag.before) drag.before = attr.array.slice();
   const b = selected.box;
   const dx = clamp(shift.x, -b.min.x, 5 - b.max.x),
     dy = clamp(shift.y, -b.min.y, 4.6 - b.max.y);
+  selection.position.set(selected.center.x + dx, selected.center.y + dy, 0.025);
   for (const i of selected.indices) {
     attr.setXY(i, drag.before[i * 3] + dx, drag.before[i * 3 + 1] + dy);
   }
@@ -1537,7 +1650,7 @@ function finishDrag() {
   if (drag?.before) {
     edits.push(drag.before);
     if (edits.length > 12) edits.shift();
-    $("[data-act=undo]").disabled = false;
+    $(".sim-actions").hidden = false;
     selected = null;
     highlight();
   }
@@ -1548,7 +1661,7 @@ function undoMove() {
   const attr = simMesh.geometry.attributes.position;
   attr.array.set(edits.pop());
   attr.needsUpdate = true;
-  $("[data-act=undo]").disabled = !edits.length;
+  $(".sim-actions").hidden = !edits.length;
   selected = null;
   highlight();
 }
