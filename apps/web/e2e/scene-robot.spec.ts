@@ -92,20 +92,29 @@ async function openControls(page: Page) {
 
 async function chooseSpots(page: Page) {
   const card = page.getByRole("region", { name: "Robot" });
-  const canvas = page.locator("canvas").first();
-  const box = await canvas.boundingBox();
-  if (!box) throw Error("no canvas");
+  const canvas = page.locator(".stage canvas");
   await card.getByRole("button", { name: "Start" }).click();
   await expect(page.getByRole("dialog", { name: "Model and robot" })).toBeHidden();
-  await page.mouse.click(
-    box.x + box.width * 0.45,
-    box.y + box.height * (box.width < box.height ? 0.48 : 0.6),
-  );
+  // The phone refits the room. Project the same clear floor through the
+  // current camera. Both spots are visible through the doorway even when
+  // the plain scan includes the near wall, and stay clear of the crate.
+  const tap = async (x: number, z: number) => {
+    const position = await canvas.evaluate(
+      (el, point) => {
+        const { sceneBench } = window as unknown as {
+          sceneBench: { project: (point: number[]) => [number, number, number] };
+        };
+        const [u, v] = sceneBench.project(point);
+        const { width, height } = el.getBoundingClientRect();
+        return { x: ((1 + u) * width) / 2, y: ((1 - v) * height) / 2 };
+      },
+      [x, 0, z],
+    );
+    await canvas.click({ position });
+  };
+  await tap(-0.25, -1.95);
   await expect(page.locator(".picking")).toHaveText("Goal");
-  await page.mouse.click(
-    box.x + box.width * 0.55,
-    box.y + box.height * (box.width < box.height ? 0.5 : 0.55),
-  );
+  await tap(0.4, -1.2);
 }
 
 test("on a phone the panel yields to the two taps, then returns to Run", async ({ page }) => {
@@ -142,11 +151,10 @@ test("a robot drives to a tapped goal and reports how it went", async ({ page })
   await expect(run).toBeEnabled();
   await run.click();
   await expect(chooser).toBeDisabled();
-  // Three tries at real speed are 38 s at best, and 72 s measured with five browsers drawing in
-  // software on four cores.
+  // All three tries run at real speed, including with software rendering.
   const result = card.getByLabel("Result");
   await expect(result).toContainText(/Done|Failed/, { timeout: 150_000 });
-  await expect(result).toContainText(/\d\/3/);
+  await expect(result).toContainText("Done 3/3");
   // The run stays to look at again: scrub back, and play on from there.
   const time = card.getByLabel("Run time");
   await time.fill("5");
@@ -178,7 +186,9 @@ test("a plain scan shows its building, and a robot drives on it", async ({ page 
   await expect(card).toBeVisible({ timeout: 20_000 });
   await chooseSpots(page);
   await card.getByRole("button", { name: "Run" }).click();
-  await expect(card.getByLabel("Result")).toContainText(/\d\/3/, { timeout: 150_000 });
+  const result = card.getByLabel("Result");
+  await expect(result).toContainText(/Done|Failed/, { timeout: 150_000 });
+  await expect(result).toContainText("Done 3/3");
   if (process.env.ROBOT_SHOT)
     await page.screenshot({ path: process.env.ROBOT_SHOT + ".plain.png" });
   expect(errors).toEqual([]);
