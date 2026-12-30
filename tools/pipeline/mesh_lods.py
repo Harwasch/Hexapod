@@ -44,6 +44,7 @@ import paint_gaps
 import sfm
 import true_scale
 from contracts import StageContext, StageOutcome
+from errors import QualityGateError
 
 SCHEMA = "mesh-lods/1"
 DOCUMENT = "real.json"
@@ -289,12 +290,30 @@ def _true_size(ctx: StageContext) -> dict[str, Any] | None:
     return report
 
 
+#: Pairs of frames below which `surfaces` says too little to refuse a model.
+JUDGED_PAIRS = 30
+
+
+def _refuse_bent(ctx: StageContext, size: dict[str, Any] | None) -> None:
+    """A scan whose parts were solved apart shows its walls twice: stop before paying for it."""
+    least = float(ctx.param("min_surface_fit", 0.0))
+    fit = (size or {}).get("surfaces") or {}
+    if fit.get("pairs", 0) >= JUDGED_PAIRS and fit["within2cm"] < least:
+        raise QualityGateError(
+            "surface-fit",
+            fit["within2cm"],
+            least,
+            reason="the same surfaces do not lie on each other; scan again, more slowly",
+        )
+
+
 def build(ctx: StageContext, target: str = "real") -> StageOutcome:
     if ctx.param("backend", "openmvs") != "openmvs":
         raise ValueError("only OpenMVS is enabled")
     ctx = live_payload.observe(ctx)
     focus = arkit_ingest.focus_of(ctx.param("focus"))
     size = _true_size(ctx)
+    _refuse_bent(ctx, size)
     known = size is not None and size["reason"] is None
     source = model_scan.openmvs(
         ctx,

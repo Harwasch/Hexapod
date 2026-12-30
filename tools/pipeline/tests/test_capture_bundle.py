@@ -475,6 +475,35 @@ def test_phone_frames_also_saves_the_lidar_of_each_kept_frame(tmp_path: Path) ->
         assert lidar[f"{one}.depth"].shape == lidar[f"{one}.confidence"].shape
 
 
+def test_a_corrected_path_reaches_every_reader_of_the_frame_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import true_path
+
+    records = [moving(i, 0.1 * i) for i in range(16)]
+    last = records[-1]["timestamp"] - records[0]["timestamp"]
+    still, along = np.eye(3), np.array([1.0, 0.0, 0.0])
+    # The world shifts steadily by a metre from the first frame to the last.
+    changes = [(0.0, still, 0 * along), (last, still, along)]
+    report = {"corrected": True, "reason": None}
+    monkeypatch.setattr(true_path, "find", lambda rows, lidar, names: (changes, report))
+    out = normalized_bundle(
+        tmp_path, records, impl="phone_frames", true_path=True, lidar_between=True, max_frames=10
+    )
+    meta = json.loads((out / "frames_meta.json").read_text())
+    now = np.array([row["transform"][3] for row in meta["arkit"]])
+    phone = np.array([row[3] for row in meta["phoneTransforms"]])
+    times = np.array([row["timestamp"] for row in meta["arkit"]])
+    assert len(now) == 10
+    np.testing.assert_allclose(now - phone, times / last, atol=1e-6)
+    with np.load(out / "lidar.npz") as lidar:
+        moves = [lidar[key] for key in lidar.files if key.endswith(".move")]
+    # The frames in between moved with their neighbours: 1/15 m more per frame than told.
+    assert moves
+    for move in moves:
+        assert np.abs(move[:, 3]).max() == pytest.approx(0.1 + 1 / 15, rel=0.05)
+
+
 def moving(index: int, x: float, yaw_deg: float = 0.0) -> dict[str, Any]:
     record = frame(index)
     angle = np.radians(yaw_deg)

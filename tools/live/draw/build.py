@@ -1,6 +1,7 @@
 """Geometric selection and construction of anonymous model inputs."""
 
 import asyncio
+import heapq
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal
@@ -73,6 +74,40 @@ def coverage_camera(c: Camera) -> Camera:
     return Camera(160, 90, c.fx / 8, c.fy / 8, c.cx / 8, c.cy / 8, c.c2w)
 
 
+def scan_grid(c: Camera) -> Camera:
+    """One z-buffer for all windows, close to the 160-wide live coverage grid."""
+    scale = min(1.0, 240 / max(c.size))
+    w, h = max(1, round(c.width * scale)), max(1, round(c.height * scale))
+    x, y = w / c.width, h / c.height
+    return Camera(w, h, c.fx * x, c.fy * y, c.cx * x, c.cy * y, c.c2w)
+
+
+def unobstructed(camera: Camera, uvz: np.ndarray, z: np.ndarray) -> np.ndarray:
+    x, y = (uvz[:, :2] * z.shape[::-1] / camera.size).astype(int).T
+    visible = z[y, x]
+    # One projected sample footprint for depth quantization on sloping faces.
+    footprint = uvz[:, 2] * max(
+        camera.width / z.shape[1] / camera.fx, camera.height / z.shape[0] / camera.fy
+    )
+    return (visible > 0) & (uvz[:, 2] <= visible + footprint)
+
+
+def scan_projection(
+    frame: Frame, points: np.ndarray, mesh: Mesh | None
+) -> tuple[np.ndarray, np.ndarray]:
+    ids, uvz = project(frame.camera, points)
+    z = frame.mesh_depth
+    if z is None and mesh is not None and len(ids):
+        # Standalone simulations supply raw frames without a scene cache.
+        z = render_depth(mesh, scan_grid(frame.camera))
+    if z is None:
+        z = frame.depth
+    if z is None:
+        return ids, uvz
+    keep = unobstructed(frame.camera, uvz, z)
+    return ids[keep], uvz[keep]
+
+
 def visibility(
     frame: Frame,
     c: Camera,
@@ -81,31 +116,20 @@ def visibility(
     scans: list[Frame],
 ) -> np.ndarray:
     seen = np.zeros(len(points), bool)
+    if not frame.live:
+        ids, _ = scan_projection(frame, points, mesh)
+        inside, _ = project(c, points[ids])
+        seen[ids[inside]] = True
+        return seen
+
+    # Live depth (including phone depth) is never an input to coverage.
     camera = coverage_camera(c)
     ids, uvz = project(camera, points)
-    if not len(ids):
-        return seen
-    # Live depth (including phone depth) is never an input to coverage.
-    z = render_depth(mesh, camera) if mesh is not None else None
-    if z is None and not frame.live:
-        z = frame.depth
-        if z is not None:
-            camera = frame.camera
-            # The scan depth covers the full source, including outside this window.
-            inside, uvz = project(camera, points[ids])
-            ids = ids[inside]
-    if z is None and scans:
-        z = scan_depth(camera, scans)
-    if z is None:
-        seen[ids] = True
-    else:
-        x, y = (uvz[:, :2] * z.shape[::-1] / camera.size).astype(int).T
-        visible = z[y, x]
-        # One projected sample footprint for depth quantization on sloping faces.
-        footprint = uvz[:, 2] * max(
-            camera.width / z.shape[1] / camera.fx, camera.height / z.shape[0] / camera.fy
-        )
-        seen[ids] = (visible > 0) & (uvz[:, 2] <= visible + footprint)
+    if len(ids):
+        z = render_depth(mesh, camera) if mesh is not None else None
+        if z is None and any(f.depth is not None for f in scans):
+            z = scan_depth(camera, scans)
+        seen[ids] = True if z is None else unobstructed(camera, uvz, z)
     return seen
 
 
@@ -115,7 +139,6 @@ class Candidate:
     window: Camera
     seen: np.ndarray
     index: int
-    evaluated: bool = False
 
     @property
     def sharp(self) -> float:
@@ -131,23 +154,123 @@ def windows(frames: list[Frame]) -> list[tuple[Frame, Camera]]:
     return views
 
 
-def gap_indices(
-    covered: np.ndarray, views: list[np.ndarray], overlap: float = STRICT_OVERLAP
-) -> list[int]:
-    """Each view must add 1% of all target points. Bound overlap with live coverage only."""
-    remaining = ~covered
-    minimum = GAP_MINIMUM * covered.size
-    allowed = overlap * np.count_nonzero(covered)
-    candidates = [i for i, seen in enumerate(views) if np.count_nonzero(seen & covered) <= allowed]
-    selected: list[int] = []
-    while candidates and remaining.any() and len(selected) < 4:
-        best = max(candidates, key=lambda i: np.count_nonzero(views[i] & remaining))
-        if np.count_nonzero(views[best] & remaining) < minimum:
+RETURNS = np.array([1, 0.5, 0.25, 0.08, 0.03, 0.01])
+
+
+def directions(camera: Camera, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    ray = camera.c2w[:3, 3] - points
+    distance = np.linalg.norm(ray, axis=1)
+    return ray / np.maximum(distance[:, None], np.finfo(float).tiny), distance
+
+
+def degrees(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    return np.degrees(np.arccos(np.clip(np.einsum("ij,ij->i", a, b), -1, 1)))
+
+
+@dataclass
+class ScanScore:
+    candidate: Candidate
+    ids: np.ndarray
+    quality: np.ndarray
+    rays: np.ndarray
+    novelty: np.ndarray
+    updated: int = 0
+
+    def gain(self, chosen: list[Candidate], counts: np.ndarray, points: np.ndarray) -> float:
+        for prior in chosen[self.updated :]:
+            checkpoint()
+            overlap = prior.seen[self.ids]
+            if overlap.any():
+                rays, _ = directions(prior.window, points[self.ids[overlap]])
+                separation = degrees(self.rays[overlap], rays)
+                self.novelty[overlap] = np.minimum(self.novelty[overlap], separation / 10)
+        self.updated = len(chosen)
+        weight = RETURNS[np.minimum(counts[self.ids], len(RETURNS) - 1)]
+        return float(np.sum(self.quality * weight * self.novelty))
+
+
+def pick_scans(
+    target: Camera,
+    scans: list[Frame],
+    mesh: Mesh | None,
+    points: np.ndarray,
+    slots: int,
+    covered: np.ndarray,
+    strict: bool,
+) -> list[Candidate]:
+    if slots <= 0 or not scans or (strict and covered.all()):
+        return []
+    if not len(points):
+        # No surface to score. Keep one centred view per source, as before.
+        fallback: list[Candidate] = []
+        for raw in scans:
+            checkpoint()
+            frame = raw.upright()
+            fallback.append(Candidate(frame, frame.windows(single=True)[0], covered, len(fallback)))
+        return sorted(fallback, key=lambda c: c.sharp, reverse=True)[:slots][::-1]
+
+    target_rays, distance = directions(target, points)
+    minimum = GAP_MINIMUM * len(points)
+    allowed = STRICT_OVERLAP * np.count_nonzero(covered)
+    counts = np.zeros(len(points), int)
+    queue: list[tuple[float, int, int, ScanScore]] = []
+    for raw in scans:
+        checkpoint()
+        frame = raw.upright()
+        visible, uvz = scan_projection(frame, points, mesh)
+        if not len(visible):
+            continue
+        # Crops translate the same rays. Project and test occlusion only once.
+        crops = frame.windows()
+        c = frame.camera
+        f = crops[0].fx
+        u = (uvz[:, 0] - c.cx) * (f / c.fx)
+        v = (uvz[:, 1] - c.cy) * (f / c.fy)
+        rays, _ = directions(c, points[visible])
+        angle = degrees(rays, target_rays[visible])
+        detail = np.minimum(1, (f / uvz[:, 2]) * (distance[visible] / target.fx))
+        quality = detail * np.exp(-((angle / 50) ** 2))
+        for window in crops:
+            checkpoint()
+            x, y = u + window.cx, v + window.cy
+            inside = (x >= 0) & (x < window.width) & (y >= 0) & (y < window.height)
+            ids = visible[inside]
+            if not len(ids):
+                continue
+            overlap = int(np.count_nonzero(covered[ids]))
+            if strict and (overlap > allowed or len(ids) - overlap < minimum):
+                continue
+            seen = np.zeros(len(points), bool)
+            seen[ids] = True
+            candidate = Candidate(frame, window, seen, len(queue))
+            values = quality[inside]
+            if frame.sharp < 12:
+                values *= 0.5
+            score = ScanScore(candidate, ids, values, rays[inside], np.ones(len(ids)))
+            # Prefer new coverage on exact ties, then revision and window order.
+            queue.append((-float(values.sum()), overlap, candidate.index, score))
+
+    # Every gain can only decrease. Re-score the largest upper bound until
+    # the winner is current. Sums share the same denominator (all target points).
+    heapq.heapify(queue)
+    chosen: list[Candidate] = []
+    cutoff = 0.0
+    while queue and len(chosen) < slots:
+        checkpoint()
+        negative, overlap, index, best = heapq.heappop(queue)
+        if -negative < cutoff or negative >= 0:
             break
-        selected.append(best)
-        remaining &= ~views[best]
-        candidates.remove(best)
-    return selected
+        if best.updated < len(chosen):
+            if strict and np.count_nonzero(~covered[best.ids] & (counts[best.ids] == 0)) < minimum:
+                continue
+            gain = best.gain(chosen, counts, points)
+            heapq.heappush(queue, (-gain, overlap, index, best))
+            continue
+        if not chosen:
+            cutoff = -negative * 0.01
+        counts[best.ids] += 1
+        chosen.append(best.candidate)
+    return chosen[::-1]
 
 
 def choose(
@@ -190,74 +313,28 @@ def choose(
     if limit < 1:
         raise DrawError("over_limit", billed=False)
 
-    def candidates(pool: list[Frame]) -> list[Candidate]:
-        result = []
-        for i, (frame, window) in enumerate(windows(pool)):
-            checkpoint()
-            ids, _ = project(coverage_camera(window), points)
-            if frame.live or not len(points) or len(ids):
-                possible = np.zeros(len(points), bool)
-                possible[ids] = True
-                result.append(Candidate(frame, window, possible, i))
-        return result
+    if strict_scans:
+        limit = min(16, limit)
+    current = [
+        Candidate(frame, window, visibility(frame, window, points, mesh, scans), i)
+        for i, (frame, window) in enumerate(windows(live))
+    ]
 
-    def evaluate(c: Candidate) -> bool:
-        if not c.evaluated:
+    def take(n: int) -> None:
+        while current and len(chosen) < min(8, n):
             checkpoint()
-            c.seen = visibility(c.frame, c.window, points, mesh, scans)
-            c.evaluated = True
-        return c.frame.live or not len(points) or bool(c.seen.any())
-
-    def take(group: list[Candidate], n: int) -> None:
-        while group and len(chosen) < n:
-            checkpoint()
-            uncovered = ~covered
-            # Until evaluated, seen is the entire frustum. Both leading rank
-            # components are upper bounds. Equal bounds still need all tie-breaks.
-            bounds = [
-                (np.count_nonzero(c.seen & uncovered), np.count_nonzero(c.seen)) for c in group
-            ]
-            best = None
-            score: tuple = ()
-            for i in sorted(range(len(group)), key=bounds.__getitem__, reverse=True):
-                checkpoint()
-                if bounds[i] < score[:2]:
-                    break
-                c = group[i]
-                if evaluate(c) and (value := rank(c)) > score:
-                    best, score = c, value
-            if best is None:
-                break
-            group.remove(best)
+            best = max(current, key=rank)
+            current.remove(best)
             chosen.append(best)
             covered[:] |= best.seen
 
-    current = candidates(live)
-    if strict_scans and live:
-        take(current, min(8, limit))
-        if len(chosen) < limit and not covered.all():
-            # A frustum bounds the gain, so most scan windows need no render.
-            minimum = GAP_MINIMUM * len(points)
-            history = [
-                c
-                for c in candidates(scans)
-                if np.count_nonzero(c.seen & ~covered) >= minimum and evaluate(c)
-            ]
-            indices = gap_indices(covered, [c.seen for c in history])
-            chosen = [history[i] for i in indices[: limit - len(chosen)]] + chosen
-    else:
-        history = candidates(scans)
-        quota = (limit + 1) // 2
-        # Only surplus live windows need a count. Stop once scans can fill their half.
-        if len(current) > quota and limit > quota:
-            count = 0
-            for c in sorted(history, key=lambda c: np.count_nonzero(c.seen), reverse=True):
-                count += evaluate(c)
-                if count == limit - quota:
-                    break
-            quota = limit - count
-        take(current, quota)
-        take(history, limit)
+    take(limit if strict_scans else (limit + 1) // 2)
+    history = pick_scans(
+        target, scans, mesh, points, limit - len(chosen), covered, strict_scans and bool(live)
+    )
+    if not strict_scans:
+        take(limit - len(history))
+    chosen = history + chosen
     used = {c.frame.sensor for c in chosen if c.frame.live}
     return chosen, [SkippedSensor(f.sensor, "over_limit") for f in live if f.sensor not in used]
 
@@ -289,6 +366,7 @@ async def build(
     *,
     strict_scans: bool = False,
     early: Awaitable[LiveInputs] | None = None,
+    original: Callable[[int], Awaitable[bytes]] | None = None,
     classify: Callable[[set[str]], bool] | None = None,
 ) -> DrawBundle:
     async with step("choose_photos"):
@@ -314,8 +392,28 @@ async def build(
     views = [(c.index, c.frame, c.window) for c in chosen if c.frame.live]
     inputs = await early if early is not None else await live_inputs(views, estimate)
     async with step("scan_photos"):
+        # Group crops for decoding only. Restore the greedy order for the adapter.
+        groups: dict[int, list[int]] = {}
+        for i, candidate in enumerate(chosen):
+            groups.setdefault(id(candidate.frame), []).append(i)
+        crops = {}
+        for indices in groups.values():
+            checkpoint()
+            frame = chosen[indices[0]].frame
+            if frame.live:
+                continue
+            jpeg = frame.jpeg
+            if frame.scan_revision is not None:
+                if original is None:
+                    raise DrawError("invalid_bundle", billed=False)
+                jpeg = await original(frame.scan_revision)
+            if jpeg is not None:
+                frame = await asyncio.to_thread(frame.decoded, jpeg)
+            for i in indices:
+                crops[i] = await asyncio.to_thread(frame.rectify, chosen[i].window)
+            del frame
         photos = []
-        for candidate in chosen:
+        for i, candidate in enumerate(chosen):
             checkpoint()
             frame, camera = candidate.frame, candidate.window
             source: Literal["live", "scan"] = "live" if frame.live else "scan"
@@ -330,7 +428,7 @@ async def build(
                     scale *= factor
                     kind = "estimated"
             else:
-                rgb, depth = await asyncio.to_thread(frame.rectify, camera)
+                rgb, depth = crops.pop(i)
             if not frame.live and mesh and (depth is None or not depth.all()):
                 model = await asyncio.to_thread(render_depth, mesh, camera, depth)
                 if depth is None:

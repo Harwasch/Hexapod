@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from draw.build import gap_indices, visibility
+from draw.build import GAP_MINIMUM, STRICT_OVERLAP, visibility
 from draw.contract import Camera, ContextPhoto, DrawBundle, render
 from draw.frames import Frame
 from register.mesh import Mesh
@@ -117,6 +117,25 @@ def build_walk(root: Path, name: str) -> None:
         walk / "visibility.npz", allow_pickle=False, **coverage(mesh, bundle.target, cameras)
     )
     print(name, "walk built", flush=True)
+
+
+def gap_indices(
+    covered: np.ndarray, views: list[np.ndarray], overlap: float = STRICT_OVERLAP
+) -> list[int]:
+    """Each view must add 1% of all target points. Bound overlap with live coverage only."""
+    remaining = ~covered
+    minimum = GAP_MINIMUM * covered.size
+    allowed = overlap * np.count_nonzero(covered)
+    candidates = [i for i, seen in enumerate(views) if np.count_nonzero(seen & covered) <= allowed]
+    selected: list[int] = []
+    while candidates and remaining.any() and len(selected) < 4:
+        best = max(candidates, key=lambda i: np.count_nonzero(views[i] & remaining))
+        if np.count_nonzero(views[best] & remaining) < minimum:
+            break
+        selected.append(best)
+        remaining &= ~views[best]
+        candidates.remove(best)
+    return selected
 
 
 def extra(masks: dict[str, np.ndarray], live: list[str], source: str, limit: float) -> list[str]:
