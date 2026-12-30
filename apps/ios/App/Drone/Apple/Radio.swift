@@ -176,8 +176,18 @@
     }
   }
 
+  private struct WiFiSocket: DatagramSocket {
+    let connection: NWConnection
+    func enqueue(_ data: Data, done: @escaping @Sendable ((any Error)?) -> Void) {
+      connection.send(content: data, completion: .contentProcessed { done($0) })
+    }
+    // cancel() would still send what is queued.
+    func discard() { connection.forceCancel() }
+  }
+
   actor PhoneUDP: Neo2UDP {
-    private var connection: NWConnection?
+    private let link = DatagramLink()
+    private var current: UInt64?
     private var stream: AsyncStream<Data>.Continuation?
     private let queue = DispatchQueue(label: "hex.drone.udp", qos: .userInteractive)
     func join(ssid: String, passphrase: String) async throws {
@@ -194,6 +204,7 @@
       }
     }
 
+    /// Returns once the socket can send. Before that every packet would be refused.
     func open(host: String, port: UInt16) async throws -> AsyncStream<Data> {
       close()
       guard let port = NWEndpoint.Port(rawValue: port), port.rawValue != 0 else {
@@ -203,17 +214,42 @@
       parameters.requiredInterfaceType = .wifi
       let socket = NWConnection(host: NWEndpoint.Host(host), port: port, using: parameters)
       let events = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(256))
-      connection = socket
+      let start = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+      let id = link.attach(WiFiSocket(connection: socket))
+      current = id
       stream = events.continuation
-      socket.stateUpdateHandler = { [weak self, weak socket] state in
-        guard let socket else { return }
+      socket.stateUpdateHandler = { [weak self, link] state in
         switch state {
-        case .failed, .cancelled: Task { await self?.lost(socket) }
-        case .ready: Self.listen(socket, events.continuation)
-        default: break
+        case .ready:
+          link.ready(id, true)
+          start.continuation.yield(true)
+        case .failed, .cancelled:
+          start.continuation.yield(false)
+          Task { await self?.lost(id) }
+        default: link.ready(id, false)
         }
       }
+      // The path can go away while the state stays ready. A new socket is safer than a queue.
+      socket.viabilityUpdateHandler = { [weak self, link] viable in
+        guard !viable, link.ready(id, false) else { return }
+        Task { await self?.lost(id) }
+      }
       socket.start(queue: queue)
+      let timeout = Task {
+        try? await Task.sleep(for: .seconds(10))
+        start.continuation.yield(false)
+      }
+      defer { timeout.cancel() }
+      var ready = false
+      for await value in start.stream {
+        ready = value
+        break
+      }
+      guard ready, current == id, !Task.isCancelled else {
+        lost(id)
+        throw DroneFailure.notConnected
+      }
+      Self.listen(socket, events.continuation)
       return events.stream
     }
 
@@ -234,25 +270,17 @@
       }
     }
 
-    func send(_ datagram: Data) async throws {
-      guard let connection, (1...65507).contains(datagram.count) else {
-        throw DroneFailure.notConnected
-      }
-      try await withCheckedThrowingContinuation {
-        (continuation: CheckedContinuation<Void, Error>) in
-        connection.send(
-          content: datagram,
-          completion: .contentProcessed { error in
-            if let error { continuation.resume(throwing: error) } else { continuation.resume() }
-          })
-      }
+    func send(_ datagram: Data) async throws { try await link.send(datagram) }
+    func send(_ datagram: Data, submission: Neo2Submission) async throws {
+      try await link.send(datagram, submission: submission)
     }
-    private func lost(_ socket: NWConnection) { if connection === socket { close() } }
+
+    private func lost(_ id: UInt64) { if current == id { close() } }
     func close() {
       stream?.finish()
       stream = nil
-      connection?.cancel()
-      connection = nil
+      current = nil
+      link.drop()
     }
   }
 #endif
