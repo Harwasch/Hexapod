@@ -10,6 +10,7 @@
     let capture: LocalCapture
     let siteName: String?
     let siteID: UUID?
+    let covered: Bool
     /// Where the camera looked at Stop, in the scan's ARKit frame, for Focus area.
     let focus: [Double]?
     let onSettings: (() -> Void)?
@@ -25,7 +26,6 @@
     @State private var failed = false
     @State private var retry = 0
     @State private var server: ScanProgress?
-    @State private var poster: UIImage?
     @State private var improving = false
     @State private var details = false
     @State private var viewer = PlaceViewer()
@@ -36,9 +36,14 @@
     private var transfer: UploadPresentation {
       queue.presentation(for: capture, backgrounded: scenePhase == .background)
     }
-    private var status: BuildStatus {
+    private var preview: AfterStop {
       let started = queue.states[capture.id] != nil || capture.upload != nil
-      return BuildStatus.of(upload: transfer, started: started, offline: offline, server: server)
+      return AfterStop(upload: transfer, started: started, offline: offline,
+        issue: queue.issues[capture.id], server: server, submissionFailed: failed)
+    }
+    private var feed: PlaceFeed? {
+      guard networked, !offline, let sceneID else { return nil }
+      return PlaceFeed(place: .scene(sceneID), configuration: configuration)
     }
     private var title: String { placeName ?? row?.placeName ?? siteName ?? "New place" }
 
@@ -70,11 +75,8 @@
     var body: some View {
       ZStack {
         HexStyle.bg.ignoresSafeArea()
-        if ModelQueue.shared.active == nil, row != nil {
-          ScanViewer(capture: capture, source: nil, placeViewer: viewer).ignoresSafeArea()
-        } else if let poster {
-          Image(uiImage: poster).resizable().scaledToFit()
-        }
+        AfterStopPreview(capture: capture, state: preview, viewer: viewer,
+          covered: covered || details, feed: feed).ignoresSafeArea()
         VStack(spacing: 8) {
           HStack(spacing: 10) {
             Button(action: close) { RoundIcon(symbol: "arrow.left") }
@@ -88,7 +90,7 @@
           if row?.manifest?.simulated == true || capture.isSimulated { SimulatedTag() }
           if viewer.moved {
             Button { viewer.centre() } label: { RoundIcon(symbol: "scope") }
-              .accessibilityLabel("Recenter")
+              .accessibilityLabel("Recenter").accessibilityIdentifier("build.center")
           }
           Spacer()
           retryActions
@@ -98,7 +100,6 @@
         .task {
           let local = capture
           row = await Task.detached(priority: .utility) { CaptureRow(local) }.value
-          poster = await CapturePreview.image(directory: capture.directory)
         }
         .task(id: retry) { await submit() }
         .task(id: sceneID) {
@@ -140,9 +141,10 @@
                 if let duration = row?.details?.duration {
                   Text(CapturePhase.time(duration)).font(.counter(.body))
                 }
-                Text(status.label).font(.instrument(.label)).accessibilityIdentifier("build.detail")
-                if ScanReadout.canImprove(scene: sceneID, networked: networked, failed: failed) {
-                  Button { improving = true } label: { Text("Improve").panelAction() }
+                Text(preview.status.label).font(.instrument(.label)).accessibilityIdentifier("build.detail")
+                if ScanReadout.canImprove(scene: sceneID, networked: feed != nil,
+                  ready: server?.step == "ready", failed: failed), focus != nil {
+                  Button { improving = true } label: { Text("Improve an area").panelAction() }
                     .accessibilityIdentifier("build.improve")
                 }
               }.padding(16)
@@ -158,13 +160,13 @@
     }
 
     @ViewBuilder private var retryActions: some View {
-      if transfer.canRetry, let issue = queue.issues[capture.id] {
+      if let action = preview.action, let issue = queue.issues[capture.id] {
         Button {
-          if issue == "Sign in" { onSettings?() }
-          else if issue == "Location needed" { onSite() }
+          if action == .signIn { onSettings?() }
+          else if action == .pickPlace { onSite() }
           else { Task { await upload(manual: true) } }
         } label: {
-          TextPill(title: issue == "Sign in" ? "Sign in" : issue == "Location needed" ? "Pick place" : "Retry")
+          TextPill(title: action == .signIn ? "Sign in" : action == .pickPlace ? "Pick place" : "Retry")
         }.accessibilityLabel(issue)
       }
       if failed {
@@ -177,12 +179,21 @@
 
     private var progress: some View {
       HStack(spacing: 18) {
-        ProgressLine(status: status)
+        #if DEBUG
+          if LaunchMode.current.showBuild {
+            ProgressLine(status: preview.status).contentShape(Rectangle())
+              .onTapGesture { server = StopBoard.next(server) }
+          } else {
+            ProgressLine(status: preview.status)
+          }
+        #else
+          ProgressLine(status: preview.status)
+        #endif
         Button { resume(sceneID ?? row?.visit?.sceneID) } label: {
           Label("Scan more", systemImage: "viewfinder")
             .font(.instrument(.body, strong: true)).padding(.horizontal, 16)
             .frame(minHeight: 44).foregroundStyle(HexStyle.bg).background(HexStyle.ink, in: Capsule())
-        }.accessibilityLabel("Keep scanning").accessibilityIdentifier("build.resume")
+        }.accessibilityLabel("Scan more").accessibilityIdentifier("build.resume")
       }.padding(.leading, 20).padding(.trailing, 14).padding(.vertical, 14)
         .background(HexStyle.up, in: RoundedRectangle(cornerRadius: HexStyle.large))
         .overlay { RoundedRectangle(cornerRadius: HexStyle.large).strokeBorder(HexStyle.line) }
@@ -238,7 +249,7 @@
           VStack(spacing: 8) {
             Button { Task { await send(option) } } label: {
               HStack {
-                Text(option.label).font(.instrument(.label, strong: true))
+                Text(option.needsFocus == true ? "Improve an area" : option.label).font(.instrument(.label, strong: true))
                 Spacer()
                 Text("\(option.minutes) min").font(.counter(.caption)).foregroundStyle(HexStyle.mute)
                 Text(option.price).font(.counter(.body)).foregroundStyle(HexStyle.ink)

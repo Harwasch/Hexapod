@@ -29,21 +29,25 @@
         controls.failed = false
         defer { if !Task.isCancelled { controls.loading = false } }
         do {
-          let (file, response) = try await URLSession.shared.download(
-            for: feed.mesh(version: version), delegate: PhoneReads.Redirects())
-          defer { try? FileManager.default.removeItem(at: file) }
-          try Task.checkCancellation()
-          guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-          let asset = try await NativeMesh.load(file)
-          try Task.checkCancellation()
-          mesh = GLTFSCNSceneSource(asset: asset.value).defaultScene
+          mesh = try await NativeMesh.download(feed: feed, version: version)
           controls.failed = mesh == nil
         } catch { if !Task.isCancelled { controls.failed = true } }
       }
     }
   }
 
-  private struct NativeMesh: @unchecked Sendable {
+  struct NativeMesh: @unchecked Sendable {
+    @MainActor static func download(feed: PlaceFeed, version: Int) async throws -> SCNScene? {
+      let (file, response) = try await URLSession.shared.download(
+        for: feed.mesh(version: version), delegate: PhoneReads.Redirects())
+      defer { try? FileManager.default.removeItem(at: file) }
+      try Task.checkCancellation()
+      guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+      let asset = try await NativeMesh.load(file)
+      try Task.checkCancellation()
+      return GLTFSCNSceneSource(asset: asset.value).defaultScene
+    }
+
     let value: GLTFAsset
     static func load(_ url: URL) async throws -> Self {
       try await withCheckedThrowingContinuation { continuation in
@@ -267,10 +271,12 @@
   }
 
   /// Both textured formats use the same orbit math and gestures as the Metal viewer.
-  @MainActor private struct TexturedView: UIViewRepresentable {
+  @MainActor struct TexturedView: UIViewRepresentable {
     let scene: SCNScene
     let controls: PlaceViewer?
     let rotate: Bool
+    var initialOrbit: SplatOrbit? = nil
+    var preserveOrbit = false
     func makeCoordinator() -> Controller { Controller() }
     func makeUIView(context: Context) -> SCNView {
       let view = SCNView(frame: .zero)
@@ -289,7 +295,8 @@
     }
     func updateUIView(_ view: SCNView, context: Context) {
       context.coordinator.controls = controls
-      context.coordinator.configure(view, scene: scene, rotate: rotate)
+      context.coordinator.configure(view, scene: scene, rotate: rotate,
+        initialOrbit: initialOrbit, preserveOrbit: preserveOrbit)
     }
     static func dismantleUIView(_ view: SCNView, coordinator: Controller) {
       coordinator.stop()
@@ -302,15 +309,21 @@
       weak var controls: PlaceViewer?
       private var orbit = SplatOrbit()
       private var timer: CADisplayLink?
-      func configure(_ view: SCNView, scene: SCNScene, rotate: Bool) {
+      func configure(_ view: SCNView, scene: SCNScene, rotate: Bool,
+        initialOrbit: SplatOrbit?, preserveOrbit: Bool) {
         self.view = view
         if view.scene !== scene {
+          let previous = preserveOrbit && view.scene != nil ? orbit : initialOrbit
           node.removeFromParentNode()
           view.scene = scene
-          let sphere = scene.rootNode.boundingSphere
-          orbit.center = SIMD3(sphere.center.x, sphere.center.y, sphere.center.z)
-          orbit.distance = max(0.1, sphere.radius * 3)
-          orbit.pitch = 0.32
+          if let previous {
+            orbit = previous
+          } else {
+            let sphere = scene.rootNode.boundingSphere
+            orbit.center = SIMD3(sphere.center.x, sphere.center.y, sphere.center.z)
+            orbit.distance = max(0.1, sphere.radius * 3)
+            orbit.pitch = 0.32
+          }
           let camera = SCNCamera()
           camera.fieldOfView = 55
           camera.automaticallyAdjustsZRange = true

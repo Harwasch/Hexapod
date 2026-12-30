@@ -12,14 +12,14 @@ extension BuildStatus {
     case .upload: return PlaceStatus("Uploading", fraction)
     case .align: return PlaceStatus("Aligning", fraction)
     case .first, .final: return PlaceStatus("Building", fraction)
-    case .ready: return PlaceStatus("Ready", 1)
+    case .ready: return PlaceStatus("Ready", fraction)
     }
   }
 }
 
 enum ScanReadout {
-  static func canImprove(scene: UUID?, networked: Bool, failed: Bool) -> Bool {
-    scene != nil && networked && !failed
+  static func canImprove(scene: UUID?, networked: Bool, ready: Bool, failed: Bool) -> Bool {
+    scene != nil && networked && ready && !failed
   }
 
   static func coverage(_ value: Double, measured: Bool) -> Int? {

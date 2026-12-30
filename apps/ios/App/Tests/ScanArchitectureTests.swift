@@ -107,7 +107,7 @@ import Testing
   #expect(lifecycle.contains("guard phase == .active"))
 }
 
-@Test func modelStopAndGalleryUsePostersAndFolderReconstruction() throws {
+@Test func modelStopUsesLocalGeometryWithPosterFallbackAndGalleryKeepsFolderReconstruction() throws {
   let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
   func read(_ name: String) throws -> String {
     try String(contentsOf: app.appendingPathComponent(name + ".swift"), encoding: .utf8)
@@ -119,7 +119,13 @@ import Testing
   let camera = try read("ARCameraView")
   #expect(camera.contains("trackCamera(view.session)") && camera.contains("view.session.delegate = nil"))
   let screen = try read("CameraScreen")
-  #expect(screen.contains("visible && !building") && screen.contains("CaptureThumbnail("))
+  #expect(screen.contains("visible && !building"))
+  #expect(screen.contains("AfterStopPreview(capture: capture, state: preview, viewer: viewer,"))
+  let preview = try read("AfterStopPreview")
+  #expect(preview.contains("busy: ModelQueue.shared.active != nil"))
+  #expect(preview.contains("if local.surface == .thumbnail"))
+  #expect(preview.contains("still_00000000.jpg") && preview.contains("Image(uiImage: thumbnail)"))
+  #expect(preview.contains("CapturePreview.image(directory: directory, cache: false)"))
   let gallery = try read("HomeScreen")
   #expect(gallery.contains("ScanPlace.grouped(next)"))
   let place = try read("PlaceScreen")

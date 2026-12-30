@@ -501,3 +501,60 @@ covers the common View, Foundation, AVKit and Metal calls.
   (13) and an aligned overlay (15). [onChange with initial](<https://developer.apple.com/documentation/swiftui/view/onchange(of:initial:_:)>) (17)
   handles an already seeded fixture. All files are under the App source
   glob. Only ScanPresentation joins AppSupport. No new project resources.
+
+## After Stop (30 December 2026)
+
+Source and Apple documentation review for iOS 26, Swift 6. No Apple SDK
+build here. SavedPlace and the alternate upload view now use AfterStopPreview.
+The existing App source glob includes both new views and both Support files.
+No plist, entitlement, framework dependency or package change.
+
+- AfterStopPreview uses the same SwiftUI [keyed tasks](<https://developer.apple.com/documentation/swiftui/view/task(id:name:priority:file:line:_:)>) (15),
+  [opacity transition](https://developer.apple.com/documentation/swiftui/anytransition/opacity)
+  and [UIViewRepresentable](https://developer.apple.com/documentation/swiftui/uiviewrepresentable)
+  (13) as the place viewer. The unused pre-record slot accepts an
+  [AnyView](https://developer.apple.com/documentation/swiftui/anyview) (13).
+  The [tap gesture](<https://developer.apple.com/documentation/swiftui/view/ontapgesture(count:perform:)>) (13)
+  advancing simulated measurements exists only on the Debug build board.
+- Like ScanViewer, ScanTurntable keeps the [MTKView](https://developer.apple.com/documentation/metalkit/mtkview)
+  and [delegate](https://developer.apple.com/documentation/metalkit/mtkviewdelegate) (9)
+  on the main actor with a preconcurrency MetalKit import. The requested
+  [frame rate](https://developer.apple.com/documentation/metalkit/mtkview/preferredframespersecond)
+  is 30. [isPaused](https://developer.apple.com/documentation/metalkit/mtkview/ispaused)
+  and [enableSetNeedsDisplay](https://developer.apple.com/documentation/metalkit/mtkview/enablesetneedsdisplay)
+  (9) switch to explicit redraw. The [drawable](https://developer.apple.com/documentation/metalkit/mtkview/currentdrawable)
+  (9) and command buffer are optional. As in OrbitView, [completion](<https://developer.apple.com/documentation/metal/mtlcommandbuffer/addcompletedhandler(_:)>)
+  (8) returns to the main actor for the accessibility identifier.
+- [Touches](<https://developer.apple.com/documentation/uikit/uiresponder/touchesbegan(_:with:)>) (2),
+  [pan](https://developer.apple.com/documentation/uikit/uipangesturerecognizer)
+  and [pinch](https://developer.apple.com/documentation/uikit/uipinchgesturerecognizer)
+  (3.2) take over the existing SplatOrbit. UIKit's window, layout and redraw
+  hooks are on UIView (2), [contentScaleFactor](https://developer.apple.com/documentation/uikit/uiview/contentscalefactor)
+  is 4 and [UIColor from Color](<https://developer.apple.com/documentation/uikit/uicolor/init(_:)>) is 14.
+  [Media time](<https://developer.apple.com/documentation/quartzcore/cacurrentmediatime()>),
+  the [layer mask](https://developer.apple.com/documentation/quartzcore/calayer/mask)
+  and [disabled implicit actions](<https://developer.apple.com/documentation/quartzcore/catransaction/setdisableactions(_:)>) (2),
+  [shape](https://developer.apple.com/documentation/quartzcore/cashapelayer)
+  and [gradient locations](https://developer.apple.com/documentation/quartzcore/cagradientlayer/locations) (3),
+  and [path segments](<https://developer.apple.com/documentation/coregraphics/cgmutablepath/addline(to:transform:)>) (7)
+  keep the path and fill on the mesh clock.
+- The app already reads [Low Power Mode](https://developer.apple.com/documentation/foundation/processinfo/islowpowermodeenabled)
+  (9) and PhoneModel.tooHot. The [power](https://developer.apple.com/documentation/foundation/nsnotification/name-swift.struct/nsprocessinfopowerstatedidchange)
+  (9) and [thermal](https://developer.apple.com/documentation/foundation/processinfo/thermalstatedidchangenotification)
+  (11) notifications arrive through [Combine](<https://developer.apple.com/documentation/foundation/notificationcenter/publisher(for:object:)>) (13)
+  on the main queue. Also check app inactivity, covering sheets, manual control
+  and Reduce Motion on hardware.
+- The Sendable preview source builds the same LiveSplat renderer and buffers
+  as ViewerScene in a background task. [Mapped data](https://developer.apple.com/documentation/foundation/nsdata/readingoptions/alwaysmapped)
+  (5), [modification date](https://developer.apple.com/documentation/foundation/urlresourcevalues/contentmodificationdate)
+  (8) and [Caches](https://developer.apple.com/documentation/foundation/url/cachesdirectory) (16)
+  keep the PLY copy separate. Like CapturePreview, the sampler uses
+  [Image I/O](<https://developer.apple.com/documentation/imageio/cgimagesourcecreatethumbnailatindex(_:_:_:)>) (4)
+  or [AVAssetImageGenerator](<https://developer.apple.com/documentation/avfoundation/avassetimagegenerator/image(at:)>) (16)
+  with [CMTime](<https://developer.apple.com/documentation/coremedia/cmtime/init(seconds:preferredtimescale:)>) (4).
+  The generator stays local. Check CGImage sendability against the SDK.
+- HistoricalMesh and AfterStopPreview share the [download](<https://developer.apple.com/documentation/foundation/urlsession/download(for:delegate:)>) (15)
+  and GLTFKit2 conversion. The existing NativeMesh wrapper crosses the async
+  boundary. SceneKit conversion, [SCNView](https://developer.apple.com/documentation/scenekit/scnview)
+  (8, deprecated in 26) and orbit handoff stay on the main actor. Check both
+  published versions, their framing and memory use on a device.

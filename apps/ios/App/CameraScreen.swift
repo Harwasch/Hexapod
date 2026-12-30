@@ -92,15 +92,20 @@ import Upload
   @State private var fixtureBackground: UIImage?
   private let onCaptures: (() -> Void)?
   private let onSettings: (() -> Void)?
+  private let covered: Bool
+  private let preRecordAccessory: (() -> AnyView)?
 
   init(
     model: CameraModel, registry: PieceRegistry? = nil, onCaptures: (() -> Void)? = nil,
-    onSettings: (() -> Void)? = nil
+    onSettings: (() -> Void)? = nil, covered: Bool = false,
+    preRecordAccessory: (() -> AnyView)? = nil
   ) {
     _model = State(initialValue: model)
     self.registry = registry
     self.onCaptures = onCaptures
     self.onSettings = onSettings
+    self.covered = covered
+    self.preRecordAccessory = preRecordAccessory
   }
 
   var body: some View {
@@ -146,7 +151,7 @@ import Upload
         let capture = LocalCapture(directory: directory, upload: nil)
         if capture.canTrainSplat || (capture.freed && !capture.isModel) {
           SavedPlace(capture: capture, siteName: model.siteName, siteID: model.siteID,
-            focus: model.viewCentre, onSettings: onSettings, onSite: { showSites = true },
+            covered: covered || showSites, focus: model.viewCentre, onSettings: onSettings, onSite: { showSites = true },
             resume: model.resumeScan, close: model.dismissCapture,
             open: {
               model.requestedPlace = capture.id
@@ -157,6 +162,7 @@ import Upload
           CaptureUploadScreen(
             capture: capture,
             siteName: model.siteName, siteID: model.siteID, duration: model.captureDuration,
+            covered: covered || showSites,
             onSettings: onSettings, onSite: { showSites = true }, done: model.dismissCapture,
             leave: {
               model.requestedPlace = capture.id
@@ -437,6 +443,9 @@ import Upload
       HStack {
         if model.recording {
           FeaturePointPreview(model: model, warnings: $scanWarnings)
+        } else if !model.capturePhase.isBusy, model.question.isEmpty, !model.isTalking,
+          let preRecordAccessory {
+          preRecordAccessory().frame(width: 44, height: 44)
         }
         Spacer()
         if model.recording {
@@ -562,6 +571,8 @@ import Upload
   let siteName: String?
   let siteID: UUID?
   let duration: TimeInterval
+  let covered: Bool
+  @State private var viewer = PlaceViewer()
   let onSettings: (() -> Void)?
   let onSite: () -> Void
   let done: () -> Void
@@ -575,14 +586,15 @@ import Upload
     queue.presentation(for: capture, backgrounded: scenePhase == .background)
   }
 
+  private var preview: AfterStop {
+    AfterStop(upload: transfer, started: state != nil || capture.upload != nil,
+      offline: queue.offline, issue: issue, server: nil)
+  }
+
   var body: some View {
     ZStack {
-      if capture.isModel {
-        CaptureThumbnail(video: capture.directory.appendingPathComponent("still_00000000.jpg"))
-          .ignoresSafeArea()
-      } else {
-        ScanViewer(capture: capture, source: nil, embedded: true)
-      }
+      AfterStopPreview(capture: capture, state: preview, viewer: viewer,
+        covered: covered || replay, feed: nil).id(capture.id).ignoresSafeArea()
       VStack {
         HStack {
           Button(action: done) { RoundIcon(symbol: "arrow.left") }
@@ -597,8 +609,7 @@ import Upload
         Spacer()
         HStack(spacing: 12) {
           if !capture.interrupted {
-            ProgressLine(status: BuildStatus.of(upload: transfer,
-              started: state != nil || capture.upload != nil, offline: queue.offline, server: nil))
+            ProgressLine(status: preview.status)
           }
           Image(systemName: "checkmark.circle.fill").foregroundStyle(HexStyle.ink)
             .accessibilityLabel("Saved on phone")

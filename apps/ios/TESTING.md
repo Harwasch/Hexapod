@@ -392,6 +392,12 @@ In UI-test mode:
   Canvas uses its footprint to display stripes and freezes the tip and ring.
   The fixture predates mesh anchors. Debug saves a classified synthetic room
   beside the replay to exercise the native Metal viewer and cutaway on simulator.
+  After Stop the smoke test waits for the Metal completion and the fixture's
+  upload acknowledgement, drags and recenters the view. On the Debug build
+  board only, tapping the progress line advances through confirmed upload,
+  alignment, first model and a final stage with no fraction. Each gets a
+  screenshot. This exercises the grey surface and path. Published GLB swaps,
+  frame pacing, energy and upload throughput need device checks.
 - Camera timelines use one date; UIKit/SwiftUI animations and haptics are disabled.
   Capture screens refresh once. Replay uses a still image. Standalone developer probes
   and the hardware training benchmark are disabled.

@@ -44,7 +44,7 @@ import Voice
           settings: { showSettings = true }, pair: { showPair = true })
       } else if let model {
         CameraScreen(model: model, registry: registry, onCaptures: { camera = false },
-          onSettings: { showSettings = true }).id(revision)
+          onSettings: { showSettings = true }, covered: showSettings || showPair || browser != nil).id(revision)
       } else {
         ZStack(alignment: .bottom) {
           HexStyle.bg.ignoresSafeArea()

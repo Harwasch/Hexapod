@@ -165,6 +165,22 @@ import XCTest
     let step = app.descendants(matching: .any)["build.step"].firstMatch
     waitFor(NSPredicate(format: "value == %@", "Uploading 100%"), on: step)
     screenshot("Place with progress")
+    visible("build.resume")
+    XCTAssertEqual(app.buttons["build.resume"].firstMatch.label, "Scan more")
+    let preview = app.descendants(matching: .any)["viewer.canvas"].firstMatch
+    preview.swipeLeft()
+    visible("build.center")
+    screenshot("After Stop by hand")
+    tap("build.center", shot: "After Stop centered")
+    visible("viewer.canvas")
+    for (value, name) in [("Uploading 40%", "Confirmed path"), ("Aligning photos 60%", "Aligning frames"),
+      ("First model 50%", "Building surface"), ("Final model", "No stage fraction")] {
+      step.tap()
+      waitFor(NSPredicate(format: "value == %@", value), on: step)
+      screenshot(name)
+    }
+    step.tap()
+    waitFor(NSPredicate(format: "value == %@", "Uploading 100%"), on: step)
     tap("build.more", shot: "Transfer details")
     visible("build.detail")
     // No Improve route on the isolated provider. Availability is also tested in AppSupport.

@@ -6,7 +6,7 @@ import Testing
   for (stage, word) in [(BuildStatus.Stage.upload, "Uploading"), (.align, "Aligning"),
     (.first, "Building"), (.final, "Building"), (.ready, "Ready")] {
     let status = BuildStatus(stage: stage, label: "Detail", fraction: 0.6, failed: false)
-    #expect(status.line == PlaceStatus(word, stage == .ready ? 1 : 0.6))
+    #expect(status.line == PlaceStatus(word, 0.6))
     #expect(status.label == "Detail")
   }
   #expect(BuildStatus.failure("aligning").line == PlaceStatus("Failed"))
@@ -42,8 +42,9 @@ import Testing
 
 @Test func improveIsReachableExactlyWhenItCanReadOptions() {
   let scene = UUID()
-  #expect(ScanReadout.canImprove(scene: scene, networked: true, failed: false))
-  #expect(!ScanReadout.canImprove(scene: nil, networked: true, failed: false))
-  #expect(!ScanReadout.canImprove(scene: scene, networked: false, failed: false))
-  #expect(!ScanReadout.canImprove(scene: scene, networked: true, failed: true))
+  #expect(ScanReadout.canImprove(scene: scene, networked: true, ready: true, failed: false))
+  #expect(!ScanReadout.canImprove(scene: scene, networked: true, ready: false, failed: false))
+  #expect(!ScanReadout.canImprove(scene: nil, networked: true, ready: true, failed: false))
+  #expect(!ScanReadout.canImprove(scene: scene, networked: false, ready: true, failed: false))
+  #expect(!ScanReadout.canImprove(scene: scene, networked: true, ready: true, failed: true))
 }
