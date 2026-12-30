@@ -13,7 +13,7 @@ struct Corridor: FreeSpace {
 
 let testProfile = DroneProfile(model: "Test", simulated: true, halfExtents: SIMD3(0.1, 0.05, 0.1),
   lens: Lens(fx: 1, fy: 1, cx: 0.5, cy: 0.5, calibrated: true), gimbalRange: -1...0,
-  fullStick: Sticks(right: 1, up: 1, forward: 1, turn: 1), flightSeconds: 200)
+  fullStick: StickCalibration(right: 1, up: 1, forward: 1, turn: 1, braking: 0.6, takeOffExcursion: 1.2), flightSeconds: 200)
 
 struct Fixture {
   var core = FlightGuardCore(profile: testProfile)
@@ -151,7 +151,7 @@ struct Fixture {
 
 @Test func outdoorVectorAndStaleMotion() {
   var profile = testProfile
-  var full = StickCalibration(right: 0, up: 0, forward: 0, turn: 0)
+  var full = StickCalibration(right: 0, up: 0, forward: 0, turn: 0, braking: 0.6, takeOffExcursion: 1.2)
   full.right = 2
   full.forward = 2
   full.up = 2
@@ -201,4 +201,18 @@ struct Fixture {
     f.telemetry.height = 1 - 0.2 * Double(i)
     #expect(f.step(Double(i)).action == .none)
   }
+}
+
+@Test func physicalEnvelopeIsRequired() {
+  var p = testProfile
+  p.fullStick?.braking = nil
+  #expect(!FlightGuardCore.eligible(p))
+  p.fullStick?.braking = 0.5
+  p.fullStick?.takeOffExcursion = .nan
+  #expect(!FlightGuardCore.eligible(p))
+  p.fullStick?.takeOffExcursion = 2.5
+  var f = Fixture(core: .init(profile: p))
+  f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero)
+  f.space.distance = 2
+  #expect(f.step(1, .takeOff).reason == .blocked)
 }

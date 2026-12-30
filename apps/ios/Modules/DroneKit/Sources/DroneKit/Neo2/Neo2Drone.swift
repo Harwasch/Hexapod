@@ -54,7 +54,7 @@ public actor Neo2Drone: Drone {
       halfExtents: SIMD3(0.14, 0.06, 0.14),
       lens: Lens(fx: 0.55, fy: 0.98, cx: 0.5, cy: 0.5, calibrated: true),
       gimbalRange: (-Double.pi / 6)...0,
-      fullStick: Sticks(right: 1, up: 0.8, forward: 1, turn: 1), flightSeconds: 720)
+      fullStick: StickCalibration(right: 1, up: 0.8, forward: 1, turn: 1, braking: 0.6, takeOffExcursion: 1.2), flightSeconds: 720)
   }
   #endif
 

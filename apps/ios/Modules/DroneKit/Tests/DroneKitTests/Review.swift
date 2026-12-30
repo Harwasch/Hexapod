@@ -36,7 +36,7 @@ import Testing
 }
 @Test func reviewSpeedUnits() {
   var profile = testProfile
-  profile.fullStick = .init(right: 2, up: 1, forward: 2, turn: 1)
+  profile.fullStick = .init(right: 2, up: 1, forward: 2, turn: 1, braking: 0.6, takeOffExcursion: 1.2)
   var f = Fixture(core: .init(profile: profile))
   #expect(f.step(1).sticks.forward * 2 <= 0.5)
 }

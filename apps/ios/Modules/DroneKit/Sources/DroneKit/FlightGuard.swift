@@ -30,9 +30,9 @@ public struct FlightGuardCore: Sendable {
       (0...1).contains(lens.cx), (0...1).contains(lens.cy),
       profile.halfExtents.valid, profile.halfExtents.min() > 0, profile.halfExtents.max() < 10,
       profile.flightSeconds.isFinite, profile.flightSeconds > 0,
-      let s = profile.fullStick
+      let s = profile.fullStick, let brake = s.braking, let rise = s.takeOffExcursion
     else { return false }
-    return [s.right, s.up, s.forward, s.turn].allSatisfy { $0.isFinite && $0 > 0 }
+    return [s.right, s.up, s.forward, s.turn, brake, rise].allSatisfy { $0.isFinite && $0 > 0 }
   }
 
   public let profile: DroneProfile
@@ -114,7 +114,7 @@ public struct FlightGuardCore: Sendable {
       let body = pose.body, body.position.valid, body.rotation.unitRotation,
       plausible(pose, body.position), wish.velocity.valid, wish.turn.isFinite,
       wish.gimbalPitch?.isFinite != false, returnSeconds.isFinite, returnSeconds >= 0,
-      let full = profile.fullStick
+      let full = profile.fullStick, let brake = full.braking, let rise = full.takeOffExcursion
     else {
       unsafeSince = unsafeSince ?? time
       if time - (unsafeSince ?? time) >= 2 && !down {
@@ -140,14 +140,12 @@ public struct FlightGuardCore: Sendable {
     let speed = velocity.length
     let direction = speed > 0 ? velocity / speed : SIMD3(0.0, 1, 0)
     let reaction = 0.35 + time - pose.time
-    // Conservative 0.6 m/s² deceleration assumption. BENCH.sticks must establish this per model.
-    let brake = 0.6
     func stop(_ v: Double) -> Double { reaction * v + v * v / (2 * brake) }
     func travel(_ unit: SIMD3<Double>, _ limit: Double) -> Double {
       let d = space.freeTravel(from: position, along: unit, halfExtents: box, limit: limit)
       return d.isFinite && d >= 0 && d <= limit ? d : 0
     }
-    let limit = launching ? 1.2 : stop(cap)
+    let limit = launching ? rise : stop(cap)
     let free = travel(launching ? SIMD3(0, 1, 0) : direction, limit)
     var blocked = free <= 0 || (launching && free < limit)
     for actual in [pose.velocity, t.velocity.map { body.rotation.rotate($0) }].compactMap({ $0 }) {
