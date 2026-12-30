@@ -1320,13 +1320,16 @@ dialog h2:focus {
   }
 }
 @media (min-width: 700px) and (min-height: 501px) {
+  .collection:has(.many) {
+    padding-bottom: 60px;
+  }
   .gallery:has(.many) #app:after {
     content: "";
     position: fixed;
     bottom: 0;
     left: 0;
     right: 0;
-    height: 64px;
+    height: 36px;
     background: linear-gradient(transparent, var(--bg) 82%);
     pointer-events: none;
   }

@@ -556,7 +556,8 @@ function icon(name) {
   return `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${name === "more" ? 3.5 : 1.7}" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`;
 }
 function button(action, label, symbol = "", style = "") {
-  return `<button type="button" class="${style}" data-act="${action}" ${label ? "" : 'aria-label="' + action + '"'}>${symbol ? icon(symbol) : ""}${label}</button>`;
+  const name = { back: "Back", close: "Close", more: "More" }[symbol];
+  return `<button type="button" class="${style}" data-act="${action}" ${label ? "" : 'aria-label="' + name + '"'}>${symbol ? icon(symbol) : ""}${label}</button>`;
 }
 const scanButton = () => button("scan", "Scan", "scan", "primary scan");
 const dot = '<i class="dot"></i>';
@@ -815,6 +816,7 @@ function moved() {
 function openCamera(i) {
   if (i < 0 && location.hash === "#camera") setHash("place");
 
+  const previous = activeCam;
   if (i >= 0) flightCam = i;
   activeCam = i;
   document.body.classList.toggle("viewing", i >= 0);
@@ -822,9 +824,11 @@ function openCamera(i) {
   if (i >= 0) {
     main.insertAdjacentHTML(
       "beforeend",
-      `<button class="enlarged" data-act="exit-camera"><span>${tileDate()}${feeds[i].name}</span>${icon("close")}</button>`,
+      `<button class="enlarged" data-act="exit-camera" aria-label="Close" aria-describedby="camera-caption"><span id="camera-caption">${tileDate()}${feeds[i].name}</span>${icon("close")}</button>`,
     );
     $(".enlarged").focus({ preventScroll: true });
+  } else if (previous >= 0) {
+    document.querySelectorAll(".feed")[previous]?.focus({ preventScroll: true });
   }
   invalidate();
 }
@@ -862,6 +866,8 @@ function updateTime() {
   if (!t) return;
   document.body.classList.toggle("past", past());
   $(".dock").classList.toggle("open", expanded);
+  $(".go-live").setAttribute("aria-pressed", !past() && !simulation);
+  $("[data-act=simulate]").setAttribute("aria-pressed", simulation);
   const date = dates[dayIndex()];
   const stamp = String(Math.floor(scrub * 72) % 24).padStart(2, "0") + ":00";
   const zoomed = zoomDay !== null;
@@ -900,6 +906,7 @@ function updateTime() {
   handle.style.left = offset(scrub) * 100 + "%";
   const event = events.findLast(([x]) => Math.abs(offset(scrub) - offset(x)) < 0.035);
   handle.firstChild.textContent = event?.[1] || "";
+  if (event) t.setAttribute("aria-valuetext", date + " " + stamp + ", " + event[1]);
   handle.classList.toggle("end", offset(scrub) > 0.5);
   refreshModel();
   invalidate();
@@ -912,7 +919,7 @@ function wireTime() {
     const tick = e.type === "pointerdown" ? e.target.dataset.tick : null;
     const x = tick != null ? +tick / 3 : clamp((e.x - r.x) / r.width, 0, 1);
     if (x >= 0.97 && (zoomDay === null || zoomDay === 2)) return act("live");
-    scrub = zoomDay === null ? x : (zoomDay + Math.min(x, 23 / 24)) / 3;
+    scrub = zoomDay === null ? x : (zoomDay * 24 + Math.min(x * 24, 23)) / 72;
 
     updateTime();
   }
@@ -947,6 +954,7 @@ function place() {
   zoomDay = null;
   feeds = current.feeds ??= defaultFeeds.slice();
   canvas.tabIndex = 0;
+  canvas.setAttribute("aria-label", current.name);
   document.body.classList.toggle("no-feeds", !camerasShown);
   main.innerHTML = `<header class="place-head"><div>${backButton()}<h1>${escapeText(current.name)}</h1>${dot}</div><div>${scanButton()}${button("more", "", "more", "glass round")}</div></header>
 <button class="date" data-act="zoom-time"></button>
@@ -1120,6 +1128,7 @@ function showPlaces() {
   clearInterval(buildTimer);
   gallery = true;
   document.body.className = "gallery";
+  canvas.setAttribute("aria-label", "Places");
   canvas.tabIndex = -1;
   main.innerHTML = `<header class="gallery-head">${brand}<div>${scanButton()}${button("account", "H", "", "round glass account")}</div></header>
  <section class="collection" aria-label="Places"><div class="grid ${places.length === 1 ? "solo" : ""}">${places.map(card).join("")}</div></section>`;
@@ -1303,6 +1312,7 @@ function startScan() {
   expanded = false;
   scrub = 1;
   pan = 0;
+  canvas.setAttribute("aria-label", "Scan");
   capturing = true;
   room = null;
   recording = 0;
@@ -1528,8 +1538,8 @@ async function simulate() {
   scrub = 1;
   expanded = false;
   zoomDay = null;
-  updateTime();
   simulation = true;
+  updateTime();
   document.body.className = "sim";
   $(".place-head").querySelector(".sim-label")?.remove();
   $(".place-head").insertAdjacentHTML("beforeend", '<span class="sim-label">Simulated</span>');
@@ -1871,7 +1881,7 @@ function improve() {
   );
 }
 function scans(p) {
-  return (p.scans ??= ["28 Dec", "9 Jul", "12 Mar"]);
+  return (p.scans ??= dates.slice().reverse());
 }
 function listScans() {
   sheet(
