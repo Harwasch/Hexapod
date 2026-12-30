@@ -1,6 +1,6 @@
 """When the live machines started, stopped or crashed: time, event, exit code, out of memory.
 
-The Actions log is public, so machine ids, names, addresses and settings are dropped.
+The Actions log is public, so machine ids, names, addresses and all settings but the size are dropped.
 
 Run: flyctl machine list --app hex-scene-services --json | python3 scripts/live_machine_events.py
 """
@@ -23,7 +23,10 @@ def word(value: Any) -> str:
 
 def summary(machines: list[dict[str, Any]]) -> Iterator[str]:
     for number, machine in enumerate(machines, 1):
-        yield f"machine {number}: {word(machine.get('state'))}"
+        guest = (machine.get("config") or {}).get("guest") or {}
+        size = f"{word(guest.get('cpu_kind'))} x{int(guest.get('cpus') or 0)}"
+        memory = int(guest.get("memory_mb") or 0)
+        yield f"machine {number}: {word(machine.get('state'))}, {size}, {memory} MB"
         for event in sorted(machine.get("events") or [], key=lambda e: e.get("timestamp") or 0):
             at = datetime.fromtimestamp((event.get("timestamp") or 0) / 1000, UTC)
             line = f"  {at:%Y-%m-%dT%H:%M:%S} {word(event.get('type'))} {word(event.get('status'))}"
