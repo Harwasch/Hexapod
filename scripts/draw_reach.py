@@ -50,7 +50,7 @@ def main() -> int:
         try:
             step()
             print(f"PASS {name}")
-        except Exception as error:  # noqa: BLE001 - only the type is safe to print
+        except Exception as error:
             failed += 1
             print(f"FAIL {name}: {type(error).__name__}")
     return 1 if failed else 0

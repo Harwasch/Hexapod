@@ -49,6 +49,7 @@ jobs:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
         run: |
+          set -euo pipefail
           pip install --quiet "modal>=1,<2"
           python3 scripts/draw_reach.py | tee -a "$GITHUB_STEP_SUMMARY"
       - name: A visitor's scan
