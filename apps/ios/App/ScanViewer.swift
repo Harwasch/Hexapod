@@ -56,7 +56,7 @@
 
     var body: some View {
       ZStack {
-        Color.black.ignoresSafeArea()
+        HexStyle.bg.ignoresSafeArea()
         if let textured {
           TexturedView(scene: textured, rotate: poster && !reduceMotion && !LaunchMode.current.isUITest)
             .id(focus).ignoresSafeArea()
@@ -85,7 +85,7 @@
             }
             .accessibilityLabel("Close").accessibilityIdentifier("viewer.close")
             Spacer()
-            if capture.isSimulated { Text("Simulated").font(.caption.bold()) }
+            if capture.isSimulated { Text("Simulated").font(.instrument(.caption, strong: true)) }
             if let shareURL {
               ShareLink(item: shareURL) { Image(systemName: "square.and.arrow.up") }
                 .accessibilityLabel("Share model")
@@ -99,17 +99,15 @@
               Button {
                 retry += 1
               } label: {
-                if capture.isModel {
-                  Image(systemName: "arrow.clockwise").foregroundStyle(.red)
-                } else { Image(systemName: "arrow.clockwise") }
+                Image(systemName: "arrow.clockwise")
               }
               .accessibilityLabel("Retry")
             }
             Button {
               cutaway.toggle()
             } label: {
-              Text("Cutaway").font(.inter(14, .medium))
-                .foregroundStyle(cutaway ? HexStyle.teal : .white)
+              Text("Cutaway").font(.instrument(.body))
+                .foregroundStyle(cutaway ? HexStyle.ink : HexStyle.mute)
             }
             .disabled(textured != nil || scene?.room.slabs.isEmpty != false)
             .accessibilityLabel("Cutaway").accessibilityValue(cutaway ? "On" : "Off")
@@ -124,12 +122,12 @@
             }
             if phone { select(.phone, "Phone") }
             if source != nil { select(.cloud, "Photo") }
-            Button { focus += 1 } label: { Text("Recenter").font(.inter(15, .medium)).padding(.horizontal, 10).frame(minHeight: 44) }
+            Button { focus += 1 } label: { Text("Recenter").font(.instrument(.body)).padding(.horizontal, 10).frame(minHeight: 44) }
           }.padding(10).background(.regularMaterial, in: Capsule()).padding()
         }
         }
       }
-      .foregroundStyle(.white)
+      .foregroundStyle(HexStyle.ink)
       .accessibilityElement(children: .contain).accessibilityIdentifier("viewer.screen")
       .task(id: ViewerLoadKey(url: cloudFile, layer: layer, retry: retry)) {
         loading = true
@@ -199,8 +197,8 @@
     }
     private func select(_ value: Layer, _ title: String) -> some View {
       Button { choice = value; retry = 0 } label: {
-        Text(title).font(.inter(15, .medium)).padding(.horizontal, 10).frame(minHeight: 44)
-          .foregroundStyle(layer == value ? HexStyle.amber : .white)
+        Text(title).font(.instrument(.body)).padding(.horizontal, 10).frame(minHeight: 44)
+          .foregroundStyle(layer == value ? HexStyle.ink : HexStyle.mute)
       }.accessibilityAddTraits(layer == value ? .isSelected : [])
     }
     private struct ViewerLoadKey: Equatable {

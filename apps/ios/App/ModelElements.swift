@@ -9,13 +9,13 @@ import SwiftUI
       let failed = job.phase == .failed || job.phase == .cancelled
       let ready = job.phase == .ready
       let resumable = queue.awaitingResume.contains(id)
-      let tint = failed ? Color.red : ready ? HexStyle.teal : HexStyle.amber
+      let tint = HexStyle.ink
       let image =
         failed || resumable ? "play.fill" : ready
           ? "cube.fill"
           : queue.hot ? "thermometer.high" : job.phase == .running ? "cube" : "pause.fill"
       let glyph = ZStack {
-        Circle().stroke(.white.opacity(0.16), lineWidth: 2)
+        Circle().stroke(HexStyle.ink.opacity(0.16), lineWidth: 2)
         Circle().trim(from: 0, to: CGFloat(job.progress))
           .stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
           .rotationEffect(.degrees(-90))
@@ -47,7 +47,7 @@ extension View {
     self.font(.system(size: 19, weight: .medium, design: .rounded))
       .frame(width: 48, height: 48).contentShape(Circle())
       .background(.ultraThinMaterial, in: Circle())
-      .overlay(Circle().stroke(.white.opacity(0.14), lineWidth: 0.7))
+      .overlay(Circle().stroke(HexStyle.ink.opacity(0.14), lineWidth: 0.7))
   }
 }
 
@@ -62,25 +62,25 @@ extension View {
     VStack(spacing: 22) {
       HStack {
         Image(systemName: action == .delete ? "trash" : "cloud")
-          .foregroundStyle(action == .delete ? HexStyle.red : HexStyle.amber)
+          .foregroundStyle(HexStyle.ink)
           .accessibilityLabel(action == .delete ? "Delete local scan" : "Refine in cloud")
         if action == .refine {
           Text("≈ \(CaptureStatus.cloudRefineEstimatedCost)").monospacedDigit()
         }
-      }.font(.title2.bold())
+      }.font(.instrument(.title, strong: true))
       HStack(spacing: 16) {
         Button(role: .cancel) { dismiss() } label: {
-          Text("Cancel").font(.inter(17, .medium)).frame(width: 130, height: 50)
-            .background(HexStyle.panel, in: Capsule())
+          Text("Cancel").font(.instrument(.label)).frame(width: 130, height: 50)
+            .background(HexStyle.up, in: Capsule())
         }
           .accessibilityIdentifier(action == .delete ? "capture.cancelDelete" : TrainingID.decline)
         Button(role: action == .delete ? .destructive : nil) {
           confirm()
           dismiss()
         } label: {
-          Text(action == .delete ? "Delete" : "Refine").font(.inter(17, .semibold)).frame(width: 130, height: 50)
-            .foregroundStyle(.black)
-            .background(action == .delete ? HexStyle.red : HexStyle.amber, in: Capsule())
+          Text(action == .delete ? "Delete" : "Refine").font(.instrument(.label, strong: true)).frame(width: 130, height: 50)
+            .foregroundStyle(HexStyle.bg)
+            .background(HexStyle.ink, in: Capsule())
         }.accessibilityLabel(action == .delete ? "Delete local scan" : "Refine in cloud")
           .accessibilityIdentifier(action == .delete ? "capture.confirmDelete" : TrainingID.confirm)
       }.buttonStyle(.plain)

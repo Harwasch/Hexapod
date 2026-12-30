@@ -307,3 +307,31 @@ pinned SDK symbol locations are in [BUILD_B_REPORT.md](../BUILD_B_REPORT.md).
 All changed Apple Swift files received an iOS-target syntax parse and a source
 self-audit against the brief. Linux does not type-check Apple SDK code or compile
 Metal; no Mac build or device rendering result is claimed.
+
+## Shared appearance (2026-12-30)
+
+Reviewed the iOS 26 target under Swift 6 complete checking. The following are
+the additional calls or changed uses beyond the common View inventory above.
+
+- `HexStyle.swift`, `ScanStyle.swift` and consumers in Home, Camera, Settings,
+  Account, Pair, consent, training, build and viewer controls use
+  [Font.custom(_:size:relativeTo:)](<https://developer.apple.com/documentation/swiftui/font/custom(_:size:relativeto:)>) (iOS 14),
+  [Font.monospacedDigit()](<https://developer.apple.com/documentation/swiftui/font/monospaceddigit()>) (13)
+  and [View.tracking(_:)](<https://developer.apple.com/documentation/swiftui/view/tracking(_:)>) (16).
+  The old relative body call in ScanStyle now selects a text style per size.
+  Both static faces come from the prototype Latin variable font at weights
+  500 and 600. Checked their PostScript names and tabular figure feature.
+  XcodeGen includes App/Fonts through App. The two
+  [UIAppFonts](https://developer.apple.com/documentation/bundleresources/information-property-list/uiappfonts)
+  filenames (3.2) match, and the OFL travels with them. Check actual font
+  registration, fallback for other scripts and accessibility sizes on iPhone.
+- [Color.init(_:red:green:blue:opacity:)](<https://developer.apple.com/documentation/swiftui/color/init(_:red:green:blue:opacity:)>)
+  (13) takes Double components in sRGB. Immutable Color and CGFloat tokens
+  have no UI owner. Capsule, strokeBorder, [background in a shape](<https://developer.apple.com/documentation/swiftui/view/background(_:in:fillstyle:)>)
+  and [tint](<https://developer.apple.com/documentation/swiftui/view/tint(_:)>) reuse existing overloads (15 for material and tint).
+  The camera timer and stop mark own the recording colour.
+- `ScanMeshRenderer`, `SavedSplatRenderer` and `TrainingMetalView` share a
+  computed [MTLClearColor](https://developer.apple.com/documentation/metal/mtlclearcolor)
+  (iOS 8) using the same four Double arguments as before. The mesh pass with
+  a camera still uses dontCare. No capture or shader logic changes.
+  Linux cannot check the Apple declarations, SwiftUI layout or GPU output.

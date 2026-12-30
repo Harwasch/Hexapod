@@ -68,12 +68,12 @@
     var body: some View {
       GeometryReader { geometry in
         ZStack(alignment: .bottom) {
-          HexStyle.background
+          HexStyle.bg
           if let poster {
             Image(uiImage: poster).resizable().scaledToFill()
               .frame(width: geometry.size.width, height: geometry.size.height).clipped()
           }
-          HexStyle.shade.opacity(0.55)
+          HexStyle.bg.opacity(0.55)
           VStack {
             HStack {
               Button(action: close) { TextPill(title: "Done", solid: false) }
@@ -132,15 +132,15 @@
           Button(action: open) {
             HStack(spacing: 12) {
               CaptureThumbnail(video: capture.directory.appendingPathComponent("rgb.mov"))
-                .frame(width: 52, height: 52).clipShape(RoundedRectangle(cornerRadius: 14))
+                .frame(width: 52, height: 52).clipShape(RoundedRectangle(cornerRadius: HexStyle.small))
               VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                  Text(title).placeTitle(19)
+                  Text(title).placeTitle(.label)
                   Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(HexStyle.muted)
+                    .foregroundStyle(HexStyle.mute)
                 }
                 Text(CapturePhase.time(row?.details?.duration ?? 0))
-                  .font(.counter(13)).foregroundStyle(HexStyle.muted)
+                  .font(.counter(.caption)).foregroundStyle(HexStyle.mute)
               }
             }
           }.accessibilityIdentifier("build.place")
@@ -169,10 +169,10 @@
             }.accessibilityIdentifier("build.retry")
           } else {
             Button { improving = true } label: {
-              Text("Higher quality").font(.inter(17)).lineLimit(1).minimumScaleFactor(0.75)
+              Text("Improve").font(.instrument(.label, strong: true)).lineLimit(1).minimumScaleFactor(0.75)
                 .frame(maxWidth: .infinity, minHeight: 56)
-                .foregroundStyle(Color(red: 26 / 255, green: 18 / 255, blue: 5 / 255))
-                .background(HexStyle.amber, in: RoundedRectangle(cornerRadius: 18))
+                .foregroundStyle(HexStyle.bg)
+                .background(HexStyle.ink, in: RoundedRectangle(cornerRadius: HexStyle.large))
             }.disabled(sceneID == nil || !networked).accessibilityIdentifier("build.improve")
           }
         }
@@ -191,17 +191,17 @@
             VStack(alignment: .leading, spacing: 6) {
               GeometryReader { geometry in
                 ZStack(alignment: .leading) {
-                  Capsule().fill(.white.opacity(0.14))
+                  Capsule().fill(HexStyle.ink.opacity(0.14))
                   Capsule().fill(color(step)).frame(width: geometry.size.width * fill(step))
                 }
               }.frame(height: 6)
-              Text(Self.name(step)).font(.inter(12)).lineLimit(1).minimumScaleFactor(0.8)
-                .foregroundStyle(step == status.stage ? .white : HexStyle.muted)
+              Text(Self.name(step)).font(.instrument(.caption, strong: true)).lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(step == status.stage ? HexStyle.ink : HexStyle.mute)
             }
           }
         }
-        Text(status.label).font(.inter(16))
-          .foregroundStyle(status.failed ? HexStyle.red : .white)
+        Text(status.label).font(.instrument(.label, strong: true))
+          .foregroundStyle(HexStyle.ink)
       }.accessibilityElement(children: .ignore)
         .accessibilityLabel(status.label)
         .accessibilityValue(status.label)
@@ -227,8 +227,8 @@
     }
 
     private func color(_ step: BuildStatus.Stage) -> Color {
-      guard step == status.stage else { return HexStyle.teal }
-      return status.failed ? HexStyle.red : status.held ? HexStyle.amber : HexStyle.teal
+      guard step == status.stage else { return HexStyle.ink }
+      return status.held ? HexStyle.mute : HexStyle.ink
     }
   }
 
@@ -258,20 +258,20 @@
           VStack(spacing: 8) {
             Button { Task { await send(option) } } label: {
               HStack {
-                Text(option.label).font(.inter(17))
+                Text(option.label).font(.instrument(.label, strong: true))
                 Spacer()
-                Text("\(option.minutes) min").font(.counter(13)).foregroundStyle(HexStyle.muted)
-                Text(option.price).font(.counter(15)).foregroundStyle(HexStyle.amber)
+                Text("\(option.minutes) min").font(.counter(.caption)).foregroundStyle(HexStyle.mute)
+                Text(option.price).font(.counter(.body)).foregroundStyle(HexStyle.ink)
                 if sending == option.id { ProgressView() }
               }.padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 56)
-                .background(HexStyle.panel, in: RoundedRectangle(cornerRadius: 18))
+                .background(HexStyle.up, in: RoundedRectangle(cornerRadius: HexStyle.large))
             }.disabled(sending != nil || (option.needsFocus == true && focus == nil))
               .accessibilityIdentifier("improve.\(option.id)")
             if option.needsFocus == true, focus != nil {
               HStack {
-                Text("Area").font(.inter(14)).foregroundStyle(HexStyle.muted)
-                Slider(value: $radius, in: 0.5...5, step: 0.5).tint(HexStyle.amber)
-                Text(String(format: "%.1f m", radius)).font(.counter(13)).frame(width: 54)
+                Text("Area").font(.instrument(.body, strong: true)).foregroundStyle(HexStyle.mute)
+                Slider(value: $radius, in: 0.5...5, step: 0.5).tint(HexStyle.ink)
+                Text(String(format: "%.1f m", radius)).font(.counter(.caption)).frame(width: 54)
               }.accessibilityIdentifier("improve.radius")
             }
           }

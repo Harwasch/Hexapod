@@ -1,47 +1,21 @@
 import LiveLink
 import SwiftUI
 
-extension HexStyle {
-  static let shade = Color(red: 5 / 255, green: 9 / 255, blue: 10 / 255)
-  static let sheet = Color(red: 16 / 255, green: 24 / 255, blue: 26 / 255)
-  static let soft = Color(red: 214 / 255, green: 224 / 255, blue: 221 / 255)
-  static let lilac = Color(red: 194 / 255, green: 181 / 255, blue: 1)
-}
-
-extension Font {
-  static func inter(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font {
-    .custom("InterVariable", size: size, relativeTo: .body).weight(weight)
-  }
-  static func counter(_ size: CGFloat) -> Font {
-    .custom("HexMono-Medium", size: size, relativeTo: .body)
-  }
-}
-
-private struct PlaceTitle: ViewModifier {
-  @ScaledMetric private var size: CGFloat
-  init(_ size: CGFloat) { _size = ScaledMetric(wrappedValue: size) }
-  func body(content: Content) -> some View {
-    content.font(.custom("SpaceGrotesk-Light", fixedSize: size).weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
-  }
-}
-
 extension View {
-  func placeTitle(_ size: CGFloat) -> some View {
-    modifier(PlaceTitle(size))
-  }
-  func cameraGlass(_ alpha: Double = 0.55) -> some View {
-    background(HexStyle.shade.opacity(alpha), in: Capsule())
-      .background { Capsule().fill(.ultraThinMaterial).opacity(0.35) }
+  func cameraGlass() -> some View {
+    background(HexStyle.glass, in: Capsule())
+      .background(.ultraThinMaterial, in: Capsule())
+      .overlay(Capsule().strokeBorder(HexStyle.ink.opacity(0.08)))
   }
   func scanSheet(_ opacity: Double) -> some View {
-    padding(20).background(HexStyle.sheet.opacity(opacity), in: RoundedRectangle(cornerRadius: 32))
+    padding(20).background(HexStyle.up.opacity(opacity), in: RoundedRectangle(cornerRadius: HexStyle.large))
       .frame(maxWidth: 460).padding(.horizontal, 12).padding(.bottom, 28)
-      .foregroundStyle(.white).buttonStyle(.plain)
+      .foregroundStyle(HexStyle.ink).buttonStyle(.plain)
   }
   func panelAction() -> some View {
-    font(.inter(16)).lineLimit(1).minimumScaleFactor(0.75)
+    font(.instrument(.label, strong: true)).lineLimit(1).minimumScaleFactor(0.75)
       .frame(maxWidth: .infinity, minHeight: 56)
-      .background(HexStyle.panel, in: RoundedRectangle(cornerRadius: 18))
+      .background(HexStyle.line, in: RoundedRectangle(cornerRadius: HexStyle.large))
   }
 }
 
@@ -90,11 +64,11 @@ struct TextPill: View {
   let title: String
   var solid = true
   var body: some View {
-    Text(title).font(.inter(15, .medium)).lineLimit(1).minimumScaleFactor(0.8)
-      .foregroundStyle(.white).padding(.horizontal, 16).frame(minHeight: 44)
+    Text(title).font(.instrument(.body)).lineLimit(1).minimumScaleFactor(0.8)
+      .foregroundStyle(HexStyle.ink).padding(.horizontal, 16).frame(minHeight: 44)
       .background {
-        if solid { Capsule().fill(HexStyle.panel) }
-        else { Color.clear.cameraGlass(0.5) }
+        if solid { Capsule().fill(HexStyle.up) }
+        else { Color.clear.cameraGlass() }
       }.contentShape(Capsule())
   }
 }
@@ -105,17 +79,17 @@ struct RoundIcon: View {
   var size: CGFloat = 18
   var body: some View {
     Image(systemName: symbol).font(.system(size: size, weight: .medium))
-      .foregroundStyle(.white).frame(width: 44, height: 44)
+      .foregroundStyle(HexStyle.ink).frame(width: 44, height: 44)
       .background {
-        if solid { Circle().fill(HexStyle.panel) }
-        else { Color.clear.cameraGlass(0.5) }
+        if solid { Circle().fill(HexStyle.up) }
+        else { Color.clear.cameraGlass() }
       }.contentShape(Circle())
   }
 }
 
 struct SimulatedTag: View {
   var body: some View {
-    Text("Simulated").font(.inter(11)).foregroundStyle(.white)
+    Text("Simulated").font(.instrument(.caption, strong: true)).foregroundStyle(HexStyle.ink)
       .padding(.horizontal, 9).padding(.vertical, 5).cameraGlass()
   }
 }
@@ -126,18 +100,18 @@ struct LiveBadge: View {
   @Environment(\.accessibilityReduceMotion) private var reduced
   var body: some View {
     HStack(spacing: 6) {
-      let dot = Circle().fill(HexStyle.teal).frame(width: 7, height: 7)
+      let dot = Circle().fill(HexStyle.live).frame(width: 8, height: 8)
       if reduced || LaunchMode.current.isUITest { dot }
       else {
         dot.phaseAnimator([false, true]) { mark, dim in
           mark.opacity(dim ? 0.35 : 1)
         } animation: { _ in .easeInOut(duration: 0.8) }
       }
-      Text("LIVE").tracking(0.48).font(.inter(12))
+      Text("Live").font(.instrument(.caption, strong: true))
     }.padding(.horizontal, compact ? 10 : 12).frame(minHeight: compact ? 28 : 32)
-      .foregroundStyle(tinted ? HexStyle.teal : .white)
+      .foregroundStyle(tinted ? HexStyle.live : HexStyle.ink)
       .background {
-        if tinted { Capsule().fill(HexStyle.teal.opacity(0.14)) }
+        if tinted { Capsule().fill(HexStyle.live.opacity(0.14)) }
         else { Color.clear.cameraGlass() }
       }
   }
@@ -147,10 +121,10 @@ struct ScanArc: View {
   let fraction: Double
   var diameter: CGFloat = 16
   var stroke: CGFloat = 3
-  var color = HexStyle.amber
+  var color = HexStyle.ink
   var body: some View {
     ZStack {
-      Circle().stroke(.white.opacity(0.15), lineWidth: stroke)
+      Circle().stroke(HexStyle.ink.opacity(0.15), lineWidth: stroke)
       Circle().trim(from: 0, to: CGFloat(min(1, max(0, fraction))))
         .stroke(color, style: StrokeStyle(lineWidth: stroke, lineCap: .round))
         .rotationEffect(.degrees(-90))
@@ -162,9 +136,9 @@ struct ScanTimer: View {
   let elapsed: TimeInterval
   var body: some View {
     HStack(spacing: 8) {
-      Circle().fill(HexStyle.red).frame(width: 9, height: 9)
-      Text(CapturePhase.time(elapsed)).font(.counter(16))
-    }.padding(.horizontal, 16).frame(minHeight: 44).cameraGlass(0.6)
+      Circle().fill(HexStyle.rec).frame(width: 9, height: 9)
+      Text(CapturePhase.time(elapsed)).font(.counter(.label))
+    }.padding(.horizontal, 16).frame(minHeight: 44).cameraGlass()
       .accessibilityElement(children: .combine).accessibilityIdentifier("scan.timer")
   }
 }
@@ -173,15 +147,15 @@ struct FrameTile: View {
   let count: Int
   let shutter: Bool
   var body: some View {
-    RoundedRectangle(cornerRadius: 16).fill(HexStyle.shade.opacity(0.55))
+    RoundedRectangle(cornerRadius: HexStyle.small).fill(HexStyle.bg.opacity(0.55))
       .frame(width: 56, height: 56)
-      .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.3), lineWidth: 1.5))
+      .overlay(RoundedRectangle(cornerRadius: HexStyle.small).strokeBorder(HexStyle.ink.opacity(0.3), lineWidth: 1.5))
       .overlay {
         if shutter { Image(systemName: "camera.shutter.button.fill").offset(y: -6) }
       }
       .overlay(alignment: .bottomTrailing) {
-        Text("\(count)").font(.counter(11)).padding(.vertical, 2).padding(.horizontal, 6)
-          .background(HexStyle.background, in: RoundedRectangle(cornerRadius: 6)).padding(4)
+        Text("\(count)").font(.counter(.caption)).padding(.vertical, 2).padding(.horizontal, 6)
+          .background(HexStyle.bg, in: RoundedRectangle(cornerRadius: HexStyle.small)).padding(4)
       }
   }
 }
@@ -190,14 +164,14 @@ struct RecordMark: View {
   var size: CGFloat = 88
   var stopping = false
   var body: some View {
-    Circle().strokeBorder(.white, lineWidth: size == 88 ? 5 : 4)
+    Circle().strokeBorder(HexStyle.ink, lineWidth: 3)
       .frame(width: size, height: size)
       .overlay {
         if stopping {
-          RoundedRectangle(cornerRadius: 8).fill(HexStyle.red).frame(width: 32, height: 32)
+          RoundedRectangle(cornerRadius: HexStyle.small).fill(HexStyle.rec).frame(width: 32, height: 32)
         } else {
-          let diameter: CGFloat = size == 88 ? 66 : size == 56 ? 38 : 30
-          Circle().fill(HexStyle.red).frame(width: diameter, height: diameter)
+          let diameter: CGFloat = size == 88 ? 72 : size == 56 ? 38 : 30
+          Circle().fill(HexStyle.ink).frame(width: diameter, height: diameter)
         }
       }.contentShape(Circle())
   }
@@ -241,11 +215,11 @@ struct ScanModePill: View {
           if value { Image(systemName: "cube").font(.system(size: 14)) }
           else { QualityGlyph(quality: .high).frame(width: 15, height: 15) }
         }
-        Text(value ? "Shape" : "Real").font(.inter(compact ? 13 : 14))
+        Text(value ? "Mesh" : "Scan").font(.instrument(.caption, strong: true))
           .lineLimit(1).minimumScaleFactor(0.75)
-      }.padding(.horizontal, compact ? 14 : 16).frame(minHeight: compact ? 34 : 36)
-        .background(mesh == value ? Color.white : Color.clear, in: Capsule())
-        .foregroundStyle(mesh == value ? HexStyle.background : HexStyle.soft)
+      }.padding(.horizontal, compact ? 14 : 16).frame(minHeight: 44)
+        .background(mesh == value ? HexStyle.ink : Color.clear, in: Capsule())
+        .foregroundStyle(mesh == value ? HexStyle.bg : HexStyle.mute)
         .contentShape(Capsule())
     }.accessibilityAddTraits(mesh == value ? .isSelected : [])
       .accessibilityIdentifier(value ? "mode.mesh" : "mode.splat")

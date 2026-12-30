@@ -17,21 +17,21 @@ import SwiftUI
   var body: some View {
     GeometryReader { geometry in
       ZStack {
-        HexStyle.background
+        HexStyle.bg
         if let poster {
           Image(uiImage: poster).resizable().scaledToFill()
             .frame(width: geometry.size.width, height: geometry.size.height).clipped()
         }
-        HexStyle.shade.opacity(0.72)
+        HexStyle.bg.opacity(0.72)
         VStack(spacing: 22) {
           if let pause {
             Button(action: pause) { ring }
               .accessibilityLabel(paused ? "Resume" : "Pause")
               .accessibilityIdentifier(paused ? TrainingID.resume : TrainingID.pause)
           } else { ring }
-          Text("\(percent)%").font(.counter(34)).accessibilityIdentifier(TrainingID.progress)
+          Text("\(percent)%").font(.counter(.display)).accessibilityIdentifier(TrainingID.progress)
             .accessibilityValue(poster == nil ? "" : "\(percent)%")
-          Text(remaining).font(.counter(15)).foregroundStyle(HexStyle.muted)
+          Text(remaining).font(.counter(.body)).foregroundStyle(HexStyle.mute)
         }.position(x: geometry.size.width / 2, y: geometry.size.height / 2 - 18)
         VStack {
           HStack {
@@ -48,13 +48,13 @@ import SwiftUI
           Spacer()
           Button(action: open) {
             HStack(spacing: 10) {
-              ScanSymbol.pin.icon(18).foregroundStyle(HexStyle.teal)
+              ScanSymbol.pin.icon(18).foregroundStyle(HexStyle.ink)
               Text(row.placeName)
             }.panelAction()
           }.accessibilityIdentifier("building.place")
         }.padding(.top, 58).padding(.bottom, 44).padding(.horizontal, 20)
       }
-    }.ignoresSafeArea().statusBarHidden().buttonStyle(.plain).foregroundStyle(.white)
+    }.ignoresSafeArea().statusBarHidden().buttonStyle(.plain).foregroundStyle(HexStyle.ink)
       .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
       .task(id: row.id) { poster = await CapturePreview.image(directory: row.local.directory) }
   }
@@ -62,7 +62,7 @@ import SwiftUI
   private var ring: some View {
     ZStack {
       ScanArc(fraction: fraction, diameter: 220, stroke: 8)
-      HexStyle.panel.frame(width: 200, height: 200)
+      HexStyle.up.frame(width: 200, height: 200)
         .overlay {
           if let poster { Image(uiImage: poster).resizable().scaledToFill() }
         }
@@ -71,7 +71,7 @@ import SwiftUI
             for x in stride(from: 4, to: Int(size.width), by: 14) {
               for y in stride(from: 4, to: Int(size.height), by: 14) {
                 let rect = CGRect(x: CGFloat(x), y: CGFloat(y), width: 4, height: 4)
-                context.fill(Path(ellipseIn: rect), with: .color(.white.opacity(0.35)))
+                context.fill(Path(ellipseIn: rect), with: .color(HexStyle.ink.opacity(0.35)))
               }
             }
           }

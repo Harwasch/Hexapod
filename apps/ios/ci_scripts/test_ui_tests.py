@@ -492,7 +492,7 @@ esac
             self.assertNotIn(f'Label("{label}", systemImage:', home)
             self.assertRegex(home, rf'ShareLink\(item: [^\n]+\) \{{ Image\(systemName: "{icon}"\) \}}\s*\.accessibilityLabel\("{label}"\)')
         toggle, expanded = home.split('Button { account.toggle() } label: {', 1)[1].split('if account {', 1)
-        self.assertIn('row("Account", "person.crop.circle", HexStyle.lilac', toggle)
+        self.assertIn('row("Account", "person.crop.circle", HexStyle.ink', toggle)
         self.assertIn('credentials', expanded[:swift_group_end('{' + expanded, 0) - 1])
         start = home.index('{', home.index('private var credentials: some View'))
         controls = home[start:swift_group_end(home, start)]
@@ -610,7 +610,7 @@ esac
         preview = preview.split('if model.recording,', 1)[0]
         # A task on Group { if let image { ... } } has no view to attach to
         # initially. It must run before the image or the first replay frame exists.
-        self.assertRegex(preview, r'ZStack\s*\{\s*CameraStyle\.background\s+if let fixtureBackground')
+        self.assertRegex(preview, r'ZStack\s*\{\s*HexStyle\.bg\s+if let fixtureBackground')
         self.assertIn('.task(id: scenePhase)', preview)
         self.assertIn('model.beginUITestPreview(size: geometry.size)', preview)
 

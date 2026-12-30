@@ -47,11 +47,11 @@ import Voice
           onSettings: { showSettings = true }).id(revision)
       } else {
         ZStack(alignment: .bottom) {
-          HexStyle.background.ignoresSafeArea()
+          HexStyle.bg.ignoresSafeArea()
           HStack {
             Button("Captures", systemImage: "square.grid.2x2") { camera = false }
               .instrument().accessibilityIdentifier("home.captures")
-            Button("Retry", systemImage: "camera") { apply() }.instrument().foregroundStyle(HexStyle.amber)
+            Button("Retry", systemImage: "camera") { apply() }.instrument().foregroundStyle(HexStyle.ink)
             Button("Settings", systemImage: "gearshape") { showSettings = true }
               .instrument().accessibilityIdentifier("home.settings")
           }.labelStyle(.iconOnly).padding(16).background(.regularMaterial, in: Capsule()).padding()

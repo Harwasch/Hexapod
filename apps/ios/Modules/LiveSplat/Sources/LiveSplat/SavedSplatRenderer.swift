@@ -207,7 +207,7 @@
       pass.colorAttachments[0].texture = target
       pass.colorAttachments[0].loadAction = clear ? .clear : .load
       pass.colorAttachments[0].storeAction = .store
-      pass.colorAttachments[0].clearColor = MTLClearColor(red: 0.018, green: 0.03, blue: 0.035, alpha: 1)
+      pass.colorAttachments[0].clearColor = .scanGround
       guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return }
       guard let slot = snapshot.1 else { encoder.endEncoding(); return }
       let active = slots[slot]

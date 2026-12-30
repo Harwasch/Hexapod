@@ -354,7 +354,8 @@ private struct WaitingUpload: FixtureCaptureServing {
   let display = try #require(home.range(of: "private struct ModelSteps: View"))
   let end = try #require(home.range(of: "private struct ReconstructionStatus: View"))
   let steps = home[display.upperBound..<end.lowerBound]
-  #expect(steps.contains("Phase.allCases") && steps.contains(".red"))
+  #expect(steps.contains("Phase.allCases") && !steps.contains(".red"))
+  #expect(steps.contains("progress.failure != nil") && steps.contains("exclamationmark.circle.fill"))
   #expect(steps.components(separatedBy: "Text(").count == 2)
   #expect(steps.contains(#"Text("\(progress.percent)%")"#))
   #expect(!home.contains("viewerSource != nil { viewing = true }"))
