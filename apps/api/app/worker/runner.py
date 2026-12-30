@@ -1009,9 +1009,14 @@ class JobSupervisor:
             # commit as the job's completion below (app/worker/mesh_publish.py).
             if not self._still_ours(db, job):
                 return "lost"
+            kept = mesh_publish.lost_too_much(db, job.capture_id, job.id)
             try:
-                summary = mesh_publish.publish(
-                    db, job.capture_id, job.id, self._config.workdir_for(job.id) / levels.path
+                summary = (
+                    {"kept": kept}
+                    if kept is not None
+                    else mesh_publish.publish(
+                        db, job.capture_id, job.id, self._config.workdir_for(job.id) / levels.path
+                    )
                 )
             except mesh_publish.MeshRefusedError as error:
                 db.rollback()
