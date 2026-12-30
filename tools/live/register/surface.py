@@ -102,3 +102,17 @@ class Patches:
         dx = offset(scores[i, y, x - 1], scores[i, y, x + 1])
         dy = offset(scores[i, y - 1, x], scores[i, y + 1, x])
         return self.world[ids[i], 0], centres[i] + np.column_stack((x + dx, y + dy)) - 4
+
+
+def reliable(mm: np.ndarray) -> np.ndarray:
+    """Reject unsupported native depth before enlargement hides thin geometry."""
+    z = mm.astype(np.float32)
+    kernel = np.ones((3, 3), np.uint8)
+    span = cv2.dilate(z, kernel) - cv2.erode(z, kernel)
+    valid = (z > 0) & (span < 0.05 * z)
+    # Discard the outer depth band where registration of the sensors is weakest.
+    h, w = z.shape
+    y, x = max(1, h // 30), max(1, w // 30)
+    valid[:y] = valid[-y:] = False
+    valid[:, :x] = valid[:, -x:] = False
+    return valid.astype(np.uint8) * 255

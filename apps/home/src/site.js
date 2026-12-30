@@ -8,7 +8,7 @@ import { reel } from "./reel.js";
 const CODE = import.meta.glob(["./places/*.js", "!./places/factory.js"]);
 
 const NAME = "Earthling",
-  APP = "Ontogram"; // the company and the app: change them here and in the page title
+  APP = "Teloverse"; // the company and the app: change them here and in the page title
 const {
   Engine,
   Orbit,
@@ -384,7 +384,6 @@ const fit = (w, h, k, closer = 1, far = 1) =>
 // ---------- hero: scan it, see it live, let a robot try it
 const LEN = [0, 17, 21],
   chap = all("#acts .ch"),
-  ways = all("#how button"),
   fills = all("#acts i");
 let twinH = null,
   simH = null;
@@ -403,14 +402,12 @@ const act = (v, n) => {
   }
   chap.forEach((b, i) => b.setAttribute("aria-pressed", i === n));
 };
-// scanning by drone or by hand. Until someone picks, each round shows the other way. The last scan stays behind the line of light
+// a drone and a person with a phone scan it together. The last scan stays behind the line of light
 let fly = null,
-  last = null,
-  way = "drone",
-  picked = false;
+  last = null;
 const takeoff = () => {
   last = fly;
-  fly = new Drone.Scan(E, W, way, air, way === "hand" ? kit : null, {
+  fly = new Drone.Pair(E, W, air, kit, {
     name: last && last.cov.name === "heroA" ? "heroB" : "heroA",
     size: 1024,
   });
@@ -419,20 +416,12 @@ const takeoff = () => {
     fly.finish();
   }
 };
-const choose = (h) => {
-  way = h;
-  ways.forEach((b) => b.setAttribute("aria-pressed", b.dataset.h === h));
-};
-const hero = view("c-hero", ["dec", "drone"], (v, w, h, dt) => {
+const hero = view("c-hero", ["dec", "drone", "bots"], (v, w, h, dt) => {
   if (!v.need.every(ready)) return;
   // What the next two need. Asked for each by itself: other pictures on the page load some of them too.
-  ["bots", "eve", "sim"].forEach(load);
+  ["eve", "sim"].forEach(load);
   if (!E.states.simH && ready("sim")) copy("sim", "simH");
-  const can = [
-      way === "drone" || ready("bots"),
-      ready("bots") && ready("eve"),
-      ready("bots") && ready("simH"),
-    ],
+  const can = [true, ready("eve"), ready("simH")],
     o = v.orbit;
   o.step(dt);
   v.cam = o.cam(
@@ -445,9 +434,8 @@ const hero = view("c-hero", ["dec", "drone"], (v, w, h, dt) => {
     v.act = 0;
     v.at = 0;
     last = fly = null;
-    if (way === "hand" && !kit) choose("drone");
     takeoff();
-    if (!calm) fly.skip(way === "hand" ? 2 : 6.6);
+    if (!calm) fly.skip(3.4);
     $("poster").style.opacity = 0;
   }
   v.at += dt;
@@ -496,10 +484,7 @@ const hero = view("c-hero", ["dec", "drone"], (v, w, h, dt) => {
     simH.draw(v.cam, { ...neu, k: x == null ? 1 : smooth((v.at - 0.9) / 0.8) });
     p = v.at / LEN[2];
   }
-  if (v.act && !calm && v.at > LEN[v.act] && v.next == null) {
-    v.next = (v.act + 1) % 3;
-    if (!v.next && !picked) choose(way === "drone" ? "hand" : "drone");
-  }
+  if (v.act && !calm && v.at > LEN[v.act] && v.next == null) v.next = (v.act + 1) % 3;
   fills.forEach((f, i) => {
     f.style.transform = `scaleX(${i === v.act ? clamp(calm ? 1 : p, 0, 1).toFixed(3) : 0})`;
   });
@@ -526,14 +511,6 @@ chap.forEach((b, i) => {
     hero.next = i;
     // Shown at once, also while it is still on its way.
     chap.forEach((c) => c.setAttribute("aria-pressed", c === b));
-  };
-});
-ways.forEach((b) => {
-  b.onclick = () => {
-    picked = true;
-    if (b.dataset.h === way && hero.act === 0) return;
-    choose(b.dataset.h);
-    hero.next = 0;
   };
 });
 

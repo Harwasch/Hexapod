@@ -152,8 +152,7 @@ nav .pill:hover svg {
   stroke: currentColor;
 }
 /* small to look at, still a finger wide */
-nav .pill::after,
-#how button::after {
+nav .pill::after {
   content: "";
   position: absolute;
   inset: -5px 0;
@@ -349,9 +348,7 @@ nav {
   transition: color 0.3s;
 }
 #acts button:hover,
-#acts .ch[aria-pressed="true"],
-#how button:hover,
-#how [aria-pressed="true"] {
+#acts .ch[aria-pressed="true"] {
   color: var(--ink);
 }
 #acts .ch {
@@ -360,36 +357,6 @@ nav {
 }
 #acts b {
   font-weight: 500;
-}
-#how {
-  position: relative;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  align-self: flex-start;
-  margin: 0 0 14px max(20px, 50% - 360px);
-  padding: 3px;
-  border-radius: 17px;
-  background: var(--up);
-}
-#how::before {
-  content: "";
-  position: absolute;
-  inset: 3px 50% 3px 3px;
-  border-radius: 14px;
-  background: #343939;
-  transition: transform 0.25s cubic-bezier(0.3, 0.8, 0.2, 1);
-}
-#how:has([data-h="hand"][aria-pressed="true"])::before {
-  transform: translateX(100%);
-}
-#how button {
-  position: relative;
-  min-height: 28px;
-  padding: 0 13px;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--mute);
-  transition: color 0.3s;
 }
 #acts .ch::before,
 #acts i {

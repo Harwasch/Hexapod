@@ -243,6 +243,7 @@ def test_presence_and_deletion(client: TestClient, monkeypatch: MonkeyPatch, db:
 
     monkeypatch.setattr(RoomService, "list_rooms", rooms)
     monkeypatch.setattr(RoomService, "list_participants", participants)
+    monkeypatch.setattr("app.api.v1.scenes.ROOMS_S", 0)  # The room changes between reads here.
     active = root + "/active"
     assert client.get(active).json() == []
     members.append("sensor:" + sid)
