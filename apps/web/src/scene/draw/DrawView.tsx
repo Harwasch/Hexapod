@@ -12,10 +12,14 @@ import "./draw.css";
 export function DrawView({
   place,
   view,
+  active = true,
+  resume,
   wake,
   presence,
   poll,
 }: {
+  active?: boolean;
+  resume?: () => void;
   place: string;
   view: DrawCamera;
   wake?: () => void;
@@ -23,7 +27,7 @@ export function DrawView({
   poll?: DrawPoll;
 }) {
   const draw = useDraw(place, wake, poll);
-  usePresence(!!draw.status, presence);
+  usePresence(active && !!draw.status, presence);
   const auto = useAuto(place, view, draw, wake, poll);
   useSelectedDeletion(place, auto.session ? undefined : draw.cleanupId, draw.updateDeletion);
   const { status, camera, result, progress, problem, model, back } = draw;
@@ -31,7 +35,17 @@ export function DrawView({
   const [attempt, setAttempt] = useState(0);
   const start = useRef<HTMLButtonElement>(null);
   const id = result?.id;
-  const enabled = !!status && !auto.session;
+  const initial = useRef(true);
+  useLayoutEffect(() => {
+    if (!status || !initial.current) return;
+    initial.current = false;
+    if (progress && !active) resume?.();
+  }, [status, active, progress, resume]);
+  const enabled = !!status && active && !auto.session;
+  const { session, leave } = auto;
+  useLayoutEffect(() => {
+    if (session && !active) leave();
+  }, [active, session, leave]);
   useLayoutEffect(() => {
     if (!enabled || !camera) return;
     if (!id) return view.show(camera);
@@ -43,6 +57,7 @@ export function DrawView({
   }, [view, camera, id, back, enabled]);
 
   if (!status) return null;
+  if (!active) return <span hidden className="draw-available" />;
   const remaining = left(status, model);
   const close = () => {
     if (auto.session) auto.leave("Auto off · Back");

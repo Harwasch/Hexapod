@@ -79,17 +79,22 @@ test("approve the matching bridge, then drag and save an uncertain camera", asyn
     });
     await page.getByRole("link", { name }).click();
     const card = page.locator('[data-sensor="' + first.name + '"]');
+    await card.locator(".camera-open").click();
     await expect(card.getByText(/Not sure/)).toBeVisible();
+    if (await card.getAttribute("data-enlarged"))
+      await card.getByRole("button", { name: "Sensor details" }).click();
     await card.getByText("Adjust camera").click();
     const canvas = page.locator("canvas[data-placing]");
-    // The data attribute is set on attach. Let Three update the transform
-    // handles and their hit targets in the first rendered frame before dragging.
-    await canvas.evaluate(
-      () =>
-        new Promise<void>((resolve) =>
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-        ),
-    );
+    // Returning from the enlarged camera resizes the stage. Wait for the
+    // transition and Three's next render before aiming at the centre handle.
+    await canvas.evaluate(async (node) => {
+      const stage = node.closest(".stage");
+      if (!stage) throw Error("Missing stage");
+      await Promise.all(stage.getAnimations().map((animation) => animation.finished));
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+    });
     const box = await canvas.boundingBox();
     if (!box) throw Error("Missing editor");
     const x = box.x + box.width / 2,

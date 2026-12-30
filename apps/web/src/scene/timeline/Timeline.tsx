@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Pause, Play } from "lucide-react";
 import { useStore } from "zustand";
 import "./timeline.css";
 import { Confirm } from "../Confirm";
@@ -16,7 +17,7 @@ import { News } from "./News";
 import { ScanOptions } from "./ScanOptions";
 import { Show } from "./Show";
 import { Strip } from "./Strip";
-import { stamp } from "./times";
+import { day, stamp } from "./times";
 import { useActivity } from "./useActivity";
 import { useGrow } from "./useGrow";
 import { useSeen } from "./useSeen";
@@ -36,6 +37,9 @@ export function Timeline({
   place,
   sensors,
   live = false,
+  open,
+  setOpen,
+  suspended,
   onCursor,
   onDeleted,
 }: {
@@ -44,6 +48,9 @@ export function Timeline({
   sensors: Sensor[];
   /** A scan is recording and its phone is sending now. */
   live?: boolean;
+  open: boolean;
+  setOpen: (value: boolean) => void;
+  suspended: boolean;
   onCursor: (t: number | null) => void;
   /** A scan was deleted, so its Undo can be offered. */
   onDeleted: (scan: string) => void;
@@ -55,7 +62,7 @@ export function Timeline({
   const [cursor, setCursor] = useState<number | null>(null);
   const [play, setPlay] = useState(false);
   const [selected, select] = useState<Mark | null>(null);
-  const [open, setOpen] = useState(false);
+  if (suspended && play) setPlay(false);
   const [now, setNow] = useState(Date.now);
   const [deleting, setDeleting] = useState<string>();
   const [hidden, show] = useHidden();
@@ -156,23 +163,6 @@ export function Timeline({
     setPlay(!play);
   }
 
-  // Touching the model, or Escape, makes the line small again.
-  useEffect(() => {
-    if (!open) return;
-    const outside = (event: PointerEvent) => {
-      if (event.target instanceof Element && event.target.closest("main")) setOpen(false);
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("keydown", escape);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("keydown", escape);
-    };
-  }, [open]);
-
   const g = geometry(shownRows.length, lanes.length, e);
   const past = cursor !== null;
   // The model's own buttons move up out of the way of the opened line and the date.
@@ -184,22 +174,44 @@ export function Timeline({
     return () => void page?.style.removeProperty("--lift");
   }, [lift]);
 
+  // A long roster needs scrolling. Leave shorter ones unclipped so hover
+  // previews and scan actions can extend above the line.
+  useLayoutEffect(() => {
+    const dock = footer.current?.querySelector<HTMLElement>(".line-dock");
+    const track = dock?.querySelector(".track");
+    if (!open || !dock || !track) return;
+    const observer = new ResizeObserver(() => {
+      const style = getComputedStyle(dock);
+      const available =
+        dock.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+      const controls = style.display === "grid" ? 44 + parseFloat(style.rowGap) : 0;
+      dock.toggleAttribute("data-scroll", track.clientHeight + controls > available + 1);
+    });
+    observer.observe(dock);
+    observer.observe(track);
+    return () => observer.disconnect();
+  }, [open]);
+
   const at = cursor ?? axis.end;
-  const text = past ? stamp(at, axis.at(at)) : arriving ? "Live" : "Now";
+  const last = arriving ? "Live" : day(axis.end);
+  const text = past ? stamp(at, axis.at(at)) : last;
   const scan = past
     ? scans.findLast(
         (s) => s.stoppedAt && Date.parse(s.startedAt) <= at && at <= Date.parse(s.stoppedAt),
       )
     : undefined;
   return (
-    <footer className="line" ref={footer} style={{ height: g.closed }}>
-      <div className="line-dock" data-open={open} style={{ height: g.height }}>
+    <footer className="line" ref={footer} data-open={open} data-past={past}>
+      <div className="line-dock" data-open={open} hidden={suspended && !open}>
         <button
           className="line-grip"
           aria-label={open ? "Shrink timeline" : "Expand timeline"}
           aria-expanded={open}
           onClick={() => setOpen(!open)}
         />
+        <button className="play" aria-label={play ? "Pause" : "Play"} onClick={toggle}>
+          {play ? <Pause /> : <Play />}
+        </button>
         <Strip
           axis={axis}
           geometry={g}
@@ -241,14 +253,19 @@ export function Timeline({
           }
         />
         <div className="line-side">
-          {past && (
-            <button className="now" onClick={() => seek(null)}>
-              {arriving && <i className="live-dot pulse" />} Now
+          {(past || open) && (
+            <button
+              className="now"
+              aria-label={past ? "Now" : last}
+              onClick={() => {
+                seek(null);
+                setOpen(false);
+              }}
+            >
+              {arriving && <i className="live-dot pulse" />} {last}
             </button>
           )}
-          {(!past || e > 0.5) && (
-            <Show lanes={all} alerts={alerts} marks={marks} hidden={hidden} show={show} />
-          )}
+          {open && <Show lanes={all} alerts={alerts} marks={marks} hidden={hidden} show={show} />}
         </div>
       </div>
       {news && (
@@ -256,6 +273,7 @@ export function Timeline({
           mark={news}
           camera={sensors.find((s) => s.id === news.sensorId)?.name}
           onOpen={() => {
+            setOpen(true);
             seek(news.t, news);
             dismiss();
           }}

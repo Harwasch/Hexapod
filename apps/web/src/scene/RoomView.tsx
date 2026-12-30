@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
-import { ArrowLeft, Focus, ScanLine, Scissors } from "lucide-react";
+import { useCallback, useMemo, useEffect, useRef, useState, type MouseEvent } from "react";
+import { ArrowLeft, Box, Focus, Video, Map, Pencil, Layers } from "lucide-react";
 import { join, type Sensor } from "./room";
 import type { LayerName } from "./stage";
 import type { Snapshot } from "./store";
@@ -17,13 +17,14 @@ import { ScanStatus } from "./ScanStatus";
 import { useScanProgress } from "./useScanProgress";
 import { ScaleBar } from "./ScaleBar";
 import { useSettings } from "@/state/settings";
-import { NavigationChoice } from "./NavigationChoice";
-import { PlaceMenu } from "./PlaceMenu";
+import { useRoomTools } from "./useRoomTools";
+import { RoomMenu } from "./RoomMenu";
+import { committed } from "./layers/agent";
 import { useRoomFraming } from "./useRoomFraming";
-import { useDeviceSheet } from "./useDeviceSheet";
-import { DeviceSheet, DeviceButton } from "./DeviceSheet";
+import { usePanels } from "./usePanels";
+import { DeviceSheet } from "./DeviceSheet";
 import { SensorPanel } from "./SensorPanel";
-import { defaults, show } from "./views";
+import { defaults, show, layersFor } from "./views";
 import { ViewSwitch } from "./ViewSwitch";
 import { useImprovement } from "./useImprovement";
 import { same } from "./same";
@@ -97,6 +98,7 @@ export default function RoomView({
     );
     setSession(session);
     session.view.cutaway(false);
+    session.view.grid(false);
     show(session, defaults);
     if (import.meta.env.DEV)
       Object.assign(window, {
@@ -125,7 +127,7 @@ export default function RoomView({
   const online = model.status === "Online";
   const history = cursor !== null;
   const past = history ? session?.state.store.getState().review?.sensors : null;
-  const groups = devices(model.sensors);
+  const groups = useMemo(() => devices(model.sensors), [model.sensors]);
   const colours = tints(groups);
   const count = past ? devices(past).length : groups.length;
   const arriving = model.sensors.some((s) => s.fresh);
@@ -134,33 +136,174 @@ export default function RoomView({
   // Known only once connected: until then a place full of sensors also counts none.
   const first = online && !history && empty && !isBrowserSession();
   const simulator = on.includes("Agent model");
-  const sheet = useDeviceSheet(first, simulator);
-  const reset = useRoomFraming(host, session, sheet.mobile);
-  const picture =
-    !history && !simulator && groups.find(({ primary }) => primary.fresh && primary.track)?.primary;
-  const live = history ? undefined : groups.filter(({ primary }) => primary.fresh).length;
-  const starting = first && sheet.mobile;
-  const switcher = <ViewSwitch session={session} on={on} setOn={setOn} />;
+  const sheet = usePanels(simulator);
+  const { mobile, panel, close, show: open, picking } = sheet;
+  const { reset, moved } = useRoomFraming(host, session, mobile);
+  const owner = !isBrowserSession();
+  const camera = panel && typeof panel === "object" ? panel.camera : undefined;
+  const [hasModel, setHasModel] = useState(() => initial.elements.some(committed));
+  useEffect(() => {
+    if (!session || !simulator) return;
+    const store = session.state.store;
+    let available: boolean | undefined;
+    const update = () => {
+      const state = store.getState();
+      const ready = (state.review ?? state).elements.some(committed);
+      if (ready === available) return;
+      available = ready;
+      setHasModel(ready);
+      session.view.visible("Photo", !ready);
+    };
+    update();
+    return store.subscribe((next, prev) => {
+      if (next.elements !== prev.elements || next.review !== prev.review) update();
+    });
+  }, [session, simulator]);
+  useEffect(() => {
+    if (
+      (panel === "timeline" && !online) ||
+      (camera && !groups.some((group) => group.primary.id === camera))
+    )
+      close();
+  }, [camera, close, groups, online, panel]);
+  if (!camera && placing) setPlacing(undefined);
+  function toggle() {
+    const next = layersFor(simulator ? "Photo" : "Agent model");
+    if (session) show(session, next);
+    setOn(next);
+    close();
+  }
+  function back(event: MouseEvent<HTMLAnchorElement>) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (!panel && !simulator) return toPlaces(event);
+    event.preventDefault();
+    if (panel) close();
+    else toggle();
+  }
+  const tools = useRoomTools(session, open);
+  useEffect(() => {
+    session?.view.poseGuides(tools.expert || !!placing);
+  }, [session, tools.expert, placing]);
+  const add = { id: model.scene.id, paired: model.sensors.some((s) => s.bridge), arriving };
+  const scan = !first && !simulator && !history && owner && <AddDevice {...add} onOpen={close} />;
+  const controls = !(first && mobile) && (
+    <ViewSwitch
+      sheet={sheet}
+      simulator={simulator}
+      toggle={toggle}
+      live={online && arriving}
+      date={model.scene.stoppedAt}
+      count={count}
+      fresh={history ? undefined : groups.filter(({ primary }) => primary.fresh).length}
+    >
+      {mobile && scan}
+    </ViewSwitch>
+  );
   return (
-    <>
+    <div
+      className="room"
+      data-panel={typeof panel === "string" ? panel : camera ? "camera" : undefined}
+      data-sim={simulator}
+      data-first={first}
+      data-past={history}
+    >
       <header className="room-head">
-        <a aria-label="Places" href="scene.html" onClick={toPlaces}>
+        <a
+          className="round"
+          aria-label={panel || simulator ? "Back" : "Places"}
+          href="scene.html"
+          onClick={back}
+        >
           <ArrowLeft />
         </a>
-        <span className="logo">
-          <ScanLine />
-        </span>
         <h1>{model.name}</h1>
-        <LiveDot scene={model.scene} active={arriving} online={online} history={history} />
-        <PlaceMenu onDelete={() => setDeleting(true)}>
+        {!simulator && (
+          <LiveDot scene={model.scene} active={arriving} online={online} history={history} />
+        )}
+        <div className="head-space" />
+        {simulator ? <span className="sim-label">Simulated</span> : !mobile && scan}
+        <RoomMenu
+          tools={tools}
+          place={model.scene.id}
+          name={model.name}
+          open={panel === "menu"}
+          show={() => open("menu")}
+          close={close}
+          onDelete={() => setDeleting(true)}
+        >
+          {session && !history && model.scene.scanId && (
+            <AfterStop
+              key={model.scene.scanId}
+              scene={model.scene.id}
+              scan={model.scene.scanId}
+              progress={progress}
+              centre={() => session.view.centre()}
+              onStarted={() => {
+                close();
+                refresh();
+              }}
+            />
+          )}
+
+          {first && <AddDevice {...add} coded />}
+          <button
+            className="cutaway"
+            aria-label="Walls"
+            role="switch"
+            aria-checked={!cut}
+            onClick={() => {
+              session?.view.cutaway(!cut);
+              setCut(!cut);
+            }}
+          >
+            <Map />
+            Walls
+            <span />
+          </button>
+          <button
+            className="reset"
+            aria-label="Reset camera"
+            onClick={() => {
+              close();
+              reset();
+            }}
+          >
+            <Focus />
+            Centre
+          </button>
+          {simulator && owner && (
+            <button className="model-open" onClick={() => open("model")}>
+              <Box />
+              Model and robot
+            </button>
+          )}
+          {simulator && (count > 0 || owner) && (
+            <button onClick={() => open("cameras")}>
+              <Video />
+              Cameras
+            </button>
+          )}
+          {simulator && online && <button onClick={() => open("timeline")}>Timeline</button>}
+          <button className="draw-open" onClick={() => open("draw")}>
+            <Pencil />
+            Draw
+          </button>
+          <button className="scenes-open" onClick={() => open("scenes")}>
+            <Layers />
+            Scenes
+          </button>
           {!history && improvement.control}
-          <NavigationChoice />
-        </PlaceMenu>
-        {!sheet.mobile && switcher}
+        </RoomMenu>
       </header>
       <main className="room-stage">
-        <div className="stage" ref={host} />
-        {session && !history && on.includes("Photo") && (
+        <div
+          className="stage"
+          ref={host}
+          onPointerDown={() => {
+            if (panel === "timeline" || panel === "cameras" || (camera && !placing)) close();
+          }}
+        />
+        {session && !history && !simulator && (
           <DrawView
             key={model.scene.id}
             place={model.scene.id}
@@ -168,6 +311,8 @@ export default function RoomView({
             wake={session.wakeDraw}
             presence={online ? session.drawPresence : undefined}
             poll={session.drawPoll}
+            active={panel === "draw"}
+            resume={() => open("draw")}
           />
         )}
         <ScanStatus
@@ -183,23 +328,6 @@ export default function RoomView({
         ) : (
           !online && <Busy label="Connecting" />
         )}
-        <button aria-label="Reset camera" className="reset" onClick={reset}>
-          <Focus />
-          Reset
-        </button>
-        <button
-          aria-label="Cutaway"
-          title="Cutaway"
-          aria-pressed={cut}
-          className="cutaway"
-          onClick={() => {
-            session?.view.cutaway(!cut);
-            setCut(!cut);
-          }}
-        >
-          <Scissors />
-          Cutaway
-        </button>
         {deleting && (
           <Confirm
             title={"Delete " + model.name + "?"}
@@ -214,73 +342,78 @@ export default function RoomView({
             }}
           />
         )}
-        {session && <ScaleBar view={session.view} />}
-        {session && <PlaceScenes session={session} place={model.scene.id} at={cursor} />}
-        {session && !history && model.scene.scanId && (
-          <AfterStop
-            key={model.scene.scanId}
-            scene={model.scene.id}
-            scan={model.scene.scanId}
-            progress={progress}
-            centre={() => session.view.centre()}
-            onStarted={refresh}
-          />
+
+        {session && tools.scale && <ScaleBar view={session.view} />}
+        {session && (
+          <PlaceScenes session={session} place={model.scene.id} at={cursor} active={panel === "scenes"} />
         )}
-        {sheet.mobile && !starting && (
-          <div className="room-controls">
-            {switcher}
-            <DeviceButton sheet={sheet} count={count} live={live} simulator={simulator} />
-          </div>
+        {first && <FirstDevice id={model.scene.id} />}
+        {moved && !panel && (
+          <button className="centre" aria-label="Reset camera" onClick={reset}>
+            <Focus />
+            Centre
+          </button>
+        )}
+        {simulator && picking && (
+          <button className="picking" onClick={() => open("model")}>
+            {{ from: "Start", object: "Object", to: "Goal" }[picking]}
+          </button>
+        )}
+        {simulator && !hasModel && owner && !panel && (
+          <button className="model-start primary" onClick={() => open("model")}>
+            <Box />
+            Build model
+          </button>
         )}
       </main>
-      <DeviceSheet sheet={sheet} count={count} first={starting}>
-        {simulator && !isBrowserSession() && <AgentCard id={model.scene.id} />}
-        {!history && !isBrowserSession() && (
-          <AddDevice
-            id={model.scene.id}
-            paired={model.sensors.some((s) => s.bridge)}
-            arriving={arriving}
-            coded={first}
-          />
+      <DeviceSheet sheet={sheet} count={count} first={first} simulator={simulator}>
+        {simulator && owner && (
+          <div className="model-tools" hidden={panel !== "model"}>
+            <AgentCard id={model.scene.id} />
+          </div>
         )}
-        <h2>
-          {sheet.mobile ? "Devices" : "Sensors"} <b>{count}</b>
-          {sheet.mobile && count > 1 && live !== undefined && (
-            <span className="live-count">{live} live</span>
-          )}
-        </h2>
-        {first && <FirstDevice id={model.scene.id} />}
-        {session &&
-          groups.map(({ primary: s, members }) => (
-            <SensorPanel
-              picture={sheet.mobile && picture === s ? sheet.show : undefined}
-              editing={placing === s.id}
-              edit={(on) => setPlacing(on ? s.id : undefined)}
-              members={members}
-              hidden={
-                !on.includes("Live") ||
-                (!!past && !past.some((row) => members.some((m) => m.id === row.id)))
-              }
-              key={s.id}
-              sensor={s}
-              session={session}
-              cursor={cursor}
-              tint={colours.get(s.id) ?? "--camera-1"}
-            />
-          ))}
+        <div className="camera-list" hidden={panel === "model"}>
+          {session &&
+            groups.map(({ primary: s, members }) => (
+              <SensorPanel
+                key={s.id}
+                session={session}
+                sensor={s}
+                members={members}
+                cursor={cursor}
+                spots={!simulator && !panel}
+                dismiss={close}
+                enlarge={() => open({ camera: s.id })}
+                expanded={camera === s.id}
+                editing={placing === s.id}
+                edit={(on) => setPlacing(on ? s.id : undefined)}
+                hidden={
+                  !on.includes("Live") ||
+                  (!!camera && camera !== s.id) ||
+                  (!!past && !past.some((row) => members.some((m) => m.id === row.id)))
+                }
+                tint={colours.get(s.id) ?? "--camera-1"}
+              />
+            ))}
+          {!history && owner && !camera && <AddDevice {...add} camera coded={first} />}
+        </div>
       </DeviceSheet>
-      {session && online && !starting && model.scene && (
+      {controls}
+      {session && online && !(first && mobile) && model.scene && (
         <Timeline
           key={model.scene.scanId}
           session={session}
           place={model.scene.id}
           sensors={model.sensors}
           live={recording && arriving}
+          open={panel === "timeline"}
+          setOpen={(value) => open(value ? "timeline" : null)}
+          suspended={simulator && panel !== "timeline"}
           onCursor={setCursor}
           onDeleted={setUndo}
         />
       )}
       {session && undo && <Undo onDone={clearUndo} onUndo={() => session.restoreScan(undo)} />}
-    </>
+    </div>
   );
 }

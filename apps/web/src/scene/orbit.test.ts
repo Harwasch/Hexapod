@@ -291,3 +291,23 @@ test("a press takes the keys without the focus ring, which tabbing in brings bac
   controls.dispose();
   element.remove();
 });
+
+test("a registered viewpoint uses the mount direction, then restores the orbit", () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  const camera = new PerspectiveCamera();
+  camera.position.set(3, 5, 8);
+  const controls = orbit(camera, document.createElement("canvas"), () => null, vi.fn());
+  try {
+    controls.target.set(1, 2, 0);
+    controls.update();
+    const restore = controls.visit([2, 1, 0, 0, Math.SQRT1_2, 0, Math.SQRT1_2]);
+    expect(camera.position.distanceTo(new Vector3(2, 1, 0))).toBeCloseTo(0);
+    expect(camera.getWorldDirection(new Vector3()).x).toBeCloseTo(-1);
+    restore();
+    expect(camera.position.distanceTo(new Vector3(3, 5, 8))).toBeCloseTo(0);
+    expect(controls.target.toArray()).toEqual([1, 2, 0]);
+  } finally {
+    controls.dispose();
+    vi.unstubAllGlobals();
+  }
+});

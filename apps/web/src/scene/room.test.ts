@@ -368,6 +368,10 @@ test("browser thumbnails replay independently of projection access and only brid
       // The label is known even before a replay buffer is ready.
       const panel = renderToStaticMarkup(
         createElement(SensorPanel, {
+          spots: false,
+          expanded: true,
+          enlarge: vi.fn(),
+          dismiss: vi.fn(),
           sensor: { ...sensor, replayable: undefined },
           members: [sensor],
           cursor: Date.now(),

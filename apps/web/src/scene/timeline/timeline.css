@@ -1,77 +1,63 @@
-/* The line under the place: one thin strip, opened to named rows on request.
-   Ids in the selectors outrank the page's rules for every bare button, b and svg. */
-@media (min-width: 1001px) {
-  #root {
-    grid-template-rows: 70px minmax(0, 1fr) auto;
-  }
-}
-/* The place fits the window. The handle reaches a pixel past it, which must not scroll the page. */
-#root:has(> .line) {
-  overflow: clip;
-}
-#root > .line {
-  position: relative;
-  z-index: 9;
+/* Keep the clock and the stage alive while panels trade the available space. */
+.line {
   display: block;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-}
-/* The model's own controls make room for the opened line and the date over the handle. */
-main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
-  margin-bottom: 0;
-}
-@media (min-width: 1001px) {
-  main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
-    margin-bottom: var(--lift, 0);
-  }
-}
-#root .line-dock {
   position: absolute;
   inset: auto 0 0;
+  z-index: 9;
+}
+.line-dock {
   display: flex;
-  align-items: flex-end;
-  gap: 28px;
-  padding: 0 24px 0 36px;
+  align-items: center;
+  gap: 16px;
+  min-height: 55px;
+  padding: 0 calc(var(--edge) + 217px) 0 18px;
   border-top: 1px solid var(--line);
-  background: var(--raised);
+  background: var(--ground);
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
-#root .line-dock[data-open="true"] {
+.line-dock[data-open="true"] {
+  padding: 46px var(--edge) 14px;
   box-shadow: 0 -12px 36px var(--shade);
 }
-#root .line button {
+.line button {
   justify-content: center;
-  min-width: 0;
-  min-height: 0;
   white-space: nowrap;
 }
-#root .line-grip {
+.line .play {
+  color: var(--ink);
+}
+.line .play svg {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+}
+.line-grip {
   position: absolute;
   z-index: 6;
-  top: -22px;
+  top: -44px;
   left: 50%;
   width: 72px;
-  height: 22px;
+  height: 44px;
   margin-left: -36px;
   padding: 0;
-  background: none;
 }
-#root .line-grip::after {
+.line-dock[data-open="true"] .line-grip {
+  top: 0;
+}
+.line-grip[aria-expanded="true"]::after,
+.line-grip:focus-visible::after,
+.line-grip:hover::after {
   content: "";
-  width: 34px;
-  height: 4px;
-  margin-top: 9px;
+  width: 38px;
+  height: 3px;
   border-radius: var(--radius);
   background: var(--mute);
-  transition: background-color 0.16s ease;
 }
-#root .line-grip:hover::after {
-  background: var(--ink);
+.line-grip:hover {
+  background: transparent;
 }
-
 #root .track {
   position: relative;
   flex: 1;
@@ -123,44 +109,23 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
 #root .knob {
   position: absolute;
   z-index: 4;
-  width: 28px;
-  height: 28px;
-  margin: -14px 0 0 -14px;
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
   padding: 0;
-  border-radius: var(--round);
-  background: var(--ink);
-  color: var(--ground);
-  box-shadow:
-    0 0 0 3px var(--raised),
-    0 2px 10px var(--shade);
   cursor: grab;
+  background: none;
 }
-#root .knob[hidden] {
-  display: none;
-}
-#root .knob svg {
+.line-dock[data-open="true"] .knob::after {
+  content: "";
   width: 14px;
   height: 14px;
-  fill: currentColor;
-}
-#root .knob::before {
-  content: "";
-  position: absolute;
-  inset: -8px;
   border-radius: var(--round);
+  background: var(--ink);
 }
-#root .knob.live {
+.line-dock[data-open="true"] .knob.live::after {
   background: var(--live);
-  color: var(--ground);
 }
-#root .knob.live::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: var(--round);
-  animation: pulse 1.4s ease-out infinite;
-}
-
 #root .mark {
   position: absolute;
   z-index: 3;
@@ -272,7 +237,8 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 36px;
+  height: 44px;
+  max-width: calc(100vw - 50px);
   padding: 0 14px;
   border: 1px solid var(--line);
   border-radius: var(--round);
@@ -296,33 +262,29 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   margin-right: -14px;
 }
 #root .scan-options > button {
-  width: 40px;
-  height: 34px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border-radius: var(--round);
   background: none;
 }
 
-#root .line-side {
+.line-side {
   display: flex;
-  flex: none;
-  flex-direction: column;
   align-items: center;
-  justify-content: flex-end;
   gap: 8px;
-  width: 66px;
-  padding-bottom: 12px;
 }
-#root .line-side .now {
-  width: 100%;
-  height: 34px;
-  padding: 0;
-  background: var(--ink);
-  color: var(--ground);
+.line-side:empty {
+  display: none;
+}
+.line-side .now {
+  color: var(--ink);
+  padding: 0 12px;
+  background: var(--raised);
 }
 #root .line-show > button {
   width: 44px;
-  height: 34px;
+  height: 44px;
   padding: 0;
   background: var(--line);
 }
@@ -525,114 +487,130 @@ main > :is(.reset, .cutaway, .scale, .after-stop, .place-scenes) {
   bottom: 88px;
 }
 
-@media (max-width: 1000px), (pointer: coarse) {
-  #root .line-side {
-    padding-bottom: 7px;
+#root .line-menu input {
+  font-size: var(--type-label);
+}
+#root .line-when {
+  max-width: calc(100vw - 16px);
+  height: 44px;
+}
+#root .line-when strong {
+  display: block;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+#root .mark {
+  min-width: 0;
+  min-height: 0;
+}
+#root .mark::before {
+  content: "";
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--round);
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+.line[data-past="true"][data-open="false"] .line-dock {
+  padding-right: calc(var(--edge) + 112px);
+}
+.line[data-open="true"] .track {
+  margin-inline: 12px;
+}
+.line[data-open="true"] .play {
+  order: 2;
+}
+.line[data-open="true"] .line-side {
+  order: 3;
+}
+.room[data-panel="timeline"] .line-dock {
+  max-height: calc(100dvh - var(--top) - 60px);
+}
+.room[data-panel="timeline"] .line-dock[data-scroll] {
+  overflow: auto;
+  scrollbar-width: thin;
+}
+@media (max-width: 700px), (max-height: 500px) and (max-width: 950px) {
+  .room:not([data-panel="timeline"]):is(
+      [data-panel="cameras"],
+      [data-panel="camera"],
+      [data-panel="model"]
+    )
+    .line-dock {
+    display: none;
   }
-  #root :is(.line-side .now, .line-show > button) {
-    height: 44px;
+  .line[data-open="false"] {
+    bottom: calc(var(--bottom) + 92px);
+    left: var(--edge);
+    right: var(--edge);
   }
-  #root .line-when {
-    height: 44px;
-    border-radius: var(--round);
-  }
-  #root .scan-options > button {
-    width: 44px;
-    height: 44px;
-  }
-  #root .line-menu input {
-    /* Smaller, and an iPhone zooms the page in. */
-    font-size: var(--type-label);
-  }
-  #root :is(.line-menu, .line-news) button {
-    min-width: 44px;
+  .line[data-open="false"] .line-dock,
+  .line[data-past="true"][data-open="false"] .line-dock {
     min-height: 44px;
+    padding: 0;
+    gap: 0;
+    background: none;
+    border: none;
+  }
+  .line[data-open="false"] .play {
+    display: none;
+  }
+  .line[data-open="false"] .line-side {
+    position: absolute;
+    top: calc(100% + 36px);
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .line[data-open="true"] .line-dock {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    padding: 54px 14px var(--bottom);
+    gap: 12px 0;
+    align-content: start;
+  }
+  .line[data-open="true"] .track {
+    grid-column: 1/-1;
+    width: 100%;
+    margin: 0;
+  }
+  .line[data-open="true"] .play {
+    grid-column: 2;
+    justify-self: center;
+    grid-row: 2;
+  }
+  .line[data-open="true"] .line-side {
+    display: contents;
+  }
+  .line-side .now {
+    grid-row: 2;
+    grid-column: 1;
+    justify-self: start;
+  }
+  .line-show {
+    grid-row: 2;
+    grid-column: 3;
+    justify-self: end;
+  }
+  #root .line-show .line-menu {
+    bottom: 64px;
+    right: 12px;
+    max-height: min(60dvh, 100% - 76px);
+  }
+  .line[data-open="true"][data-past="true"] .line-dock {
+    padding-top: 98px;
   }
 }
-@media (max-width: 1000px) {
-  #root .line-show .line-menu {
-    right: 12px;
+@media (max-height: 500px) and (max-width: 950px) {
+  .line[data-open="false"] {
+    left: 46%;
+    bottom: calc(92px + max(38px, env(safe-area-inset-bottom)));
   }
-  #root > .line {
-    margin-bottom: calc(8px + env(safe-area-inset-bottom));
-    box-shadow: 0 calc(8px + env(safe-area-inset-bottom)) var(--raised);
+  .line[data-open="true"] {
+    left: 44%;
   }
-  #root .line-dock {
-    container-type: size;
-    gap: 26px;
-    border: 0;
-    box-shadow: inset 0 1px var(--line);
-    padding: 0 10px;
-    align-items: center;
-  }
-  #root .line-grip {
-    position: static;
-    flex: none;
-    margin: 0;
-    width: 44px;
-    height: 44px;
-  }
-  #root .line-grip::after {
-    width: 10px;
-    height: 10px;
-    margin: 5px 0 0;
-    background: none;
-    border-radius: var(--radius);
-    border: solid currentColor;
-    border-width: 2px 2px 0 0;
-    transform: rotate(-45deg);
-  }
-  #root .line-grip[aria-expanded="true"]::after {
-    margin: 0 0 5px;
-    transform: rotate(135deg);
-  }
-  #root .line-side {
-    width: auto;
-    padding: 0;
-    flex-direction: row;
-  }
-  #root .line-side .now {
-    min-width: 54px;
-  }
-  #root .track {
-    top: 3px;
-  }
-  #root .mark::before {
-    content: "";
-    position: absolute;
-    width: 44px;
-    height: 44px;
-    border-radius: var(--round);
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-  }
-  #root .line-when {
-    max-width: calc(100vw - 16px);
-  }
-  #root .line-when strong {
-    display: block;
-    text-overflow: ellipsis;
-    overflow: hidden;
-  }
-
-  /* Tall timelines have room to stack the actions, leaving the full line for event names. */
-  @container (min-height: 144px) {
-    #root .line-grip {
-      position: absolute;
-      top: 4px;
-      left: auto;
-      right: 15px;
-    }
-    #root .line-side {
-      align-self: end;
-      flex-direction: column;
-      width: 54px;
-      padding-bottom: 5px;
-      gap: 4px;
-    }
-    #root .track {
-      margin-left: 14px;
-    }
+  .line[data-open="true"] .line-dock {
+    padding-bottom: 4px;
   }
 }

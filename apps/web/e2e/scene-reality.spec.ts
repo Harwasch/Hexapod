@@ -67,6 +67,7 @@ test("three cameras track a person and pet, rebuild only the chair and rewind", 
     await expect(stage).toHaveAttribute("data-movers", /person/);
     await expect(stage).toHaveAttribute("data-movers", /pet/);
     await expect(stage).toHaveAttribute("data-moved", "1");
+    await page.getByRole("button", { name: "Expand timeline" }).click();
     await expect(page.getByRole("button", { name: "Jump to Chair moved" })).toBeVisible();
     if (photos) {
       await pickView(page, "Trail");
@@ -157,6 +158,7 @@ test("three cameras track a person and pet, rebuild only the chair and rewind", 
     });
     expect(response.ok()).toBe(true);
     await page.reload();
+    await page.getByRole("button", { name: "Expand timeline" }).click();
     await expect(page.getByRole("button", { name: "Jump to Person occluded" })).toBeVisible();
     await page.getByRole("button", { name: "Jump to Chair moved" }).click();
     await expect(stage).toHaveAttribute("data-movers", /person/);

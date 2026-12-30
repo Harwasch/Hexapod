@@ -123,24 +123,23 @@ for (const [width, height] of [
       const bar = (await page.locator(".draw-bar").boundingBox())!;
       expect(bar.x).toBeGreaterThanOrEqual(0);
       expect(bar.x + bar.width).toBeLessThanOrEqual(width);
-      for (const selector of [
-        ".stage",
-        ".reset",
-        ".cutaway",
-        ".scan-status",
-        ".after-stop",
-        ".line-dock",
-      ]) {
-        const box = (await page.locator(selector).boundingBox())!;
-        expect(box.y).toBeGreaterThanOrEqual(bar.y + bar.height);
-      }
+      const stage = (await page.locator(".stage").boundingBox())!;
+      expect(stage.y).toBeGreaterThanOrEqual(bar.y + bar.height);
+      for (const selector of [".reset", ".cutaway", ".scan-status", ".after-stop", ".line-dock"])
+        await expect(page.locator(selector)).toBeHidden();
       await page.screenshot({ path: `test-results/draw-view/${width}-${name}.png` });
     };
     await page.goto("/scene.html#" + state.scene.id);
-    await expect(button("Draw this view")).toBeVisible();
+    await button("Place menu").click();
     await expect(button("Improve")).toBeVisible();
+    await expect(button("Reset camera")).toBeVisible();
+    await expect(page.getByRole("switch", { name: "Walls" })).toBeVisible();
+    await page.keyboard.press("Escape");
     await expect(page.locator(".scan-status")).toBeVisible();
     await expect(page.locator(".line-dock")).toBeVisible();
+    await button("Place menu").click();
+    await button("Draw").click();
+    await expect(button("Draw this view")).toBeVisible();
     await shot("idle");
     await button("Draw this view").click();
     await expect(page.getByText("Drawing", { exact: true })).toBeVisible();

@@ -7,7 +7,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
-import { Pause, Play } from "lucide-react";
+
 import { Above } from "./Above";
 import type { Axis } from "./axis";
 import type { Geometry } from "./geometry";
@@ -53,6 +53,7 @@ function draw(
     at,
     cursor,
     live,
+    marks,
   }: {
     axis: Axis;
     lanes: Lane[];
@@ -62,6 +63,7 @@ function draw(
     at: (x: number) => number;
     cursor: number;
     live: boolean;
+    marks: Mark[];
   },
 ) {
   const c = canvas.getContext("2d");
@@ -99,6 +101,35 @@ function draw(
   const style = getComputedStyle(canvas);
   const colour = (name: string) => style.getPropertyValue(name);
   c.font = "500 " + type(style);
+  if (e < 0.5) {
+    // The same time axis and filters as the rows. Count observations per screen
+    // column, with a short tick for the start and end of each recording.
+    const bins = new Map<number, number>();
+    const add = (t: number) => {
+      const x = Math.round(at(axis.toX(t)) / 3) * 3;
+      if (x >= 0 && x <= width) bins.set(x, (bins.get(x) ?? 0) + 1);
+    };
+    for (const lane of lanes)
+      for (const span of lane.spans) {
+        add(span.start);
+        add(span.end);
+      }
+    for (const mark of marks) add(mark.t);
+    c.fillStyle = colour("--line");
+    c.fillRect(0, 39, width, 1);
+    c.fillStyle = colour("--mute");
+    for (const [x, n] of bins) {
+      const h = Math.min(22, 4 + 5 * Math.log2(n));
+      c.fillRect(x, 39 - h, 2, h);
+    }
+    c.fillText(day(axis.toT(clamp(-at(0) / (at(1) - at(0)), 0, 1))), 0, 13);
+    const end = day(axis.toT(clamp((width - at(0)) / (at(1) - at(0)), 0, 1)));
+    c.fillText(end, width - c.measureText(end).width - 10, 13);
+    c.fillStyle = colour(cursor === width && live ? "--live" : "--ink");
+    c.fillRect(Math.round(cursor) - 1, 6, 1, 36);
+    c.fillRect(Math.round(cursor) - 7, 6, 7, 1);
+    return;
+  }
   const lastName = last ? (live ? "Live" : last.day ? day(last.t0) : clock(last.t0)) : "";
   const lastX = last ? Math.min(at(last.x0), width + PAD - 6 - c.measureText(lastName).width) : 0;
   let free = -Infinity;
@@ -216,7 +247,7 @@ export function Strip({
   const knob = at(head);
   useLayoutEffect(() => {
     if (canvas.current && width)
-      draw(canvas.current, { axis, lanes, geometry, e, width, at, cursor: knob, live });
+      draw(canvas.current, { axis, lanes, geometry, e, width, at, cursor: knob, live, marks });
   });
 
   useEffect(() => {
@@ -367,6 +398,7 @@ export function Strip({
       Home: () => onSeek(axis.start),
       End: () => onSeek(null),
       " ": onToggle,
+      Enter: onOpen,
       ArrowUp: () => {
         const next = marks.find((m) => m.t > t);
         if (next) onPick(next);
@@ -458,69 +490,68 @@ export function Strip({
         );
       })}
       {open && <div className="fan" style={{ left: open.x, top: open.y, width: open.width }} />}
-      {placed.map((p) => {
-        const covered =
-          !p.fanned && open?.y === p.y && Math.abs(p.x - open.x) < open.width / 2 + 12;
-        return (
-          <button
-            key={p.mark.id}
-            className={"mark " + (p.mark.alert ? "alerts" : p.mark.row)}
-            aria-label={"Jump to " + p.mark.text}
-            data-on={p.mark.id === selected?.id || undefined}
-            data-later={(cursor !== null && p.mark.t > cursor) || undefined}
-            data-fanned={p.fanned || undefined}
-            style={{
-              left: p.x,
-              top: p.y,
-              width: size,
-              height: size,
-              opacity: p.buried || covered ? 0 : open && !p.fanned ? 0.35 : 1,
-              pointerEvents: covered ? "none" : undefined,
-            }}
-            onPointerDown={(event) => {
-              event.stopPropagation();
-              finger.current = event.pointerType === "touch";
-            }}
-            onPointerEnter={(event) => {
-              if (event.pointerType !== "mouse") return;
-              if (p.stack && p.stack !== stack) {
+      {opened &&
+        placed.map((p) => {
+          const covered =
+            !p.fanned && open?.y === p.y && Math.abs(p.x - open.x) < open.width / 2 + 12;
+          return (
+            <button
+              key={p.mark.id}
+              className={"mark " + (p.mark.alert ? "alerts" : p.mark.row)}
+              aria-label={"Jump to " + p.mark.text}
+              data-on={p.mark.id === selected?.id || undefined}
+              data-later={(cursor !== null && p.mark.t > cursor) || undefined}
+              data-fanned={p.fanned || undefined}
+              style={{
+                left: p.x,
+                top: p.y,
+                width: size,
+                height: size,
+                opacity: p.buried || covered ? 0 : open && !p.fanned ? 0.35 : 1,
+                pointerEvents: covered ? "none" : undefined,
+              }}
+              onPointerDown={(event) => {
+                event.stopPropagation();
+                finger.current = event.pointerType === "touch";
+              }}
+              onPointerEnter={(event) => {
+                if (event.pointerType !== "mouse") return;
+                if (p.stack && p.stack !== stack) {
+                  setStack(p.stack);
+                  setPoint(null);
+                } else setPoint({ x: p.x, y: p.y - size / 2, t: p.mark.t, mark: p.mark });
+              }}
+              onFocus={(event) => {
+                if (!event.target.matches(":focus-visible")) return;
                 setStack(p.stack);
+                setPoint({ x: p.x, y: p.y - size / 2, t: p.mark.t, mark: p.mark });
+              }}
+              onBlur={() => setPoint(null)}
+              onClick={() => {
+                // A finger opens the stack first; a key or a mouse already has. Safari's click
+                // doesn't say what clicked, so the press that led to it does.
+                const touch = finger.current;
+                finger.current = false;
+                if (touch && p.stack && p.stack !== stack) return setStack(p.stack);
                 setPoint(null);
-              } else setPoint({ x: p.x, y: p.y - size / 2, t: p.mark.t, mark: p.mark });
-            }}
-            onFocus={(event) => {
-              if (!event.target.matches(":focus-visible")) return;
-              setStack(p.stack);
-              setPoint({ x: p.x, y: p.y - size / 2, t: p.mark.t, mark: p.mark });
-            }}
-            onBlur={() => setPoint(null)}
-            onClick={() => {
-              // A finger opens the stack first; a key or a mouse already has. Safari's click
-              // doesn't say what clicked, so the press that led to it does.
-              const touch = finger.current;
-              finger.current = false;
-              if (touch && p.stack && p.stack !== stack) return setStack(p.stack);
-              setPoint(null);
-              onPick(p.mark);
-            }}
-          >
-            <MarkIcon icon={p.mark.icon} />
-          </button>
-        );
-      })}
+                onPick(p.mark);
+              }}
+            >
+              <MarkIcon icon={p.mark.icon} />
+            </button>
+          );
+        })}
       <button
         className={"knob" + (live && cursor === null ? " live" : "")}
-        aria-label={play ? "Pause" : "Play"}
+        aria-label="Time handle"
         data-arriving={arriving}
         hidden={width > 0 && (knob < -20 || knob > width + 20)}
         style={{ left: knob, top: geometry.middle, scale: String(1 + 0.22 * e) }}
         onClick={() => {
           if (skipClick.current) skipClick.current = false;
-          else onToggle();
+          else onOpen();
         }}
-      >
-        {play ? <Pause /> : <Play />}
-      </button>
+      ></button>
       {point ? (
         <Above className="line-card" x={point.x} y={point.y}>
           {card(point)}

@@ -33,31 +33,53 @@ export function PlaceMenu({
       {open && (
         <div className="place-options">
           {children}
-          {!scoped && (
-            <button
-              className="delete-place"
-              aria-label={"Delete " + (name ?? "place")}
-              onClick={() => {
-                setOpen(false);
-                onDelete();
-              }}
-            >
-              <Trash2 />
-              Delete
-            </button>
-          )}
-          {links.length > 0 && (
-            <div className="legal-links">
-              {links.map((link) => (
-                <a key={link.label} href={link.href} target="_blank" rel="noopener noreferrer">
-                  {link.label === "Report" && <Flag />}
-                  {link.label}
-                </a>
-              ))}
-            </div>
-          )}
+          <PlaceActions
+            place={place}
+            name={name}
+            onDelete={() => {
+              setOpen(false);
+              onDelete();
+            }}
+          />
         </div>
       )}
     </div>
+  );
+}
+
+export function PlaceActions({
+  place,
+  name,
+  onDelete,
+}: {
+  place?: string;
+  name?: string;
+  onDelete: () => void;
+}) {
+  const scoped = isBrowserSession();
+  const links = legalLinks(place);
+  return (
+    <>
+      {!scoped && (
+        <button
+          className="delete-place"
+          aria-label={"Delete " + (name ?? "place")}
+          onClick={onDelete}
+        >
+          <Trash2 />
+          Delete
+        </button>
+      )}
+      {links.length > 0 && (
+        <div className="legal-links">
+          {links.map((link) => (
+            <a key={link.label} href={link.href} target="_blank" rel="noopener noreferrer">
+              {link.label === "Report" && <Flag />}
+              {link.label}
+            </a>
+          ))}
+        </div>
+      )}
+    </>
   );
 }

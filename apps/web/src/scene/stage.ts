@@ -430,6 +430,15 @@ export function stage(
         splats: Number(renderer.domElement.dataset.splats ?? 0),
       };
     },
+    visit: (pose: number[]) => controls.visit(pose),
+    poseGuides(on: boolean) {
+      context.poseGuides = on;
+      invalidate();
+    },
+    grid(on: boolean) {
+      grid.visible = on;
+      invalidate();
+    },
     reset() {
       if (renderer.domElement.inert) return;
       controls.reset();

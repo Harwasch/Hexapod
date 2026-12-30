@@ -50,6 +50,8 @@ test("only a reviewed simulation commit populates the model and survives reload"
     await pickView(page, "Trail");
     await pickView(page, "Model");
     const root = api + "/scenes/" + scene;
+    await page.getByRole("button", { name: "Place menu" }).click();
+    await page.getByRole("button", { name: "Model and robot" }).click();
     const card = page.getByRole("region", { name: "Model agent" });
     // A place starts with the agent off, and a nudge queues without turning it on.
     await expect(card.getByRole("button", { name: "Build" })).toBeVisible();
@@ -62,7 +64,7 @@ test("only a reviewed simulation commit populates the model and survives reload"
     await expect(card.getByText("Queued · 1")).toBeVisible();
     await card.getByRole("button", { name: "Build" }).click();
     await expect(card).toContainText("Idle");
-    await expect(button("Simulator")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".room")).toHaveAttribute("data-sim", "true");
     const stage = page.locator(".stage");
     await expect(stage).toHaveAttribute("data-agent-committed", "0");
     await expect(stage).toHaveAttribute("data-agent-empty", "true");
@@ -168,12 +170,13 @@ test("only a reviewed simulation commit populates the model and survives reload"
     await expect(panel).toContainText("chair");
     await expect(panel).toContainText("inferred");
     await expect(panel.locator("[title]").first()).toHaveAttribute("title", "agent:model:chair");
-    await button("Scan").click();
+    await page.getByRole("button", { name: "Close panel" }).click();
+    await button("Return to place").click();
     await expect(panel).toBeHidden();
-    await expect(button("Simulator")).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".room")).toHaveAttribute("data-sim", "false");
     await page.reload();
     await expect(page.getByRole("heading", { name: "Living room" })).toBeVisible();
-    await button("Simulator").click();
+    await button("Simulate").click();
     await expect(stage).toHaveAttribute("data-agent-committed", "3", {
       timeout: 30000,
     });
@@ -196,14 +199,14 @@ test("the Agent model layer is empty until an agent model commits", async ({ pag
   const { scene, elements } = await serveOffice(page);
   expect(elements.filter((e) => e.layer.startsWith("agent/")).length).toBeGreaterThanOrEqual(20);
   const stage = page.locator(".stage");
-  const chip = page.locator("nav").getByRole("button", { name: "Simulator", exact: true });
+  const chip = page.locator("nav").getByRole("button", { name: "Simulate", exact: true });
   await page.goto("/scene.html#" + scene.id);
   await expect(stage).toHaveAttribute("data-mesh", /^[1-9]/, { timeout: 60000 });
   await expect(stage).toHaveAttribute("data-agent-empty", "true");
   // Readable while empty, and still a switch.
   await chip.click();
-  await expect(chip).toHaveAttribute("aria-pressed", "true");
-  await expect(chip).toHaveCSS("opacity", "1");
+  await expect(page.locator(".room")).toHaveAttribute("data-sim", "true");
+  await expect(page.locator(".sim-label")).toHaveCSS("opacity", "1");
   for (const stageName of ["shell", "big", "small"])
     await expect(stage).toHaveAttribute("data-agent-" + stageName, "0");
   await expect(page.locator(".agent-key, .agent-card")).toHaveCount(0);
@@ -242,7 +245,7 @@ test("a paired browser sees a harness commit without operator controls", async (
   elements.push(desk);
   const stage = page.locator(".stage");
   await page.goto("/scene.html#" + scene.id);
-  await page.locator("nav").getByRole("button", { name: "Simulator", exact: true }).click();
+  await page.locator("nav").getByRole("button", { name: "Simulate", exact: true }).click();
   await expect(stage).toHaveAttribute("data-agent-empty", "false");
   await expect(stage).toHaveAttribute("data-agent-big", "1");
   await expect(stage).toHaveAttribute("data-agent-shell", "0");
@@ -308,6 +311,8 @@ test("Model follows the place switch, including a concurrent disable and a missi
   await page.goto("/scene.html#" + scene.id);
   const view = (name: string) => pickView(page, name);
   await view("Model");
+  await page.getByRole("button", { name: "Place menu" }).click();
+  await page.getByRole("button", { name: "Model and robot" }).click();
   const card = page.getByRole("region", { name: "Model agent" });
   const menu = card.getByLabel("Model menu");
   const toggle = card.getByRole("switch");
@@ -339,6 +344,8 @@ test("Model follows the place switch, including a concurrent disable and a missi
     (r) => r.url().endsWith("/agent/enabled") && r.status() === 404,
   );
   await view("Model");
+  await page.getByRole("button", { name: "Place menu" }).click();
+  await page.getByRole("button", { name: "Model and robot" }).click();
   await response;
   await expect(card).toContainText("Off");
   await expect(menu).toHaveCount(0);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { eye, framing, type Framing } from "./framing";
 import type { join } from "./room";
 import { modelPrefix, type Element } from "./store";
@@ -10,16 +10,17 @@ function measure(node: HTMLDivElement, elements: Element[]) {
   const view =
     framing(elements, aspect) ??
     framing(
+      elements
+        .filter((e) => e.layer === "real" && e.class === "mesh-lod")
+        .map((e) => ({ ...e, layer: "mesh" })),
+      aspect,
+    ) ??
+    framing(
       elements.filter((e) => e.id.startsWith(modelPrefix)).map((e) => ({ ...e, layer: "mesh" })),
       aspect,
     );
   if (!view) return null;
-  view.distance *= aspect < 1 ? 1.32 : 1.55;
-  // Aim half a toolbar lower so the room sits above the switch. Convert pixels
-  // to metres at the orbit target using the stage's vertical field of view.
-  const toolbar = node.parentElement?.querySelector(".room-controls")?.clientHeight ?? 0;
-  const halfFov = (22 * Math.PI) / 180;
-  view.target[1] -= (toolbar * Math.tan(halfFov) * view.distance) / node.clientHeight;
+  view.distance *= aspect < 1 ? 1.25 : 1.32;
   return view;
 }
 
@@ -29,6 +30,7 @@ export function useRoomFraming(
   session: ReturnType<typeof join> | null,
   mobile: boolean,
 ) {
+  const [moved, setMoved] = useState(false);
   const manual = useRef(false);
   const reset = useRef<() => void>(undefined);
   useEffect(() => {
@@ -44,6 +46,9 @@ export function useRoomFraming(
     };
     const takeOver = (event: Event) => {
       if (event.type === "keydown" && !event.defaultPrevented) return;
+      if (event instanceof PointerEvent && event.type === "pointermove" && !event.buttons) return;
+      if (event.type !== "pointerdown")
+        setMoved(!(event instanceof KeyboardEvent && event.key === "Home"));
       manual.current = true;
       cancel();
     };
@@ -53,7 +58,7 @@ export function useRoomFraming(
     };
     const fit = (growing = false) => {
       cancel();
-      if (!mobile || manual.current) return;
+      if (!mobile || manual.current || node.closest('.room[data-panel="camera"]')) return;
       if (growing && session.state.store.getState().review) return;
       const { elements } = session.state.at(Infinity);
       const view = measure(node, elements);
@@ -80,15 +85,18 @@ export function useRoomFraming(
       animation = requestAnimationFrame(step);
     };
     reset.current = () => {
+      setMoved(false);
       manual.current = false;
       session.view.reset();
       fit();
     };
-    const gestures = ["pointerdown", "wheel", "keydown"];
+    const gestures = ["pointerdown", "pointermove", "wheel", "keydown"];
     for (const event of gestures) node.addEventListener(event, takeOver, { passive: true });
-    let width = 0;
+    let width = 0,
+      height = 0;
     const observer = new ResizeObserver(() => {
-      if (width === node.clientWidth) return;
+      if (width === node.clientWidth && height === node.clientHeight) return;
+      height = node.clientHeight;
       width = node.clientWidth;
       fit();
     });
@@ -107,5 +115,5 @@ export function useRoomFraming(
       for (const event of gestures) node.removeEventListener(event, takeOver);
     };
   }, [host, mobile, session]);
-  return () => reset.current?.();
+  return { moved, reset: () => reset.current?.() };
 }

@@ -28,8 +28,10 @@ const STEP_RAD = (5 * Math.PI) / 180;
 export function PlaceScenes({
   session,
   place,
+  active = true,
   at,
 }: {
+  active?: boolean;
   session: Session;
   place: string;
   /** The instant on the timeline, or null at now. */
@@ -100,8 +102,8 @@ export function PlaceScenes({
   }, [session, refresh]);
 
   useEffect(() => {
-    overlay.current?.select(selected);
-  }, [selected, scenes]);
+    overlay.current?.select(active || shown.choices.length ? selected : null);
+  }, [selected, scenes, active, shown]);
 
   const loose = new Set(shown.choices.filter((c) => !c.aligned).map((c) => c.key));
   const apart = loose.has(shown.current ?? "");
@@ -199,6 +201,7 @@ export function PlaceScenes({
 
   const history = at !== null;
   if (!shown.choices.length && (history || (!others.length && !batch))) return null;
+  if (!active && !shown.choices.length) return <span hidden className="scenes-available" />;
   return (
     <>
       <div className="place-scenes" role="toolbar" aria-label="Scenes">

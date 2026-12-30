@@ -77,11 +77,13 @@ test("dragging the handle looks back without opening the line", async ({ page })
   await expect(stage(page)).toHaveAttribute("data-at", /^\d+$/);
   expect(await height(page)).toBeLessThanOrEqual(60);
   // The drag's end is not a press of Play.
-  await expect(knob(page)).toHaveAccessibleName("Play");
+  await expect(page.locator(".play")).toHaveAccessibleName("Play");
 });
 
 test("a stack opens under the mouse, says what each mark is, and goes there", async ({ page }) => {
   const { events } = await open(page, 1440, 850);
+  await page.getByRole("button", { name: "Expand timeline" }).click();
+  await expect(page.locator(".line-name").first()).toHaveCSS("opacity", "1");
   const mark = page.getByRole("button", { name: "Jump to Pet entered" });
   const box = (await mark.boundingBox())!;
   await page.mouse.move(box.x + box.width - 2, box.y + 10);
@@ -119,13 +121,14 @@ test("a short scan inside a camera's day is snapped to, and shows its options", 
   const [t0, t1, x0, x1] = axis.find((s) => at >= s[0]! && at <= s[1]!)!;
   const box = (await track(page).boundingBox())!;
   const x = box.x + box.width * (x0! + ((at - t0!) / (t1! - t0!)) * (x1! - x0!));
-  await page.mouse.click(x + 3, box.y + 44);
+  await page.mouse.click(x + 3, box.y + box.height / 2);
   await expect(stage(page)).toHaveAttribute("data-at", String(Date.parse(scan.stoppedAt)));
   await expect(page.getByRole("button", { name: "Scan options" })).toBeVisible();
 });
 
 test("what the line shows is this browser's choice", async ({ page }) => {
   await open(page, 1440, 850);
+  await page.getByRole("button", { name: "Expand timeline" }).click();
   await page.getByRole("button", { name: "What the line shows" }).click();
   await shot(page, "line-show");
   await page.getByRole("switch", { name: "Changes" }).click();
@@ -145,7 +148,7 @@ test("Play runs through the days, stops at marks and ends at now", async ({ page
   await expect(stage(page)).toHaveAttribute("data-at", String(Date.parse(events[5]!.time)));
   await expect(page.locator(".line-when")).toContainText("Camera view changed");
   await expect(stage(page)).toHaveAttribute("data-at", "now", { timeout: 40_000 });
-  await expect(knob(page)).toHaveAccessibleName("Play");
+  await expect(page.locator(".play")).toHaveAccessibleName("Play");
 });
 
 test("the scan under the handle can be deleted, and undone", async ({ page }) => {
@@ -181,6 +184,8 @@ test("a finger opens a stack first, then picks from it", async ({ browser }) => 
   });
   const page = await context.newPage();
   await open(page, 390, 844);
+  await page.getByRole("button", { name: "Expand timeline" }).tap();
+  await expect(page.locator(".line-name").first()).toHaveCSS("opacity", "1");
   const mark = page.getByRole("button", { name: "Jump to Pet left" });
   await mark.tap();
   await expect(mark).toHaveAttribute("data-fanned", "true");
@@ -190,7 +195,7 @@ test("a finger opens a stack first, then picks from it", async ({ browser }) => 
   await context.close();
 });
 
-test("live: the handle is red and the line ends at Live", async ({ page }) => {
+test("live: the handle is live and the line ends at Live", async ({ page }) => {
   await open(page, 1440, 850, { track: true });
   await expect(page.locator(".knob.live")).toBeVisible();
   await expect(page.locator(".scan-status")).toHaveText("Live");

@@ -105,6 +105,7 @@ test("Ready offers Improve: priced options, a focus area, then the bar follows t
   await expect(status).toHaveAttribute("data-step", "ready");
   await expect(status).toHaveText("Ready");
   await shot(page, "ready");
+  await page.getByRole("button", { name: "Place menu" }).click();
   const region = page.getByRole("region", { name: "Improve scan" });
   await region.getByRole("button", { name: /Improve/ }).click();
   const panel = region.getByRole("group", { name: "Improve" });
@@ -131,6 +132,7 @@ test("Ready offers Improve: priced options, a focus area, then the bar follows t
   await expect(region).toBeHidden();
   state.progress = { ...state.progress, improve: progress("ready") };
   await expect(status).toHaveText("Ready");
+  await page.getByRole("button", { name: "Place menu" }).click();
   await expect(region.getByRole("button", { name: /Improve/ })).toBeVisible();
   expect(errors).toEqual([]);
 });

@@ -26,6 +26,7 @@ async function open(
   const made = await days(page, { alerts, pausedUntil });
   await page.goto("/scene.html#" + made.scene.id);
   await expect(page.locator(".track")).toHaveAttribute("data-lanes", "3");
+  await page.getByRole("button", { name: "Expand timeline" }).click();
   return made;
 }
 const show = (page: Page) =>
@@ -104,6 +105,9 @@ test("a silenced alert marks the line without a notice", async ({ page }) => {
   await show(page);
   await page.getByRole("button", { name: "Notify me: Back door opened" }).click();
   await page.keyboard.press("Escape");
+  if (await page.locator(".line-grip[aria-expanded=false]").count()) {
+    await page.getByRole("button", { name: "Expand timeline" }).click();
+  }
   await happens(page, made);
   await expect(hits(page)).toHaveCount(3);
   await expect(news(page)).toHaveCount(0);
@@ -111,7 +115,7 @@ test("a silenced alert marks the line without a notice", async ({ page }) => {
 
 test("opened, each alert has its own named row", async ({ page }) => {
   await open(page, 1440, 850);
-  await page.getByRole("button", { name: "Expand timeline" }).click();
+  await expect(page.getByRole("button", { name: "Shrink timeline" })).toBeVisible();
   for (const label of ["Back door opened", "People and pets", "Changes"])
     await expect(page.locator(".line-name", { hasText: label })).toBeVisible();
   await page.waitForTimeout(400);

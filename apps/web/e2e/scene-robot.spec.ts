@@ -84,9 +84,9 @@ async function serve(page: Page, physics: boolean, modelled = true, box = false)
 }
 
 async function openControls(page: Page) {
-  await page.locator("nav[aria-label=View]").getByRole("button", { name: "Simulator" }).click();
-  const panel = page.getByRole("button", { name: /Simulator and devices/ });
-  if (await panel.isVisible()) await panel.click();
+  await page.locator("nav[aria-label=View]").getByRole("button", { name: "Simulate" }).click();
+  await page.getByRole("button", { name: "Place menu" }).click();
+  await page.getByRole("button", { name: "Model and robot" }).click();
 }
 
 async function chooseSpots(page: Page) {
@@ -95,18 +95,12 @@ async function chooseSpots(page: Page) {
   const box = await canvas.boundingBox();
   if (!box) throw Error("no canvas");
   await card.getByRole("button", { name: "Start" }).click();
-  await expect(page.getByRole("dialog", { name: "Simulator and devices" })).toBeHidden();
+  await expect(page.getByRole("dialog", { name: "Model and robot" })).toBeHidden();
   await page.mouse.click(
     box.x + box.width * 0.45,
     box.y + box.height * (box.width < box.height ? 0.48 : 0.6),
   );
-  if (await page.locator(".devices-open").isVisible())
-    await expect(page.locator(".devices-open")).toHaveText("Goal");
-  else
-    await expect(card.getByRole("button", { name: "Goal" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+  await expect(page.locator(".picking")).toHaveText("Goal");
   await page.mouse.click(
     box.x + box.width * 0.55,
     box.y + box.height * (box.width < box.height ? 0.5 : 0.55),
@@ -118,7 +112,7 @@ test("on a phone the panel yields to the two taps, then returns to Run", async (
   await serve(page, true);
   await page.goto("/scene.html#" + scene.id);
   await openControls(page);
-  const panel = page.getByRole("dialog", { name: "Simulator and devices" });
+  const panel = page.getByRole("dialog", { name: "Model and robot" });
   const card = panel.getByRole("region", { name: "Robot" });
   await expect(panel).toBeVisible();
   await chooseSpots(page);
