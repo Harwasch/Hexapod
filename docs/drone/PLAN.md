@@ -39,8 +39,10 @@ and screens. Change them only by a small commit on `claude/feat-drone-scan` that
 - **The phone is the pilot.** No flight decision waits for a network. The server only receives.
 - **FlightGuard is the only caller of a real drone.** Order of rules: a person's Stop or Land; aircraft's own demand to land;
   stale picture, pose or telemetry (hover, then land); known-free space only, with airframe plus margin; battery to
-  get home plus reserve; then the explorer. Neutral sticks stream at 20 Hz. App silent for 3 s means land. LAND not
-  obeyed is repeated, then pushed down.
+  get home plus reserve; then the explorer. Neutral sticks stream at 20 Hz. App silent for 3 s means land.
+- **LAND not obeyed:** the guard forces a landing by itself only over clear, flat ground it has just seen, after an ordinary LAND was
+  accepted and nothing moved. Otherwise it holds still, keeps asking to land and tells the person, who can press "Land here".
+  Forcing switches off the aircraft's own landing protection, so a low battery alone never permits it.
 - **Unknown is closed.** Never fly into a voxel nobody has seen. The drone's braking and its proximity ring are extra
   layers. The ring's units are unproven: record it, don't use it.
 - **Glass, mirrors, blank walls, wires, below about 5 lux** are the known blind spots. Low texture lowers confidence and
