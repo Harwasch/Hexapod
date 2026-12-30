@@ -65,9 +65,29 @@ async function drawn(page, path, keys, mode = "studio") {
 test("loads studio assemblies at their sections and draws their moving parts", async ({ page }) => {
   const requested = [];
   page.on("request", (r) => requested.push(r.url()));
+  await page.addInitScript(() => {
+    const proto = CanvasRenderingContext2D.prototype;
+    const copy = proto.drawImage;
+    proto.drawImage = function (...args) {
+      copy.apply(this, args);
+      if (this.canvas.id === "c-hero" && document.getElementById("poster").style.opacity === "0") {
+        window.firstHero = window.draws.slice();
+        proto.drawImage = copy;
+      }
+    };
+  });
   await page.goto("/");
   await drawn(page, "studio/drone", ["fardrone", "fargimbal", "fardock", "farlid", "farprop"]);
   await drawn(page, "studio/drone", ["fardrone", "fardock", "farlid"], "shadow");
+  const first = await page.evaluate(() => window.firstHero);
+  const drone = parts("studio/drone");
+  for (const key of ["fardrone", "fardock", "farlid"])
+    expect(first).toContainEqual(["studio", ...drone[key]]);
+  const size = await page.locator("#poster").evaluate(async (image) => {
+    await image.decode();
+    return [image.naturalWidth, image.naturalHeight];
+  });
+  expect(size).toEqual(page.viewportSize().width <= 860 ? [800, 845] : [1600, 940]);
   expect(requested.some((url) => /(gauge|camera|lidar)-base-/.test(url))).toBe(false);
   for (const [id, path, keys] of [
     ["cam", "camera", ["cam"]],

@@ -199,6 +199,11 @@ def export(folder, name):
                                 blocked += 1 - d / 26
                     visibility[keypoint] = round(255 - 205 * blocked / 16)
                 kind = 127 if mat == "light" else 64 if mat in ("optic", "glass") else 0
+                # Negative finish flags distinguish a thin film and curved water.
+                if name == "leak" and mat in ("glass", "optic"):
+                    kind = -64 if mat == "glass" else (-127 if key == "drop" else -96)
+                if name == "weather" and mat in ("print", "white", "red"):
+                    kind = 32
                 att = (
                     pos + (visibility[keypoint] * 257,),
                     normal + (kind,),

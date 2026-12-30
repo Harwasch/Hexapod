@@ -26,54 +26,58 @@ from mathutils.geometry import interpolate_bezier
 
 def earth():
     rng = Random(129)
-    n = 64
-    outline = [
-        1 + 0.032 * sin(tau * i * 5 / n) + rng.uniform(-0.027, 0.027) for i in range(n)
+    # Unroll the rounded shoulder of the clod into the same UV island as
+    # the top. The last and first sectors share their vertices and normals.
+    n = 96
+    vs, fs, uv = [], [], []
+    profile = [
+        (0.76, -246, 199),
+        (0.9, -242, 185),
+        (0.976, -233, 172),
+        (1, -222, 161),
+        (0.98, -212, 150),
+        (0.92, -206, 139),
+        (0.81, -203, 122),
+        (0.66, -201, 99),
+        (0.49, -201, 74),
+        (0.32, -200, 48),
+        (0.15, -200, 23),
+        (0, -200, 0),
     ]
-
-    def surface(profile, side):
-        vs, fs, uv = [], [], []
-        for j, (r, z) in enumerate(profile):
-            for i in range(n + 1):
-                a = tau * i / n
-                f = r * outline[i % n]
-                x, y = 149 * f * cos(a), 145 * f * sin(a)
-                v = sin(i * tau * 19 / n) * 1.5 + cos(i * tau * 9 / n)
-                noise = (
-                    0
-                    if j in (0, len(profile) - 1) or i in (0, n)
-                    else rng.uniform(-1.8, 1.8)
-                )
-                vs.append((x, y, z + (v + noise) * r))
-                uv.append(
-                    (abs((i % 16) / 8 - 1), (0.5 - (z + 226) / 57))
-                    if side
-                    else (0.5 + x / 335, 0.5 - y / 335)
-                )
-                if j and i:
-                    k = len(vs) - 1
-                    fs.append((k - n - 2, k - n - 1, k, k - 1))
-        mesh("void" if side else "lcd", (0, 0, 0), Z, vs, fs, uv)
-
-    surface(
-        [(0, -247), (0.84, -246), (0.95, -241), (0.99, -230), (1, -218), (0.98, -208)],
-        True,
-    )
-    surface(
-        [(0.98, -208)] + [(1 - i / 10, -204 + 5 * sin(i * 0.28)) for i in range(1, 11)],
-        False,
-    )
+    for j, (r, z, unrolled) in enumerate(profile):
+        for i in range(n):
+            a = tau * i / n
+            outline = (
+                1
+                + 0.027 * sin(5 * a)
+                + 0.021 * cos(8 * a)
+                + 0.013 * sin(13 * a)
+                + 0.009 * cos(23 * a)
+            )
+            f = r * outline
+            x, y = 149 * f * cos(a), 145 * f * sin(a)
+            height = (sin(11 * a) * 1.3 + cos(17 * a) + rng.uniform(-0.85, 0.85)) * min(
+                1, 2 * r
+            )
+            vs.append((x, y, z + height))
+            uv.append((0.5 + unrolled * cos(a) / 413, 0.5 - unrolled * sin(a) / 413))
+            if j:
+                k = j * n + i
+                l = j * n + (i + 1) % n
+                fs.append((k - n, l - n, l, k))
+    mesh("print", (0, 0, 0), Z, vs, fs, uv)
+    mesh("void", (0, 0, 0), Z, vs[:n], [tuple(reversed(range(n)))])
     # Sparse blades along the edge give the fork a scale reference.
-    for x, y in [(-85, -61), (-107, -37), (34, -97), (42, -89), (-51, 107)]:
-        for i in range(5):
+    for x, y in [(-104, -38), (20, -99), (-62, 98)]:
+        for i in range(3):
             a = rng.random() * tau
-            h = rng.uniform(14, 36)
+            h = rng.uniform(12, 26)
             tip = rng.uniform(7, 22)
             vs = [
-                (-2, 0, -8),
-                (2, 0, -8),
-                (1.4, tip * 0.35, h * 0.66),
-                (-1.4, tip * 0.35, h * 0.66),
+                (-0.9, 0, -8),
+                (0.9, 0, -8),
+                (0.54, tip * 0.35, h * 0.66),
+                (-0.54, tip * 0.35, h * 0.66),
                 (0, tip, h),
             ]
             mesh(
@@ -84,17 +88,21 @@ def earth():
                 [(0, 1, 2, 3), (3, 2, 4), (3, 2, 1, 0), (4, 2, 3)],
                 smooth=False,
             )
-    for i in range(45):
+    # Blunt, partly buried fragments, scattered by area.
+    for i in range(48):
         a = tau * rng.random()
-        r = rng.uniform(25, 123)
-        p = (cos(a) * r, sin(a) * r, -201 - r * 0.031)
-        b = rng.uniform(1.65, 5.5)
+        r = 136 * rng.random() ** 0.5
+        x, y = cos(a) * r, sin(a) * r
+        z = -201 - 4 * (r / 136) ** 4
+        b = rng.uniform(1.6, 5.9)
+        mat = rng.choice(["white", "red"])
+        angle = rot(a) @ rot(rng.uniform(-0.48, 0.48), "X")
         lathe(
-            "boot" if i % 2 else "white",
-            p,
-            [(b * 0.98, -4), (b, 1), (b * 0.72, 3), (0, b * 0.95)],
-            n=6,
-            flat=True,
+            mat,
+            (x, y, z),
+            [(b, -5), (b * 0.89, 1), (b * 0.49, b * 0.63), (0, b * 0.8)],
+            angle,
+            n=5,
         )
 
 

@@ -74,15 +74,12 @@ def atlas():
         materials["black"] = ("212429", 0.38, 0.58, "powder")
         materials["steel"] = ("a7aeb3", 0.34, 0.79, "powder")
         materials["alloy"] = ("5f656b", 0.39, 0.75, "powder")
-    if asset == "leak":
-        materials["optic"] = ("4c90b5", 0.085, 0.42, "polish")
-        materials["glass"] = ("303c43", 0.115, 0.18, "polish")
     if asset == "state":
         materials["black"] = ("0c121a", 0.38, 0.58, "powder")
     if asset == "weather":
-        materials["coat"] = ("829951", 0.48, 0.2, "powder")
+        materials["coat"] = ("788242", 0.48, 0.2, "powder")
         materials["boot"] = ("343234", 0.6, 0, "powder")
-        materials["white"] = ("8a6951", 0.43, 0, "")
+        materials["white"] = ("726151", 0.43, 0, "")
     if asset == "robot":
         materials["anodised"] = ("996331", 0.3, 0.56, "powder")
     if asset == "vib":
@@ -181,32 +178,39 @@ def atlas():
         grain = rng.normal(size=r.shape)
         rgb[:768, :768] = [49, 54, 58] + grain[:, :, None] * 3
         base = Image.fromarray(np.clip(rgb, 0, 255).astype("uint8"))
-        d = ImageDraw.Draw(base)
+        # Only the colour map needs the extra resolution. Supersample
+        # the paint separately so the diagonals have clean coverage.
+        base = base.resize((2048, 2048), Image.Resampling.BICUBIC)
+        paint = Image.new("RGBA", (3072, 3072))
+        d = ImageDraw.Draw(paint)
+
+        def mark(points, color, width):
+            d.line([(round(4 * x), round(4 * y)) for x, y in points], color, width * 4)
+
         for rad, col, w in [
             (334, "#191c1f", 5),
-            (314, "#636967", 2),
-            (277, "#d2d3c9", 6),
+            (314, "#777c7b", 2),
+            (277, "#e3e4dc", 6),
             (264, "#16191d", 3),
-            (199, "#858888", 2),
+            (199, "#999fa0", 2),
         ]:
-            d.ellipse(
-                (384 - rad, 384 - rad, 384 + rad, 384 + rad), outline=col, width=w
-            )
+            lo, hi = 4 * (384 - rad), 4 * (384 + rad)
+            d.ellipse((lo, lo, hi, hi), outline=col, width=w * 4)
         for i in range(48):
             a = radians(i * 7.5)
-            d.line(
+            mark(
                 [
                     (384 + s * cos(a), 384 + s * sin(a))
                     for s in [288, 308 if i % 3 == 0 else 298]
                 ],
-                "#cecebf",
+                "#dfdfd6",
                 4,
             )
         for j in [-1, 1]:
             for i in [-1, 1]:
                 a, b = 384 + i * 304, 384 + j * 304
                 for k in range(5):
-                    d.line(
+                    mark(
                         [
                             (a - i * 92, b - j * (22 + k * 14)),
                             (a - i * 45, b - j * (69 + k * 14)),
@@ -214,7 +218,7 @@ def atlas():
                         "#dc973f",
                         6,
                     )
-                d.line(
+                mark(
                     [
                         (384 + i * 131, 384 + j * 54),
                         (384 + i * 131, 384 + j * 84),
@@ -224,9 +228,11 @@ def atlas():
                     5,
                 )
         for i in [-1, 1]:
-            d.rectangle((384 + i * 51 - 13, 311, 384 + i * 51 + 13, 457), "#dfe0d9")
-        d.rectangle((333, 372, 435, 396), "#dfe0d9")
-        d.polygon([(592, 384), (558, 365), (558, 403)], "#e4a03e")
+            mark([(384 + i * 51, 311), (384 + i * 51, 457)], "#dfe0d9", 26)
+        mark([(333, 384), (435, 384)], "#dfe0d9", 24)
+        d.polygon([(2368, 1536), (2232, 1460), (2232, 1612)], "#e4a03e")
+        paint = paint.resize((1536, 1536), Image.Resampling.LANCZOS)
+        base.paste(paint, (0, 0), paint)
         orm[:768, :768] = [255, 160, 22]
         orm[:768, :768, 1] += grain * 4
         for radius in [264, 334]:
@@ -240,12 +246,13 @@ def atlas():
             data = Image.fromarray(np.clip(data, 0, 255).astype("uint8"))
         prefix = asset
         if asset in instruments:
-            data = data.resize((512, 512), Image.Resampling.LANCZOS)
+            if name != "base" or asset != "weather":
+                data = data.resize((512, 512), Image.Resampling.LANCZOS)
             if name != "base":
                 prefix = "instruments"
         data.save(
             output / f"{prefix}-{name}.webp",
-            quality=q,
+            quality=85 if asset == "weather" and name == "base" else q,
             lossless=asset in instruments
             and (name != "base" or asset in ("phone", "tag")),
             method=6,
@@ -355,45 +362,34 @@ def lcd(base):
 
 def instrument_maps(base, normal, orm):
     orm[512:768, :512] = [255, 121, 0]
-    if asset == "leak":
-        # Colour under the thin film, with scattered light at the contacts.
-        a, b = np.mgrid[:128, :128]
-        x = (b - 64) * 460 / 108
-        y = (64 - a) * 460 / 108
-        wave = 3 * np.sin(0.075 * x + 0.053 * y) + 1.7 * np.cos(0.081 * y)
-        v = (
-            0.77
-            + 0.14 * np.cos((x + y) * 0.014)
-            + 0.024 * np.sin(y * 0.054 + wave * 0.5)
-        )
-        for u, w in [(-13, -106), (36, -37), (130, -100)]:
-            dist = np.hypot(x - u, y - w) + 0.37 * wave
-            v += 0.26 * np.exp(-(((dist - 18) / 4) ** 2)) + 0.12 * np.exp(
-                -(((dist - 35) / 4) ** 2)
-            )
-        v += np.exp(-(((np.hypot(x + 27, y + 55) + wave - 90) / 15) ** 2)) * 0.27
-        x0, y0, _, _ = patches["glass"]
-        base.paste(Image.fromarray(np.uint8(v[:, :, None] * [48, 76, 89])), (x0, y0))
     if asset == "weather":
-        # Granular soil in the otherwise unused print region.
-        value = np.full((256, 512), 0.82)
-        for n, g in [(1, 0.36), (3, 0.26), (8, 0.26), (24, 0.12)]:
-            field = rng.normal(0, g, (256 // n, 512 // n)).astype("float32")
-            value += np.asarray(
-                Image.fromarray(field).resize((512, 256), Image.Resampling.BICUBIC)
+        x0, y0, w, h = patches["red"]
+        base.paste("#4d382a", (x0, y0, x0 + w, y0 + h))
+        # Plant round aggregates of different sizes, with dark crevices.
+        # Use a square UV island for the whole clod, including its shoulder.
+        y, x = np.mgrid[:768, :768]
+        field = rng.normal(0, 0.15, x.shape)
+        for pitch, contrast in [(4, 0.16), (11, 0.095), (32, 0.06)]:
+            grid = rng.normal(0, contrast, (768 // pitch,) * 2).astype("float32")
+            field += np.asarray(
+                Image.fromarray(grid).resize((768, 768), Image.Resampling.BICUBIC)
             )
-        base.paste(
-            Image.fromarray(
-                np.uint8(np.clip(value[:, :, None] * [86, 57, 36], 5, 235))
-            ),
-            (0, 512),
+        grains = np.zeros_like(field)
+        for i in range(41500):
+            a, b = rng.integers(10, 758, 2)
+            r = rng.uniform(1.3, 6.2)
+            patch = np.s_[a - 9 : a + 10, b - 9 : b + 10]
+            u, v = (x[patch] - b) / r, (y[patch] - a) / r
+            relief = 1 - u * u - v * v
+            layer = np.sqrt(np.maximum(0, relief)) * (1 - 0.64 * u - 0.48 * v)
+            grains[patch] = np.maximum(grains[patch], layer * rng.uniform(0.35, 1.4))
+        strength = (0.35 + 0.72 * grains + field) * np.clip(
+            (388 - np.hypot(x - 384, y - 384)) / 71, 0.24, 1
         )
-        ox, oy, _, _ = patches["void"]
-        v = value[:128, :128] * np.linspace(1, 0.54, 128)[:, None]
-        base.paste(
-            Image.fromarray(np.uint8(np.clip(v[:, :, None] * [93, 62, 39], 4, 240))),
-            (ox, oy),
+        earth = Image.fromarray(
+            np.uint8(np.clip(strength[:, :, None] * [67, 49, 37], 3, 211))
         )
+        base.paste(earth, (0, 0))
     if asset == "plc":
         d = ImageDraw.Draw(base)
         d.rectangle((0, 512, 511, 767), "#24282b")

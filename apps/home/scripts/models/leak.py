@@ -9,8 +9,6 @@ from geometry import (
     lathe,
     mesh,
     panel,
-    parts,
-    rot,
     screw,
     select,
     shadow,
@@ -19,50 +17,58 @@ from mathutils import Vector
 
 
 def spill():
-    # Thin film with a rounded meniscus. Its top is just below the ripple.
-    vs, fs = [], []
-    n = 82
-    for k, (scale, z) in enumerate(
-        [(1, -64), (1, -62), (0.98, -60)]
-        + [(0.94 - j * 0.047, -59.8) for j in range(21)]
+    # A sub-millimetre film. Round over the outer 1.8 mm of the surface.
+    vs, fs, normals = [], [], []
+    n = 224
+    for k, (inset, z, tilt) in enumerate(
+        [
+            (0, -60.55, 1.28),
+            (0.28, -60.15, 0.65),
+            (0.91, -59.91, 0.18),
+            (1.8, -59.84, 0),
+            (5, -59.84, 0),
+            (180, -59.84, 0),
+        ]
     ):
         for i in range(n):
             a = tau * i / n
-            r = scale * (
+            r = (1 - inset / 180) * (
                 1 + 0.069 * sin(a * 4) + 0.037 * cos(a * 7) + 0.048 * sin(a * 3)
             )
-            x, y = 8 + 188 * r * cos(a), -10 + 185 * r * sin(a)
-            wave = (
-                sin(0.069 * x + 0.042 * y)
-                + 0.47 * sin(0.1 * y + 0.029 * x)
-                + 0.25 * cos(0.106 * x)
+            vs.append((8 + 188 * r * cos(a), -10 + 185 * r * sin(a), z))
+            slope = 0.276 * cos(a * 4) - 0.259 * sin(a * 7) + 0.144 * cos(a * 3)
+            normals.append(
+                Vector(
+                    (sin(tilt) * cos(a - slope), sin(tilt) * sin(a - slope), cos(tilt))
+                )
             )
-            vs.append((x, y, z + wave * 0.91 * scale))
             if k:
                 h = k * n + i
                 j = k * n + (i + 1) % n
                 fs.append((h - n, j - n, j, h))
-    uv = [(0.5 + x / 460, 0.5 - y / 460) for x, y, _ in vs]
-    mesh("glass", (0, 0, 0), Z, vs, fs, uv)
-    mesh("glass", (0, 0, 0), Z, vs[:n], [tuple(reversed(range(n)))], uv[:n])
-    for x, y, r in [(140, 145, 8), (125, 158, 5), (-134, -139, 9), (-148, -141, 4)]:
-        lathe("optic", (x, y, -63), [(r, 0), (0.99 * r, 1), (0.7 * r, 3), (0, 4)], n=20)
+    mesh("glass", (0, 0, 0), Z, vs, fs, custom_normals=normals)
+    mesh("glass", (0, 0, 0), Z, vs[:n], [tuple(reversed(range(n)))])
+    # Low spherical caps at the contact line.
+    for x, y, r in [(140, 145, 9), (125, 158, 5), (-134, -139, 9), (-151, -138, 4)]:
+        lathe(
+            "optic",
+            (x, y, -60.5),
+            [
+                (r, 0),
+                (0.93 * r, 0.17 * r),
+                (0.65 * r, 0.37 * r),
+                (0.35 * r, 0.44 * r),
+                (0, 0.46 * r),
+            ],
+            n=28,
+        )
 
 
 def model():
     select("leak")
     spill()
-    # Rolled surface at the two immersed contacts.
-    for a in (-1.08, -0.16):
-        lathe(
-            "glass",
-            (-58 + 95 * cos(a), -22 + 95 * sin(a), -60),
-            [(16, -1), (13, 0.65), (10, 1.6), (8.5, 3)],
-            n=32,
-        )
-    edges = len(parts["leak"])
-    c = (-32, 20, 0)
-    cyl("boot", (-32, 20, -30), 91, 27, 3, n=80)
+    c = (-58, -22, -7)
+    cyl("boot", (-58, -22, -37), 91, 27, 3, n=80)
     lathe(
         "coat",
         c,
@@ -89,14 +95,14 @@ def model():
     )
     lathe("trim", c, [(94, -14), (94.6, -13), (94.6, -10), (94, -9)], n=80)
     # Test button and inset light pipe.
-    cyl("guard", (-32, 20, 24), 32, 2, 0.75, n=56)
-    cyl("light", (-32, 20, 25), 29, 2, 0.65, n=56)
-    cyl("white", (-32, 20, 26), 25, 3, 1.1, n=56)
+    cyl("guard", (-58, -22, 17), 32, 2, 0.75, n=56)
+    cyl("light", (-58, -22, 18), 29, 2, 0.65, n=56)
+    cyl("white", (-58, -22, 19), 25, 3, 1.1, n=56)
     lathe("coat", c, [(45, 23.1), (43, 23.9), (42, 23.9), (41, 23.4)], n=70)
     for i in range(5):
         panel(
             "trim",
-            (-32 + (i - 2) * 8, 72, 22.7),
+            (-58 + (i - 2) * 8, 30, 15.7),
             4,
             17 - 2 * abs(i - 2),
             2,
@@ -106,52 +112,27 @@ def model():
             n=3,
             steps=1,
         )
-    for a in [1.3, 3.4]:
-        x, y = c[0] + 73 * cos(a), c[1] + 73 * sin(a)
-        cyl("boot", (x, y, -48), 10, 19, 1.75, n=24)
-    # Exposed contact posts and sealed bosses.
-    for a in (-1.08, -0.16):
-        x, y = c[0] + 95 * cos(a), c[1] + 95 * sin(a)
-        panel(
-            "guard",
-            (x - 6 * cos(a), y - 6 * sin(a), -31),
-            40,
-            30,
-            22,
-            13,
-            4,
-            rot(a),
-            n=4,
-            steps=2,
-        )
-        cyl("alloy", (x, y, -42), 12, 9, 1.65, n=32)
-        cyl("steel", (x, y, -54), 8.7, 17, 1.45, n=32)
-        screw((x, y, -19), 7, n=20)
+    # Contact pads crimped under the skirt, with the insulating seat inset.
+    for a in [1.3, 3.4, -1.18, -0.13]:
+        x, y = c[0] + 84 * cos(a), c[1] + 84 * sin(a)
+        cyl("boot", (x, y, -46), 14, 9, 1.5, n=36)
+        cyl("steel" if a < 0 else "boot", (x, y, -54), 11.6, 13, 2, n=40)
+        if a < 0:
+            lathe(
+                "glass", (x, y, -60), [(14.5, -0.15), (12.5, 0.44), (11.4, 1.7)], n=48
+            )
     for i in range(4):
         a = pi / 4 + i * pi / 2
-        x, y = -32 + 71 * cos(a), 20 + 71 * sin(a)
-        face("guard", (x, y, 22.5), 4.4, Z, 20)
-        screw((x, y, 22.9), 3.4, Z, 12)
-    for tri in parts["leak"][edges:]:
-        tri[:] = [(p + Vector((-26, -42, 0)), n, uv, m) for p, n, uv, m in tri]
-    shadow((-58, -22, -58.25), 150, 135)
-    for a in (-1.08, -0.16):
-        shadow((-58 + 95 * cos(a), -22 + 95 * sin(a), -58.2), 24, 27)
+        x, y = c[0] + 71 * cos(a), c[1] + 71 * sin(a)
+        face("guard", (x, y, 15.5), 4.4, Z, 20)
+        screw((x, y, 15.9), 3.4, Z, 12)
+    shadow((-58, -22, -59.5), 126, 123)
+    for a in (-1.18, -0.13):
+        shadow((-58 + 84 * cos(a), -22 + 84 * sin(a), -59.4), 22, 21)
     select("drop")
     lathe(
         "optic",
         (0, 0, 0),
-        [
-            (0, -14),
-            (7, -12),
-            (11, -8),
-            (13, -4),
-            (13.5, 0),
-            (12, 7),
-            (9, 13),
-            (5, 18),
-            (2, 21),
-            (0, 22),
-        ],
-        n=44,
+        [(9 * cos(a * pi / 16), 9.6 * sin(a * pi / 16)) for a in range(-8, 9)],
+        n=40,
     )

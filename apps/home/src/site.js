@@ -1,5 +1,5 @@
 import { drawTiles, registerTiles, redrawTile } from "./tiles.js";
-import { studioReady } from "./studio.js";
+import { prepareStudio, studioReady } from "./studio.js";
 import { checkout } from "./checkout.js";
 import { file } from "./files.js";
 import { hint, known } from "./hint.js";
@@ -226,6 +226,14 @@ function fetching(name) {
       json("drone/gear").then((m) => {
         const b = unpack(m);
         air = new Kit(E, m, b);
+        // Keep the poster until its matching aircraft is ready, or the
+        // upgrade has failed and we can draw the original kit instead.
+        if (hero.on && views.includes(hero)) {
+          hero.preparing = true;
+          prepareStudio(air, "drone").finally(() => {
+            hero.preparing = false;
+          });
+        }
         return name;
       });
     return (wait[name] = flying);
@@ -415,7 +423,7 @@ const takeoff = () => {
   }
 };
 const hero = view("c-hero", ["dec", "drone", "bots"], (v, w, h, dt) => {
-  if (!v.need.every(ready)) return;
+  if (v.preparing || !v.need.every(ready)) return;
   // What the next two need. Asked for each by itself: other pictures on the page load some of them too.
   ["eve", "sim"].forEach(load);
   if (!E.states.simH && ready("sim")) copy("sim", "simH");

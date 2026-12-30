@@ -177,6 +177,38 @@ def aircraft(far):
             motor(q, s, far)
 
 
+def rail(c, far):
+    # Continuous radial normals across the closing sector. The distant
+    # guard keeps a solid return lip when the whole rotor spans a few pixels.
+    profile = (
+        [(114, 4, -1, -1), (120, 4, 1, -1), (120, 16, 1, 1), (114, 16, -1, 1)]
+        if far
+        else [
+            (115, 5, -0.55, -1),
+            (118, 5, 0.5, -1),
+            (119.5, 6.5, 1, -0.25),
+            (119.5, 14.5, 1, 0.25),
+            (118, 16, 0.5, 1),
+            (115, 16, -0.55, 1),
+            (114.5, 15, -1, 0.12),
+            (114.5, 6, -1, -0.12),
+        ]
+    )
+    vs, fs, normals = [], [], []
+    n = 32 if far else 96
+    size = len(profile)
+    for i in range(n):
+        a = tau * i / n
+        for j, (r, z, u, v) in enumerate(profile):
+            vs.append((r * cos(a), r * sin(a), z))
+            normals.append(Vector((u * cos(a), u * sin(a), v)).normalized())
+            k = (j + 1) % size
+            row = i * size
+            next_row = (i + 1) % n * size
+            fs.append((row + j, next_row + j, next_row + k, row + k))
+    mesh("guard", c, Z, vs, fs, custom_normals=normals)
+
+
 def motor(q, s, far):
     x, y = 135 * q, 155 * s
     a = atan2(123 * s, 75 * q)
@@ -198,10 +230,10 @@ def motor(q, s, far):
     c = (x, y, 0)
     if far:
         cyl("black", c, 22, 34, 0, Z, 10)
-        lathe("guard", c, [(119, 5), (119, 16), (114, 16), (114, 5)], Z, 24)
+        rail(c, far)
         for i in range(3):
             t = a + i * tau / 3
-            rod("guard", (x, y, -16), (x + 116 * cos(t), y + 116 * sin(t), 6), 2.8, 4)
+            rod("guard", (x, y, -16), (x + 116 * cos(t), y + 116 * sin(t), 6), 4, 6)
         return
     lathe("carbon", c, [(13, -29), (18, -27), (22, -20), (22, -6), (21, -4)], Z, 24)
     face("rubber", (x, y, -29), 13, rot(pi, "X"), 20)
@@ -216,21 +248,15 @@ def motor(q, s, far):
         t = i * tau / 6
         cyl("void", (x + 14 * cos(t), y + 14 * sin(t), 14.6), 2.35, 0.8, 0, Z, 8)
     # A lightweight bump rail, carried by three moulded struts.
-    lathe(
-        "guard",
-        c,
-        [(116, 5), (118, 5), (119, 6), (119, 15), (118, 16), (116, 16), (116, 5)],
-        Z,
-        68,
-    )
+    rail(c, far)
     for i in range(3):
         t = a + i * tau / 3
         rod(
             "guard",
             (x + 18 * cos(t), y + 18 * sin(t), -16),
             (x + 117 * cos(t), y + 117 * sin(t), 6),
-            2.8,
-            6,
+            3.25,
+            8,
         )
 
 

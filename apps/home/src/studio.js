@@ -25,7 +25,7 @@ precision highp float;
 varying vec3 world,N;
 varying vec2 uv,finish;
 uniform vec3 eye,front,lamp;
-uniform float fade,eve,layer,scene;
+uniform float fade,eve,layer,scene,exposure;
 uniform sampler2D base,normalMap,orm,studio;
 
 vec3 reflection(vec3 R,float rough){
@@ -67,6 +67,37 @@ vec3 display(vec3 c){
   }
   return mix(c*12.92,1.055*pow(c,vec3(1./2.4))-.055,step(vec3(.0031308),c));
 }
+// Clear water. The film transmits the page underneath. A vertical strip
+// light in the studio makes the boundary legible even at grazing angles.
+vec4 water(vec3 n,vec3 v){
+  vec3 R=reflect(-v,n);
+  vec3 side=vec3(-front.y,front.x,0.);
+  float nv=clamp(dot(n,v),0.,1.);
+  float f=.02+.98*pow(1.-nv,5.);
+  vec3 env=reflection(R,.11);
+  if(finish.y<-.65){
+    // Approximate both interfaces of a sphere looking into the light tent.
+    vec3 ray=refract(-v,n,.75);
+    vec3 exitN=normalize(n-2.*dot(ray,n)*ray);
+    vec3 through=reflection(refract(ray,-exitN,1.3333),.12);
+    float sparkle=pow(max(0.,dot(n,normalize(v+side*.48-vec3(0.,0.,.56)))),48.);
+    vec3 c=mix(through*.12,env,f)+env*.21+vec3(.022,.058,.092)+sparkle*3.;
+    // Small ground beads refract the dark floor, the suspended drop
+    // transmits the scene behind it.
+    float bead=step(-.86,finish.y);
+    float a=clamp(.26+.69*bead+c.g+.19*(1.-nv),.25,1.);
+    return vec4(display(c)*a,a);
+  }
+  float u=dot(R,side)+.48*R.z;
+  float d=length(world.xy+vec2(.058,.022));
+  u+=.0022*sin(d*142.)*(1.-smoothstep(.09,.19,d));
+  float strip=smoothstep(.253,.262,u)*(1.-smoothstep(.287,.38,u));
+  strip+=.53*(1.-smoothstep(.0008,.005,abs(u-.242)));
+  float curl=smoothstep(.002,.15,1.-n.z);
+  vec3 c=env*.35+vec3(.72,.87,1.)*(.082+strip*2.15+curl*(.16+.4*abs(dot(n,side))));
+  float a=clamp(.33+f*1.6+strip*.37+curl*.69,0.,1.);
+  return vec4(display(c*(.24+f))*a,a);
+}
 void main(){
   if(layer==2. || layer==4.){
     vec2 xy=(uv-vec2(.375))*2.74;
@@ -74,11 +105,25 @@ void main(){
     gl_FragColor=vec4(0.,0.,0.,fade*(layer==2.? .85*falloff*falloff : .34*falloff));
     return;
   }
-  vec3 v=normalize(eye-world),n=perturb(normalize(N));
+  vec3 v=normalize(eye-world),surface=normalize(N);
+  vec3 nx=dFdx(surface),ny=dFdy(surface);
+  vec3 n=perturb(surface);
+  if(finish.y<0.){gl_FragColor=water(surface,v);return;}
   float nv=clamp(dot(n,v),0.,1.);
   vec3 albedo=pow(texture2D(base,uv).rgb,vec3(2.2));
+  // Matte soil uses baked relief across the whole print area of the
+  // colour atlas. Its UVs span several unrelated instrument finishes.
+  if(finish.y>.2 && finish.y<.3){
+    float diffuse=.42+.71*max(0.,dot(surface,normalize(front+vec3(0.,0.,1.))));
+    gl_FragColor=vec4(display(albedo*diffuse*finish.x),1.);
+    return;
+  }
   vec3 material=texture2D(orm,uv).rgb;
   float ao=material.r*finish.x,rough=clamp(material.g,.07,1.),metal=material.b;
+  // Filter small, curved highlights over the pixel footprint. Add
+  // capped normal variance to the squared GGX slope before shading.
+  float variance=min(.055,.12*(dot(nx,nx)+dot(ny,ny)));
+  rough=sqrt(sqrt(rough*rough*rough*rough+variance));
   vec3 f0=mix(vec3(.04),albedo,metal);
   vec3 F=f0+(max(vec3(1.-rough),f0)-f0)*pow(1.-nv,5.);
   vec3 env=reflection(reflect(-v,n),rough);
@@ -101,7 +146,7 @@ void main(){
     color=env*.65+vec3(.05,.08,.1);
   }
   if(layer==3.){color=vec3(0.);alpha*=.21;}
-  gl_FragColor=vec4(display(color)*alpha,alpha);
+  gl_FragColor=vec4(display(color*exposure)*alpha,alpha);
 }`;
 
 const contexts = new WeakMap();
@@ -118,13 +163,22 @@ async function imageFor(E, url) {
   return image;
 }
 
-function upload(E, image, mip = true) {
+function upload(E, image, mip, base) {
   const gl = E.gl;
   const t = E.tex(image, 0, false);
   if (mip) {
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   }
+  // Oblique surfaces (in particular the landing pad) need finer detail
+  // along the short axis of the pixel footprint than a single mip allows.
+  const af = base && gl.getExtension("EXT_texture_filter_anisotropic");
+  if (af)
+    gl.texParameterf(
+      gl.TEXTURE_2D,
+      af.TEXTURE_MAX_ANISOTROPY_EXT,
+      Math.min(4, gl.getParameter(af.MAX_TEXTURE_MAX_ANISOTROPY_EXT)),
+    );
   if (!t || gl.getError() !== gl.NO_ERROR) throw new Error("studio texture upload failed");
   return t;
 }
@@ -222,7 +276,9 @@ async function create(E, name, tile) {
       if (!maps.has(url))
         maps.set(
           url,
-          imageFor(E, url).then((image) => upload(E, image, key !== "studio")),
+          imageFor(E, url).then((image) =>
+            upload(E, image, key !== "studio", key.endsWith("-base")),
+          ),
         );
       return maps.get(url);
     }),
@@ -241,6 +297,10 @@ async function create(E, name, tile) {
   if (!vertices || !indices || gl.getError() !== gl.NO_ERROR)
     throw new Error("studio buffer upload failed");
   const frame = tile && tileFraming(meta, geometry);
+  // Lift the black camera bodies and cables against the page background.
+  const exposure =
+    { any: 1.65, lidar: 1.48, thermal: 1.25, power: 1.22, vib: 1.36, plc: 1.14, tag: 1.14 }[name] ??
+    1;
   const drawModel = (cam, list, options) => {
     const { p, u, a } = program;
     const { parts, verts } = meta;
@@ -274,6 +334,7 @@ async function create(E, name, tile) {
     gl.uniform3fv(u.lamp, window.Place.W?.lamp || [3.83, 4.1, 1.4]);
     gl.uniform1f(u.fade, options.k ?? 1);
     gl.uniform1f(u.scene, +scene);
+    gl.uniform1f(u.exposure, exposure);
     gl.uniform1f(u.eve, options.eve ?? (scene ? E.evening : 0));
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -352,7 +413,7 @@ function drain() {
 
 // One request per assembly per context. Failed upgrades stay on the original kit.
 const loads = new WeakMap();
-export function studioDraw(kit, name, cam, list, options) {
+export function prepareStudio(kit, name, options = {}) {
   let models = loads.get(kit);
   if (!models) loads.set(kit, (models = new Map()));
   if (!models.has(name)) {
@@ -376,9 +437,13 @@ export function studioDraw(kit, name, cam, list, options) {
     if (options.tile) {
       pending.push(load);
       drain();
-    } else load();
+    } else return load();
   }
-  return models.get(name)?.draw(cam, list, options);
+}
+
+export function studioDraw(kit, name, cam, list, options) {
+  prepareStudio(kit, name, options);
+  return loads.get(kit).get(name)?.draw(cam, list, options);
 }
 
 export const studioReady = (kit, name) => !!loads.get(kit)?.get(name);

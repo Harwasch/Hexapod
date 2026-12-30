@@ -1,5 +1,5 @@
 import { it, expect, vi } from "vitest";
-import { studioDraw, studioReady } from "./studio.js";
+import { prepareStudio, studioDraw, studioReady } from "./studio.js";
 
 it("keeps the original draw path without derivatives and does not retry per frame", async () => {
   const gl = { getExtension: vi.fn(() => null) };
@@ -46,5 +46,14 @@ it("doesn't start a queued upgrade after its tile scrolls away", async () => {
   expect(settled).toHaveBeenCalledOnce();
   studioDraw(kit, "air", {}, [], { ...options, near: () => true });
   await Promise.resolve();
+  expect(gl.getExtension).toHaveBeenCalledOnce();
+});
+
+it("releases the poster to the original kit if the studio path is unavailable", async () => {
+  const gl = { getExtension: vi.fn(() => null) };
+  const kit = { E: { gl } };
+  await expect(prepareStudio(kit, "drone")).resolves.toBeUndefined();
+  expect(studioReady(kit, "drone")).toBe(false);
+  expect(studioDraw(kit, "drone", {}, [], {})).toBeFalsy();
   expect(gl.getExtension).toHaveBeenCalledOnce();
 });
