@@ -14,3 +14,23 @@ Each model passes these in order, with a person beside it and guards on. Keys ar
 | `files`     | Record at full quality in flight, bring the file off, match it to the flight log                  | Within one frame                                         |
 | `track`     | Spin scan, then a marked loop for 3 minutes                                                       | Within 20 cm, and it stops when unsure                   |
 | `room`      | One room by itself                                                                                | 90% seen from two angles, no contact, five runs in a row |
+
+## Required evidence for `link-loss`
+
+Repeat independently during climb, translation, protected hover and landing confirmation. Test
+backgrounding with the phone's bounded execution time exhausted, suspension before a send completes,
+forced process death, radio silence, network change and restart. Record the last submitted stick,
+peak drift, time to neutral, time to touchdown and any need for intervention. Test recovery with
+the original aircraft and refusal of a second aircraft. Require a safe autonomous stop and touchdown
+even when the phone never runs again. A running three-second watchdog provides no such guarantee.
+The phone must request bounded background time immediately for Stop and recovery.
+
+The connected socket, checksums, sequence history, service identifier and exclusive local owner
+cannot authenticate a peer or exclude a second controller. A peer able to impersonate the aircraft
+can forge consistent fresh reports, including sustained false touchdown. Verify aircraft identity,
+exclusive control, replay resistance and safe behavior under conflicting valid reports independently
+before crediting this key. Leave the key absent if trust or firmware behavior cannot be established.
+
+For `sticks`, record conservative braking and maximum take-off excursion in addition to full-scale
+speeds. For `land`, distinguish ordinary acceptance, a current confirmation request and a protected
+hover. Verify that obstruction beneath the entire footprint prevents an unattended override.
