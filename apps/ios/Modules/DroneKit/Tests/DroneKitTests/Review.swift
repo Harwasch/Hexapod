@@ -25,6 +25,7 @@ import Testing
   f.telemetry.flight = .flying
   f.telemetry.motorsOn = true
   f.telemetry.height = 1
+  f.pose.body?.position.y = 1
   var last = f.step(1)
   for i in 2...201 { last = f.step(Double(i)) }
   #expect(last.landing)

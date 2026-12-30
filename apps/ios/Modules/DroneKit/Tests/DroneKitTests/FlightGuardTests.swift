@@ -3,6 +3,7 @@ import Testing
 
 struct Corridor: FreeSpace {
   var distance: Double = 10
+  var ceiling: Double? = 10
   func freeTravel(from: SIMD3<Double>, along: SIMD3<Double>, halfExtents: SIMD3<Double>,
     limit: Double) -> Double
   {
@@ -291,4 +292,21 @@ struct Fixture {
     g.budget = value
     #expect(g.step(0).reason == .battery)
   }
+}
+
+@Test func independentCeilingLimitsLaunchAndAscent() {
+  var f = Fixture()
+  f.prime(launch: false)
+  f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero)
+  for y: Double? in [nil, .nan, 1.2] {
+    f.space.ceiling = y
+    #expect(f.step(0, .takeOff).action == .none)
+  }
+  var g = Fixture()
+  g.prime()
+  g.space.ceiling = 0.16
+  g.wish.velocity = SIMD3(0, 1, 0)
+  #expect(g.step(0).sticks.up < 0.05)
+  g.telemetry.height = 1.5
+  #expect(g.step(0.05).sticks == .neutral)
 }

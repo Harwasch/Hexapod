@@ -45,6 +45,7 @@ public struct FlightGuardCore: Sendable {
   private var lockStart: Double?
   private var lockSample: PoseEstimate?
   private var launch: SIMD3<Double>?
+  private var launchHeight = 0.0
   private var start: Double?
   private var airborne = false
   private var unsafeSince: Double?
@@ -125,7 +126,7 @@ public struct FlightGuardCore: Sendable {
     let validFlight = flying || ground || (takingOff && motion && t.flight == .takingOff && t.motorsOn == true)
     guard validFlight, image, fresh(pose.time), pose.time <= pictureAt,
       let battery = t.batteryPercent, (0...100).contains(battery),
-      t.height?.isFinite == true, t.velocity?.valid == true, t.attitude?.valid != false,
+      let altitude = t.height, altitude.isFinite, t.velocity?.valid == true, t.attitude?.valid != false,
       t.gimbalPitch?.isFinite != false,
       pose.usableLock,
       (0...0.3).contains(pose.error), pose.velocity?.valid != false,
@@ -163,14 +164,20 @@ public struct FlightGuardCore: Sendable {
       let d = space.freeTravel(from: position, along: unit, halfExtents: box, limit: limit)
       return d.isFinite && d >= 0 && d <= limit ? d : 0
     }
+    let reportedY = home.y + altitude - (launch == nil ? altitude : launchHeight)
+    let high = max(position.y, reportedY) + box.y
+    let ceiling = space.ceiling ?? -.infinity
+    let agrees = abs(position.y - reportedY) <= 0.1 + min(0.1, 2 * pose.error)
     let limit = launching ? rise : stop(cap)
-    let free = travel(launching ? SIMD3(0, 1, 0) : direction, limit)
-    var blocked = free <= 0 || (launching && free < limit)
+    let requested = launching ? SIMD3(0, 1, 0) : direction
+    let overhead = requested.y > 0 ? (ceiling - high) / requested.y : limit
+    let free = min(travel(requested, limit), overhead)
+    var blocked = !agrees || !ceiling.isFinite || high > ceiling || free <= 0 || (launching && free < limit)
     for actual in [pose.velocity, t.velocity.map { body.rotation.rotate($0) }].compactMap({ $0 }) {
       let v = actual.length
       if v > 0 {
         let distance = stop(v)
-        if travel(actual / v, distance) < distance { blocked = true }
+        if high + distance * max(0, actual.y / v) > ceiling || travel(actual / v, distance) < distance { blocked = true }
       }
     }
     // A frozen or inflated reading must never move the deadline into the future.
@@ -198,6 +205,7 @@ public struct FlightGuardCore: Sendable {
       guard let lockStart, pose.time - lockStart >= 0.2 else { return Decision(reason: .locked) }
       exhaustion = time + available
       start = time
+      launchHeight = altitude
       launch = position
       return Decision(reason: .takingOff, action: .takeOff)
     }
