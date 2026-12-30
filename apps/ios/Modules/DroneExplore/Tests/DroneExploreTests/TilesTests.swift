@@ -1,0 +1,81 @@
+import DroneKit
+import DroneSimulated
+import Foundation
+import Testing
+
+@testable import DroneExplore
+
+@Test func refinementPagingAndCorruption() throws {
+  var t = Tiles()
+  t.capacity = 1
+  let k = Key(-200, 0, 0)
+  for x: Int32 in 0..<4 {
+    for y: Int32 in 0..<4 {
+      for z: Int32 in 0..<4 { t.vote(k + Key(x, y, z), solid: false) }
+    }
+  }
+  let snapshot = t
+  t.vote(k, solid: true)
+  #expect(snapshot[k] == 1 && t[k] < 0)
+  let neighbour = k + Key(1, 0, 0)
+  t.vote(Key(0, 0, 0), solid: false)
+  t.focus(near: .zero)
+  #expect(t[neighbour] == 1)
+  try Data([0]).write(to: #require(t.files.first))
+  #expect(t[neighbour] < 0)
+  for _ in 0..<10 { t.vote(neighbour, solid: false) }
+  #expect(t[neighbour] < 0)
+}
+
+@Test func skyNeverVotesAndIndependentRangesNeedBaseline() {
+  let w = DroneSimulated.SimulatedWorld()
+  let p = SIMD3<Double>(0, 1, 0)
+  var d = DepthView(
+    time: 1, width: 1, height: 1, metres: [0], lens: SimulatedWorld.lens,
+    camera: .init(position: p, rotation: .init(0, 0, 0, 1)), relativeError: 0.02)
+  var s = Survey(volume: Volume(space: w.space, launch: .zero))
+  let k = Key(Point(0, 1, -1))
+  s.observe(d)
+  #expect(s.volume.state(k) == .unknown)
+  for t in 2...6 {
+    d.time = Double(t)
+    d.clearRanges = .init(metres: [12], confidence: [t == 2 ? .nan : 1])
+    s.observe(d)
+  }
+  #expect(s.volume.state(k) == .unknown)
+  d.time = 7
+  d.camera.position.z += 0.4
+  s.observe(d)
+  #expect(s.volume.state(k) == .free)
+  #expect(s.volume.state(Key(Point(0, 1, -7))) == .unknown)
+  #expect(s.volume.speedLimit(at: p, along: Point(0, 0, -1)) < 0.5)
+  d.poles = [.init(-5, 0), .init(5, 0)]
+  d.time = 8
+  s.observe(d)
+  #expect(!s.volume.permitted(p, p, .zero))
+}
+
+@Test func freshLandingRejectsStepSlopeAndOldFrames() {
+  let world = SimulatedWorld()
+  let p = Point(0, 1.26, 0)
+  var s = Survey(volume: Volume(space: world.space, launch: world.launch.position))
+  for frame in world.spinScan().keyframes { s.observe(frame.depth, spin: true) }
+  let box = Point(repeating: 0.32)
+  #expect(s.volume.landingShaft(at: p, halfExtents: box) == .unknown)
+  var d = world.depth(camera: SimulatedWorld.pose(at: p, yaw: 0, pitch: -.pi / 2), time: 1)
+  s.observe(d)
+  guard case .clear(_, let seen) = s.volume.landingShaft(at: p, halfExtents: box) else {
+    Issue.record("flat support refused")
+    return
+  }
+  #expect(seen == 1)
+  let old = d
+  d.time = 2
+  for y in 0..<d.height {
+    for x in 0..<d.width { d.metres[y * d.width + x] -= Float(x) * 0.006 }
+  }
+  s.observe(d)
+  s.observe(old)
+  #expect((s.volume.ground(at: .zero)?.slope ?? 0) > 0.14)
+  #expect(s.volume.landingShaft(at: p, halfExtents: box) != .clear(surfaceHeight: 0, seenAt: 1))
+}
