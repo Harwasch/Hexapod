@@ -88,7 +88,7 @@ button {
     background 0.2s,
     transform 0.2s;
 }
-button:active {
+button:active:where(:not(.date)) {
   transform: scale(0.96);
 }
 button:hover {
@@ -1344,6 +1344,9 @@ dialog h2:focus {
   display: none;
 }
 @media (max-height: 740px) and (max-width: 699px) {
+  .past .date {
+    top: calc(var(--top) + 47px);
+  }
   body:has(.open) :is(.feeds, .leaders) {
     display: none;
   }
@@ -1687,5 +1690,18 @@ aside button:hover {
   }
   .feeds:has(.add:only-child) {
     justify-content: center;
+  }
+}
+.feeds button:focus-visible,
+aside button:focus-visible {
+  outline-offset: -3px;
+}
+.collection {
+  scroll-padding-block: 100px;
+}
+@media (prefers-reduced-motion: reduce) {
+  button:active:where(:not(.date)),
+  .primary:hover {
+    transform: none;
   }
 }

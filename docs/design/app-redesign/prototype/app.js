@@ -491,7 +491,15 @@ canvas.onwheel = (e) => {
   invalidate();
 };
 canvas.onkeydown = (e) => {
+  if (activeCam >= 0) return;
+  if (simMesh && editByKey(e)) return;
   if (!e.key.startsWith("Arrow")) return;
+  e.preventDefault();
+  if (capturing) {
+    pan = clamp(pan + (e.key === "ArrowLeft" ? 0.1 : -0.1), -0.76, 0.76);
+    invalidate();
+    return;
+  }
   moved();
   if (e.key === "ArrowRight") orbit.yaw += 0.16;
   if (e.key === "ArrowLeft") orbit.yaw -= 0.16;
@@ -546,14 +554,41 @@ const scanButton = () => button("scan", "Scan", "scan", "primary scan");
 const dot = '<i class="dot"></i>';
 const closeButton = () => button("Close", "", "close", "round");
 const backButton = () => button("Back", "", "back", "glass round");
+let keyboard = false,
+  sheetOpener;
+document.addEventListener(
+  "keydown",
+  () => {
+    keyboard = true;
+  },
+  true,
+);
+document.addEventListener(
+  "pointerdown",
+  () => {
+    keyboard = false;
+  },
+  true,
+);
+function focusForKeys(selector) {
+  if (keyboard) $(selector)?.focus({ preventScroll: true });
+}
 function sheet(title, content) {
+  const prior = document.activeElement.dataset.act;
+  if (!dialog.open) sheetOpener = prior;
   dialog.classList.toggle("place-menu", title === escapeText(current.name) && !gallery);
   dialog.setAttribute("aria-label", title);
   dialog.scrollTop = 0;
   dialog.innerHTML = `<header><h2 tabindex="-1" autofocus>${title}</h2>${closeButton()}</header>${content}`;
   if (!dialog.open) dialog.showModal();
+  if (keyboard) {
+    const same = prior && dialog.querySelector('[data-act="' + prior + '"]');
+    (same || dialog.querySelector("input,button")).focus();
+  }
 }
 dialog.addEventListener("close", () => {
+  if (!dialog.open && sheetOpener && document.activeElement === document.body)
+    focusForKeys('[data-act="' + sheetOpener + '"]:not([hidden])');
   if (["#menu", "#qr"].includes(location.hash)) setHash(gallery ? "places" : "place");
 });
 dialog.onclick = (e) => {
@@ -936,7 +971,6 @@ function updateTime() {
         return '<span data-tick="' + at + '" style="left:' + at * 100 + '%">' + label + "</span>";
       })
       .join("");
-    if (expanded) for (let i = 0; i < 3; i++) getModel(datedKey(i));
   }
   for (const label of $(".hours").children) {
     const target = Number(label.dataset.tick);
@@ -963,9 +997,14 @@ function updateTime() {
 function wireTime() {
   const track = $(".track");
   let start, dragging, tappedEnd;
+  function preload() {
+    getModel(current.model);
+    for (let i = 0; i < 3; i++) getModel(datedKey(i));
+  }
+  if (expanded) preload();
   function open() {
     if (simulation) restorePlace();
-    if (!expanded) for (let i = 0; i < 3; i++) getModel(datedKey(i));
+    if (!expanded) preload();
     expanded = true;
   }
   function seek(x) {
@@ -1122,6 +1161,7 @@ function act(a) {
     setHash("place");
   }
   if (a === "centre") {
+    focusForKeys("#world");
     changed = false;
     orbit = { ...natural };
     $(".centre").hidden = true;
@@ -1143,12 +1183,16 @@ document.addEventListener("pointerdown", (e) => {
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !dialog.open) {
-    if (simulation) exitSimulation();
-    else if (capturing) cancelScan();
+    if (simulation && selected) cancelDrag();
+    else if (simulation) {
+      exitSimulation();
+      focusForKeys("[data-act=simulate]");
+    } else if (capturing) cancelScan();
     else if (activeCam >= 0) openCamera(-1);
     else if (expanded) {
       expanded = false;
       updateTime();
+      focusForKeys(".track");
     }
   }
 });
@@ -1228,7 +1272,7 @@ function showPlaces() {
     };
     el.onpointerup = el.onpointercancel = () => clearTimeout(hold);
     el.onpointermove = (e) => {
-      if (e.pointerType === "touch") return;
+      if (motion.matches || e.pointerType === "touch") return;
       const r = el.getBoundingClientRect();
       p.view.yaw = natural.yaw + ((e.x - r.left) / r.width - 0.5) * 0.76;
       invalidate();
@@ -1303,6 +1347,7 @@ async function enterPlace(i) {
   canvas.setAttribute("aria-label", p.name);
   setHash("place");
   place();
+  focusForKeys("[data-act=Back]");
   transition = { from, to: { box: stage(), view: orbit }, start: performance.now(), mesh };
   invalidate();
 }
@@ -1312,6 +1357,7 @@ function leavePlace() {
     i = places.indexOf(current);
   setHash("places");
   showPlaces();
+  focusForKeys('[data-act="pick-' + i + '"]');
   if (i >= 0 && room) transition = { from, to: cardPose(i), mesh: room, start: performance.now() };
 }
 function route() {
@@ -1398,6 +1444,8 @@ function startScan() {
   main.innerHTML = `<header class="scan-head">${button("cancel-scan", "", "close", "round glass")}${button("choose", escapeText(current.name), "down", "glass choice")}<span class="sim-label">Simulated</span></header>
  <div class="mini"><canvas width="360" height="300"></canvas></div>
  <div class="recorder"><time>00:00</time><button class="record" data-act="record"><span>Record</span></button></div>`;
+  canvas.tabIndex = 0;
+  focusForKeys("[data-act=cancel-scan]");
   refreshModel();
   invalidate();
 }
@@ -1413,6 +1461,8 @@ function cancelScan() {
     setHash("place");
     place();
   }
+  if (keyboard)
+    [...document.querySelectorAll("[data-act=scan]")].find((el) => el.offsetWidth)?.focus();
 }
 function panScan(e) {
   const last = fingers.get(e.pointerId);
@@ -1551,6 +1601,7 @@ let simulation = false,
 let edits = [],
   robot;
 function resetSimulation() {
+  canvas.removeAttribute("aria-description");
   hovered = null;
   canvas.style.cursor = "";
   if (simMesh) {
@@ -1637,11 +1688,17 @@ async function simulate() {
     `<div class="sim-actions glass" ${usable ? "hidden" : ""}>${usable ? button("undo", "Undo", "undo") + button("save", "Save", "", "primary") : button("build-model", "Build model", "", "primary")}</div>`,
   );
   if (!usable) {
+    focusForKeys("[data-act=build-model]");
     document.body.classList.add("no-model");
     invalidate();
     return;
   }
   simMesh = mesh;
+  canvas.setAttribute(
+    "aria-description",
+    "Space cycles objects. Enter lifts or drops. Arrow keys move the lifted object. Escape cancels.",
+  );
+  focusForKeys("#world");
   if (!robot) robot = robotModel();
   const attr = mesh.geometry.attributes.position;
   mesh.userData.original ??= attr.array.slice();
@@ -1730,6 +1787,7 @@ canvas.onpointerleave = () => {
 function pickItem(e) {
   const at = floorAt(e);
   if (!at) return;
+  if (drag?.keyboard) cancelDrag();
   const name = itemAt(true);
   hovered = null;
   if (!name || name === "floor") {
@@ -1748,6 +1806,46 @@ function selectGroup(name) {
   selection.position.set(selected.center.x, selected.center.y, 0.025);
   highlight();
 }
+// Keyboard edits go through the same bounds and undo stack as a drag.
+function editByKey(e) {
+  if (![" ", "Enter"].includes(e.key) && !(drag?.keyboard && e.key.startsWith("Arrow")))
+    return false;
+  e.preventDefault();
+  if (e.key === " " || (e.key === "Enter" && !drag?.keyboard)) {
+    const names = [
+      ...new Set(
+        simMesh.userData.parts
+          .filter(
+            (p) => p.count && !["floor", "rug", "shell", "pane", "art", "door"].includes(p.name),
+          )
+          .map((p) => groups[p.name] || p.name),
+      ),
+    ];
+    if (!names.length) return true;
+    const next = names[(names.indexOf(selected?.name) + 1) % names.length];
+    cancelDrag();
+    hovered = null;
+    selectGroup(next);
+    drag = { keyboard: true, start: {}, offset: new T.Vector3() };
+  } else if (e.key === "Enter") {
+    finishDrag();
+    selected = null;
+    highlight();
+  } else {
+    const dx = Number(e.key === "ArrowRight") - Number(e.key === "ArrowLeft");
+    const dy = Number(e.key === "ArrowUp") - Number(e.key === "ArrowDown");
+    const step = new T.Vector3(dx, dy, 0).applyAxisAngle(camera.up, orbit.yaw).multiplyScalar(0.15);
+    translateItem(drag.offset.add(step));
+  }
+  return true;
+}
+canvas.onblur = () => {
+  if (drag?.keyboard) {
+    finishDrag();
+    selected = null;
+    highlight();
+  }
+};
 function objectGroup(name) {
   const geo = simMesh.geometry;
   const indices = new Set();
@@ -1824,6 +1922,7 @@ function undoMove() {
   attr.array.set(edits.pop());
   attr.needsUpdate = true;
   $(".sim-actions").hidden = !edits.length;
+  if (!edits.length) focusForKeys("#world");
   selected = null;
   highlight();
 }
@@ -1832,6 +1931,7 @@ function saveSim() {
   selected = null;
   highlight();
   exitSimulation();
+  focusForKeys("[data-act=simulate]");
   toast("Saved");
 }
 
@@ -2109,7 +2209,7 @@ function menuAction(a) {
       form("Report", "Send", "report");
       break;
     case "privacy":
-      sheet("Privacy", "<p>Made-up data</p>");
+      sheet("Privacy", "<p>Teloverse</p>");
       break;
     case "terms":
       sheet("Terms", "<p>Teloverse</p>");
