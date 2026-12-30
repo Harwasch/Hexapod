@@ -21,11 +21,12 @@ import logging
 import re
 import uuid
 from collections import Counter
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
+from typing import NamedTuple
 
 from botocore.exceptions import ClientError
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.models import Artifact, BundleSegment, Capture, CaptureFile, Job, JobStep
@@ -186,15 +187,51 @@ def _drop_uploads(
     db.execute(delete(BundleSegment).where(BundleSegment.bundle_id.in_(bundles)))
 
 
+class Trace(NamedTuple):
+    """A place that holds a scan's evidence, and the sensor its elements are named after."""
+
+    scene_id: uuid.UUID
+    sensor_id: uuid.UUID
+
+
+def _moves(scan: SceneScan) -> ColumnElement[bool]:
+    """The events that say this scan left a place or came to one."""
+    return and_(
+        SceneEvent.kind.in_(("departed", "arrived")),
+        SceneEvent.payload["scan"]["id"].astext == str(scan.id),
+    )
+
+
+def traces(db: Session, scan: SceneScan) -> list[Trace]:
+    """Where a scan is, then everywhere it was moved from. A move gives it a new sensor and
+    leaves its old versions in the first place's history (api/v1/places.py `transfer`)."""
+    found = [Trace(scan.scene_id, scan.sensor_id)] if scan.sensor_id else []
+    departed = select(SceneEvent.scene_id, SceneEvent.payload["scan"]["sensorId"].astext).where(
+        _moves(scan), SceneEvent.kind == "departed"
+    )
+    for place, sensor in db.execute(departed.order_by(SceneEvent.time)).tuples():
+        if sensor and (trace := Trace(place, uuid.UUID(sensor))) not in found:
+            found.append(trace)
+    return found
+
+
+def forget_moves(db: Session, scan: SceneScan) -> None:
+    """The places' timelines keep that something came and went, not which scan it was."""
+    for event in db.scalars(select(SceneEvent).where(_moves(scan))):
+        event.payload = {k: v for k, v in event.payload.items() if k not in ("scan", "copied")}
+
+
 def scan_copies(
     db: Session,
     scan: SceneScan,
     versions: Collection[int],
     stores: Sequence[ObjectStorage],
+    at: Trace | None = None,
 ) -> set[str]:
     """Keys holding a scan's photos and models in a place that stays: its previews, and what
-    was copied out for the modeling agent. Judge runs lose their pairs of this scan."""
-    place = scan.scene_id
+    was copied out for the modeling agent. Judge runs lose their pairs of this scan. `at`:
+    a place it was moved from, instead of the one it is in."""
+    place, sensor = at or (scan.scene_id, scan.sensor_id)
     keys = {
         key
         for key in db.scalars(
@@ -204,14 +241,8 @@ def scan_copies(
         )
         if key
     }
-    # A move creates a new sensor. Its old place can still hold pictures
-    # from the same scan under the previous, globally unique sensor ID.
-    departed = select(SceneEvent.payload["scan"]["sensorId"].astext).where(
-        SceneEvent.kind == "departed", SceneEvent.payload["scan"]["id"].astext == str(scan.id)
-    )
-    sensors = {uuid.UUID(sid) for sid in db.scalars(departed) if sid}
-    if scan.sensor_id:
-        sensors.add(scan.sensor_id)
+    # Its old place can still hold pictures drawn from it under its previous sensor.
+    sensors = {trace.sensor_id for trace in traces(db, scan)}
     if sensors:
         affected = select(DrawView).where(DrawView.source_sensor_ids.overlap(sorted(sensors)))
         for row in db.scalars(affected.with_for_update()):
@@ -232,7 +263,7 @@ def scan_copies(
         )
     ):
         pairs = entry.data.get("renders", [])
-        ours = [row for row in pairs if row["ref"].startswith(f"kf:{scan.sensor_id}:")]
+        ours = [row for row in pairs if row["ref"].startswith(f"kf:{sensor}:")]
         if ours:
             keys.update(row[side] for row in ours for side in ("photo", "render"))
             # An error map is drawn over all of a run's photos.
@@ -280,9 +311,11 @@ def purge_places(
     places: Sequence[Scene],
     stores: Sequence[ObjectStorage],
     now: datetime | None = None,
+    copies: Mapping[uuid.UUID, Collection[str]] | None = None,
 ) -> list[DeletionReceipt]:
     """Delete every file of these places and their uploads, delete the upload rows, and
-    write one receipt per place. The caller deletes the place rows and commits."""
+    write one receipt per place. `copies`: by place, the files its scans left under places
+    they were moved from. The caller deletes the place rows and commits."""
     now = now or utcnow()
     receipts = []
     for place in places:
@@ -290,6 +323,7 @@ def purge_places(
         scan_ids = [scan.id for scan in scans]
         captures = place_captures(db, place.id, scans)
         keys, prefixes = object_keys(db, captures, scan_ids)
+        keys.update((copies or {}).get(place.id, ()))
         prefixes.update((f"places/{place.id}/", f"scenes/{place.id}/"))
         counts: Counter[str] = Counter(uploads=len(captures))
         for store in stores:
