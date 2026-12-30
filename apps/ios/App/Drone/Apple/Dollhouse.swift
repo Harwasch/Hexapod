@@ -121,7 +121,8 @@
           SIMD4(Float(c.size.width), Float(c.size.height), Float(c.sampleScale), Float(offset)),
           SIMD4(Float(cos(c.yaw)), Float(sin(c.yaw)), Float(cos(c.tilt)), Float(sin(c.tilt))),
           SIMD4(Float(centre.x), Float(centre.y), Float(centre.z), Float(contentScaleFactor)),
-          SIMD4(Float(c.fraction), c.eye == nil ? 0 : 1, Float(c.size.width * (c.anchor.x - 0.5)), 0),
+          SIMD4(
+            Float(c.fraction), c.eye == nil ? 0 : 1, Float(c.size.width * (c.anchor.x - 0.5)), 0),
         ]
         render.setRenderPipelineState(state)
         render.setDepthStencilState(depth)
