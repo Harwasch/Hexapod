@@ -16,7 +16,7 @@ struct Noise: Sendable {
 
 public struct SimBox: Sendable, Equatable {
   public enum Finish: Sendable {
-    case plaster, blank, oak, textile, glass, brass, enamel, art, turf, stone, light
+    case wire, plaster, blank, oak, textile, glass, brass, enamel, art, turf, stone, light
   }
   public let low, high: SIMD3<Double>
   public let finish: Finish
@@ -67,14 +67,18 @@ public struct SimulatedWorld: Sendable {
   public static let profile = DroneProfile(
     model: "Simulated", simulated: true,
     halfExtents: .init(0.14, 0.06, 0.14), lens: lens, gimbalRange: -1.48...1.05,
-    fullStick: .init(right: 1, up: 0.8, forward: 1, turn: 1), flightSeconds: 720)
+    fullStick: .init(right: 1, up: 0.8, forward: 1, turn: 1, braking: 1.2, takeOffExcursion: 1.32),
+    flightSeconds: 720)
   public let home: Int
   public let seed: UInt64
-  public let launch = Pose(position: .init(0, 0.06, 0), rotation: .init(0, 0, 0, 1))
+  public internal(set) var slope = 0.0
+  public internal(set) var wind = SIMD3<Double>.zero
+  public internal(set) var launch = Pose(position: .init(0, 0.06, 0), rotation: .init(0, 0, 0, 1))
   public let space: ScanSpace
   public let doorway: SIMD3<Double>?
-  public private(set) var boxes: [SimBox]
+  public internal(set) var boxes: [SimBox]
   private var door: SimBox?
+  var vehicle: SimBox?
   private var person: SimBox?
 
   public init(home: Int = 0, seed: UInt64 = 1) {
@@ -184,9 +188,20 @@ public struct SimulatedWorld: Sendable {
     boxes.append(shape)
   }
 
+  mutating func moveVehicle(to p: V?) {
+    if let vehicle { boxes.removeAll { $0 == vehicle } }
+    vehicle = nil
+    if let p {
+      let shape = SimBox(p - V(0.4, 0, 0.3), p + V(0.4, 0.42, 0.3), .enamel, 0xff9821)
+      boxes.append(shape)
+      vehicle = shape
+    }
+  }
+
   public func clearance(at p: SIMD3<Double>, halfExtents h: SIMD3<Double>) -> Double {
     guard (p * p).sum().isFinite, (h * h).sum().isFinite, h.min() >= 0 else { return 0 }
-    return boxes.reduce(Double.infinity) { min($0, $1.distance(from: p, halfExtents: h)) }
+    let gap = max(0, p.y - h.y - groundHeight(x: p.x) - abs(slope) * h.x)
+    return boxes.dropFirst().reduce(gap) { min($0, $1.distance(from: p, halfExtents: h)) }
   }
 
   /// Positive yaw turns clockwise. Positive pitch looks up.
