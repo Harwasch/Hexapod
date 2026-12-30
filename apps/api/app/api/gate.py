@@ -898,6 +898,8 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
         return
     params = dict(request.path_params)
     if any(slot in params for slot in _SLOTS):
+        if settings.organizations and caller.founder:
+            audit.context(lazy(), request)
         _check_owners(
             lazy(), caller, params, method, path, allow_support=not (owner_only or placement)
         )
@@ -959,6 +961,7 @@ def _check_owners(
         grant = _grant(db, place, owner) if place is not None else None
         if grant is None:
             raise NotFoundError(slot.removesuffix("_id"), value)
+        audit.record(db, owner, "support.visit", place)
         caller.granted[place] = grant  # type: ignore[index]
         db.add(
             AccessLog(

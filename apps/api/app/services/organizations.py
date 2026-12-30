@@ -20,6 +20,20 @@ def add_owner(db: Session, account: Account, person: Person) -> None:
     audit.record(db, account.id, "membership.joined", person.id, role="owner", person=person.id)
 
 
+def new_home(db: Session, person: Person) -> None:
+    """A departing principal keeps their identity, never the old organization's rows."""
+    home = Account(
+        principal_id=person.principal_id,
+        email=person.email,
+        age_confirmed_at=person.age_confirmed_at,
+        age_minimum=person.age_minimum,
+    )
+    db.add(home)
+    db.flush()
+    add_owner(db, home, person)
+    audit.record(db, home.id, "organization.created", home.id)
+
+
 def resolve(
     db: Session,
     settings: Settings,
@@ -55,7 +69,7 @@ def resolve(
             db.flush()
         person = Person(
             principal_id=principal,
-            email=email or home.email,
+            email=email or (home.email if home.principal_id == principal else None),
             created_at=home.created_at,
             deleted_at=home.deleted_at,
             age_confirmed_at=home.age_confirmed_at,
@@ -102,6 +116,7 @@ def resolve(
         and (configured or org.principal_id == principal)
     ):
         person.age_confirmed_at = utcnow()
+        audit.record(db, org.id, "person.age", person.id, person=person.id)
     db.commit()
     return person, org, role, email
 

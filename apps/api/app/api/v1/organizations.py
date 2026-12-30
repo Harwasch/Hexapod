@@ -167,12 +167,17 @@ def change(
         )
     ):
         raise ConflictError("Keep at least one Owner.")
-    person = db.get_one(Person, person_id)
+    person = db.get_one(Person, person_id, with_for_update=True)
     if role:
         row.role = role
         audit.record(db, org.id, "membership.role", person_id, role=role)
     else:
         db.delete(row)
+        # Disconnect the legacy sign-in mapping too, including during a rollback.
+        if org.principal_id == person.principal_id:
+            org.principal_id = org.email = None
+            db.flush()
+            teams.new_home(db, person)
         audit.record(db, org.id, "membership.removed", person_id)
         # Pending invitations and direct shares cannot silently undo removal.
         if person.email:

@@ -514,3 +514,111 @@ def test_every_operation_by_role_and_place(
                     actual = False
                 assert actual == allowed, (method, path, role, tenant_id)
     assert walked == 489 * 4 * 3
+
+
+def test_switch_defaults_and_console(caplog: pytest.LogCaptureFixture) -> None:
+    from app.services.invite_mail import ConsoleSender
+
+    settings = Settings(_env_file=None)
+    assert settings.billing == "off"
+    assert not any(
+        (
+            settings.organizations,
+            settings.auth_self_hosted,
+            settings.data_export,
+            settings.staff_login,
+            settings.sso,
+            settings.scim,
+            settings.legal_live,
+        )
+    )
+    secret = uuid4().hex
+    with caplog.at_level("INFO"):
+        ConsoleSender().send("a@example.com", secret)
+    assert caplog.records and secret not in caplog.text and "a@example.com" not in caplog.text
+
+
+def test_link_race_and_suspension(api: TestClient, db: Session, engine: Engine) -> None:
+    h = team(api, login(api, "a"))
+    org = db.get_one(Account, UUID(h["X-Organization"]))
+    scene = Scene(owner_id=org.id, name="Test")
+    db.add(scene)
+    db.commit()
+    path = V + f"/places/{scene.id}/links"
+
+    def create() -> str:
+        r = api.post(
+            path, headers=h, json={"expiresAt": (utcnow() + timedelta(days=1)).isoformat()}
+        )
+        return str(r.json()["token"])
+
+    secret = create()
+
+    def open_once() -> Response:
+        return api.post(V + "/shares/open", json={"token": secret})
+
+    assert parallel(engine, open_once, open_once) == [200, 404]
+    secret = create()
+    view = bearer(open_once().json()["bearer"])
+    org.suspended_at = utcnow()
+    db.commit()
+    assert api.get(V + f"/scenes/{scene.id}", headers=view).status_code == 401
+    assert api.post(path, headers=h, json={"expiresAt": utcnow().isoformat()}).status_code == 403
+
+
+def test_support_visits_and_bulk_revocations(api: TestClient, db: Session) -> None:
+    h = login(api, "owner")
+    owner = UUID(profile(api, h)["organization"]["id"])
+    place = Scene(owner_id=owner, name="Desk")
+    db.add(place)
+    db.commit()
+    path = V + f"/places/{place.id}"
+    assert api.post(
+        path + "/keys", headers=h, json={"label": "test", "scopes": ["place:read"]}
+    ).is_success
+    assert api.post(path + "/support", headers=h, json={"reason": "test"}).is_success
+    operator = bearer(api.app.state.settings.api_write_token)  # type: ignore[attr-defined]
+    assert api.get(V + f"/scenes/{place.id}", headers=operator).is_success
+    assert api.delete(V + "/me", headers=h).status_code == 202
+    assert api.get(V + "/me", headers=h).status_code == 401
+    assert {
+        "support.visit",
+        "support.revoked",
+        "key.revoked",
+        "person.deleted",
+        "account.deleted",
+    } <= set(db.scalars(select(AuditEvent.action).where(AuditEvent.account_id == owner)))
+
+
+def test_transfer_does_not_strand_original_person(api: TestClient, sent: list[str]) -> None:
+    a = login(api, "a")
+    b = login(api, "b")
+    original = profile(api, a)
+    issue(api, a, "b", "owner")
+    assert accept(api, b, sent[-1]).is_success
+    assert api.delete(V + "/memberships/" + original["id"], headers=b).is_success
+    assert profile(api, a)["organization"]["id"] != original["organization"]["id"]
+    assert (
+        api.get(
+            V + "/me", headers=a | {"X-Organization": original["organization"]["id"]}
+        ).status_code
+        == 404
+    )
+
+
+def test_founder_link_and_replacement(api: TestClient, db: Session) -> None:
+    from app.models.account import FOUNDER_ACCOUNT_ID
+
+    a = login(api, "a")
+    b = login(api, "b")
+    value = {"operatorToken": api.app.state.settings.api_write_token}  # type: ignore[attr-defined]
+    for h in (a, b):
+        assert api.post(V + "/me/founder", headers=h, json=value).json()["founder"]
+        assert api.get(V + "/me", headers=h).json()["founder"]
+    assert not api.get(V + "/me", headers=a).json()["founder"]
+    assert api.delete(V + "/me", headers=b).status_code == 403
+    # The standard database fixture preserves the founder tenant.
+    from sqlalchemy import delete
+
+    db.execute(delete(Membership).where(Membership.account_id == FOUNDER_ACCOUNT_ID))
+    db.commit()

@@ -7,7 +7,7 @@ from fastapi import Request
 from sqlalchemy.orm import Session
 
 from app.models.account import AuditEvent
-from app.services.ratelimit import client_key
+from app.services.ratelimit import client_address
 
 
 def context(db: Session, request: Request) -> None:
@@ -18,7 +18,7 @@ def context(db: Session, request: Request) -> None:
     person = getattr(caller, "person_id", None)
     key = getattr(caller, "place_key", None)
     try:
-        ip = str(ip_address(client_key(request, settings).split("/")[0]))
+        ip = str(ip_address(client_address(request, settings)))
     except ValueError:
         ip = None
     # Never copy arbitrary header text into the activity stream or a spreadsheet.

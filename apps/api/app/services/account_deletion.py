@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from app.models.account import FOUNDER_ACCOUNT_ID, Account, PlaceKey, SupportGrant
 from app.models.base import utcnow
 from app.models.scene import Scene
-from app.services import place_retention
+from app.services import audit, place_retention
 from app.services.errors import ForbiddenError
 
 
@@ -36,14 +36,16 @@ def request(db: Session, account_id: uuid.UUID, now: datetime | None = None) -> 
         .with_for_update()
     ):
         place_retention.delete_place(db, place, now)
-    db.execute(
-        update(PlaceKey)
-        .where(PlaceKey.owner_id == account_id, PlaceKey.revoked_at.is_(None))
-        .values(revoked_at=now)
-    )
-    db.execute(
-        update(SupportGrant)
-        .where(SupportGrant.owner_id == account_id, SupportGrant.revoked_at.is_(None))
-        .values(revoked_at=now)
-    )
+    audit.record(db, account_id, "account.deleted", account_id)
+    for model, action in ((PlaceKey, "key.revoked"), (SupportGrant, "support.revoked")):
+        stmt = (
+            update(model)
+            .where(model.owner_id == account_id, model.revoked_at.is_(None))
+            .values(revoked_at=now)
+        )
+        if "audit" in db.info:
+            for key in db.scalars(stmt.returning(model.id)):
+                audit.record(db, account_id, action, key)
+        else:
+            db.execute(stmt)
     return now + place_retention.RETENTION

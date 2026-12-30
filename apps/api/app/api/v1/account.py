@@ -163,14 +163,10 @@ def link_founder(value: FounderLink, db: DbSession, settings: SettingsDep, calle
             if old:
                 db.delete(old)
                 audit.record(db, founder.id, "membership.removed", previous.id)
-            replacement = Account(principal_id=None, email=previous.email)
-            db.add(replacement)
-            db.flush()
-            organizations.add_owner(db, replacement, previous)
         customer_auth.link_founder(db, org.id)
-        if previous:
+        if previous and previous.id != person.id:
             db.flush()
-            replacement.principal_id = previous.principal_id
+            organizations.new_home(db, previous)
         person.age_confirmed_at = utcnow()
         organizations.add_owner(db, founder, person)
         audit.record(db, founder.id, "founder.linked", person.id)
