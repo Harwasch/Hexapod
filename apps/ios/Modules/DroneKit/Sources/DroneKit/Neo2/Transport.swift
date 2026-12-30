@@ -38,8 +38,8 @@ final class SendGate: @unchecked Sendable {
   func revoke(stop: Bool) {
     lock.withLock { motion &+= 1; stopped = stopped || stop }
   }
-  func ticket(until deadline: Double, moving: Bool = false) -> Neo2Submission {
-    lock.withLock { Neo2Submission(self, epoch, moving ? motion : nil, deadline) }
+  func ticket(until deadline: Double, moving: Bool = false, permit: LandingPermit? = nil) -> Neo2Submission {
+    lock.withLock { Neo2Submission(self, epoch, moving ? motion : nil, deadline, permit) }
   }
 }
 
@@ -49,8 +49,12 @@ public final class Neo2Submission: @unchecked Sendable {
   private let motion: UInt64?
   private let deadline: Double
   private var consumed = false
+  private let permit: LandingPermit?
 
-  fileprivate init(_ gate: SendGate, _ epoch: UInt64, _ motion: UInt64?, _ deadline: Double) {
+  fileprivate init(_ gate: SendGate, _ epoch: UInt64, _ motion: UInt64?, _ deadline: Double,
+    _ permit: LandingPermit?)
+  {
+    self.permit = permit
     self.gate = gate
     self.epoch = epoch
     self.motion = motion
@@ -64,7 +68,7 @@ public final class Neo2Submission: @unchecked Sendable {
         motion == nil || (!gate.stopped && gate.motion == motion),
         ProcessInfo.processInfo.systemUptime < deadline else { throw DroneFailure.timedOut }
       consumed = true
-      try enqueue()
+      if let permit { try permit.use(enqueue) } else { try enqueue() }
     }
   }
 
