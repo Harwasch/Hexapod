@@ -48,7 +48,7 @@ public struct FlightGuardCore: Sendable {
   private var start: Double?
   private var airborne = false
   private var unsafeSince: Double?
-  private var blockedSince: Double?
+  private var exhaustion = Double.infinity
   private var landing: Reason?
   private var lastLand = -Double.infinity
   private var stalledSince: Double?
@@ -64,7 +64,7 @@ public struct FlightGuardCore: Sendable {
   /// telemetry. Supply the planner's conservative route time, including detours, when available.
   public mutating func step(now: Double, wish: FlightWish, pose: PoseEstimate,
     telemetry t: Telemetry, pictureAt: Double, space: any FreeSpace, appAt: Double,
-    command: OperatorCommand = .none, returnSeconds: Double = 0) -> Decision
+    command: OperatorCommand = .none, returnSeconds: Double? = nil, returnBudget: ReturnBudget = .noKnownWayHome) -> Decision
   {
     let clockOK = now.isFinite && now >= 0 && now >= lastTime
     let time = clockOK ? now : max(0, lastTime)
@@ -131,7 +131,7 @@ public struct FlightGuardCore: Sendable {
       (0...0.3).contains(pose.error), pose.velocity?.valid != false,
       let body = pose.body, body.position.valid, body.rotation.unitRotation,
       plausible(pose, body.position), wish.velocity.valid, wish.turn.isFinite,
-      wish.gimbalPitch?.isFinite != false, returnSeconds.isFinite, returnSeconds >= 0,
+      wish.gimbalPitch?.isFinite != false,
       let full = profile.fullStick, let brake = full.braking, let rise = full.takeOffExcursion
     else {
       unsafeSince = unsafeSince ?? time
@@ -173,20 +173,17 @@ public struct FlightGuardCore: Sendable {
         if travel(actual / v, distance) < distance { blocked = true }
       }
     }
-    if blocked && wish.phase != .land && wish.phase != .done {
-      blockedSince = blockedSince ?? time
-      if !down && time - (blockedSince ?? time) >= 2 && battery <= 20 {
-        landing = .battery
-        return descend(time, t, down: false, canPush: false)
-      }
-      return Decision(reason: .blocked)
-    }
-    blockedSince = nil
-
-    let seconds = profile.flightSeconds * (battery / 100)
+    // A frozen or inflated reading must never move the deadline into the future.
+    let available = profile.flightSeconds * (battery / 100)
+    if start != nil { exhaustion = min(exhaustion, time + available) }
+    let seconds = min(available, exhaustion - time)
     let reserve = max(15, profile.flightSeconds * 0.2)
     let returnSpeed = min(cap, full.right, full.up, full.forward) * pose.confidence
-    let budget = max(returnSeconds, (home - position).length / returnSpeed)
+    let route = returnSeconds.map(ReturnBudget.seconds) ?? returnBudget
+    var budget = Double.infinity
+    if case .seconds(let cost) = route, cost.isFinite, cost >= 0 {
+      budget = max(cost, (home - position).length / returnSpeed)
+    }
     if seconds <= reserve || seconds <= reserve + budget {
       if down { return Decision(reason: .battery) }
       landing = .battery
@@ -196,8 +193,10 @@ public struct FlightGuardCore: Sendable {
       landing = .explorer
       return descend(time, t, down: down, canPush: false)
     }
+    if blocked { return Decision(reason: .blocked) }
     if launching {
       guard let lockStart, pose.time - lockStart >= 0.2 else { return Decision(reason: .locked) }
+      exhaustion = time + available
       start = time
       launch = position
       return Decision(reason: .takingOff, action: .takeOff)
@@ -318,7 +317,7 @@ public actor FlightGuard {
   private var pictureAt = -Double.infinity
   private var appAt = -Double.infinity
   private var space: any FreeSpace = Closed()
-  private var returnSeconds = 0.0
+  private var returnBudget = ReturnBudget.noKnownWayHome
   private var running = false
   private var lastPitch: Double?
   public private(set) var decision: FlightGuardCore.Decision?
@@ -354,13 +353,13 @@ public actor FlightGuard {
   }
 
   public func update(wish: FlightWish, pose: PoseEstimate, pictureAt: Double, space: any FreeSpace,
-    returnSeconds: Double = 0)
+    returnSeconds: Double? = nil, returnBudget: ReturnBudget = .noKnownWayHome)
   {
     self.wish = wish
     self.pose = pose
     self.pictureAt = pictureAt
     self.space = space
-    self.returnSeconds = returnSeconds
+    self.returnBudget = returnSeconds.map(ReturnBudget.seconds) ?? returnBudget
     appAt = ProcessInfo.processInfo.systemUptime
     if !running && telemetry.flight == .grounded && decision?.landed != true {
       _ = decide(.none)
@@ -406,7 +405,7 @@ public actor FlightGuard {
   private func decide(_ command: FlightGuardCore.OperatorCommand) -> FlightGuardCore.Decision {
     let value = core.step(now: ProcessInfo.processInfo.systemUptime, wish: wish, pose: pose,
       telemetry: telemetry, pictureAt: pictureAt, space: space, appAt: appAt, command: command,
-      returnSeconds: returnSeconds)
+      returnBudget: returnBudget)
     decision = value
     return value
   }

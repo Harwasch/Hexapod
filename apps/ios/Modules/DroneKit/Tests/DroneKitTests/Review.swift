@@ -103,6 +103,8 @@ import Testing
 }
 @Test func reviewRouteTime() {
   var f = Fixture()
+  f.prime()
+  f.budget = nil // Omitted phone route is explicitly noKnownWayHome.
   f.telemetry.batteryPercent = 30
   var g = f
   g.budget = 35

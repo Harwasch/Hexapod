@@ -22,7 +22,7 @@ struct Fixture {
     body: Pose(position: .zero, rotation: SIMD4(0, 0, 0, 1)), error: 0.01, confidence: 1)
   var wish = FlightWish(phase: .explore, velocity: SIMD3(0, 0, -5))
   var space = Corridor()
-  var budget = 0.0
+  var budget: Double? = 0
   var offset = 0.0
 
   // Relative test clock starts after the stationary lock and explicit operator launch.
@@ -133,7 +133,7 @@ struct Fixture {
   #expect(f.step(4).reason == .blocked)
   f.space.distance = 0
   f.telemetry.batteryPercent = 15
-  #expect(f.step(5).reason == .blocked)
+  #expect(f.step(5).reason == .battery)
   f.space.distance = 10
   f.telemetry.batteryPercent = 40
   f.budget = 45
@@ -277,4 +277,18 @@ struct Fixture {
   f.pose.confidence = 1
   #expect(f.step(0.3, .takeOff).action == .none)
   #expect(f.step(0.55, .takeOff).action == .takeOff)
+}
+
+@Test func routeCostAndElapsedTimeCanOnlyShortenEndurance() {
+  var f = Fixture()
+  f.prime()
+  #expect(!f.step(0).landing)
+  f.telemetry.batteryPercent = 100
+  #expect(f.step(140).reason == .battery)
+  for value: Double? in [nil, .nan, -1, .infinity, 145] {
+    var g = Fixture()
+    g.prime()
+    g.budget = value
+    #expect(g.step(0).reason == .battery)
+  }
 }

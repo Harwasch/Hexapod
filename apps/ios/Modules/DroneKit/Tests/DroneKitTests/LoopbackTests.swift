@@ -103,7 +103,7 @@ private actor Reports {
           error: 0.02, confidence: 1)
         let wish = FlightWish(phase: sample.flight == .flying ? .explore : .hover,
           velocity: SIMD3(0, 0, -0.35), gimbalPitch: -Double.pi / 18)
-        await pilot.update(wish: wish, pose: pose, pictureAt: video.receivedAt, space: Corridor())
+        await pilot.update(wish: wish, pose: pose, pictureAt: video.receivedAt, space: Corridor(), returnBudget: .seconds(5))
         if await pilot.decision?.action == .forceLand { force = true }
       }
       try? await Task.sleep(for: .milliseconds(30))
