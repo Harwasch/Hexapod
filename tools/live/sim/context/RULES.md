@@ -52,3 +52,14 @@ Written after tests 1-3 (34 pictures) and before any picture of the changed test
 - 7 unchanged in design. The new recipe is written here before its first picture.
 - The invention number (LPIPS where no live camera looks) is added for every picture. It joins rule 3, it does not replace it.
 - "strict" allows a scan photo to show at most 5% of the target surface a live camera sees. Picked from geometry alone before any picture. By the simulator's truth 1 of the 11 scan photos it picks on hard still shows an old object (hard-4).
+
+Written after 56 pictures, before tests 6 and 7.
+
+- 5 depth stops after 3 layouts: exact, estimated and scaled are all right on all 3, and closer to each other than one repeat to another.
+- 6 adds "strict+pgaps+L4": earlier live photos where they add surface no current camera sees, then scan photos that show almost nothing seen by either, then live. SSSSLLLL is drawn on 1 layout (nothing in it can show the change) and SSPPLLLL on 2, to stay within 80.
+
+Written after 66 pictures, before test 7 and before looking at any fresh room.
+
+- Layouts right: strict 4/4 and PPLLLL 4/4, strict+pgaps+L4 3/3 (on earlier-1 it picks the same photos as PPLLLL), SSPPLLLL 0/2, SSSSLLLL 0/1. 4 or 8 live photos, or today's 8 + 8, are all right on big 1-3 with 8 live cameras, a tie, so the number of live photos stays today's: up to 8.
+- The new recipe for test 7 is "strict+pgaps+L8": strict scan photos, then earlier live photos for surface no current camera sees, then up to 8 live.
+- Today's product keeps no earlier live photos. Where the recipe picks any, "strict+L8" is drawn as well while pictures remain, to show what the recipe does without them. It does not count in the verdict.

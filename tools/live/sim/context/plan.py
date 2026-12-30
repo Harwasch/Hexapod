@@ -52,7 +52,7 @@ def recipes(name: str, winner: str | None) -> list[dict]:
             for order in ("LLLL", "LLLLLLLL", TODAY):
                 add(4, order)
         case "earlier":
-            for order in ("PPLLLL", "SSPPLLLL", DEFAULT):
+            for order in ("PPLLLL", "strict+pgaps+L4", "SSPPLLLL", DEFAULT):
                 add(6, order)
         case "fresh" if winner:
             add(7, TODAY, variant="today")
@@ -97,8 +97,9 @@ class Pool:
             live = self.order("L" * int(count))
             with np.load(self.folder / "walk/visibility.npz") as data:
                 masks = dict(data)
-            scans = extra(masks, live, "S", STRICT_LIMIT) if strict else []
             earlier = extra(masks, live, "P", 1.0) if pgaps else []
+            # An earlier live photo is newer than any scan, so it also rules out stale scans.
+            scans = extra(masks, live + earlier, "S", STRICT_LIMIT) if strict else []
             return scans + earlier + live
         if recipe == "gaps":
             return self.meta["gaps"] + self.meta["L"][:4]
