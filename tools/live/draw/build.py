@@ -20,6 +20,9 @@ from draw.frames import Frame
 from draw.steps import step
 from register.mesh import Mesh, checkpoint
 
+STRICT_OVERLAP = 0.05
+GAP_MINIMUM = 0.01  # share of all target points
+
 Estimate = Callable[[np.ndarray, Camera], Awaitable[tuple[np.ndarray, float]]]
 
 
@@ -128,6 +131,25 @@ def windows(frames: list[Frame]) -> list[tuple[Frame, Camera]]:
     return views
 
 
+def gap_indices(
+    covered: np.ndarray, views: list[np.ndarray], overlap: float = STRICT_OVERLAP
+) -> list[int]:
+    """Each view must add 1% of all target points. Bound overlap with live coverage only."""
+    remaining = ~covered
+    minimum = GAP_MINIMUM * covered.size
+    allowed = overlap * np.count_nonzero(covered)
+    candidates = [i for i, seen in enumerate(views) if np.count_nonzero(seen & covered) <= allowed]
+    selected: list[int] = []
+    while candidates and remaining.any() and len(selected) < 4:
+        best = max(candidates, key=lambda i: np.count_nonzero(views[i] & remaining))
+        if np.count_nonzero(views[best] & remaining) < minimum:
+            break
+        selected.append(best)
+        remaining &= ~views[best]
+        candidates.remove(best)
+    return selected
+
+
 def choose(
     target: Camera,
     live: list[Frame],
@@ -135,6 +157,8 @@ def choose(
     mesh: Mesh | None,
     points: np.ndarray,
     limit: int,
+    *,
+    strict_scans: bool = False,
 ) -> tuple[list[Candidate], list[SkippedSensor]]:
     chosen: list[Candidate] = []
     covered = np.zeros(len(points), bool)
@@ -184,19 +208,7 @@ def choose(
             c.evaluated = True
         return c.frame.live or not len(points) or bool(c.seen.any())
 
-    current = candidates(live)
-    history = candidates(scans)
-    quota = (limit + 1) // 2
-    # Only surplus live windows need a count. Stop once scans can fill their half.
-    if len(current) > quota and limit > quota:
-        count = 0
-        for c in sorted(history, key=lambda c: np.count_nonzero(c.seen), reverse=True):
-            count += evaluate(c)
-            if count == limit - quota:
-                break
-        quota = limit - count
-
-    for group, n in ((current, quota), (history, limit)):
+    def take(group: list[Candidate], n: int) -> None:
         while group and len(chosen) < n:
             checkpoint()
             uncovered = ~covered
@@ -218,7 +230,34 @@ def choose(
                 break
             group.remove(best)
             chosen.append(best)
-            covered |= best.seen
+            covered[:] |= best.seen
+
+    current = candidates(live)
+    if strict_scans and live:
+        take(current, min(8, limit))
+        if len(chosen) < limit and not covered.all():
+            # A frustum bounds the gain, so most scan windows need no render.
+            minimum = GAP_MINIMUM * len(points)
+            history = [
+                c
+                for c in candidates(scans)
+                if np.count_nonzero(c.seen & ~covered) >= minimum and evaluate(c)
+            ]
+            indices = gap_indices(covered, [c.seen for c in history])
+            chosen = [history[i] for i in indices[: limit - len(chosen)]] + chosen
+    else:
+        history = candidates(scans)
+        quota = (limit + 1) // 2
+        # Only surplus live windows need a count. Stop once scans can fill their half.
+        if len(current) > quota and limit > quota:
+            count = 0
+            for c in sorted(history, key=lambda c: np.count_nonzero(c.seen), reverse=True):
+                count += evaluate(c)
+                if count == limit - quota:
+                    break
+            quota = limit - count
+        take(current, quota)
+        take(history, limit)
     used = {c.frame.sensor for c in chosen if c.frame.live}
     return chosen, [SkippedSensor(f.sensor, "over_limit") for f in live if f.sensor not in used]
 
@@ -248,6 +287,7 @@ async def build(
     limit: int,
     estimate: Estimate,
     *,
+    strict_scans: bool = False,
     early: Awaitable[LiveInputs] | None = None,
     classify: Callable[[set[str]], bool] | None = None,
 ) -> DrawBundle:
@@ -264,7 +304,9 @@ async def build(
                 points = surface(target, guide.depth)[::64]
         else:
             points = surface(target, await asyncio.to_thread(scan_depth, target, scans))
-        chosen, extra = await asyncio.to_thread(choose, target, live, scans, mesh, points, limit)
+        chosen, extra = await asyncio.to_thread(
+            choose, target, live, scans, mesh, points, limit, strict_scans=strict_scans
+        )
         if not chosen:
             raise DrawError("no_context", billed=False)
         # Check the selected sources before remote depth estimation sees any pixels.
