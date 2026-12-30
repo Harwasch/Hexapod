@@ -87,12 +87,15 @@ def draw_status(scene_id: UUID, settings: SettingsDep, db: DbSession) -> s.DrawS
         )
         .order_by(Sensor.name, Sensor.id)
     )
+    models = draw.models(settings)
+    balances = {m: draw.remaining(db, settings, now, m) / draw.USD for m in models}
     return s.DrawStatus(
         enabled=True,
-        models=draw.models(settings),
+        models=models,
         request_limit_usd=settings.draw_request_cap_cents / 100,
         daily_limit_usd=settings.draw_daily_cap_cents / 100,
-        remaining_usd=draw.remaining(db, settings, now) / draw.USD,
+        remaining_usd=balances[models[0]] if models else 0,
+        remaining_by_model_usd=balances,
         resets_at=alert_spend.renews(now),
         sensors=[
             s.DrawSensor.model_validate(row)
@@ -231,11 +234,23 @@ def draw_heartbeat(scene_id: UUID, draw_id: UUID, value: s.DrawLease, db: DbSess
 def draw_progress(
     scene_id: UUID,
     draw_id: UUID,
-    value: s.DrawProgress,
+    value: s.DrawProgress | s.DrawCleanup,
     db: DbSession,
     settings: SettingsDep,
     storage: Storage,
 ) -> s.DrawJob:
+    if isinstance(value, s.DrawCleanup):
+        # Only the original Atlas lease may report deletion after cancellation or settlement.
+        row = find(db, scene_id, draw_id, lock=True)
+        if (
+            row.lease != value.lease
+            or row.request["model"] != "atlas"
+            or row.status not in ("drawing", "done", "failed")
+        ):
+            raise ConflictError("Inactive draw lease", code="lease_lost")
+        row.request = {**row.request, "unconfirmed_assets": value.unconfirmed_assets}
+        db.commit()
+        return draw.job(row)
     row = leased(db, scene_id, draw_id, value.lease)
     if value.stage == "drawing" and not storage.available:
         raise ConflictError("Picture storage unavailable", code="unavailable")

@@ -181,7 +181,6 @@ class Atlas:
         self._key = hashlib.sha256(str(job_id).encode()).hexdigest()
         self._deadline = deadline
         self._assets: list[str] = []
-        self.leftover = 0
         self._transient: bool | None = None
         self._pending: str | None = None
         self._billing: bool | None = False
@@ -190,6 +189,10 @@ class Atlas:
             self._cost = float(os.environ.get("ATLAS_USD_PER_PICTURE", ""))
         except ValueError:
             self._cost = math.nan
+
+    @property
+    def leftover(self) -> int:
+        return len(self._assets)
 
     @property
     def available(self) -> bool:
@@ -347,9 +350,6 @@ class Atlas:
         return {"assetId": asset_id}
 
     async def _frames(self, bundle: DrawBundle) -> list[dict]:
-        # Only simulated inputs can adopt the account setting or send inline bytes.
-        if not bundle.simulated:
-            self._transient = True
         # In simulated moves Atlas more often drew the new position with live views last.
         photos = sorted(bundle.photos, key=lambda p: p.source == "live")
         rgb = await asyncio.to_thread(_png, photos[0].rgb)
@@ -363,10 +363,10 @@ class Atlas:
                     image = await self._upload(
                         "image.png",
                         await asyncio.to_thread(_png, photo.rgb),
-                        inline=bundle.simulated,
+                        inline=True,
                     )
                 data, near, far = await asyncio.to_thread(encode_depth, photo.depth)
-                depth = await self._upload("depth.png", data, inline=bundle.simulated)
+                depth = await self._upload("depth.png", data, inline=True)
                 return {
                     "imageAsset": image,
                     "depth": {"logDepthAsset": depth, "zMin": near, "zMax": far},
@@ -442,6 +442,15 @@ class Atlas:
             except (AtlasError, *_RESPONSE_ERRORS):
                 _LOG.warning("Atlas cancellation unconfirmed")
 
+        # The supervisor allows 12 s: 2 to drain a POST, 2 to cancel, 5 to delete
+        # and 2 to report. The worker can retry leftovers outside this deadline.
+        try:
+            async with asyncio.timeout(5):
+                await self._delete_assets()
+        except TimeoutError:
+            pass
+
+    async def _delete_assets(self) -> None:
         async def delete(asset: str) -> None:
             if not asset or asset in (".", ".."):
                 return
@@ -460,20 +469,30 @@ class Atlas:
                 await self._api("GET", path)
             except AtlasError as exc:
                 if deleted and exc.reason == "http_404":
-                    self.leftover -= 1
+                    self._assets.remove(asset)
             except _RESPONSE_ERRORS:
                 pass
 
-        # One shared budget for all paced deletes, including backoff. The supervisor
-        # allows 12 s: 2 to drain a POST, 2 to cancel, 5 to delete and 2 to report.
-        self.leftover = len(self._assets)
+        await asyncio.gather(*(delete(asset) for asset in self._assets))
+
+    async def retry_cleanup(self) -> None:
+        if not self.leftover:
+            return
         try:
-            async with asyncio.timeout(5):
-                await asyncio.gather(*(delete(asset) for asset in self._assets))
+            async with (
+                asyncio.timeout(60),
+                aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as self._http,
+            ):
+                attempt = 0
+                while self.leftover:
+                    await _backoff(attempt)
+                    await self._delete_assets()
+                    attempt += 1
         except TimeoutError:
             pass
-        if self.leftover:
-            _LOG.warning("Atlas asset deletion unconfirmed: %d", self.leftover)
+        finally:
+            if self.leftover:
+                _LOG.error("Atlas asset deletion unconfirmed: %d", self.leftover)
 
     async def draw(self, bundle: DrawBundle) -> Picture:
         cost = self.estimate_usd(bundle)
@@ -516,11 +535,14 @@ async def main() -> None:
     args = parser.parse_args()
     model = Atlas(uuid4(), datetime.now(UTC) + timedelta(seconds=600))
     try:
-        picture = await model.draw(DrawBundle.load(args.bundle))
+        try:
+            picture = await model.draw(DrawBundle.load(args.bundle))
+            with Image.open(io.BytesIO(picture.data)) as image:
+                image.save(args.output, "PNG")
+        finally:
+            await model.retry_cleanup()
     except DrawError as exc:
         raise SystemExit(f"{exc.code} leftover={model.leftover}") from None
-    with Image.open(io.BytesIO(picture.data)) as image:
-        image.save(args.output, "PNG")
     print(f"{picture.seconds:.2f}s ${picture.cost_usd:.6f} leftover={model.leftover}")
 
 

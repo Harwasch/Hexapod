@@ -3,7 +3,7 @@ import { SceneError } from "../api";
 import { DailyLimit, draws, type Job, type Request, type Status } from "./api";
 
 type Task =
-  | { type: "load" }
+  | { type: "load"; model?: Job["model"] }
   | { type: "start"; body: Request }
   | { type: "poll"; job: Job }
   | { type: "score"; job: Job; score: Job["score"] };
@@ -45,7 +45,11 @@ export function useDraw(place: string) {
         const active = list.find(running);
         setStatus(info);
         setJobs(list);
-        setModel(active?.model ?? info.models[0]);
+        const preferred = action.model;
+        setModel(
+          active?.model ??
+            (preferred && info.models.includes(preferred) ? preferred : info.models[0]),
+        );
         setSensor(active?.hiddenSensorId ?? "");
         setTask(active ? { type: "poll", job: active } : null);
         return;
@@ -79,8 +83,14 @@ export function useDraw(place: string) {
           setStatus(undefined);
           return;
         }
-        if (reason instanceof DailyLimit) {
-          setStatus((current) => current && { ...current, remainingUsd: 0 });
+        if (reason instanceof DailyLimit && task.type === "start") {
+          setStatus(
+            (current) =>
+              current && {
+                ...current,
+                remainingByModelUsd: { ...current.remainingByModelUsd, [task.body.model]: 0 },
+              },
+          );
           setTask(null);
           return;
         }
@@ -114,8 +124,38 @@ export function useDraw(place: string) {
     return () => controller.abort();
   }, [place, finished]);
 
+  // A picture can arrive before Atlas finishes deleting its assets.
+  const cleanupId = selected?.unconfirmedAssets ? selected.id : undefined;
+  useEffect(() => {
+    if (!cleanupId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const api = draws(place, signal);
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      const latest = await api.get(cleanupId).catch(() => undefined);
+      if (signal.aborted) return;
+      if (latest) {
+        const update = (row: Job) =>
+          row.id === latest.id ? { ...row, unconfirmedAssets: latest.unconfirmedAssets } : row;
+        setJobs((rows) => rows.map(update));
+        select((row) => row && update(row));
+      }
+      if ((!latest || latest.unconfirmedAssets) && ++attempts < 15)
+        timer = setTimeout(() => void refresh(), 5000);
+    };
+    timer = setTimeout(() => void refresh(), 5000);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [place, cleanupId]);
+
   const limited =
-    status && (!status.requestLimitUsd || status.remainingUsd < status.requestLimitUsd);
+    status &&
+    (!status.requestLimitUsd ||
+      (status.remainingByModelUsd?.[model] ?? status.remainingUsd) < status.requestLimitUsd);
   const result = status && selected?.status === "done" ? selected : undefined;
   const idle = !task && !result;
   const problem =
@@ -146,7 +186,7 @@ export function useDraw(place: string) {
     if (idle && limited) {
       select(undefined);
       setStatus(undefined);
-      setTask({ type: "load" });
+      setTask({ type: "load", model });
     } else if (!task && selected) start(selected.camera, selected);
   }
   const back = useCallback(() => {

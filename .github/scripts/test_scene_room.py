@@ -43,6 +43,7 @@ class RoomDeployTests(unittest.TestCase):
                 MODAL_TOKEN_ID="modal-id",
                 MODAL_TOKEN_SECRET="modal-secret",
                 WORLDLABS_API_KEY="",
+                ATLAS_REAL_PHOTOS="false",
                 GITHUB_OUTPUT=str(self.output),
             )
         )
@@ -153,6 +154,32 @@ class RoomDeployTests(unittest.TestCase):
         for value in (key, secret):
             self.assertNotIn(value, log.getvalue())
 
+    def test_real_photos_only_on_services_and_off_removes_prior_setting(self):
+        with redirect_stdout(io.StringIO()), patch.dict(os.environ, WORLDLABS_API_KEY=uuid4().hex):
+            with patch.dict(os.environ, ATLAS_REAL_PHOTOS="true"):
+                deploy.provision("both")
+            self.assertEqual(self.keys[deploy.SERVICES]["ATLAS_REAL_PHOTOS"], "on")
+            for app in (deploy.API, deploy.ROOM):
+                self.assertNotIn("ATLAS_REAL_PHOTOS", self.keys[app])
+            deploy.provision("services")
+            self.assertNotIn("ATLAS_REAL_PHOTOS", self.keys[deploy.SERVICES])
+            self.assertIn("WORLDLABS_API_KEY", self.keys[deploy.SERVICES])
+
+    def test_real_photos_require_a_key(self):
+        with patch.dict(os.environ, ATLAS_REAL_PHOTOS="true"), self.assertRaisesRegex(
+            SystemExit, "WORLDLABS_API_KEY"
+        ):
+            deploy.provision("services")
+        self.assertFalse(self.calls)
+
+    def test_staging_clears_real_photos_even_if_requested(self):
+        self.keys[deploy.SERVICES] = {"ATLAS_REAL_PHOTOS": "on"}
+        with patch.object(deploy, "STAGE", "-staging"), patch.dict(
+            os.environ, WORLDLABS_API_KEY=uuid4().hex, ATLAS_REAL_PHOTOS="true"
+        ):
+            self.assertNotIn("ATLAS_REAL_PHOTOS", deploy.atlas())
+        self.assertNotIn("ATLAS_REAL_PHOTOS", self.keys[deploy.SERVICES])
+
     def test_atlas_is_optional(self):
         with redirect_stdout(io.StringIO()):
             deploy.provision("both")
@@ -253,7 +280,16 @@ class RoomDeployTests(unittest.TestCase):
                 [(s["id"], s["env"][name]) for s in steps if name in s.get("env", {})],
                 [("setup", expected)],
             )
-            self.assertNotIn("ATLAS_REAL_PHOTOS", str(workflow))
+        self.assertNotIn("ATLAS_REAL_PHOTOS", str(staging))
+        for workflow in (flow, caller):
+            for trigger in ("workflow_call", "workflow_dispatch"):
+                setting = workflow.get("on", workflow.get(True))[trigger]["inputs"]["atlas_real_photos"]
+                self.assertEqual(setting["type"], "boolean")
+                self.assertIs(setting["default"], False)
+        expr = "${{ inputs.atlas_real_photos }}"
+        self.assertEqual(caller["jobs"]["scene-room"]["with"]["atlas_real_photos"], expr)
+        setup = next(s for s in flow["jobs"]["deploy"]["steps"] if s.get("id") == "setup")
+        self.assertEqual(setup["env"]["ATLAS_REAL_PHOTOS"], expr)
 
     def test_dispatch_and_ports(self):
         flow = yaml.safe_load((ROOT / ".github/workflows/scene-room.yml").read_text())

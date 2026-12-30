@@ -464,15 +464,18 @@ async def test_simulated_account_purge_and_cleanup(server, transient):
     assert model.leftover == 0
 
 
-async def test_real_requires_transient_before_each_upload(server, monkeypatch):
+@pytest.mark.parametrize("transient", [True, False])
+async def test_real_uses_account_purge_and_same_uploads(server, monkeypatch, transient):
     monkeypatch.setenv("ATLAS_REAL_PHOTOS", "on")
+    server.transient = transient
     await adapter().draw(replace(scene(), simulated=False))
-    assert not server.inline_count and len(server.sizes) == 2
-    assert json.loads(server.submits[0][1])["purgeContentOnOperationCompletion"] is True
-    assert sorted(server.checked) == [*server.created, "asset_result"]
+    assert server.inline_count == 1 and len(server.sizes) == 1
+    assert ("purgeContentOnOperationCompletion" in json.loads(server.submits[0][1])) is transient
+    assert sorted(server.checked) == sorted(server.deleted) == [*server.created, "asset_result"]
 
 
-@pytest.mark.parametrize(("simulated", "transient"), [(True, True), (True, False), (False, True)])
+@pytest.mark.parametrize("simulated", [True, False])
+@pytest.mark.parametrize("transient", [True, False])
 async def test_mixed_uploads_never_submitted(server, monkeypatch, simulated, transient):
     monkeypatch.setenv("ATLAS_REAL_PHOTOS", "on")
     server.transient = transient
@@ -480,20 +483,7 @@ async def test_mixed_uploads_never_submitted(server, monkeypatch, simulated, tra
     with pytest.raises(AtlasError, match="unavailable") as exc:
         await adapter().draw(replace(scene(), simulated=simulated))
     assert not exc.value.billed and not server.submits
-    if not simulated:
-        assert list(server.inputs) == ["asset_0"]
     assert sorted(server.checked) == server.created
-
-
-async def test_library_refused_before_sending_bytes(server, monkeypatch):
-    monkeypatch.setenv("ATLAS_REAL_PHOTOS", "on")
-    server.transient = False
-    with pytest.raises(AtlasError, match="unavailable") as exc:
-        await adapter().draw(replace(scene(), simulated=False))
-    assert exc.value.reason == "purge_precondition_failed"
-    assert not exc.value.billed and server.checked == server.created
-    assert not server.inputs and not server.submits and server.deleted == server.created
-    assert [name for name, _ in server.mutations] == ["POST assets", "DELETE asset_0"]
 
 
 async def test_partial_upload_failure(server, caplog):
@@ -504,12 +494,14 @@ async def test_partial_upload_failure(server, caplog):
         await model.draw(scene())
     assert not exc.value.billed and not server.submits
     assert server.created == ["asset_0"] and server.deleted == ["asset_0"] * 3
-    assert "deletion unconfirmed" in caplog.text and SECRET not in caplog.text
-    assert model.leftover == 1 and server.checked == server.created
+    server.delete_status = 204
+    await model.retry_cleanup()
+    assert not model.leftover and server.checked == server.created * 2
+    assert "deletion unconfirmed" not in caplog.text and SECRET not in caplog.text
 
 
 @pytest.mark.parametrize("failure", ["delete", "verify"])
-async def test_leftovers_do_not_lose_picture(server, caplog, failure):
+async def test_leftovers_do_not_lose_picture(server, caplog, failure, monkeypatch):
     if failure == "delete":
         server.delete_status = 500
     else:
@@ -519,8 +511,44 @@ async def test_leftovers_do_not_lose_picture(server, caplog, failure):
     assert pic.data == server.output.getvalue()
     assert sorted(server.checked) == [*server.created, "asset_result"]
     assert model.leftover == (3 if failure == "delete" else 1)
-    assert str(model.leftover) in caplog.messages[-1]
+    # End the retry window without a real minute of waiting.
+    monkeypatch.setattr(atlas, "_backoff", AsyncMock(side_effect=TimeoutError))
+    await model.retry_cleanup()
+    assert caplog.records[-1].levelname == "ERROR"
+    assert caplog.messages[-1] == f"Atlas asset deletion unconfirmed: {model.leftover}"
     assert not any(key in caplog.text for key in [SECRET, *server.checked])
+
+
+async def test_shutdown_during_retries_logs_count_only(server, caplog, monkeypatch):
+    server.retained = "asset_result"
+    model = adapter()
+    await model.draw(scene())
+    started = asyncio.Event()
+
+    async def wait(attempt):
+        started.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(atlas, "_backoff", wait)
+    retry = asyncio.create_task(model.retry_cleanup())
+    await started.wait()
+    retry.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await retry
+    assert caplog.records[-1].levelname == "ERROR"
+    assert caplog.messages[-1] == "Atlas asset deletion unconfirmed: 1"
+    assert SECRET not in caplog.text and "asset_result" not in caplog.text
+
+
+async def test_retry_only_unconfirmed_output(server, caplog):
+    server.retained = "asset_result"
+    model = adapter()
+    await model.draw(scene())
+    server.retained = None
+    await model.retry_cleanup()
+    assert not model.leftover and "deletion unconfirmed" not in caplog.text
+    assert server.deleted[-1] == server.checked[-1] == "asset_result"
+    assert len(server.checked) == len(server.deleted) == 4
 
 
 async def test_get_refusal_is_unconfirmed(server, monkeypatch, caplog):

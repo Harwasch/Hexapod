@@ -9273,6 +9273,21 @@ export interface components {
              */
             lease: string;
         };
+        /** DrawCleanup */
+        DrawCleanup: {
+            /**
+             * Lease
+             * Format: uuid
+             */
+            lease: string;
+            /**
+             * Stage
+             * @constant
+             */
+            stage: "cleanup";
+            /** Unconfirmedassets */
+            unconfirmedAssets: number;
+        };
         /** DrawFail */
         DrawFail: {
             /** Billed */
@@ -9310,6 +9325,11 @@ export interface components {
             realPhoto?: string | null;
             /** Seconds */
             seconds: number;
+            /**
+             * Unconfirmedassets
+             * @default 0
+             */
+            unconfirmedAssets?: number;
         };
         /** DrawJob */
         DrawJob: {
@@ -9375,6 +9395,11 @@ export interface components {
              * @enum {string}
              */
             status: "queued" | "collecting" | "drawing" | "done" | "failed";
+            /**
+             * Unconfirmedassets
+             * @default 0
+             */
+            unconfirmedAssets?: number;
         };
         /** DrawLease */
         DrawLease: {
@@ -9460,7 +9485,14 @@ export interface components {
             enabled: boolean;
             /** Models */
             models: ("atlas" | "worldverse")[];
-            /** Remainingusd */
+            /** Remainingbymodelusd */
+            remainingByModelUsd?: {
+                [key: string]: number;
+            };
+            /**
+             * Remainingusd
+             * @description Balance for the first enabled model
+             */
             remainingUsd: number;
             /** Requestlimitusd */
             requestLimitUsd: number;
@@ -18970,6 +19002,7 @@ export type SchemaDocumentSearchHit = components['schemas']['DocumentSearchHit']
 export type SchemaDoneEvent = components['schemas']['DoneEvent'];
 export type SchemaDrawCamera = components['schemas']['DrawCamera'];
 export type SchemaDrawClaim = components['schemas']['DrawClaim'];
+export type SchemaDrawCleanup = components['schemas']['DrawCleanup'];
 export type SchemaDrawFail = components['schemas']['DrawFail'];
 export type SchemaDrawFinish = components['schemas']['DrawFinish'];
 export type SchemaDrawJob = components['schemas']['DrawJob'];
@@ -36737,7 +36770,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DrawProgress"];
+                "application/json": components["schemas"]["DrawProgress"] | components["schemas"]["DrawCleanup"];
             };
         };
         responses: {

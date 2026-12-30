@@ -108,7 +108,8 @@ def proof(
             mesh = now if source == "live" else before
             z = render(mesh, p.camera).depth
             depths.append(abs(p.depth - z).ravel() * 1000)
-            assert depths[-1].max() <= (NOISE + np.spacing(z.max())) * 1000
+            if source == "scan":
+                assert depths[-1].max() <= (NOISE + np.spacing(z.max())) * 1000
 
             # Check the actual pixels hit by visible chair geometry in this window.
             _, uvz = project(p.camera, chair)
@@ -204,10 +205,15 @@ async def scenario(count: int, folder: Path) -> Row:
     truth.update({f.sensor: f for f in evidence.live})
     target = evidence.held.windows(single=True)[0]
 
+    estimates: list[np.ndarray] = []
+
     async def simulated(rgb: np.ndarray, camera: Camera) -> tuple[np.ndarray, float]:
         depth = render(now, camera).depth
         noise = rng.uniform(-NOISE, NOISE, depth.shape).astype("f")
-        return np.where(depth > 0, depth + noise, depth), 1.0
+        noisy = np.where(depth > 0, depth + noise, depth)
+        assert abs(noisy - depth).max() <= NOISE + np.spacing(depth.max())
+        estimates.append(noisy * 0.55)
+        return estimates[-1], 1.0
 
     fake = Simulated("atlas")
     bundle = await build(
@@ -221,6 +227,9 @@ async def scenario(count: int, folder: Path) -> Row:
         simulated,
         classify=lambda _: True,
     )
+    live = (p for p in bundle.photos if p.source == "live")
+    for photo, estimate in zip(live, estimates, strict=True):
+        np.testing.assert_array_equal(photo.depth, estimate * photo.depth_scale)
     skipped = {s.sensor_id: s.reason for s in bundle.skipped}
     assert skipped["stale"] == "stale" and skipped["unplaced"] == "unplaced"
     assert all(p.sensor_id != HELD and p.camera.size == TARGET for p in bundle.photos)
@@ -231,7 +240,7 @@ async def scenario(count: int, folder: Path) -> Row:
     Image.fromarray(evidence.held.rectify(target)[0]).save(folder / "real.png")
     return {
         "simulated": True,
-        "live_depth": "Simulated truth with uniform ±5 mm noise, no GPU",
+        "live_depth": "Simulated truth with uniform ±5 mm noise at 0.55× scale, no GPU",
         "hidden_excluded": True,
         "skipped": [vars(s) for s in bundle.skipped],
         **proof(bundle, truth, before, now, folder),

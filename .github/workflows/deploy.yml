@@ -21,6 +21,10 @@ name: Deploy
 on:
   workflow_dispatch:
     inputs:
+      atlas_real_photos:
+        description: Allow real photos on Atlas for scene services
+        type: boolean
+        default: false
       target:
         description: What to deploy
         type: choice
@@ -83,6 +87,10 @@ on:
   # that still has none fails instead of shipping. See docs/DEPLOYMENT.md § Handover.
   workflow_call:
     inputs:
+      atlas_real_photos:
+        description: Allow real photos on Atlas for scene services
+        type: boolean
+        default: false
       target:
         description: What to deploy
         type: string
@@ -143,6 +151,7 @@ jobs:
     uses: ./.github/workflows/scene-room.yml
     with:
       target: both
+      atlas_real_photos: ${{ inputs.atlas_real_photos }}
       skip_smoke: ${{ inputs.scene_skip_smoke || false }}
       full_smoke: ${{ inputs.scene_full_smoke || false }}
       cold_smoke: ${{ inputs.scene_cold_smoke || false }}

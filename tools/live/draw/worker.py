@@ -62,6 +62,7 @@ async def unknown(rgb: np.ndarray, camera: Camera) -> tuple[np.ndarray, float]:
 class Client:
     def __init__(self, scene: str, http: aiohttp.ClientSession, room: Room):
         self.scene, self.http, self.room = scene, http, room
+        self.cleanups: set[asyncio.Future[None]] = set()
 
     async def post(self, path: str, body: Row) -> Row | None:
         async with self.http.post(self.scene + "/draw" + path, json=body) as r:
@@ -122,6 +123,12 @@ class Job:
         return await self.client.post(
             f"/jobs/{self.job['id']}/" + path, dict(lease=self.lease, **body)
         )
+
+    @scene_job
+    async def cleanup(self, engine: Atlas) -> None:
+        await engine.retry_cleanup()
+        with suppress(aiohttp.ClientError, OSError, ValueError):
+            await self.send("progress", stage="cleanup", unconfirmedAssets=engine.leftover)
 
     async def work(self) -> None:
         instant, hidden = self.job["instant"], self.job["hiddenSensorId"]
@@ -196,7 +203,13 @@ class Job:
         if ms() >= millis(allowed["deadline"]):
             raise DrawError("timeout", billed=False)
         self.billed = True
-        picture = await engine.draw(bundle)
+        try:
+            picture = await engine.draw(bundle)
+        finally:
+            if isinstance(engine, Atlas) and engine.leftover:
+                task = asyncio.ensure_future(self.cleanup(engine))
+                self.client.cleanups.add(task)
+                task.add_done_callback(self.client.cleanups.discard)
         if picture.cost_usd > allowed["reservedUsd"]:
             raise DrawError("over_limit", billed=True)
         self.cost = picture.cost_usd
@@ -207,6 +220,9 @@ class Job:
             "costUsd": self.cost,
             "modelVersion": picture.model_version,
         }
+
+        if isinstance(engine, Atlas) and engine.leftover:
+            result["unconfirmedAssets"] = engine.leftover
 
         # The job timeout bounds both the requests and the backoff. Only replay settlement.
         delay = 1
@@ -305,4 +321,6 @@ async def run(scene: str, simulate: bool = False) -> None:
                 await client.refresh()
         finally:
             listener.cancel()
-            await asyncio.gather(listener, return_exceptions=True)
+            for task in client.cleanups:
+                task.cancel()
+            await asyncio.gather(listener, *client.cleanups, return_exceptions=True)

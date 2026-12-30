@@ -117,6 +117,7 @@ def test_gate_without_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
             client.post(url, headers=OPERATOR, json=payload(camera=CAMERA | {"fx": 0})).status_code
             == 422
         )
+        assert status.json()["remainingByModelUsd"] == {"atlas": 2}
         settings.draw_models = ("atlas", "worldverse")
         for cap, models in (
             (0, []),
@@ -189,15 +190,32 @@ def test_single_authorization_and_settlement(storage: S3Storage) -> None:
     finish = s.DrawFinish(
         lease=row.lease, picture=encoded(), seconds=1, cost_usd=0.0820001, model_version="v1"
     )
-    draw.finish(row, finish, storage)
+    pending = finish.model_copy(update={"unconfirmed_assets": 3})
+    row.request["model"] = "worldverse"
+    with pytest.raises(InvalidInputError):
+        draw.finish(row, pending, storage)
+    row.request["model"] = "atlas"
+    draw.finish(row, pending, storage)
+    assert draw.job(row).unconfirmed_assets == 3
     assert draw.job(row).cost_usd == 0.082001
     assert storage.get_object(draw.key(row, "picture")) == base64.b64decode(finish.picture)
-    from app.api.v1.draw import fail_draw, finish_draw
+    from app.api.v1.draw import draw_progress, fail_draw, finish_draw
 
     db.scalar.return_value = row
     db.get.return_value = Scene(id=row.scene_id)
     row.deadline = now
-    saved = draw.job(row)
+    cleanup = s.DrawCleanup(lease=row.lease, stage="cleanup", unconfirmed_assets=2)
+    with pytest.raises(ConflictError):
+        draw_progress(
+            row.scene_id,
+            row.id,
+            cleanup.model_copy(update={"lease": uuid4()}),
+            db,
+            settings,
+            storage,
+        )
+    saved = draw_progress(row.scene_id, row.id, cleanup, db, settings, storage)
+    assert saved.unconfirmed_assets == 2 and saved.status == "done"
     sink = MagicMock()
     assert finish_draw(row.scene_id, row.id, finish, db, sink) == saved
     sink.put_object.assert_not_called()
@@ -287,7 +305,14 @@ def test_hidden_score_and_purge(
     finish = lease | dict(picture=encoded(), modelVersion="v1", seconds=2, costUsd=0.1)
     assert locked.post(url + "/finish", headers=WORKER, json=finish).status_code == 422
     finish["realPhoto"] = encoded("JPEG")
+    finish["unconfirmedAssets"] = 3
     result = locked.post(url + "/finish", headers=WORKER, json=finish).json()
+    assert result["unconfirmedAssets"] == 3
+    cleanup = lease | dict(stage="cleanup", unconfirmedAssets=1)
+    assert locked.post(url + "/progress", headers=OPERATOR, json=cleanup).status_code == 403
+    assert locked.post(url + "/progress", headers=WORKER, json=cleanup).status_code == 200
+    result = locked.post(url + "/finish", headers=WORKER, json=finish).json()
+    assert result["unconfirmedAssets"] == 1
     assert "sourceSensorIds" not in result
     assert result["realPhotoOffsetMs"] == -3600000 and result["costUsd"] == 0.1
     assert locked.get(ready + "/status", headers=OPERATOR).json()["remainingUsd"] == 0.9
@@ -320,8 +345,10 @@ def test_last_slot_is_atomic_across_places(ready: str, engine: Engine, db: Sessi
     other = Scene(name="Second")
     db.add(other)
     db.commit()
-    ids = [UUID(ready.split("/")[-2]), other.id] * 2
-    barrier = Barrier(4)
+    ids = [UUID(ready.split("/")[-2]), other.id]
+    draw.reserve(db, settings, other.id, s.DrawRequest.model_validate(payload()))
+    db.commit()
+    barrier = Barrier(2)
 
     def submit(scene_id: UUID) -> bool:
         with Session(engine) as session:
@@ -334,9 +361,25 @@ def test_last_slot_is_atomic_across_places(ready: str, engine: Engine, db: Sessi
                 assert error.code == "over_limit"
                 return False
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        assert sum(pool.map(submit, ids)) == 2
-    assert draw.remaining(db, settings, utcnow()) == 0
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sum(pool.map(submit, ids)) == 1
+    assert draw.remaining(db, settings, utcnow(), "atlas") == 0
+
+
+def test_daily_limit_is_per_model(
+    ready: str, locked: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "draw_request_cap_cents", 100)
+    assert locked.post(ready, headers=OPERATOR, json=payload()).status_code == 202
+    status = locked.get(ready + "/status", headers=OPERATOR).json()
+    assert status["remainingByModelUsd"] == {"atlas": 0, "worldverse": 1}
+    assert status["remainingUsd"] == 0 and status["dailyLimitUsd"] == 1
+    refused = locked.post(ready, headers=OPERATOR, json=payload())
+    assert refused.status_code == 409 and refused.json()["code"] == "over_limit"
+    other = locked.post(ready, headers=OPERATOR, json=payload(model="worldverse"))
+    assert other.status_code == 202
+    status = locked.get(ready + "/status", headers=OPERATOR).json()
+    assert status["remainingByModelUsd"] == {"atlas": 0, "worldverse": 0}
 
 
 def test_lost_worker_and_failed_charge(ready: str, locked: TestClient, db: Session) -> None:
@@ -485,6 +528,12 @@ def test_heartbeat_and_cancellation_without_postgres() -> None:
             MagicMock(),
         )
     assert row.cost_micros == 500_000 and row.error_code == "cancelled"
+    from app.api.v1.draw import draw_progress
+
+    cleanup = s.DrawCleanup(lease=claim.lease, stage="cleanup", unconfirmed_assets=1)
+    updated = draw_progress(row.scene_id, row.id, cleanup, db, Settings(), MagicMock())
+    assert updated.unconfirmed_assets == 1 and updated.error_code == "cancelled"
+    assert updated.cost_usd == 0.5 and updated.picture_url is None
 
 
 def test_concurrent_claims(ready: str, locked: TestClient, engine: Engine) -> None:
@@ -528,14 +577,14 @@ def test_daily_boundary(
     start = dict(stage="drawing", estimateUsd=0.1, sourceSensorIds=[str(uuid4())])
     url, lease = jobs[0]
     assert locked.post(url + "/progress", headers=WORKER, json=lease | start).status_code == 200
-    assert draw.remaining(db, get_settings(), now) == 0
+    assert draw.remaining(db, get_settings(), now, "atlas") == 0
     now = midnight
-    assert draw.remaining(db, get_settings(), now) == draw.USD
+    assert draw.remaining(db, get_settings(), now, "atlas") == draw.USD
     finish = lease | dict(picture=encoded(), modelVersion="v1", seconds=2, costUsd=0.1)
     assert locked.post(url + "/finish", headers=WORKER, json=finish).status_code == 200
     url, lease = jobs[1]
     assert locked.post(url + "/progress", headers=WORKER, json=lease | start).status_code == 409
-    assert draw.remaining(db, get_settings(), now) == draw.USD
+    assert draw.remaining(db, get_settings(), now, "atlas") == draw.USD
 
 
 @pytest.mark.parametrize("code", ["timeout", "provider_error"])

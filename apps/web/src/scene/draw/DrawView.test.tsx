@@ -204,6 +204,47 @@ test("a full daily reservation is required, and a conflict at submit refreshes w
   expect(fetcher.mock.calls.filter(([, spec]) => spec.method === "POST")).toHaveLength(1);
 });
 
+test("status and a refused reservation only limit the corresponding model", async () => {
+  await mount([], { ...status, remainingUsd: 0, remainingByModelUsd: { atlas: 0, worldverse: 5 } });
+  expect(screen.getByText("Daily limit reached")).toBeVisible();
+  await click("WorldVerse");
+  expect(button("Draw this view")).toBeEnabled();
+  fetcher.mockResolvedValueOnce(Response.json({ code: "over_limit" }, { status: 409 }));
+  await click("Draw this view");
+  expect(screen.getByText("Daily limit reached")).toBeVisible();
+  await click("Atlas");
+  expect(screen.getByText("Daily limit reached")).toBeVisible();
+});
+
+test("an Atlas refusal leaves WorldVerse available", async () => {
+  await mount();
+  fetcher.mockResolvedValueOnce(Response.json({ code: "over_limit" }, { status: 409 }));
+  await click("Draw this view");
+  await click("WorldVerse");
+  expect(button("Draw this view")).toBeEnabled();
+  await click("Atlas");
+  expect(screen.getByText("Daily limit reached")).toBeVisible();
+});
+
+test("unconfirmed deletions follow the picture and clear after a successful retry", async () => {
+  const pending = { ...job, unconfirmedAssets: 3 };
+  await mount([pending, { ...job, id: crypto.randomUUID() }]);
+  fetcher.mockResolvedValueOnce(new Response("image"));
+  await click("Atlas 1");
+  expect(screen.getByText("3 deletions unconfirmed")).toBeVisible();
+  fetcher.mockResolvedValueOnce(Response.json({ ...job, unconfirmedAssets: 1 }));
+  await advance(5000);
+  expect(screen.getByText("1 deletion unconfirmed")).toBeVisible();
+  fetcher.mockResolvedValueOnce(new Response("image"));
+  await click("Atlas 2");
+  expect(screen.queryByText(/unconfirmed/)).toBeNull();
+  fetcher.mockResolvedValueOnce(new Response("image"));
+  await click("Atlas 1");
+  fetcher.mockResolvedValueOnce(Response.json({ ...job, unconfirmedAssets: 0 }));
+  await advance(5000);
+  expect(screen.queryByText(/unconfirmed/)).toBeNull();
+});
+
 test("history and scores belong only to the selected model and job", async () => {
   const other = {
     ...job,

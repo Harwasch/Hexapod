@@ -121,15 +121,19 @@ def vision_modal():
 
 def atlas():
     key = os.environ.get("WORLDLABS_API_KEY")
-    if not key:
-        # Fly merges imports. Omission alone would keep an earlier key active.
-        names = {row["name"] for row in rows("secrets", "list", "--app", SERVICES)}
-        stale = names & {"WORLDLABS_API_KEY", "ATLAS_USD_PER_PICTURE"}
-        if stale:
-            fly("secrets", "unset", *sorted(stale), "--stage", "--app", SERVICES)
-        return {}
-    mask(key)
-    return {"WORLDLABS_API_KEY": key, "ATLAS_USD_PER_PICTURE": "0.04"}
+    settings = {}
+    if key:
+        mask(key)
+        settings = {"WORLDLABS_API_KEY": key, "ATLAS_USD_PER_PICTURE": "0.04"}
+        if not STAGE and os.environ.get("ATLAS_REAL_PHOTOS") == "true":
+            settings["ATLAS_REAL_PHOTOS"] = "on"
+    # Fly merges imports. Explicitly remove any settings no longer requested.
+    names = {row["name"] for row in rows("secrets", "list", "--app", SERVICES)}
+    stale = names & {"WORLDLABS_API_KEY", "ATLAS_USD_PER_PICTURE", "ATLAS_REAL_PHOTOS"}
+    stale.difference_update(settings)
+    if stale:
+        fly("secrets", "unset", *sorted(stale), "--stage", "--app", SERVICES)
+    return settings
 
 
 def wake_tokens():
@@ -147,6 +151,11 @@ def wake_tokens():
 
 
 def provision(target):
+    if (
+        os.environ.get("ATLAS_REAL_PHOTOS") == "true"
+        and not os.environ.get("WORLDLABS_API_KEY", "").strip()
+    ):
+        raise SystemExit("atlas_real_photos requires WORLDLABS_API_KEY")
     apps = {row["name"] for row in rows("apps", "list")}
     if API not in apps:
         raise SystemExit(

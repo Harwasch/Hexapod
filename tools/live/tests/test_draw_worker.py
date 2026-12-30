@@ -146,6 +146,47 @@ async def test_coverage_occlusion_fair_split_and_live_depth_never_scores():
     np.testing.assert_array_equal(bundle.render(TARGET_CAMERA).depth, bundle.guide.depth)
 
 
+async def test_estimated_depth_recovers_scale_without_moving_the_chair():
+    # A chair in front of a two-metre wall has moved since the scan.
+    metres = np.full((720, 1280), 2, np.float32)
+    metres[300:600, 700:950] = 1
+    estimate = AsyncMock(return_value=(metres * 0.55, 0.4))
+    bundle = await build.build(TARGET_CAMERA, 3000, [placed()], [], [], wall(), 1, estimate)
+    photo = bundle.photos[0]
+    assert photo.depth_scale == pytest.approx(0.4 / 0.55)
+    np.testing.assert_allclose(photo.depth, metres)
+    assert photo.depth[400, 800] / photo.depth[400, 500] == 0.5
+
+
+def test_scan_scale_requires_overlap_and_a_plausible_factor():
+    camera = placed().camera
+    depth = np.full((90, 160), 1.1, np.float32)
+    z = np.zeros_like(depth)
+    scan = replace(placed(), version=None, depth=z)
+    assert build.depth_factor(camera, depth, None, []) == 1
+    z[:8] = 2
+    assert build.depth_factor(camera, depth, None, [scan]) == 1
+    z[8] = 2
+    assert build.depth_factor(camera, depth, None, [scan]) == pytest.approx(1 / 0.55)
+    outside = wall()
+    outside.triangles[:, :, 2] = 2
+    assert build.depth_factor(camera, depth, outside, [scan]) == pytest.approx(1 / 0.55)
+    depth[0] = 0
+    assert build.depth_factor(camera, depth, None, [scan]) == 1
+    for estimate in (0.5, 7):
+        depth.fill(estimate)
+        assert build.depth_factor(camera, depth, None, [scan]) == 1
+
+
+async def test_sensor_depth_keeps_its_own_metres():
+    sensor = placed(raw=replace(RAW, depth=np.full((3, 4), 1.1, np.float32)))
+    estimate = AsyncMock(side_effect=AssertionError)
+    bundle = await build.build(TARGET_CAMERA, 3000, [sensor], [], [], wall(), 1, estimate)
+    photo = bundle.photos[0]
+    assert photo.depth_scale == 1 and photo.depth_source == "sensor"
+    np.testing.assert_array_equal(photo.depth, np.float32(1.1))
+
+
 async def test_eight_plus_sharp_scan_and_budgeted_metric(monkeypatch):
     data = io.BytesIO()
     np.savez(data, metric_raw=np.full((1, 180, 320), 3, np.float32))
@@ -306,6 +347,51 @@ async def test_atlas_checks_live_scan_and_geometry_before_remote_depth(monkeypat
         path, body = task.client.post.await_args.args
         assert path.endswith("/fail") and body["errorCode"] == "unavailable"
         assert not body["billed"] and task.client.post.await_count == 2
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure", "cancel"])
+async def test_atlas_cleanup_outlives_draw_and_reports_on_same_lease(monkeypatch, outcome):
+    task = job({"held", "other", "s"})
+    task.client.cleanups = set()
+    prepare, authorize, success = task.client.post.side_effect
+    task.client.post.side_effect = [prepare, authorize, success, {}]
+    engine = worker.Atlas("job", datetime.fromisoformat(task.job["deadline"]))
+    monkeypatch.setattr(worker, "adapter", lambda *_: engine)
+    monkeypatch.setattr(engine, "estimate_usd", lambda bundle: 0.04)
+    release = asyncio.Event()
+
+    async def draw(bundle):
+        engine._assets.extend(["a", "b"])
+        if outcome == "failure":
+            raise DrawError("provider_error", billed=False)
+        if outcome == "cancel":
+            raise asyncio.CancelledError
+        return await worker.Simulated("atlas").draw(bundle)
+
+    async def retry():
+        await release.wait()
+        engine._assets.clear()
+
+    monkeypatch.setattr(engine, "draw", draw)
+    monkeypatch.setattr(engine, "retry_cleanup", retry)
+    async with asyncio.timeout(5):
+        if outcome == "cancel":
+            with pytest.raises(asyncio.CancelledError):
+                await task.run()
+        else:
+            await task.run()
+        path, body = task.client.post.await_args.args
+        if outcome == "success":
+            assert path.endswith("/finish") and body["unconfirmedAssets"] == 2
+        else:
+            assert path.endswith("/fail")
+        assert len(task.client.cleanups) == 1
+        release.set()
+        await asyncio.gather(*task.client.cleanups)
+    task.client.post.assert_awaited_with(
+        "/jobs/job/progress", {"lease": "lease", "stage": "cleanup", "unconfirmedAssets": 0}
+    )
+    assert not task.client.cleanups
 
 
 async def test_hidden_never_enters_ranking_depth_bundle_or_adapter(monkeypatch):
@@ -485,6 +571,9 @@ async def test_simulated_chair_and_replay(tmp_path):
         assert report[source]["reprojection_px"]["max"] < 0.5
     replay = DrawBundle.load(tmp_path)
     assert replay.simulated is True and replay.photos[0].depth_source == "estimated"
+    for photo in replay.photos:
+        if photo.source == "live":
+            assert photo.depth_scale == pytest.approx(1 / 0.55, rel=0.03)
 
 
 def test_portrait_phone_waits_for_its_own_orientation():
