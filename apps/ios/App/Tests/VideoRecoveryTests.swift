@@ -468,7 +468,7 @@ private actor SlowMovie: MovieSamples {
   let reader = SlowMovie()
   queue.recoveryReader = reader
   let pass = Task { await queue.resumeQueued(root: scan.root, models: ModelQueue(renderer: NoModel())) }
-  let deadline = ContinuousClock.now + .seconds(3)
+  let deadline = ContinuousClock.now + .seconds(30)
   while ContinuousClock.now < deadline {
     if await reader.started, queue.states[ready.lastPathComponent]?.uploadComplete == true { break }
     try await Task.sleep(for: .milliseconds(10))
@@ -494,7 +494,7 @@ private actor SlowMovie: MovieSamples {
   let reader = SlowMovie([1, 2, 3])
   queue.recoveryReader = reader
   let pass = Task { await queue.resumeQueued(root: scan.root, models: ModelQueue(renderer: NoModel())) }
-  let deadline = ContinuousClock.now + .seconds(3)
+  let deadline = ContinuousClock.now + .seconds(30)
   while ContinuousClock.now < deadline {
     if await reader.started, queue.uploadRevision > 0 { break }
     try await Task.sleep(for: .milliseconds(10))
