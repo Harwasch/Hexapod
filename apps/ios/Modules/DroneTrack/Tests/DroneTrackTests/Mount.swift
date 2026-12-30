@@ -51,11 +51,15 @@ private func tiltedView(_ angle: Double, _ pitch: Double, _ time: Double) -> Spi
   #expect(await tracker.track(blank, telemetry: nil).state == .lost)
   var fake = other.picture
   fake.time = 0.1
-  let result = await tracker.track(fake, telemetry: nil)
+  var packet = Telemetry(
+    receivedAt: fake.time, flight: .flying, velocity: .zero,
+    attitude: .zero, gimbalPitch: 0)
+  let result = await tracker.track(fake, telemetry: packet)
   #expect(result.state == .lost && result.body == nil)
   var correct = near.picture
   correct.time = 0.15
-  #expect(await tracker.track(correct, telemetry: nil).state == .locked)
+  packet.receivedAt = correct.time
+  #expect(await tracker.track(correct, telemetry: packet).state == .locked)
 }
 
 @Test func similarRoomsRequireMoreTurn() async throws {

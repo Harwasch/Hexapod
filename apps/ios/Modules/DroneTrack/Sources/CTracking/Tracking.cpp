@@ -11,6 +11,7 @@ struct DTState {
   Rotation turn{};
   Guide guide;
   bool ephemeral = false;
+  double disagreement = 0;
   double lastSearch = -1e10;
   std::optional<Observation> pair;
   double interval = 0, drift = 0, retention = 1, spinError = 0;
@@ -18,7 +19,7 @@ struct DTState {
 
 DTState *dt_create() { return new DTState; }
 void dt_free(DTState *s) { delete s; }
-void dt_reset(DTState *s) {
+static void loseTracks(DTState *s) {
   s->last.reset();
   s->window = {};
   s->velocity = s->cameraVelocity = {};
@@ -27,6 +28,16 @@ void dt_reset(DTState *s) {
   s->drift = 0;
   if (!s->guide.valid)
     s->spinError = 0;
+}
+
+// A rejected input or physically impossible output must also discard
+// any motion prior updated from that frame. Optical losses alone leave
+// the independent telemetry prediction available for subsequent search.
+void dt_reset(DTState *s) {
+  s->guide = {};
+  s->pair.reset();
+  s->disagreement = 0;
+  loseTracks(s);
 }
 
 int dt_add(DTState *s, DTLens l, const uint8_t *y, DTLens dl, const float *depth, DTPose ar,
@@ -53,14 +64,23 @@ Fit localize(const DTState &s, const Image &frame) {
     return {};
   std::vector<Fit> fits;
   int best = 0;
-  for (auto &ref : s.spin) {
-    Matches m = associate(ref, live);
-    Fit fit = consensus(frame.k, m, ref.pose, true);
-    if (fit.count() < 10 || fit.cells < 4 || fit.count() * 3 < int(m.size()))
-      continue;
-    if (fits.empty() || fit.count() > fits[best].count())
-      best = int(fits.size());
-    fits.push_back(std::move(fit));
+  // A heading prior can rule out a search early, never settle a
+  // tie. If a candidate survives, check the rest of the spin as well.
+  for (int pass = 0; pass < (s.guide.valid ? 2 : 1); pass++) {
+    if (pass == 1 && fits.empty())
+      return {};
+    for (auto &ref : s.spin) {
+      bool nearby = norm((s.guide.centre.q.inverse() * ref.pose.q).v) < 0.53;
+      if (s.guide.valid && nearby != (pass == 0))
+        continue;
+      Matches m = associate(ref, live);
+      Fit fit = consensus(frame.k, m, ref.pose, true);
+      if (fit.count() < 10 || fit.cells < 4 || fit.count() * 3 < int(m.size()))
+        continue;
+      if (fits.empty() || fit.count() > fits[best].count())
+        best = int(fits.size());
+      fits.push_back(std::move(fit));
+    }
   }
   if (fits.empty())
     return {};
@@ -166,6 +186,14 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
     // mimic small motion on repeated surfaces. Require clean residuals.
     if (guess.valid && (fixed.rms > 1.48 || (s.guide.age > 1 && fixed.count() < 36)))
       return {};
+    if (guess.valid) {
+      // Short baseline PnP is noisy in the direction of the optical
+      // axis. Fuse a bounded fraction of the independent prediction
+      // only when both measurements already agree.
+      V offset = guess.camera.p - fixed.pose.p;
+      if (norm(offset) < 0.08)
+        fixed.pose.p = fixed.pose.p + offset * 0.18;
+    }
     s.drift = 0;
     s.spinError = error;
     return fixed;
@@ -222,7 +250,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
                   int width, int height) {
   Image frame(l, y);
   if (s->last && (time - s->last->time > 0.4 || time - s->last->time < 0.001))
-    dt_reset(s);
+    loseTracks(s);
   auto guess = s->guide.advance(prior, time);
   uint64_t light = 0, change = 0;
   bool comparable = s->previous.size() == frame.pixels.size();
@@ -233,7 +261,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   }
   if (frame.periodic() || light < 26 * frame.pixels.size() ||
       (comparable && change * 4 < frame.pixels.size())) {
-    dt_reset(s);
+    loseTracks(s);
     s->pair.reset();
     return {};
   }
@@ -245,7 +273,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   else
     s->pair.reset();
   if (!fit.count() || s->drift > 0.14) {
-    dt_reset(s);
+    loseTracks(s);
     return {};
   }
   if (!s->ephemeral)
@@ -272,7 +300,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     V delta = fit.pose.p - prev.pose.p - swing;
     Rotation turn = prev.pose.q.inverse() * fit.pose.q;
     if (norm(delta) > 0.06 + 2 * dt || norm(turn.v) > 0.05 + 1.6 * dt) {
-      dt_reset(s);
+      loseTracks(s);
       return {};
     }
     if (turn.w < 0)
@@ -313,7 +341,20 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   range /= fit.count();
   double geometry =
       range * (spinSigma + fit.rms / frame.k.fx) / std::sqrt(std::max(1., fit.cells / 2.));
+  // A small reprojection RMS can hide a large translation when
+  // orientation and translation are correlated, e.g. through a doorway.
+  // Keep the disagreement with the independent motion integral until
+  // several observations agree, even if registration reset the drift.
+  if (guess.valid && s->drift == 0) {
+    double innovation = norm(fit.pose.p - guess.camera.p);
+    s->disagreement = std::max(0.8 * s->disagreement, std::min(0.15, innovation));
+  } else if (!guess.valid)
+    s->disagreement = 0;
   error = 0.008 + geometry + s->drift + 0.025 * (1 - quality);
+  if (guess.valid) {
+    double lever = std::max(0., range - 2.) * fit.rms / frame.k.fx;
+    error = std::hypot(error, s->disagreement) + lever;
+  }
   double confidence = std::min({0.96, fit.count() / 50., fit.cells / 8., 0.05 / error});
   confidence *= quality;
   if (s->ephemeral)
