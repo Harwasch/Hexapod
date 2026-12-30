@@ -18,6 +18,15 @@ public struct CameraFrame: Sendable, Equatable {
   }
 }
 
+/// Independent positive evidence (e.g. parallax), never inferred from sky or a missing return.
+/// Same layout and optical-axis metres as depth. Zero means no evidence.
+public struct ClearRanges: Sendable, Equatable {
+  public var metres, confidence: [Float]
+  public init(metres: [Float], confidence: [Float]) {
+    (self.metres, self.confidence) = (metres, confidence)
+  }
+}
+
 /// Depth seen from one pose. A value that is not finite and above zero is unknown, never clear.
 public struct DepthView: Sendable, Equatable {
   public var time: Double
@@ -27,6 +36,11 @@ public struct DepthView: Sendable, Equatable {
   public var camera: Pose
   /// One standard deviation as a fraction of depth, by the maker's own honest estimate.
   public var relativeError: Double
+  public var clearRanges: ClearRanges?
+  /// Detected utility pole positions in spin x,z. Close corridors between pairs.
+  public var poles: [SIMD2<Double>] = []
+  /// Fraction of the image with usable tracking features.
+  public var texture: Double?
   public init(time: Double, width: Int, height: Int, metres: [Float], lens: Lens, camera: Pose,
     relativeError: Double)
   {
@@ -108,7 +122,17 @@ public enum LandingShaft: Sendable, Equatable {
   case unknown, blocked, clear(surfaceHeight: Double, seenAt: Double)
 }
 
+public struct GroundEstimate: Sendable, Equatable {
+  public let height, slope, error, seenAt: Double
+  /// World Y and vertical error in metres, slope in radians.
+  public init(height: Double, slope: Double, error: Double, seenAt: Double) {
+    (self.height, self.slope, self.error, self.seenAt) = (height, slope, error, seenAt)
+  }
+}
+
 public extension FreeSpace {
+  func ground(at point: SIMD2<Double>) -> GroundEstimate? { nil }
+  func speedLimit(at position: SIMD3<Double>, along direction: SIMD3<Double>) -> Double { 0.5 }
   func landingShaft(at position: SIMD3<Double>, halfExtents: SIMD3<Double>) -> LandingShaft { .unknown }
   func nearestLandingSpot(from position: SIMD3<Double>, halfExtents: SIMD3<Double>) -> SIMD3<Double>? { nil }
   var ceiling: Double? { nil }
@@ -116,6 +140,9 @@ public extension FreeSpace {
 
 /// Only space that has been seen empty counts. Unknown, solid and outside the limits are all closed.
 public protocol FreeSpace: Sendable {
+  func ground(at point: SIMD2<Double>) -> GroundEstimate?
+  /// Additional local cap in m/s. Guard still checks its entire stopping sweep.
+  func speedLimit(at position: SIMD3<Double>, along direction: SIMD3<Double>) -> Double
   func landingShaft(at position: SIMD3<Double>, halfExtents: SIMD3<Double>) -> LandingShaft
   /// Nearest candidate airframe centre at current height. Guard independently checks travel and shaft.
   func nearestLandingSpot(from position: SIMD3<Double>, halfExtents: SIMD3<Double>) -> SIMD3<Double>?
@@ -159,10 +186,15 @@ public enum ReturnBudget: Sendable, Equatable {
 }
 
 public extension DroneExploring {
+  func configure(mission: Mission, aircraftCeiling: Double, legalCeiling: Double) async throws {
+    throw DroneFailure.unsupported
+  }
   func returnBudget() async -> ReturnBudget { .noKnownWayHome }
 }
 
 public protocol DroneExploring: Sendable {
+  /// Before begin, and again after confirmed edits. All ceilings are absolute world Y.
+  func configure(mission: Mission, aircraftCeiling: Double, legalCeiling: Double) async throws
   func returnBudget() async -> ReturnBudget
   /// `resume` is what `saved()` gave when the last battery ended.
   func begin(scan: SpinScan, space: ScanSpace, profile: DroneProfile, resume: Data?) async throws
