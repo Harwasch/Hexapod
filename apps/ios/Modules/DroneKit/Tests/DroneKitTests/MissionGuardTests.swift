@@ -308,3 +308,11 @@ private struct Generator {
   #expect(f.core.confirmByPersonPress(shown, current: draft, using: testControls, at: 1.7) == nil)
   #expect(f.core.mission == base)
 }
+
+@Test func missionNearlyUnitOrientationCannotAmplifyMotion() {
+  var f = Fixture()
+  f.pose.body?.rotation = [0, (1.000009).squareRoot(), 0, 0]
+  f.prime()
+  let sticks = f.step(0).sticks
+  #expect(sticks.forward < 0 && sticks.forward >= -0.5)
+}

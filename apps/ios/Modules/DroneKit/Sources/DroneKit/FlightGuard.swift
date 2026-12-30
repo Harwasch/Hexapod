@@ -246,7 +246,7 @@ public struct FlightGuardCore: Sendable {
     }
     let speed = velocity.length
     let direction = speed > 0 ? velocity / speed : SIMD3(0.0, 1, 0)
-    let reaction = 0.35 + time - pose.time
+    let reaction = 0.35 + (time - pose.time)
     func stop(_ v: Double) -> Double { reaction * v + v * v / (2 * brake) }
     let measured = [pose.velocity, t.velocity.map { body.rotation.rotate($0) }].compactMap { $0 }
     // Sweep lateral drift from heading uncertainty and residual cross-track momentum.
@@ -341,7 +341,7 @@ public struct FlightGuardCore: Sendable {
             v.length <= 0.03 || ((v * inward).sum() >= v.length * cos(0.1) && stop(v.length) <= distance)
           }) {
           reentering = true
-          let local = body.rotation.inverseRotate(inward * speed)
+          let local = body.rotation.boundedVelocity(inward, speed: speed)
           return Decision(reason: .recovering, sticks: Sticks(right: local.x / full.right,
             up: local.y / full.up, forward: -local.z / full.forward, turn: 0))
         }
@@ -379,7 +379,7 @@ public struct FlightGuardCore: Sendable {
     // when a single body axis saturates.
     let a = reaction * brake
     let allowed = min(cap * pose.confidence, sqrt(a * a + 2 * brake * free) - a)
-    let bodyMotion = body.rotation.inverseRotate(direction * min(speed, allowed))
+    let bodyMotion = body.rotation.boundedVelocity(direction, speed: min(speed, allowed))
     let scaled = bodyMotion / SIMD3(full.right, full.up, full.forward)
     let axes = scaled / max(1, scaled.max(), -scaled.min())
     let turn = seeking != nil || wish.phase == .hover ? 0 : min(1, max(-1, wish.turn / full.turn)) * pose.confidence
@@ -509,10 +509,19 @@ private extension SIMD4 where Scalar == Double {
     return atan2(nose.x, -nose.z)
   }
   var unitRotation: Bool { abs((self * self).sum() - 1) <= 1e-5 }
-  func inverseRotate(_ v: SIMD3<Double>) -> SIMD3<Double> { Self(-x, -y, -z, w).rotate(v) }
+  func boundedVelocity(_ direction: SIMD3<Double>, speed: Double) -> SIMD3<Double> {
+    // Preserve exact cardinal commands. Reserve arithmetic headroom for the vector
+    // normalization, quaternion products, axis scaling and world reconstruction otherwise.
+    let cardinal = x == 0 && y == 0 && z == 0
+      && abs(direction.x) + abs(direction.y) + abs(direction.z) == 1
+    let bound = cardinal ? speed : speed * (1 - 128 * Double.ulpOfOne)
+    return Self(-x, -y, -z, w).rotate(direction * bound)
+  }
   func rotate(_ v: SIMD3<Double>) -> SIMD3<Double> {
     let axis = SIMD3(x, y, z)
-    return v + 2 * axis.cross(w * v + axis.cross(v))
+    // Accepted quaternions are near unit length. Normalize the rotation so even an
+    // adversarial in-tolerance norm cannot amplify the authorized physical velocity.
+    return v + (2 / (self * self).sum()) * axis.cross(w * v + axis.cross(v))
   }
 }
 
