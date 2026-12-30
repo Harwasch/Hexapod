@@ -104,7 +104,7 @@ def eager(
         counts = np.zeros(len(points), int)
         nearest = np.ones_like(scores)
         overlap = (seen & covered).sum(1)
-        selected = []
+        selected: list[int] = []
         while len(picked) < slots:
             weight = np.array([1, 0.5, 0.25, 0.08, 0.03, 0.01])[counts.clip(max=5)]
             gains = (scores * weight * nearest).sum(1)

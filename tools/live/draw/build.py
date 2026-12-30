@@ -182,7 +182,7 @@ def pick_scans(
         return []
     if not len(points):
         # No surface to score. Keep one centred view per source, as before.
-        fallback = []
+        fallback: list[Candidate] = []
         for raw in scans:
             checkpoint()
             frame = raw.upright()
@@ -216,7 +216,7 @@ def pick_scans(
             score = ScanScore(candidate, ids, quality, rays, np.ones(len(ids)))
             # Prefer new coverage on exact ties, then revision and window order.
             queue.append(
-                (-float(quality.sum()), np.count_nonzero(covered[ids]), candidate.index, score)
+                (-float(quality.sum()), int(np.count_nonzero(covered[ids])), candidate.index, score)
             )
 
     # Every gain can only decrease. Re-score the largest upper bound until
@@ -335,6 +335,7 @@ async def build(
     *,
     strict_scans: bool = False,
     early: Awaitable[LiveInputs] | None = None,
+    original: Callable[[int], Awaitable[bytes]] | None = None,
     classify: Callable[[set[str]], bool] | None = None,
 ) -> DrawBundle:
     async with step("choose_photos"):
@@ -360,8 +361,28 @@ async def build(
     views = [(c.index, c.frame, c.window) for c in chosen if c.frame.live]
     inputs = await early if early is not None else await live_inputs(views, estimate)
     async with step("scan_photos"):
+        # Group crops for decoding only. Restore the greedy order for the adapter.
+        groups: dict[int, list[int]] = {}
+        for i, candidate in enumerate(chosen):
+            groups.setdefault(id(candidate.frame), []).append(i)
+        crops = {}
+        for indices in groups.values():
+            checkpoint()
+            frame = chosen[indices[0]].frame
+            if frame.live:
+                continue
+            jpeg = frame.jpeg
+            if frame.scan_revision is not None:
+                if original is None:
+                    raise DrawError("invalid_bundle", billed=False)
+                jpeg = await original(frame.scan_revision)
+            if jpeg is not None:
+                frame = await asyncio.to_thread(frame.decoded, jpeg)
+            for i in indices:
+                crops[i] = await asyncio.to_thread(frame.rectify, chosen[i].window)
+            del frame
         photos = []
-        for candidate in chosen:
+        for i, candidate in enumerate(chosen):
             checkpoint()
             frame, camera = candidate.frame, candidate.window
             source: Literal["live", "scan"] = "live" if frame.live else "scan"
@@ -376,7 +397,7 @@ async def build(
                     scale *= factor
                     kind = "estimated"
             else:
-                rgb, depth = await asyncio.to_thread(frame.rectify, camera)
+                rgb, depth = crops.pop(i)
             if not frame.live and mesh and (depth is None or not depth.all()):
                 model = await asyncio.to_thread(render_depth, mesh, camera, depth)
                 if depth is None:

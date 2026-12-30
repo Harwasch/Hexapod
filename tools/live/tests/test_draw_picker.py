@@ -125,3 +125,64 @@ async def test_table_reused_across_targets_and_invalidated_by_photo_or_mesh():
             assert render.call_count > before
         _, _, sources = await scene.read_scene(rows, read, None, cache=cache, small=small)
         assert "held" not in sources
+
+
+async def test_multiple_crops_fetch_and_decode_one_original():
+    import io
+    import struct
+
+    from PIL import Image
+
+    def data(size, value):
+        out = io.BytesIO()
+        Image.new("RGB", size, color=(value,) * 3).save(out, "JPEG")
+        return (
+            struct.pack("<4sHH4f", b"T2KF", 8, 10, 1.0, 0.75, 0.5, 0.5)
+            + np.full((10, 8), 2000, "<u2").tobytes()
+            + out.getvalue()
+        )
+
+    rows = [
+        dict(
+            id=str(i),
+            layer="photo",
+            **{"class": "keyframe"},
+            version=i,
+            deviceMs=i + 1,
+            pose=TARGET.to_pose7(),
+            evidenceRefs=[name],
+        )
+        for i, name in enumerate(["winner", "duplicate", "hidden"])
+    ]
+    small = AsyncMock(return_value=data((240, 320), 10))
+    read = AsyncMock(return_value=data((1536, 2048), 180))
+    scans, mesh, _ = await scene.read_scene(rows, read, "hidden", small=small)
+    assert [c.args[0] for c in small.await_args_list] == [0, 1]
+    read.assert_not_awaited()
+
+    async def original(version):
+        return scene.original_jpeg(await read(version))
+
+    sizes = []
+    convert = Image.Image.convert
+
+    def record(im, *args, **kwargs):
+        sizes.append(im.size)
+        return convert(im, *args, **kwargs)
+
+    with patch.object(Image.Image, "convert", record):
+        result = await build.build(
+            TARGET,
+            10,
+            [],
+            scans,
+            [],
+            mesh,
+            16,
+            AsyncMock(),
+            original=AsyncMock(side_effect=original),
+        )
+    assert len(result.photos) > 1
+    assert all(p.sensor_id == "winner" and p.rgb.min() == 180 for p in result.photos)
+    read.assert_awaited_once_with(0)
+    assert sizes.count((1536, 2048)) == 1

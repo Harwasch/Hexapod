@@ -16,7 +16,7 @@ from draw import build, depth, frames, worker
 from draw.contract import Camera, DrawBundle, DrawError, render
 from draw.frames import Capture, Frame, Ring, collect
 from draw.room import Room
-from draw.scene import read_scene
+from draw.scene import SceneCache, original_jpeg, read_scene
 from protocol import Packet
 from register.mesh import Mesh
 from sim.tapo import DIST
@@ -303,7 +303,9 @@ def job(simulated=()):
         },
     }
     client.get.return_value = [element("held", 2), element("s")]
-    client.preview.return_value = patch_data()
+    client.scan_cache = SceneCache()
+    client.thumbnail.return_value = patch_data()
+    client.original.return_value = original_jpeg(patch_data())
     held = placed().windows(single=True)[0]
     client.post.side_effect = [
         {"camera": WIRE | {"cx": held.cx, "cy": held.cy, "fx": held.fx, "fy": held.fy}},
@@ -408,7 +410,9 @@ async def test_hidden_never_enters_ranking_depth_bundle_or_adapter(monkeypatch, 
     # With full live coverage Atlas needs no scan ranking. Geometry still counts as a source.
     ranked = {c.args[0].sensor for c in score.call_args_list}
     assert ranked == ({"other"} if model == "atlas" else {"other", "s"})
-    task.client.preview.assert_awaited_once_with(1)
+    task.client.thumbnail.assert_awaited_once_with(1)
+    task.client.preview.assert_not_awaited()
+    assert all(c.args[0] == 1 for c in task.client.original.await_args_list)
     assert task.estimate.await_count == 2
     np.testing.assert_array_equal(
         task.estimate.await_args.args[0], placed().rectify(task.estimate.await_args.args[1])[0]
@@ -1008,7 +1012,7 @@ async def test_parallel_read_capture_and_approved_depth(monkeypatch):
         estimated.set()
         return task.estimate.return_value
 
-    task.client.preview.side_effect = read
+    task.client.thumbnail.side_effect = read
     task.client.evidence.side_effect = capture
     task.estimate.side_effect = estimate
     async with asyncio.timeout(5):
@@ -1044,7 +1048,7 @@ async def test_read_failure_drains_downloads_and_capture():
     async def preview(i):
         nonlocal active
         active += 1
-        if active == 12:
+        if active == 4:
             full.set()
         try:
             await full.wait()
@@ -1055,10 +1059,10 @@ async def test_read_failure_drains_downloads_and_capture():
             active -= 1
 
     task.client.evidence.side_effect = capture
-    task.client.preview.side_effect = preview
+    task.client.thumbnail.side_effect = preview
     async with asyncio.timeout(3):
         await task.run()
-    assert cancelled.is_set() and not active and task.client.preview.await_count == 12
+    assert cancelled.is_set() and not active and task.client.thumbnail.await_count == 4
     assert task.client.heartbeat.await_args.kwargs["step"] == "read_scan"
     assert task.client.post.await_args.args[1]["errorCode"] == "invalid_bundle"
 
