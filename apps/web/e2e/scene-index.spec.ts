@@ -162,7 +162,8 @@ test("one to many places stay centred, with a full row for the newest scan on a 
       for (const { gap, offset, size, overflow } of targets) {
         expect(size).toBeGreaterThanOrEqual(44);
         expect(Math.abs(offset)).toBeLessThan(1);
-        expect(gap).toBeGreaterThanOrEqual(0);
+        // Firefox rounds the two touching edges separately (−0.00003 CSS px).
+        expect(gap).toBeGreaterThanOrEqual(-0.5);
         expect(gap).toBeLessThan(12);
         expect(overflow).toBeLessThan(1);
       }
@@ -182,10 +183,14 @@ test("one to many places stay centred, with a full row for the newest scan on a 
   }
   const first = page.locator(".place-link").first();
   const menu = page.locator(".scene-cards .place-menu > button").first();
-  await expect(menu).toHaveCSS("opacity", "0");
-  await first.hover();
-  await expect(menu).toHaveCSS("opacity", "1");
-  await page.mouse.move(0, 0);
+  if (await page.evaluate(() => matchMedia("(hover: hover)").matches)) {
+    await expect(menu).toHaveCSS("opacity", "0");
+    await first.hover();
+    await expect(menu).toHaveCSS("opacity", "1");
+    await page.mouse.move(0, 0);
+  } else {
+    await expect(menu).toHaveCSS("opacity", "1");
+  }
   await first.focus();
   await expect(menu).toHaveCSS("opacity", "1");
   await page.clock.install();
