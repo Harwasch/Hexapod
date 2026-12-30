@@ -16,7 +16,7 @@ from draw.contract import TARGET, Adapter, Camera, DrawBundle, DrawError, ErrorC
 from draw.depth import metric
 from draw.frames import TOLERANCE_MS, Evidence, Frame, Ring, Row, collect, millis
 from draw.room import Room
-from draw.scene import read_scene, scene_rows
+from draw.scene import SceneCache, original_jpeg, read_scene, scene_rows
 from draw.steps import Steps, step, tracking
 from draw.worldverse import WorldVerse
 from link import ms, scene_headers
@@ -64,6 +64,7 @@ async def unknown(rgb: np.ndarray, camera: Camera) -> tuple[np.ndarray, float]:
 class Client:
     def __init__(self, scene: str, http: aiohttp.ClientSession, room: Room):
         self.scene, self.http, self.room = scene, http, room
+        self.scan_cache = SceneCache()
         self.cleanups: set[asyncio.Future[None]] = set()
 
     async def post(self, path: str, body: Row) -> Row | None:
@@ -83,6 +84,14 @@ class Client:
         async with self.http.get(f"{self.scene}/previews/{version}") as r:
             r.raise_for_status()
             return await r.read()
+
+    async def thumbnail(self, version: int) -> bytes:
+        async with self.http.get(f"{self.scene}/previews/{version}?max=320") as r:
+            r.raise_for_status()
+            return await r.read()
+
+    async def original(self, version: int) -> bytes:
+        return original_jpeg(await self.preview(version))
 
     async def refresh(self) -> list[Row]:
         roster = await self.get("/sensors")
@@ -199,7 +208,13 @@ class Job:
             async with step("read_scan"):
                 rows = await self.client.get("/elements")
                 metadata.set_result(rows)
-                return await read_scene(rows, self.client.preview, hidden)
+                return await read_scene(
+                    rows,
+                    self.client.preview,
+                    hidden,
+                    cache=self.client.scan_cache,
+                    small=self.client.thumbnail,
+                )
 
         try:
             async with asyncio.TaskGroup() as group:
@@ -215,7 +230,7 @@ class Job:
                     return simulated
 
                 early = None
-                if views and len(views) <= (engine.max_photos + 1) // 2:
+                if views and len(views) <= min(8, (engine.max_photos + 1) // 2):
                     rows = await metadata
                     # Every live window will win. While previews are in flight,
                     # check a superset including even a possible TSDF fallback.
@@ -253,6 +268,7 @@ class Job:
                     self.estimate,
                     strict_scans=engine.name == "atlas",
                     early=early,
+                    original=self.client.original,
                     classify=selected,
                 )
         except ExceptionGroup as errors:
