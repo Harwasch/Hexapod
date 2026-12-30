@@ -297,32 +297,6 @@ gl_Position=projectionMatrix*modelViewMatrix*vec4(point,1.);
 ${reveal}varying vec3 tint;
 uniform vec2 cut;
 varying vec3 point; varying vec2 st; varying float surface;
-// A woven runner in room coordinates keeps its scale through the dissolve.
-vec3 weave(vec2 xy){
- vec2 p=xy-vec2(2.65,2.2);
- vec2 edge=vec2(1.45,1.)-abs(p);
- float d=min(edge.x,edge.y);
- vec3 ink=vec3(.085,.17,.23), bone=vec3(.94,.82,.61), clay=vec3(.72,.256,.107);
- vec2 cell=abs(fract((p+vec2(.405,.4))/vec2(.81,.80))-.5);
- float r=cell.x+cell.y;
- float aa=fwidth(r)*.55;
- vec3 c=mix(clay,ink, smoothstep(.33-aa,.33+aa,r));
- c=mix(c,bone,1.-smoothstep(.255-aa,.255+aa,r));
- c=mix(c,ink,1.-smoothstep(.16-aa,.16+aa,r));
- c=mix(c,clay,1.-smoothstep(.08-aa,.08+aa,r));
- c=mix(c,bone,1.-smoothstep(.024-aa,.024+aa,abs(r-.485)));
- c=mix(c,bone,1.-smoothstep(.04-aa,.04+aa,abs(r-.8)));
- if(r>.86)c=clay;
- if(d<.22)c=bone;
- if(d<.19)c=ink;
- if(d<.154)c=clay;
- if(d<.13)c=ink;
- float bead=abs(fract((edge.x<edge.y?p.y:p.x)*10.)-.5)+abs(d-.098)*10.;
- if(d<.146&&bead<.32)c=bone;
- if(d<.06)c=bone;
- if(d<.035)c=ink;
- return c+.018*sin(xy.x*320.)+.015*sin(xy.y*380.);
-}
 void main(){
 float h=4.;
 if(surface>.5&&surface<1.5){
@@ -333,7 +307,7 @@ if(surface>.5&&surface<1.5){
 }
 vec3 color=texture2D(picture,st).rgb;
 if(furnished>.5){
- if(surface>1.5)color=weave(point.xy)*(.36+.65*color.r);
+ if(surface>1.5)discard;
  else if(surface>.5&&abs(point.z)<.001){
   float row=floor(point.y*7.);
   float plank=floor(point.x*.75+row*.37);
@@ -1624,6 +1598,17 @@ function robotModel() {
   group.add(light);
   return group;
 }
+// The two atlases use different UVs. Draw the original rug triangles
+// directly from the scan, sharing its texture and vertex buffers.
+function scannedRug(scan) {
+  const part = scan.userData.parts.find((p) => p.name === "rug");
+  const geometry = new T.BufferGeometry();
+  geometry.setIndex(scan.geometry.index);
+  for (const [name, attr] of Object.entries(scan.geometry.attributes))
+    geometry.setAttribute(name, attr);
+  geometry.setDrawRange(part.start, part.count);
+  return new T.Mesh(geometry, scan.material);
+}
 async function simulate() {
   const request = ++simRequest;
   simBox = stage();
@@ -1633,6 +1618,7 @@ async function simulate() {
       ? current.model
       : null;
   const mesh = key ? await getModel(key) : null;
+  if (key === "living-sim") mesh.userData.rug ??= scannedRug(await getModel("living-now"));
   if (request !== simRequest || gallery || capturing) return;
   if (mesh && room) dissolve();
   setHash("simulate");
@@ -1691,6 +1677,7 @@ const selection = new T.Mesh(
 function drawSimulation(time) {
   renderRoom(simMesh || room, orbit, simBox);
   if (!simMesh) return;
+  if (simMesh.userData.rug) renderer.render(simMesh.userData.rug, camera);
   const t = motion.matches ? 0 : time * 0.00057;
   robot.position.set(2.78 + 1.22 * Math.sin(t), 0.72 + 0.28 * Math.cos(t), 0.014);
   robot.rotation.z = Math.atan2(-0.28 * Math.sin(t), 1.22 * Math.cos(t));
