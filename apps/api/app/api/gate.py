@@ -191,7 +191,7 @@ _DRAW_OWNER = [
 _OWNER_ONLY = _compile([*_BRIDGE_MANAGEMENT, *_RUN_OWNER, _ATTEMPTS, *_DRAW_OWNER])
 _PLACEMENT = _compile([_CALIBRATE])
 
-CUSTOMER_ROUTES = [
+_LEGACY_CUSTOMER_ROUTES = [
     _ATTEMPTS,
     *_DRAW_OWNER,
     *_RUN_OWNER,
@@ -396,9 +396,9 @@ BROWSER_ROUTES = [
 ]
 _VERIFIED_BY_ROUTE = {"device": _compile(DEVICE_ROUTES), "browser": _compile(BROWSER_ROUTES)}
 _CUSTOMER = _compile(
-    [(m, p) for m, p in CUSTOMER_ROUTES]
+    [(m, p) for m, p in _LEGACY_CUSTOMER_ROUTES]
     # The same routes spelled with {place_id}, as some handlers name the slot.
-    + [(m, p.replace("{scene_id}", "{place_id}")) for m, p in CUSTOMER_ROUTES]
+    + [(m, p.replace("{scene_id}", "{place_id}")) for m, p in _LEGACY_CUSTOMER_ROUTES]
 )
 #: What a customer starts that costs money, counted against their daily caps (services/usage.py).
 #: Counted once the route is allowed and its ids checked, whatever the handler answers.
@@ -669,6 +669,7 @@ def service_of(settings: Settings, supplied: str) -> str | None:
 LINK_PREFIX = "tv_view_"
 RANK = {"owner": 4, "admin": 3, "editor": 2, "viewer": 1}
 ORGANIZATION_ROUTES = {
+    ("POST", V1 + "/shares/open"): "viewer",
     ("GET", V1 + "/people/me"): "viewer",
     ("PATCH", V1 + "/people/me"): "viewer",
     ("GET", V1 + "/organizations"): "viewer",
@@ -691,6 +692,7 @@ ORGANIZATION_ROUTES = {
     ("GET", V1 + "/activity.csv"): "admin",
     ("GET", V1 + "/entitlements"): "viewer",
 }
+CUSTOMER_ROUTES = [*_LEGACY_CUSTOMER_ROUTES, *ORGANIZATION_ROUTES]
 _VIEW_POSTS = {
     _SCENE + "/token",
     V1 + "/me/age",
@@ -700,7 +702,7 @@ _VIEW_POSTS = {
 }
 ROLE_TABLE = {
     (m, p): "viewer" if m == "GET" or (m == "POST" and p in _VIEW_POSTS) else "editor"
-    for m, p in CUSTOMER_ROUTES
+    for m, p in _LEGACY_CUSTOMER_ROUTES
 }
 ROLE_TABLE.update(
     {
@@ -850,7 +852,7 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
         if not template.startswith(V1 + "/"):
             template = "/api" + template if template.startswith("/v1/") else V1 + template
         operation = (method, template.replace("{place_id}", "{scene_id}"))
-        if operation == ("POST", V1 + "/shares/open"):
+        if operation == ("POST", V1 + "/shares/open") and caller.kind == "anonymous":
             return
         if operation in ORGANIZATION_ROUTES and (caller.kind != "customer" or not caller.person_id):
             raise ForbiddenError("Sign in to continue.")

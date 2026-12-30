@@ -409,10 +409,21 @@ def test_activity_is_scoped_and_content_free(api: TestClient, db: Session, sent:
     assert db.scalar(select(AuditEvent).where(AuditEvent.target_id == UUID(key["id"])))
 
 
+def checked_operations(operations: dict[tuple[str, str], Any]) -> dict[tuple[str, str], str]:
+    from pathlib import Path
+
+    policy = {}
+    for line in Path("tests/organization_routes.txt").read_text().splitlines():
+        rank, m, p = line.split()
+        policy[m, p] = rank
+    assert operations.keys() == policy.keys()
+    assert len(operations) == 489
+    return policy
+
+
 def test_every_operation_by_role_and_place(
     api: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from pathlib import Path
 
     from fastapi import Request
     from starlette.routing import compile_path
@@ -424,13 +435,8 @@ def test_every_operation_by_role_and_place(
     from app.services.errors import ForbiddenError, NotFoundError
     from tests.test_scan_lockdown import fill, routes
 
-    policy = {}
-    for line in Path("tests/organization_routes.txt").read_text().splitlines():
-        rank, m, p = line.split()
-        policy[m, p] = rank
     operations = {(m, p): route for m, p, route in routes(api)}
-    assert operations.keys() == policy.keys()
-    assert len(operations) == 489
+    policy = checked_operations(operations)
     settings = api.app.state.settings  # type: ignore[attr-defined]
     settings.customer_daily_builds = 1000
     tenants = [Account() for _ in range(3)]
@@ -697,3 +703,116 @@ def test_system_key_lifecycle(db: Session, monkeypatch: pytest.MonkeyPatch) -> N
             )
         )
     ) == {"key.issued", "key.revoked"}
+
+
+def test_each_organization_route_admits_a_signed_in_owner(api: TestClient, db: Session) -> None:
+    from fastapi import Request
+    from starlette.routing import compile_path
+
+    from app.api import gate
+    from app.api.v1.organizations import router
+    from tests.test_scan_lockdown import fill
+
+    h = login(api, "member")
+    org = UUID(profile(api, h)["organization"]["id"])
+    scene = Scene(owner_id=org, name="Room")
+    db.add(scene)
+    db.commit()
+    walked = 0
+    for route in router.routes:
+        (method,) = route.methods  # type: ignore[attr-defined]
+        path = V + route.path  # type: ignore[attr-defined]
+        concrete = fill(path, {"scene_id": str(scene.id)})
+        match = compile_path(path)[0].fullmatch(concrete)
+        assert match
+        req = Request(
+            {
+                "type": "http",
+                "app": api.app,
+                "method": method,
+                "route": route,
+                "path": concrete,
+                "path_params": match.groupdict(),
+                "headers": [(b"authorization", h["Authorization"].encode())],
+            }
+        )
+        gate.gate(req, req.app.state.settings, gate.LazyDb(req))
+        assert gate.caller_of(req).customer_route and gate.caller_of(req).owner_id == org
+        assert (method, path) in gate.CUSTOMER_ROUTES
+        walked += 1
+    assert walked == 22
+
+
+def test_new_route_needs_a_role_entry(api: TestClient) -> None:
+    from app.api import gate
+    from tests.test_scan_lockdown import routes
+
+    h = login(api, "signed")
+    path = V + "/unlisted-customer-action"
+    api.app.add_api_route(path, lambda: {"unexpected": True}, methods=["GET"])  # type: ignore[attr-defined]
+    assert ("GET", path) not in gate.ROLE_TABLE
+    assert api.get(path, headers=h).status_code == 403
+    with pytest.raises(AssertionError):
+        checked_operations({(m, p): r for m, p, r in routes(api)})
+
+
+def test_live_token_loses_authority_at_commit(
+    api: TestClient, db: Session, sent: list[str]
+) -> None:
+    a = team(api, login(api, "owner"))
+    b = login(api, "second")
+    issue(api, a, "second", "admin")
+    assert accept(api, b, sent[-1]).is_success
+    h = b | {"X-Organization": a["X-Organization"]}
+    person = db.get_one(Person, UUID(profile(api, h)["id"]))
+    org = db.get_one(Account, UUID(a["X-Organization"]))
+    row = db.get_one(Membership, (org.id, person.id))
+    assert api.get(V + "/memberships", headers=h).is_success
+    row.role = "editor"
+    db.commit()
+    assert api.get(V + "/memberships", headers=h).status_code == 403
+    place = Scene(owner_id=org.id, name="Room")
+    db.add(place)
+    db.commit()
+    path = V + f"/scenes/{place.id}"
+    change = {"keepImproving": True}
+    assert api.patch(path, headers=h, json=change).is_success
+    org.suspended_at = utcnow()
+    db.commit()
+    assert api.patch(path, headers=h, json=change).status_code == 403
+    assert api.get(path, headers=h).is_success
+    org.suspended_at = None
+    db.delete(row)
+    db.commit()
+    assert api.get(path, headers=h).status_code == 404
+    assert api.get(V + "/people/me", headers=b).is_success
+    person.deleted_at = utcnow()
+    db.commit()
+    assert api.get(V + "/people/me", headers=b).status_code == 401
+    assert api.get(path, headers=h).status_code == 401
+
+
+def test_configured_founder_cannot_revive_removed_membership(api: TestClient, db: Session) -> None:
+    from app.models.account import FOUNDER_ACCOUNT_ID
+
+    api.app.state.settings.founder_emails = "founder@example.com"  # type: ignore[attr-defined]
+    h = login(api, "founder")
+    person_id = UUID(profile(api, h)["id"])
+    owner = Membership(
+        account_id=FOUNDER_ACCOUNT_ID,
+        person_id=UUID(profile(api, login(api, "other"))["id"]),
+        role="owner",
+    )
+    db.add(owner)
+    db.delete(db.get_one(Membership, (FOUNDER_ACCOUNT_ID, person_id)))
+    db.commit()
+    try:
+        assert (
+            api.get(
+                V + "/scenes", headers=h | {"X-Organization": str(FOUNDER_ACCOUNT_ID)}
+            ).status_code
+            == 404
+        )
+    finally:
+        db.delete(owner)
+        db.commit()

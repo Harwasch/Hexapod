@@ -82,9 +82,6 @@ def resolve(
         db.flush()
     if person.deleted_at:
         raise UnauthorizedError("This account was deleted.")
-    if configured and not db.get(Membership, (FOUNDER_ACCOUNT_ID, person.id)):
-        add_owner(db, db.get_one(Account, FOUNDER_ACCOUNT_ID), person)
-        db.flush()
     membership = (
         select(Account, Membership.role)
         .join(Membership)
