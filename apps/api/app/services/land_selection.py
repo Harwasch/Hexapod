@@ -8,7 +8,9 @@ from typing import Any
 
 import httpx
 from pydantic import HttpUrl, TypeAdapter, ValidationError
+from shapely.geometry import Polygon as ShapePolygon
 from shapely.geometry import box
+from shapely.geometry.base import BaseGeometry
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
@@ -20,6 +22,7 @@ from app.research.providers.parcels import (
     counties_touching,
     public_counties,
 )
+from app.schemas.drone_mission import Candidate, GuideRequest, MissionOutline, Proposal, Selection
 from app.schemas.geojson import MapGeometry, MultiPolygon, Polygon
 from app.schemas.land import BoundarySource, LandCreate
 from app.schemas.land_selection import (
@@ -490,3 +493,75 @@ def interpret(payload: SelectionInstruction, settings: Settings) -> SelectionInt
     ):
         raise InvalidInputError("Area selection needs polygon candidates.")
     return result
+
+
+def interpret_mission(payload: GuideRequest, edit: Selection) -> Proposal:
+    """Ground a selection in held spin outlines. Never pass these edits to the
+    parcel picker, whose select/union would silently lose an exclusion.
+    """
+    known = {a.id: a for a in payload.candidates}
+    clarify = Proposal(
+        scan=[],
+        avoid=[],
+        order=[],
+        detail="standard",
+        height_limit=payload.height_limit,
+        question="Draw or walk the edge?" if edit.action == "draw" else "Which area?",
+    )
+    if edit.action in ("clarify", "draw") or not set(edit.ids + edit.exclude) <= known.keys():
+        return clarify
+
+    def outline(area: Candidate) -> MissionOutline:
+        return MissionOutline.model_validate(
+            area.model_dump(include=set(MissionOutline.model_fields))
+        )
+
+    scan = []
+    for identifier in edit.ids:
+        area = known[identifier]
+        proposed = outline(area)
+        if direction := edit.direction:
+            north = area.plan_north or (None if area.source == "plan" else payload.phone_north)
+            if north is None:
+                return clarify
+            # Project onto plan east and north before halving the bounding box.
+            # In spin x,z, north (0,-1) means east (1,0).
+            length = math.hypot(*north)
+            nx, nz = north[0] / length, north[1] / length
+            local = ShapePolygon([(-nz * x + nx * z, nx * x + nz * z) for x, z in area.outline])
+            left, bottom, right, top = local.bounds
+            if "N" in direction:
+                bottom = (bottom + top) / 2
+            if "S" in direction:
+                top = (bottom + top) / 2
+            if "W" in direction:
+                right = (left + right) / 2
+            if "E" in direction:
+                left = (left + right) / 2
+            part = local.intersection(box(left, bottom, right, top))
+            if not isinstance(part, ShapePolygon) or part.is_empty or part.interiors:
+                return clarify
+            proposed.outline = [
+                [-nz * e + nx * n, nx * e + nz * n] for e, n in list(part.exterior.coords)[:-1]
+            ]
+            try:
+                proposed = MissionOutline.model_validate(proposed.model_dump())
+            except ValidationError:
+                return clarify
+        scan.append(proposed)
+    # Keep exclusions explicit, including their uncertainty and vertical span.
+    # A hole flattened into one outline would silently put it back in the scan.
+    avoid = [outline(known[i]) for i in dict.fromkeys(edit.exclude)]
+    if avoid:
+        for target in scan:
+            remaining: BaseGeometry = ShapePolygon(target.outline)
+            for hole in avoid:
+                remaining = remaining.difference(ShapePolygon(hole.outline))
+            if remaining.is_empty:
+                return clarify
+    limit = payload.height_limit
+    if edit.lower is not None:
+        if not 0 < edit.lower <= limit:
+            return clarify
+        limit = edit.lower
+    return Proposal(scan=scan, avoid=avoid, order=edit.ids, detail=edit.detail, height_limit=limit)
