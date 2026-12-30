@@ -17,12 +17,18 @@
     var focus = 0
   }
 
+  struct ScanPoster {
+    let image: UIImage?
+    let reading: Bool
+  }
+
   @MainActor struct AfterStopPreview: View {
     let capture: LocalCapture
     let state: AfterStop
     let viewer: PlaceViewer
     let covered: Bool
     let feed: PlaceFeed?
+    let poster: ScanPoster
 
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -30,7 +36,7 @@
     @State private var hot = PhoneModel.tooHot
     @State private var local: ScanTurntableSource?
     @State private var photos: [Int: CGImage] = [:]
-    @State private var thumbnail: UIImage?
+    @State private var drawnFocus: Int?
     @State private var camera = PreviewCamera()
     @State private var model: SCNScene?
     @State private var version: Int?
@@ -44,6 +50,24 @@
       drawing != .hidden && feed != nil ? state.publication : nil
     }
 
+    @ViewBuilder private var cover: some View {
+      switch AfterStop.cover(surface: local?.surface, drawn: drawnFocus == viewer.focus,
+        poster: poster.image != nil, reading: poster.reading) {
+      case .picture:
+        if let thumbnail = poster.image {
+          Image(uiImage: thumbnail).resizable().scaledToFit()
+            .frame(maxWidth: .infinity, maxHeight: .infinity).background(HexStyle.bg)
+            .accessibilityLabel("Saved scan").accessibilityIdentifier("build.poster")
+        }
+      case .loading:
+        Image("EmptyRoom").resizable().scaledToFit().frame(width: 112)
+          .accessibilityLabel("Loading scan").accessibilityIdentifier("build.loading")
+      case .unavailable:
+        Image(systemName: "cube").foregroundStyle(HexStyle.mute).accessibilityLabel("Model unavailable")
+      case .none: EmptyView()
+      }
+    }
+
     var body: some View {
       ZStack {
         HexStyle.bg
@@ -51,43 +75,39 @@
           TexturedView(scene: model, controls: viewer, rotate: false,
             initialOrbit: camera.focus == viewer.focus ? camera.orbit : nil, preserveOrbit: true)
             .id(viewer.focus).transition(.opacity)
-        } else if let local, local.surface != .thumbnail {
-          ScanTurntable(source: local, state: state, photos: photos, viewer: viewer, camera: camera,
-            drawing: drawing)
-            .id(viewer.focus).transition(.opacity)
-        } else if let thumbnail {
-          Image(uiImage: thumbnail).resizable().scaledToFit()
-        } else if local != nil {
-          Image(systemName: "cube").foregroundStyle(HexStyle.mute).accessibilityLabel("Model unavailable")
+        } else {
+          if let local, local.surface != .thumbnail {
+            let focus = viewer.focus
+            GeometryReader { geometry in
+              ScanTurntable(source: local, state: state, photos: photos, viewer: viewer, camera: camera,
+                drawing: drawing) {
+                withAnimation(drawing == .turning ? .easeInOut(duration: 0.25) : nil) {
+                  drawnFocus = focus
+                }
+              }.frame(width: geometry.size.width, height: geometry.size.height).id(focus)
+            }
+          }
+          cover.allowsHitTesting(false).transition(.opacity)
         }
       }
       .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)
         .receive(on: DispatchQueue.main)) { _ in hot = PhoneModel.tooHot }
       .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
         .receive(on: DispatchQueue.main)) { _ in lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled }
-      .task(id: drawing != .hidden && model == nil, priority: .background) {
-        guard drawing != .hidden, model == nil, !capture.quarantined else { return }
+      // Preparing the first frame belongs to the scan, not to a draw cycle.
+      // Covering the view pauses Metal without cancelling or restarting reduction.
+      .task(id: capture.directory, priority: .userInitiated) {
+        guard local == nil, !capture.quarantined else { return }
         let directory = capture.directory
-        if local == nil {
-          let job = Task.detached(priority: .background) { ScanTurntableSource(directory: directory) }
-          let result = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
-          guard !Task.isCancelled else { return }
-          local = result
-        }
-        guard let local else { return }
-        if local.surface == .thumbnail {
-          guard thumbnail == nil else { return }
-          let saved = await Task.detached(priority: .background) {
-            let poster = ScanSidecars(capture: directory).directory.appendingPathComponent("poster.jpg")
-            return ScanTurntableSource.still(poster, size: 640) ??
-              ScanTurntableSource.still(directory.appendingPathComponent("still_00000000.jpg"), size: 640)
-          }.value
-          if let saved { thumbnail = UIImage(cgImage: saved) }
-          else { thumbnail = await CapturePreview.image(directory: directory, cache: false) }
-        } else if photos.isEmpty {
-          let frames = await ScanTurntableSource.images(directory: directory, path: local.path)
-          if !Task.isCancelled { photos = frames }
-        }
+        let job = Task.detached(priority: .userInitiated) { ScanTurntableSource(directory: directory) }
+        let result = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
+        if !Task.isCancelled { local = result }
+      }
+      .task(id: drawing != .hidden && local != nil && model == nil, priority: .utility) {
+        guard drawing != .hidden, model == nil, let local, local.surface != .thumbnail,
+          photos.isEmpty else { return }
+        let frames = await ScanTurntableSource.images(directory: capture.directory, path: local.path)
+        if !Task.isCancelled { photos = frames }
       }
       .task(id: publication, priority: .background) {
         guard let stage = publication, let feed, let scan = UUID(uuidString: capture.id),

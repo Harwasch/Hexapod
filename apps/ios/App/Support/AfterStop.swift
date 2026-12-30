@@ -7,6 +7,13 @@ struct AfterStop: Equatable {
   enum Action { case signIn, pickPlace, retry }
   enum Drawing { case hidden, still, turning }
   enum Surface { case mesh, path, thumbnail }
+  enum Cover { case loading, picture, unavailable, none }
+
+  static func cover(surface: Surface?, drawn: Bool, poster: Bool, reading: Bool) -> Cover {
+    if drawn && (surface == .mesh || surface == .path) { return .none }
+    if poster { return .picture }
+    return surface == .thumbnail && !reading ? .unavailable : .loading
+  }
 
   let status: BuildStatus
   let action: Action?

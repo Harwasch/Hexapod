@@ -71,8 +71,9 @@ struct CameraTray: View {
       .overlay(alignment: .bottomLeading) {
         VStack(alignment: .leading, spacing: 1) {
           Text(still.picture.name).font(.instrument(.caption, strong: true))
-          Text(still.picture.date.formatted(date: .abbreviated, time: .shortened)).font(.counter(.caption))
-        }.foregroundStyle(HexStyle.ink).padding(7).frame(maxWidth: .infinity, alignment: .leading).background(.black.opacity(0.6))
+          Text(still.picture.caption(now: LaunchMode.current.date(), large: large)).font(.counter(.caption))
+        }.lineLimit(large ? nil : 1).minimumScaleFactor(0.75)
+          .foregroundStyle(HexStyle.ink).padding(large ? 7 : 5).frame(maxWidth: .infinity, alignment: .leading).background(.black.opacity(0.6))
       }
       .clipShape(RoundedRectangle(cornerRadius: HexStyle.small))
   }

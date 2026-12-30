@@ -630,3 +630,31 @@ No plist, entitlement, framework dependency or package change.
   (2) for the testing key. PlaceScreen uses the existing HStack (13) for
   independent actions. The Expert test uses the existing XCUIElement swipe
   on the Events button. No new target, resource or entitlement is required.
+
+## Saved scan and visible controls (iOS 26, Swift 6)
+
+- CameraScreen shares its existing CapturePreview read with both saved views
+  and checks the directory before sharing the image. The user-initiated
+  detached reduction receives only a URL. ScanTurntable schedules one
+  [draw](<https://developer.apple.com/documentation/metalkit/mtkview/draw()>) (9)
+  for a paused view after layout. The command handler reads
+  [status](https://developer.apple.com/documentation/metal/mtlcommandbuffer/status)
+  and [completed](https://developer.apple.com/documentation/metal/mtlcommandbufferstatus/completed)
+  (8) before sending the result to the main actor. The first frame removes
+  the poster. The record ring uses [ProgressView](https://developer.apple.com/documentation/swiftui/progressview)
+  (14) with [large](https://developer.apple.com/documentation/swiftui/controlsize/large)
+  [control size](<https://developer.apple.com/documentation/swiftui/view/controlsize(_:)>) (15).
+- ExpertSheet reads [visibleRect](https://developer.apple.com/documentation/swiftui/scrollgeometry/visiblerect)
+  and [contentSize](https://developer.apple.com/documentation/swiftui/scrollgeometry/contentsize)
+  in [onScrollGeometryChange](<https://developer.apple.com/documentation/swiftui/view/onscrollgeometrychange(for:of:action:)>)
+  (18). Only an [Edge.Set](https://developer.apple.com/documentation/swiftui/edge/set)
+  (13) crosses to the action. The button uses [ScrollViewReader](https://developer.apple.com/documentation/swiftui/scrollviewreader)
+  and [scrollTo](<https://developer.apple.com/documentation/swiftui/scrollviewproxy/scrollto(_:anchor:)>)
+  (14). PlacesGallery uses [onScrollVisibilityChange](<https://developer.apple.com/documentation/swiftui/view/onscrollvisibilitychange(threshold:_:)>)
+  (18). CameraPicture checks the local day with
+  [Calendar.isDate](<https://developer.apple.com/documentation/foundation/calendar/isdate(_:insamedayas:)>) (8).
+- HexUITests now compares [element frames](https://developer.apple.com/documentation/xcuiautomation/xcuielementattributes/frame)
+  with the [intersection](<https://developer.apple.com/documentation/corefoundation/cgrect/intersection(_:)>) (7)
+  of the strip and window before testing hittability. The test swipes the
+  strip itself. XCUIAutomation runs only in the Xcode test target.
+  Linux cannot check the simulator's first drawable or accessibility frames.

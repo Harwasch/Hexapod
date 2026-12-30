@@ -127,7 +127,6 @@ import SwiftUI
     let cursor = self.cursor
     let selection = clock.selection
     let showActivity = activity
-    let liveLine = live
     let current = live && clock.cursor == nil
     return Canvas { context, size in
       let width = Double(size.width), height = Double(size.height)
@@ -164,15 +163,16 @@ import SwiftUI
       for (index, lane) in lanes.enumerated() {
         let base = compact ? 0 : top + Double(index + (showActivity ? 1 : 0)) * 24
         if !compact { bar(0, base, width, 1, HexStyle.line.opacity(0.7)) }
-        if compact && lane.id != .scans { continue }
+        if compact && lane.id != .scans && !visible.isEmpty { continue }
         for span in lane.spans where span.upperBound >= scale.first && span.lowerBound <= scale.last {
-          let left = min(width - 2, max(0, x(span.lowerBound)))
-          let w = max(2, min(width, x(span.upperBound)) - left)
           if lane.id == .scans {
-            let minimum = liveLine || !visible.isEmpty ? 2.0 : 11.0
-            bar(min(width - minimum, left), base + 6, max(w, minimum), 10, HexStyle.ink)
+            if let mark = scale.scanBar(span, width: width, compact: compact) {
+              bar(mark.lowerBound, base + 6, mark.upperBound - mark.lowerBound, 10, HexStyle.ink)
+            }
+          } else {
+            let left = min(width - 2, max(0, x(span.lowerBound)))
+            bar(left, base + 11, max(2, min(width, x(span.upperBound)) - left), 2, HexStyle.mute)
           }
-          else { bar(left, base + 11, w, 2, HexStyle.mute) }
         }
         if !compact {
           for mark in visible where mark.time >= scale.first && mark.time <= scale.last {

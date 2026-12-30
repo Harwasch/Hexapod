@@ -88,6 +88,7 @@ import Upload
   @State private var showSites = false
   private let registry: PieceRegistry?
   @State private var latestThumbnail: UIImage?
+  @State private var thumbnailDirectory: URL?
   @State private var scanWarnings: [String] = []
   @State private var fixtureBackground: UIImage?
   private let onCaptures: (() -> Void)?
@@ -149,9 +150,12 @@ import Upload
       }
       if let directory = model.savedCapture {
         let capture = LocalCapture(directory: directory, upload: nil)
+        // Never borrow a picture from a different scan while this one decodes.
+        let thumbnail = thumbnailDirectory == directory ? latestThumbnail : nil
+        let poster = ScanPoster(image: thumbnail ?? fixtureBackground, reading: thumbnailDirectory != directory)
         if capture.canTrainSplat || (capture.freed && !capture.isModel) {
           SavedPlace(capture: capture, siteName: model.siteName, siteID: model.siteID,
-            covered: covered || showSites, focus: model.viewCentre, onSettings: onSettings, onSite: { showSites = true },
+            covered: covered || showSites, poster: poster, focus: model.viewCentre, onSettings: onSettings, onSite: { showSites = true },
             resume: model.resumeScan, close: model.dismissCapture,
             open: {
               model.requestedPlace = capture.id
@@ -162,7 +166,7 @@ import Upload
           CaptureUploadScreen(
             capture: capture,
             siteName: model.siteName, siteID: model.siteID, duration: model.captureDuration,
-            covered: covered || showSites,
+            covered: covered || showSites, poster: poster,
             onSettings: onSettings, onSite: { showSites = true }, done: model.dismissCapture,
             leave: {
               model.requestedPlace = capture.id
@@ -208,12 +212,15 @@ import Upload
     }) {
       ScanPlacePicker { id, name in model.pickPlace(id, name: name) }
     }
-    .task(id: model.latestCapture) {
+    .task(id: model.latestCapture, priority: .userInitiated) {
       if let directory = model.latestCapture {
         if !LaunchMode.current.isUITest {
           UserDefaults.standard.set(directory.lastPathComponent, forKey: "hex.latestScan")
         }
-        latestThumbnail = await CapturePreview.image(directory: directory)
+        let image = await CapturePreview.image(directory: directory)
+        guard !Task.isCancelled else { return }
+        latestThumbnail = image
+        thumbnailDirectory = directory
       }
     }
     .task(id: openedCamera) {
@@ -409,27 +416,30 @@ import Upload
 
   private var scanHeader: some View {
     HStack(spacing: 6) {
-      switch recordingChip {
-      case .live: LiveBadge().accessibilityIdentifier("scan.live")
-      case .reconnecting, .paused:
-        let paused = recordingChip == .paused
-        Label(paused ? "Paused" : "Offline", systemImage: paused ? "pause.fill" : "wifi.slash")
-          .labelStyle(.titleAndIcon).font(.instrument(.body)).foregroundStyle(HexStyle.mute)
-          .padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()
-          .accessibilityLabel(paused ? "Scan paused" : "Live paused, recording continues")
-          .accessibilityIdentifier(paused ? "scan.paused" : "scan.reconnecting")
-      case .hidden: EmptyView()
-      }
-      Spacer(minLength: 0)
+      ZStack {
+        switch recordingChip {
+        case .live: LiveBadge().accessibilityIdentifier("scan.live")
+        case .reconnecting, .paused:
+          let paused = recordingChip == .paused
+          Label(paused ? "Paused" : "Offline", systemImage: paused ? "pause.fill" : "wifi.slash")
+            .labelStyle(.titleAndIcon).font(.instrument(.body)).foregroundStyle(HexStyle.mute)
+            .padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()
+            .accessibilityLabel(paused ? "Scan paused" : "Live paused, recording continues")
+            .accessibilityIdentifier(paused ? "scan.paused" : "scan.reconnecting")
+        case .hidden: EmptyView()
+        }
+      }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
       Text(placeLabel).font(.instrument(.body, strong: true)).lineLimit(1)
-        .padding(.horizontal, 16).frame(minHeight: 44).cameraGlass()
+        .minimumScaleFactor(0.8).padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()
         .accessibilityIdentifier("scan.place")
-      Spacer(minLength: 0)
-      if let coverage {
-        Text("\(coverage)%").font(.counter(.caption))
-          .padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()
-          .accessibilityLabel("Coverage \(coverage) percent").accessibilityIdentifier("scan.coverage")
-      }
+        .frame(minWidth: 0, maxWidth: .infinity)
+      ZStack {
+        if let coverage {
+          Text("\(coverage)%").font(.counter(.caption))
+            .padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()
+            .accessibilityLabel("Coverage \(coverage) percent").accessibilityIdentifier("scan.coverage")
+        }
+      }.frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
     }.padding(.horizontal, 16)
   }
 
@@ -468,7 +478,7 @@ import Upload
   private var recordButton: some View {
     Button(action: record) {
       if model.capturePhase.isBusy && !model.recording {
-        CameraActivityIndicator(tint: HexStyle.ink).frame(width: 88, height: 88)
+        RecordMark(busy: true)
       } else {
         RecordMark(stopping: model.recording)
       }
@@ -572,6 +582,7 @@ import Upload
   let siteID: UUID?
   let duration: TimeInterval
   let covered: Bool
+  let poster: ScanPoster
   @State private var viewer = PlaceViewer()
   let onSettings: (() -> Void)?
   let onSite: () -> Void
@@ -594,7 +605,7 @@ import Upload
   var body: some View {
     ZStack {
       AfterStopPreview(capture: capture, state: preview, viewer: viewer,
-        covered: covered || replay, feed: nil).id(capture.id).ignoresSafeArea()
+        covered: covered || replay, feed: nil, poster: poster).id(capture.id).ignoresSafeArea()
       VStack {
         HStack {
           Button(action: done) { RoundIcon(symbol: "arrow.left") }

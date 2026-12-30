@@ -118,7 +118,7 @@ import SwiftUI
 
   private func tile(_ place: ScanPlace, height: CGFloat, hero: Bool) -> some View {
     PlaceTile(registry: registry, place: place, zoom: zoom, height: height,
-      hero: hero, previewAllowed: places.prefix(4).contains { $0.id == place.id },
+      hero: hero,
       live: live(place), open: { open(place) })
       .id(place.latest?.id ?? place.server.first?.id).id(place.id)
   }
@@ -129,10 +129,12 @@ import SwiftUI
   let place: ScanPlace
   let zoom: Namespace.ID
   let height: CGFloat
-  let hero, previewAllowed, live: Bool
+  let hero, live: Bool
   let open: () -> Void
   @State private var refreshed: CaptureRow?
-  @State private var preview = false
+  @State private var visible = false
+  @State private var meshBytes: Int?
+  private var preview: Bool { PlaceStatus.previewMesh(visible: visible, bytes: meshBytes) }
 
   var body: some View {
     let latest = refreshed ?? place.latest
@@ -145,7 +147,7 @@ import SwiftUI
             else if preview && ModelQueue.shared.active == nil {
               ScanViewer(capture: latest.local, source: nil, embedded: true, poster: true)
                 .allowsHitTesting(false).accessibilityHidden(true)
-            } else {
+            } else if visible {
               CaptureThumbnail(video: latest.video, cache: !latest.saving)
                 .clipShape(RoundedRectangle(cornerRadius: HexStyle.large))
             }
@@ -161,15 +163,13 @@ import SwiftUI
     .accessibilityLabel(place.displayName)
     .accessibilityValue(place.summary(live ? "Live" : state.title(date: latest?.date)))
     .contextMenu { if let latest { ScanShares(row: latest, registry: registry) } }
+    .onScrollVisibilityChange(threshold: 0.1) { visible = $0 }
     .task(id: latest?.id) {
-      // Only small, local meshes in the first four cards. Never start a
-      // network read, splat sort or textured model load for a gallery card.
-      guard let latest, !latest.saving, !latest.local.interrupted,
-        previewAllowed else { return }
+      // Only visible cards mount a small local mesh. No network or splat work.
+      guard let latest, !latest.saving, !latest.local.interrupted else { return }
       let url = ScanSidecars(capture: latest.local.directory).meshURL
-      preview = await Task.detached(priority: .utility) {
-        let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
-        return (1...2_097_152).contains(size ?? 0)
+      meshBytes = await Task.detached(priority: .utility) {
+        try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
       }.value
     }
     .modifier(PlaceRefresh(row: place.latest, registry: registry, refreshed: $refreshed))
@@ -254,6 +254,12 @@ struct PlaceCaption: View {
   }
 }
 
+struct RoomThumbnail: View {
+  var body: some View {
+    Image("EmptyRoom").resizable().scaledToFit().frame(maxWidth: 92).padding(8)
+  }
+}
+
 struct PlacePlaceholder: View {
   let empty: Bool
   var body: some View {
@@ -261,8 +267,7 @@ struct PlacePlaceholder: View {
       Image("EmptyRoom").resizable().scaledToFit().padding(.horizontal, 30)
         .accessibilityLabel("No scans")
     } else {
-      Image(systemName: "icloud").font(.largeTitle).foregroundStyle(HexStyle.mute)
-        .accessibilityLabel("Cloud")
+      RoomThumbnail().accessibilityLabel("Cloud")
     }
   }
 }
