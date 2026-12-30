@@ -15,7 +15,7 @@ public struct FlightGuardCore: Sendable {
     public fileprivate(set) var action: Action = .none
     public fileprivate(set) var gimbalPitch: Double?
     public fileprivate(set) var landing = false
-    public var landed: Bool { reason == .landed }
+    public var landed: Bool { reason == .landed && !landing }
   }
 
   public static let requiredProof: Set<String> = [
@@ -38,13 +38,14 @@ public struct FlightGuardCore: Sendable {
   public let profile: DroneProfile
   private let cap: Double
   private var lastTime = -Double.infinity
-  private var lastMotion = -Double.infinity
+  private var lastMotion: Telemetry?
   private var lastPicture = -Double.infinity
   private var lastPose: PoseEstimate?
   private var launch: SIMD3<Double>?
   private var start: Double?
   private var airborne = false
   private var unsafeSince: Double?
+  private var blockedSince: Double?
   private var landing: Reason?
   private var lastLand = -Double.infinity
   private var stalledSince: Double?
@@ -68,12 +69,14 @@ public struct FlightGuardCore: Sendable {
     func fresh(_ value: Double, _ age: Double = 0.5) -> Bool {
       clockOK && value >= 0 && value <= time && time - value <= age
     }
-    let motion = fresh(t.receivedAt) && t.receivedAt >= lastMotion
+    let motion = fresh(t.receivedAt)
+      && (t.receivedAt > (lastMotion?.receivedAt ?? -.infinity) || t == lastMotion)
     if motion {
-      lastMotion = t.receivedAt
+      lastMotion = t
       if t.flight == .flying || t.flight == .landing { airborne = true }
     }
     let ground = motion && t.flight == .grounded && t.motorsOn == false
+      && abs(t.height ?? .infinity) <= 0.1 && (t.velocity?.length ?? 0) <= 0.1
     let down = ground && (start == nil || (airborne && t.receivedAt > (start ?? time))
       || time - (start ?? time) >= 8)
     let flying = motion && t.flight == .flying && t.motorsOn == true
@@ -104,7 +107,8 @@ public struct FlightGuardCore: Sendable {
     let validFlight = flying || ground || (takingOff && motion && t.flight == .takingOff && t.motorsOn == true)
     guard validFlight, image, fresh(pose.time), pose.time <= pictureAt,
       let battery = t.batteryPercent, (0...100).contains(battery),
-      t.height?.isFinite != false, t.velocity?.valid != false,
+      t.height?.isFinite == true, t.velocity?.valid != false, t.attitude?.valid != false,
+      t.gimbalPitch?.isFinite != false,
       pose.state == .locked || pose.state == .weak, (0.15...1).contains(pose.confidence),
       (0...0.3).contains(pose.error), pose.velocity?.valid != false,
       let body = pose.body, body.position.valid, body.rotation.unitRotation,
@@ -154,13 +158,20 @@ public struct FlightGuardCore: Sendable {
       }
     }
     if blocked && wish.phase != .land && wish.phase != .done {
+      blockedSince = blockedSince ?? time
+      if !down && time - (blockedSince ?? time) >= 2 && battery <= 20 {
+        landing = .battery
+        return descend(time, t, down: false, canPush: false)
+      }
       return Decision(reason: .blocked)
     }
+    blockedSince = nil
 
     let seconds = profile.flightSeconds * (battery / 100)
     let reserve = max(15, profile.flightSeconds * 0.2)
-    let budget = max(returnSeconds, (home - position).length / (cap * pose.confidence))
-    if seconds <= reserve || (seconds <= reserve + budget && wish.phase != .goHome) {
+    let returnSpeed = min(cap, full.right, full.up, full.forward) * pose.confidence
+    let budget = max(returnSeconds, (home - position).length / returnSpeed)
+    if seconds <= reserve || seconds <= reserve + budget {
       if down { return Decision(reason: .battery) }
       landing = .battery
       return descend(time, t, down: false, canPush: false)
@@ -194,7 +205,7 @@ public struct FlightGuardCore: Sendable {
     guard let old = lastPose, let previous = old.body else { return true }
     let dt = pose.time - old.time
     if dt == 0 { return pose == old }
-    return dt > 0 && (previous.position - position).length <= 2 * dt + old.error + pose.error + 0.05
+    return dt > 0 && (previous.position - position).length <= 2 * min(dt, 0.5) + old.error + pose.error + 0.05
   }
 
   private mutating func descend(_ now: Double, _ t: Telemetry, down: Bool, canPush: Bool) -> Decision {
@@ -330,8 +341,10 @@ public actor FlightGuard {
     // Retain the watchdog through app silence. A suspended ACK must never hold up the next tick.
     Task {
       let clock = ContinuousClock()
+      var next = clock.now
       while running {
-        try? await clock.sleep(for: .milliseconds(50))
+        next = max(next + .milliseconds(50), clock.now)
+        try? await clock.sleep(until: next)
         if !running { break }
         let result = decide(.none)
         await apply(result)
