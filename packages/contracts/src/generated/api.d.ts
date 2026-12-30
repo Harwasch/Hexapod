@@ -4434,6 +4434,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/mission": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mission
+         * @description Use the same server-registered drone scan ID for planning and in-flight advice.
+         */
+        post: operations["mission_api_v1_scenes__scene_id__mission_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/previews/{version}": {
         parameters: {
             query?: never;
@@ -6294,6 +6314,16 @@ export interface components {
              */
             start: string;
         };
+        /** Advice */
+        Advice: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "nothing" | "ask" | "reorder" | "skip";
+            /** Ids */
+            ids: string[];
+        };
         /** AgeConfirmation */
         AgeConfirmation: {
             /** Confirmed */
@@ -7613,6 +7643,43 @@ export interface components {
             ref: string;
             repeat: components["schemas"]["Metrics"];
             score: components["schemas"]["Metrics"];
+        };
+        /** Candidate */
+        Candidate: {
+            /**
+             * Batterypercent
+             * @default 0
+             */
+            batteryPercent?: number;
+            /** Ceiling */
+            ceiling?: number | null;
+            /**
+             * Coverage
+             * @default 0
+             */
+            coverage?: number;
+            /** Error */
+            error: number;
+            /** Floor */
+            floor?: number | null;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Outline */
+            outline: number[][];
+            /** Plannorth */
+            planNorth?: number[] | null;
+            /**
+             * Selected
+             * @default false
+             */
+            selected?: boolean;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "scan" | "parcel" | "building" | "plan" | "spin" | "drawn" | "walked" | "found";
         };
         /** CandidateRequest */
         CandidateRequest: {
@@ -10503,6 +10570,28 @@ export interface components {
              * Format: uuid
              */
             placeId: string;
+        };
+        /** GuideRequest */
+        GuideRequest: {
+            /** Candidates */
+            candidates: components["schemas"]["Candidate"][];
+            /** Heightlimit */
+            heightLimit: number;
+            /**
+             * Instruction
+             * @default
+             */
+            instruction?: string;
+            moment?: components["schemas"]["Moment"] | null;
+            /** Phonenorth */
+            phoneNorth?: number[] | null;
+            /** Pictures */
+            pictures?: string[];
+            /**
+             * Scanid
+             * Format: uuid
+             */
+            scanId: string;
         };
         /** HealthStatus */
         HealthStatus: {
@@ -13470,6 +13559,26 @@ export interface components {
             /** Label */
             label: string;
         };
+        /** MissionOutline */
+        MissionOutline: {
+            /** Ceiling */
+            ceiling?: number | null;
+            /** Error */
+            error: number;
+            /** Floor */
+            floor?: number | null;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Outline */
+            outline: number[][];
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "scan" | "parcel" | "building" | "plan" | "spin" | "drawn" | "walked" | "found";
+        };
         /** ModelDraft */
         ModelDraft: {
             /** Approved */
@@ -13559,6 +13668,27 @@ export interface components {
             score: components["schemas"]["Metrics"];
             /** Version */
             version: number;
+        };
+        /** Moment */
+        Moment: {
+            /** Batterypercent */
+            batteryPercent: number;
+            /** Canask */
+            canAsk: boolean;
+            /**
+             * Event
+             * @enum {string}
+             */
+            event: "adjacent" | "finished" | "stalled" | "blocked" | "batteryShort" | "spoken";
+            /** Obstacle */
+            obstacle?: ("closedDoor" | "glass" | "dark") | null;
+            /**
+             * Phase
+             * @enum {string}
+             */
+            phase: "takingOff" | "flying" | "landing" | "fault" | "landed";
+            /** Target */
+            target?: string | null;
         };
         /** MoveScan */
         MoveScan: {
@@ -14926,6 +15056,24 @@ export interface components {
              * @enum {string}
              */
             source: "llm" | "local-guide";
+        };
+        /** Proposal */
+        Proposal: {
+            /** Avoid */
+            avoid: components["schemas"]["MissionOutline"][];
+            /**
+             * Detail
+             * @enum {string}
+             */
+            detail: "overview" | "standard" | "fine";
+            /** Heightlimit */
+            heightLimit: number;
+            /** Order */
+            order: string[];
+            /** Question */
+            question?: ("Which area?" | "Draw or walk the edge?") | null;
+            /** Scan */
+            scan: components["schemas"]["MissionOutline"][];
         };
         /** ProposedAction */
         ProposedAction: {
@@ -18859,6 +19007,7 @@ export type SchemaActionConstraint = components['schemas']['ActionConstraint'];
 export type SchemaActionMissionCreate = components['schemas']['ActionMissionCreate'];
 export type SchemaActivity = components['schemas']['Activity'];
 export type SchemaActivitySpan = components['schemas']['ActivitySpan'];
+export type SchemaAdvice = components['schemas']['Advice'];
 export type SchemaAgeConfirmation = components['schemas']['AgeConfirmation'];
 export type SchemaAgentEnabled = components['schemas']['AgentEnabled'];
 export type SchemaAgentRunCreate = components['schemas']['AgentRunCreate'];
@@ -18933,6 +19082,7 @@ export type SchemaCalibrationRead = components['schemas']['CalibrationRead'];
 export type SchemaCameraBookmarkCreate = components['schemas']['CameraBookmarkCreate'];
 export type SchemaCameraBookmarkRead = components['schemas']['CameraBookmarkRead'];
 export type SchemaCameraSample = components['schemas']['CameraSample'];
+export type SchemaCandidate = components['schemas']['Candidate'];
 export type SchemaCandidateRequest = components['schemas']['CandidateRequest'];
 export type SchemaCandidateResult = components['schemas']['CandidateResult'];
 export type SchemaCapabilities = components['schemas']['Capabilities'];
@@ -19075,6 +19225,7 @@ export type SchemaGrantRequest = components['schemas']['GrantRequest'];
 export type SchemaGroundSample = components['schemas']['GroundSample'];
 export type SchemaGuestClaim = components['schemas']['GuestClaim'];
 export type SchemaGuestScan = components['schemas']['GuestScan'];
+export type SchemaGuideRequest = components['schemas']['GuideRequest'];
 export type SchemaHealthStatus = components['schemas']['HealthStatus'];
 export type SchemaHeartbeat = components['schemas']['Heartbeat'];
 export type SchemaHeightDatum = components['schemas']['HeightDatum'];
@@ -19223,10 +19374,12 @@ export type SchemaMessageRead = components['schemas']['MessageRead'];
 export type SchemaMetricDecision = components['schemas']['MetricDecision'];
 export type SchemaMetrics = components['schemas']['Metrics'];
 export type SchemaMissingObject = components['schemas']['MissingObject'];
+export type SchemaMissionOutline = components['schemas']['MissionOutline'];
 export type SchemaModelDraft = components['schemas']['ModelDraft'];
 export type SchemaModelEdits = components['schemas']['ModelEdits'];
 export type SchemaModelUnits = components['schemas']['ModelUnits'];
 export type SchemaModelVersion = components['schemas']['ModelVersion'];
+export type SchemaMoment = components['schemas']['Moment'];
 export type SchemaMoveScan = components['schemas']['MoveScan'];
 export type SchemaMultiPolygon = components['schemas']['MultiPolygon'];
 export type SchemaMvtSource = components['schemas']['MvtSource'];
@@ -19300,6 +19453,7 @@ export type SchemaProfile = components['schemas']['Profile'];
 export type SchemaProfileRead = components['schemas']['ProfileRead'];
 export type SchemaProfileWrite = components['schemas']['ProfileWrite'];
 export type SchemaPromptResult = components['schemas']['PromptResult'];
+export type SchemaProposal = components['schemas']['Proposal'];
 export type SchemaProposedAction = components['schemas']['ProposedAction'];
 export type SchemaProvenance = components['schemas']['Provenance'];
 export type SchemaProviderRead = components['schemas']['ProviderRead'];
@@ -37518,6 +37672,68 @@ export interface operations {
                 };
                 content: {
                     "application/octet-stream": unknown;
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    mission_api_v1_scenes__scene_id__mission_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GuideRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Proposal"] | components["schemas"]["Advice"];
                 };
             };
             /** @description Missing or wrong write token */

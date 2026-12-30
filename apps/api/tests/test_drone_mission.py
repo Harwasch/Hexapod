@@ -6,12 +6,15 @@ from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from PIL import Image
 from pydantic import ValidationError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import get_settings
+from app.models.account import GUEST_ACCOUNT_ID
 from app.models.ask import AskRun
+from app.models.scene import Scene, SceneScan, Sensor
 from app.schemas.drone_mission import Advice, GuideRequest, Proposal
 from app.services import drone_mission as guide
 from app.services.errors import InvalidInputError
@@ -136,6 +139,48 @@ def test_budget_race(db: Session, sessions: sessionmaker[Session], cost: int, li
     assert sorted(slot for slot in results if slot >= 0) == list(range(limit))
     assert attempt(31) == -1
     assert guide.reserve(db, uuid4(), cost) == 0
+
+
+def test_owner_only_and_bounded(
+    client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = get_settings()
+    head = Scene(name="Paper mill")
+    db.add(head)
+    db.flush()
+    sensor = Sensor(scene_id=head.id, kind="drone", name="Test", simulated=True)
+    db.add(sensor)
+    db.flush()
+    scan = SceneScan(scene_id=head.id, sensor_id=sensor.id)
+    db.add(scan)
+    db.commit()
+    url = f"/api/v1/scenes/{head.id}/mission"
+    body = {"scanId": str(scan.id), **BODY}
+    monkeypatch.setattr(settings, "drone_scans", "off")
+    assert client.post(url, json={}).status_code == 404
+    monkeypatch.setattr(settings, "drone_scans", "owner")
+    monkeypatch.setattr(settings, "api_write_token", "fake-owner")
+    monkeypatch.setattr(settings, "anthropic_api_key", "unused")
+    assert client.post(url, json=body).status_code == 401
+    headers = {"Authorization": "Bearer fake-owner"}
+    assert client.post(url, headers=headers, content=b"x" * 1_000_001).status_code == 413
+    assert (
+        client.post(url, headers=headers, json=body | {"scanId": str(uuid4())}).status_code == 404
+    )
+    monkeypatch.setattr(guide, "call", lambda *_: (EDIT, 5000))
+    response = client.post(url, headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert "confirmedAt" not in response.text
+    assert response.json()["scan"][0]["id"] == "mill"
+    entry = db.get(AskRun, f"drone-mission/{scan.id}", populate_existing=True)
+    assert entry and entry.request == {"micros": [5000]} and not entry.events
+    monkeypatch.setattr(guide, "call", lambda *_: ({"action": "land"}, 2000))
+    assert client.post(url, headers=headers, json=body).status_code == 422
+    head.owner_id = GUEST_ACCOUNT_ID
+    db.commit()
+    monkeypatch.setattr(settings, "drone_scans", "on")
+    assert client.post(url, headers=headers, json=body).status_code == 404
 
 
 def test_simulated_model_turn(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
