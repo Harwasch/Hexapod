@@ -421,6 +421,8 @@ import XCTest
     tap("places.hero", shot: "Opening empty place")
     visible("place.record")
     XCTAssertFalse(app.descendants(matching: .any)["viewer.canvas"].exists)
+    XCTAssertFalse(app.buttons["place.cameras"].exists)
+    XCTAssertFalse(app.buttons["Simulate"].exists)
     screenshot("No scans")
     tap("place.back", shot: "Place collection")
     let boards = [
@@ -446,6 +448,7 @@ import XCTest
       screenshot(state)
       if state == "Several scans" {
         visible("place.cameras")
+        XCTAssertFalse(app.buttons["Simulate"].exists)
         screenshot("Bare activity line")
         tap("place.activity", shot: "Activity")
         visible("activity.time")

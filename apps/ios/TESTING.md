@@ -254,7 +254,9 @@ still needs measurement on the simulator.
 - `testPlaceStates` captures empty Places, signed out, no scans, on phone,
   uploading, building, failed, ready, offline, incomplete, several scans,
   camera pictures, the closed and open line, the earlier scan, playback,
-  year, row choices, a second selection and cloud history.
+  year, row choices, a second selection and cloud history. Check the centred
+  buttons with and without camera pictures. [Simulate](SIMULATE.md) stays
+  absent until the phone can show a robot in that room.
 - `testExpert` checks the simulated Workshop's half and full sheets, top view, distance,
   height, area, undo, clear, time, events, camera, scan facts, an area quote,
   export and the remembered preference. The quote stays inside the fixture
@@ -359,7 +361,7 @@ rebalance after measuring simulator startup, cache transfers and compilation.
 The UI job starts simulator discovery and boot in the background before
 downloading products. It checks the `bootstatus -b` result immediately before
 running Xcode on that same UDID. The job has a 40-minute limit and gives each
-test a 300-second default and maximum execution allowance. Every UI step
+test a 600-second default and maximum execution allowance. Every UI step
 attaches a screenshot with `lifetime = .keepAlways`. Even on failure, look for
 `ios-ui-screenshots` and the result bundle, boot log and test log in `ios-ui-result`.
 
@@ -506,7 +508,7 @@ those screens and identifiers land:
    for relaunch persistence use `launch("yard-small", resetCaptures: false)`.
 6. Run the relevant Linux seam tests and identifier audit, then run `FULL_UI_TESTS=true python3 apps/ios/ci_scripts/ui_tests.py` on
    macOS. Inspect `ios-ui-screenshots` and the xcresult even on failure. Keep the
-   300-second per-test limit and require both package shards and UI success before upload.
+   600-second per-test limit and require both package shards and UI success before upload.
 
 For the bundled globe's browser acceptance on a separate port:
 

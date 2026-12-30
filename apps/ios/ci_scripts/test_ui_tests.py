@@ -598,6 +598,21 @@ esac
                      'Expert time', 'Expert events', 'Expert scan', 'Expert camera', 'Expert export', 'Remembered Expert'):
             self.assertIn(f'"{shot}"', tests)
 
+    def test_phone_dock_centres_the_actions_available_without_robot_poses(self):
+        app = ROOT / 'apps/ios/App'
+        dock = (app / 'PlaceDock.swift').read_text().split('struct PlaceDock: View', 1)[1]
+        screen = (app / 'PlaceScreen.swift').read_text()
+        self.assertIn('hasPictures: !stills.isEmpty', screen)
+        self.assertIn('if hasPictures {', dock)
+        self.assertIn('if canScan { PlaceScanButton', dock)
+        self.assertIn('.frame(maxWidth: .infinity)', dock)
+        self.assertNotIn('Spacer(', dock)
+        self.assertNotIn('Color.clear', dock)
+        self.assertNotIn('"Simulate"', dock + screen)
+        # A simulated room must still carry its Simulated tag.
+        self.assertIn('place.simulated', screen)
+        self.assertNotIn('"place.simulate"', dock + screen)
+
     def test_phone_stills_have_time_and_no_live_treatment(self):
         tray = (ROOT / 'apps/ios/App/PlaceDock.swift').read_text().split('struct CameraTray:')[1].split('struct PlaceDock:')[0]
         self.assertIn('still.picture.date.formatted', tray)
