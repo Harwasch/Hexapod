@@ -63,3 +63,5 @@ Written after 66 pictures, before test 7 and before looking at any fresh room.
 - Layouts right: strict 4/4 and PPLLLL 4/4, strict+pgaps+L4 3/3 (on earlier-1 it picks the same photos as PPLLLL), SSPPLLLL 0/2, SSSSLLLL 0/1. 4 or 8 live photos, or today's 8 + 8, are all right on big 1-3 with 8 live cameras, a tie, so the number of live photos stays today's: up to 8.
 - The new recipe for test 7 is "strict+pgaps+L8": strict scan photos, then earlier live photos for surface no current camera sees, then up to 8 live.
 - Today's product keeps no earlier live photos. Where the recipe picks any, "strict+L8" is drawn as well while pictures remain, to show what the recipe does without them. It does not count in the verdict.
+
+Written after test 7 (78 pictures): today 1/6 layouts right, the new recipe 6/6. The last two pictures are "strict+L8" on fresh-4 and fresh-6, the two rooms where no current camera sees the moved object.

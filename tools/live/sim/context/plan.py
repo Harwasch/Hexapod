@@ -57,6 +57,8 @@ def recipes(name: str, winner: str | None) -> list[dict]:
         case "fresh" if winner:
             add(7, TODAY, variant="today")
             add(7, winner, variant="winner")
+            if "pgaps+" in winner and name in ("fresh-4", "fresh-6"):
+                add(7, winner.replace("pgaps+", ""), variant="no-earlier")
     return rows
 
 

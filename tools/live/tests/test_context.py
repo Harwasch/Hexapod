@@ -294,8 +294,8 @@ def test_strict_and_pgaps_geometry_only(pool, tmp_path, monkeypatch):
     monkeypatch.setattr(pool, "meta", {"L": live, "S": ["S0", "S1", "S2"], "P": ["P0", "P1"]})
     assert pool.order("strict") == ["S1", *live[:4]]
     assert pool.order("pgaps+L8") == ["P1", *live]
-    # P1 already shows the edge of the gap, S1 overlaps it and the live views by over 5%.
-    assert pool.order("strict+pgaps+L8") == ["P1", *live]
+    # S1 overlaps P1 and the live views by over 5%, S2 overlaps neither.
+    assert pool.order("strict+pgaps+L8") == ["S2", "P1", *live]
     np.savez(tmp_path / "walk/visibility.npz", **masks | {"P1": x >= 1000, "P0": x >= 1000})
     assert pool.order("strict+pgaps+L8") == ["S1", *live]
     for i in range(8):
