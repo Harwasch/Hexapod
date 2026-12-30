@@ -130,9 +130,6 @@ import XCTest
     openLatestPlace()
     tap("place.more", shot: "More")
     tap("place.scans", shot: "Scans")
-    let actions = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "capture.options."))
-    waitUntilReady(actions.firstMatch)
-    actions.firstMatch.tap()
     visible("capture.detail")
   }
 
@@ -329,6 +326,16 @@ import XCTest
       }
       screenshot(state)
       if state == "Several scans" {
+        tap("place.activity", shot: "Activity")
+        tap("place.grip", shot: "Activity closed")
+        tap("place.cameras", shot: "Camera pictures")
+        let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "place.picture."))
+        waitUntilReady(cards.firstMatch)
+        cards.firstMatch.tap()
+        visible("place.grip")
+        screenshot("Last picture")
+        tap("place.grip", shot: "Pictures")
+        tap("place.grip", shot: "Camera tray closed")
         tap("place.more", shot: "More with scans")
         tap("place.scans", shot: "Opening several scans")
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "capture.row."))
@@ -340,7 +347,11 @@ import XCTest
         tap("place.more", shot: "Earlier visit")
         tap("place.scans", shot: "Selected visit")
         XCTAssertTrue(rows.element(boundBy: 1).isSelected)
-        tap("place.close", shot: "Back to model")
+        let actions = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "capture.options."))
+        waitUntilReady(actions.firstMatch)
+        actions.firstMatch.tap()
+        visible("capture.detail")
+        tap("capture.close", shot: "Back to model")
       }
       tap("place.back", shot: name + " closed")
       visible("places.new")

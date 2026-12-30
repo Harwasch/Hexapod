@@ -11,6 +11,8 @@ import SwiftUI
   let reload: @MainActor () async -> Void
   @State private var connectionRetry = 0
   @State private var refreshed: CaptureRow?
+  @State private var stills: [CameraStill] = []
+  @State private var snapshot: PlaceSnapshot?
   @State private var viewer = PlaceViewer()
   @AppStorage(CameraExtras.scanTools) private var scanTools = false
   @Environment(\.accessibilityReduceMotion) private var reduced
@@ -52,7 +54,7 @@ import SwiftUI
           }.accessibilityLabel("Recenter").accessibilityIdentifier("viewer.center")
             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
         }
-        if place.simulated || UIFixtureLaunch.active { SimulatedTag() }
+        if place.simulated || snapshot?.scene.simulated == true || stills.contains(where: { $0.picture.simulated }) || UIFixtureLaunch.active { SimulatedTag() }
         if offline || row?.serverUnavailable == true || viewer.failed {
           Button {
             connectionRetry += 1
@@ -64,12 +66,16 @@ import SwiftUI
           }.accessibilityIdentifier("place.retry")
         }
         Spacer()
-        if canScan { PlaceScanButton(scan: scan).padding(.bottom, 12) }
+        dock
       }.transition(AnyTransition.opacity.animation(
         reduced || LaunchMode.current.isUITest ? nil : .easeInOut(duration: 0.32)))
     }.buttonStyle(.plain)
     .modifier(PlaceRefresh(row: selected, registry: registry, retry: connectionRetry, refreshed: $refreshed))
-    .sheet(isPresented: Binding(get: { route.panel != nil }, set: { if !$0 { route.panel = nil } })) {
+    .task(id: phase == .active ? place.id : nil) {
+      guard phase == .active else { return }
+      await readPlace()
+    }
+    .sheet(isPresented: Binding(get: { route.sheetOpen }, set: { if !$0 { route.dismissSheet() } })) {
       NavigationStack { panel }
         .presentationDetents(detents)
         .presentationCornerRadius(HexStyle.large)
@@ -78,11 +84,67 @@ import SwiftUI
     }
   }
 
+  private func readPlace() async {
+    #if DEBUG
+      if PlaceBoards.enabled, place.name == "Workshop", let folder = LaunchMode.current.previewDirectory,
+        let image = await CapturePreview.image(directory: folder, cache: false) {
+        let picture = CameraPicture(id: UUID(), name: "Shelf", date: LaunchMode.current.date(),
+          version: 1, turns: 0, simulated: true)
+        stills = [CameraStill(picture: picture, image: image)]
+      }
+    #endif
+    guard !LaunchMode.current.isUITest,
+      let feed = PlaceFeed(place: place.id, configuration: registry.configuration) else { return }
+    while !Task.isCancelled {
+      if let update = try? await feed.snapshot(), !Task.isCancelled {
+        snapshot = update
+        let pictures = update.pictures
+        stills.removeAll { still in !pictures.contains { $0.id == still.id } }
+        for picture in pictures {
+          if stills.contains(where: { $0.id == picture.id && $0.picture.version == picture.version }) { continue }
+          guard !Task.isCancelled else { return }
+          if let next = try? await CameraStill.load(picture, from: feed), !Task.isCancelled {
+            if let index = stills.firstIndex(where: { $0.id == picture.id }) { stills[index] = next }
+            else { stills.append(next) }
+          }
+        }
+        if stills.isEmpty && route.panel == .cameras { route.panel = nil }
+      }
+      do { try await Task.sleep(for: .seconds(live ? 5 : 15)) } catch { return }
+    }
+  }
+
+  private func show(_ panel: PlaceRoute.Panel?) {
+    withAnimation(reduced || LaunchMode.current.isUITest ? nil : .easeInOut(duration: 0.24)) {
+      route.panel = panel
+    }
+  }
+
+  @ViewBuilder private var dock: some View {
+    switch route.panel {
+    case .cameras, .picture:
+      CameraTray(stills: stills, route: $route)
+    case .activity:
+      VStack(spacing: 0) {
+        PanelGrip { show(nil) }
+        ScrollView { LazyVStack { scans } }.frame(maxHeight: 220)
+      }.padding(.horizontal, 14).background(HexStyle.up)
+    default:
+      VStack(spacing: 26) {
+        VisitTrace(entries: place.timeline) { show(.activity) }
+        PlaceDock(canScan: canScan, hasPictures: !stills.isEmpty,
+          cameras: { show(.cameras) }, scan: scan)
+      }
+    }
+  }
+
   private var header: some View {
     let status = place.caption(row, status: { $0.placeStatus })
     return HStack(spacing: 10) {
-      Button(action: back) { RoundIcon(symbol: "arrow.left") }
-        .accessibilityLabel("Places").accessibilityIdentifier("place.back")
+      Button {
+        if route.panel == nil { back() } else { route.closePanel() }
+      } label: { RoundIcon(symbol: "arrow.left") }
+        .accessibilityLabel(route.panel == nil ? "Places" : "Back").accessibilityIdentifier("place.back")
       VStack(alignment: .leading, spacing: 1) {
         HStack(spacing: 10) {
           Text(place.displayName).placeTitle()
@@ -127,47 +189,44 @@ import SwiftUI
             Task { await reload() }
           }).id(id)
       }
-    case .more, .scans:
+    case .more, .scans, .share:
       VStack(spacing: 8) {
         HStack {
-          if route.panel == .scans {
+          if route.panel != .more {
             Button { route.panel = .more } label: { RoundIcon(symbol: "arrow.left") }
               .accessibilityLabel("More")
           }
-          Text(route.panel == .scans ? "Scans" : place.displayName).placeTitle()
+          Text(route.panel == .scans ? "Scans" : route.panel == .share ? "Share" : place.displayName).placeTitle()
           Spacer()
           Button { route.panel = nil } label: { RoundIcon(symbol: "xmark") }
             .accessibilityLabel("Close").accessibilityIdentifier("place.close")
         }
         ScrollView {
           LazyVStack(spacing: 2) {
-            if route.panel == .scans { scans } else { more }
+            if route.panel == .scans { scans }
+            else if route.panel == .share { shareChoices }
+            else { more }
           }
         }
       }.padding(16).buttonStyle(.plain)
-    case nil: EmptyView()
+    default: EmptyView()
     }
   }
 
   @ViewBuilder private var more: some View {
     if !place.timeline.isEmpty {
-      Button { route.panel = .scans } label: {
+      Button { route.showScans(place) } label: {
         line("Scans", "square.stack.3d.up", value: String(place.timeline.count))
       }.accessibilityIdentifier("place.scans")
     }
-    if let row {
-      Button { route.panel = .actions(row.id) } label: {
-        line("Scan options", "slider.horizontal.3")
-      }.accessibilityIdentifier("place.actions")
-      if !row.local.interrupted, !row.saving, let url = shareItem(row) {
-        ShareLink(item: url) { line("Share", "square.and.arrow.up") }
-          .accessibilityLabel("Share").accessibilityIdentifier("place.share")
-      }
+    if shares.count > 1 {
+      Button { route.panel = .share } label: { line("Share", "square.and.arrow.up") }
+        .accessibilityIdentifier("place.share")
+    } else if let item = shares.first {
+      ShareLink(item: item) { line("Share", "square.and.arrow.up") }
+        .accessibilityLabel("Share").accessibilityIdentifier("place.share")
     }
     if ModelQueue.shared.active == nil {
-      if let url = viewer.shareURL {
-        ShareLink(item: url) { line("Share model", "cube") }
-      }
       if viewer.canCut {
         Button {
           viewer.cutaway.toggle()
@@ -254,6 +313,20 @@ import SwiftUI
         .contextMenu { ScanShares(row: capture, registry: registry) }
       Button { route.panel = .actions(capture.id) } label: { RoundIcon(symbol: "ellipsis") }
         .accessibilityLabel("Scan options").accessibilityIdentifier("capture.options.\(capture.id)")
+    }
+  }
+
+  private var shares: [URL] {
+    var urls = [URL]()
+    if let row, !row.local.interrupted, !row.saving, let url = shareItem(row) { urls.append(url) }
+    if ModelQueue.shared.active == nil, let model = viewer.shareURL, !urls.contains(model) { urls.append(model) }
+    return urls
+  }
+
+  @ViewBuilder private var shareChoices: some View {
+    ForEach(shares, id: \.self) { url in
+      let model = url == viewer.shareURL
+      ShareLink(item: url) { line(model ? "Model" : "Scan", model ? "cube" : "square.and.arrow.up") }
     }
   }
 

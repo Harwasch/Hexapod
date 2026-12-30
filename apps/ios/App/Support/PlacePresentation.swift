@@ -4,7 +4,32 @@ import Observation
 /// Keep the scan that was tapped across a server merge, including a change
 /// from a standalone scan to a named place. A disappearing scan closes its tools.
 struct PlaceRoute {
-  enum Panel: Equatable { case more, scans, actions(String) }
+  enum Panel: Equatable {
+    case more, scans, actions(String), share
+    case activity, cameras, picture(UUID)
+  }
+
+  var sheetOpen: Bool {
+    switch panel {
+    case .more, .scans, .actions, .share: true
+    case .activity, .cameras, .picture, nil: false
+    }
+  }
+
+  mutating func dismissSheet() {
+    if sheetOpen { panel = nil }
+  }
+
+  mutating func closePanel() {
+    if case .picture = panel { panel = .cameras }
+    else { panel = nil }
+  }
+
+  mutating func showScans(_ place: ScanPlace) {
+    if place.scans.count == 1, place.server.isEmpty, let row = place.latest {
+      panel = .actions(row.id)
+    } else if !place.timeline.isEmpty { panel = .scans }
+  }
   private(set) var placeID: ScanPlace.ID?
   private(set) var scanID: String?
   var panel: Panel?

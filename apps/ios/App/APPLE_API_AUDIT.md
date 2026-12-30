@@ -405,3 +405,25 @@ covers the common View, Foundation, AVKit and Metal calls.
   and [isSelected](https://developer.apple.com/documentation/xcuiautomation/xcuielementattributes/isselected)
   without individual introduction versions. Only Xcode can verify the actual
   accessibility tree, hittability, Metal output and screenshots.
+
+## Place controls and last camera pictures (2026-12-30)
+
+- PlaceScreen and PlaceDock reuse the existing MainActor sheet binding,
+  ShareLink (iOS 16), horizontal ScrollView and button labels (13 and 14).
+  The single optional panel owns the grip, camera enlargement and sheets.
+  A late dismissal only clears a sheet. The 26 pt dock spacing is independent
+  of the controls' 44 pt minimum hit areas. The trace uses
+  [GeometryReader](https://developer.apple.com/documentation/swiftui/geometryreader)
+  and [offset](<https://developer.apple.com/documentation/swiftui/view/offset(x:y:)>) (13).
+- PlaceFeed is Sendable and uses the app's PhoneReads request and redirect
+  delegate. [ISO8601FormatStyle](https://developer.apple.com/documentation/foundation/date/iso8601formatstyle)
+  (15) accepts the timestamp variants exercised in the package tests.
+  [URL.appending(queryItems:)](<https://developer.apple.com/documentation/foundation/url/appending(queryitems:)>) (16)
+  scopes the preview size to the version owned by this scene.
+- CameraStill uses [URLSession.data(for:delegate:)](<https://developer.apple.com/documentation/foundation/urlsession/data(for:delegate:)>) (15)
+  like ViewerSource, then the same [Image IO thumbnail](<https://developer.apple.com/documentation/imageio/cgimagesourcecreatethumbnailatindex(_:_:_:)>) and
+  [UIImage orientation initializer](<https://developer.apple.com/documentation/uikit/uiimage/init(cgimage:scale:orientation:)-2ouhh>) (4)
+  as CapturePreview. Decode happens outside the view body. The main actor
+  replaces a still only after successful decoding. Verify rotation, timestamp
+  legibility, the single-scan sheet and grip dismissal on the simulator.
+  The existing LiveKit publisher has no camera playback surface.
