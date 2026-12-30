@@ -6,9 +6,9 @@ struct DronePoint: Sendable {
   var position: SIMD4<Float>
   let color: SIMD4<Float>
 
-  init(_ p: World, _ rgb: World, fraction: Double = 0) {
+  init(_ p: World, _ rgb: World, fraction: Double = 0, sparkle: Double = 1) {
     position = SIMD4(Float(p.x), Float(p.y), Float(p.z), Float(fraction))
-    color = SIMD4(Float(rgb.x), Float(rgb.y), Float(rgb.z), 1)
+    color = SIMD4(Float(rgb.x), Float(rgb.y), Float(rgb.z), Float(sparkle))
   }
 }
 
@@ -62,9 +62,17 @@ struct DroneCloud: Sendable {
       }
       func sample(_ p: World, _ c: Int, _ shade: Double = 1) {
         let glow = exp(-0.32 * ((p.x - 1) * (p.x - 1) + (p.z + 2) * (p.z + 2)))
-        let light = shade * (0.76 + 0.3 * random() + 0.24 * glow) / 255
+        var shadow = 0.0
+        if p.y < 0.04 {
+          shadow = 0.34 * exp(-2 * ((p.x + 0.42) * (p.x + 0.42) + p.z * p.z))
+          shadow += 0.42 * exp(-4 * (p.x + 1.91) * (p.x + 1.91))
+          shadow += 0.24 * exp(-5 * (p.z + 1.9) * (p.z + 1.9))
+        }
+        let light = shade * (0.85 + 0.12 * random() + 0.26 * glow - shadow) / 255
         let rgb = World(Double(c >> 16), Double(c >> 8 & 255), Double(c & 255)) * light
-        points.append(DronePoint(p, rgb, fraction: (p.x + 2.6) / 5.2 * 0.73 + random() * 0.27))
+        let sparkle = random()
+        let fraction = (p.x + 2.6) / 5.2 * 0.94 + random() * 0.06
+        points.append(DronePoint(p, rgb, fraction: fraction, sparkle: sparkle))
       }
       func box(
         _ x: Double, _ y: Double, _ z: Double, _ w: Double, _ h: Double, _ d: Double, _ c: Int
@@ -73,15 +81,15 @@ struct DroneCloud: Sendable {
         for a in 0..<3 {
           let b = (a + 1) % 3
           let k = (a + 2) % 3
-          for i in stride(from: 0.0, to: size[a], by: 0.024) {
-            for j in stride(from: 0.0, to: size[b], by: 0.024) {
+          for i in stride(from: 0.0, to: size[a], by: 0.019) {
+            for j in stride(from: 0.0, to: size[b], by: 0.019) {
               var p = World(x, y, z)
-              p[a] += i + 0.024 * random()
-              p[b] += j + 0.024 * random()
-              sample(p, c, [0.88, 0.77, 0.68][a])
+              p[a] += min(size[a], i + 0.019 * (0.35 + 0.3 * random()))
+              p[b] += min(size[b], j + 0.019 * (0.35 + 0.3 * random()))
+              sample(p, c, [0.88, 0.77, size[k] == 0 ? 1.08 : 0.68][a])
               if size[k] != 0 {
                 p[k] += size[k]
-                sample(p, c, [0.88, 0.77, 1.14][a])
+                sample(p, c, [0.88, 0.77, 1.08][a])
               }
             }
           }
@@ -92,14 +100,17 @@ struct DroneCloud: Sendable {
       let iron = 0x302d29
       for i in 0..<26 {
         box(
-          -2.6 + Double(i) * 0.2, 0, -2.2, 0.193, 0, 4.4,
+          -2.6 + Double(i) * 0.2, 0, -2.2, 0.20, 0, 4.4,
           [0xc99972, 0xae805d, 0xdea57b, 0xcd9768][i % 4])
       }
       box(-2.6, 0, -2.2, 5.2, 2.8, 0, 0xeadbc3)
       box(-2.6, 0, -2.2, 0, 2.8, 4.4, 0xbdada0)
+      box(-2.6, 0, -2.18, 5.2, 0.09, 0.04, linen)
+      box(-2.59, 0, -2.2, 0.04, 0.09, 4.4, linen)
       box(0.2, 0.35, -2.17, 2.1, 2.21, 0, 0xbde1ef)
       for x in stride(from: 0.2, to: 2.4, by: 0.69) { box(x, 0.35, -2.15, 0.045, 2.24, 0.07, iron) }
       for y in [0.33, 1.97, 2.55] { box(0.18, y, -2.15, 2.15, 0.05, 0.07, iron) }
+      box(0.11, 0.31, -2.16, 2.29, 0.08, 0.22, linen)
       for z in [-1.24, -0.36, 0.52] {
         box(-2.58, 1.29, z, 0.055, 1.05, 0.74, iron)
         box(-2.52, 1.33, z + 0.04, 0.02, 0.97, 0.66, linen)
@@ -119,7 +130,7 @@ struct DroneCloud: Sendable {
       box(-2, 0.56, 0.81, 0.3, 0.42, 0.44, linen)
       box(-2, 0.56, -1.21, 0.26, 0.38, 0.51, 0x364e51)
       for (x, z, r, h) in [(-0.28, 0.0, 0.6, 0.42), (0.35, 0.64, 0.32, 0.31)] {
-        for i in 0..<3300 {
+        for i in 0..<4800 {
           let a = Double(i) * 2.4
           let b = r * sqrt(random())
           sample(World(x + b * cos(a), h, z + b * sin(a)), wood, 1.2)
@@ -129,19 +140,20 @@ struct DroneCloud: Sendable {
       box(-0.42, 0.43, -0.17, 0.31, 0.04, 0.4, 0x2f4144)
       box(-0.43, 0.47, -0.13, 0.26, 0.04, 0.33, linen)
       box(-2.1, 0, -2.14, 2.02, 0.7, 0.41, 0x774322)
+      box(-2.12, 0.7, -2.14, 2.06, 0.05, 0.45, wood)
       for j in 0..<14 {
         box(
           -1.96 + Double(j) * 0.06, 0.76, -2, 0.05, 0.2 + random() * 0.16, 0.24,
           [linen, iron, wood][j % 3])
       }
       for j in 0..<52 { box(-2.26 + Double(j) * 0.043, 1.14, -2.16, 0.016, 1.48, 0.04, wood) }
-      for (x, z, h) in [(1.84, -1.57, 1.9), (1.93, 1.46, 1.12), (-1.96, 1.93, 1.5)] {
+      for (x, z, h) in [(1.84, -1.57, 1.9), (1.93, 1.46, 1.12), (-1.96, 1.64, 1.5)] {
         box(x - 0.21, 0.01, z - 0.21, 0.42, 0.43, 0.42, linen)
         for j in 0..<64 {
           let a = random() * 6.28
-          let r = 0.18 + 0.41 * random()
+          let r = 0.18 + 0.34 * random()
           let top = 0.7 + (h - 0.7) * random()
-          for _ in 0..<100 {
+          for _ in 0..<120 {
             let u = random()
             let b = r * u
             let side = sin(Double.pi * u) * 0.086 * (random() * 2 - 1)
@@ -159,6 +171,9 @@ struct DroneCloud: Sendable {
       box(-2.6, 2.8, -2.2, 5.2, 0, 4.4, linen)
       box(1.18, 0, 2.14, 1.14, 2.38, 0.045, wood)
       box(1.3, 1.06, 2.09, 0.18, 0.034, 0.075, iron)
+      for j in 0..<5 {
+        box(2.5, 0.4, -1.04 + Double(j) * 0.43, 0.05, 2, 0.32, j % 2 == 1 ? wood : 0x774322)
+      }
       for i in cut..<points.count { points[i].position.w = -1 }
       return points
     }
