@@ -1,4 +1,4 @@
-"""Standalone CPU-only spatial AlexNet LPIPS. JSON triples on stdin."""
+"""Standalone CPU-only spatial AlexNet LPIPS. Image paths and unseen grids on stdin."""
 
 import contextlib
 import hashlib
@@ -38,12 +38,17 @@ def main() -> None:
         )
     results = []
     with torch.inference_mode():
-        for triple in json.load(sys.stdin):
+        for *triple, grid in json.load(sys.stdin):
             truth, picture, stale = [np.array(Image.open(p).convert("RGB")) for p in triple]
             spatial = model(tensor(truth), tensor(picture))[0, 0].numpy()
             mask = maximum_filter(np.any(truth != stale, axis=2), size=25)
+            unseen = None
+            if grid is not None:
+                region = np.asarray(grid, dtype=bool).repeat(8, axis=0).repeat(8, axis=1)
+                unseen = float(spatial[region].mean())
             results.append(
                 {
+                    "lpips_unseen": unseen,
                     "lpips": float(spatial.mean()),
                     "lpips_changed": float(spatial[mask].mean()) if mask.any() else None,
                 }

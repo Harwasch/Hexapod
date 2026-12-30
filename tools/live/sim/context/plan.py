@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from dataclasses import replace
 from itertools import groupby
 from pathlib import Path
@@ -12,10 +13,12 @@ from draw.atlas import _PROMPT, _camera, encode_depth
 from draw.contract import ContextPhoto, DrawBundle
 
 from .layout import LAYOUTS
+from .walk import extra
 
 DEFAULT = "SSSSLLLL"
 TODAY = "S" * 8 + "L" * 8
 MODES = ("exact", "estimated", "fit")
+STRICT_LIMIT = 0.05
 
 
 def recipes(name: str, winner: str | None) -> list[dict]:
@@ -41,15 +44,15 @@ def recipes(name: str, winner: str | None) -> list[dict]:
             for order in ("LLLLSSSS", "LSLSLSLS", DEFAULT):
                 add(2, order)
             for depth in MODES:
-                add(5, DEFAULT, depth, variant=depth)
+                add(5, "LLLL", depth, variant=depth)
         case "hard":
-            for mix in (DEFAULT, "SSLLLL", "gaps", "LLLL"):
+            for mix in (DEFAULT, "SSLLLL", "gaps", "LLLL", "strict"):
                 add(3, mix)
         case "big":
-            for n in (2, 4, 8):
-                add(4, "S" * n + "L" * n)
+            for order in ("LLLL", "LLLLLLLL", TODAY):
+                add(4, order)
         case "earlier":
-            for order in (DEFAULT, "SSPPLLLL"):
+            for order in ("PPLLLL", "SSPPLLLL", DEFAULT):
                 add(6, order)
         case "fresh" if winner:
             add(7, TODAY, variant="today")
@@ -77,11 +80,30 @@ class Pool:
         self.photos = {p.sensor_id: p for p in self.pool.photos}
         self.frames: dict[tuple[str, str], tuple[ContextPhoto, str]] = {}
 
+    def photo(self, key: str) -> ContextPhoto:
+        if key not in self.photos:
+            walk = DrawBundle.load(self.folder / "walk" / key)
+            (photo,) = walk.photos
+            if not walk.simulated or photo.source != "scan" or photo.sensor_id != key:
+                raise ValueError("Expected simulated walk scan")
+            self.photos[key] = photo
+        return self.photos[key]
+
     def order(self, recipe: str) -> list[str]:
+        if recipe == "strict":
+            recipe = "strict+L4"
+        if match := re.fullmatch(r"(strict\+)?(pgaps\+)?L([1-8])", recipe):
+            strict, pgaps, count = match.groups()
+            live = self.order("L" * int(count))
+            with np.load(self.folder / "walk/visibility.npz") as data:
+                masks = dict(data)
+            scans = extra(masks, live, "S", STRICT_LIMIT) if strict else []
+            earlier = extra(masks, live, "P", 1.0) if pgaps else []
+            return scans + earlier + live
         if recipe == "gaps":
             return self.meta["gaps"] + self.meta["L"][:4]
         if not 1 <= len(recipe) <= 16 or not set(recipe) <= set("SLP"):
-            raise ValueError("Expected 1–16 S/L/P letters or gaps")
+            raise ValueError("Expected S/L/P letters, gaps, strict or [strict+][pgaps+]LN")
         sources = {k: iter(self.meta[k]) for k in "SLP"}
         try:
             return [next(sources[k]) for k in recipe]
@@ -92,7 +114,7 @@ class Pool:
         photos = []
         hashes = []
         for key in self.order(row["recipe"]):
-            p = self.photos[key]
+            p = self.photo(key)
             mode = row["depth"] if p.source == "live" else "exact"
             if (key, mode) not in self.frames:
                 if mode != "exact":
@@ -131,10 +153,14 @@ def plan(root: Path, winner: str | None = None) -> list[dict]:
     return rows
 
 
-def counts(rows: list[dict]) -> None:
+def counts(rows: list[dict], done: set[str] | None = None) -> None:
+    done = done or set()
     used: set[str] = set()
     for test, group in groupby(rows, lambda r: r["test"]):
         ids = {key(r) for r in group}
-        print(f"Test {test}   {len(ids)} unique   {len(ids - used)} additional")
+        print(f"Test {test}   {len(ids)} unique   {len(ids - used - done)} additional")
         used.update(ids)
-    print(f"Total {len(used)} unique   ${len(used) * 0.04:.2f}", flush=True)
+    additional = len(used - done)
+    print(
+        f"Total {len(used)} unique   {additional} additional   ${additional * 0.04:.2f}", flush=True
+    )

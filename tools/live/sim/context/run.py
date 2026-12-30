@@ -110,13 +110,13 @@ async def run(root: Path, rows: list[dict], dry: bool) -> None:
     output.mkdir(exist_ok=True)
     ledger = output / "simulated.json" if dry else LEDGER
     ledger.parent.mkdir(parents=True, exist_ok=True)
-    counts(rows)
     with ledger.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         history = json.loads(ledger.read_text()) if ledger.exists() else []
         if any(e["status"] not in ("done", "unbilled") or e["leftover"] for e in history):
             raise RuntimeError("Unresolved reservation or cleanup in ledger")
         done = {e["picture"] for e in history if e["status"] == "done"}
+        counts(rows, done)
         pool = None
         for row in rows:
             folder = root / "cases" / row["layout"]

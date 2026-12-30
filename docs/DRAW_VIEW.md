@@ -172,7 +172,9 @@ in the depth comparison.
 ```sh
 out=~/.cache/draw-view/context
 lp=~/.cache/bench-lpips-env/bin/python
-heavy uv run python -m sim.context "$out" build
+heavy uv run python -m sim.context "$out" build  # new cases only
+heavy uv run python -m sim.context "$out" walk
+heavy uv run python -m sim.context "$out" study
 heavy uv run python -m sim.context "$out" check
 heavy uv run python -m sim.context "$out" archive ~/.cache/draw-view/atlas/cases --lpips-python "$lp"
 heavy uv run python -m sim.context "$out" plan
@@ -183,9 +185,11 @@ heavy uv run python -m sim.context "$out" summary --dry-run --lpips-python "$lp"
 Inspect `scorer-check.json`, `archive.json`, `plan.json` and the sheets.
 Dry runs save stale JPEG simulations and `simulated.json` in `dry/`.
 For authorized runs use `run --paid`
-with the Atlas service settings above. Filter with `--test 3 --layout hard-1 --variant gaps`.
+with the Atlas service settings above. Filter with `--test 3 --layout hard-1 --variant strict`.
 All paid runs share `~/.cache/draw-view/context/ledger.json` and stop on
 unresolved reservations or deletions. Preserve the ledger. Omit `--dry-run`
 from `summary` for paid pictures. After choosing a recipe, rerun `plan` with
-`--winner` and the ordered letters or `gaps` to add test 7 against today's
-eight scans then eight live views. Run only `--test 7` for the holdout.
+`--winner` and ordered letters, `gaps` or e.g. `strict+pgaps+L8` to add test 7.
+`strict` allows 5% overlap with current coverage. `pgaps` adds earlier views
+gaining at least 1% of the target beyond current coverage. Allow for the
+holdout in the 80-picture cap. Run only `--test 7` for the holdout.

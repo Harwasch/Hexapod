@@ -34,7 +34,7 @@ def sheet(pool: Pool, rows: list[dict], pictures: Path, output: Path) -> None:
     line += 1
     for order, group in groups.items():
         for i, k in enumerate(order):
-            tile(i, k, Image.fromarray(pool.photos[k].rgb))
+            tile(i, k, Image.fromarray(pool.photo(k).rgb))
         line += (len(order) + cols - 1) // cols
         for i, row in enumerate(group):
             file = pictures / f"{key(row)}.png"

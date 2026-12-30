@@ -17,6 +17,9 @@ from sim.tapo import baseline
 
 from .furnish import textured
 from .plan import Pool
+from .walk import coverage, unseen_grid
+
+Pair = tuple[Path, Path, Path, list[list[bool]] | None]
 
 
 def read(path: Path) -> np.ndarray:
@@ -317,10 +320,11 @@ def check(folder: Path) -> dict:
     return {"cases": report, "offsets": offsets}
 
 
-def archived_picture(path: Path) -> tuple[dict, tuple[Path, Path, Path]]:
+def archived_picture(path: Path) -> tuple[dict, Pair]:
     folder = path.parent
     name = path.name.removesuffix("-atlas.png")
-    c = DrawBundle.load(folder / name).target
+    bundle = DrawBundle.load(folder / name)
+    c = bundle.target
     truth, stale = [folder / f"{name}-{suffix}.png" for suffix in ("truth", "scan3d")]
     events = [{"at": 1, "op": "move", "name": "chair", "delta": MOVE}]
     if name.endswith("-person"):
@@ -346,4 +350,6 @@ def archived_picture(path: Path) -> tuple[dict, tuple[Path, Path, Path]]:
         # Stationary control. Keep the old/new labels comparable, but
         # measure its error from the actual (unchanged) centre.
         scene.probes[0].reference = scene.probes[0].item.previous
-    return scene.score(read(path)), (truth, path, stale)
+    cameras = {f"L{i}": p.camera for i, p in enumerate(bundle.photos) if p.source == "live"}
+    grid = unseen_grid(coverage(baseline(347, boxes=BASE), c, cameras))
+    return scene.score(read(path)), (truth, path, stale, grid)

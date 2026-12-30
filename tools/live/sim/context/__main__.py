@@ -12,6 +12,7 @@ from .plan import plan
 from .report import previous, summary
 from .run import run
 from .score import check
+from .walk import build_walk, study
 
 
 def verify(root: Path) -> None:
@@ -44,9 +45,11 @@ def main() -> None:
     parser.add_argument("root", type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("build")
+    commands.add_parser("walk")
+    commands.add_parser("study")
     commands.add_parser("check")
     prepare = commands.add_parser("plan")
-    prepare.add_argument("--winner", help="test 7 recipe, S/L/P in order or gaps")
+    prepare.add_argument("--winner", help="test 7 recipe, e.g. strict+pgaps+L8")
     draw = commands.add_parser("run")
     mode = draw.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true")
@@ -66,6 +69,11 @@ def main() -> None:
         parser.error("Use an output folder outside the repository")
     root.mkdir(parents=True, exist_ok=True)
     match args.command:
+        case "study":
+            study(root)
+        case "walk":
+            with ProcessPoolExecutor(4) as workers:
+                list(workers.map(partial(build_walk, root), LAYOUTS))
         case "build":
             with ProcessPoolExecutor(4) as workers:
                 list(workers.map(partial(build, root), LAYOUTS))

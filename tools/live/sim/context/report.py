@@ -8,17 +8,20 @@ from itertools import combinations
 from pathlib import Path
 from statistics import median
 
+import numpy as np
+
 from .layout import LAYOUTS
 from .plan import Pool, key
-from .score import Scene, archived_picture, read
+from .score import Pair, Scene, archived_picture, read
 from .sheets import sheet
+from .walk import unseen_grid
 
 VERDICTS = ("new", "old", "both", "missing", "unclear")
-METRICS = ("psnr", "psnr_changed", "lpips", "lpips_changed", "drift")
+METRICS = ("psnr", "psnr_changed", "lpips", "lpips_changed", "lpips_unseen", "drift")
 COLUMNS = (*VERDICTS, "cm", *METRICS)
 
 
-def perceptual(python: Path, results: dict, pairs: list[tuple[Path, Path, Path]]) -> None:
+def perceptual(python: Path, results: dict, pairs: list[Pair]) -> None:
     if not pairs:
         return
     data = subprocess.check_output(
@@ -35,11 +38,11 @@ def previous(root: Path, folder: Path, python: Path) -> None:
     rows = {}
     pairs = []
     with ProcessPoolExecutor(4) as workers:
-        for name, (row, triple) in zip(
+        for name, (row, pair) in zip(
             cases, workers.map(archived_picture, cases.values()), strict=True
         ):
             rows[name] = row
-            pairs.append(triple)
+            pairs.append(pair)
     perceptual(python, rows, pairs)
     (root / "archive.json").write_text(json.dumps(rows, indent=2, allow_nan=False))
     for name, r in rows.items():
@@ -105,6 +108,8 @@ def summary(root: Path, rows: list[dict], python: Path, dry: bool) -> None:
         folder = root / "cases" / name
         pool = Pool(folder)
         sheet(pool, local, output, output / f"{name}.jpg")
+        with np.load(folder / "walk/visibility.npz") as masks:
+            grid = unseen_grid({k: masks[k] for k in ["valid", *pool.meta["L"]]})
         scene = None
         for row in local:
             path = output / f"{key(row)}.png"
@@ -113,7 +118,7 @@ def summary(root: Path, rows: list[dict], python: Path, dry: bool) -> None:
             if scene is None:
                 scene = Scene.load(pool)
             results[key(row)] = scene.score(read(path))
-            pairs.append((folder / "truth.png", path, folder / "stale.png"))
+            pairs.append((folder / "truth.png", path, folder / "stale.png", grid))
     perceptual(python, results, pairs)
     tests = defaultdict(list)
     for row in rows:

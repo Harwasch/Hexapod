@@ -1,9 +1,11 @@
 """Offline Atlas context experiment. No network or provider configuration."""
 
+import hashlib
 import json
 from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import cv2
@@ -17,6 +19,7 @@ from sim.context.furnish import FIXED, MOVABLE, WALL, textured
 from sim.context.layout import LAYOUTS, MIN_PIXELS, bounds, build, estimate, layout, outside, sample
 from sim.context.report import table
 from sim.context.score import Scene, changed, drift, reduced
+from sim.context.walk import extra, route, unseen_grid
 
 
 @pytest.fixture(scope="module")
@@ -115,21 +118,21 @@ def test_estimator_spatial_statistics(pool):
 
 def test_plan_variants_and_production_fit(pool):
     variants = [r for name in LAYOUTS for r in plan.recipes(name, None)]
-    assert Counter(r["test"] for r in variants) == {1: 8, 2: 12, 3: 16, 4: 12, 5: 12, 6: 8}
+    assert Counter(r["test"] for r in variants) == {1: 8, 2: 12, 3: 20, 4: 12, 5: 12, 6: 12}
     assert not any(r["layout"].startswith("fresh") for r in variants)
     base = [r for r in variants if r["layout"] == "base-1"]
     bound = [pool.bind(r) for r in base]
-    assert len({h for _, h in bound}) == 5
-    assert bound[0][1] == bound[6][1] == bound[-1][1]
+    assert len({h for _, h in bound}) == 6
+    assert bound[0][1] == bound[6][1] != bound[-1][1]
     assert [p.source for p in bound[5][0].photos] == ["live", "scan"] * 4
     exact, raw, fit = [b for b, _ in bound[-3:]]
-    p = fit.photos[4]
+    assert all(len(b.photos) == 4 for b in (exact, raw, fit))
+    p = fit.photos[0]
     room = layout("base-1")
-    factor = depth_factor(p.camera, raw.photos[4].depth, textured(room.seed, room.boxes(False)), [])
+    factor = depth_factor(p.camera, raw.photos[0].depth, textured(room.seed, room.boxes(False)), [])
     assert p.depth_scale == factor and p.depth_source == "estimated"
-    np.testing.assert_array_equal(p.depth, raw.photos[4].depth * factor)
-    np.testing.assert_array_equal(exact.photos[0].depth, fit.photos[0].depth)
-    assert exact.photos[4].depth_source == "sensor"
+    np.testing.assert_array_equal(p.depth, raw.photos[0].depth * factor)
+    assert exact.photos[0].depth_source == "sensor"
     assert all(p.exposure_gain == 1 for p in fit.photos)
     assert all(r["repeat"] == 1 for r in base if r["test"] != 1)
     with pytest.raises(ValueError):
@@ -166,7 +169,7 @@ async def test_dry_resume_and_budget(pool, monkeypatch):
     await run.run(root, rows, True)
     ledger = root / "dry/simulated.json"
     history = json.loads(ledger.read_text())
-    assert len(history) == 8 and all(e["status"] == "done" and e["usd"] == 0 for e in history)
+    assert len(history) == 9 and all(e["status"] == "done" and e["usd"] == 0 for e in history)
     assert not (root / "ledger.json").exists()
     model = run.Fake(pool.folder)
     with pytest.raises(RuntimeError, match="cap"):
@@ -215,12 +218,14 @@ def test_pairs_and_repeat_range():
         "psnr_changed": 10,
         "lpips": 0.1,
         "lpips_changed": 0.3,
+        "lpips_unseen": None,
         "drift": 0,
     }
     other = row | {"psnr": 22}
     assert table([row, other])["repeat_range"]["a"]["psnr"] == 2
     result = table([row, other | {"variant": "y"}])
     assert result["table"]["x"]["new"] == 1
+    assert result["table"]["x"]["lpips_unseen"] is None
     assert result["paired"]["a"]["y minus x"]["psnr"] == 2
 
 
@@ -243,10 +248,105 @@ def test_gap_recipe_only_adds_scan_geometry(pool):
 
 def test_nested_sets_and_distinct_payloads(pool):
     orders = [r["recipe"] for r in plan.recipes("big-1", None)]
-    assert orders == ["SSLL", "SSSSLLLL", "SSSSSSSSLLLLLLLL"]
-    assert set(pool.order(orders[0])) < set(pool.order(orders[1]))
+    assert orders == ["LLLL", "LLLLLLLL", "SSSSSSSSLLLLLLLL"]
+    assert orders[2].endswith(orders[1]) and orders[1].endswith(orders[0])
     photo = pool.photos["L0"]
     duplicate = replace(photo, sensor_id="other")
     assert plan.frame_hash(photo) == plan.frame_hash(duplicate)
     assert plan.frame_hash(photo) != plan.frame_hash(replace(photo, depth=photo.depth * 2))
     assert plan.frame_hash(photo) != plan.frame_hash(replace(photo, camera=pool.pool.target))
+
+
+def test_walk_uses_free_floor_and_shared_lens():
+    room = layout("base-1")
+    boxes = room.boxes(False)
+    cameras = route(room.seed, boxes, room.target)
+    assert len(cameras) == 60
+    eyes = np.array([c.c2w[:3, 3] for c in cameras])
+    assert np.all((1.3 <= eyes[:, 1]) & (eyes[:, 1] <= 1.8))
+    assert all(c.size == (1280, 720) and c.fx == room.target.fx for c in cameras)
+    for box in boxes[6:]:
+        low, high = bounds([box])
+        if high[1] > 0.03:
+            floor = eyes[:, [0, 2]]
+            assert not np.any(((floor > low[[0, 2]]) & (floor < high[[0, 2]])).all(1))
+    assert np.all(np.ptp(eyes[:, [0, 2]], axis=0) > 2)
+
+
+def test_strict_and_pgaps_geometry_only(pool, tmp_path, monkeypatch):
+    # The current camera overlooks the old object's scan surface (0..49).
+    # S0 sees it and a large gap. S1 sees only the gap plus exactly 5% overlap.
+    x = np.arange(1000)
+    masks = {
+        "valid": x >= 0,
+        "S0": (x < 50) | (x >= 500),
+        "S1": (x >= 475) & (x < 600),
+        "S2": (x >= 580) & (x < 609),
+        "P0": x < 510,
+        "P1": x < 519,
+        **{f"L{i}": x < 500 for i in range(8)},
+    }
+    (tmp_path / "walk").mkdir()
+    np.savez(tmp_path / "walk/visibility.npz", **masks)
+    monkeypatch.setattr(pool, "folder", tmp_path)
+    monkeypatch.setattr(pool, "photos", None)
+    live = [f"L{i}" for i in range(8)]
+    monkeypatch.setattr(pool, "meta", {"L": live, "S": ["S0", "S1", "S2"], "P": ["P0", "P1"]})
+    assert pool.order("strict") == ["S1", *live[:4]]
+    assert pool.order("pgaps+L8") == ["P1", *live]
+    assert pool.order("strict+pgaps+L8") == ["S1", "P1", *live]
+    for i in range(8):
+        masks[f"L{i}"] = masks["valid"]
+    np.savez(tmp_path / "walk/visibility.npz", **masks)
+    assert pool.order("strict+pgaps+L8") == live
+
+
+def test_empty_strict_reuses_live_hash(pool, tmp_path, monkeypatch):
+    live = {"recipe": "LLLL", "depth": "fit"}
+    _, digest = pool.bind(live)
+    monkeypatch.setattr(pool, "folder", tmp_path)
+    (tmp_path / "walk").mkdir()
+    full = np.ones(1000, bool)
+    np.savez(
+        tmp_path / "walk/visibility.npz", valid=full, S0=full, L0=full, L1=full, L2=full, L3=full
+    )
+    assert pool.bind(live | {"recipe": "strict"})[1] == digest
+
+
+def test_scan_limit_and_marginal_gain():
+    x = np.arange(1000)
+    masks = {"valid": x >= 0, "L0": x < 100}
+    for i in range(6):
+        masks[f"S{i}"] = (x >= 100 + 20 * i) & (x < 110 + 21 * i)
+    assert extra(masks, ["L0"], "S", 0.05) == ["S5", "S4", "S3", "S2"]
+    masks["P0"] = (x >= 500) & (x < 510)
+    masks["P1"] = (x >= 510) & (x < 519)
+    assert extra(masks, ["L0"], "P", 1.0) == ["P0"]
+
+
+def test_unseen_only_uses_current_coverage():
+    x = np.arange(100).reshape(10, 10)
+    masks = {"valid": x >= 0, "S0": x >= 0, "P0": x >= 0, "L0": x < 99}
+    np.testing.assert_array_equal(unseen_grid(masks), x == 99)
+    masks["L1"] = x == 99
+    assert unseen_grid(masks) is None
+
+
+def test_drawn_picture_hashes():
+    # Integration fixture: the original simulated cases, never the paid outputs.
+    cases = Path.home() / ".cache/draw-view/context/cases"
+    if not cases.is_dir():
+        pytest.skip("Original simulated rooms are not installed")
+    ids = set()
+    for name in LAYOUTS:
+        if not name.startswith(("base-", "hard-")):
+            continue
+        pool = plan.Pool(cases / name)
+        for row in plan.recipes(name, None):
+            if row["test"] <= 3 and row["variant"] != "strict":
+                _, digest = pool.bind(row)
+                ids.add(plan.key(row | {"hash": digest}))
+    assert len(ids) == 34
+    assert hashlib.sha256(json.dumps(sorted(ids)).encode()).hexdigest() == (
+        "1abb5909efd84dd17795d17f7d93da3fc2c65d04e288b0c393f8326e86f3c9c6"
+    )

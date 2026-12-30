@@ -41,4 +41,14 @@ If tests 1-3 show that a later test should be set up differently, it is changed,
 
 ## Changes made after the first paid picture
 
-(none yet)
+Written after tests 1-3 (34 pictures) and before any picture of the changed tests.
+
+- Results so far, layouts right: order LLLLSSSS 0/4, LSLSLSLS 0/4, SSSSLLLL 1/4. Hard mix SSSSLLLL 1/4, SSLLLL 1/4, gaps 1/4, LLLL 4/4. Repeats never changed a verdict.
+- Why change: a scan photo that shows a moved object at its old place tends to put it back, often as a second copy. Tests 4-6 were built around half scan photos, which test 3 rules out. LLLL alone invents furniture where no live camera looks.
+- 3b "strict" on hard (and wherever it differs from LLLL): scan photos that add target surface no live camera sees and show almost none that a live camera sees, by geometry, from a realistic walk of scan photos, then LLLL. It beats LLLL if it has as many layouts right and lower LPIPS in the unseen part in at least 3 of 4 layouts.
+- 4 count: LLLL, LLLLLLLL, and today's SSSSSSSSLLLLLLLL on big. Exact extra scan counts are no longer asked.
+- 5 depth: LLLL instead of SSSSLLLL.
+- 6 earlier: PPLLLL, SSPPLLLL, SSSSLLLL.
+- 7 unchanged in design. The new recipe is written here before its first picture.
+- The invention number (LPIPS where no live camera looks) is added for every picture. It joins rule 3, it does not replace it.
+- "strict" allows a scan photo to show at most 5% of the target surface a live camera sees. Picked from geometry alone before any picture. By the simulator's truth 1 of the 11 scan photos it picks on hard still shows an old object (hard-4).
