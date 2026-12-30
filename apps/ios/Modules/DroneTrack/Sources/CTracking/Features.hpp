@@ -4,7 +4,7 @@
 namespace vision {
 struct Descriptor {
   uint64_t a = 0, b = 0;
-  int distance(Descriptor d) const {
+  __attribute__((always_inline)) int distance(Descriptor d) const {
     return __builtin_popcountll(a ^ d.a) + __builtin_popcountll(b ^ d.b);
   }
 };
@@ -168,20 +168,38 @@ inline Features lift(const Features &features, Camera k, Camera dk, const float 
   return result;
 }
 
+inline __attribute__((always_inline)) void nearest(const Feature &f, const Feature *live, int count,
+                                                   int &first, int &second, int &index) {
+  for (int i = 0; i < count; i++) {
+    int d = f.code.distance(live[i].code);
+    if (d < first) {
+      second = first;
+      first = d;
+      index = i;
+    } else if (d < second)
+      second = d;
+  }
+}
+
+#if defined(__linux__) && defined(__x86_64__)
+__attribute__((target("popcnt"))) inline void nearestHardware(const Feature &f, const Feature *live,
+                                                              int count, int &first, int &second,
+                                                              int &index) {
+  nearest(f, live, count, first, second, index);
+}
+#endif
+
 inline Matches associate(const Reference &ref, const Features &live) {
   Matches m;
   std::vector<int> distance(live.size(), 129), owner(live.size(), -1);
   for (auto &f : ref.points) {
     int first = 129, second = 129, index = -1;
-    for (int i = 0; i < int(live.size()); i++) {
-      int d = f.code.distance(live[i].code);
-      if (d < first) {
-        second = first;
-        first = d;
-        index = i;
-      } else if (d < second)
-        second = d;
-    }
+#if defined(__linux__) && defined(__x86_64__)
+    if (__builtin_cpu_supports("popcnt"))
+      nearestHardware(f, live.data(), int(live.size()), first, second, index);
+    else
+#endif
+      nearest(f, live.data(), int(live.size()), first, second, index);
     if (first > 34 || first * 5 >= second * 4 || distance[index] <= first)
       continue;
     if (owner[index] < 0) {
