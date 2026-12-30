@@ -427,8 +427,8 @@ const hero = view("c-hero", ["dec", "drone", "bots"], (v, w, h, dt) => {
   o.step(dt);
   v.cam = o.cam(
     w / h,
-    [0, w > h ? 0.062 : 0.03],
-    fit(w, h, 1.62, 0.86) * clamp((w / h) * 0.75, 1.03, 1.2),
+    [0, w > h ? 0.045 : 0.03],
+    0.85 * fit(w, h, 1.62, 0.86) * clamp((w / h) * 0.75, 1.03, 1.2),
   );
   if (!v.go) {
     v.go = true;

@@ -4,7 +4,7 @@ const PLACES =
   "factory warehouse depot construction store farm garden recovery lumberyard substation living";
 
 // Whatever a test does, nothing may break and nothing may be asked of another site. The built page here
-// has no payment account behind it, so the drone deposit is a preview that sends nothing.
+// has no payment account behind it, so the reservation page sends a request and its pay buttons take nothing.
 test.beforeEach(async ({ page, baseURL }) => {
   page.faults = [];
   page.on("pageerror", (e) => page.faults.push(e.message));
@@ -80,6 +80,8 @@ test("goes on from Scan to the twin and the simulation, by itself and on a tap",
   // A tall phone, where the section below is near enough to start loading too, and a slow first picture:
   // the first screen once took what that section had started as its own and never fetched the rest.
   if (info.project.name === "phone") await page.setViewportSize({ width: 393, height: 852 });
+  // The show runs only as fast as a software renderer can draw it, which differs threefold by machine.
+  test.setTimeout(360_000);
   await page.route("**/dec-*.webp", async (r) => {
     await new Promise((ok) => setTimeout(ok, 2500));
     await r.continue();
@@ -89,7 +91,7 @@ test("goes on from Scan to the twin and the simulation, by itself and on a tap",
   const on = (b, timeout) => expect(b).toHaveAttribute("aria-pressed", "true", { timeout });
   await drawn(page, "c-hero");
   await on(scan, 1000);
-  await on(live, 100_000);
+  await on(live, 300_000);
   await sim.click();
   await on(sim, 5000);
   await live.click();
@@ -291,20 +293,77 @@ test("the scan button opens the real scanner in this tab, on every device", asyn
   page.faults = page.faults.filter((f) => f !== scanner);
 });
 
-test("previews the drone deposit while no payment account is connected", async ({ page }) => {
+// Answers every question on the reservation page. `asked` collects what reaches /request.
+const listen = async (page, status = 202) => {
+  const asked = [];
+  await page.route("**/request", (r) => {
+    asked.push(r.request().postDataJSON());
+    return r.fulfill({ status, json: {} });
+  });
+  return asked;
+};
+const fill = async (page) => {
+  await page.getByLabel("Inside").check();
+  await page.getByLabel("Warehouse").check();
+  await page.getByLabel("Over 10,000 sq ft").check();
+  await page.getByLabel("Address").fill("1 Main St, Springfield");
+  await page.getByLabel("Name").fill("Ada");
+  await page.getByLabel("Email").fill("a@example.com");
+};
+const ANSWERS = {
+  where: "Inside",
+  kind: "Warehouse",
+  size: "Over 10,000 sq ft",
+  place: "1 Main St, Springfield",
+  name: "Ada",
+  email: "a@example.com",
+  website: "",
+};
+
+test("asks what to scan, and claims no payment while none can be taken", async ({ page }) => {
+  const asked = await listen(page);
   await page.goto("/#drone-scan");
   await drawn(page, "k-ship");
-  await expect(page.locator("#cost")).toHaveText("$50");
-  await expect(page.locator("#trial")).toBeVisible();
-  await page.locator("#by-card").click();
-  await page.locator("#o-mail").fill("not an address");
-  await page.locator("#next").click();
-  await expect(page.locator("#paid")).toBeHidden();
-  await page.locator("#o-mail").fill("a@example.com");
-  await page.locator("#next").click();
-  await expect(page.locator("#paid")).toBeVisible();
-  await expect(page.locator("#trial-paid")).toBeVisible();
+  await expect(page.locator("#cost")).toHaveText("$100");
+  await expect(page.locator("#order")).not.toContainText(/test mode/i);
+  await expect(page.locator("#q-size label").first()).toHaveText("Under 1 acre");
+  await page.locator("#send").click();
+  expect(asked).toEqual([]);
+  await fill(page);
   expect(await sideways(page)).toBeLessThanOrEqual(0);
+  await page.locator("#send").click();
+  await expect(page.locator("#wallets button:visible")).toHaveCount(1);
+  expect(await sideways(page)).toBeLessThanOrEqual(0);
+  await page.locator("#by-card").click();
+  await expect(page.locator("#card")).toBeHidden();
+  await expect(page.locator("#paid")).toBeVisible();
+  await expect(page.locator("#done")).toHaveText("Request sent");
+  await expect(page.locator("#unpaid")).toContainText("Nothing was charged");
+  expect(asked).toEqual([ANSWERS]);
+  expected(page);
+});
+
+test("a request that fails says so and keeps the answers", async ({ page }) => {
+  await listen(page, 502);
+  await page.goto("/#drone-scan");
+  await fill(page);
+  await page.locator("#send").click();
+  await expect(page.locator("#trouble")).toContainText("Please try again");
+  await expect(page.locator("#paid")).toBeHidden();
+  await expect(page.getByLabel("Email")).toHaveValue("a@example.com");
+  page.faults = page.faults.filter((f) => !/request|502/.test(f));
+});
+
+test("a test key never tells the public they have paid", async ({ page }) => {
+  await connect(page, "pk_test_x");
+  await listen(page);
+  await page.goto("/#drone-scan");
+  await fill(page);
+  await page.locator("#send").click();
+  await page.locator("#wallets button:visible").click();
+  await expect(page.locator("#unpaid")).toBeVisible();
+  await expect(page.locator("#done")).toHaveText("Request sent");
+  expected(page);
 });
 
 // Stands in for Stripe's script: it records what the page asks and presses its own wallet button.
@@ -347,38 +406,47 @@ const connect = async (page, key) => {
   });
   return sent;
 };
-// These two do reach for Stripe and send the deposit; nothing else may go wrong.
+// These do send a request, and two reach for Stripe and the deposit; nothing else may go wrong.
 const expected = (page) => {
-  page.faults = page.faults.filter((f) => !/js\.stripe\.com|^POST .*\/deposit$/.test(f));
+  page.faults = page.faults.filter((f) => !/js\.stripe\.com|^POST .*\/(deposit|request)$/.test(f));
 };
 
 test("takes the deposit by Apple Pay or Google Pay", async ({ page }) => {
   const sent = await connect(page, "pk_live_x");
+  const asked = await listen(page);
   await page.goto("/#drone-scan");
+  await fill(page);
+  await page.locator("#send").click();
   await page.getByRole("button", { name: "expressCheckout" }).click();
   await expect(page.locator("#paid")).toBeVisible();
-  await expect(page.locator("#trial-paid")).toBeHidden();
+  await expect(page.locator("#done")).toHaveText("Your spot is reserved");
+  await expect(page.locator("#unpaid")).toBeHidden();
+  expect(asked).toEqual([ANSWERS]);
   expect(sent).toEqual([{ email: "wallet@example.com" }]);
   expect(await page.evaluate(() => window.asked)).toEqual({
     key: "pk_live_x",
-    confirmed: [[5000, "cs_1"]],
+    confirmed: [[10000, "cs_1"]],
   });
   expected(page);
 });
 
 test("a declined card says so, and trying again reuses the same payment", async ({ page }) => {
   const sent = await connect(page, "pk_test_x");
-  await page.goto("/#drone-scan");
-  await expect(page.locator("#trial")).toBeVisible();
+  const asked = await listen(page);
+  await page.goto("/?test#drone-scan");
+  await fill(page);
+  await page.locator("#send").click();
+  await page.locator("#edit").click();
+  await page.locator("#send").click();
   await page.evaluate(() => (window.decline = true));
   await page.locator("#by-card").click();
-  await page.locator("#o-mail").fill("a@example.com");
   await page.locator("#next").click();
   await expect(page.locator("#trouble")).toHaveText("Your card was declined.");
   await page.evaluate(() => (window.decline = false));
   await page.locator("#next").click();
   await expect(page.locator("#paid")).toBeVisible();
-  expect(sent).toHaveLength(1);
+  expect(sent).toEqual([{ email: "a@example.com" }]);
+  expect(asked).toHaveLength(1); // going back and on again doesn't ask twice
   expect(await page.evaluate(() => window.asked.confirmed.length)).toBe(2);
   expected(page);
 });

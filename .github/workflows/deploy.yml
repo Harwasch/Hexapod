@@ -477,6 +477,12 @@ jobs:
           got=$(curl -sf https://home.twin-web-f57.pages.dev/deposit)
           echo "$got" # the public key, or null
           echo "$got" | jq -e --arg want "$WANT" '.key == (if $want == "" then null else $want end)'
+      - name: A scan request reaches the API
+        run: |
+          # Fills in the field only bots see, so the API answers as usual and keeps nothing.
+          curl -sf https://home.twin-web-f57.pages.dev/request -H 'Origin: https://home.twin-web-f57.pages.dev' \
+            --json '{"where":"Inside","kind":"Other","size":"check","place":"check","name":"check","email":"check@example.com","website":"check"}' |
+            jq -e '.status == "received"'
 
   # Two websites from apps/web (apps/web/src/sites.ts). `web` and `everything` ship the app to the
   # project's own address. `globe` ships the earlier globe app to the Pages branch `globe`
