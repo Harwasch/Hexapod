@@ -170,6 +170,7 @@ _DRAW_OWNER = [
 _DRONE_OWNER = [
     ("POST", _SCENE + "/drone"),
     ("POST", _SCENE + "/drone/versions"),
+    ("POST", _SCENE + "/drone/match"),
     ("GET", _SCENE + "/drone/{sensor_id}"),
 ]
 _OWNER_ONLY = _compile([*_DRONE_OWNER, *_BRIDGE_MANAGEMENT, *_RUN_OWNER, _ATTEMPTS, *_DRAW_OWNER])

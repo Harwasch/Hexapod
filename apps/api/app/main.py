@@ -338,11 +338,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cap = public_body_limit_of(request.url.path)
         if re.fullmatch(r"/api/v1/scenes/[^/]+/drone(?:/versions)?", request.url.path):
             cap = 180_000 if request.url.path.endswith("/versions") else 2048
+        if re.fullmatch(r"/api/v1/scenes/[^/]+/drone/match", request.url.path):
+            cap = 12 * 1024 * 1024
         if cap is not None and request.method in BODY_METHODS:
             length = request.headers.get("content-length")
             if length is None:
                 return _problem(status.HTTP_411_LENGTH_REQUIRED, "Length required", None)
-            if len(length) > 18 or not length.isascii() or not length.isdigit() or int(length) > cap:
+            if (
+                len(length) > 18
+                or not length.isascii()
+                or not length.isdigit()
+                or int(length) > cap
+            ):
                 return _problem(
                     status.HTTP_413_CONTENT_TOO_LARGE,
                     "Request body too large",

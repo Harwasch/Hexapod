@@ -149,7 +149,7 @@ def test_order_resume_and_snapshot(
 def test_hostile(client: TestClient, live: tuple[str, str], db: Session) -> None:
     path, sid = live
     url = path + "/versions"
-    for bad in [
+    attacks: list[dict[str, Any]] = [
         dict(camera=[0] * 7),
         dict(body=[1] * 7),
         dict(tracking="weak"),
@@ -161,7 +161,8 @@ def test_hostile(client: TestClient, live: tuple[str, str], db: Session) -> None
         dict(deviceMs=1e24),
         dict(sequence=False),
         dict(previewBase64="AAAA"),
-    ]:
+    ]
+    for bad in attacks:
         result = client.post(url, json=frame(sid, **bad))
         assert result.status_code == 422, result.text
     assert client.post(url, json=frame(sid, previewBase64="x" * 180000)).status_code == 413
@@ -173,3 +174,100 @@ def test_hostile(client: TestClient, live: tuple[str, str], db: Session) -> None
     db.commit()
     assert client.post(url, json=frame(sid)).status_code == 409
     assert client.get(path + "/" + sid).json()["frames"] == []
+
+
+def test_file_clocks() -> None:
+    from app.services.drone_match import Recording, match
+    from app.services.errors import InvalidInputError
+
+    pts = list(range(0, 200000, 40000))
+    log = [t + 250000 for t in pts]
+    log[2] += 100
+    sample = Recording(
+        leg=0, sha256="0" * 64, pts_us=pts, log_us=log, anchors=[(0, 0), (2, 2), (4, 4)]
+    )
+    aligned = match(sample)
+    assert (aligned.offset_us, aligned.worst_us, aligned.log_indices) == (
+        250000,
+        100,
+        list(range(5)),
+    )
+    changes: list[dict[str, Any]] = [
+        dict(anchors=[(1, 1), (2, 2), (4, 4)]),
+        dict(log_us=log[::-1]),
+        dict(anchors=[(0, 0), (2, 2), (4, 40)]),
+        dict(log_us=[*log[:-1], log[-1] + 40001]),
+        dict(
+            log_us=[*log[:1], log[0] + 20000, log[0] + 60000, *log[2:]],
+            anchors=[(0, 0), (2, 3), (4, 5)],
+        ),
+    ]
+    for change in changes:
+        with pytest.raises(InvalidInputError):
+            match(sample.model_copy(update=change))
+
+
+def test_match_upload_and_build(
+    client: TestClient,
+    live: tuple[str, str],
+    db: Session,
+    storage: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock
+
+    import boto3
+
+    from app.models import Job
+    from app.services import worker_wake
+    from app.storage import get_storage
+    from tests.conftest import WORKER_BUCKET
+
+    monkeypatch.setattr(worker_wake, "schedule", Mock())
+    client.app.dependency_overrides[get_storage] = lambda: storage  # type: ignore[attr-defined]
+    path, sid = live
+    scan = db.query(SceneScan).filter_by(sensor_id=UUID(sid)).one()
+    assert client.post(path + "/versions", json=frame(sid)).is_success
+    clip = dict(
+        leg=0,
+        sha256="1" * 64,
+        ptsUs=[0, 40000, 80000],
+        logUs=[4960000, 5000000, 5040000],
+        anchors=[[0, 0], [1, 1], [2, 2]],
+    )
+    second = clip | {"leg": 1, "sha256": "2" * 64}
+    payload = dict(scanId=str(scan.id), sensorId=sid, clips=[clip, second])
+    url = path + "/match"
+    begin = f"/api/v1/captures/bundles/{scan.id}"
+    info = {"name": "Drone", "kind": "video"}
+    assert client.put(begin, json=info).status_code == 409
+    assert client.post(url, json=payload | {"clips": [second]}).status_code == 409
+    assert client.post(url, json=payload | {"clips": [clip, clip]}).status_code == 422
+    assert client.post(url, json=payload | {"clips": [second, clip]}).status_code == 422
+    assert client.post(url, json=payload | {"clips": [clip | {"anchors": []}]}).status_code == 422
+    result = client.post(url, json=payload)
+    assert result.is_success, result.text
+    assert client.post(url, json=payload).json() == result.json()
+    assert client.post(url, json=payload | {"clips": [clip]}).status_code == 409
+    cid = result.json()["captureId"]
+    assert client.put(begin, json=info).json()["id"] == cid
+    base = f"/api/v1/captures/{cid}"
+    file = client.put(
+        base + "/bundle-upload",
+        json={"filename": "capture.hexcap", "contentType": "application/x-hex-capture", "bytes": 3},
+    ).json()
+    tag = boto3.client("s3", region_name="us-east-1").upload_part(
+        Bucket=WORKER_BUCKET,
+        Key=file["storageKey"],
+        UploadId=file["uploadId"],
+        PartNumber=1,
+        Body=b"abc",
+    )["ETag"]
+    done = client.post(
+        base + f"/files/{file['id']}/complete", json={"parts": [{"partNumber": 1, "etag": tag}]}
+    )
+    assert done.is_success, done.text
+    build = client.post(path.removesuffix("/drone") + "/build", json={"scanId": str(scan.id)})
+    assert build.is_success, build.text
+    job = db.query(Job).one()
+    assert job.recipe == "photo-mesh" and str(job.capture_id) == cid

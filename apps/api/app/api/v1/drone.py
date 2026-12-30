@@ -24,10 +24,13 @@ from app.api.v1.places import check_target
 from app.models import Capture
 from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import utcnow
+from app.models.enums import CaptureKind
 from app.models.scene import Element, Scene, SceneScan, Sensor
 from app.schemas import scene as s
 from app.schemas.base import CamelModel
-from app.services import usage
+from app.schemas.capture import CaptureCreate
+from app.services import capture_bundles, usage
+from app.services.drone_match import Alignment, Recording, match
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.ratelimit import RateLimited
 from app.services.relocalize import apply, matrix, pose_of
@@ -309,3 +312,85 @@ def recent(
         stopped=scan.stopped_at is not None,
         frames=[observation(row) for row in rows][::-1],
     )
+
+
+class DroneFiles(CamelModel):
+    scan_id: UUID
+    sensor_id: UUID
+    clips: list[Recording] = Field(min_length=1, max_length=64)
+
+
+class DroneUpload(CamelModel):
+    capture_id: UUID
+    clips: list[Alignment]
+
+
+@router.post("/match")
+def match_files(
+    scene_id: UUID, value: DroneFiles, db: DbSession, settings: SettingsDep, request: Request
+) -> DroneUpload:
+    """After the final flight, on Wi-Fi. Verify each independent clock and
+    open one ordinary capture.hexcap upload, atomically with closing the log.
+    The caller pairs the original video frames with logIndices in frames.jsonl.
+    """
+    place(scene_id, db, settings, request, lock=False)
+    if sum(len(c.pts_us) + len(c.log_us) for c in value.clips) > 500_000:
+        raise InvalidInputError("Recording too large")
+    aligned = [match(c) for c in value.clips]
+    if len({c.sha256 for c in value.clips}) != len(aligned):
+        raise InvalidInputError("Repeated recording")
+    for a, b, x, y in zip(value.clips, value.clips[1:], aligned, aligned[1:], strict=False):
+        if b.leg < a.leg or (
+            a.leg == b.leg and a.log_us[x.log_indices[-1]] >= b.log_us[y.log_indices[0]]
+        ):
+            raise InvalidInputError("Overlapping or reordered recordings")
+    digest = hashlib.sha256(value.model_dump_json().encode()).hexdigest()
+    scenes.lock_scan(db, value.scan_id)
+    head = place(scene_id, db, settings, request, lock=True)
+    scan = flight(db, head, value.sensor_id)
+    if scan.id != value.scan_id:
+        raise NotFoundError("scan", value.scan_id)
+    if scan.capture_id:
+        prior = db.get(Capture, scan.capture_id)
+        if (
+            not prior
+            or prior.owner_id != head.owner_id
+            or prior.metadata_.get("flightLog") != digest
+        ):
+            raise ConflictError("Recording changed")
+        return DroneUpload(capture_id=prior.id, clips=aligned)
+    # Offline legs are fine. Every leg that did come over the live link must
+    # be represented, and share the same monotonic time range.
+    ranges: dict[int, list[tuple[int, int]]] = {}
+    for clip, mapping in zip(value.clips, aligned, strict=True):
+        ranges.setdefault(clip.leg, []).append(
+            (
+                clip.log_us[mapping.log_indices[0]] // 1000,
+                clip.log_us[mapping.log_indices[-1]] // 1000,
+            )
+        )
+    seen: set[int] = set()
+    overlaps: set[int] = set()
+    for row in db.scalars(log_rows(head, value.sensor_id)):
+        if row.data["class_name"] != "keyframe":
+            continue
+        leg = row.data["drone"]["leg"]
+        seen.add(leg)
+        if any(lo <= row.data["device_ms"] <= hi for lo, hi in ranges.get(leg, [])):
+            overlaps.add(leg)
+    if seen - overlaps:
+        raise ConflictError("Recording does not overlap a flight")
+    sensor = scenes.sensor(db, head.id, value.sensor_id)
+    scan.stopped_at = scan.stopped_at or utcnow()
+    payload = CaptureCreate(
+        name=sensor.name,
+        kind=CaptureKind.VIDEO,
+        sensor="drone",
+        metadata={
+            "flightLog": digest,
+            "simulated": sensor.simulated,
+            "recordings": [c.model_dump(exclude={"log_indices"}, by_alias=True) for c in aligned],
+        },
+    )
+    capture = capture_bundles.begin(db, scan.id, payload, owner=head.owner_id, matched_drone=True)
+    return DroneUpload(capture_id=capture.id, clips=aligned)

@@ -722,6 +722,38 @@
         "title": "Alerts",
         "type": "object"
       },
+      "Alignment": {
+        "additionalProperties": false,
+        "properties": {
+          "logIndices": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Logindices",
+            "type": "array"
+          },
+          "offsetUs": {
+            "title": "Offsetus",
+            "type": "integer"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "worstUs": {
+            "title": "Worstus",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sha256",
+          "offsetUs",
+          "worstUs",
+          "logIndices"
+        ],
+        "title": "Alignment",
+        "type": "object"
+      },
       "AlignmentCapRead": {
         "additionalProperties": false,
         "description": "How the epoch's placement capped its scores (ADR 0016, C4): a cell may only claim\nevidence when the epoch's uncertainty from the site frame is under half a cell.\n\nRead model: every field is explicit (no defaults) so the OpenAPI contract marks it required.",
@@ -9114,6 +9146,37 @@
         "title": "DrawStatus",
         "type": "object"
       },
+      "DroneFiles": {
+        "additionalProperties": false,
+        "properties": {
+          "clips": {
+            "items": {
+              "$ref": "#/components/schemas/Recording"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Clips",
+            "type": "array"
+          },
+          "scanId": {
+            "format": "uuid",
+            "title": "Scanid",
+            "type": "string"
+          },
+          "sensorId": {
+            "format": "uuid",
+            "title": "Sensorid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scanId",
+          "sensorId",
+          "clips"
+        ],
+        "title": "DroneFiles",
+        "type": "object"
+      },
       "DroneFrame": {
         "additionalProperties": false,
         "properties": {
@@ -9378,6 +9441,29 @@
           "simulated"
         ],
         "title": "DroneStart",
+        "type": "object"
+      },
+      "DroneUpload": {
+        "additionalProperties": false,
+        "properties": {
+          "captureId": {
+            "format": "uuid",
+            "title": "Captureid",
+            "type": "string"
+          },
+          "clips": {
+            "items": {
+              "$ref": "#/components/schemas/Alignment"
+            },
+            "title": "Clips",
+            "type": "array"
+          }
+        },
+        "required": [
+          "captureId",
+          "clips"
+        ],
+        "title": "DroneUpload",
         "type": "object"
       },
       "EcologyRequest": {
@@ -26597,6 +26683,76 @@
           "status"
         ],
         "title": "ReconstructionJob",
+        "type": "object"
+      },
+      "Recording": {
+        "additionalProperties": false,
+        "properties": {
+          "anchors": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "exclusiveMaximum": 250000.0,
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                {
+                  "exclusiveMaximum": 250000.0,
+                  "minimum": 0.0,
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            "maxItems": 4096,
+            "minItems": 3,
+            "title": "Anchors",
+            "type": "array"
+          },
+          "leg": {
+            "maximum": 255.0,
+            "minimum": 0.0,
+            "title": "Leg",
+            "type": "integer"
+          },
+          "logUs": {
+            "items": {
+              "maximum": 9007199254740991.0,
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "maxItems": 250000,
+            "minItems": 3,
+            "title": "Logus",
+            "type": "array"
+          },
+          "ptsUs": {
+            "items": {
+              "maximum": 9007199254740991.0,
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "maxItems": 250000,
+            "minItems": 3,
+            "title": "Ptsus",
+            "type": "array"
+          },
+          "sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha256",
+          "leg",
+          "ptsUs",
+          "logUs",
+          "anchors"
+        ],
+        "title": "Recording",
         "type": "object"
       },
       "ReferenceGenerationRequest": {
@@ -64331,6 +64487,95 @@
           }
         ],
         "summary": "Start",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/drone/match": {
+      "post": {
+        "description": "After the final flight, on Wi-Fi. Verify each independent clock and\nopen one ordinary capture.hexcap upload, atomically with closing the log.\nThe caller pairs the original video frames with logIndices in frames.jsonl.",
+        "operationId": "match_files_api_v1_scenes__scene_id__drone_match_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DroneFiles"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DroneUpload"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Match Files",
         "tags": [
           "scenes"
         ]

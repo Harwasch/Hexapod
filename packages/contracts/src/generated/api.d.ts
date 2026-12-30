@@ -4309,6 +4309,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/drone/match": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Match Files
+         * @description After the final flight, on Wi-Fi. Verify each independent clock and
+         *     open one ordinary capture.hexcap upload, atomically with closing the log.
+         *     The caller pairs the original video frames with logIndices in frames.jsonl.
+         */
+        post: operations["match_files_api_v1_scenes__scene_id__drone_match_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/drone/versions": {
         parameters: {
             query?: never;
@@ -6541,6 +6563,17 @@ export interface components {
             notify?: boolean | null;
             /** Text */
             text?: string | null;
+        };
+        /** Alignment */
+        Alignment: {
+            /** Logindices */
+            logIndices: number[];
+            /** Offsetus */
+            offsetUs: number;
+            /** Sha256 */
+            sha256: string;
+            /** Worstus */
+            worstUs: number;
         };
         /**
          * AlignmentCapRead
@@ -9572,6 +9605,21 @@ export interface components {
             /** Sensors */
             sensors: components["schemas"]["DrawSensor"][];
         };
+        /** DroneFiles */
+        DroneFiles: {
+            /** Clips */
+            clips: components["schemas"]["Recording"][];
+            /**
+             * Scanid
+             * Format: uuid
+             */
+            scanId: string;
+            /**
+             * Sensorid
+             * Format: uuid
+             */
+            sensorId: string;
+        };
         /** DroneFrame */
         DroneFrame: {
             /** Batterypercent */
@@ -9646,6 +9694,16 @@ export interface components {
             simulated: boolean;
             /** Spinscanid */
             spinScanId?: string | null;
+        };
+        /** DroneUpload */
+        DroneUpload: {
+            /**
+             * Captureid
+             * Format: uuid
+             */
+            captureId: string;
+            /** Clips */
+            clips: components["schemas"]["Alignment"][];
         };
         /** EcologyRequest */
         EcologyRequest: {
@@ -15462,6 +15520,22 @@ export interface components {
              */
             status: "queued" | "running" | "completed" | "failed";
         };
+        /** Recording */
+        Recording: {
+            /** Anchors */
+            anchors: [
+                number,
+                number
+            ][];
+            /** Leg */
+            leg: number;
+            /** Logus */
+            logUs: number[];
+            /** Ptsus */
+            ptsUs: number[];
+            /** Sha256 */
+            sha256: string;
+        };
         /** ReferenceGenerationRequest */
         ReferenceGenerationRequest: {
             /** Images */
@@ -19015,6 +19089,7 @@ export type SchemaAlertHit = components['schemas']['AlertHit'];
 export type SchemaAlertRead = components['schemas']['AlertRead'];
 export type SchemaAlerts = components['schemas']['Alerts'];
 export type SchemaAlertUpdate = components['schemas']['AlertUpdate'];
+export type SchemaAlignment = components['schemas']['Alignment'];
 export type SchemaAlignmentCapRead = components['schemas']['AlignmentCapRead'];
 export type SchemaAnchor = components['schemas']['Anchor'];
 export type SchemaAppearancePackage = components['schemas']['AppearancePackage'];
@@ -19170,9 +19245,11 @@ export type SchemaDrawScore = components['schemas']['DrawScore'];
 export type SchemaDrawSensor = components['schemas']['DrawSensor'];
 export type SchemaDrawSkipped = components['schemas']['DrawSkipped'];
 export type SchemaDrawStatus = components['schemas']['DrawStatus'];
+export type SchemaDroneFiles = components['schemas']['DroneFiles'];
 export type SchemaDroneFrame = components['schemas']['DroneFrame'];
 export type SchemaDroneObservation = components['schemas']['DroneObservation'];
 export type SchemaDroneStart = components['schemas']['DroneStart'];
+export type SchemaDroneUpload = components['schemas']['DroneUpload'];
 export type SchemaEcologyRequest = components['schemas']['EcologyRequest'];
 export type SchemaElementCreate = components['schemas']['ElementCreate'];
 export type SchemaElementRead = components['schemas']['ElementRead'];
@@ -19468,6 +19545,7 @@ export type SchemaRecipeRead = components['schemas']['RecipeRead'];
 export type SchemaRecipeStageRead = components['schemas']['RecipeStageRead'];
 export type SchemaReconstructionArtifact = components['schemas']['ReconstructionArtifact'];
 export type SchemaReconstructionJob = components['schemas']['ReconstructionJob'];
+export type SchemaRecording = components['schemas']['Recording'];
 export type SchemaReferenceGenerationRequest = components['schemas']['ReferenceGenerationRequest'];
 export type SchemaReferencesRequest = components['schemas']['ReferencesRequest'];
 export type SchemaRenderConfig = components['schemas']['RenderConfig'];
@@ -37246,6 +37324,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FlightLog"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    match_files_api_v1_scenes__scene_id__drone_match_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DroneFiles"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DroneUpload"];
                 };
             };
             /** @description Missing or wrong write token */
