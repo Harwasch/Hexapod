@@ -167,7 +167,7 @@ actor DroneMission {
       && DroneFlow.fresh(lastLock, at: now) && !cancelled.withLock { $0 }
       && display.flow.telemetry.map {
         DroneFlow.fresh($0.receivedAt, at: now)
-          && $0.flight == .grounded && $0.motorsOn == false && !$0.batteryCritical
+          && $0.confirmedGround && !$0.batteryCritical
           && $0.landingReason == nil && (0...100).contains($0.batteryPercent ?? -1)
       } == true
     output.yield(display)

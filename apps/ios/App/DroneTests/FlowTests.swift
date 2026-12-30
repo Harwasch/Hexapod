@@ -5,7 +5,9 @@ import Testing
 @testable import DroneSupport
 
 func sample(_ time: Double, _ flight: Telemetry.Flight = .grounded) -> Telemetry {
-  Telemetry(receivedAt: time, flight: flight, motorsOn: flight != .grounded, batteryPercent: 90)
+  Telemetry(
+    receivedAt: time, flight: flight, motorsOn: flight != .grounded, batteryPercent: 90,
+    height: flight == .grounded ? 0 : 1)
 }
 func estimate(_ time: Double) -> PoseEstimate {
   PoseEstimate(
@@ -103,4 +105,20 @@ func placedFlow() -> DroneFlow {
   bad.confidence = .nan
   flow.tracked(bad, phase: .explore, now: 1.6)
   #expect(flow.stage == .lost && flow.stage.needsStop)
+}
+
+@Test func conflictingGroundEvidenceKeepsStopVisible() {
+  var f = placedFlow()
+  f.receive(sample(1), now: 1)
+  #expect(f.slide(1, now: 1) == true)
+  f.receive(sample(1.1, .flying), now: 1.1)
+  for (i, h) in [Double.nan, 1.0, 0].enumerated() {
+    var t = sample(2 + Double(i))
+    t.height = h
+    if i == 2 { t.velocity = World(1, 0, 0) }
+    f.receive(t, now: t.receivedAt)
+    #expect(f.stage.needsStop)
+  }
+  f.receive(sample(5), now: 5)
+  #expect(f.stage == .swap)
 }

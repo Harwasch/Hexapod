@@ -24,7 +24,8 @@
     ) {
       let t = Telemetry(
         receivedAt: time, flight: flight, motorsOn: flight != .grounded,
-        batteryPercent: battery, height: body.y, recording: phase == .explore)
+        batteryPercent: battery, height: flight == .grounded ? 0 : body.y,
+        recording: phase == .explore)
       flow.receive(t, now: time)
       let pose = Pose(position: body, rotation: SIMD4(0, 0, 0, 1))
       flow.tracked(

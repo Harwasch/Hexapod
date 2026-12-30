@@ -53,6 +53,16 @@ enum DroneStage: String, CaseIterable, Sendable {
   var needsStop: Bool { step == 4 && self != .ready }
 }
 
+extension Telemetry {
+  var confirmedGround: Bool {
+    guard flight == .grounded, motorsOn == false, abs(height ?? .infinity) <= 0.1 else {
+      return false
+    }
+    if let velocity { return sqrt(dot(velocity, velocity)) <= 0.1 }
+    return true
+  }
+}
+
 struct DroneFlow: Sendable {
   private(set) var stage: DroneStage = .spin
   private(set) var telemetry: Telemetry?
@@ -99,8 +109,7 @@ struct DroneFlow: Sendable {
 
   mutating func slide(_ fraction: Double, now: Double) -> Bool {
     guard stage == .ready, connected, now >= lastClock, (0.94...1).contains(fraction),
-      let t = telemetry, Self.fresh(t.receivedAt, at: now), t.flight == .grounded,
-      t.motorsOn == false,
+      let t = telemetry, Self.fresh(t.receivedAt, at: now), t.confirmedGround,
       !t.batteryCritical, t.landingReason == nil, let b = t.batteryPercent, (0...100).contains(b)
     else { return false }
     lastClock = now
@@ -134,7 +143,7 @@ struct DroneFlow: Sendable {
       stage = .land
       interrupted = true
     }
-    if t.flight == .grounded && t.motorsOn == false && t.receivedAt > (started ?? -1)
+    if t.confirmedGround && t.receivedAt > (started ?? -1)
       && (airborne || t.receivedAt - (started ?? now) >= 8)
     {
       stage = .swap
