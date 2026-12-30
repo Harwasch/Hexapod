@@ -26,6 +26,7 @@ public actor DroneExplorer: DroneExploring {
   private var previousYaw: Double?
   private var aligned = false
   private var returning = false, landing = false
+  private var rescanUntil = 0.0
   private var started: Double?
   private var lastTime = -Double.infinity
   private var lastTelemetry = -Double.infinity
@@ -76,6 +77,7 @@ public actor DroneExplorer: DroneExploring {
     returnSeconds = 0
     returning = false
     landing = false
+    rescanUntil = 0
     started = nil
     path = []
     target = nil
@@ -182,7 +184,7 @@ public actor DroneExplorer: DroneExploring {
     returnSeconds = max(returnSeconds, (p - home).length / 0.22 + 12)
     if remaining <= returnSeconds + 15 { headHome() }
     if now - sinceProgress > 10 {
-      if returning { return land() }
+      if returning && map.canLand(p, box) { return land() }
       headHome()
       sinceProgress = now
     }
@@ -190,7 +192,7 @@ public actor DroneExplorer: DroneExploring {
     if !returning, let view = target, path.isEmpty {
       if pitches.isEmpty {
         let limits = profile.gimbalRange
-        let choices = [0.0, -0.62, -1.26, 0.59, 1.05]
+        let choices = [0.0, -0.75, -1.35, 0.78, 1.05]
         pitches = choices.sorted { abs($0 - view.pitch) < abs($1 - view.pitch) }
           .map { max(limits.lowerBound, min(limits.upperBound, $0)) }
         previousYaw = nil
@@ -223,13 +225,34 @@ public actor DroneExplorer: DroneExploring {
       if visited.count >= 5 && survey.coverage >= 0.94 { headHome() }
     }
 
+    if now < rescanUntil {
+      let tilt = (p - home).length < 0.20 ? -1.45 : -0.12
+      return .init(phase: .turn, turn: 0.9, gimbalPitch: tilt)
+    }
     if path.isEmpty || !map.clear(p, path[0], box) {
       let routes = Routes(map: map, box: box, from: p, home: home)
-      let back = routes.path(to: home)
-      guard !back.isEmpty else {
-        if returning && now - sinceProgress > 3 { return land() }
+      var back = routes.path(to: home)
+      if back.isEmpty {
+        // A newly occupied threshold can split the map. Move only as far as
+        // verified clearance permits, then rescan from the nearer shore.
         headHome()
-        return hover
+        let nearest = routes.nodes.map { routes.point($0) }.min {
+          ($0 - home).length < ($1 - home).length
+        }
+        if let nearest, (nearest - home).length < (p - home).length - 0.25 {
+          back = routes.path(to: nearest)
+        }
+        if back.isEmpty && now - sinceProgress > 7 {
+          let pads = routes.nodes.map { routes.point($0) }.filter { map.canLand($0, box) }
+          if let pad = pads.min(by: { ($0 - home).length < ($1 - home).length }) {
+            back = routes.path(to: pad)
+          }
+        }
+        if back.isEmpty {
+          path = []
+          rescanUntil = now + 0.5
+          return .init(phase: .turn, turn: 0.9, gimbalPitch: -0.12)
+        }
       }
       var distance = 0.0
       var last = p
@@ -259,7 +282,11 @@ public actor DroneExplorer: DroneExploring {
     if distance < (returning && path.count == 1 ? 0.06 : 0.105) {
       path.removeFirst()
       closest = .infinity
-      if returning && path.isEmpty { return land() }
+      if returning && path.isEmpty {
+        if (p - home).length < 0.06 && map.canLand(p, box) { return land() }
+        rescanUntil = now + 0.5
+        return .init(phase: .turn, turn: 0.9, gimbalPitch: -1.2)
+      }
       return hover
     }
     let heading = atan2(delta.x, -delta.z)
