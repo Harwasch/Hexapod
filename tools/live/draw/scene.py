@@ -14,7 +14,7 @@ from scipy.spatial import cKDTree  # type: ignore[import-untyped]
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 from change.support import placed_chunk
-from draw.build import surface
+from draw.build import scan_grid, surface
 from draw.contract import Camera, render_depth
 from draw.frames import Frame, Row, millis
 from register.mesh import Mesh, checkpoint
@@ -232,8 +232,6 @@ class SceneCache:
 
 
 def index_scans(scans: list[Frame], mesh: Mesh | None) -> tuple[list[Frame], int]:
-    # A whole-camera z-buffer answers any subsequent crop or target. Keep the
-    # same approximate sample spacing as the 160-wide context coverage grid.
     frames = []
     size = 0
     if mesh:
@@ -242,12 +240,7 @@ def index_scans(scans: list[Frame], mesh: Mesh | None) -> tuple[list[Frame], int
         checkpoint()
         frame = raw.upright()
         if mesh:
-            c = frame.camera
-            scale = min(1.0, 240 / max(c.size))
-            w, h = max(1, round(c.width * scale)), max(1, round(c.height * scale))
-            x, y = w / c.width, h / c.height
-            camera = Camera(w, h, c.fx * x, c.fy * y, c.cx * x, c.cy * y, c.c2w)
-            z = render_depth(mesh, camera)
+            z = render_depth(mesh, scan_grid(frame.camera))
             frame = replace(frame, mesh_depth=z)
             size += z.nbytes
         size += len(frame.jpeg or b"") + (frame.depth.nbytes if frame.depth is not None else 0)

@@ -109,13 +109,13 @@ async def test_table_reused_across_targets_and_invalidated_by_photo_or_mesh():
         sources.add("held")
         return scans, mesh
 
-    with patch.object(scene, "render_depth", wraps=build.render_depth) as render:
+    with patch.object(Mesh, "depth", autospec=True, side_effect=Mesh.depth) as render:
         scans, mesh = await draw()
         assert render.call_count == 2
         rows.reverse()
         again, _ = await draw()
-        for frames in (scans, again):
-            pick(frames, mesh=mesh, points=POINT + [1, 1, 4])
+        for i, frames in enumerate((scans, again)):
+            pick(frames, mesh=mesh, points=POINT + [1, 1, 4 + i])
         assert render.call_count == 2 and small.await_count == 2 and read.await_count == 1
         for i in (0, 2):
             data[10 + i] = data[rows[i]["version"]]
@@ -125,6 +125,9 @@ async def test_table_reused_across_targets_and_invalidated_by_photo_or_mesh():
             assert render.call_count > before
         _, _, sources = await scene.read_scene(rows, read, None, cache=cache, small=small)
         assert "held" not in sources
+        tiny = scene.SceneCache(budget=1)
+        await scene.read_scene(rows, read, None, cache=tiny, small=small)
+        assert tiny.value is None
 
 
 async def test_multiple_crops_fetch_and_decode_one_original():
@@ -180,9 +183,31 @@ async def test_multiple_crops_fetch_and_decode_one_original():
             mesh,
             16,
             AsyncMock(),
-            original=AsyncMock(side_effect=original),
+            original=original,
         )
     assert len(result.photos) > 1
     assert all(p.sensor_id == "winner" and p.rgb.min() == 180 for p in result.photos)
     read.assert_awaited_once_with(0)
     assert sizes.count((1536, 2048)) == 1
+
+
+def test_strict_gap_boundaries_and_new_coverage_after_each_pick():
+    # 100 live points of 200 total. Five live points and two new points are allowed.
+    points = np.array(
+        [[x, 0.0, -2.0] for x in [-1.0] * 94 + [-0.8] + [-0.6] * 5 + [0.0, 0.2] + [1.0] * 98]
+    )
+
+    def crop(name, left, right):
+        f = 2 * 1280 / (right - left)
+        return scan(name, camera=replace(TARGET, fx=f, fy=f, cx=-left * f / 2))
+
+    live = [replace(crop("current", -1.1, -0.1), moving=True)]
+    valid = crop("valid", -0.7, 0.3)
+    overlap = crop("overlap", -0.9, 0.3)
+    sliver = crop("sliver", -0.1, 0.1)
+    assert pick([valid], points=points, live=live) == ["valid", "current"]
+    assert pick([overlap, sliver], points=points, live=live) == ["current"]
+    # Another angle on those two points would otherwise have substantial gain.
+    other = scan("second", x=0.4, camera=replace(TARGET, fx=2000, fy=2000, cx=800))
+    assert pick([other], points=points, live=live) == ["second", "current"]
+    assert len(pick([valid, other], points=points, live=live)) == 2

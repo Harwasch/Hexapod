@@ -74,6 +74,40 @@ def coverage_camera(c: Camera) -> Camera:
     return Camera(160, 90, c.fx / 8, c.fy / 8, c.cx / 8, c.cy / 8, c.c2w)
 
 
+def scan_grid(c: Camera) -> Camera:
+    """One z-buffer for all windows, close to the 160-wide live coverage grid."""
+    scale = min(1.0, 240 / max(c.size))
+    w, h = max(1, round(c.width * scale)), max(1, round(c.height * scale))
+    x, y = w / c.width, h / c.height
+    return Camera(w, h, c.fx * x, c.fy * y, c.cx * x, c.cy * y, c.c2w)
+
+
+def unobstructed(camera: Camera, uvz: np.ndarray, z: np.ndarray) -> np.ndarray:
+    x, y = (uvz[:, :2] * z.shape[::-1] / camera.size).astype(int).T
+    visible = z[y, x]
+    # One projected sample footprint for depth quantization on sloping faces.
+    footprint = uvz[:, 2] * max(
+        camera.width / z.shape[1] / camera.fx, camera.height / z.shape[0] / camera.fy
+    )
+    return (visible > 0) & (uvz[:, 2] <= visible + footprint)
+
+
+def scan_projection(
+    frame: Frame, points: np.ndarray, mesh: Mesh | None
+) -> tuple[np.ndarray, np.ndarray]:
+    ids, uvz = project(frame.camera, points)
+    z = frame.mesh_depth
+    if z is None and mesh is not None and len(ids):
+        # Standalone simulations supply raw frames without a scene cache.
+        z = render_depth(mesh, scan_grid(frame.camera))
+    if z is None:
+        z = frame.depth
+    if z is None:
+        return ids, uvz
+    keep = unobstructed(frame.camera, uvz, z)
+    return ids[keep], uvz[keep]
+
+
 def visibility(
     frame: Frame,
     c: Camera,
@@ -82,34 +116,20 @@ def visibility(
     scans: list[Frame],
 ) -> np.ndarray:
     seen = np.zeros(len(points), bool)
+    if not frame.live:
+        ids, _ = scan_projection(frame, points, mesh)
+        inside, _ = project(c, points[ids])
+        seen[ids[inside]] = True
+        return seen
+
+    # Live depth (including phone depth) is never an input to coverage.
     camera = coverage_camera(c)
     ids, uvz = project(camera, points)
-    if not len(ids):
-        return seen
-    # Live depth (including phone depth) is never an input to coverage.
-    z = None if frame.live else frame.mesh_depth
-    if z is None and mesh is not None:
-        z = render_depth(mesh, camera)
-    elif not frame.live:
-        if z is None:
-            z = frame.depth
-        if z is not None:
-            camera = frame.camera
-            # The scan depth covers the full source, including outside this window.
-            inside, uvz = project(camera, points[ids])
-            ids = ids[inside]
-    if z is None and scans and frame.live:
-        z = scan_depth(camera, scans)
-    if z is None:
-        seen[ids] = True
-    else:
-        x, y = (uvz[:, :2] * z.shape[::-1] / camera.size).astype(int).T
-        visible = z[y, x]
-        # One projected sample footprint for depth quantization on sloping faces.
-        footprint = uvz[:, 2] * max(
-            camera.width / z.shape[1] / camera.fx, camera.height / z.shape[0] / camera.fy
-        )
-        seen[ids] = (visible > 0) & (uvz[:, 2] <= visible + footprint)
+    if len(ids):
+        z = render_depth(mesh, camera) if mesh is not None else None
+        if z is None and any(f.depth is not None for f in scans):
+            z = scan_depth(camera, scans)
+        seen[ids] = True if z is None else unobstructed(camera, uvz, z)
     return seen
 
 
@@ -197,27 +217,38 @@ def pick_scans(
     for raw in scans:
         checkpoint()
         frame = raw.upright()
-        for window in frame.windows():
+        visible, uvz = scan_projection(frame, points, mesh)
+        if not len(visible):
+            continue
+        # Crops translate the same rays. Project and test occlusion only once.
+        crops = frame.windows()
+        c = frame.camera
+        f = crops[0].fx
+        u = (uvz[:, 0] - c.cx) * (f / c.fx)
+        v = (uvz[:, 1] - c.cy) * (f / c.fy)
+        rays, _ = directions(c, points[visible])
+        angle = degrees(rays, target_rays[visible])
+        detail = np.minimum(1, (f / uvz[:, 2]) * (distance[visible] / target.fx))
+        quality = detail * np.exp(-((angle / 50) ** 2))
+        for window in crops:
             checkpoint()
-            seen = visibility(frame, window, points, mesh, scans)
-            if not seen.any() or (strict and np.count_nonzero(seen & covered) > allowed):
+            x, y = u + window.cx, v + window.cy
+            inside = (x >= 0) & (x < window.width) & (y >= 0) & (y < window.height)
+            ids = visible[inside]
+            if not len(ids):
                 continue
-            ids = np.flatnonzero(seen)
-            if strict and np.count_nonzero(~covered[ids]) < minimum:
+            overlap = int(np.count_nonzero(covered[ids]))
+            if strict and (overlap > allowed or len(ids) - overlap < minimum):
                 continue
-            rays, _ = directions(window, points[ids])
-            angle = degrees(rays, target_rays[ids])
-            z = (points[ids] - window.c2w[:3, 3]) @ window.c2w[:3, 2]
-            detail = np.minimum(1, (window.fx / z) * (distance[ids] / target.fx))
-            quality = detail * np.exp(-((angle / 50) ** 2))
-            if frame.sharp < 12:
-                quality *= 0.5
+            seen = np.zeros(len(points), bool)
+            seen[ids] = True
             candidate = Candidate(frame, window, seen, len(queue))
-            score = ScanScore(candidate, ids, quality, rays, np.ones(len(ids)))
+            values = quality[inside]
+            if frame.sharp < 12:
+                values *= 0.5
+            score = ScanScore(candidate, ids, values, rays[inside], np.ones(len(ids)))
             # Prefer new coverage on exact ties, then revision and window order.
-            queue.append(
-                (-float(quality.sum()), int(np.count_nonzero(covered[ids])), candidate.index, score)
-            )
+            queue.append((-float(values.sum()), overlap, candidate.index, score))
 
     # Every gain can only decrease. Re-score the largest upper bound until
     # the winner is current. Sums share the same denominator (all target points).

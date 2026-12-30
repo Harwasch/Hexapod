@@ -405,10 +405,13 @@ async def test_hidden_never_enters_ranking_depth_bundle_or_adapter(monkeypatch, 
     fake.draw = AsyncMock(wraps=fake.draw)
     fake.estimate_usd = MagicMock(return_value=0)
     monkeypatch.setattr(worker, "adapter", lambda *_: fake)
-    with patch.object(build, "visibility", wraps=build.visibility) as score:
+    with (
+        patch.object(build, "visibility", wraps=build.visibility) as score,
+        patch.object(build, "scan_projection", wraps=build.scan_projection) as project,
+    ):
         await task.run()
     # With full live coverage Atlas needs no scan ranking. Geometry still counts as a source.
-    ranked = {c.args[0].sensor for c in score.call_args_list}
+    ranked = {c.args[0].sensor for c in score.call_args_list + project.call_args_list}
     assert ranked == ({"other"} if model == "atlas" else {"other", "s"})
     task.client.thumbnail.assert_awaited_once_with(1)
     task.client.preview.assert_not_awaited()
