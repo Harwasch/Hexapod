@@ -416,7 +416,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
                   <time dateTime={updated}>{date.format(new Date(updated))}</time>
                   {!!scene.visitCount && (
                     <small>
-                      {scene.visitCount} {scene.visitCount === 1 ? "visit" : "visits"}
+                      {scene.visitCount} {scene.visitCount === 1 ? "scan" : "scans"}
                     </small>
                   )}
                 </div>
@@ -424,7 +424,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
               <PlaceMenu name={scene.name} onDelete={() => setDeleting(scene)} />
               {archives.has(scene.id) && (
                 <details className="merged-visits">
-                  <summary>Merged visits</summary>
+                  <summary>Merged scans</summary>
                   {archives.get(scene.id)?.map((visit) => (
                     <a key={visit.id} href={"scene.html#" + encodeURIComponent(visit.id)}>
                       {visit.name} · {date.format(new Date(visit.createdAt))}

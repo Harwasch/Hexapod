@@ -20,7 +20,9 @@ import { clock, day } from "./times";
 const STEPS = 1_000_000;
 /** The canvas reaches this far past the line's ends, for the glow of what sits on them. */
 const PAD = 22;
-const FONT = "12px Instrument, system-ui, sans-serif";
+function type(style: CSSStyleDeclaration) {
+  return style.getPropertyValue("--type-small") + " " + style.getPropertyValue("--font");
+}
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 
 export interface Point {
@@ -36,7 +38,7 @@ let ruler: CanvasRenderingContext2D | null | undefined;
 function measure(text: string) {
   ruler ??= document.createElement("canvas").getContext("2d");
   if (!ruler) return text.length * 6;
-  ruler.font = "600 " + FONT;
+  ruler.font = "500 " + type(getComputedStyle(document.documentElement));
   return ruler.measureText(text).width;
 }
 
@@ -87,13 +89,16 @@ function draw(
       if (past) c.rect(-PAD, 0, Math.max(0, cursor + PAD), g.height);
       else c.rect(cursor, 0, width + PAD - cursor, g.height);
       c.clip();
+      c.globalAlpha = past ? 1 : 0.4;
       paint(past);
       c.restore();
     }
   };
   const [top, bottom] = g.box;
   const last = axis.stretches.at(-1);
-  c.font = "500 " + FONT;
+  const style = getComputedStyle(canvas);
+  const colour = (name: string) => style.getPropertyValue(name);
+  c.font = "500 " + type(style);
   const lastName = last ? (live ? "Live" : last.day ? day(last.t0) : clock(last.t0)) : "";
   const lastX = last ? Math.min(at(last.x0), width + PAD - 6 - c.measureText(lastName).width) : 0;
   let free = -Infinity;
@@ -101,7 +106,7 @@ function draw(
     const x0 = at(s.x0);
     const x1 = at(s.x1);
     if (x1 < -PAD - 80 || x0 > width + PAD + 10) continue;
-    round(x0 - 1, x1 + 1, top - 1, bottom - top + 2, 3 + 4 * e, "#1f252e");
+    round(x0 - 1, x1 + 1, top - 1, bottom - top + 2, 3 + 4 * e, colour("--raised"));
     lanes.forEach((lane, i) => {
       for (const span of lane.spans) {
         const from = Math.max(span.start, s.t0);
@@ -110,31 +115,31 @@ function draw(
         const scale = (x1 - x0) / (s.t1 - s.t0);
         const whole = from === span.start && to === span.end;
         const more = whole ? Math.max(0, SHORT - (to - from) * scale) / 2 : 0;
-        both((past) =>
+        both(() =>
           round(
             x0 + (from - s.t0) * scale - more,
             x0 + (to - s.t0) * scale + more,
             g.laneY(i) - g.lane / 2,
             g.lane,
             1 + (g.lane / 2 - 1) * e,
-            lane.tint + (past ? "" : "55"),
+            colour(lane.tint),
           ),
         );
       }
     });
     if (!lanes.length)
-      both((past) => round(x0, x1, g.middle - 2, 4, 2, past ? "#478bf5" : "#3a4350"));
+      both((past) => round(x0, x1, g.middle - 2, 4, 2, colour(past ? "--mute" : "--line")));
     const name = s === last ? lastName : s.day ? day(s.t0) : clock(s.t0);
     const x = s === last ? lastX : x0;
     const size = c.measureText(name).width;
     const fits = x > free + 12 && (s === last || x + size + 12 < lastX);
     if (x0 >= -2 && fits) {
-      c.fillStyle = s === last && live ? "#ff8f87" : "#9ca6b5";
+      c.fillStyle = colour(s === last && live ? "--live" : "--mute");
       c.fillText(name, x, g.height - 5);
       free = x + size;
     }
   }
-  c.fillStyle = "#e9edf2";
+  c.fillStyle = colour("--ink");
   c.fillRect(cursor - 1, 4, 2, bottom - 2);
 }
 
@@ -433,7 +438,7 @@ export function Strip({
       <canvas ref={canvas} aria-hidden="true" />
       {names.map((n) => {
         // The first free spot of its row, so a name never covers a mark.
-        const need = measure(n.name) + 28;
+        const need = measure(n.name) + 14 + 5; // Icon and gap in .line-name.
         let x = 0;
         for (const m of n.marks.sort((a, b) => a - b)) {
           if (m + 16 < x) continue;

@@ -5,11 +5,11 @@
   width: 268px;
   padding: 16px;
   font-weight: 500;
-  border-radius: 14px;
-  background: #161c25ed;
-  border: 1px solid #36404e;
-  box-shadow: 0 12px 36px #05080d30;
-  color: #dfe8f5;
+  border-radius: var(--radius-lg);
+  background: var(--glass);
+  border: 1px solid var(--line);
+  box-shadow: 0 12px 36px var(--shade);
+  color: var(--ink);
   backdrop-filter: blur(16px);
   font-variant-numeric: tabular-nums;
 }
@@ -22,23 +22,23 @@
 }
 .agent-card h3 {
   text-transform: capitalize;
-  font-size: 18px;
+  font-size: var(--type-label);
   margin-bottom: 10px;
 }
 .agent-card h3 > svg {
-  color: #79aaff;
+  color: var(--ink);
 }
 .agent-card h3 button {
   margin-left: auto;
   padding: 4px;
 }
 .agent-meta {
-  font-size: 12px;
-  color: #b9c6d9;
+  font-size: var(--type-small);
+  color: var(--mute);
   gap: 12px;
 }
 .agent-meta span:first-child {
-  font-family: monospace;
+  font-family: var(--font);
   text-transform: none;
 }
 @media (max-width: 800px) {
@@ -64,19 +64,19 @@
   display: grid;
   place-items: center;
   min-height: 40px;
-  border-radius: 10px;
-  border: 1px solid #36404e;
-  background: #1f2732;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--raised);
   color: inherit;
 }
 .sim-tools button:hover,
 .sim-tools button:focus-visible {
-  background: #2a3442;
+  background: var(--line);
 }
 .sim-failed {
   margin: 10px 0 0;
-  color: #ff9b85;
-  font-size: 13px;
+  color: var(--ink);
+  font-size: var(--type-small);
 }
 .sim-hidden {
   position: absolute;
@@ -85,10 +85,10 @@
   max-height: 40vh;
   overflow: auto;
   padding: 8px 12px;
-  border-radius: 12px;
-  background: #161c25ed;
-  border: 1px solid #36404e;
-  color: #dfe8f5;
+  border-radius: var(--radius);
+  background: var(--glass);
+  border: 1px solid var(--line);
+  color: var(--ink);
 }
 .sim-hidden summary {
   display: flex;
@@ -124,10 +124,10 @@
   align-items: center;
   gap: 8px;
   padding: 6px 6px 6px 14px;
-  border-radius: 999px;
-  background: #161c25ed;
-  border: 1px solid #36404e;
-  color: #dfe8f5;
+  border-radius: var(--round);
+  background: var(--glass);
+  border: 1px solid var(--line);
+  color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
 .sim-save button {
@@ -136,5 +136,5 @@
   gap: 6px;
   min-height: 36px;
   padding: 0 12px;
-  border-radius: 999px;
+  border-radius: var(--round);
 }

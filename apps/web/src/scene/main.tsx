@@ -1,7 +1,7 @@
 import { useCallback, lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowLeft, ScanLine, WifiOff } from "lucide-react";
-import { ProductHeader } from "@/shared/ProductHeader";
+import type { ReactNode } from "react";
 import { useSettings } from "@/state/settings";
 import { ageNeeded, customerToken, linkOffered, restore, resumeBridge } from "./account";
 import { AccountMenu } from "./AccountMenu";
@@ -22,6 +22,27 @@ import { startErrorReporting } from "@/lib/errorReport";
 
 resumeBridge();
 startErrorReporting();
+
+function PlacesHeader({ children }: { children?: ReactNode }) {
+  return (
+    <header className="product-bar" data-testid="product-bar">
+      <a href="scene.html">
+        <svg viewBox="0 0 26 26" aria-hidden="true">
+          <path
+            d="M13 2 23 7.5v11L13 24 3 18.5v-11z"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.4"
+            strokeLinejoin="round"
+          />
+          <path d="M13 13 23 7.5v11L13 24z" fill="currentColor" />
+        </svg>
+        Teloverse
+      </a>
+      {children}
+    </header>
+  );
+}
 
 const RoomView = lazy(loadRoomView);
 const GuestView = lazy(() => import("./GuestView"));
@@ -97,7 +118,7 @@ function Route({ id, retry, requestId }: { id: string; retry: () => void; reques
   if (id && !gl)
     return (
       <div className="scene-browser">
-        <ProductHeader />
+        <PlacesHeader />
         <No3D />
       </div>
     );
@@ -116,11 +137,11 @@ function Route({ id, retry, requestId }: { id: string; retry: () => void; reques
 
   return (
     <div className="scene-browser">
-      <ProductHeader>
+      <PlacesHeader>
         {!id && error !== "token" && (
           <AccountMenu signIn={() => setError("token")} changed={retry} />
         )}
-      </ProductHeader>
+      </PlacesHeader>
       {error === "token" ? (
         <SignIn retry={retry} ownerOnly={!!requestId} />
       ) : error === "missing" ? (

@@ -7,7 +7,7 @@ const READY_SHOW_MS = 10 * 60000;
 
 /**
  * The place's one status line: Live or Waiting for phone while a scan records, then the step
- * bar of its build (or of a Higher quality job), failures in words. Labels only.
+ * bar of its build (or of an Improve job), failures in words. Labels only.
  */
 export function ScanStatus({
   online,
@@ -91,7 +91,7 @@ export function ScanStatus({
   if (recording && arriving)
     return (
       <div role="status" className="scan-status" data-step="live">
-        <i className="red pulse" aria-hidden />
+        <i className="live-dot pulse" aria-hidden />
         Live
       </div>
     );

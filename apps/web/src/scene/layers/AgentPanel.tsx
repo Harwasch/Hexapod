@@ -1,6 +1,5 @@
 import { Box, Check, Eye, EyeOff, RotateCcw, RotateCw, Undo2, X } from "lucide-react";
 import type { components } from "@twin/contracts";
-import { provenance } from "../store";
 import "./agent.css";
 
 export type Entry = components["schemas"]["ElementRead"];
@@ -51,14 +50,7 @@ export function AgentPanel({
           </h3>
           <div className="agent-meta">
             <span title={entry.id}>#{entry.id.slice("agent:model:".length)}</span>
-            <span>
-              <i
-                style={{
-                  background: provenance[entry.provenance] ?? "#8a8",
-                }}
-              />
-              {entry.provenance}
-            </span>
+            <span>{entry.provenance}</span>
           </div>
           {editable && (
             <div className="sim-tools" role="toolbar" aria-label="Object">

@@ -27,5 +27,5 @@ export function MarkIcon({ icon }: { icon: Mark["icon"] }) {
   return <Icon />;
 }
 export function DeviceIcon({ phone, tint }: { phone: boolean; tint: string }) {
-  return phone ? <Smartphone color={tint} /> : <Video color={tint} />;
+  return phone ? <Smartphone color={`var(${tint})`} /> : <Video color={`var(${tint})`} />;
 }

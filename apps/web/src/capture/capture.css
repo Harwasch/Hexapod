@@ -1,16 +1,9 @@
-:root {
-  color-scheme: dark;
-}
+@import "../scene/tokens.css";
 html,
 body,
 #root {
   margin: 0;
   height: 100%;
-  background: #000;
-  color: #fff;
-  font:
-    16px/1.4 system-ui,
-    sans-serif;
   overscroll-behavior: none;
 }
 .cap {
@@ -31,7 +24,7 @@ body,
 }
 .cap a,
 .cap button {
-  color: #fff;
+  color: var(--ink);
 }
 .cap-close,
 .cap-meter > button {
@@ -42,8 +35,8 @@ body,
   width: 44px;
   height: 44px;
   border: 0;
-  border-radius: 22px;
-  background: rgb(0 0 0 / 45%);
+  border-radius: var(--round);
+  background: var(--glass);
 }
 .cap-close {
   left: 14px;
@@ -54,9 +47,9 @@ body,
   left: 50%;
   transform: translateX(-50%);
   padding: 1px 12px;
-  border-radius: 12px;
-  background: #ffcf4a;
-  color: #1d1600;
+  border-radius: var(--radius);
+  background: var(--ink);
+  color: var(--ground);
   font-weight: 600;
 }
 .cap-meter > button {
@@ -68,10 +61,10 @@ body,
   height: 20px;
 }
 .cap-meter rect {
-  fill: rgb(255 255 255 / 30%);
+  fill: var(--veil);
 }
 .cap-meter rect.on {
-  fill: #fff;
+  fill: var(--ink);
 }
 .cap-meter ul {
   position: absolute;
@@ -82,31 +75,32 @@ body,
   margin: 0;
   padding: 8px;
   list-style: none;
-  border-radius: 14px;
-  background: rgb(0 0 0 / 60%);
+  border-radius: var(--radius-lg);
+  background: var(--glass);
 }
 .cap-meter li {
   display: grid;
   place-items: center;
   width: 36px;
   height: 36px;
-  border-radius: 10px;
+  border-radius: var(--radius);
 }
 .cap-meter li.has {
-  background: rgb(255 255 255 / 18%);
+  background: var(--veil);
 }
 .cap-meter li.lacks {
   opacity: 0.35;
-  background: repeating-linear-gradient(135deg, transparent 0 6px, rgb(255 255 255 / 25%) 6px 8px);
+  background: repeating-linear-gradient(135deg, transparent 0 6px, var(--veil) 6px 8px);
 }
 .cap-clock {
+  color: var(--ground);
   position: absolute;
   top: calc(env(safe-area-inset-top) + 22px);
   left: 50%;
   transform: translateX(-50%);
   padding: 2px 10px;
-  border-radius: 8px;
-  background: #e5332a;
+  border-radius: var(--radius);
+  background: var(--recording);
   font-variant-numeric: tabular-nums;
 }
 /* The page after Stop loads during the scan, with its own look for plain buttons and icons. */
@@ -119,21 +113,22 @@ body,
   place-items: center;
   width: 78px;
   height: 78px;
-  border: 5px solid #fff;
-  border-radius: 50%;
+  border: 5px solid var(--ink);
+  border-radius: var(--round);
   background: transparent;
 }
 .cap-record span {
   width: 60px;
   height: 60px;
-  border-radius: 50%;
-  background: #e5332a;
+  border-radius: var(--round);
+  background: var(--ink);
   transition: all 0.2s;
 }
 .cap-record.on span {
+  background: var(--recording);
   width: 30px;
   height: 30px;
-  border-radius: 6px;
+  border-radius: var(--radius);
 }
 .cap-record.waiting {
   border-top-color: transparent;
@@ -150,7 +145,7 @@ body,
 .cap-record:focus-visible,
 .cap-close:focus-visible,
 .cap-meter button:focus-visible {
-  outline: 3px solid #5b9bff;
+  outline: 3px solid var(--ink);
   outline-offset: 2px;
 }
 .cap-problem {
@@ -166,15 +161,15 @@ body,
   height: 48px;
 }
 .cap-problem a {
-  color: #fff;
+  color: var(--ink);
 }
-.cap-problem button {
+.cap .cap-problem button {
   min-height: 48px;
   padding: 0 22px;
   border: 0;
-  border-radius: 24px;
-  background: #0a5cff;
-  color: #fff;
+  border-radius: var(--round);
+  background: var(--ink);
+  color: var(--ground);
   font: inherit;
   font-weight: 600;
 }
@@ -194,9 +189,9 @@ body,
   bottom: calc(env(safe-area-inset-bottom) + 2px);
   left: 20px;
   margin: 0;
-  font-size: 12px;
+  font-size: var(--type-small);
   text-align: center;
-  text-shadow: 0 1px 3px #000;
+  text-shadow: 0 1px 3px var(--ground);
 }
 .cap .cap-legal a {
   display: inline-block;
@@ -207,7 +202,7 @@ body,
     transition: none;
   }
   .cap-record.waiting {
-    animation-duration: 6s;
+    animation: none;
   }
 }
 .cap-sending {
@@ -221,9 +216,9 @@ body,
   gap: 8px;
   height: 44px;
   transform: translateX(-50%);
-  border-radius: 22px;
-  background: rgb(0 0 0 / 60%);
-  font-size: 15px;
+  border-radius: var(--round);
+  background: var(--glass);
+  font-size: var(--type-body);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -237,9 +232,9 @@ div.cap-sending svg {
 }
 .cap-sending circle {
   fill: none;
-  stroke: rgb(255 255 255 / 25%);
+  stroke: var(--veil);
   stroke-width: 3;
 }
 .cap-sending circle.on {
-  stroke: #fff;
+  stroke: var(--ink);
 }

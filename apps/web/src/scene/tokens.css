@@ -1,0 +1,69 @@
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("/fonts/instrument-sans-v4-latin.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+/* Only the places and capture entries import this sheet. Canvas colours read the same values. */
+:root {
+  color-scheme: dark;
+  --ground: #0e0f0f;
+  --raised: #191b1b;
+  --line: #2d3030;
+  --ink: #f5f4f0;
+  --mute: #a7aca8;
+  --live: #3fd0c9;
+  --recording: #ff4d4d;
+  --glass: color-mix(in srgb, var(--raised) 91%, transparent);
+  --veil: color-mix(in srgb, var(--ink) 16%, transparent);
+  --shade: color-mix(in srgb, var(--ground) 60%, transparent);
+  --switch-track: color-mix(in srgb, var(--line), var(--mute) 25%);
+  /* Device traces vary in lightness. The playhead alone can be live. */
+  --phone-1: var(--ink);
+  --phone-2: color-mix(in srgb, var(--ink), var(--mute) 30%);
+  --phone-3: color-mix(in srgb, var(--ink), var(--mute) 60%);
+  --camera-1: var(--mute);
+  --camera-2: color-mix(in srgb, var(--mute), var(--line) 20%);
+  --camera-3: color-mix(in srgb, var(--mute), var(--ink) 55%);
+  --camera-4: color-mix(in srgb, var(--mute), var(--line) 15%);
+  --camera-5: color-mix(in srgb, var(--mute), var(--ink) 30%);
+  --stage: radial-gradient(
+    ellipse closest-side,
+    color-mix(in srgb, var(--line), var(--ground) 25%),
+    var(--ground) 120%
+  );
+  --shadow: 0 8px 26px var(--shade);
+  --font: "Instrument Sans", system-ui, sans-serif;
+  --type-small: 13px;
+  --type-body: 15px;
+  --type-label: 17px;
+  --type-title: 24px;
+  --type-display: 40px;
+  --radius: 12px;
+  --radius-lg: 20px;
+  --round: 999px;
+
+  font: 500 var(--type-body)/1.3 var(--font);
+  color: var(--ink);
+  background: var(--ground);
+}
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+:where(button, input, summary, select, textarea, code, pre) {
+  font: inherit;
+}
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

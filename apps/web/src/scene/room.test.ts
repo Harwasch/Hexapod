@@ -375,7 +375,7 @@ test("browser thumbnails replay independently of projection access and only brid
           editing: false,
           edit: vi.fn(),
           hidden: false,
-          tint: "#ffb400",
+          tint: "--phone-1",
         }),
       );
       expect.soft(panel).toContain(bridge ? "Live only" : "Replay");

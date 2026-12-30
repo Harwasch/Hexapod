@@ -19,7 +19,7 @@ test("a phone's line is its scans, the running one up to now", () => {
   const now = start + 90_000;
   const rows = lanes(groups, [scan("s", "p", null)], new Map(), now);
   // The camera has no known time, so it has no line.
-  expect(rows).toMatchObject([{ name: "iPhone", tint: "#ffb400", spans: [{ start, end: now }] }]);
+  expect(rows).toMatchObject([{ name: "iPhone", tint: "--phone-1", spans: [{ start, end: now }] }]);
 });
 
 test("a scan whose phone is gone still shows", () => {
@@ -30,7 +30,7 @@ test("a scan whose phone is gone still shows", () => {
 test("a camera's line is when it was on; each device has its own colour", () => {
   const groups = devices([sensor("a", "Door"), sensor("b", "Room")]);
   const seen = new Map([["b", [{ start, end: start + 5 }]]]);
-  expect(lanes(groups, [], seen, start)).toMatchObject([{ name: "Room", tint: "#2fc4b2" }]);
+  expect(lanes(groups, [], seen, start)).toMatchObject([{ name: "Room", tint: "--camera-2" }]);
   expect(new Set(tints(groups).values()).size).toBe(2);
 });
 

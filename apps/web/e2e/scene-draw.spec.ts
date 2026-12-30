@@ -138,7 +138,7 @@ for (const [width, height] of [
     };
     await page.goto("/scene.html#" + state.scene.id);
     await expect(button("Draw this view")).toBeVisible();
-    await expect(button("Higher quality")).toBeVisible();
+    await expect(button("Improve")).toBeVisible();
     await expect(page.locator(".scan-status")).toBeVisible();
     await expect(page.locator(".line-dock")).toBeVisible();
     await shot("idle");

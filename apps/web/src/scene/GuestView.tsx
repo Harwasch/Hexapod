@@ -241,7 +241,7 @@ export default function GuestView({
         </a>
         {arriving && !scanned && (
           <span className="guest-live">
-            <i className="red" />
+            <i className="live-dot" />
             Live
           </span>
         )}

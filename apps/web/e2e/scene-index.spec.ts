@@ -89,6 +89,7 @@ sys.stdout.buffer.write(cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR
     return route.fulfill({ status: 503 });
   });
   await page.goto("/scene.html");
+  await expect(page.getByRole("link", { name: "Teloverse" })).toHaveAttribute("href", "scene.html");
   const list = page.getByRole("list");
   const cards = list.getByRole("link");
   await expect(cards).toHaveCount(3);

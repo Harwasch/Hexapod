@@ -17,7 +17,7 @@ const RADII = [1, 2, 4] as const;
 
 /**
  * After Stop the server builds the scan on its own; the status line shows its steps. Once it
- * is ready, one "Higher quality" button opens the options the API prices (label, $ range,
+ * is ready, one "Improve" button opens the options the API prices (label, $ range,
  * minutes). Focus area builds around what the view orbits, at a chosen radius.
  */
 export function AfterStop({
@@ -74,7 +74,7 @@ export function AfterStop({
   return (
     <section ref={ref} className="after-stop" aria-label="Improve scan">
       {open && (
-        <div className="prices" role="group" aria-label="Higher quality">
+        <div className="prices" role="group" aria-label="Improve">
           {!options && !error && <Busy label="Loading" className="prices-busy" />}
           {options?.map((option) => (
             <div key={option.id} className="price-row">
@@ -112,7 +112,7 @@ export function AfterStop({
         }}
       >
         {busy ? <Spinner /> : <Sparkles />}
-        Higher quality
+        Improve
         <ChevronDown />
       </button>
     </section>

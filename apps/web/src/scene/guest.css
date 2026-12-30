@@ -3,7 +3,7 @@
   position: fixed;
   inset: 0;
   overflow: hidden;
-  background: radial-gradient(ellipse at 48% 52%, #232d39, #10151c 74%);
+  background: var(--stage);
 }
 .guest .stage {
   opacity: 0;
@@ -44,17 +44,17 @@
   width: 44px;
   height: 44px;
   padding: 0;
-  border-radius: 22px;
-  background: rgb(10 13 18 / 60%);
-  color: #fff;
+  border-radius: var(--round);
+  background: var(--glass);
+  color: var(--ink);
 }
 .guest-live {
   display: flex;
   align-items: center;
   gap: 9px;
   padding: 6px 14px;
-  border-radius: 16px;
-  background: rgb(10 13 18 / 60%);
+  border-radius: var(--radius-lg);
+  background: var(--glass);
   font-weight: 600;
 }
 .guest-doing {
@@ -63,10 +63,10 @@
   gap: 8px;
   height: 44px;
   padding: 0 16px 0 10px;
-  border-radius: 22px;
-  background: rgb(10 13 18 / 60%);
-  color: #fff;
-  font-size: 15px;
+  border-radius: var(--round);
+  background: var(--glass);
+  color: var(--ink);
+  font-size: var(--type-body);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -79,11 +79,11 @@
 }
 .guest-doing circle {
   fill: none;
-  stroke: rgb(255 255 255 / 25%);
+  stroke: var(--veil);
   stroke-width: 4;
 }
 .guest-doing circle.on {
-  stroke: #fff;
+  stroke: var(--ink);
   transition: stroke-dasharray 0.3s linear;
 }
 .guest-bottom {
@@ -102,20 +102,21 @@
 }
 .guest-bottom p {
   margin: 0;
-  color: #ffb4b0;
-  font-size: 15px;
+  color: var(--ink);
+  font-size: var(--type-body);
 }
 .guest-main {
   justify-content: center;
   width: min(100%, 380px);
   min-height: 56px;
-  border-radius: 16px;
-  background: var(--blue);
-  color: #fff;
-  font-size: 17px;
+  border-radius: var(--radius-lg);
+  background: var(--ink);
+  color: var(--ground);
+  font-size: var(--type-label);
 }
 .guest-main:hover {
-  background: #064fdc;
+  background: var(--ink);
+  color: var(--ground);
 }
 .guest-main:disabled {
   cursor: default;
@@ -123,8 +124,8 @@
 }
 .guest-again {
   min-height: 44px;
-  color: #fff;
-  font-size: 15px;
+  color: var(--ink);
+  font-size: var(--type-body);
 }
 .guest-code {
   position: absolute;
@@ -134,7 +135,7 @@
 }
 .guest-code h1 {
   margin-bottom: 14px;
-  font-size: 26px;
+  font-size: var(--type-title);
   text-align: center;
 }
 .guest-code .pair-code {
@@ -143,16 +144,16 @@
 .guest-code .pair-code.large .pair-qr {
   width: min(340px, 80vw);
   padding: 16px;
-  border-radius: 24px;
+  border-radius: var(--round);
 }
 .guest-code .pair-meta code {
-  color: #9ca6b5;
+  color: var(--mute);
 }
 .guest-sign {
   position: absolute;
   inset: 0;
   overflow: auto;
-  background: rgb(12 15 20 / 82%);
+  background: var(--glass);
   backdrop-filter: blur(18px);
   animation: guest-in 0.25s ease;
 }

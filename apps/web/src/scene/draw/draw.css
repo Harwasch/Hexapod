@@ -19,7 +19,7 @@ main:has(> .draw-bar) > :not(.draw-bar) {
   grid-area: 1 / 1;
   min-height: 64px;
   padding: 6px 16px;
-  background: #15181e;
+  background: var(--raised);
   border-bottom: 1px solid var(--line);
   white-space: nowrap;
 }
@@ -38,7 +38,7 @@ main:has(> .draw-bar) > :not(.draw-bar) {
 }
 .draw-bar [role="alert"] button,
 .draw-layer [role="alert"] button {
-  color: #aaceff;
+  color: var(--ink);
 }
 main:has(.stage canvas[inert]) .reset {
   opacity: 0.5;
@@ -48,7 +48,7 @@ main:has(.stage canvas[inert]) .reset {
   position: relative;
   display: flex;
   align-items: center;
-  color: var(--muted);
+  color: var(--mute);
 }
 .draw-sensor svg {
   position: absolute;
@@ -59,20 +59,20 @@ main:has(.stage canvas[inert]) .reset {
   cursor: pointer;
   color: inherit;
   font: inherit;
-  font-size: 13px;
-  background: #1a2029;
-  border: 1px solid #353c46;
-  border-radius: 9px;
+  font-size: var(--type-small);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
   padding-left: 36px;
   max-width: 170px;
   height: 38px;
 }
 .draw-sensor[data-active="true"] {
-  color: #aaceff;
+  color: var(--ink);
 }
 .draw-sensor[data-active="true"] select {
-  background: #213552;
-  border-color: #4389ff;
+  background: var(--line);
+  border-color: var(--ink);
 }
 .draw-history {
   min-width: 0;
@@ -83,7 +83,7 @@ main:has(.stage canvas[inert]) .reset {
 .draw-history button {
   padding: 0;
   flex: none;
-  background: #0d1118;
+  background: var(--ground);
   overflow: hidden;
 }
 .draw-history button span {
@@ -98,7 +98,7 @@ main:has(.stage canvas[inert]) .reset {
   display: block;
 }
 .draw-history button:is(:hover, [aria-pressed="true"]) {
-  outline: 2px solid #4389ff;
+  outline: 2px solid var(--ink);
   outline-offset: -2px;
 }
 .draw-layer {
@@ -111,8 +111,8 @@ main:has(.stage canvas[inert]) .reset {
   overflow: hidden;
 }
 .draw-layer > [role] {
-  background: #15181e;
-  border-radius: 9px;
+  background: var(--raised);
+  border-radius: var(--radius);
   padding: 6px 12px;
   pointer-events: auto;
 }
@@ -120,7 +120,7 @@ main:has(.stage canvas[inert]) .reset {
   position: relative;
   width: min(100cqw, 100cqh * 16 / 9);
   aspect-ratio: 16 / 9;
-  outline: 1px solid #ffffff52;
+  outline: 1px solid var(--veil);
 }
 .draw-frame img {
   position: absolute;
@@ -130,10 +130,10 @@ main:has(.stage canvas[inert]) .reset {
   position: absolute;
   top: min(68px, 25%);
   padding: 5px 10px;
-  font-size: 13px;
+  font-size: var(--type-small);
   font-weight: 600;
-  background: #10151ce6;
-  border-radius: 7px;
+  background: var(--glass);
+  border-radius: var(--radius);
 }
 .draw-frame span:first-of-type {
   left: 12px;
@@ -148,8 +148,8 @@ main:has(.stage canvas[inert]) .reset {
   transform: translateX(-50%);
   display: grid;
   place-items: center;
-  background: linear-gradient(white, white) center / 2px 100% no-repeat;
-  filter: drop-shadow(0 1px 3px #0008);
+  background: linear-gradient(var(--ink), var(--ink)) center / 2px 100% no-repeat;
+  filter: drop-shadow(0 1px 3px var(--shade));
   pointer-events: auto;
   cursor: ew-resize;
   touch-action: none;
@@ -159,12 +159,12 @@ main:has(.stage canvas[inert]) .reset {
   width: 38px;
   height: 38px;
   padding: 8px;
-  color: #10151c;
-  border-radius: 50%;
-  background: white;
+  color: var(--ground);
+  border-radius: var(--round);
+  background: var(--ink);
 }
 .draw-frame [role="slider"]:focus-visible svg {
-  outline: 3px solid var(--blue);
+  outline: 3px solid var(--ink);
 }
 @media (min-width: 1001px) {
   main:has(> .draw-bar) > :is(.stage, .draw-layer) {
@@ -185,7 +185,7 @@ main:has(.stage canvas[inert]) .reset {
     flex-wrap: wrap;
   }
   .draw-bar button {
-    font-size: 13px;
+    font-size: var(--type-small);
     padding-inline: 9px;
   }
   .draw-history {
@@ -199,7 +199,7 @@ main:has(.stage canvas[inert]) .reset {
     color: transparent;
   }
   .draw-sensor option {
-    color: #e9edf2;
+    color: var(--ink);
   }
 }
 .draw-toggle button[aria-pressed="true"] {

@@ -3,8 +3,8 @@ import type { Sensor } from "../room";
 import type { Snapshot } from "../store";
 import type { Axis, Span } from "./axis";
 
-const PHONES = ["#ffb400", "#ff8f5c", "#f2d06b"];
-const CAMERAS = ["#5898ff", "#2fc4b2", "#b18cff", "#e07fb0", "#8fcf6a"];
+const PHONES = ["--phone-1", "--phone-2", "--phone-3"];
+const CAMERAS = ["--camera-1", "--camera-2", "--camera-3", "--camera-4", "--camera-5"];
 
 type Group = ReturnType<typeof devices<Sensor>>[number];
 export const isPhone = (s: Pick<Sensor, "color">) => s.color === 0xffb400;
@@ -16,7 +16,7 @@ export function tints(groups: Group[]): Map<string, string> {
   const out = new Map<string, string>();
   for (const { primary, members } of groups) {
     const list = isPhone(primary) ? PHONES : CAMERAS;
-    const tint = list[(isPhone(primary) ? phones++ : cameras++) % list.length] ?? "#5898ff";
+    const tint = list[(isPhone(primary) ? phones++ : cameras++) % list.length] ?? "--camera-1";
     for (const m of members) out.set(m.id, tint);
   }
   return out;
@@ -54,7 +54,7 @@ export function lanes(
       id: primary.deviceId ?? primary.name,
       name: primary.name,
       phone: isPhone(primary),
-      tint: colours.get(primary.id) ?? "#5898ff",
+      tint: colours.get(primary.id) ?? "--camera-1",
       spans: [
         ...scans.filter((s) => s.sensorId && ids.has(s.sensorId)).map(span),
         ...members.flatMap((m) => seen.get(m.id) ?? []),
@@ -66,7 +66,7 @@ export function lanes(
   const phone = out.find((l) => l.phone);
   if (phone) phone.spans.push(...rest);
   else if (rest.length)
-    out.unshift({ id: "scan", name: "Scan", phone: true, tint: "#ffb400", spans: rest });
+    out.unshift({ id: "scan", name: "Scan", phone: true, tint: "--phone-1", spans: rest });
   return out.filter((l) => l.spans.length > 0);
 }
 
