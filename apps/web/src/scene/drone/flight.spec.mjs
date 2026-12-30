@@ -28,9 +28,9 @@ test("Simulated drone paints the room, goes quiet and recovers", async ({ page, 
       "--port",
       String(port),
       "--frames",
-      "24",
+      "28",
       "--pause-at",
-      "18",
+      "22",
     ],
     { cwd: "../../tools/live", stdio: ["ignore", "pipe", "inherit"] },
   );
@@ -41,6 +41,21 @@ test("Simulated drone paints the room, goes quiet and recovers", async ({ page, 
     expect(title).toMatch(/^Simulated scene.html#/);
     const path = "/" + title.split(" ")[1];
     await page.goto(path);
+    const mobile = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+      deviceScaleFactor: 2,
+      isMobile: true,
+    });
+    await routeLocal(mobile);
+    await mobile.goto(new URL(path, page.url()).href);
+    await expect(mobile.locator(".drone-compact small")).toBeVisible();
+    await expect(mobile.locator(".flight-panel .preview img")).toBeVisible();
+    await expect
+      .poll(async () => Number(await mobile.locator(".stage").getAttribute("data-keyframes")))
+      .toBeGreaterThanOrEqual(6);
+    await paints(mobile);
+    if (out) await mobile.screenshot({ path: out + "/mobile.png" });
+    await mobile.close();
     const panel = page.locator(".flight-panel");
     await expect(panel.getByRole("status")).toHaveText("Flying");
     await expect(panel.locator("h3 small")).toHaveText("Simulated");
@@ -56,18 +71,6 @@ test("Simulated drone paints the room, goes quiet and recovers", async ({ page, 
     await page.keyboard.press("Escape");
     await expect(panel.getByRole("dialog")).toBeHidden();
     if (out) await page.screenshot({ path: out + "/flight.png" });
-    const mobile = await browser.newPage({
-      viewport: { width: 390, height: 844 },
-      deviceScaleFactor: 2,
-      isMobile: true,
-    });
-    await routeLocal(mobile);
-    await mobile.goto(new URL(path, page.url()).href);
-    await expect(mobile.locator(".drone-compact small")).toBeVisible();
-    await expect(mobile.locator(".flight-panel .preview img")).toBeVisible();
-    await paints(mobile);
-    if (out) await mobile.screenshot({ path: out + "/mobile.png" });
-    await mobile.close();
     await expect(panel.getByRole("status")).toHaveText("Flying");
     await paints(page);
     await expect(panel.getByRole("status")).toHaveText("Stale", { timeout: 25000 });
@@ -76,7 +79,7 @@ test("Simulated drone paints the room, goes quiet and recovers", async ({ page, 
     await expect(panel.getByRole("status")).toHaveText("Flying");
     await expect
       .poll(async () => Number(await stage.getAttribute("data-keyframes")))
-      .toBeGreaterThan(18);
+      .toBeGreaterThan(22);
     expect(errors).toEqual([]);
     expect((await done)[0]).toBe(0);
     if (out) {
@@ -96,39 +99,53 @@ async function paints(page) {
   await expect
     .poll(async () => Number(await stage.getAttribute("data-real-textured")))
     .toBeGreaterThan(0);
+  // Each measured grid fits its own JPEG. Subdividing each into dozens of
+  // projectors starves distant surfaces while the nearest ones keep changing.
+  await expect
+    .poll(() =>
+      stage.evaluate(
+        (canvas) =>
+          Number(canvas.dataset.realCells) <= Number(canvas.parentElement.dataset.keyframes),
+      ),
+    )
+    .toBe(true);
   await expect
     .poll(async () => {
       const box = await stage.boundingBox();
       if (!box) return false;
-      const bytes = await page.screenshot({
-        clip: {
-          x: box.x,
-          y: box.y + box.height * 0.2,
-          width: box.width,
-          height: box.height * 0.65,
+      // Crop after capture. Chromium briefly crops the whole video stream
+      // when the compositor itself is asked for a clipped screenshot.
+      const bytes = await page.screenshot();
+      return page.evaluate(
+        async ({ b64, box }) => {
+          const img = new Image();
+          img.src = "data:image/png;base64," + b64;
+          await img.decode();
+          const target = document.createElement("canvas");
+          target.width = img.width;
+          target.height = img.height;
+          const ctx = target.getContext("2d");
+          ctx.drawImage(img, 0, 0);
+          const scale = img.width / window.innerWidth;
+          const pixels = ctx.getImageData(
+            box.x * scale,
+            (box.y + box.height * 0.2) * scale,
+            box.width * scale,
+            box.height * 0.65 * scale,
+          ).data;
+          let marker = false,
+            warm = 0;
+          for (let i = 0; i < pixels.length; i += 4) {
+            const [r, g, b] = [pixels[i], pixels[i + 1], pixels[i + 2]];
+            if (g > 175 && b > 170 && r < 100) marker = true;
+            if (r > 150 && r > g && g > b) warm++;
+            // Require an area of furniture, not just a first coloured triangle.
+            if (marker && warm > pixels.length / 4 / 100) return true;
+          }
+          return false;
         },
-        scale: "css",
-      });
-      return page.evaluate(async (b64) => {
-        const img = new Image();
-        img.src = "data:image/png;base64," + b64;
-        await img.decode();
-        const target = document.createElement("canvas");
-        target.width = img.width;
-        target.height = img.height;
-        const ctx = target.getContext("2d");
-        ctx.drawImage(img, 0, 0);
-        const pixels = ctx.getImageData(0, 0, img.width, img.height).data;
-        let marker = false,
-          room = false;
-        for (let i = 0; i < pixels.length; i += 4) {
-          const [r, g, b] = [pixels[i], pixels[i + 1], pixels[i + 2]];
-          if (g > 175 && b > 170 && r < 100) marker = true;
-          if (r > 150 && r > g && g > b) room = true;
-          if (marker && room) return true;
-        }
-        return false;
-      }, bytes.toString("base64"));
+        { b64: bytes.toString("base64"), box },
+      );
     })
     .toBe(true);
 }

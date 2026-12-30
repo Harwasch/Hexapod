@@ -173,3 +173,15 @@ body:has(.flight-panel) .scan-status[data-step="waiting"] {
   background: #3fd0c9;
   box-shadow: 0 0 0 3px #3fd0c925;
 }
+
+#root:has(.flight-panel[data-signal="live"]) .scan-status[data-step="live"] i.pulse {
+  animation-name: drone-live;
+}
+@keyframes drone-live {
+  from {
+    box-shadow: 0 0 0 0 #3fd0c990;
+  }
+  to {
+    box-shadow: 0 0 0 7px #3fd0c900;
+  }
+}
