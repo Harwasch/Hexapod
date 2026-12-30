@@ -185,3 +185,30 @@ body:has(.flight-panel) .scan-status[data-step="waiting"] {
     box-shadow: 0 0 0 7px #3fd0c900;
   }
 }
+
+.mission-areas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  visibility: hidden;
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.mission-areas polygon {
+  filter: drop-shadow(0 1px 1px #0e0f0fad);
+}
+.mission-areas [data-lit] {
+  filter: drop-shadow(0 0 6px #ffb44385);
+}
+.mission-areas tspan {
+  font-weight: 450;
+}
+.stage[data-context-lost] .mission-areas {
+  display: none;
+}
+.mission-areas[data-active="true"] {
+  visibility: visible;
+}
