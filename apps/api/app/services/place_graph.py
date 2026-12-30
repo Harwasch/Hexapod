@@ -29,7 +29,7 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
 import cv2
@@ -39,6 +39,7 @@ from sqlalchemy.orm import Session
 
 from app.models.base import utcnow
 from app.models.scene import (
+    Element,
     PlaceLink,
     Revision,
     Scene,
@@ -46,6 +47,7 @@ from app.models.scene import (
     ScenePlacement,
     ScenePreview,
     SceneScan,
+    Sensor,
 )
 from app.schemas import scene as s
 from app.services import blob_store, keyframes
@@ -53,6 +55,9 @@ from app.services.errors import ConflictError, NotFoundError
 from app.services.place_transfer import append_rebased, belongs, rebase
 from app.services.relocalize import Array, Fit, View, agree, matrix, pose_of, solve
 from app.services.scene_history import publisher, visible_elements
+
+if TYPE_CHECKING:
+    from app.services.joint_solve import Photo
 
 log = logging.getLogger(__name__)
 
@@ -263,6 +268,8 @@ def link(
     stats: dict[str, Any],
     batch: UUID | None,
     now: datetime,
+    *,
+    removed_reason: str | None = None,
 ) -> PlaceLink:
     row = PlaceLink(
         id=uuid4(),
@@ -270,13 +277,15 @@ def link(
         a_scan_id=a.id,
         b_scan_id=b.id,
         kind=kind,
-        transform=pose_of(flatten(transform)),
+        transform=pose_of(transform if removed_reason else flatten(transform)),
         sigma_m=float(sigma[0]),
         sigma_deg=float(sigma[1]),
         stats=stats,
         batch_id=batch,
         created_at=now,
     )
+    if removed_reason:
+        row.removed_at, row.removed_reason = now, removed_reason
     db.add(row)
     db.flush()
     return row
@@ -706,7 +715,42 @@ def plan(db: Session, place: UUID, scans: list[SceneScan]) -> Plan:
 # --- writing moves ---------------------------------------------------------------------
 
 
-def move_elements(db: Session, head: Scene, scan: SceneScan, delta: Array, now: datetime) -> int:
+def _restore_element(
+    db: Session, head: Scene, key: str, version: int, current: int, now: datetime
+) -> None:
+    """Replay the original geometry. Bounding a rotated box twice enlarges it,
+    and the inverse of a quantised splat transform cannot recover its bytes."""
+    from app.api.v1.scenes import append
+    from app.services.place_transfer import mesh_level, preview_url, transfer_instance
+
+    source = db.get(Element, (head.id, key, version))
+    if not source:
+        raise ConflictError("Missing original element")
+    item = s.ElementCreate.model_validate(source.data)
+    if mesh_level(item):
+        item.url = preview_url(head.id, head.version + 1)
+    if item.evidence_refs and item.evidence_refs[0].startswith("library/instances/"):
+        transfer_instance(db, head.id, head.id, item, np.eye(4))
+    revision = append(
+        db, head, s.RevisionCreate(op="upsert", element=item, expected_version=current), now
+    )
+    if item.layer in ("photo", "mesh") or mesh_level(item):
+        preview = db.get(ScenePreview, (head.id, version))
+        if not preview:
+            raise ConflictError("Missing original preview")
+        blob_store.copy_preview(db, preview, head.id, revision.version)
+
+
+def move_elements(
+    db: Session,
+    head: Scene,
+    scan: SceneScan,
+    delta: Array,
+    now: datetime,
+    *,
+    saved: dict[str, int] | None = None,
+    originals: dict[str, int] | None = None,
+) -> int:
     """Rigidly move a scan's own elements by `delta` (place frame), as new revisions.
 
     History keeps the old ones: a viewer at an earlier time sees the earlier placement.
@@ -722,15 +766,25 @@ def move_elements(db: Session, head: Scene, scan: SceneScan, delta: Array, now: 
         if row.id == "tile:place" and any(
             ref.startswith(f"kf:{sensor}:") for ref in row.evidence_refs
         ):
-            append(db, head, s.RevisionCreate(op="remove", id=row.id), now)
+            removed = append(db, head, s.RevisionCreate(op="remove", id=row.id), now)
+            if saved is not None:
+                saved["withdrawn"], saved["fused"] = removed.version, row.version
             continue
         if not belongs(row, sensor):
+            continue
+        # Only versions written by this move are replayed. A later edit must
+        # instead follow the scan back through the ordinary rebase path.
+        if originals and str(row.version) in originals:
+            _restore_element(db, head, row.id, originals[str(row.version)], row.version, now)
+            count += 1
             continue
         write = rebase(db, head.id, head.id, sensor, sensor, delta, row, [])
         write.effective_at = now
         if write.preview_base64 is not None:
             write.expected_version = row.version
-        append_rebased(db, head.id, head, write, row, now)
+        revision = append_rebased(db, head.id, head, write, row, now)
+        if saved is not None:
+            saved[str(revision.version)] = row.version
         count += 1
     return count
 
@@ -745,6 +799,8 @@ def commit(
     *,
     batch: UUID | None = None,
     merged: list[dict[str, Any]] | None = None,
+    joint: bool = False,
+    restore: dict[UUID, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Write every changed placement as one batch, move elements, and log one event."""
     from app.api.v1.scenes import append
@@ -761,10 +817,33 @@ def commit(
             # A recording phone multiplies its grant into every pose it streams.
             raise ConflictError("Scan still recording")
         count = 0
+        prior = before.json()
+        saved: dict[str, int] | None = {} if joint else None
+        if joint:
+            prior.update(
+                originals=saved,
+                pose=list(scan.pose),
+                groupUnset=scan.scene_group is None,
+                uncertaintyM=scan.uncertainty_m,
+                uncertaintyDeg=scan.uncertainty_deg,
+                realigned=scan.realigned_at.isoformat() if scan.realigned_at else None,
+            )
+        prior_joint = restore.get(key) if restore else None
         if shifted:
-            count = move_elements(db, head, scan, target.pose @ np.linalg.inv(before.pose), now)
-        scan.pose = pose_of(target.pose)
-        scan.scene_group = target.group
+            count = move_elements(
+                db,
+                head,
+                scan,
+                target.pose @ np.linalg.inv(before.pose),
+                now,
+                saved=saved,
+                originals=prior_joint["originals"] if prior_joint else None,
+            )
+        scan.pose = prior_joint["pose"] if prior_joint else pose_of(target.pose)
+        scan.scene_group = None if prior_joint and prior_joint["groupUnset"] else target.group
+        if prior_joint:
+            stamp = prior_joint["realigned"]
+            scan.realigned_at = datetime.fromisoformat(stamp) if stamp else None
         scan.placement = target.placement  # type: ignore[assignment]
         scan.uncertainty_m = target.uncertainty_m
         scan.uncertainty_deg = target.uncertainty_deg
@@ -775,7 +854,7 @@ def commit(
                 batch_id=batch,
                 scan_id=key,
                 reason=reason,
-                before=before.json(),
+                before=prior,
                 after=target.json(),
                 created_at=now,
             )
@@ -790,6 +869,19 @@ def commit(
                 "to": target.json(),
             }
         )
+    # A fused tile may depend on several moved scans. Restore it once, after
+    # every contributor is back, unless it was subsequently replaced or deleted.
+    for prior in (restore or {}).values():
+        originals = prior["originals"]
+        if "withdrawn" in originals:
+            latest = db.scalar(
+                select(Revision.version)
+                .where(Revision.scene_id == head.id, Revision.element_id == "tile:place")
+                .order_by(Revision.version.desc())
+                .limit(1)
+            )
+            if latest == originals["withdrawn"]:
+                _restore_element(db, head, "tile:place", originals["fused"], 0, now)
     if moves:
         event = s.EventCreate(
             time=now,
@@ -825,7 +917,13 @@ def supersede_nudges(db: Session, place: UUID, merged: list[dict[str, Any]], now
 
 
 def settle(
-    db: Session, head: Scene, reason: str, now: datetime, batch: UUID | None = None
+    db: Session,
+    head: Scene,
+    reason: str,
+    now: datetime,
+    batch: UUID | None = None,
+    *,
+    joint: bool = False,
 ) -> dict[str, Any]:
     """Re-plan the place from its links and priors and write what changed."""
     scans = place_scans(db, head.id)
@@ -842,6 +940,7 @@ def settle(
         now,
         batch=batch,
         merged=planned.merged,
+        joint=joint,
     )
 
 
@@ -855,8 +954,19 @@ def _ms(row: s.ElementRead) -> int | None:
     return int(tail) if tail.isdigit() else None
 
 
+@dataclass
+class JointRead:
+    photos: dict[UUID, list[Photo]] = field(default_factory=dict)
+    references: list[UUID] = field(default_factory=list)
+
+
 def scan_views(
-    db: Session, place: UUID, scans: list[SceneScan], now: datetime
+    db: Session,
+    place: UUID,
+    scans: list[SceneScan],
+    now: datetime,
+    *,
+    joint: JointRead | None = None,
 ) -> dict[UUID, list[View]]:
     """Every scan's current keyframes, in the place frame, spread evenly over the walk.
 
@@ -864,6 +974,14 @@ def scan_views(
     tracking frame, so they are left out.
     """
     by_sensor = {str(x.sensor_id): x for x in scans}
+    if joint is not None:
+        from app.services.joint_solve import Photo
+
+        phones = set(
+            db.scalars(select(Sensor.id).where(Sensor.scene_id == place, Sensor.kind == "phone"))
+        )
+        sensor_depth = {x.id for x in scans if x.sensor_id in phones}
+        tracked = {x.id for x in scans if x.id in sensor_depth and not x.tracking_resets}
     rows: dict[UUID, list[s.ElementRead]] = defaultdict(list)
     for row in visible_elements(db, place, now, now, layer="photo", class_name="keyframe"):
         owner = by_sensor.get(publisher(row.id) or "")
@@ -889,9 +1007,24 @@ def scan_views(
                 patch = keyframes.cached(
                     (str(place), row.version), blob_store.read(preview), row.id, row.pose
                 )
-                views.append(View.read(row.pose, patch))
             except (OSError, ValueError):
                 continue
+            try:
+                views.append(View.read(row.pose, patch))
+                has_depth = True
+            except (OSError, ValueError):
+                # An empty grid can still carry usable pixels for resection.
+                has_depth = False
+            if joint is not None:
+                measured = (
+                    has_depth
+                    and key in sensor_depth
+                    and row.provenance == "observed"
+                    and "estimated:true" not in row.evidence_refs
+                )
+                joint.photos.setdefault(key, []).append(
+                    Photo(row.pose, patch, measured, measured and key in tracked)
+                )
         out[key] = views
     return out
 
@@ -958,6 +1091,13 @@ class Candidate:
 
 
 @dataclass
+class LinkReview:
+    others: list[UUID]  # First is the endpoint. All were used in the solve.
+    stats: dict[str, Any]
+    proposal: Candidate | None = None
+
+
+@dataclass
 class Comparison:
     """What a re-align found, read without locks (`compare`), for `apply_plan` to write.
 
@@ -976,6 +1116,7 @@ class Comparison:
     sensors: dict[UUID, str] = field(default_factory=dict)
     candidates: list[Candidate] = field(default_factory=list)
     tried: list[dict[str, Any]] = field(default_factory=list)
+    reviews: list[LinkReview] = field(default_factory=list)
 
 
 def _refused_and_existing(
@@ -1014,6 +1155,7 @@ def compare(
     *,
     max_scans: int | None = None,
     budget_s: float | None = None,
+    joint: JointRead | None = None,
 ) -> Comparison:
     """The expensive half of a re-align, without locks: the stopped scan's keyframes
     against the `max_scans` most recent other scans of the place, each verified pair
@@ -1040,7 +1182,20 @@ def compare(
         (x for x in scans if x.id != scan.id), key=lambda x: (x.started_at, str(x.id))
     )[::-1][:max_scans]
     chosen = [scan, *others_by_time]
-    views = scan_views(db, place_id, chosen, now)
+    blocked = None
+    if joint is not None and scan.placement != "locked":
+        views = scan_views(db, place_id, chosen, now, joint=joint)
+        blocked = _refused_and_existing(db, place_id, scan.id, scans)
+        joint.references = [
+            x.id
+            for x in others_by_time
+            if x.placement == "locked"
+            and x.stopped_at
+            and any(p.measured for p in joint.photos.get(x.id, []))
+            and not any(frozenset((scan.id, x.id)) in pairs for pairs in blocked)
+        ]
+    else:
+        views = scan_views(db, place_id, chosen, now)
     mine = views.get(scan.id, [])
     plan = Comparison(
         place_id,
@@ -1066,7 +1221,7 @@ def compare(
         theirs = np.argsort(-sims.max(0))[:SHORTLIST]
         ours = np.argsort(-sims[:, theirs].max(1))[:SHORTLIST]
         shortlist[other] = (sorted(ours.tolist()), sorted(theirs.tolist()))
-    refused, existing = _refused_and_existing(db, place_id, scan.id, scans)
+    refused, existing = blocked or _refused_and_existing(db, place_id, scan.id, scans)
     for turn, (other, (js, is_)) in enumerate(sorted(shortlist.items(), key=lambda kv: str(kv[0]))):
         pair = frozenset((scan.id, other))
         if pair in refused or pair in existing:
@@ -1108,6 +1263,60 @@ def compare(
     return plan
 
 
+def _review_links(plan: Comparison, read: JointRead, deadline: float) -> None:
+    """The comparison snapshot is detached. Never hold a connection during adjustment."""
+    mine = plan.scan_id
+    if not read.photos.get(mine):
+        return
+    from app.services import joint_solve
+
+    # Test each new live link at its own placement. Only a live refusal makes
+    # room for one new proposal against the fixed place.
+    groups: list[tuple[list[UUID], Array | None]] = [
+        (
+            [c.other],
+            flatten(
+                matrix(plan.poses[c.other])
+                @ flatten(c.relative)
+                @ np.linalg.inv(matrix(plan.poses[mine]))
+            ),
+        )
+        for c in plan.candidates
+        if c.other in read.photos
+    ]
+    if not plan.candidates and read.references:
+        groups.append((read.references, None))
+    try:
+        for others, live in groups:
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            decision = joint_solve.review([read.photos[k] for k in [*others, mine]], live, deadline)
+            if decision.stats.get("reason") == "memory":
+                raise MemoryError
+            if decision.stats.get("reason") == "deadline" or time.monotonic() >= deadline:
+                raise TimeoutError
+            proposal = None
+            stats = dict(decision.stats)
+            if decision.fit is not None and live is None:
+                others = others.copy()
+                other = others.pop(decision.reference)
+                others.insert(0, other)
+                relative = (
+                    np.linalg.inv(matrix(plan.poses[other]))
+                    @ decision.fit.transform
+                    @ matrix(plan.poses[mine])
+                )
+                proposal = Candidate(other, relative, vision_sigma(decision.fit), stats)
+            if live is None or stats.get("reason"):
+                plan.reviews.append(LinkReview(others, stats, proposal))
+    except (TimeoutError, MemoryError) as error:
+        # Discard all partial results, keeping the original live decision.
+        reason = "memory" if isinstance(error, MemoryError) else "deadline"
+        plan.reviews = [
+            LinkReview(keys, {"method": "joint", "reason": reason}) for keys, _ in groups
+        ]
+
+
 def changed_since(db: Session, place: UUID, plan: Comparison) -> set[UUID]:
     """The compared scans whose keyframes have a revision after the plan's version."""
     if not plan.sensors:
@@ -1144,7 +1353,36 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
     refresh_relocalized(db, scan, plan.mine)
     refused, existing = _refused_and_existing(db, head.id, scan.id, scans)
     changed = changed_since(db, head.id, plan)
-    for candidate in plan.candidates:
+    audits: list[tuple[SceneScan, dict[str, Any]]] = []
+    proposal = None
+    for review in plan.reviews:
+        endpoint = by_id.get(review.others[0])
+        if endpoint is None:
+            continue
+        stats = review.stats
+        participants = [scan.id, *review.others]
+        if (
+            scan.placement == "locked"
+            or any(
+                k not in by_id
+                or k in changed
+                or list(by_id[k].pose) != plan.poses[k]
+                or str(by_id[k].sensor_id) != plan.sensors[k]
+                for k in participants
+            )
+            or any(frozenset((scan.id, k)) in refused | existing for k in review.others)
+            or (
+                review.proposal is not None
+                and any(by_id[k].placement != "locked" for k in review.others)
+            )
+        ):
+            stats = {**stats, "reason": "stale or refused"}
+        elif review.proposal:
+            proposal = review.proposal
+            continue
+        audits.append((endpoint, stats))
+    candidates = [proposal] if proposal else plan.candidates
+    for candidate in candidates:
         other = by_id.get(candidate.other)
         pair = frozenset((scan.id, candidate.other))
         if other is None or pair in refused or pair in existing:
@@ -1167,8 +1405,27 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
             batch,
             now,
         )
-    scan.realigned_at = now
-    summary = settle(db, head, "realign", now, batch)
+    if proposal is not None:
+        summary = settle(db, head, "realign", now, batch, joint=True)
+        scan.realigned_at = now
+    else:
+        scan.realigned_at = now
+        summary = settle(db, head, "realign", now, batch)
+    for endpoint, stats in audits:
+        kept = np.linalg.inv(matrix(endpoint.pose)) @ matrix(scan.pose)
+        link(
+            db,
+            head.id,
+            scan,
+            endpoint,
+            "vision",
+            kept,
+            (0.0, 0.0),
+            stats,
+            None,
+            now,
+            removed_reason="joint-refused",
+        )
     summary["compared"] = plan.tried
     return summary
 
@@ -1260,8 +1517,17 @@ def realign_capture(db: Session, capture_id: UUID) -> dict[str, Any] | None:
         return None
     place, key = scan.scene_id, scan.id
     db.rollback()
-    plan = compare(db, place, key, budget_s=BUILT_BUDGET_S)
-    db.rollback()
+    from app.config import get_settings
+
+    if get_settings().joint_solve:
+        deadline = time.monotonic() + BUILT_BUDGET_S
+        read = JointRead()
+        plan = compare(db, place, key, budget_s=BUILT_BUDGET_S, joint=read)
+        db.rollback()
+        _review_links(plan, read, deadline)
+    else:
+        plan = compare(db, place, key, budget_s=BUILT_BUDGET_S)
+        db.rollback()
     return apply_plan(db, plan)
 
 
@@ -1405,7 +1671,8 @@ def undo(db: Session, place_id: UUID, batch: UUID) -> dict[str, Any]:
     for row in rows:
         row.undone_at = now
     db.flush()
-    return commit(db, head, scans, after, "undo", now)
+    restore = {row.scan_id: row.before for row in rows if "originals" in row.before}
+    return commit(db, head, scans, after, "undo", now, restore=restore)
 
 
 def scenes(db: Session, place_id: UUID) -> dict[str, Any]:

@@ -262,6 +262,8 @@ class Settings(BaseSettings):
     api_phone_daily_captures: int = 20
     # Uploading stores bytes; paid cloud work requires an explicit process request.
     phone_upload_auto_process: bool = False
+    # Review new visual links after the capture build, within its existing time budget.
+    joint_solve: bool = False
     # The request header holding the real client address, for the per-client rate limits
     # (app/services/ratelimit.py). Fly's proxy sets `Fly-Client-IP` on every request, so
     # behind Fly it cannot be forged; without it every client shares the proxy's address.

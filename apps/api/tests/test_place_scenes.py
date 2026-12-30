@@ -6,23 +6,36 @@ back; a lookalike house in the same GPS cell must never merge. Errors are agains
 simulator's truth, in the founding front walk's frame (the place frame).
 """
 
+import base64
+import builtins
+import gzip
 import logging
 import math
+import struct
 import sys
 import time
 from functools import cache
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from unittest.mock import patch
+from uuid import UUID, uuid4
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
+from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
+from app.config import Settings, get_settings
+from app.models import Capture
+from app.models.base import utcnow
+from app.models.enums import CaptureKind
+from app.models.scene import PlaceLink, Scene, ScenePlacement, ScenePreview, SceneScan
+from app.schemas import scene as s
 from app.services import place_graph
-from app.services.relocalize import matrix, pose_of
+from app.services.relocalize import Fit, matrix, pose_of
+from app.services.scene_history import visible_elements
 from tests.test_places import HERE, ROOT, start
 from tests.test_places import rooms as rooms
 
@@ -381,3 +394,492 @@ def test_pose_graph_holds_the_larger_scene_and_moves_the_other() -> None:
     assert place_graph.yaw(solved[c]) == pytest.approx(-0.7, abs=1e-3)
     sigma = place_graph.spread({a: (0, 0)}, [a, b, c], [edge(a, b), edge(c, b)])
     assert sigma[c][0] == pytest.approx(math.hypot(0.02, 0.02))
+
+
+def _joint_scene(db: Session) -> tuple[Scene, SceneScan, SceneScan]:
+    """A floating camera with a point, a box and a quantised splat."""
+    from app.api.v1.scenes import append
+    from tests.test_places import observation
+    from tests.test_scan_mesh import realign_place
+
+    head, (anchor, scan) = realign_place(db, 1)
+    capture = Capture(id=uuid4(), slug=f"hex-{uuid4()}", name="Visit", kind=CaptureKind.VIDEO)
+    db.add(capture)
+    db.flush()
+    scan.capture_id = capture.id
+    scan.placement = "approximate"
+    scan.uncertainty_m = 2.1234567
+    device = scan.sensor_id
+    key = f"kf:{device}:1"
+    xyz = b"".join(x.to_bytes(3, "little", signed=True) for x in (377, 812, -1383))
+    raw = (
+        struct.pack("<4sIIBBBB", b"NGSP", 2, 1, 0, 12, 0, 0)
+        + xyz
+        + bytes(range(7))
+        + bytes([128] * 3)
+    )
+    spz = base64.b64encode(gzip.compress(raw, mtime=0)).decode()
+    point = [0.125, 0.625, -1.25, 0, 0, 0, 1]
+    for name, layer, kind, refs, preview in (
+        (
+            f"kf:{anchor.sensor_id}:1",
+            "photo",
+            "keyframe",
+            [str(anchor.sensor_id)],
+            observation(1)["patch"],
+        ),
+        (key, "photo", "keyframe", [str(device)], observation(2)["patch"]),
+        ("tile:own", "photo", "spz", [key], spz),
+        ("tile:place", "photo", "spz", [key], spz),
+        ("box", "tiles", "chair", [f"{device}:1"], None),
+    ):
+        item = s.ElementCreate(
+            id=name,
+            layer=layer,
+            class_name=kind,
+            pose=point,
+            bounds=[0, 0, -2, 1, 1, -1],
+            parts=[s.TilePart(pose=point, size=[1, 1, 1], color=0)] if name == "box" else None,
+            provenance="observed",
+            evidence_refs=refs,
+        )
+        append(
+            db,
+            head,
+            s.RevisionCreate(op="upsert", expected_version=0, element=item, preview_base64=preview),
+            utcnow(),
+        )
+    db.commit()
+    return head, anchor, scan
+
+
+def _geometry(db: Session, head: Scene, scan: SceneScan) -> dict[str, Any]:
+    now = utcnow()
+    out: dict[str, Any] = {"scan": list(scan.pose)}
+    for e in visible_elements(db, head.id, now, now):
+        if e.id == f"kf:{scan.sensor_id}:1":
+            out["point"] = e.pose
+        if e.id == "box" and e.parts:
+            out["box"] = e.bounds
+            out["part"] = e.parts[0].pose
+        if e.id == "tile:place":
+            preview = db.get(ScenePreview, (head.id, e.version))
+            assert preview
+            out["fused"] = list(gzip.decompress(preview.content))
+        if e.id == "tile:own":
+            preview = db.get(ScenePreview, (head.id, e.version))
+            assert preview
+            raw = gzip.decompress(preview.content)
+            out["tile"] = [
+                int.from_bytes(raw[i : i + 3], "little", signed=True) / 4096 for i in (16, 19, 22)
+            ]
+            out["rotation"] = list(raw[-3:])
+    assert len(out) >= 6
+    return out
+
+
+def test_joint_undo_twenty_rounds(db: Session) -> None:
+    head, anchor, scan = _joint_scene(db)
+    original = _geometry(db, head, scan)
+    assert "fused" in original
+    worst = dict.fromkeys(original, 0.0)
+    transform = place_graph.at(np.array([0.12345, 0.04123, -0.23765]), math.radians(5))
+    for _ in range(20):
+        # Directly authorise a fresh batch for the stress test. Automatic re-linking
+        # after undo is separately forbidden and tested through realign_capture.
+        now, batch = utcnow(), uuid4()
+        place_graph.link(
+            db,
+            head.id,
+            scan,
+            anchor,
+            "vision",
+            transform,
+            (0.02, 1),
+            {"method": "joint"},
+            batch,
+            now,
+        )
+        placement = place_graph.settle(db, head, "realign", now, batch, joint=True)
+        assert placement["moves"] and scan.placement == "locked"
+        db.commit()
+        place_graph.undo(db, head.id, batch)
+        db.commit()
+        current = _geometry(db, head, scan)
+        for k in original:
+            worst[k] = max(worst[k], float(np.max(np.abs(np.subtract(current[k], original[k])))))
+    log.info("20 cycles, peak absolute differences %s", worst)
+    assert not any(worst.values()), worst
+    assert current == original
+    assert scan.uncertainty_m == 2.1234567 and scan.scene_group is None
+
+
+def _live_fit(*_: Any) -> Fit:
+    return Fit(
+        place_graph.at(np.array([0.1, 0.2, -0.3]), 0.1),
+        {"fraction": 0.95, "inliers": 500, "rmsM": 0.01, "spreadM": 1.1},
+    )
+
+
+def test_joint_off_uses_exact_legacy_path(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert Settings.model_fields["joint_solve"].default is False
+    monkeypatch.delenv("JOINT_SOLVE", raising=False)
+    monkeypatch.setattr(get_settings(), "joint_solve", False)
+    monkeypatch.setattr(place_graph, "solve", _live_fit)
+    imports = builtins.__import__
+
+    def guard(name: str, *args: Any, **kwargs: Any) -> Any:
+        assert "joint_" not in name
+        if name == "app.services" and len(args) >= 3:
+            assert all("joint_" not in key for key in args[2] or ())
+        return imports(name, *args, **kwargs)
+
+    def run(legacy: bool) -> tuple[Any, ...]:
+        head, _, scan = _joint_scene(db)
+        capture = scan.capture_id
+        assert capture
+        db.expunge_all()
+        statements: list[str] = []
+
+        def record(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+            statements.append(statement)
+
+        engine = db.get_bind()
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            if legacy:
+                owner = db.scalar(select(SceneScan).where(SceneScan.capture_id == capture))
+                assert owner
+                place, key = owner.scene_id, owner.id
+                db.rollback()
+                plan = place_graph.compare(db, place, key, budget_s=place_graph.BUILT_BUDGET_S)
+                db.rollback()
+                place_graph.apply_plan(db, plan)
+            else:
+                with monkeypatch.context() as context:
+                    context.setattr(builtins, "__import__", guard)
+                    place_graph.realign_capture(db, capture)
+            db.commit()
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        edge = db.scalars(select(PlaceLink).where(PlaceLink.scene_id == head.id)).one()
+        history = list(db.scalars(select(ScenePlacement).where(ScenePlacement.scene_id == head.id)))
+        moves = [
+            (r.reason, r.before["pose"], r.after["pose"], r.after["placement"]) for r in history
+        ]
+        current = db.get(SceneScan, scan.id)
+        assert current and current.placement == "locked" and moves
+        return (
+            statements,
+            edge.kind,
+            edge.stats,
+            edge.transform,
+            edge.sigma_m,
+            edge.sigma_deg,
+            moves,
+            _geometry(db, head, current),
+        )
+
+    assert run(True) == run(False)
+
+
+def _capture_visit(db: Session, rgb: bool) -> tuple[Scene, SceneScan, SceneScan]:
+    from app.api.v1.scenes import append
+    from tests.test_scan_mesh import realign_place
+
+    sys.path.insert(0, str(LIVE))
+    try:
+        from sim import house as simulation  # type: ignore[import-not-found]
+        from sim import room
+    finally:
+        sys.path.remove(str(LIVE))
+    # Use the dependency-light renderer already used by the API's house test.
+    path = [
+        ((float(x), 1.6, 2.15), (0.27 * float(x), 1.1, -1.4)) for x in np.linspace(-2.15, 2.15, 18)
+    ]
+    with (
+        patch.object(simulation, "boxes", return_value=room.BASE),
+        patch.dict(simulation.WALKS, front=path),
+    ):
+        source = simulation.house.__wrapped__(44001)
+        target = simulation.house.__wrapped__(45001)
+        if rgb:
+            target = source
+        else:
+            for j in (0, 3, 4, 15, 16, 17, 18):
+                tile = slice(j * 256, (j + 1) * 256)
+                target.texture[tile] = source.texture[tile]
+        scans = [simulation.walk("front", 0, source)[0], simulation.walk("front", 1, target)[0]]
+    head, (anchor, query) = realign_place(db, 1)
+    capture = Capture(id=uuid4(), slug=f"hex-{uuid4()}", name="Revisit", kind=CaptureKind.VIDEO)
+    db.add(capture)
+    db.flush()
+    query.placement = "approximate"
+    query.capture_id = capture.id
+    for owner, photos in zip((anchor, query), scans, strict=True):
+        for i, p in enumerate(photos):
+            measured = owner is anchor or not rgb
+            if not measured:
+                p.depth[:] = 0
+            item = s.ElementCreate(
+                id=f"kf:{owner.sensor_id}:{100 + i}",
+                class_name="keyframe",
+                layer="photo",
+                pose=p.pose.tolist(),
+                bounds=[-5, -5, -5, 5, 5, 5],
+                provenance="observed" if measured else "inferred",
+                evidence_refs=[str(owner.sensor_id)] + ([] if measured else ["estimated:true"]),
+            )
+            append(
+                db,
+                head,
+                s.RevisionCreate(
+                    op="upsert",
+                    element=item,
+                    expected_version=0,
+                    preview_base64=base64.b64encode(p.patch()).decode(),
+                ),
+                utcnow(),
+            )
+    db.commit()
+    return head, anchor, query
+
+
+@pytest.mark.parametrize("rgb", [True, False])
+def test_joint_capture_accept_undo_or_audit_live_contradiction(
+    db: Session, monkeypatch: pytest.MonkeyPatch, rgb: bool
+) -> None:
+    monkeypatch.setattr(get_settings(), "joint_solve", True)
+    head, anchor, scan = _capture_visit(db, rgb)
+    assert scan.capture_id
+    before = list(scan.pose)
+    result = place_graph.realign_capture(db, scan.capture_id)
+    db.commit()
+    assert result
+    links = list(db.scalars(select(PlaceLink).where(PlaceLink.scene_id == head.id)))
+    (edge,) = [row for row in links if row.removed_at is None]
+    assert edge.kind == "vision" and scan.placement == "locked" and result["moves"]
+    if not rgb:
+        # A bent true revisit also contradicted live. Leave the live decision intact.
+        assert edge.stats.get("method") != "joint"
+        (audit,) = [row for row in links if row.removed_reason == "joint-refused"]
+        assert audit.stats["reason"] == "contradicting region" and audit.removed_at
+        assert audit.stats["method"] == "joint" and audit.batch_id is None
+        assert audit.transform == pose_of(np.linalg.inv(matrix(anchor.pose)) @ matrix(scan.pose))
+        assert len(place_graph.scenes(db, head.id)["links"]) == 1
+        return
+    assert len(links) == 1 and edge.stats["method"] == "joint"
+    assert edge.stats["sharedBias"] == "unknown" and len(edge.stats["areas"]) == 3
+    assert all(a["estimateMm"] is None and len(a["centre"]) == 3 for a in edge.stats["areas"])
+    place_graph.undo(db, head.id, UUID(result["batch"]))
+    db.commit()
+    assert scan.pose == before and str(scan.placement) == "approximate"
+    assert edge.removed_reason == "undone"
+    place_graph.realign_capture(db, scan.capture_id)
+    db.commit()
+    assert not place_graph.scenes(db, head.id)["links"] and scan.pose == before
+
+
+def test_joint_refusal_only_adds_an_audit_row(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    head, anchor, scan = _joint_scene(db)
+    scan.walked_m = 5
+    place_graph.link(
+        db, head.id, scan, anchor, "relocalized", np.eye(4), (1, 5), {}, None, utcnow()
+    )
+    db.commit()
+    capture = scan.capture_id
+    assert capture
+    now = utcnow()
+    monkeypatch.setattr(place_graph, "utcnow", lambda: now)
+    monkeypatch.setattr(place_graph, "solve", lambda *_: None)
+    monkeypatch.setattr(place_graph, "agree", lambda *_: None)
+
+    def run(enabled: bool) -> tuple[Any, ...]:
+        monkeypatch.setattr(get_settings(), "joint_solve", enabled)
+        result = place_graph.realign_capture(db, capture)
+        db.flush()
+        assert result
+        links = list(db.scalars(select(PlaceLink).where(PlaceLink.scene_id == head.id)))
+        active = [
+            (e.id, e.transform, e.sigma_m, e.sigma_deg, e.stats) for e in links if not e.removed_at
+        ]
+        audits = [e for e in links if e.removed_reason == "joint-refused"]
+        assert [e.stats["reason"] for e in audits] == (["insufficient views"] if enabled else [])
+        scans = [
+            {c.name: getattr(row, c.name) for c in SceneScan.__table__.columns}
+            for row in place_graph.place_scans(db, head.id, fresh=True)
+        ]
+        moves = [
+            (r.scan_id, r.reason, r.before, r.after, r.created_at)
+            for r in db.scalars(
+                select(ScenePlacement)
+                .where(ScenePlacement.scene_id == head.id)
+                .order_by(ScenePlacement.scan_id)
+            )
+        ]
+        elements = [e.model_dump() for e in visible_elements(db, head.id, now, now)]
+        return scans, active, moves, elements, _geometry(db, head, scan)
+
+    baseline = run(False)
+    assert baseline[1][0][-1]["walkedM"] == 5 and baseline[2] and scan.realigned_at == now
+    db.rollback()  # Replay the very same place, including its existing tracking link.
+    assert run(True) == baseline
+
+
+@pytest.mark.parametrize("edit", ["none", "keyframe", "pose", "undo"])
+def test_joint_refusal_or_stale_read_keeps_live_placement(
+    db: Session, monkeypatch: pytest.MonkeyPatch, edit: str
+) -> None:
+    from app.api.v1.scenes import append
+    from app.services import joint_solve
+    from tests.test_places import observation
+
+    monkeypatch.setattr(get_settings(), "joint_solve", True)
+    head, anchor, scan = _joint_scene(db)
+    assert scan.capture_id
+    current = _geometry(db, head, scan)
+    plan_apply = place_graph.apply_plan
+    monkeypatch.setattr(place_graph, "solve", lambda *_: None)
+    monkeypatch.setattr(place_graph, "agree", lambda *_: None)
+
+    def decide(
+        scans: list[list[joint_solve.Photo]], live: Any, deadline: float
+    ) -> joint_solve.Review:
+        assert not db.in_transaction() and live is None and deadline > time.monotonic()
+        return joint_solve.Review(
+            {"method": "joint", "reason": "no seed"}, None if edit == "none" else _live_fit()
+        )
+
+    def intervene(session: Session, plan: place_graph.Comparison) -> dict[str, Any]:
+        if edit == "keyframe":
+            now = utcnow()
+            frame = next(
+                e
+                for e in visible_elements(db, head.id, now, now)
+                if e.id.startswith(f"kf:{anchor.sensor_id}:")
+            )
+            item = s.ElementCreate.model_validate(
+                frame.model_dump(exclude={"created_at", "version", "superseded_at"})
+            )
+            append(
+                db,
+                head,
+                s.RevisionCreate(
+                    op="upsert",
+                    element=item,
+                    expected_version=frame.version,
+                    preview_base64=observation(3)["patch"],
+                ),
+                now,
+            )
+        elif edit == "pose":
+            anchor.pose = pose_of(_live_fit().transform)
+        elif edit == "undo":
+            edge = place_graph.link(
+                db, head.id, scan, anchor, "vision", np.eye(4), (0.1, 1), {}, None, utcnow()
+            )
+            edge.removed_at, edge.removed_reason = utcnow(), "undone"
+        db.commit()
+        return plan_apply(session, plan)
+
+    monkeypatch.setattr(joint_solve, "review", decide)
+    monkeypatch.setattr(place_graph, "apply_plan", intervene)
+    response = place_graph.realign_capture(db, scan.capture_id)
+    db.commit()
+    assert response
+    assert current == _geometry(db, head, scan)
+    assert not place_graph.scenes(db, head.id)["links"]
+    assert scan.scene_group in (None, scan.id) and scan.placement == "approximate"
+    assert scan.realigned_at is not None
+    assert all(
+        "originals" not in row.before
+        for row in db.scalars(select(ScenePlacement).where(ScenePlacement.scene_id == head.id))
+    )
+    audit = db.scalars(select(PlaceLink).where(PlaceLink.removed_reason == "joint-refused")).one()
+    assert audit.removed_at and audit.stats["reason"] == (
+        "no seed" if edit == "none" else "stale or refused"
+    )
+    np.testing.assert_allclose(
+        matrix(audit.transform), np.linalg.inv(matrix(anchor.pose)) @ matrix(scan.pose)
+    )
+
+
+@pytest.mark.parametrize("stop", ["memory", "deadline"])
+def test_joint_stop_preserves_live_link(
+    db: Session, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    from app.services import joint_check, joint_solve
+
+    monkeypatch.setattr(get_settings(), "joint_solve", True)
+    _head, _, scan = _joint_scene(db)
+    assert scan.capture_id
+    monkeypatch.setattr(place_graph, "solve", _live_fit)
+    monkeypatch.setattr(
+        joint_solve,
+        "solve",
+        lambda scans, live, **kw: joint_solve.Result(live, joint_check.Verdict(reason=stop)),
+    )
+    place_graph.realign_capture(db, scan.capture_id)
+    db.commit()
+    active = db.scalars(select(PlaceLink).where(PlaceLink.removed_at.is_(None))).one()
+    np.testing.assert_allclose(matrix(active.transform), _live_fit().transform)
+    assert scan.placement == "locked" and active.stats == _live_fit().stats
+    audit = db.scalars(select(PlaceLink).where(PlaceLink.removed_reason == "joint-refused")).one()
+    assert audit.stats["reason"] == stop and audit.removed_at
+    np.testing.assert_allclose(matrix(audit.transform), matrix(scan.pose))
+
+
+def test_joint_skips_locked_capture(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services import joint_solve
+
+    monkeypatch.setattr(get_settings(), "joint_solve", True)
+    head, anchor, scan = _joint_scene(db)
+    scan.placement, scan.scene_group = "locked", anchor.id
+    db.commit()
+    before = _geometry(db, head, scan)
+    assert scan.capture_id
+    with patch.object(joint_solve, "review") as review:
+        place_graph.realign_capture(db, scan.capture_id)
+        db.commit()
+        review.assert_not_called()
+    assert before == _geometry(db, head, scan)
+
+
+def test_joint_depth_requires_observed_phone_range(db: Session) -> None:
+    from app.api.v1.scenes import append
+    from app.models.scene import Sensor
+    from tests.test_places import observation
+
+    head, anchor, scan = _joint_scene(db)
+    sensor = db.get(Sensor, anchor.sensor_id)
+    assert sensor
+    sensor.kind = "browser"
+    scan.tracking_resets = 1
+    for i in (2, 3):
+        item = s.ElementCreate(
+            id=f"kf:{scan.sensor_id}:{i}",
+            class_name="keyframe",
+            layer="photo",
+            pose=scan.pose,
+            bounds=[0, 0, 0, 1, 1, 1],
+            provenance="inferred" if i == 2 else "observed",
+            evidence_refs=[str(scan.sensor_id)] + (["estimated:true"] if i == 3 else []),
+        )
+        append(
+            db,
+            head,
+            s.RevisionCreate(
+                op="upsert",
+                element=item,
+                expected_version=0,
+                preview_base64=observation(i)["patch"],
+            ),
+            utcnow(),
+        )
+    db.commit()
+    read = place_graph.JointRead()
+    views = place_graph.scan_views(db, head.id, [anchor, scan], utcnow(), joint=read)
+    assert len(views[scan.id]) == 3 and len(views[anchor.id]) == 1
+    assert [p.measured for p in read.photos[scan.id]] == [True, False, False]
+    assert not read.photos[anchor.id][0].measured
+    assert not any(p.motion for p in read.photos[scan.id])
