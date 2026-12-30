@@ -255,12 +255,12 @@ test("an approximate scene draws faint in its ring, slides when placed, and is n
   await expect(handle).toBeHidden();
   await page.getByRole("button", { name: "Place menu" }).click();
   await page.getByRole("button", { name: "Scenes", exact: true }).click();
-  await expect(chip).toHaveAttribute("aria-pressed","false");
+  await expect(chip).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByRole("button", { name: "Done" })).toHaveCount(0);
   await chip.click();
   const box = await settled(handle);
-  expect(box.x).toBeCloseTo(original.x,0);
-  expect(box.y).toBeCloseTo(original.y,0);
+  expect(box.x).toBeCloseTo(original.x, 0);
+  expect(box.y).toBeCloseTo(original.y, 0);
   const before = await settled(turn);
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();

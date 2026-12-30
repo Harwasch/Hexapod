@@ -28,7 +28,9 @@ test("Expert shares the stage, alerts and scan history, and keys leave input alo
   await page.keyboard.press("c");
   await expect(page.locator(".add-device:visible")).toHaveCount(1);
   await expect(dock.getByRole("button", { name: "Door camera" })).toContainText("Offline");
-  await expect(dock.getByRole("button",{name:"Door camera"})).toContainText("Simulated · Offline");
+  await expect(dock.getByRole("button", { name: "Door camera" })).toContainText(
+    "Simulated · Offline",
+  );
   await page.keyboard.press("n");
   const rule = dock.getByRole("textbox", { name: "Tell me every time" });
   await rule.fill("Door");
@@ -271,35 +273,43 @@ test("the desktop Expert dock returns after a menu, camera or timeline closes", 
   await expect(page.getByRole("switch", { name: "Expert" })).not.toBeChecked();
 });
 
-test("View labels share the same left edge and colour",async({page})=>{
-  const {scene}=await days(page);
-  await page.goto("/scene.html#"+scene.id);
+test("View labels share the same left edge and colour", async ({ page }) => {
+  const { scene } = await days(page);
+  await page.goto("/scene.html#" + scene.id);
   await expect(page.locator(".line-dock")).toBeVisible();
   await page.keyboard.press("e");
-  const root=page.locator(".expert .tool-body");
-  const real=root.getByRole("switch",{name:"Real",exact:true});
+  const root = page.locator(".expert .tool-body");
+  const real = root.getByRole("switch", { name: "Real", exact: true });
   await expect(real).toBeVisible();
-  const projection=root.locator(".tool-read").filter({hasText:"Projection"});
-  const nav=root.locator(".navigation-choice span");
+  const projection = root.locator(".tool-read").filter({ hasText: "Projection" });
+  const nav = root.locator(".navigation-choice span");
   await expect(nav).toBeVisible();
-  for (const label of [real,nav]){
-    await expect(label).toHaveCSS("color",await projection.evaluate(el=>getComputedStyle(el).color));
-    expect((await label.boundingBox())!.x).toBeCloseTo((await projection.boundingBox())!.x,0);
+  for (const label of [real, nav]) {
+    await expect(label).toHaveCSS(
+      "color",
+      await projection.evaluate((el) => getComputedStyle(el).color),
+    );
+    expect((await label.boundingBox())!.x).toBeCloseTo((await projection.boundingBox())!.x, 0);
   }
 });
 
-test("without an agent neither Expert nor its shortcuts open an empty model panel",async({page})=>{
-  const {scene}=await days(page);
-  await page.route("**/agent",route=>route.fulfill({status:404,json:{}}));
-  await page.goto("/scene.html#"+scene.id);
+test("without an agent neither Expert nor its shortcuts open an empty model panel", async ({
+  page,
+}) => {
+  const { scene } = await days(page);
+  await page.route("**/agent", (route) => route.fulfill({ status: 404, json: {} }));
+  await page.goto("/scene.html#" + scene.id);
   await page.locator(".room-controls").getByText("Simulate").click();
   await expect(page.locator(".model-tools:empty")).toBeAttached();
   await page.keyboard.press("e");
-  const dock=page.locator(".expert");
+  const dock = page.locator(".expert");
   await expect(dock).toBeVisible();
-  for(const key of ["b","r"]){
+  for (const key of ["b", "r"]) {
     await page.keyboard.press(key);
-    await expect(dock.locator('[data-tool="View"] > button')).toHaveAttribute("aria-expanded","true");
+    await expect(dock.locator('[data-tool="View"] > button')).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
   }
   await expect(dock.locator('[data-tool="Model"], [data-tool="Robot"]')).toBeHidden();
 });

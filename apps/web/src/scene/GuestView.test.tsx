@@ -219,3 +219,34 @@ test("an owner can return to the same scan without putting the key in the link",
   expect(screen.getByRole("link", { name: "Scan more" })).toHaveAttribute("href", "/scan#p1");
   expect(screen.getByRole("button", { name: "Open scan" })).toBeEnabled();
 });
+
+test("a failed build after upload offers Scan again in the same place", async () => {
+  const request = vi.fn(() =>
+    Promise.resolve(
+      Response.json({
+        step: "failed",
+        failedStep: "aligning",
+        updatedAt: new Date().toISOString(),
+      }),
+    ),
+  );
+  vi.stubGlobal("fetch", request);
+  render(
+    <GuestView
+      initial={{
+        ...initial,
+        scene: { ...scene, scanId: "scan", stoppedAt: new Date().toISOString() },
+      }}
+      guest={null}
+      still=""
+      sending={{ fraction: 1, finish: vi.fn() }}
+      onFailure={vi.fn()}
+    />,
+  );
+  expect(await screen.findByRole("link", { name: "Scan again" })).toHaveAttribute(
+    "href",
+    "/scan#p1",
+  );
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Open scan" })).toBeEnabled();
+});

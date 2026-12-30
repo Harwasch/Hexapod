@@ -29,22 +29,20 @@ function room(cap: number, sizes: number[]) {
     return Promise.resolve({ scene } as GLTF);
   });
   const createdAt = new Date(0).toISOString();
-  const elements = sizes.map(
-    (_, lod): Element => ({
-      id: "real:a:lod" + String(lod),
-      layer: "real",
-      class: "mesh-lod",
-      lod,
-      url: "/" + String(lod),
-      createdAt,
-      evidenceRefs: [],
-      bounds: [],
-      version: lod + 1,
-      provenance: "observed",
-      pose: [0, 0, 0, 0, 0, 0, 1],
-      supersededAt: null,
-    }),
-  );
+  const elements = sizes.map((_, lod): Element => ({
+    id: "real:a:lod" + String(lod),
+    layer: "real",
+    class: "mesh-lod",
+    lod,
+    url: "/" + String(lod),
+    createdAt,
+    evidenceRefs: [],
+    bounds: [],
+    version: lod + 1,
+    provenance: "observed",
+    pose: [0, 0, 0, 0, 0, 0, 1],
+    supersededAt: null,
+  }));
   const state = memory();
   state.store.setState({ elements });
   const bytes = vi.fn((url: string) =>
@@ -89,26 +87,27 @@ test.each([
   { cap: 640, sizes: [170, 280, 770], levels: 1, retained: 1 },
   { cap: 1536, sizes: [100, 200, 500], levels: 2, retained: 3 },
   { cap: 1536, sizes: [100, 120, 140], levels: 3, retained: 3 },
-])("Compare fits both dates within $cap MB and restores the live model", async ({
-  cap, sizes, levels, retained,
-}) => {
-  const { complete, live, bytes, cache, context, camera, instant, textures } = room(cap, sizes);
-  await vi.waitFor(complete);
-  bytes.mockClear();
-  const pair = comparison(context, instant, instant);
-  await vi.waitFor(() => {
-    pair.render(camera, false);
-    expect(pair.bytes() / MB).toBe(2 * sizes.slice(0, levels).reduce((a, b) => a + b));
-  });
-  expect(bytes).toHaveBeenCalledTimes(2 * levels);
-  expect(cache.tiles.size).toBe(retained);
-  pair.dispose();
-  const held = [...textures].filter((f) => vi.mocked(f).mock.calls.length === 0);
-  expect(held).toHaveLength(retained);
-  await vi.waitFor(complete);
-  await live.dispose?.();
-  for (const freed of textures) expect(freed).toHaveBeenCalledOnce();
-});
+])(
+  "Compare fits both dates within $cap MB and restores the live model",
+  async ({ cap, sizes, levels, retained }) => {
+    const { complete, live, bytes, cache, context, camera, instant, textures } = room(cap, sizes);
+    await vi.waitFor(complete);
+    bytes.mockClear();
+    const pair = comparison(context, instant, instant);
+    await vi.waitFor(() => {
+      pair.render(camera, false);
+      expect(pair.bytes() / MB).toBe(2 * sizes.slice(0, levels).reduce((a, b) => a + b));
+    });
+    expect(bytes).toHaveBeenCalledTimes(2 * levels);
+    expect(cache.tiles.size).toBe(retained);
+    pair.dispose();
+    const held = [...textures].filter((f) => vi.mocked(f).mock.calls.length === 0);
+    expect(held).toHaveLength(retained);
+    await vi.waitFor(complete);
+    await live.dispose?.();
+    for (const freed of textures) expect(freed).toHaveBeenCalledOnce();
+  },
+);
 
 test("a phone keeps the lowest complete level per scan and ignores old revisions", async () => {
   const { instant, context, camera, bytes } = room(640, [10, 20, 30]);
@@ -121,12 +120,22 @@ test("a phone keeps the lowest complete level per scan and ignores old revisions
     })),
   );
   rows.push({ ...rows[0]!, id: "real:a:lod0:tile2", url: "/other" });
-  rows.push({ ...rows[0]!, id: "real:b:lod0", url: "/old", supersededAt: new Date(1).toISOString() });
+  rows.push({
+    ...rows[0]!,
+    id: "real:b:lod0",
+    url: "/old",
+    supersededAt: new Date(1).toISOString(),
+  });
   const pair = comparison(context, instant, instant);
   await vi.waitFor(() => {
     pair.render(camera, false);
     expect(bytes.mock.calls.map(([url]) => url).sort()).toEqual([
-      "/0", "/0", "/b2", "/b2", "/other", "/other",
+      "/0",
+      "/0",
+      "/b2",
+      "/b2",
+      "/other",
+      "/other",
     ]);
   });
   pair.dispose();

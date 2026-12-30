@@ -31,7 +31,7 @@ function setup(width: number, height: number, span: number) {
       observe() {
         this.notify();
       }
-      disconnect() {}
+      disconnect = vi.fn();
     },
   );
   const host = { current: document.createElement("div") };
@@ -41,7 +41,7 @@ function setup(width: number, height: number, span: number) {
   });
   let rows = surface(span);
   const look = vi.fn<(eye: number[], target: number[]) => void>();
-  let frame = () => {};
+  let frame: () => void = vi.fn();
   const session = {
     state: memory(),
     view: {
@@ -49,18 +49,18 @@ function setup(width: number, height: number, span: number) {
       liveSurface: () => rows,
       watchFrame: (cb: () => void) => {
         frame = cb;
-        return () => {};
+        return vi.fn();
       },
     },
   } as unknown as ReturnType<typeof join>;
   renderHook(() => useRoomFraming(host, session, width < 700));
   return {
     look,
-    resize(span: number) {
+    resize: (span: number) => {
       rows = surface(span);
       frame();
     },
-    distance() {
+    distance: () => {
       const [eye, target] = look.mock.calls.at(-1)!;
       return new Vector3().fromArray(eye).distanceTo(new Vector3().fromArray(target));
     },

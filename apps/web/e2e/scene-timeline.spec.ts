@@ -335,6 +335,8 @@ test("the place menu turns on Blender navigation: buttons, keys and trackpad", a
     await page.screenshot({ path: process.env.TIMELINE_SHOTS + "/menu.png" });
   }
   await page.keyboard.press("Escape");
+  const dock = page.getByRole("group", { name: "Expert", exact: true });
+  await expect(dock).toBeHidden();
   const box = (await canvas.boundingBox())!;
   const middle = { x: box.x + box.width / 2, y: box.y + box.height / 3 };
   /** The picture, once it has come to rest. */
@@ -366,9 +368,13 @@ test("the place menu turns on Blender navigation: buttons, keys and trackpad", a
   await changed();
   await page.mouse.wheel(3, 7);
   await changed();
-  // It is this browser's choice: still on after a reload.
+  // Escape turned Expert off. Navigation is a separate browser preference.
   await page.reload();
-  await expect(page.getByRole("button", { name: "Blender", exact: true })).toHaveAttribute(
+  await page.getByRole("button", { name: "Place menu" }).click();
+  const expert = page.getByRole("switch", { name: "Expert" });
+  await expect(expert).not.toBeChecked();
+  await expert.click();
+  await expect(dock.getByRole("button", { name: "Blender", exact: true })).toHaveAttribute(
     "aria-pressed",
     "true",
   );

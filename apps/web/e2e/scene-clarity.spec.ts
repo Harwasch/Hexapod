@@ -121,11 +121,11 @@ test("after Stop one word follows the build; failures are words", async ({ page 
   state.progress = progress("failed", null, { failedStep: "meshing", error: "Too few photos" });
   await expect(status).toHaveAttribute("data-step", "failed");
   await expect(status).toHaveText("Mesh failed");
-  const again=page.getByRole("button",{name:"Scan again"});
+  const again = page.getByRole("button", { name: "Scan again" });
   await expect(again).toBeVisible();
   await shot(page, "failed");
   await again.click();
-  await expect(page.getByRole("dialog",{name:"Add device"})).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Add device" })).toBeVisible();
   // Finished: polling stops.
   const reads = () => state.reads.filter((p) => p.endsWith("/progress")).length;
   const settled = reads();
@@ -183,7 +183,21 @@ test("Ready offers Improve: priced options, a focus area, then the bar follows t
   expect(post?.body).toEqual({ option: "area", focus: { center: [0, 0.9, 0], radiusM: 2 } });
   await expect(status).toHaveAttribute("data-step", "aligning");
   await expect(status).toHaveAccessibleName("Aligning photos");
-  await expect(region).toBeHidden();
+  // The dock returns, but buying another improvement must wait for this one.
+  await expect(page.getByRole("group", { name: "Expert", exact: true })).toBeVisible();
+  await expect(region.getByRole("switch", { name: "Keep improving" })).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  await expect(status.locator(".scan-meter")).toHaveCount(0);
+  state.progress = {
+    ...state.progress,
+    improve: progress("meshing", 0.5, { stage: "final", stageFraction: 0.3 }),
+  };
+  await expect(status).toHaveAccessibleName("Final model 30%");
+  await expect(status.locator(".scan-meter i")).toHaveCSS(
+    "transform",
+    "matrix(0.3, 0, 0, 1, 0, 0)",
+  );
+  await expect(panel).toHaveCount(0);
   state.progress = { ...state.progress, improve: progress("ready") };
   await expect(status).toHaveText("Ready");
   await page.getByRole("button", { name: "Place menu" }).click();
@@ -366,58 +380,61 @@ for (const access of ["owner", "browser", "visitor"] as const) {
   });
 }
 
-test("the details X closes the live picture in one press",async({page})=>{
-  const {state}=await place(page,{track:true});
-  await page.goto("/scene.html#"+state.scene.id);
+test("the details X closes the live picture in one press", async ({ page }) => {
+  const { state } = await place(page, { track: true });
+  await page.goto("/scene.html#" + state.scene.id);
   await page.locator(".camera-open").click();
-  const dialog=page.getByRole("dialog",{name:"Camera",exact:true});
+  const dialog = page.getByRole("dialog", { name: "Camera", exact: true });
   await expect(dialog.locator("[data-enlarged]")).toBeVisible();
-  await dialog.getByRole("button",{name:"Sensor details"}).click();
+  await dialog.getByRole("button", { name: "Sensor details" }).click();
   await expect(dialog.locator(".sensor-detail")).toBeVisible();
-  await dialog.getByRole("button",{name:"Close panel"}).click();
+  await dialog.getByRole("button", { name: "Close panel" }).click();
   await expect(dialog).toBeHidden();
 });
 
-test("Play closes a camera without replay and keeps an unsaved adjustment",async({page})=>{
-  const {state,sensor}=await place(page,{stopped:true});
-  sensor.kind="camera";
-  await page.goto("/scene.html#"+state.scene.id);
-  const open=page.locator(".camera-open");
+test("Play closes a camera without replay and keeps an unsaved adjustment", async ({ page }) => {
+  const { state, sensor } = await place(page, { stopped: true });
+  sensor.kind = "camera";
+  await page.goto("/scene.html#" + state.scene.id);
+  const open = page.locator(".camera-open");
   await open.click();
   await page.getByText("Adjust camera").click();
-  const canvas=page.locator(".stage canvas[data-placing]");
+  const canvas = page.locator(".stage canvas[data-placing]");
   await expect(canvas).toBeVisible();
-  const box=(await canvas.boundingBox())!;
-  const x=box.x+box.width/2, y=box.y+box.height/2;
-  await page.mouse.move(x,y);
+  const box = (await canvas.boundingBox())!;
+  const x = box.x + box.width / 2,
+    y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(x+50,y+20,{steps:4});
+  await page.mouse.move(x + 50, y + 20, { steps: 4 });
   await page.mouse.up();
-  const save=page.getByText("Save pose");
+  const save = page.getByText("Save pose");
   await expect(save).toBeEnabled();
-  await page.getByRole("button",{name:"Play",exact:true}).click();
-  await expect(page.locator(".stage")).not.toHaveAttribute("data-at","now");
-  await expect(page.getByRole("dialog",{name:"Camera",exact:true})).toBeHidden();
-  await page.getByRole("slider",{name:"Time",exact:true}).press("End");
-  await expect(page.locator(".stage")).toHaveAttribute("data-at","now");
+  await page.getByRole("button", { name: "Play", exact: true }).click();
+  await expect(page.locator(".stage")).not.toHaveAttribute("data-at", "now");
+  await expect(page.getByRole("dialog", { name: "Camera", exact: true })).toBeHidden();
+  await page.getByRole("slider", { name: "Time", exact: true }).press("End");
+  await expect(page.locator(".stage")).toHaveAttribute("data-at", "now");
   await open.click();
   await expect(save).toBeEnabled();
-  await page.getByText("Cancel",{exact:true}).click();
+  await page.getByText("Cancel", { exact: true }).click();
   await page.getByText("Adjust camera").click();
   await expect(save).toBeDisabled();
 });
 
-test("a place without cameras offers Camera at the top of the column",async({page})=>{
-  const {state,scans}=await place(page,{stopped:true});
-  await page.route("**/snapshot*",route=>route.fulfill({json:{scene:state.scene,sensors:[],elements:[],events:[],scans}}));
-  await page.route("**/sensors",route=>route.fulfill({json:[]}));
-  await page.goto("/scene.html#"+state.scene.id);
-  const button=page.locator(".camera-list .add-device");
+test("a place without cameras offers Camera at the top of the column", async ({ page }) => {
+  const { state, scans } = await place(page, { stopped: true });
+  await page.route("**/snapshot*", (route) =>
+    route.fulfill({ json: { scene: state.scene, sensors: [], elements: [], events: [], scans } }),
+  );
+  await page.route("**/sensors", (route) => route.fulfill({ json: [] }));
+  await page.goto("/scene.html#" + state.scene.id);
+  const button = page.locator(".camera-list .add-device");
   await expect(button).toBeVisible();
   await expect(page.locator(".camera-open")).toHaveCount(0);
-  const head=(await page.locator(".room-head").boundingBox())!;
-  const box=(await button.boundingBox())!;
-  expect(box.y-head.y-head.height).toBeGreaterThanOrEqual(0);
-  expect(box.y-head.y-head.height).toBeLessThan(32);
-  expect(box.x+box.width).toBeCloseTo(head.x+head.width,0);
+  const head = (await page.locator(".room-head").boundingBox())!;
+  const box = (await button.boundingBox())!;
+  expect(box.y - head.y - head.height).toBeGreaterThanOrEqual(0);
+  expect(box.y - head.y - head.height).toBeLessThan(32);
+  expect(box.x + box.width).toBeCloseTo(head.x + head.width, 0);
 });

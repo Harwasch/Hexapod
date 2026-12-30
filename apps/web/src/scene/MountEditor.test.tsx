@@ -32,9 +32,9 @@ test("an immediate drag reaches the camera handle while a previous frame is stil
     },
   } as unknown as ReturnType<typeof join>;
   const sensor = { id: "camera" } as Sensor;
-  const draft:{current:number[]|null}={current:null};
-  const editor=<MountEditor session={session} sensor={sensor} draft={draft} close={vi.fn()} />;
-  const {unmount}=render(editor);
+  const draft: { current: number[] | null } = { current: null };
+  const editor = <MountEditor session={session} sensor={sensor} draft={draft} close={vi.fn()} />;
+  const { unmount } = render(editor);
   const save = screen.getByRole("button", { name: "Save pose" });
   expect(save).toBeDisabled();
   const pointer = { pointerId: 1, pointerType: "mouse", button: 0, clientX: 400, clientY: 300 };
@@ -42,11 +42,11 @@ test("an immediate drag reaches the camera handle while a previous frame is stil
   fireEvent.pointerMove(canvas, { ...pointer, button: -1, buttons: 1, clientX: 455, clientY: 320 });
   fireEvent.pointerUp(canvas, pointer);
   expect(save).toBeEnabled();
-  const moved=draft.current;
+  const moved = draft.current;
   expect(moved).not.toBeNull();
   unmount();
   render(editor);
-  const resumed=screen.getByRole("button", { name: "Save pose" });
+  const resumed = screen.getByRole("button", { name: "Save pose" });
   expect(resumed).toBeEnabled();
   fireEvent.click(resumed);
   expect(placeCamera.mock.calls[0]?.[1]).toEqual(moved);

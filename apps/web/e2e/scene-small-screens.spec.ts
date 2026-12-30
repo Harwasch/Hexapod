@@ -108,7 +108,7 @@ for (const mode of ["live", "stopped", "simulator"]) {
       await test.step(String(width) + " × " + String(height), async () => {
         await page.setViewportSize({ width, height });
         const mobile = width <= 700 || height <= 500;
-        await expect(page.locator("nav")).toBeVisible();
+        await expect(page.getByRole("navigation", { name: "View", exact: true })).toBeVisible();
         const dock = page.locator(".line-dock");
         if (sim) {
           await expect(dock).toBeHidden();

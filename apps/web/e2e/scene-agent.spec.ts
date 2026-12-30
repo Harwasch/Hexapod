@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { hasOffice, serveOffice } from "./officeFixture";
 import type { Element, Snapshot } from "../src/scene/store";
-import * as T from "three";
 import { pick as pickView } from "./sceneViews";
 
 const shots = process.env.AGENT_SHOTS;
@@ -152,19 +151,24 @@ test("only a reviewed simulation commit populates the model and survives reload"
     for (const layer of ["shell", "big", "small"])
       await expect(stage).toHaveAttribute("data-agent-" + layer, "1");
     await expect(page.getByText("Simulated", { exact: true }).first()).toBeVisible();
-    // Project the simulated seat centre through the default stage camera.
-    const { width, height } = await stage
-      .locator("canvas")
-      .evaluate((c) => c.getBoundingClientRect().toJSON() as { width: number; height: number });
-    const camera = new T.PerspectiveCamera(44, width / height, 0.025, 150);
-    camera.position.set(6.1, 6.3, 8.2);
-    camera.lookAt(0, 0.9, 0);
-    camera.updateMatrixWorld();
-    const seat = new T.Vector3(1.55, 0.47, 0.51).project(camera);
-    const pick = () =>
-      stage
-        .locator("canvas")
-        .click({ position: { x: ((1 + seat.x) * width) / 2, y: ((1 - seat.y) * height) / 2 } });
+    // Framing depends on the scan. Project through the active camera, then make
+    // a real pointer pick through the canvas, including after the reload.
+    const pick = async () => {
+      const canvas = stage.locator("canvas");
+      const position = await canvas.evaluate(
+        (element, point) => {
+          const { sceneBench } = window as unknown as {
+            sceneBench: { project: (point: number[]) => [number, number, number] };
+          };
+          const [x, y] = sceneBench.project(point);
+          const { width, height } = element.getBoundingClientRect();
+          return { x: ((1 + x) * width) / 2, y: ((1 - y) * height) / 2 };
+        },
+        chair.parts[0]!.pose.slice(0, 3),
+      );
+      await test.step(`Pick chair at ${JSON.stringify(position)}`, () =>
+        canvas.click({ position }));
+    };
     await pick();
     const panel = page.getByRole("region", { name: "Object inspector" });
     await expect(panel).toContainText("chair");
