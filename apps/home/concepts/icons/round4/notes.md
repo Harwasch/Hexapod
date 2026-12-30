@@ -1,0 +1,8 @@
+- **01 One circle** — Earth and lunar ground share one circular outline across a tilted gap. Nearest echo is Pepsi’s divided disc.
+- **02 First light** — The lunar horizon hides the lower part of Earth and continues out of frame. Nearest echo is the NOAA emblem.
+- **03 Far shore** — A thick arc spans the frame below a single bright cloud cap. Nearest echo is the white sweep in the Pepsi globe.
+- **04 Night side** — A circular cut in the pale ground lets the dark sky complete Earth. Nearest echo is the Planet mark.
+- **05 Paper sky** — A rounded stencil cut and an uneven lunar ridge carry the scene in one ink. Nearest echo is the carved curl of the Firefox mark.
+- **06 Drift** — Two broad clouds trail over a blue globe above a steep lunar slope. Nearest echo is AT&T’s striped globe.
+- **07 Close pass** — Earth spills past two edges, leaving a strip of lunar light below. Nearest echo is the sweep of the Edge mark.
+- **08 Lookout** — A single arch rises from the Moon to frame the view home. Nearest echo is the Taco Bell arch.

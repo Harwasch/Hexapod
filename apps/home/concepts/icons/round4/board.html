@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Earthling</title>
+    <style>
+      @font-face {
+        font-family: "Instrument Sans";
+        src: url("../../../public/fonts/instrument-sans-v4-latin.woff2") format("woff2");
+        font-weight: 400 700;
+      }
+      body {
+        background: #0c0e10;
+        color: #f5f4f0;
+        margin: 0;
+        font:
+          17px/1.45 "Instrument Sans",
+          system-ui,
+          -apple-system,
+          sans-serif;
+      }
+      main {
+        width: max-content;
+        margin: auto;
+        display: grid;
+        grid-template-columns: repeat(4, 348px);
+      }
+      article {
+        position: relative;
+        padding-top: 32px;
+        height: 260px;
+        box-shadow: 1px 1px #292b2b;
+      }
+      b {
+        position: absolute;
+        top: 17px;
+        left: 20px;
+        color: #a7aca8;
+        font: 13px/1.2 monospace;
+      }
+      section,
+      nav,
+      .logo,
+      aside {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      section {
+        gap: 36px;
+      }
+      aside {
+        width: 78px;
+        gap: 24px;
+        flex-wrap: wrap;
+      }
+      header {
+        margin-top: 12px;
+      }
+      nav {
+        height: 68px;
+      }
+      .logo {
+        gap: 10px;
+        font-weight: 700;
+        font-size: 20px;
+        letter-spacing: -0.02em;
+        text-decoration: none;
+        min-height: 44px;
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <main></main>
+    <template>
+      <article>
+        <b></b>
+        <section>
+          <img width="160" height="160" alt="" />
+          <aside>
+            <img class="mono" width="72" height="72" alt="" />
+            <img width="32" height="32" alt="" />
+            <img width="16" height="16" alt="" />
+          </aside>
+        </section>
+        <header>
+          <nav>
+            <a class="logo"><img width="24" height="24" alt="" /><span>Earthling</span></a>
+          </nav>
+        </header>
+      </article>
+    </template>
+    <script>
+      const template = document.querySelector("template");
+      for (let n = 1; n <= 8; n++) {
+        const cell = template.content.cloneNode(true);
+        const number = String(n).padStart(2, "0");
+        cell.querySelector("b").textContent = number;
+        for (const image of cell.querySelectorAll("img")) {
+          image.src = number + (image.classList.contains("mono") ? "-mono.svg" : ".svg");
+        }
+        document.querySelector("main").append(cell);
+      }
+    </script>
+  </body>
+</html>
