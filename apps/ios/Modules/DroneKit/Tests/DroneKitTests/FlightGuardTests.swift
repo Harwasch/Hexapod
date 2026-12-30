@@ -425,3 +425,14 @@ struct Fixture {
   #expect(blocked.step(2.2, .landHere).action == .land)
   #expect(blocked.step(3.3).action != .forceLand)
 }
+
+@Test func airborneAttachmentCannotBeClearedByOneGroundSample() {
+  var f = Fixture()
+  f.telemetry.flight = .takingOff
+  #expect(f.step(0).action == .land)
+  f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, height: 0, velocity: .zero)
+  #expect(!f.step(0.05).landed)
+  f.telemetry.flight = .flying
+  f.telemetry.motorsOn = true
+  #expect(f.step(1.1).action == .land)
+}

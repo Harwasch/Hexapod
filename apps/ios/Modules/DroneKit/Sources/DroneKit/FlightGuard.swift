@@ -83,16 +83,20 @@ public struct FlightGuardCore: Sendable {
       && (lastMotion == nil || t.newer(than: lastMotion!) || t == lastMotion)
     if motion {
       lastMotion = t
-      if t.flight == .flying || t.flight == .landing { airborne = true }
+      if t.flight == .flying || t.flight == .landing || (start == nil && t.motorsOn == true) {
+        airborne = true
+      }
     }
     let ground = motion && t.flight == .grounded && t.motorsOn == false
       && abs(t.height ?? .infinity) <= 0.1 && (t.velocity?.length ?? .infinity) <= 0.1
     let confirmed = motion && touchdown.observe(t)
-    let down = ground && ((!airborne && start == nil)
-      || (confirmed && (airborne || time - (start ?? time) >= 8)))
+    let down = ground && ((!airborne && start == nil && !t.landingDemanded)
+      || (confirmed && (airborne || start == nil || time - (start ?? time) >= 8)))
     let flying = motion && t.flight == .flying && t.motorsOn == true
 
     if ground && start == nil {
+      unsafeSince = nil
+      reacquiring = nil
       if pose.usableLock, fresh(pose.time), fresh(pictureAt), pose.time <= pictureAt,
         let body = pose.body {
         if let old = lockSample, let previous = old.body,

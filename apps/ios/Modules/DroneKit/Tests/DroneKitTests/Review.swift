@@ -189,7 +189,7 @@ import Testing
 @Test func reviewLateStop() {
   var f = Fixture()
   f.prime(launch: false)
-  f.telemetry = Telemetry(receivedAt:0,flight:.grounded,motorsOn:false,batteryPercent:90,height:0,velocity:.zero)
+  f.telemetry = Telemetry(receivedAt:0,flight:.grounded,motorsOn:false,batteryPercent:90,height:0,velocity:.zero,attitude:.zero)
   #expect(f.step(0,.takeOff).action == .takeOff)
   #expect(f.step(0.05,.stop).action == .land)
   f.telemetry.flight = .flying
