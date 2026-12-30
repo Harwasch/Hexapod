@@ -43,6 +43,9 @@ jobs:
           set -euo pipefail
           curl -fsSL https://fly.io/install.sh | sh >/dev/null 2>&1
           export PATH="$HOME/.fly/bin:$PATH"
+          # The build worker's own start line; a build or a stop may have pushed it out.
+          timeout 60 flyctl logs --app twin-api --no-tail 2>/dev/null \
+            | grep -oE "[0-9]+ slots?\b" | tail -1 | sed 's/^/build worker: /' || true
           for app in hex-scene-services hex-scene-room; do
             echo "$app"
             timeout 60 flyctl machine list --app "$app" --json 2>/dev/null | python3 scripts/live_machine_events.py
