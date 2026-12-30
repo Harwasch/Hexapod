@@ -16,7 +16,7 @@
     ],
     targets: [
       .target(
-        name: "DroneSupport", dependencies: ["DroneKit", "Capture", "LiveSplat", "LiveLink"],
+        name: "DroneSupport", dependencies: ["DroneKit", "Capture", "LiveSplat", "LiveLink", "Upload"],
         path: "Drone", exclude: ["Fonts", "Apple"]),
       .testTarget(
         name: "DroneSupportTests", dependencies: ["DroneSupport", "DroneKit", "Capture", "LiveSplat"],
