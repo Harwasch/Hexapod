@@ -423,6 +423,26 @@ private extension SIMD4 where Scalar == Double {
   }
 }
 
+/// A protected descent may wait for an actor or a socket. Any replacement evidence revokes
+/// the authorization before submission. An already submitted datagram cannot be recalled.
+final class LandingPermit: @unchecked Sendable {
+  private let lock = NSLock()
+  private var valid = true
+  private let until = ProcessInfo.processInfo.systemUptime + 0.05
+  func revoke() { lock.withLock { valid = false } }
+  func use(_ enqueue: () throws -> Void) throws {
+    try lock.withLock {
+      guard valid, ProcessInfo.processInfo.systemUptime < until else { throw DroneFailure.timedOut }
+      valid = false
+      try enqueue()
+    }
+  }
+}
+
+protocol ProtectedDescent: Sendable {
+  func descend(confirm: Bool, permit: LandingPermit) async throws
+}
+
 /// Feed update from the mission, observe from the independent telemetry reader. Take-off starts
 /// the watchdog. Keep the connection alive until decision.landed. Use a new guard for a new sortie.
 public actor FlightGuard {
@@ -436,6 +456,7 @@ public actor FlightGuard {
   private var space: any FreeSpace = Closed()
   private var returnBudget = ReturnBudget.noKnownWayHome
   private var running = false
+  private var permit: LandingPermit?
   private var lastPitch: Double?
   public private(set) var decision: FlightGuardCore.Decision?
   public private(set) var failure: DroneFailure?
@@ -451,6 +472,7 @@ public actor FlightGuard {
   }
 
   public func observe(_ sample: Telemetry) {
+    permit?.revoke()
     let critical = sample.batteryCritical || telemetry.batteryCritical
     let demanded = telemetry.landingDemanded || sample.landingDemanded || sample.flight == .landing
       || sample.landingReason != nil
@@ -474,6 +496,7 @@ public actor FlightGuard {
   public func update(wish: FlightWish, pose: PoseEstimate, pictureAt: Double, space: any FreeSpace,
     returnSeconds: Double? = nil, returnBudget: ReturnBudget = .noKnownWayHome)
   {
+    permit?.revoke()
     // A queued mission update on resume must not erase a missed watchdog interval.
     if running && ProcessInfo.processInfo.systemUptime - appAt >= 3 && decision?.landing != true {
       (drone as? any MotionRevoking)?.revokeMotion()
@@ -531,6 +554,7 @@ public actor FlightGuard {
   }
 
   private func decide(_ command: FlightGuardCore.OperatorCommand) -> FlightGuardCore.Decision {
+    permit?.revoke()
     let value = core.step(now: ProcessInfo.processInfo.systemUptime, wish: wish, pose: pose,
       telemetry: telemetry, pictureAt: pictureAt, space: space, appAt: appAt, command: command,
       returnBudget: returnBudget)
@@ -558,9 +582,13 @@ public actor FlightGuard {
   private func apply(_ result: FlightGuardCore.Decision) async {
     if result.landed { running = false }
     if result.action == .land || result.action == .forceLand || result.action == .confirmLanding {
+      let authorization = LandingPermit()
+      permit = authorization
       Task {
         do {
-          if result.action == .confirmLanding { try await drone.confirmLanding() }
+          if result.action != .land, let adapter = drone as? any ProtectedDescent {
+            try await adapter.descend(confirm: result.action == .confirmLanding, permit: authorization)
+          } else if result.action == .confirmLanding { try await drone.confirmLanding() }
           else if result.action == .forceLand { try await drone.forceLand() }
           else {
             try await drone.land()
