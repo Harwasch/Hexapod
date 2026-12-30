@@ -1,10 +1,14 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Barrier
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine
+from httpx2 import Response
+from sqlalchemy import Engine, event, select, update
 from sqlalchemy.orm import Session
 
 from app.api.deps import _db
@@ -12,6 +16,8 @@ from app.config import Settings
 from app.main import create_app
 from app.models.account import (
     Account,
+    Membership,
+    OrganizationInvite,
     Person,
     PlaceShare,
 )
@@ -111,6 +117,162 @@ def test_identity_selection_and_deletion(api: TestClient, db: Session) -> None:
         ).status_code
         == 403
     )
+
+
+@pytest.fixture
+def sent(api: TestClient) -> list[str]:
+    delivered: list[str] = []
+
+    class Mail:
+        def send(self, email: str, secret: str) -> None:
+            assert email.endswith("@example.com")
+            delivered.append(secret)
+
+    api.app.state.invite_sender = Mail()  # type: ignore[attr-defined]
+    return delivered
+
+
+def issue(api: TestClient, h: Headers, name: str, role: str = "viewer") -> str:
+    r = api.post(V + "/invites", headers=h, json={"role": role, "email": name + "@example.com"})
+    assert r.status_code == 200, r.text
+    assert "token" not in r.text.lower()
+    return str(r.json()["id"])
+
+
+def accept(api: TestClient, h: Headers, secret: str) -> Response:
+    return api.post(V + "/invites/accept", headers=h, json={"token": secret})
+
+
+def test_invites(api: TestClient, sent: list[str], db: Session) -> None:
+    a = team(api, login(api, "a"))
+    b = login(api, "b")
+    i = issue(api, a, "B")
+    first = sent[-1]
+    row = db.get_one(OrganizationInvite, UUID(i))
+    assert row.token_hash != first and timedelta(days=6) < row.expires_at - utcnow() <= timedelta(
+        days=7
+    )
+    assert accept(api, a, first).status_code == 404
+    subject = str(uuid4())
+    for verified in (False, "false", 1):
+        assert accept(api, login(api, "b", verified, subject), first).status_code == 404
+    path = V + "/invites/" + i
+    assert api.post(path + "/resend", headers=b).status_code == 404
+    assert api.post(path + "/resend", headers=a).status_code == 200
+    assert accept(api, b, first).status_code == 404
+    assert api.delete(path, headers=a).status_code == 204
+    assert accept(api, b, sent[-1]).status_code == 404
+    i = issue(api, a, "b")
+    db.execute(
+        update(OrganizationInvite)
+        .where(OrganizationInvite.id == UUID(i))
+        .values(expires_at=utcnow())
+    )
+    db.commit()
+    assert accept(api, b, sent[-1]).status_code == 404
+    issue(api, a, "b")
+    assert accept(api, b, sent[-1]).json()["role"] == "viewer"
+    assert accept(api, b, sent[-1]).status_code == 404
+    assert api.get(V + "/memberships", headers=b).status_code == 403
+    assert api.post(V + "/places/pairing", headers=b, json={}).status_code == 403
+    assert api.post(V + "/organization/leave", headers=b).status_code == 204
+    assert (
+        api.get(V + "/me", headers=b | {"X-Organization": a["X-Organization"]}).status_code == 404
+    )
+
+
+def test_owner_and_admin(api: TestClient, sent: list[str]) -> None:
+    a = team(api, login(api, "a"))
+    b = login(api, "b")
+    owner = V + "/memberships/" + profile(api, a)["id"]
+    assert api.delete(owner, headers=a).status_code == 409
+    assert api.patch(owner, headers=a, json={"role": "viewer"}).status_code == 409
+    assert api.post(V + "/organization/leave", headers=a).status_code == 409
+    issue(api, a, "b", "admin")
+    assert accept(api, b, sent[-1]).is_success
+    assert api.get(V + "/activity", headers=b).status_code == 200
+    assert api.delete(owner, headers=b).status_code == 403
+    assert api.patch(owner, headers=b, json={"role": "admin"}).status_code == 403
+    assert (
+        api.patch(V + "/organization", headers=b, json={"linksAllowed": False}).status_code == 403
+    )
+    member = V + "/memberships/" + profile(api, b)["id"]
+    assert api.patch(member, headers=b, json={"role": "owner"}).status_code == 403
+    assert (
+        api.post(
+            V + "/invites", headers=b, json={"role": "owner", "email": "c@example.com"}
+        ).status_code
+        == 403
+    )
+    i = issue(api, a, "c", "owner")
+    assert api.post(V + f"/invites/{i}/resend", headers=b).status_code == 403
+    assert api.delete(V + f"/invites/{i}", headers=b).status_code == 403
+    assert api.patch(member, headers=a, json={"role": "editor"}).json()["role"] == "editor"
+    assert api.delete(member, headers=a).status_code == 204
+    assert (
+        api.get(V + "/scenes", headers=b | {"X-Organization": a["X-Organization"]}).status_code
+        == 404
+    )
+
+
+def parallel(
+    engine: Engine, left: Callable[[], Response], right: Callable[[], Response]
+) -> list[int]:
+    # Both requests must have checked out distinct Postgres connections before either locks the team.
+    barrier = Barrier(2)
+    seen = set()
+
+    def wait(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        if "FROM accounts" in statement and "FOR UPDATE" in statement and conn not in seen:
+            seen.add(conn)
+            barrier.wait(timeout=15)
+
+    event.listen(engine, "before_cursor_execute", wait)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = [pool.submit(fn) for fn in (left, right)]
+            codes = sorted(r.result().status_code for r in results)
+        assert len(seen) == 2
+        return codes
+    finally:
+        event.remove(engine, "before_cursor_execute", wait)
+
+
+def test_concurrent_owners_and_invites(
+    api: TestClient, engine: Engine, sent: list[str], db: Session
+) -> None:
+    a = team(api, login(api, "a"))
+    b = login(api, "b")
+    issue(api, a, "b", "owner")
+
+    def join() -> Response:
+        return accept(api, b, sent[-1])
+
+    assert parallel(engine, join, join) == [200, 404]
+    path = V + "/organization/leave"
+    assert parallel(
+        engine, lambda: api.post(path, headers=a), lambda: api.post(path, headers=b)
+    ) == [204, 409]
+    owners = db.scalars(
+        select(Membership).where(Membership.account_id == UUID(a["X-Organization"]))
+    ).all()
+    assert len(owners) == 1 and owners[0].role == "owner"
+
+
+def test_concurrent_accept_remove(api: TestClient, engine: Engine, sent: list[str]) -> None:
+    a = team(api, login(api, "a"))
+    b = login(api, "b")
+    issue(api, a, "b")
+    assert accept(api, b, sent[-1]).is_success
+    path = V + "/memberships/" + profile(api, b)["id"]
+    issue(api, a, "b", "editor")
+    codes = parallel(engine, lambda: accept(api, b, sent[-1]), lambda: api.delete(path, headers=a))
+    assert codes in ([204, 404], [204, 409])
+    assert (
+        api.get(V + "/scenes", headers=b | {"X-Organization": a["X-Organization"]}).status_code
+        == 404
+    )
+    assert accept(api, b, sent[-1]).status_code == 404
 
 
 def test_entitlements_and_suspension(api: TestClient, db: Session) -> None:

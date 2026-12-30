@@ -3,10 +3,12 @@
 import csv
 import io
 import json
+import secrets
 from collections.abc import Iterator
+from datetime import timedelta
 from uuid import UUID
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import AwareDatetime
 from sqlalchemy import Select, delete, select
@@ -23,8 +25,9 @@ from app.models.account import (
     Person,
     PlaceShare,
 )
+from app.models.base import utcnow
 from app.schemas import organizations as schema
-from app.services import audit, usage
+from app.services import audit, invite_mail, place_keys, usage
 from app.services import organizations as teams
 from app.services.entitlements import limits
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError
@@ -215,28 +218,106 @@ def leave(caller: SignedIn, db: DbSession) -> None:
 
 
 @router.get("/invites")
-def invites(caller: SignedIn) -> list[schema.OrganizationInviteRead]:
-    raise NotFoundError("organization", "")
+def invites(caller: SignedIn, db: DbSession) -> list[schema.OrganizationInviteRead]:
+    return [
+        schema.OrganizationInviteRead.model_validate(row)
+        for row in db.scalars(
+            select(OrganizationInvite).where(OrganizationInvite.account_id == caller.owner_id)
+        )
+    ]
+
+
+def send(request: Request, db: Session, row: OrganizationInvite) -> schema.OrganizationInviteRead:
+    sender: invite_mail.Sender | None = getattr(request.app.state, "invite_sender", None)
+    if sender is None:
+        if request.app.state.settings.is_production:
+            raise ConflictError("Invite delivery unavailable.")
+        sender = invite_mail.ConsoleSender()
+    secret = secrets.token_urlsafe(32)
+    row.token_hash = place_keys.digest(secret)
+    row.expires_at = utcnow() + timedelta(days=7)
+    db.flush()
+    audit.record(db, row.account_id, "invite.sent", row.id, role=row.role)
+    db.commit()
+    sender.send(row.email, secret)
+    return schema.OrganizationInviteRead.model_validate(row)
 
 
 @router.post("/invites")
-def invite(caller: SignedIn, value: schema.InvitationInput) -> schema.OrganizationInviteRead:
-    raise NotFoundError("organization", "")
+def invite(
+    caller: SignedIn, value: schema.InvitationInput, db: DbSession, request: Request
+) -> schema.OrganizationInviteRead:
+    org = lock_member(db, caller)
+    check_role(caller, value.role)
+    row = db.scalar(
+        select(OrganizationInvite).where(
+            OrganizationInvite.account_id == org.id, OrganizationInvite.email == value.email
+        )
+    )
+    if not row:
+        row = OrganizationInvite(account_id=org.id, email=value.email)
+        db.add(row)
+    else:
+        check_role(caller, row.role)
+    row.role = value.role
+    return send(request, db, row)
+
+
+def pending(db: Session, caller: SignedIn, invite_id: UUID) -> OrganizationInvite:
+    org = lock_member(db, caller)
+    row = db.get(OrganizationInvite, invite_id)
+    if not row or row.account_id != org.id:
+        raise NotFoundError("invitation", invite_id)
+    check_role(caller, row.role)
+    return row
 
 
 @router.post("/invites/{invite_id}/resend")
-def resend(caller: SignedIn, invite_id: UUID) -> schema.OrganizationInviteRead:
-    raise NotFoundError("organization", "")
+def resend(
+    caller: SignedIn, invite_id: UUID, db: DbSession, request: Request
+) -> schema.OrganizationInviteRead:
+    return send(request, db, pending(db, caller, invite_id))
 
 
 @router.delete("/invites/{invite_id}", status_code=204)
-def revoke_invite(caller: SignedIn, invite_id: UUID) -> None:
-    raise NotFoundError("organization", "")
+def revoke_invite(caller: SignedIn, invite_id: UUID, db: DbSession) -> None:
+    row = pending(db, caller, invite_id)
+    audit.record(db, row.account_id, "invite.revoked", row.id)
+    db.delete(row)
+    db.commit()
 
 
 @router.post("/invites/accept")
-def accept_invite(caller: SignedIn, value: schema.RedeemToken) -> schema.OrganizationRead:
-    raise NotFoundError("organization", "")
+def accept_invite(
+    caller: SignedIn, value: schema.RedeemToken, db: DbSession
+) -> schema.OrganizationRead:
+    match = OrganizationInvite.token_hash == place_keys.digest(value.token.get_secret_value())
+    org_id = db.scalar(select(OrganizationInvite.account_id).where(match))
+    if not org_id or not caller.email:
+        raise NotFoundError("invitation", "")
+    org = teams.locked(db, org_id)
+    row = db.scalar(
+        select(OrganizationInvite).where(
+            match,
+            OrganizationInvite.account_id == org_id,
+            OrganizationInvite.email == caller.email,
+            OrganizationInvite.expires_at > utcnow(),
+        )
+    )
+    if not row:
+        raise NotFoundError("invitation", "")
+    person = db.get_one(Person, caller.person_id, with_for_update=True)
+    if person.deleted_at or person.email != caller.email:
+        raise NotFoundError("invitation", "")
+    if db.get(Membership, (org.id, person.id)):
+        raise ConflictError("Already a member.")
+    db.add(Membership(account_id=org.id, person_id=person.id, role=row.role))
+    person.last_account_id = org.id
+    db.delete(row)
+    audit.record(db, org.id, "invite.accepted", row.id)
+    audit.record(db, org.id, "membership.joined", person.id, role=row.role)
+    db.commit()
+    return describe(org, row.role)
 
 
 @router.get("/places/{scene_id}/shares")
