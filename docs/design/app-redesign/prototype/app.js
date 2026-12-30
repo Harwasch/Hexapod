@@ -20,7 +20,10 @@ function groundGrain() {
   canvas.style.setProperty("--grain", "url(" + tile.toDataURL() + ")");
 }
 groundGrain();
-const camera = new T.PerspectiveCamera(34, 1, 0.025, 80);
+const perspective = new T.PerspectiveCamera(34, 1, 0.025, 80),
+  flat = new T.OrthographicCamera(-3.67, 3.67, 3.67, -3.67, 0.025, 80);
+flat.up.set(0, 0, 1);
+let camera = perspective;
 camera.up.set(0, 0, 1);
 const clamp = T.MathUtils.clamp;
 const focus = new T.Vector3(2.5, 2.3, 1);
@@ -280,6 +283,8 @@ async function loadModel(key) {
   const material = new T.ShaderMaterial({
     side: T.DoubleSide,
     uniforms: {
+      mixAmount: { value: 1 },
+      plain: { value: 0 },
       furnished: { value: key === "living-sim" ? 1 : 0 },
       rough: { value: scan ? 1 : 0 },
       sweep: coverage,
@@ -293,7 +298,7 @@ void main(){
 tint=pigment;point=position;st=uv;surface=wall;lift=chosen*.5;point.z+=lift*.14;
 gl_Position=projectionMatrix*modelViewMatrix*vec4(point,1.);
 }`,
-    fragmentShader: `varying float lift;uniform sampler2D picture;uniform float mini,rough,furnished;
+    fragmentShader: `varying float lift;uniform sampler2D picture;uniform float mini,rough,furnished,mixAmount,plain;
 ${reveal}varying vec3 tint;
 uniform vec2 cut;
 varying vec3 point; varying vec2 st; varying float surface;
@@ -341,7 +346,11 @@ color=(color-.36)*1.065+.376;
 if(h<=.001&&point.z<-.001)color=vec3(.21,.145,.10);
 
 color=exposed(color,point,mini);
-gl_FragColor=vec4(color+lift*.18,1.);
+if(plain>.5){
+ vec3 n=normalize(cross(dFdx(point),dFdy(point)));
+ color=vec3(.75,.76,.75)*(.47+.49*abs(dot(n,normalize(vec3(.45,-.32,1.)))));
+}
+gl_FragColor=vec4(color+lift*.18,mixAmount);
 }`,
   });
   const mesh = new T.Mesh(geo, material);
@@ -364,6 +373,8 @@ gl_FragColor=vec4(0.,0.,0.,.68*exp(-d*d*3.)+.24*exp(-d*d*16.));}`,
 );
 shadow.position.set(2.5, 2.3, -0.145);
 function pose(view, box, framing) {
+  const special = view === orbit && pro();
+  camera = special && options.flat ? flat : perspective;
   const target = framing?.center ?? focus;
   const { pitch, zoom } = view;
   const yaw = view.yaw + (framing?.turn ?? 0);
@@ -374,12 +385,13 @@ function pose(view, box, framing) {
     .add(target);
   camera.lookAt(target);
   camera.zoom = zoom * (framing?.zoom ?? 1);
-  camera.fov = 34;
+  camera.fov = special ? options.lens : 34;
+  if (camera === flat) camera.zoom *= 34 / options.lens;
   camera.setViewOffset(
     box.w,
     box.h,
-    box.w / 2 - box.x - (framing?.offset?.x ?? 0) * box.w,
-    box.h / 2 - box.y - (framing?.offset?.y ?? 0) * box.h,
+    box.w / 2 - box.x - (view.panX ?? 0) - (framing?.offset?.x ?? 0) * box.w,
+    box.h / 2 - box.y - (view.panY ?? 0) - (framing?.offset?.y ?? 0) * box.h,
     width,
     height,
   );
@@ -392,7 +404,9 @@ function stage() {
     return { w: s, h: s, x: width * 0.512, y: height * 0.43 };
   }
   const landscape = phone.matches && width > height;
-  const w = landscape ? width * 0.52 : phone.matches ? width : width - clamp(width * 0.2, 216, 290);
+  const w = phone.matches
+    ? width
+    : width - Math.max(expert && width < 1100 ? 280 : 0, clamp(width * 0.2, 216, 290));
   if (landscape) {
     if (!expanded) {
       const s = height * 0.8;
@@ -420,13 +434,17 @@ function renderRoom(model, view, box) {
   }
   renderer.render(model.userData.ground ?? shadow, camera);
   const cut = model.material.uniforms.cut.value;
-  const x = !walls || camera.position.x < 0 ? 0 : 4,
-    y = !walls || camera.position.y > 4.6 ? 0 : 4;
+  const special = view === orbit && pro();
+  if (special && options.grid) renderer.render(grid, camera);
+  const ceiling = special ? options.cut : 4;
+  const x = !walls || camera.position.x < 0 ? 0 : ceiling,
+    y = !walls || camera.position.y > 4.6 ? 0 : ceiling;
   const step = motion.matches ? 4 : Math.min(1, delta * 0.016);
   cut.x += clamp(x - cut.x, -step, step);
   cut.y += clamp(y - cut.y, -step, step);
   if (Math.abs(cut.x - x) + Math.abs(cut.y - y) > 0.001) invalidate();
-  renderer.render(model, camera);
+  if (special) layers(model);
+  else renderer.render(model, camera);
 }
 let room;
 let lastFrame = 0,
@@ -449,6 +467,7 @@ function draw(time) {
   if (capturing) drawScan(time);
   else if (simulation) drawSimulation(time);
   else drawPlace(time);
+  if (expert) annotations();
   if (peek && !feeds.length && $(".peek canvas")) {
     const target = $(".peek canvas"),
       box = stage(),
@@ -471,14 +490,17 @@ function draw(time) {
 }
 
 const fingers = new Map();
+let tapStart;
+canvas.oncontextmenu = (e) => e.preventDefault();
 function distance() {
   const [a, b] = fingers.values();
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 canvas.onpointerdown = (e) => {
+  tapStart = fingers.size ? null : e;
   canvas.setPointerCapture(e.pointerId);
   fingers.set(e.pointerId, e);
-  if (simMesh) {
+  if (simMesh && !(pro() && section === "Measure")) {
     if (fingers.size === 1) pickItem(e);
     else cancelDrag();
   }
@@ -491,6 +513,16 @@ canvas.onpointerup = canvas.onpointercancel = (e) => {
       finishDrag();
     }
   }
+  if (
+    pro() &&
+    room &&
+    tapStart &&
+    e.type === "pointerup" &&
+    Math.hypot(tapStart.x - e.x, tapStart.y - e.y) < 4
+  ) {
+    if (section === "Measure") measureAt(e);
+  }
+  tapStart = null;
   fingers.delete(e.pointerId);
 };
 canvas.onpointermove = (e) => {
@@ -508,8 +540,20 @@ canvas.onpointermove = (e) => {
   if (d) orbit.zoom = clamp((orbit.zoom * distance()) / d, 0.6, 2.7);
   else {
     moved();
-    orbit.yaw -= (e.x - last.x) * 0.008;
-    orbit.pitch = clamp(orbit.pitch + (e.y - last.y) * 0.006, 0.12, 1.48);
+    const dx = e.x - last.x,
+      dy = e.y - last.y;
+    if (e.shiftKey || e.buttons === 2) {
+      orbit.panX = (orbit.panX ?? 0) + dx;
+      orbit.panY = (orbit.panY ?? 0) + dy;
+    } else if (e.ctrlKey) orbit.zoom = clamp(orbit.zoom * Math.exp(-dy * 0.01), 0.6, 2.7);
+    else {
+      orbit.yaw -= dx * (pro() && options.blender ? 0.005 : 0.008);
+      orbit.pitch = clamp(
+        orbit.pitch + dy * (pro() && options.blender ? -0.005 : 0.006),
+        0.001,
+        Math.PI / 2,
+      );
+    }
   }
   invalidate();
 };
@@ -903,6 +947,7 @@ function cameraTiles() {
 <section class="feeds" aria-label="Cameras">${feeds.map((c, i) => `<button class="feed" data-act="view-${i}"><canvas width="400" height="240"></canvas><span>${tileDate()}${c.name}</span></button>`).join("")}${feeds.length < 4 ? button("add-camera", "Camera", "plus", "add") : ""}</section>`;
 }
 function interior(cam) {
+  camera = perspective;
   const { eye, target } = cam;
   camera.clearViewOffset();
   camera.aspect = 5 / 3;
@@ -998,7 +1043,7 @@ function leaders() {
   if (!svg) return;
   svg.toggleAttribute("hidden", !!flight);
   if (flight || !$(".feeds").offsetWidth) return;
-  const row = getComputedStyle($(".feeds")).flexDirection === "row";
+  const row = !pro() && getComputedStyle($(".feeds")).flexDirection === "row";
   const rail = $(".feeds").getBoundingClientRect();
   const { x: cx, y: cy, w } = stage();
   const radius = w * orbit.zoom;
@@ -1043,13 +1088,14 @@ function drawPlace() {
   paintTiles();
   const dest = activeCam >= 0 ? 1 : 0;
   flight += clamp(dest - flight, -delta / 360, delta / 360);
-  if (motion.matches || Math.abs(dest - flight) < 0.001) flight = dest;
+  if (motion.matches || expert || Math.abs(dest - flight) < 0.001) flight = dest;
   if (flight !== dest) invalidate();
   if (!flight) {
-    renderRoom(room, orbit, stage());
+    drawExpert();
     leaders();
     return;
   }
+  camera = perspective;
   const t = flight * flight * (3 - 2 * flight);
   const framing = room.userData.framing;
   pose(orbit, stage(), framing);
@@ -1457,6 +1503,7 @@ function updateTime() {
   renderAxis();
   document.body.style.setProperty("--edge", $(".dock").offsetHeight + "px");
   preview();
+  syncTime();
   if (swap || layoutChanged) invalidate();
 }
 function zoomAt(factor, x) {
@@ -1738,6 +1785,7 @@ ${cameraTiles()}${timeline()}`;
   for (const event of ["scroll", "pointerover", "pointerout", "focusin", "focusout"])
     $(".feeds").addEventListener(event, invalidate);
   wireTime();
+  panel();
   openCamera(activeCam);
 }
 function form(title, label, action, value = "") {
@@ -1775,6 +1823,7 @@ dialog.onsubmit = (e) => {
 };
 function act(a) {
   if (!a) return;
+  control(a);
   if (a === "scan") {
     if (phone.matches) startScan();
     else qrSheet();
@@ -1861,12 +1910,36 @@ document.addEventListener("click", (e) => {
   if (el) act(el.dataset.act);
 });
 document.addEventListener("pointerdown", (e) => {
-  if (expanded && !e.target.closest(".dock,dialog,aside,.expert")) {
+  if (expanded && !e.target.closest(".dock,dialog,aside,.expert,.overlay")) {
     expanded = false;
     updateTime();
   }
 });
 document.addEventListener("keydown", (e) => {
+  if (
+    !dialog.open &&
+    !gallery &&
+    !capturing &&
+    $(".track") &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey &&
+    !e.target.matches("input,select,textarea")
+  ) {
+    const k = e.key.toUpperCase();
+    if (k === "E" && activeCam < 0) {
+      e.preventDefault();
+      toggleExpert(!expert);
+      return;
+    }
+    if (pro()) {
+      const name = groupsOfTools().find((n) => hotkey[n] === k);
+      if (name) {
+        activate(name);
+        return;
+      }
+    }
+  }
   if (e.key === "Escape" && !dialog.open) {
     if (simulation && selected) cancelDrag();
     else if (simulation) {
@@ -2017,6 +2090,8 @@ async function enterPlace(i) {
   const mesh = await getModel(p.model);
   if (!gallery) return;
   current = p;
+  options = prefs();
+  section = "View";
   camerasShown = true;
   scrollTop = $(".collection").scrollTop;
   const from = cardPose(i);
@@ -2057,6 +2132,12 @@ function route() {
   recording = 0;
   clearInterval(buildTimer);
   const name = location.hash.slice(1) || "places";
+  expert =
+    ["expert", "expert-simulate", "compare", "measure"].includes(name) ||
+    localStorage.getItem("expert") === "on";
+  options = prefs();
+  section = name === "measure" ? "Measure" : name === "compare" ? "Time" : "View";
+  options.compare = name === "compare";
   dialog.close();
   transition = null;
   document.body.className = "";
@@ -2082,7 +2163,7 @@ function route() {
     return;
   }
   place();
-  if (name === "simulate") simulate();
+  if (name === "simulate" || name === "expert-simulate") simulate();
   if (name === "menu") placeMenu();
   if (name === "qr") qrSheet();
 }
@@ -2358,7 +2439,9 @@ async function simulate() {
   if (key === "living-sim") mesh.userData.rug ??= scannedRug(await getModel("living-now"));
   if (request !== simRequest || gallery || capturing) return;
   if (mesh && room) dissolve();
-  setHash("simulate");
+  setHash(expert ? "expert-simulate" : "simulate");
+  section = "Simulate";
+  options.compare = false;
   scrub = 1;
   expanded = false;
   resetRange();
@@ -2374,6 +2457,7 @@ async function simulate() {
     `<div class="sim-actions glass" ${usable ? "hidden" : ""}>${usable ? button("undo", "Undo", "undo") + button("save", "Save", "", "primary") : button("build-model", "Build model", "", "primary")}</div>`,
   );
   if (!usable) {
+    panel();
     focusForKeys("[data-act=build-model]");
     document.body.classList.add("no-model");
     invalidate();
@@ -2389,6 +2473,8 @@ async function simulate() {
   const attr = mesh.geometry.attributes.position;
   mesh.userData.original ??= attr.array.slice();
   attr.array.set(current.saved ?? mesh.userData.original);
+  turns = { ...current.turns };
+  panel();
   attr.needsUpdate = true;
 
   invalidate();
@@ -2406,6 +2492,8 @@ function restorePlace() {
   document.body.className = camerasShown ? "" : "no-feeds";
   $(".sim-actions")?.remove();
   $(".sim-label")?.remove();
+  section = "View";
+  panel();
   setHash("place");
   invalidate();
 }
@@ -2421,12 +2509,20 @@ function drawSimulation(time) {
   renderRoom(simMesh || room, orbit, simBox);
   if (!simMesh) return;
   if (simMesh.userData.rug) renderer.render(simMesh.userData.rug, camera);
-  const t = motion.matches ? 0 : time * 0.00057;
+  if (pro() && options.running) options.run = (options.run + delta * 0.001 * options.speed) % 3600;
+  syncNumber("run", options.run);
+  const t = pro() ? options.run * 0.57 : motion.matches ? 0 : time * 0.00057;
   robot.position.set(2.78 + 1.22 * Math.sin(t), 0.72 + 0.28 * Math.cos(t), 0.014);
   robot.rotation.z = Math.atan2(-0.28 * Math.sin(t), 1.22 * Math.cos(t));
-  renderer.render(robot, camera);
+  robot.scale.set(
+    pro() && options.robot === 1 ? 1.55 : 1,
+    1,
+    pro() && options.robot === 1 ? 1.7 : 1,
+  );
+  if (!pro() || options.robot !== 2) renderer.render(robot, camera);
+  if (pro()) drawBoxes();
   if (selected) renderer.render(selection, camera);
-  if (!motion.matches) invalidate();
+  if (pro() ? options.running : !motion.matches) invalidate();
 }
 const ray = new T.Raycaster();
 const floor = new T.Plane(new T.Vector3(0, 0, 1), 0);
@@ -2487,6 +2583,10 @@ function pickItem(e) {
 }
 function selectGroup(name) {
   selected = objectGroup(name);
+  if (pro()) {
+    section = "Simulate";
+    panel();
+  }
   const size = selected.box.getSize(new T.Vector3());
   selection.scale.set(size.x * 0.61 + 0.1, size.y * 0.61 + 0.1, 1);
   selection.position.set(selected.center.x, selected.center.y, 0.025);
@@ -2601,18 +2701,24 @@ function finishDrag() {
     highlight();
   }
   drag = null;
+  if (pro()) panel();
 }
 function undoMove() {
   if (!edits.length) return;
   const attr = simMesh.geometry.attributes.position;
-  attr.array.set(edits.pop());
+  const edit = edits.pop();
+  attr.array.set(edit.before ?? edit);
+  if (edit.turns) turns = edit.turns;
+  simMesh.geometry.computeBoundingSphere();
   attr.needsUpdate = true;
   $(".sim-actions").hidden = !edits.length;
   if (!edits.length) focusForKeys("#world");
   selected = null;
   highlight();
+  if (pro()) panel();
 }
 function saveSim() {
+  current.turns = { ...turns };
   current.saved = simMesh.geometry.attributes.position.array.slice();
   selected = null;
   highlight();
@@ -2740,7 +2846,8 @@ function row(action, label, symbol = "", value) {
 function placeMenu() {
   sheet(
     escapeText(current.name),
-    row("improve", "Improve", "improve") +
+    row("expert", "Expert", "", expert) +
+      row("improve", "Improve", "improve") +
       row("share", "Share", "share") +
       "<hr>" +
       row("walls", "Walls", "walls", walls) +
@@ -2967,6 +3074,614 @@ function emptyState() {
  <path d="M57 132 195 191 343 132" stroke="#f5f4f0" stroke-width="2"/>
  </svg>${scanButton()}</div>`;
 }
+// Expert shares the orbit, clock and model cache with the simple view.
+const prefs = () => ({
+  real: true,
+  mesh: false,
+  model: false,
+  realMix: 100,
+  meshMix: 70,
+  modelMix: 100,
+  wire: false,
+  cut: 3,
+  lens: 34,
+  flat: false,
+  grid: false,
+  scale: true,
+  blender: false,
+  compare: false,
+  left: 0,
+  right: 2,
+  split: 50,
+  measure: "Distance",
+  points: [],
+  run: 0,
+  running: !motion.matches,
+  speed: 1,
+  robot: 0,
+  boxes: false,
+});
+let options = prefs(),
+  expert = localStorage.getItem("expert") === "on",
+  section = "View";
+const pro = () =>
+  expert &&
+  !gallery &&
+  !capturing &&
+  !document.body.classList.contains("building") &&
+  activeCam < 0;
+const hasModel = () => ["living", "factory"].includes(current.id);
+const groupsOfTools = () =>
+  simulation ? ["Simulate", "View", "Measure"] : ["View", "Measure", "Time", "Events"];
+const hotkey = { View: "V", Measure: "M", Time: "T", Events: "N", Simulate: "S" };
+const knobs = new Map();
+function line(name, content) {
+  return `<div class="param"><span>${name}</span><div>${content}</div></div>`;
+}
+function knob(id, label, value, min, max, step, unit, reset, apply) {
+  const decimals = String(step).split(".")[1]?.length ?? 0;
+  const fmt = (n) => Number(n).toFixed(decimals);
+  knobs.set(id, { min, max, step, reset, apply, fmt });
+  return `<label class="number"><input aria-label="${label}" data-number="${id}" type="number" inputmode="decimal" step="${step}" min="${min}" max="${max}" value="${fmt(value)}"><span>${unit}</span></label>`;
+}
+function optionNumber(key, label, min, max, step, unit) {
+  return knob(key, label, options[key], min, max, step, unit, prefs()[key], (v) => {
+    options[key] = v;
+  });
+}
+function choose(key, label, items, index) {
+  return `<select data-choice="${key}" aria-label="${label}">${items.map((item, i) => `<option value="${i}" ${index === i ? "selected" : ""}>${escapeText(item)}</option>`).join("")}</select>`;
+}
+function toggle(key, label) {
+  return `<button data-act="option-${key}" aria-label="${label}" role="switch" aria-checked="${options[key]}"><i></i></button>`;
+}
+function choices(names, action, on) {
+  return names
+    .map(
+      (name, i) => `<button data-act="${action}-${i}" aria-pressed="${on === i}">${name}</button>`,
+    )
+    .join("");
+}
+function viewTool() {
+  return (
+    (simulation
+      ? ""
+      : (hasModel() ? ["real", "mesh", "model"] : ["real", "mesh"])
+          .map((key) => {
+            const name = key[0].toUpperCase() + key.slice(1);
+            return line(
+              name,
+              toggle(key, name) + optionNumber(key + "Mix", name + " opacity", 0, 100, 1, "%"),
+            );
+          })
+          .join("")) +
+    line("Wireframe", toggle("wire", "Wireframe")) +
+    line("Walls", optionNumber("cut", "Wall height", 0, 3, 0.01, "m")) +
+    line("Lens", optionNumber("lens", "View lens", 20, 84, 1, "°")) +
+    line("Projection", choices(["Perspective", "Flat"], "projection", +options.flat)) +
+    line("View", choices(["Top", "Front", "Side"], "axis", -1)) +
+    (matchMedia("(pointer:coarse)").matches
+      ? ""
+      : line("Mouse", choices(["Map", "Blender"], "nav", +options.blender))) +
+    line("Grid", toggle("grid", "Grid")) +
+    line("Scale", toggle("scale", "Scale"))
+  );
+}
+const modes = ["Distance", "Height", "Area"];
+function measureTool() {
+  return (
+    line("", choices(modes, "measure", modes.indexOf(options.measure))) +
+    line(
+      "Points",
+      `<output id="count">${options.points.length}</output>` +
+        button("remove-point", "Undo") +
+        button("clear-points", "Clear"),
+    ) +
+    line(options.measure, `<output id="result">—</output>`)
+  );
+}
+function dateInput(t) {
+  return new Date(t * 1000).toISOString().slice(0, 10);
+}
+function timeTool() {
+  const dates = scanDates();
+  const t = cursor();
+  return (
+    line(
+      "Date",
+      `<input aria-label="Date" type="date" id="calendar" value="${dateInput(t)}" min="${dateInput(start)}" max="${dateInput(endTime())}">`,
+    ) +
+    line(
+      "Time",
+      [3600, 60, 1]
+        .map((u, i) =>
+          knob(
+            "time" + i,
+            ["Hours", "Minutes", "Seconds"][i],
+            Math.floor(t / u) % (i ? 60 : 24),
+            0,
+            i ? 59 : 23,
+            1,
+            ["h", "m", "s"][i],
+            0,
+            (v) => {
+              pause();
+              seek(cursor() + (v - (Math.floor(cursor() / u) % (i ? 60 : 24))) * u);
+            },
+          ),
+        )
+        .join(""),
+    ) +
+    line(
+      "Speed",
+      knob("rate", "Speed", rate, 1, 16, 1, "×", 1, (v) => {
+        const resume = playing;
+        pause();
+        rate = v;
+        if (resume) play();
+      }),
+    ) +
+    line("Step", button("earlier", "−1 s") + button("later", "+1 s")) +
+    line("Event", button("previous", "Previous") + button("next", "Next")) +
+    (hasModel()
+      ? line("Compare", toggle("compare", "Compare")) +
+        (options.compare
+          ? line("Left", choose("left", "Left date", dates, options.left)) +
+            line("Right", choose("right", "Right date", dates, options.right)) +
+            line("Split", optionNumber("split", "Split", 0, 100, 1, "%"))
+          : "")
+      : "")
+  );
+}
+function eventTool() {
+  return (
+    line("Kind", choose("kind", "Kind", ["All", ...kinds.slice(0, 5), alertText], kindFilter + 1)) +
+    line("Camera", choose("cam", "Camera", ["All", ...feeds.map((f) => f.name)], camFilter + 1)) +
+    `<div class="event-list">${
+      marks()
+        .map(
+          (m) =>
+            `<button data-act="event-${m.t}"><span>${dateAt(m.t)}</span><span>${m.kind === 5 ? escapeText(alertText) : kinds[m.kind]}</span>${clockAt(m.t)}</button>`,
+        )
+        .join("") || "No events"
+    }</div>` +
+    button("alerts", "Tell me when…")
+  );
+}
+function activate(name) {
+  section = name;
+  if (!simulation && name !== "Time") options.compare = false;
+  panel();
+  const el = $(".fold[aria-expanded=true]");
+  if (el) {
+    el.closest(".group").scrollIntoView({ block: "nearest" });
+    if (keyboard) el.focus({ preventScroll: true });
+  }
+}
+function panel() {
+  const old = $(".expert"),
+    tiles = $(".feeds");
+  if (!tiles) return;
+  const scroll = old?.scrollTop || 0;
+  const focused = old?.contains(document.activeElement) ? document.activeElement.dataset : null;
+  main.append(tiles);
+  old?.remove();
+  $(".overlay")?.remove();
+  document.body.classList.toggle("advanced", expert);
+  invalidate();
+  if (!expert) return;
+  knobs.clear();
+  const tools = {
+    View: viewTool,
+    Measure: measureTool,
+    Time: timeTool,
+    Events: eventTool,
+    Simulate: simTool,
+  };
+  const folds = groupsOfTools()
+    .map((name) => {
+      const open = section === name;
+      return `<section class="group"><button class="fold" data-act="fold-${name}" aria-expanded="${open}">${icon("down")}${name}<kbd>${hotkey[name]}</kbd></button>${open ? `<div class="tool">${tools[name]()}</div>` : ""}</section>`;
+    })
+    .join("");
+  main.insertAdjacentHTML(
+    "beforeend",
+    `<div class="overlay"><svg id="annotations"></svg><div class="scale"></div><input type="range" id="split" min="0" max="100" value="${options.split}" aria-label="Compare split" hidden></div>
+ <section class="expert" aria-label="Expert"><header><strong>Expert</strong><kbd>E</kbd>${button("expert-close", "", "close", "round")}</header>
+ <div class="camline"></div>${folds}</section>`,
+  );
+  $(".camline").append(tiles);
+  const el = $(".expert");
+  el.scrollTop = scroll;
+  el.onscroll = invalidate;
+  if (focused) {
+    const id = focused.act ? "act" : focused.choice ? "choice" : focused.number ? "number" : null;
+    if (id)
+      el.querySelector("[data-" + id + "='" + focused[id] + "']")?.focus({ preventScroll: true });
+  }
+  $("#split").oninput = (e) => {
+    options.split = Number(e.target.value);
+    syncNumber("split", options.split);
+    invalidate();
+  };
+  el.onchange = (e) => {
+    const key = e.target.dataset.choice,
+      n = Number(e.target.value);
+    if (e.target.id === "calendar" && e.target.value) {
+      pause();
+      seek(Date.parse(e.target.value + "T00:00:00Z") / 1000 + (cursor() % day));
+      return;
+    }
+    if (!key) return;
+    if (key === "kind") kindFilter = n - 1;
+    else if (key === "cam") camFilter = n - 1;
+    else if (key === "object") {
+      if (n) selectGroup(objectNames()[n - 1]);
+      else {
+        cancelDrag();
+        panel();
+      }
+      return;
+    } else options[key] = n;
+    if (key === "left" && options.right === n) options.right = (n + 1) % 3;
+    if (key === "right" && options.left === n) options.left = (n + 2) % 3;
+    updateTime();
+    panel();
+  };
+  el.querySelectorAll("[data-number]").forEach(bindNumber);
+}
+function syncNumber(id, value) {
+  const el = $('[data-number="' + id + '"]');
+  if (el && el !== document.activeElement) el.value = knobs.get(id).fmt(value);
+}
+function syncTime() {
+  if (!$("#calendar")) return;
+  if ($("#calendar") !== document.activeElement) $("#calendar").value = dateInput(cursor());
+  [hour, 60, 1].forEach((u, i) => syncNumber("time" + i, Math.floor(cursor() / u) % (i ? 60 : 24)));
+}
+let gesture = 0;
+function bindNumber(input) {
+  input.onfocus = () => gesture++;
+  const key = input.dataset.number,
+    { min, max, step, reset, apply, fmt } = knobs.get(key);
+  let origin,
+    value,
+    initial = input.value;
+  function write(n, typed = false) {
+    if (!Number.isFinite(n)) return;
+    n = clamp(n, min, max);
+    if (!typed) input.value = fmt(n);
+    apply(n);
+    invalidate();
+  }
+  input.oninput = () => {
+    if (input.validity.valid) write(input.valueAsNumber, true);
+  };
+  input.onchange = input.onblur = () => {
+    if (input.value !== initial) write(input.value === "" ? Number(initial) : input.valueAsNumber);
+    initial = input.value;
+  };
+  input.ondblclick = () => write(reset);
+  input.onpointerdown = (e) => {
+    gesture++;
+    origin = e.clientX;
+    value = Number(input.value);
+    input.setPointerCapture(e.pointerId);
+  };
+  input.onpointermove = (e) => {
+    if (!input.hasPointerCapture(e.pointerId) || Math.abs(e.clientX - origin) < 3) return;
+    write(value + Math.round((e.clientX - origin) / (e.shiftKey ? 8 : 2)) * step);
+  };
+}
+function toggleExpert(value) {
+  expert = value;
+  localStorage.setItem("expert", value ? "on" : "off");
+  if (dialog.open) dialog.close();
+  if (simulation) section = "Simulate";
+  panel();
+  if (!value && ["#expert", "#measure", "#compare", "#expert-simulate"].includes(location.hash))
+    setHash(simulation ? "simulate" : "place");
+  focusForKeys(value ? ".fold" : "[data-act=more]");
+}
+function control(a) {
+  if (a === "expert" || a === "expert-close") {
+    toggleExpert(!expert);
+    return;
+  }
+  if (a.startsWith("fold-")) {
+    const name = a.slice(5);
+    activate(section === name ? "" : name);
+    return;
+  }
+  if (!pro()) return;
+  if (a.startsWith("option-")) {
+    const key = a.slice(7);
+    options[key] = !options[key];
+    panel();
+  }
+  const n = +a.split("-")[1];
+  if (a.startsWith("projection-") || a.startsWith("nav-")) {
+    options[a.startsWith("nav-") ? "blender" : "flat"] = !!n;
+    panel();
+  }
+  if (a.startsWith("axis-")) {
+    orbit = { ...natural, yaw: [0, 0, Math.PI / 2][n], pitch: [Math.PI / 2, 0.001, 0.001][n] };
+    moved();
+    invalidate();
+  }
+  if (a.startsWith("measure-")) {
+    options.measure = modes[n];
+    options.points = [];
+    panel();
+  }
+  if (a === "clear-points") options.points = [];
+  if (a === "remove-point") options.points.pop();
+  if (a.startsWith("event-")) {
+    pause();
+    range(6 * hour, n - 3 * hour);
+    expanded = true;
+    seek(n);
+  }
+  if (["previous", "next", "earlier", "later"].includes(a))
+    stepTime(["previous", "earlier"].includes(a) ? -1 : 1, ["earlier", "later"].includes(a));
+  if (a === "run") {
+    options.running = !options.running;
+    panel();
+  }
+  if (a === "run-step") {
+    options.running = false;
+    options.run += 0.1;
+    panel();
+  }
+  invalidate();
+}
+
+function layers(model) {
+  const m = model.material,
+    u = m.uniforms;
+  function paint(obj, alpha, plain = false) {
+    if (!obj || !alpha) return;
+    const mat = obj.material;
+    mat.uniforms.mixAmount.value = alpha / 100;
+    mat.uniforms.plain.value = plain ? 1 : 0;
+    mat.transparent = alpha < 100;
+    mat.wireframe = options.wire;
+    renderer.render(obj, camera);
+    mat.transparent = false;
+    mat.wireframe = false;
+    mat.uniforms.mixAmount.value = 1;
+    mat.uniforms.plain.value = 0;
+  }
+  if (simulation) {
+    paint(model, 100);
+    return;
+  }
+  if (options.real) paint(model, options.realMix);
+  if (options.mesh) paint(model, options.meshMix, true);
+  if (options.model && hasModel()) {
+    const key = current.id + "-sim";
+    const copy = models.get(key);
+    if (!copy) getModel(key);
+    else {
+      copy.material.uniforms.cut.value.copy(u.cut.value);
+      paint(copy, options.modelMix);
+    }
+  }
+}
+const grid = new T.GridHelper(10, 20, 0xa9afad, 0x797d7d);
+grid.rotation.x = Math.PI / 2;
+grid.position.set(2.5, 2.5, 0.018);
+grid.material.transparent = true;
+grid.material.opacity = 0.42;
+const comparing = () => pro() && !simulation && options.compare && hasModel();
+function drawExpert() {
+  if (!comparing()) {
+    renderRoom(room, orbit, stage());
+    return;
+  }
+  const a = models.get(datedKey(options.left)),
+    b = models.get(datedKey(options.right));
+  if (!a || !b) {
+    getModel(datedKey(options.left));
+    getModel(datedKey(options.right));
+    renderRoom(room, orbit, stage());
+    return;
+  }
+  const box = stage(),
+    x = splitPosition();
+  renderer.setScissorTest(true);
+  renderer.setScissor(0, 0, x, height);
+  renderRoom(a, orbit, box);
+  renderer.setScissor(x, 0, width - x, height);
+  renderRoom(b, orbit, box);
+  renderer.setScissorTest(false);
+}
+const viewWidth = () => (phone.matches ? width : width - ($(".expert")?.offsetWidth || 0));
+const splitPosition = () => Math.round((viewWidth() * options.split) / 100);
+function project(v) {
+  const p = v.clone().project(camera);
+  return [((1 + p.x) * width) / 2, ((1 - p.y) * height) / 2];
+}
+function measureAt(e) {
+  const onFloor = floorAt(e);
+  const model = simMesh || room,
+    cut = model.material.uniforms.cut?.value;
+  const hit = ray
+    .intersectObject(model)
+    .find(({ point: p }) => !cut || !((p.x < 0.31 && p.z > cut.x) || (p.y > 4.42 && p.z > cut.y)));
+  const point = options.measure === "Area" ? onFloor : (hit?.point ?? onFloor);
+  if (!point) return;
+  if (options.measure !== "Area" && options.points.length === 2) options.points = [];
+  options.points.push(point.clone());
+  invalidate();
+}
+function annotations() {
+  const svg = $("#annotations");
+  if (!svg || !pro()) return;
+  const o = options,
+    box = stage(),
+    scale = $(".scale");
+  scale.hidden = !o.scale;
+  if (o.scale) {
+    const ref = room.userData.framing?.center ?? focus;
+    const a = project(ref),
+      b = project(ref.clone().add(new T.Vector3(1, 0, 0).applyQuaternion(camera.quaternion)));
+    const pixels = Math.hypot(a[0] - b[0], a[1] - b[1]);
+    const metres = [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10].find((s) => pixels * s >= 46) ?? 1;
+    scale.textContent = metres + " m";
+    scale.style.width = pixels * metres + "px";
+  }
+  const split = $("#split");
+  split.hidden = !comparing();
+  let html = "";
+  if (!split.hidden) {
+    split.value = o.split;
+    split.style.width = viewWidth() + "px";
+    const x = splitPosition();
+    html = `<path d="M${x} 0V${height}"/>`;
+    for (const [dir, i] of [
+      [-1, o.left],
+      [1, o.right],
+    ])
+      html += `<text x="${clamp(x + dir * 48, 40, viewWidth() - 40)}" y="${Math.max(94, box.y - box.h * 0.4)}">${scanDates()[i]}</text>`;
+  }
+  if (section === "Measure") {
+    const pts = o.points,
+      P = pts.map(project),
+      area = o.measure === "Area";
+    let result = "";
+    if (area && pts.length >= 3) {
+      const sum = pts.reduce((v, a, i) => {
+        const b = pts[(i + 1) % pts.length];
+        return v + a.x * b.y - b.x * a.y;
+      }, 0);
+      result = (Math.abs(sum) / 2).toFixed(2) + " m²";
+    } else if (!area && pts.length === 2) {
+      const [a, b] = pts;
+      result = (o.measure === "Height" ? Math.abs(a.z - b.z) : a.distanceTo(b)).toFixed(2) + " m";
+      if (o.measure === "Height") P.splice(1, 0, project(new T.Vector3(a.x, a.y, b.z)));
+    }
+    if (P.length) {
+      html += `<polyline points="${P.join(" ")}" />`;
+      if (area && P.length >= 3) html += `<polygon points="${P.join(" ")}"/>`;
+      for (const [x, y] of P) html += `<circle cx="${x}" cy="${y}" r="4"/>`;
+      const mid = P.reduce((a, p) => [a[0] + p[0] / P.length, a[1] + p[1] / P.length], [0, 0]);
+      if (result) html += `<text x="${mid[0]}" y="${mid[1] - 12}">${result}</text>`;
+    }
+    if ($("#result")) {
+      $("#result").textContent = result || "—";
+      $("#count").textContent = pts.length;
+    }
+  }
+  if (svg.innerHTML !== html) svg.innerHTML = html;
+}
+function objectNames() {
+  return [
+    ...new Set(
+      simMesh.userData.parts
+        .filter(
+          (p) => p.count && !["floor", "rug", "shell", "pane", "art", "door"].includes(p.name),
+        )
+        .map((p) => groups[p.name] || p.name),
+    ),
+  ];
+}
+let turns = {};
+function editObject(id, value) {
+  if (!selected) return;
+  const { indices, center, box, name } = selected;
+  const attr = simMesh.geometry.attributes.position;
+  const size = box.getSize(new T.Vector3());
+  const angle = ((value - (turns[name] ?? 0)) * Math.PI) / 180;
+  const axis = id.at(-1),
+    ratio = value / Math.max(0.00001, size[axis]);
+  const before = attr.array.slice();
+  const v = new T.Vector3();
+  for (const i of indices) {
+    v.fromBufferAttribute(attr, i).sub(center);
+    if (id === "turn") v.applyAxisAngle(camera.up, angle);
+    else if (id.startsWith("size")) v[axis] *= ratio;
+    else v[axis] += value - center[axis];
+    v.add(center);
+    attr.setXYZ(i, v.x, v.y, v.z);
+  }
+  if (!attr.array.some((v, i) => v !== before[i])) return;
+  if (edits.at(-1)?.gesture !== gesture) edits.push({ before, turns: { ...turns }, name, gesture });
+  if (edits.length > 24) edits.shift();
+  if (id === "turn") turns[name] = value;
+  attr.needsUpdate = true;
+  simMesh.geometry.computeBoundingSphere();
+  $(".sim-actions").hidden = false;
+  selected = objectGroup(name);
+  const dimensions = selected.box.getSize(new T.Vector3());
+  for (const a of ["x", "y", "z"]) {
+    syncNumber("size" + a, dimensions[a]);
+    syncNumber("pos" + a, selected.center[a]);
+  }
+  selection.scale.set(dimensions.x * 0.61 + 0.1, dimensions.y * 0.61 + 0.1, 1);
+  selection.position.set(selected.center.x, selected.center.y, 0.025);
+  invalidate();
+}
+function simTool() {
+  if (!simMesh) return button("build-model", "Build model");
+  const names = objectNames(),
+    o = options;
+  let html = line(
+    "Object",
+    choose("object", "Object", ["Select", ...names], names.indexOf(selected?.name) + 1),
+  );
+  if (selected) {
+    const size = selected.box.getSize(new T.Vector3());
+    for (const a of ["x", "y", "z"]) {
+      const name = a.toUpperCase();
+      html += line(
+        "Size " + name,
+        knob("size" + a, "Size " + name, size[a], 0.01, 8, 0.01, "m", size[a], (v) =>
+          editObject("size" + a, v),
+        ),
+      );
+      html += line(
+        "Position " + name,
+        knob(
+          "pos" + a,
+          "Position " + name,
+          selected.center[a],
+          0,
+          6,
+          0.01,
+          "m",
+          selected.center[a],
+          (v) => editObject("pos" + a, v),
+        ),
+      );
+    }
+    html += line(
+      "Turn",
+      knob("turn", "Turn", turns[selected.name] ?? 0, -360, 360, 1, "°", 0, (v) =>
+        editObject("turn", v),
+      ),
+    );
+  }
+  return (
+    html +
+    line("Robot", choose("robot", "Robot", ["Vacuum", "Rover", "Off"], o.robot)) +
+    line("Speed", optionNumber("speed", "Robot speed", 0.1, 16, 0.1, "×")) +
+    line("Run time", optionNumber("run", "Run time", 0, 3600, 0.1, "s")) +
+    line("Collision shapes", toggle("boxes", "Collision shapes")) +
+    line("Run", button("run", o.running ? "Pause" : "Play") + button("run-step", "Step"))
+  );
+}
+const collisions = new T.Group();
+function drawBoxes() {
+  if (!options.boxes) return;
+  const names = objectNames();
+  while (collisions.children.length < names.length)
+    collisions.add(new T.Box3Helper(new T.Box3(), 0xffffff));
+  names.forEach((name, i) => collisions.children[i].box.copy(objectGroup(name).box));
+  collisions.children.forEach((child, i) => (child.visible = i < names.length));
+  renderer.render(collisions, camera);
+}
+
 window.onhashchange = route;
 route();
 // Project only retained triangles for the starting frame. Freeze that fit for
