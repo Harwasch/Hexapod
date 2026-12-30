@@ -90,7 +90,9 @@
         }
       case .stop where finished(1.4), .low where finished(1.8), .lost where finished(2.1):
         sample(.landing, battery: flow.telemetry?.batteryPercent ?? 84)
-      case .land where finished(2.1): sample(.grounded)
+      case .land where finished(2.1):
+        sample(.grounded)
+        _ = flow.landed(now: time)
       case .copy:
         fraction = min(1, elapsed / 3.2)
         if finished(3.2) { flow.copied() }

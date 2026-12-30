@@ -10,7 +10,9 @@ let testLens = Lens(fx: 1, fy: 1, cx: 0.5, cy: 0.5, calibrated: true)
 let testPose = Pose(position: World(0, 0.05, 0), rotation: SIMD4(0, 0, 0, 1))
 let testProfile = DroneProfile(
   model: "fixture", simulated: true, halfExtents: World(0.1, 0.05, 0.1),
-  lens: testLens, gimbalRange: -1...1, fullStick: Sticks(right: 1, up: 1, forward: 1, turn: 1),
+  lens: testLens, gimbalRange: -1...1,
+  fullStick: StickCalibration(
+    right: 1, up: 1, forward: 1, turn: 1, braking: 0.6, takeOffExcursion: 1.2),
   flightSeconds: 900)
 
 func testBox() -> ScanMesh {

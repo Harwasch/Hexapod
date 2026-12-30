@@ -33,6 +33,12 @@ enum DroneStage: String, CaseIterable, Sendable {
   case low = "Low battery"
   case land = "Landing"
   case stop = "Stopping"
+  /// Hovering over something. Only a person may say "land here".
+  case obstructed = "Not clear below"
+  /// The link dropped in flight. It comes back for landing only.
+  case reconnecting = "Reconnecting"
+  /// An earlier run of the app never saw this drone land.
+  case unresolved = "Finding drone"
   case home = "Returning"
   case swap = "Landed"
   case battery = "Swap battery"
@@ -46,7 +52,10 @@ enum DroneStage: String, CaseIterable, Sendable {
     case .spin, .scanning: 1
     case .space: 2
     case .searching, .confirm, .joining, .missing, .place: 3
-    case .ready, .launch, .turn, .lock, .explore, .lost, .low, .land, .stop, .home: 4
+    case .ready, .launch, .turn, .lock, .explore, .lost, .low, .land, .stop, .home, .obstructed,
+      .reconnecting,
+      .unresolved:
+      4
     case .swap, .battery, .copy, .wifi, .done, .retry: 5
     }
   }
@@ -60,6 +69,17 @@ extension Telemetry {
     }
     guard let velocity else { return false }
     return sqrt(dot(velocity, velocity)) <= 0.1
+  }
+
+  /// The aircraft can ask to land without a newer motion report, so equal times still count when
+  /// anything about safety changed.
+  func adds(to old: Telemetry?) -> Bool {
+    guard let old else { return true }
+    if let mine = sourceOrder, let theirs = old.sourceOrder, mine != theirs { return mine > theirs }
+    if receivedAt != old.receivedAt { return receivedAt > old.receivedAt }
+    return batteryCritical != old.batteryCritical || landingDemanded != old.landingDemanded
+      || confirmationRequestedAt != old.confirmationRequestedAt
+      || batteryPercent != old.batteryPercent
   }
 }
 
@@ -76,6 +96,22 @@ struct DroneFlow: Sendable {
   private var lastPhase = FlightWish.Phase.hover
   private var tracking = PoseEstimate.State.searching
   private var connected = false
+  /// This run of the app has heard from the drone.
+  private var met = false
+  private var helpSince: Double?
+  private var stuck = false
+  /// Landing a drone left over from an earlier run. There is no scan to save afterwards.
+  private(set) var recovered = false
+
+  /// Opens straight into landing the drone that was last seen flying.
+  static func unresolved(leg: Int) -> Self {
+    var flow = Self()
+    flow.stage = .unresolved
+    flow.leg = leg
+    flow.interrupted = true
+    flow.recovered = true
+    return flow
+  }
 
   mutating func start() { if stage == .spin { stage = .scanning } }
   mutating func mapped() { if stage == .scanning { stage = .space } }
@@ -88,7 +124,16 @@ struct DroneFlow: Sendable {
   mutating func link(_ link: DroneEvent.Link) {
     if case .lost = link {
       connected = false
-      if stage.needsStop { stop() } else if stage.step == 3 || stage == .ready { stage = .missing }
+      if stage.needsStop {
+        interrupted = true
+        settle()
+      } else if stage.step == 3 || stage == .ready {
+        stage = .missing
+      }
+      return
+    }
+    if stage.needsStop {
+      if link == .ready { rejoined() }
       return
     }
     guard [.searching, .confirm, .joining].contains(stage) else { return }
@@ -97,6 +142,7 @@ struct DroneFlow: Sendable {
     case .joining: stage = .joining
     case .ready:
       connected = true
+      met = true
       stage = .place
     default: break
     }
@@ -118,39 +164,90 @@ struct DroneFlow: Sendable {
     return true
   }
 
+  /// The guard turned the slide down before anything was sent, so the person may try again.
+  mutating func refused() {
+    guard stage == .launch, !interrupted else { return }
+    started = nil
+    stage = .ready
+  }
+
   mutating func stop() {
     guard stage.needsStop else { return }
     interrupted = true
-    if stage != .land { stage = .stop }
+    if [.lost, .low].contains(stage) { stage = .stop }
+    settle()
+  }
+
+  private mutating func rejoined() {
+    connected = true
+    met = true
+    if interrupted { settle() }
+  }
+
+  /// Once a landing is due only these stages remain, whatever the explorer or the tracker say.
+  private mutating func settle() {
+    if !connected {
+      stage = met ? .reconnecting : .unresolved
+    } else if stuck {
+      stage = .obstructed
+    } else if telemetry?.flight == .landing || telemetry?.landingDemanded == true {
+      stage = .land
+    } else if ![.low, .lost, .stop, .land].contains(stage) {
+      stage = .stop
+    }
+  }
+
+  /// The guard's view of the landing. It asks for help in many cases that solve themselves; the
+  /// person is asked only when the drone has stopped coming down.
+  mutating func heed(landing: Bool, needsHelp: Bool, now: Double) {
+    guard stage.needsStop else { return }
+    let hovering =
+      telemetry.map {
+        Self.fresh($0.receivedAt, at: now) && ($0.flight == .flying || $0.flight == .landing)
+          && ($0.confirmationRequestedAt != nil || ($0.velocity?.y ?? 0) > -0.03)
+      } == true
+    helpSince = landing && needsHelp && connected && hovering ? helpSince ?? now : nil
+    stuck = helpSince.map { now - $0 >= 0.5 } ?? false
+    if landing && !interrupted {
+      interrupted = true
+      if ![.low, .lost].contains(stage) { stage = .land }
+    }
+    if interrupted { settle() }
+  }
+
+  /// Only the guard ends a flight: one report of ground can be false.
+  mutating func landed(now: Double) -> Bool {
+    guard stage.needsStop, let t = telemetry, t.confirmedGround, Self.fresh(t.receivedAt, at: now)
+    else { return false }
+    return grounded()
+  }
+
+  /// A person looking at the drone says it is down.
+  @discardableResult mutating func grounded() -> Bool {
+    guard stage.needsStop else { return false }
+    stage = .swap
+    connected = false
+    return true
   }
 
   @discardableResult mutating func receive(_ t: Telemetry, now: Double) -> Bool {
     guard connected || stage.needsStop, now >= lastClock, t.receivedAt >= (started ?? 0),
-      Self.fresh(t.receivedAt, at: now), t.receivedAt > (telemetry?.receivedAt ?? -.infinity)
+      Self.fresh(t.receivedAt, at: now), t.adds(to: telemetry)
     else { return false }
     lastClock = now
     telemetry = t
     if !stage.needsStop && (stage == .place || stage == .ready)
       && (t.flight == .flying || t.flight == .takingOff || t.flight == .landing
-        || t.motorsOn == true)
+        || t.motorsOn == true || t.landingDemanded)
     {
       stage = .stop
       interrupted = true
     }
     guard stage.needsStop else { return true }
     if t.flight == .flying || t.flight == .landing { airborne = true }
-    if t.flight == .landing {
-      stage = .land
-      interrupted = true
-    }
-    if t.confirmedGround && t.receivedAt > (started ?? -1)
-      && (airborne || t.receivedAt - (started ?? now) >= 8)
-    {
-      stage = .swap
-      connected = false
-    } else {
-      refresh(now: now)
-    }
+    if t.flight == .landing || t.landingDemanded { interrupted = true }
+    if !connected { rejoined() }
+    if interrupted { settle() } else { refresh(now: now) }
     return true
   }
 
@@ -160,10 +257,7 @@ struct DroneFlow: Sendable {
     lastClock = now
     lastPose = pose.time
     tracking =
-      pose.state == .locked
-        && (pose.body?.sound != true || !(0.15...1).contains(pose.confidence)
-          || !(0...0.3).contains(pose.error))
-      ? .lost : pose.state
+      pose.state == .locked && !(pose.usableLock && pose.body?.sound == true) ? .lost : pose.state
     lastPhase = phase
     refresh(now: now)
   }

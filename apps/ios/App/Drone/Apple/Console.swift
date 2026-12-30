@@ -5,6 +5,18 @@
   import SwiftUI
   import UIKit
 
+  private struct PhoneBackground: BackgroundTime {
+    func begin(_ expired: @escaping @MainActor @Sendable () -> Void) -> Int? {
+      let id = UIApplication.shared.beginBackgroundTask(withName: "Drone landing") {
+        MainActor.assumeIsolated { expired() }
+      }
+      return id == .invalid ? nil : id.rawValue
+    }
+    func end(_ id: Int) {
+      UIApplication.shared.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: id))
+    }
+  }
+
   /// The camera owner keeps the same AR world alive through placement. Its capture closure
   /// finishes and enqueues the ordinary phone scan before returning the sidecar.
   @MainActor struct DroneServices {
@@ -35,6 +47,8 @@
     private var mission: DroneMission?
     private var simulatedAircraft = false
     private var services: DroneServices?
+    private let hold = LandingHold(PhoneBackground())
+    private var away = false
     private var observation: Task<Void, Never>?
     private var operation: Task<Void, Never>?
     private var samples = [FlightSample]()
@@ -60,7 +74,11 @@
         display.progress.coverage = demo.coverage
       }
     #endif
-    init(services: DroneServices) { self.services = services }
+    /// A flight nobody saw end comes first. It goes straight to finding and landing that drone.
+    init(services: DroneServices, journal: FlightJournal = .device) {
+      self.services = services
+      if let flight = journal.pending() { display.flow = .unresolved(leg: flight.leg) }
+    }
 
     func run() async {
       #if DEBUG
@@ -69,9 +87,14 @@
           revision += 1
         }
       #endif
+      if stage == .unresolved, mission == nil, let services { connect(services) }
       while !Task.isCancelled {
         try? await Task.sleep(for: .milliseconds(50))
         tick += 0.05
+        if away && UIApplication.shared.applicationState == .active {
+          away = false
+          mission?.resume()
+        }
         if stage.step == 1 || stage == .place { phone = services?.phone() }
         #if DEBUG
           if isFixture {
@@ -92,6 +115,10 @@
 
     func stop(background: Bool = false) {
       guard stage.needsStop || (stage == .ready && busy) else { return }
+      if background, let mission {
+        away = true
+        hold.keep(until: mission)
+      }
       mission?.stop(background: background)
       display.flow.stop()
       #if DEBUG
@@ -102,12 +129,24 @@
       #endif
     }
 
+    /// The person looked: the drone may come down where it is. One press, one landing.
+    func landHere() {
+      guard stage == .obstructed, let mission else { return }
+      Task { await mission.landHere() }
+    }
+
+    /// The person has the drone in hand, or sees it on the ground, and it no longer answers.
+    func confirmGround() {
+      guard let mission else { return }
+      Task { await mission.confirmGround() }
+    }
+
     func exit() {
       stop(background: true)
       observation?.cancel()
       operation?.cancel()
       generation = UUID()
-      if let mission { Task { try? await mission.close() } }
+      if let mission { Task { await mission.leave() } }
     }
 
     func action(slide: Double = 1, uv: PlanPoint? = nil) {
@@ -186,6 +225,12 @@
           if !(await mission.slide(slide)) && !stage.needsStop { error = true }
           busy = false
         }
+      case .swap where display.flow.recovered:
+        // The scan died with the earlier run of the app, so begin again.
+        if let mission { Task { await mission.leave() } }
+        generation = UUID()
+        observation?.cancel()
+        display = MissionDisplay(flow: DroneFlow())
       case .swap, .retry: picking = true
       default: break
       }
@@ -209,9 +254,16 @@
       let next = services.mission(display.flow)
       simulatedAircraft = next.profile.simulated
       mission = next
-      display.flow.pair()
+      if !stage.needsStop { display.flow.pair() }
       observation = Task {
-        try? await previous?.close()
+        // Two owners of one radio would shut each other out, so wait for the old one to let go.
+        while let previous, (try? await previous.close()) == nil {
+          guard !Task.isCancelled else {
+            Task { await previous.leave() }
+            return
+          }
+          try? await Task.sleep(for: .milliseconds(500))
+        }
         guard !Task.isCancelled else { return }
         await next.connect()
         for await snapshot in next.displays {
@@ -255,16 +307,14 @@
       display.flow.swap(saved)
       generation = UUID()
       observation?.cancel()
-      operation = Task { try? await mission.close() }
-      self.mission = nil
+      operation = Task { await mission.leave() }
     }
 
     func imported(_ urls: [URL]) {
       guard !urls.isEmpty, let services else { return }
       generation = UUID()
       observation?.cancel()
-      if let mission { Task { try? await mission.close() } }
-      mission = nil
+      if let mission { Task { await mission.leave() } }
       display.flow.copy()
       fraction = 0
       let log = samples + display.log

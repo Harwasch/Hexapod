@@ -11,6 +11,12 @@ private struct OpenSpace: FreeSpace {
 
 private actor Rig: Drone, DroneTracking, DroneExploring, DroneDecoder, MissionGuard, DronePreview {
   nonisolated let profile: DroneProfile
+  var word = GuardStatus()
+  func say(_ value: GuardStatus) { word = value }
+  func status() -> GuardStatus { word }
+  func landHere() {}
+  private(set) var home: ReturnBudget?
+  func returnBudget() -> ReturnBudget { .seconds(12) }
   private(set) var stops = 0, lands = 0, steers = 0, launches = 0, previews = 0
   private(set) var resume: Data?
   private(set) var recording = false
@@ -32,7 +38,10 @@ private actor Rig: Drone, DroneTracking, DroneExploring, DroneDecoder, MissionGu
   func observe(_ sample: Telemetry) {}
   func stop() { stops += 1 }
   func land() { lands += 1 }
-  func steer(_ wish: FlightWish, pose: PoseEstimate, at: Double, space: any FreeSpace) {
+  func steer(
+    _ wish: FlightWish, pose: PoseEstimate, at: Double, space: any FreeSpace, home: ReturnBudget
+  ) {
+    self.home = home
     steers += 1
   }
   func launch() async {
@@ -84,18 +93,24 @@ private func eventually(_ check: () async -> Bool) async throws {
   Issue.record("Timed out")
 }
 
+func temporaryJournal() -> FlightJournal {
+  FlightJournal(
+    file: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+}
+
 private final class FakeClock: Sendable { let now = Mutex(1.0) }
 
-private func rigMission(_ rig: Rig, flow: DroneFlow? = nil, time: FakeClock = FakeClock())
-  async throws -> DroneMission
-{
+private func rigMission(
+  _ rig: Rig, flow: DroneFlow? = nil, time: FakeClock = FakeClock(), journal: FlightJournal? = nil
+) async throws -> DroneMission {
   var initial = flow ?? DroneFlow()
   initial.start()
   initial.mapped()
   initial.pair()
   let mission = DroneMission(
     aircraft: rig, tracking: rig, explorer: rig, decoder: rig, preview: rig,
-    flow: initial, clock: { time.now.withLock { $0 } }, guardFactory: { _ in rig })
+    flow: initial, journal: journal ?? temporaryJournal(), clock: { time.now.withLock { $0 } },
+    guardFactory: { _ in rig })
   await mission.receive(.link(.ready))
   let room = try SpinRoom(mesh: testBox(), centre: World(0, 1.5, 0), frames: [])
   try await mission.place(scan: room.scan(launch: testPose), space: room.space)
@@ -120,6 +135,7 @@ private func rigMission(_ rig: Rig, flow: DroneFlow? = nil, time: FakeClock = Fa
   mission.stop(background: true)
   try await eventually { await rig.lands == 1 }
   await mission.receive(.telemetry(sample(1.3, .landing)))
+  await rig.say(GuardStatus(landed: true))
   await mission.receive(.telemetry(sample(1.4)))
   await rig.release()
   _ = await ack.value
@@ -128,6 +144,7 @@ private func rigMission(_ rig: Rig, flow: DroneFlow? = nil, time: FakeClock = Fa
   #expect(landed?.flow.stage == .swap)
   #expect(landed?.checkpoint == Data([7]))
   #expect(await rig.steers == 1)
+  #expect(await rig.home == .seconds(12))
   var next = try #require(landed?.flow)
   next.swap(Data([7]))
   try await mission.close()
@@ -144,4 +161,54 @@ private func rigMission(_ rig: Rig, flow: DroneFlow? = nil, time: FakeClock = Fa
   #expect(await mission.slide(1) == false)
   #expect(await rig.launches == 0)
   #expect(await rig.steers == 1)
+}
+
+@MainActor private final class FakeBackground: BackgroundTime {
+  var expire: (@MainActor @Sendable () -> Void)?
+  var ended = [Int]()
+  func begin(_ expired: @escaping @MainActor @Sendable () -> Void) -> Int? {
+    expire = expired
+    return 7
+  }
+  func end(_ id: Int) { ended.append(id) }
+}
+
+@Test(arguments: [false, true]) @MainActor func backgroundEntryInFlight(expires: Bool) async throws
+{
+  let rig = Rig()
+  let time = FakeClock()
+  let journal = temporaryJournal()
+  let mission = try await rigMission(rig, time: time, journal: journal)
+  let ack = Task { await mission.slide(1) }
+  try await eventually { await rig.launches == 1 }
+  #expect(journal.pending() == FlightJournal.Record(model: "fixture", leg: 0))
+  await rig.release()
+  _ = await ack.value
+  time.now.withLock { $0 = 1.2 }
+  await mission.receive(.telemetry(sample(1.1, .flying)))
+  let background = FakeBackground()
+  let hold = LandingHold(background)
+  hold.keep(until: mission)
+  mission.stop(background: true)
+  try await eventually { await rig.lands == 1 }
+  await mission.receive(unit(1.15))
+  #expect(await rig.steers == 1)
+  #expect(background.ended.isEmpty)
+  if expires {
+    background.expire?()
+    #expect(background.ended == [7])
+    #expect(journal.pending() != nil)
+  }
+  await rig.say(GuardStatus(landed: true))
+  await mission.receive(.telemetry(sample(1.2)))
+  try await eventually { background.ended == [7] }
+  #expect(journal.pending() == nil)
+}
+
+@Test func noRecordNoFlight() async throws {
+  let blocked = FlightJournal(file: URL(fileURLWithPath: "/dev/null/flight"))
+  let rig = Rig()
+  let mission = try await rigMission(rig, journal: blocked)
+  #expect(await mission.slide(1) == false)
+  #expect(await rig.launches == 0)
 }

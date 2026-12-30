@@ -12,9 +12,21 @@ protocol DronePreview: Sendable {
     telemetry: Telemetry, leg: Int) async
 }
 
+/// The guard's word on the landing. Nothing else may call a flight over.
+struct GuardStatus: Sendable, Equatable {
+  var landing = false
+  var needsHelp = false
+  var landed = false
+}
+
 protocol MissionGuard: Sendable {
   func observe(_ sample: Telemetry) async
-  func steer(_ wish: FlightWish, pose: PoseEstimate, at: Double, space: any FreeSpace) async
+  func steer(
+    _ wish: FlightWish, pose: PoseEstimate, at: Double, space: any FreeSpace, home: ReturnBudget
+  ) async
+  func status() async -> GuardStatus
+  /// One press of a person who looked at the ground.
+  func landHere() async
   func launch() async throws
   func stop() async
   func land() async
@@ -23,8 +35,15 @@ protocol MissionGuard: Sendable {
 
 extension FlightGuard: MissionGuard {
   func launch() async throws { try await takeOff() }
-  func steer(_ wish: FlightWish, pose: PoseEstimate, at: Double, space: any FreeSpace) {
-    update(wish: wish, pose: pose, pictureAt: at, space: space)
+  func steer(
+    _ wish: FlightWish, pose: PoseEstimate, at: Double, space: any FreeSpace, home: ReturnBudget
+  ) {
+    update(wish: wish, pose: pose, pictureAt: at, space: space, returnBudget: home)
+  }
+  func status() -> GuardStatus {
+    guard let decision else { return GuardStatus() }
+    return GuardStatus(
+      landing: decision.landing, needsHelp: decision.needsHelp, landed: decision.landed)
   }
 }
 
@@ -56,7 +75,10 @@ actor DroneMission {
   private let decoder: any DroneDecoder
   private let preview: (any DronePreview)?
   private let clock: @Sendable () -> Double
+  private let journal: FlightJournal?
   private let cancelled = Mutex(false)
+  /// iOS stops the video decoder off screen, so pictures from then on prove nothing.
+  private let away = Mutex(false)
   private let output: AsyncStream<MissionSnapshot>.Continuation
   nonisolated let displays: AsyncStream<MissionSnapshot>
   nonisolated let profile: DroneProfile
@@ -72,11 +94,16 @@ actor DroneMission {
   private var lastLock = -Double.infinity
   private var lastPreview = -Double.infinity
   private var hasStarted = false
+  private var explored = false
+  private var marked = false
+  private var ended = false
+  private var closed = false
   private var log = [FlightSample]()
 
   init(
     aircraft: any Drone, tracking: any DroneTracking, explorer: any DroneExploring,
     decoder: any DroneDecoder, preview: (any DronePreview)? = nil, flow: DroneFlow,
+    journal: FlightJournal? = nil,
     clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
     guardFactory: @Sendable (any Drone) -> any MissionGuard = { FlightGuard(drone: $0) }
   ) {
@@ -88,20 +115,25 @@ actor DroneMission {
     self.decoder = decoder
     self.preview = preview
     self.clock = clock
+    // A simulated drone does not outlive the app.
+    self.journal = journal ?? (aircraft.profile.simulated ? nil : .device)
     display = MissionDisplay(flow: flow)
     (displays, output) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
   }
 
   func connect() {
-    guard watching == nil, !hasStarted else { return }
-    display.flow.pair()
+    guard watching == nil, !hasStarted, !closed else { return }
+    if display.flow.stage.needsStop { stop() } else { display.flow.pair() }
     publish()
     watching = Task { [weak self, aircraft] in
-      for await event in await aircraft.connect() {
-        guard !Task.isCancelled else { return }
-        await self?.receive(event)
+      while !Task.isCancelled {
+        for await event in await aircraft.connect() {
+          guard !Task.isCancelled else { return }
+          await self?.receive(event)
+        }
+        guard !Task.isCancelled, await self?.dropped() == true else { return }
+        try? await Task.sleep(for: .milliseconds(500))
       }
-      if !Task.isCancelled { await self?.receive(.link(.lost("closed"))) }
     }
     updates = Task { [weak self] in
       while !Task.isCancelled {
@@ -112,6 +144,13 @@ actor DroneMission {
     }
   }
 
+  /// The stream is over. An adapter that gives up while its drone may still fly is asked again.
+  private func dropped() async -> Bool {
+    await receive(.link(.lost("closed")))
+    ended = !display.flow.stage.needsStop
+    return !ended
+  }
+
   func place(scan: SpinScan, space: ScanSpace) async throws {
     guard display.flow.stage == .place, !prepared, scan.launch.sound else {
       throw DroneFailure.notConnected
@@ -119,6 +158,7 @@ actor DroneMission {
     try await tracking.begin(scan: scan, profile: profile)
     try await explorer.begin(
       scan: scan, space: space, profile: profile, resume: display.flow.resume)
+    explored = true
     guard display.flow.stage == .place else { throw DroneFailure.notConnected }
     prepared = true
     display.flow.placed()
@@ -132,22 +172,75 @@ actor DroneMission {
       display.flow.slide(fraction, now: now)
     else { return false }
     hasStarted = true
+    // Without a record on disk a restart would forget this flight, so then there is no flight.
+    guard mark() else {
+      hasStarted = false
+      display.flow.refused()
+      publish()
+      return false
+    }
     publish()
     do {
       try await safety.launch()
       return true
     } catch {
-      stop()
+      let status = await safety.status()
+      if !status.landing && !status.landed && !cancelled.withLock({ $0 }) {
+        hasStarted = false
+        display.flow.refused()
+        settled()
+        publish()
+      } else {
+        stop()
+      }
       return false
     }
   }
 
+  private func mark() -> Bool {
+    guard !marked, let journal else { return true }
+    marked = (try? journal.mark(.init(model: profile.model, leg: display.flow.leg))) != nil
+    return marked
+  }
+
+  private func settled() {
+    // If the file will not go, the next open looks for a drone that is already down: safe.
+    try? journal?.clear()
+    marked = false
+  }
+
   nonisolated func stop(background: Bool = false) {
     cancelled.withLock { $0 = true }
+    if background { away.withLock { $0 = true } }
     Task.detached(priority: .high) { [safety] in
       if background { await safety.land() } else { await safety.stop() }
     }
     Task { await markStopped() }
+  }
+
+  /// The app is on screen again. The landing goes on, now with pictures of the ground.
+  nonisolated func resume() { away.withLock { $0 = false } }
+
+  /// Only while the drone hovers over ground the guard cannot clear, and only from a person's press.
+  @discardableResult func landHere() async -> Bool {
+    guard display.flow.stage == .obstructed else { return false }
+    cancelled.withLock { $0 = true }
+    await safety.landHere()
+    return true
+  }
+
+  /// For a drone that cannot answer any more. Someone has seen it on the ground.
+  @discardableResult func confirmGround() async -> Bool {
+    guard [.reconnecting, .unresolved].contains(display.flow.stage), display.flow.grounded()
+    else { return false }
+    await finish()
+    return true
+  }
+
+  func resolved() async {
+    while display.flow.stage.needsStop && !Task.isCancelled {
+      try? await Task.sleep(for: .milliseconds(100))
+    }
   }
 
   private func markStopped() {
@@ -155,16 +248,24 @@ actor DroneMission {
     publish()
   }
 
+  /// Refuses in flight: letting go of the radio would leave nobody to land the drone.
   func close() async throws {
+    guard !closed else { return }
     guard !display.flow.stage.needsStop else {
-      stop(background: true)
-      return
+      if !cancelled.withLock({ $0 }) { stop(background: true) }
+      throw DroneFailure.refused("Land first")
     }
+    if watching != nil && !ended { try await aircraft.disconnect() }
+    closed = true
     updates?.cancel()
     watching?.cancel()
     prepared = false
     output.finish()
-    try await aircraft.disconnect()
+  }
+
+  /// Nobody is looking any more. The task keeps this mission alive until the drone is down.
+  func leave() async {
+    while (try? await close()) == nil { try? await Task.sleep(for: .milliseconds(500)) }
   }
 
   private func publish() {
@@ -180,8 +281,9 @@ actor DroneMission {
     output.yield(MissionSnapshot(display))
   }
 
-  private func refresh() {
+  private func refresh() async {
     let previous = display.flow.stage
+    await heed()
     let now = clock()
     display.flow.refresh(now: now)
     if let frame = display.picture, !DroneFlow.fresh(frame.time, at: now) {
@@ -193,32 +295,53 @@ actor DroneMission {
     }
   }
 
+  /// The guard decides at its own 20 Hz, so its word is read, never predicted.
+  private func heed() async {
+    guard display.flow.stage.needsStop else { return }
+    let status = await safety.status()
+    let now = clock()
+    if status.landed && display.flow.landed(now: now) {
+      await finish()
+    } else {
+      display.flow.heed(landing: status.landing, needsHelp: status.needsHelp, now: now)
+    }
+  }
+
+  private func finish() async {
+    prepared = false
+    display.log = log
+    pending = nil
+    settled()
+    publish()
+    if recordingRequested { Task { try? await safety.setRecording(false) } }
+    if explored { display.checkpoint = try? await explorer.saved() }
+    publish()
+  }
+
   func receive(_ event: DroneEvent) async {
     switch event {
     case .link(let value):
+      let flying = display.flow.stage.needsStop
       display.flow.link(value)
-      if case .lost = value, display.flow.stage.needsStop { stop() }
+      if flying, case .lost = value { stop() }
       publish()
     case .telemetry(let t):
-      guard display.flow.receive(t, now: clock()) else { return }
+      // The guard sees every report, also the ones the screens have no use for.
       await safety.observe(t)
+      guard display.flow.receive(t, now: clock()) else { return }
       if display.flow.stage == .stop && !cancelled.withLock({ $0 }) { stop() }
-      if display.flow.stage == .swap {
-        prepared = false
-        display.log = log
-        pending = nil
-        publish()
-        if recordingRequested { Task { try? await safety.setRecording(false) } }
-        display.checkpoint = try? await explorer.saved()
-      } else if t.flight == .flying && t.motorsOn == true && hasStarted
+      if display.flow.stage.needsStop && t.motorsOn == true { _ = mark() }
+      if t.flight == .flying && t.motorsOn == true && hasStarted
         && !recordingRequested && !cancelled.withLock({ $0 })
       {
         recordingRequested = true
         Task { try? await safety.setRecording(true) }
       }
+      await heed()
       publish()
     case .video(let unit):
-      guard prepared, unit.receivedAt > lastVideo, DroneFlow.fresh(unit.receivedAt, at: clock()),
+      guard prepared, !away.withLock({ $0 }), unit.receivedAt > lastVideo,
+        DroneFlow.fresh(unit.receivedAt, at: clock()),
         !unit.annexB.isEmpty, unit.annexB.count <= 8 * 1024 * 1024
       else { return }
       lastVideo = unit.receivedAt
@@ -230,8 +353,7 @@ actor DroneMission {
     }
   }
 
-  /// Keep SIMD poses and the matching telemetry together across suspension points.
-  /// Large inlined async frames overflowed Swift 6.2's task allocation under ASan.
+  /// One picture with everything measured from it.
   private final class Observation: Sendable {
     let frame: CameraFrame
     let telemetry: Telemetry
@@ -241,8 +363,7 @@ actor DroneMission {
     init(_ frame: CameraFrame, _ t: Telemetry, _ estimate: PoseEstimate, _ view: DepthView?) {
       self.frame = frame
       telemetry = t
-      guard estimate.time == frame.time, estimate.state == .locked, estimate.body?.sound == true,
-        (0...0.3).contains(estimate.error), (0.15...1).contains(estimate.confidence)
+      guard estimate.time == frame.time, estimate.usableLock, estimate.body?.sound == true
       else {
         pose = PoseEstimate(time: frame.time, state: .lost)
         depth = nil
@@ -282,21 +403,24 @@ actor DroneMission {
   private func guide(_ observation: Observation) async {
     guard prepared else { return }
     let wish: FlightWish
-    if observation.pose.state == .locked && observation.telemetry.flight == .flying {
+    let stopped = cancelled.withLock { $0 }
+    if !stopped && observation.pose.state == .locked && observation.telemetry.flight == .flying {
       wish = await explorer.wish(
         pose: observation.pose, telemetry: observation.telemetry, now: clock())
     } else {
       wish = FlightWish(phase: .hover)
     }
     let space = await explorer.freeSpace()
+    let home = await explorer.returnBudget()
     let now = clock()
     guard prepared, DroneFlow.fresh(observation.frame.time, at: now),
       DroneFlow.fresh(observation.telemetry.receivedAt, at: now)
     else { return }
     record(observation, phase: wish.phase, now: now)
-    if !cancelled.withLock({ $0 }) {
-      await safety.steer(wish, pose: observation.pose, at: observation.frame.time, space: space)
-    }
+    // After Stop the guard still needs the pose and the ground below, but no more wishes.
+    await safety.steer(
+      cancelled.withLock({ $0 }) ? FlightWish(phase: .hover) : wish, pose: observation.pose,
+      at: observation.frame.time, space: space, home: home)
     sendPreview(observation, now: now)
     let progress = await explorer.progress()
     if (0...1).contains(progress.coverage) { display.progress = progress }

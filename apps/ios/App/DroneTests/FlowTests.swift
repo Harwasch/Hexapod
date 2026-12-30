@@ -52,6 +52,8 @@ func placedFlow() -> DroneFlow {
   f.receive(sample(3.3, .landing), now: 3.3)
   #expect(f.stage == .land && f.stage.needsStop)
   f.receive(sample(3.4), now: 3.4)
+  #expect(f.stage == .land)
+  #expect(f.landed(now: 3.4) == true)
   #expect(f.stage == .swap && !f.stage.needsStop)
   f.swap(Data([42]))
   f.pair()
@@ -63,12 +65,17 @@ func placedFlow() -> DroneFlow {
   f.receive(sample(0), now: 0)
   #expect(f.slide(1, now: 0) == true)
   f.link(.lost("offline"))
+  #expect(f.stage == .reconnecting && f.stage.needsStop)
+  f.link(.joining)
+  #expect(f.stage == .reconnecting)
   f.receive(sample(0.1), now: 0.1)
   #expect(f.stage == .stop)
   f.copy()
   f.saved()
   #expect(f.stage.needsStop)
   f.receive(sample(8), now: 8)
+  #expect(f.landed(now: 9) == false)
+  #expect(f.landed(now: 8) == true)
   f.copy()
   f.failed()
   #expect(f.stage == .retry)
@@ -118,8 +125,58 @@ func placedFlow() -> DroneFlow {
     if i == 2 { t.velocity = World(1, 0, 0) }
     if i == 3 { t.velocity = nil }
     f.receive(t, now: t.receivedAt)
+    #expect(f.landed(now: t.receivedAt) == false)
     #expect(f.stage.needsStop)
   }
   f.receive(sample(6), now: 6)
+  #expect(f.landed(now: 6) == true)
   #expect(f.stage == .swap)
+}
+
+@Test func safetyChangeWithoutNewMotion() {
+  var f = placedFlow()
+  f.receive(sample(1), now: 1)
+  #expect(f.slide(1, now: 1) == true)
+  var t = sample(1.1, .flying)
+  f.receive(t, now: 1.1)
+  f.tracked(estimate(1.1), phase: .explore, now: 1.1)
+  #expect(f.stage == .explore)
+  #expect(f.receive(t, now: 1.2) == false)
+  t.landingDemanded = true
+  #expect(f.receive(t, now: 1.2) == true)
+  #expect(f.stage == .land)
+}
+
+@Test func weakLockIsNoLock() {
+  var f = placedFlow()
+  f.receive(sample(1), now: 1)
+  #expect(f.slide(1, now: 1) == true)
+  f.receive(sample(1.1, .flying), now: 1.1)
+  var pose = estimate(1.1)
+  pose.confidence = 0.5
+  f.tracked(pose, phase: .explore, now: 1.1)
+  #expect(f.stage == .lost)
+}
+
+@Test func helpIsAskedOnlyWhileHovering() {
+  var f = placedFlow()
+  f.receive(sample(1), now: 1)
+  #expect(f.slide(1, now: 1) == true)
+  var t = sample(2, .flying)
+  t.velocity = World(0, -0.3, 0)
+  f.receive(t, now: 2)
+  f.stop()
+  f.heed(landing: true, needsHelp: true, now: 2)
+  t.receivedAt = 3
+  f.receive(t, now: 3)
+  f.heed(landing: true, needsHelp: true, now: 3)
+  #expect(f.stage == .stop)
+  for i in 0..<3 {
+    let now = 4 + 0.3 * Double(i)
+    f.receive(sample(now, .flying), now: now)
+    f.heed(landing: true, needsHelp: true, now: now)
+  }
+  #expect(f.stage == .obstructed && f.stage.needsStop)
+  f.heed(landing: true, needsHelp: false, now: 4.6)
+  #expect(f.stage == .stop)
 }
