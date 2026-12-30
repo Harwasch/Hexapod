@@ -6,7 +6,8 @@ several times at once, each on its own box of the scan (`areas`), and the pieces
 together along the box sides (`join`). On two real scans, with `fill_depth.fill` on every
 core, the stage took 519 and 623 seconds where it had taken 841 and 961, with the same
 scores for shape and picture. A box reads past its sides, so both sides of a border come
-from the same points.
+from the same points. Each area is given only those points (`split`): on a 104 second scan
+of 42 million that took this step from 750 to 521 seconds, with more of the thin things.
 """
 
 from __future__ import annotations
@@ -41,16 +42,22 @@ CELL_M = 0.05
 #: A corner this close to a cut is on it, so a cut leaves no slivers.
 SNAP_M = 1e-4
 
-#: What the areas may use together, and what one takes for each byte of its own part of the
-#: point cloud.
-MEMORY_BYTES, PER_BYTE = 24 * 2**30, 2.6
+#: What the areas may use together.
+MEMORY_BYTES = 40 * 2**30
+#: What one takes: this for a million points, growing slower than their number, because more
+#: of them fall on the same surface. Measured with points 4 px apart: 2.6 million points gave
+#: 0.78 million corners, 14.5 gave 2.6 and 17.6 gave 3.1, and a million corners take 3.5 GB.
+MILLION_BYTES, GROWTH = 1.32e9, 0.74
 #: Points of the cloud looked at in one go.
 CHUNK = 1 << 20
 
 
-def together(clouds: Sequence[Path]) -> int:
-    """How many areas may run at once: any that many of them fit in memory."""
-    needs = sorted((PER_BYTE * path.stat().st_size for path in clouds), reverse=True)
+def together(counts: Sequence[int], spacing: float = 4.0) -> int:
+    """How many areas of `counts` points, `spacing` px apart, may run at once: any that many
+    of them fit in memory. One always may: the whole scan in one piece needs more."""
+    finer = max(1.0, (4 / spacing) ** 2)
+    needs: list[float] = [finer * MILLION_BYTES * (n / 1e6) ** GROWTH for n in counts]
+    needs.sort(reverse=True)
     return max(1, sum(sum(needs[: n + 1]) <= MEMORY_BYTES for n in range(len(needs))))
 
 

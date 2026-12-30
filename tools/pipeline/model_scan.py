@@ -309,7 +309,7 @@ def _in_areas(ctx: StageContext, count: int, ceiling: int) -> bool:
             (dense / f"area{number}.txt").write_text(surface_areas.region(box, points))
         triangles = [int(ceiling * share) for share in surface_areas.shares(boxes, points)]
         held = surface_areas.split(dense / "dense.ply", boxes, clouds)
-        at_once = surface_areas.together(clouds)
+        at_once = surface_areas.together(held, float(ctx.param("point_spacing") or 2.5))
         ctx.log(f"areas: {held} points, {at_once} at a time")
         threads = max(1, int(ctx.param("threads", 4)) // at_once)
         with ThreadPoolExecutor(at_once) as pool:

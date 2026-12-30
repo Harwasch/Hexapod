@@ -197,13 +197,14 @@ def test_a_damaged_cloud_is_refused(tmp_path: Path, change: Callable[[bytes], by
         surface_areas.split(tmp_path / "dense.ply", boxes, [tmp_path / "0", tmp_path / "1"])
 
 
-def test_only_as_many_areas_run_at_once_as_fit(tmp_path: Path) -> None:
-    clouds = [tmp_path / f"{n}.ply" for n in range(4)]
-    for gigabytes, count in ((1, 4), (4, 2), (40, 1)):
-        for path in clouds:
-            with path.open("wb") as handle:
-                handle.truncate(gigabytes * 2**30)
-        assert surface_areas.together(clouds) == count
+def test_only_as_many_areas_run_at_once_as_fit() -> None:
+    # The 104 second scan these numbers come from, with a tenth more points.
+    assert surface_areas.together([16_600_000, 17_000_000, 14_300_000, 15_800_000]) == 4
+    assert surface_areas.together([40_000_000] * 4) == 2
+    assert surface_areas.together([400_000_000] * 4) == 1
+    # The biggest decide, and points closer together need more.
+    assert surface_areas.together([60_000_000, 60_000_000, 1_000_000, 1_000_000]) == 1
+    assert surface_areas.together([16_600_000] * 4, 2.5) == 1
 
 
 def test_lists_of_different_lengths_are_refused(tmp_path: Path) -> None:

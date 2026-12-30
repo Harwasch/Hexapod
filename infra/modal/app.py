@@ -681,9 +681,9 @@ TIERS = _tiers()
 FUNCTIONS = _register()
 
 # A stage-specific toolchain, independent of the generic compute tiers.
-#: Four surface steps at once each read the whole point cloud (`surface_areas.MEMORY_BYTES`).
-#: The second 16 GiB are about two cents of a build, and not in its recorded cost.
-MESH_MEMORY_MIB = 32768
+#: Four surface steps at once (`surface_areas.MEMORY_BYTES`): 37 GB for a 104 second scan.
+#: What it has above 16 GiB is 3 to 13 cents of a build, and not in its recorded cost.
+MESH_MEMORY_MIB = 49152
 run_stage_mesh_l4 = app.function(
     image=mesh_image,
     gpu="L4",
