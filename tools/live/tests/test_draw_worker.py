@@ -5,8 +5,9 @@ import json
 import struct
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
+import aiohttp
 import cv2
 import numpy as np
 import pytest
@@ -1145,3 +1146,24 @@ async def test_legacy_api_rejects_diagnostics_only():
         c.args[0].endswith("/heartbeat") and c.args[1] == {"lease": "lease"}
         for c in task.client.post.await_args_list
     )
+
+
+@pytest.mark.parametrize("broken", [False, True])
+async def test_idle_asks_for_work_alone_and_a_claim_reads_who_is_there(monkeypatch, broken):
+    calls = []
+
+    async def step(name, result=None, error=None):
+        calls.append(name)
+        if error:
+            raise error
+        return result
+
+    client = Mock()
+    client.post = lambda path, body: step("claim", claims.pop(0))
+    client.refresh = lambda: step("roster", error=aiohttp.ClientError() if broken else None)
+    monkeypatch.setattr(worker, "Job", lambda *a: Mock(run=lambda: step("job")))
+    claims = [None, None, {"lease": "l", "job": {}}]
+    for _ in range(3):
+        await worker.poll(client, AsyncMock(), False)
+    assert calls == ["claim", "claim", "claim", "roster", "job"]
+    assert worker.CLAIM_EVERY_S >= 4
