@@ -271,14 +271,14 @@ struct Fixture {
   t.height = 0
   for i in 1...5 {
     t.receivedAt = Double(i) / 4
-    #expect(!proof.observe(t))
-    #expect(!proof.observe(t))
+    #expect(proof.observe(t) == false)
+    #expect(proof.observe(t) == false)
   }
   t.receivedAt = 1.5
-  #expect(proof.observe(t))
+  #expect(proof.observe(t) == true)
   t.motorsOn = true
   t.receivedAt = 1.6
-  #expect(!proof.observe(t))
+  #expect(proof.observe(t) == false)
 }
 
 @Test func launchRequiresContinuousUsableLock() {
