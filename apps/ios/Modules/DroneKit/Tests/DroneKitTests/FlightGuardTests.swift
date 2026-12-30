@@ -17,7 +17,7 @@ let testProfile = DroneProfile(model: "Test", simulated: true, halfExtents: SIMD
 
 struct Fixture {
   var core = FlightGuardCore(profile: testProfile)
-  var telemetry = Telemetry(receivedAt: 0, flight: .flying, motorsOn: true, batteryPercent: 90, height: 1)
+  var telemetry = Telemetry(receivedAt: 0, flight: .flying, motorsOn: true, batteryPercent: 90, height: 1, velocity: .zero)
   var pose = PoseEstimate(time: 0, state: .locked,
     body: Pose(position: .zero, rotation: SIMD4(0, 0, 0, 1)), error: 0.01, confidence: 1)
   var wish = FlightWish(phase: .explore, velocity: SIMD3(0, 0, -5))
@@ -176,7 +176,7 @@ struct Fixture {
 
 @Test func prolongedTakeOffNeverBecomesMotionAuthorization() {
   var f = Fixture()
-  f.telemetry = Telemetry(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 85, height: 0)
+  f.telemetry = Telemetry(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 85, height: 0, velocity: .zero)
   #expect(f.step(0, .takeOff).action == .takeOff)
   f.telemetry.flight = .takingOff
   f.telemetry.motorsOn = true
@@ -184,4 +184,21 @@ struct Fixture {
   #expect(f.step(8).action == .land)
   f.telemetry.flight = .flying
   #expect(f.step(9).sticks == .neutral)
+}
+
+@Test func absentMomentumCannotBeAssumedStationary() {
+  var f = Fixture()
+  f.telemetry.velocity = nil
+  #expect(f.step(1).sticks == .neutral)
+  #expect(f.step(3).action == .land)
+}
+
+@Test func steadyDescentDoesNotNeedMoreLandCommands() {
+  var f = Fixture()
+  #expect(f.step(0, .land).action == .land)
+  f.telemetry.flight = .landing
+  for i in 1...4 {
+    f.telemetry.height = 1 - 0.2 * Double(i)
+    #expect(f.step(Double(i)).action == .none)
+  }
 }
