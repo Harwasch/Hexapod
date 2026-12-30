@@ -57,7 +57,7 @@ struct DUML: Sendable, Equatable {
       && id == request.id && (flags == 0xc0 || flags == 0x80)
   }
 
-  enum Action: UInt8 { case takeOff = 1, land = 2, forceLand = 0x1f }
+  enum Action: UInt8 { case takeOff = 1, land = 2, confirmLanding = 0x1e, forceLand = 0x1f }
   static func action(_ action: Action, _ seq: UInt16) -> DUML {
     DUML(to: 3, seq: seq, set: 3, id: 0x2a, body: [action.rawValue])
   }
