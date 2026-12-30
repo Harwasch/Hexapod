@@ -40,6 +40,7 @@ from app.models.scene_library import LibraryEntry
 from app.services import browser_scan, draw, jobs, live_build
 from app.services.bundle_segments import bundle_of
 from app.services.db_backup import KEEP_DAILY, KEEP_WEEKLY
+from app.services.scene_history import MOVES, without_scan
 from app.storage import ObjectStorage
 
 log = logging.getLogger(__name__)
@@ -197,7 +198,7 @@ class Trace(NamedTuple):
 def _moves(scan: SceneScan) -> ColumnElement[bool]:
     """The events that say this scan left a place or came to one."""
     return and_(
-        SceneEvent.kind.in_(("departed", "arrived")),
+        SceneEvent.kind.in_(MOVES),
         SceneEvent.payload["scan"]["id"].astext == str(scan.id),
     )
 
@@ -218,7 +219,7 @@ def traces(db: Session, scan: SceneScan) -> list[Trace]:
 def forget_moves(db: Session, scan: SceneScan) -> None:
     """The places' timelines keep that something came and went, not which scan it was."""
     for event in db.scalars(select(SceneEvent).where(_moves(scan))):
-        event.payload = {k: v for k, v in event.payload.items() if k not in ("scan", "copied")}
+        event.payload = without_scan(event.payload)
 
 
 def scan_copies(

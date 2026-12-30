@@ -479,7 +479,7 @@ on `/worlds-data`; deploys, host migrations and failures still require a cold bo
 Deploy with the existing single-replica/`--ha=false` policy so separate machines do
 not acquire independent Worlds ledgers.
 
-**Cost:** one `shared-cpu-1x`, 2 GB API machine is always on and billed for the full
+**Cost:** one `shared-cpu-2x`, 2 GB API machine is always on and billed for the full
 month, plus its storage. The previous estimate based on only a few awake hours per
 day no longer applies. Worker and research machines still exit after five idle
 minutes (`WORKER_IDLE_EXIT_S=300`, `RESEARCH_IDLE_EXIT_S=300`) and wake when work is

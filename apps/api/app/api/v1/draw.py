@@ -1,5 +1,6 @@
 """Founder draw requests and the room worker's single-use lease."""
 
+from collections.abc import Iterable
 from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -9,7 +10,7 @@ from sqlalchemy import and_, or_, select
 
 from app.api.deps import DbSession, RequireWriteToken, SettingsDep, Storage
 from app.api.gate import caller_of
-from app.api.v1.scenes import deleted_sensors, scene, sensor
+from app.api.v1.scenes import scene, sensor
 from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import utcnow
 from app.models.draw import DrawView
@@ -17,6 +18,7 @@ from app.models.scene import Calibration, Sensor
 from app.schemas import draw as s
 from app.services import alert_spend, draw, live_wake
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError
+from app.services.scene_history import deleted_sensors
 
 
 def enabled(scene_id: UUID, settings: SettingsDep, db: DbSession, response: Response) -> None:
@@ -50,6 +52,19 @@ def find(db: DbSession, scene_id: UUID, draw_id: UUID, *, lock: bool = False) ->
     stmt = select(DrawView).where(DrawView.id == draw_id, DrawView.scene_id == scene_id)
     row = db.scalar(stmt.with_for_update() if lock else stmt)
     if not row:
+        raise NotFoundError("draw", draw_id)
+    return row
+
+
+def shown(db: DbSession, scene_id: UUID, rows: Iterable[DrawView]) -> list[DrawView]:
+    """Those drawn from no deleted scan. The purge deletes the others with their scan."""
+    gone = set(db.scalars(deleted_sensors(scene_id)))
+    return [row for row in rows if not gone.intersection(row.source_sensor_ids)]
+
+
+def find_shown(db: DbSession, scene_id: UUID, draw_id: UUID, *, lock: bool = False) -> DrawView:
+    row = find(db, scene_id, draw_id, lock=lock)
+    if not shown(db, scene_id, [row]):
         raise NotFoundError("draw", draw_id)
     return row
 
@@ -137,19 +152,19 @@ def list_draws(scene_id: UUID, db: DbSession) -> list[s.DrawJob]:
     rows = db.scalars(
         select(DrawView).where(DrawView.scene_id == scene_id).order_by(DrawView.created_at.desc())
     )
-    return [draw.job(row) for row in rows]
+    return [draw.job(row) for row in shown(db, scene_id, rows)]
 
 
 @router.get(one, dependencies=owner)
 def get_draw(scene_id: UUID, draw_id: UUID, db: DbSession) -> s.DrawJob:
     draw.expire(db, utcnow(), scene_id)
     db.commit()
-    return draw.job(find(db, scene_id, draw_id))
+    return draw.job(find_shown(db, scene_id, draw_id))
 
 
 @router.put(one + "/score", dependencies=owner)
 def score_draw(scene_id: UUID, draw_id: UUID, value: s.DrawScore, db: DbSession) -> s.DrawJob:
-    row = find(db, scene_id, draw_id, lock=True)
+    row = find_shown(db, scene_id, draw_id, lock=True)
     if row.status != "done":
         raise ConflictError("No picture to score")
     row.score = value.score
@@ -180,12 +195,12 @@ images: dict[int | str, dict[str, Any]] = {
 
 @router.get(one + "/picture", dependencies=owner, response_class=Response, responses=images)
 def draw_picture(scene_id: UUID, draw_id: UUID, db: DbSession, storage: Storage) -> Response:
-    return pixels(find(db, scene_id, draw_id), storage, "picture")
+    return pixels(find_shown(db, scene_id, draw_id), storage, "picture")
 
 
 @router.get(one + "/real-photo", dependencies=owner, response_class=Response, responses=images)
 def draw_real_photo(scene_id: UUID, draw_id: UUID, db: DbSession, storage: Storage) -> Response:
-    return pixels(find(db, scene_id, draw_id), storage, "real-photo")
+    return pixels(find_shown(db, scene_id, draw_id), storage, "real-photo")
 
 
 @router.get("/phones", dependencies=worker, include_in_schema=False)
