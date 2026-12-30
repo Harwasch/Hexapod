@@ -339,6 +339,9 @@ public struct FlightGuardCore: Sendable {
         previousEvidence = t.receivedAt
       } else { stalledSince = nil }
     } else {
+      // Motion continuity was lost. A different transport generation may now own the
+      // aircraft, so obtain a new ordinary LAND acknowledgement before any override.
+      accepted = nil
       height = nil
       stalledSince = nil
     }
