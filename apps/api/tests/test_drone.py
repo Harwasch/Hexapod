@@ -133,6 +133,9 @@ def test_order_resume_and_snapshot(
     assert feed[1]["class"] == "telemetry"
     snapshot = client.get(scene + "/snapshot").json()
     assert snapshot["scene"]["version"] == 3
+    assert (
+        client.post(scene + "/token", json={"role": "sensor", "sensorId": sid}).status_code == 404
+    )
     assert snapshot["sensors"][0]["kind"] == "drone" and snapshot["sensors"][0]["simulated"]
     assert len(snapshot["scans"]) == 1
     assert client.get(scene + "/previews/1").content == base64.b64decode(patch())
@@ -271,3 +274,10 @@ def test_match_upload_and_build(
     assert build.is_success, build.text
     job = db.query(Job).one()
     assert job.recipe == "photo-mesh" and str(job.capture_id) == cid
+
+
+def test_off_before_parsing(client: TestClient) -> None:
+    path = f"{ROOT}/{uuid4()}/drone"
+    for suffix in ("", "/versions", "/match"):
+        assert client.post(path + suffix, json={}).status_code == 404
+    assert client.get(path + "/unknown").status_code == 404

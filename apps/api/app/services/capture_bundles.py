@@ -51,6 +51,7 @@ def begin(
     requested = MODEL_FORMAT if version == 2 else FORMAT
     slug = f"hex-{bundle_id}"
     existing = db.scalar(select(Capture).where(Capture.slug == slug))
+    scan = None
     if phone_settings is not None:
         if existing is not None:
             phone_access.controlled_capture(db, existing.id, device)
@@ -68,10 +69,15 @@ def begin(
             raise ConflictError("bundle identifier belongs to another capture")
         bind(db, existing, device)
         return existing
-    if not matched_drone and db.scalar(
-        select(Sensor.id)
-        .join(SceneScan, SceneScan.sensor_id == Sensor.id)
-        .where(SceneScan.id == bundle_id, Sensor.kind == "drone")
+    # A phone already looked up this scan under the bundle lock.
+    if (
+        not matched_drone
+        and (phone_settings is None or scan is not None)
+        and db.scalar(
+            select(Sensor.id)
+            .join(SceneScan, SceneScan.sensor_id == Sensor.id)
+            .where(SceneScan.id == bundle_id, Sensor.kind == "drone")
+        )
     ):
         raise ConflictError("Match the drone recording first")
     if payload.kind != CaptureKind.VIDEO:

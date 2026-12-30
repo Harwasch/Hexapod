@@ -336,10 +336,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except RateLimited as limited:
                 return _rate_limited(limited)
         cap = public_body_limit_of(request.url.path)
-        if re.fullmatch(r"/api/v1/scenes/[^/]+/drone(?:/versions)?", request.url.path):
-            cap = 180_000 if request.url.path.endswith("/versions") else 2048
-        if re.fullmatch(r"/api/v1/scenes/[^/]+/drone/match", request.url.path):
-            cap = 12 * 1024 * 1024
+        drone = re.fullmatch(r"/api/v1/scenes/[^/]+/drone(?:/([^/]+))?/?", request.url.path)
+        if drone:
+            if settings.drone_scans == "off":
+                return _problem(status.HTTP_404_NOT_FOUND, "Not found", None)
+            cap = {"versions": 180_000, "match": 12 * 1024 * 1024}.get(drone[1], 2048)
         if cap is not None and request.method in BODY_METHODS:
             length = request.headers.get("content-length")
             if length is None:
