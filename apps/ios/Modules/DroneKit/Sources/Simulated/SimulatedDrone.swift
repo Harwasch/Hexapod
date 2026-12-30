@@ -1,0 +1,310 @@
+import DroneKit
+import Foundation
+
+public enum SimulationFault: String, Sendable, Codable, CaseIterable {
+  case lostLink, frozenVideo, wrongPose, ignoredLand, lowBattery, closedDoor, person
+}
+
+/// Truth at exposure. Only the test harness sees this. Tracking consumes picture().
+public struct Exposure: Sendable {
+  public let time: Double
+  public let body, camera: Pose
+  public let velocity: SIMD3<Double>
+  public let world: SimulatedWorld
+
+  public func picture(width: Int = 480, height: Int = 270, rgb: Bool = true) -> SpinScan.Keyframe {
+    world.render(camera: camera, width: width, height: height, time: time, rgb: rgb)
+  }
+}
+
+public struct SimulationState: Sendable {
+  public let now: Double
+  public let truth: Exposure
+  public let video: Exposure?
+  public let telemetry: Telemetry
+  public let connected, contact: Bool
+  /// Surface gap excluding the runway floor during take-off and landing.
+  public let minimumClearance: Double
+  public let flight: Telemetry.Flight
+  public let faults: Set<SimulationFault>
+
+  /// Synthetic delayed visual estimate. Error varies smoothly over the flight.
+  public func estimate() -> PoseEstimate {
+    guard let video else { return .init(time: now, state: .searching) }
+    let t = video.time
+    let phi = Double(video.world.seed % 1000)
+    var offset = V(sin(t * 1.7 + phi), sin(t * 1.3), cos(t * 2.2 + phi)) * 0.016
+    if video.body.position.y == video.world.launch.position.y { offset = .zero }
+    if faults.contains(.wrongPose) { offset.x += 2 }
+    func shifted(_ p: Pose) -> Pose {
+      let q = p.rotation
+      let a = 0.004 * sin(t + phi)
+      let r = SIMD4(q.z, q.w, -q.x, -q.y)
+      return Pose(position: p.position + offset, rotation: q * cos(a) + r * sin(a))
+    }
+    return PoseEstimate(
+      time: t, state: .locked, body: shifted(video.body), camera: shifted(video.camera),
+      velocity: video.velocity, error: 0.02, confidence: 0.94)
+  }
+}
+
+/// Virtual time advances only on request. Real time uses phone uptime.
+/// Video is already decoded, so subscribe to frames() instead of faking Annex B packets.
+public actor SimulatedDrone: Drone {
+  public nonisolated let profile = SimulatedWorld.profile
+  public enum Clock: Sendable { case virtual, realTime }
+  private let clock: Clock
+  private var task: Task<Void, Never>?
+  private var now = 0.0
+  private var world: SimulatedWorld
+  private var connected = false
+  private var events: AsyncStream<DroneEvent>.Continuation?
+  private var pictures: AsyncStream<CameraFrame>.Continuation?
+  private var flight = Telemetry.Flight.grounded
+  private var battery = 100.0
+  private var recording = false
+  private var position: V
+  private var velocity = V.zero
+  private var yaw = 0.0, pitch = 0.0, pitchTarget = 0.0, yawSpeed = 0.0
+  private var input = Sticks.neutral
+  private var changed = -Double.infinity
+  private var lag = SIMD4<Double>.zero
+  private var rng: Noise
+  private var lastTelemetry = Telemetry(receivedAt: 0, flight: .unknown)
+  private var samples: [Telemetry] = []
+  private var exposures: [Exposure] = []
+  private var video: Exposure?
+  private var nextPicture = 0.0, nextSample = 0.0
+  private var faults: Set<SimulationFault> = []
+  private var lostAt = 0.0, enteredAt = 0.0
+  private var personStart = V.zero, personMotion = V.zero
+  private var contact = false
+  private var minimum = Double.infinity
+
+  public init(world: SimulatedWorld = .init(), clock: Clock = .virtual) {
+    self.world = world
+    self.clock = clock
+    position = world.launch.position
+    rng = Noise(state: world.seed)
+  }
+
+  deinit {
+    task?.cancel()
+    events?.finish()
+    pictures?.finish()
+  }
+
+  public func connect() -> AsyncStream<DroneEvent> {
+    events?.finish()
+    let (stream, sink) = AsyncStream<DroneEvent>.makeStream(bufferingPolicy: .bufferingNewest(4))
+    events = sink
+    sink.yield(.link(.searching))
+    if faults.contains(.lostLink) {
+      sink.yield(.link(.lost("Simulated")))
+      sink.finish()
+      return stream
+    }
+    connected = true
+    sink.yield(.link(.ready))
+    if clock == .realTime && task == nil {
+      now = ProcessInfo.processInfo.systemUptime
+      task = Task { [weak self] in
+        while !Task.isCancelled {
+          try? await Task.sleep(for: .milliseconds(10))
+          guard let self else { break }
+          await self.tick()
+        }
+      }
+    }
+    return stream
+  }
+
+  public func frames() -> AsyncStream<CameraFrame> {
+    pictures?.finish()
+    let (stream, sink) = AsyncStream<CameraFrame>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    pictures = sink
+    return stream
+  }
+
+  public func disconnect() throws {
+    guard flight == .grounded else { throw DroneFailure.refused("Airborne") }
+    connected = false
+    recording = false
+    task?.cancel()
+    task = nil
+    events?.finish()
+    pictures?.finish()
+    pictures = nil
+    samples.removeAll()
+    exposures.removeAll()
+    video = nil
+  }
+
+  public func takeOff() throws {
+    guard connected else { throw DroneFailure.notConnected }
+    guard flight == .grounded, battery > 20 else { throw DroneFailure.refused("Unavailable") }
+    flight = .takingOff
+    minimum = .infinity
+    contact = false
+    changed = -.infinity
+    lag = .zero
+  }
+
+  public func land() throws {
+    guard connected else { throw DroneFailure.notConnected }
+    if !faults.contains(.ignoredLand) { try forceLand() }
+  }
+
+  public func forceLand() throws {
+    guard connected else { throw DroneFailure.notConnected }
+    if flight != .grounded { flight = .landing }
+  }
+
+  public func setSticks(_ s: Sticks) {
+    guard connected, flight == .flying else { return }
+    input = .init(right: s.right, up: s.up, forward: s.forward, turn: s.turn)
+    changed = now
+  }
+
+  public func setGimbal(pitch: Double) throws {
+    guard connected else { throw DroneFailure.notConnected }
+    guard profile.gimbalRange.contains(pitch) else { throw DroneFailure.refused("Pitch") }
+    pitchTarget = pitch
+  }
+
+  public func setRecording(_ on: Bool) throws {
+    guard connected else { throw DroneFailure.notConnected }
+    recording = on
+  }
+
+  public func inject(_ fault: SimulationFault) {
+    guard faults.insert(fault).inserted else { return }
+    switch fault {
+    case .lostLink:
+      connected = false
+      lostAt = now
+      events?.yield(.link(.lost("Simulated")))
+    case .lowBattery: battery = 9
+    case .closedDoor: world.closeDoor()
+    case .person:
+      enteredAt = now
+      let right = V(cos(yaw), 0, sin(yaw))
+      let front = V(sin(yaw), 0, -cos(yaw))
+      personStart = V(position.x, 0, position.z) + 1.5 * front - right
+      personMotion = right * 0.65
+      world.movePerson(to: personStart)
+    case .frozenVideo, .wrongPose, .ignoredLand: break
+    }
+  }
+
+  public func state() -> SimulationState {
+    .init(
+      now: now, truth: exposure(), video: video, telemetry: lastTelemetry, connected: connected,
+      contact: contact, minimumClearance: minimum, flight: flight, faults: faults)
+  }
+
+  private func exposure() -> Exposure {
+    Exposure(
+      time: now, body: SimulatedWorld.pose(at: position, yaw: yaw),
+      camera: SimulatedWorld.pose(at: position, yaw: yaw, pitch: pitch), velocity: velocity,
+      world: world)
+  }
+
+  private func tick() {
+    guard clock == .realTime, task != nil else { return }
+    let t = ProcessInfo.processInfo.systemUptime
+    if t - now > 1 { now = t - 1 }
+    integrate(until: t)
+  }
+
+  @discardableResult
+  public func advance(by seconds: Double = 0.05) -> SimulationState {
+    if clock == .virtual, seconds > 0, seconds <= 60 { integrate(until: now + seconds) }
+    return state()
+  }
+
+  private func integrate(until end: Double) {
+    while now < end {
+      let dt = min(0.01, end - now)
+      now += dt
+      if faults.contains(.person) {
+        world.movePerson(to: personStart + personMotion * min(3, now - enteredAt))
+      }
+      if flight != .grounded { move(dt) }
+      pitch += max(-1.5 * dt, min(1.5 * dt, pitchTarget - pitch))
+      if connected { deliver() }
+    }
+  }
+
+  private func move(_ dt: Double) {
+    battery = max(0, battery - dt * 100 / profile.flightSeconds)
+    if battery <= 10 || (!connected && now - lostAt >= 2) { flight = .landing }
+    let ground = world.launch.position.y
+    let s = now - changed <= 0.25 && connected ? input : .neutral
+    lag += (SIMD4(s.right, s.up, s.forward, s.turn) - lag) * (dt / 0.075)
+    var target = V.zero
+    switch flight {
+    case .takingOff:
+      target.y = min(0.60, 3 * (ground + 1.2 - position.y))
+      if position.y > ground + 1.17 { flight = .flying }
+    case .landing: target.y = -0.42
+    default:
+      yawSpeed += (lag.w - yawSpeed) * (dt / 0.12)
+      yaw += dt * yawSpeed
+      target = V(
+        lag.x * cos(yaw) + lag.z * sin(yaw), 0.8 * lag.y, lag.x * sin(yaw) - lag.z * cos(yaw))
+      target += V(0.006 * sin(now), 0.019 * cos(2.7 * now), 0.007 * sin(now * 0.6))
+      target += V(rng.sample(), rng.sample(), rng.sample()) * 0.018
+      for box in world.boxes where box.high.y > 0 {
+        let delta = position - position.clamped(lowerBound: box.low, upperBound: box.high)
+        let d = sqrt((delta * delta).sum())
+        if d > 0 && d < 0.47 { target += delta * ((0.47 - d) * 0.25 / d) }
+      }
+    }
+    velocity += (target - velocity) * (dt / 0.16)
+    let old = position
+    position += velocity * dt
+    let h = profile.halfExtents
+    for box in world.boxes {
+      if box.high.y == 0 && flight != .flying { continue }
+      minimum = min(minimum, box.distance(from: position, halfExtents: h))
+      if box.intersects(from: old, to: position, halfExtents: h) { contact = true }
+    }
+    if position.y <= ground && flight == .landing {
+      position.y = ground
+      velocity = .zero
+      flight = .grounded
+      recording = false
+      yawSpeed = 0
+    }
+  }
+
+  private func deliver() {
+    if now >= nextSample {
+      let v = V(
+        velocity.x * cos(yaw) + velocity.z * sin(yaw), velocity.y,
+        -velocity.x * sin(yaw) + velocity.z * cos(yaw))
+      samples.append(
+        Telemetry(
+          receivedAt: now + 0.04, flight: flight, motorsOn: flight != .grounded,
+          batteryPercent: battery, batteryCritical: battery <= 10,
+          height: position.y - world.launch.position.y,
+          velocity: v, attitude: .init(0, yaw, 0), gimbalPitch: pitch, recording: recording))
+      nextSample = now + 0.049
+    }
+    while let t = samples.first, t.receivedAt <= now {
+      lastTelemetry = samples.removeFirst()
+      events?.yield(.telemetry(t))
+    }
+    if !faults.contains(.frozenVideo) {
+      if now >= nextPicture {
+        exposures.append(exposure())
+        nextPicture = now + 0.059
+      }
+      while let first = exposures.first, now - first.time >= 0.10 {
+        video = exposures.removeFirst()
+        if let pictures { pictures.yield(first.picture().picture) }
+      }
+    }
+  }
+}

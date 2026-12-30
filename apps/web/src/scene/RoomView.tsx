@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { ArrowLeft, Focus, ScanLine, Scissors } from "lucide-react";
-import { join, type Sensor } from "./room";
+import { join, type Sensor } from "./drone/room";
 import type { LayerName } from "./stage";
 import type { Snapshot } from "./store";
 import { Timeline } from "./timeline/Timeline";
