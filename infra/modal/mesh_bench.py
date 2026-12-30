@@ -215,10 +215,12 @@ def _narrow(depth):
     import numpy as np
 
     window = np.ones((9, 9), np.uint8)
+    # Beside pixels the LiDAR saw nothing in, neither can be told.
+    known = cv2.erode((depth > 0).astype(np.uint8), window) > 0
     thin = cv2.morphologyEx(depth, cv2.MORPH_CLOSE, window) > 1.05 * depth
     window = window[:5, :5]
     edge = cv2.dilate(depth, window) > 1.1 * cv2.erode(depth, window)
-    return thin & (depth > 0), edge & (depth > 0)
+    return thin & known, edge & known
 
 
 def _agreement(model, lidar):
@@ -574,6 +576,7 @@ def _build(volume_id, variants):
     sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
     import io
     import os
+    import re
     import shutil
     import subprocess
 
@@ -658,7 +661,8 @@ def _build(volume_id, variants):
                             return
                         label = "DensifyPointCloud"
                         argv += ["--geometric-iters", "0", "--postprocess-dmaps", "0"]
-                fused = saved / f"fused{bool(self.params.get('fill_lidar'))}"
+                same = [bool(self.params.get(key)) for key in ("fill_lidar", "true_scale")]
+                fused = saved / f"fused{same}"
                 if label == "DensifyPointCloud" and fused.exists():
                     for path in fused.iterdir():
                         shutil.copyfile(path, work / path.name)
@@ -709,8 +713,15 @@ def _build(volume_id, variants):
             batch.put_file(str(plain), f"/meshes/{name}.glb")
             size = json.loads(outcome.metrics.get("trueScale", "{}"))
             batch.put_file(io.BytesIO(json.dumps(size).encode()), f"/meshes/{name}.json")
+        # Each surface program's own log: how long it read, inserted, weighed and cut.
+        told = re.compile(r"\] +((?:Point-cloud|Delaunay|Mesh reconstruction) .*)")
+        phases = [
+            told.findall(path.read_text(errors="replace"))
+            for path in sorted(work.glob("ReconstructMesh-*.log"))
+        ]
         results[name] = {
             "seconds": round(total, 1),
+            "phases": phases,
             "steps": steps,
             "surface": mesh_lods.ply_faces(work / "high.ply"),
             "metrics": dict(outcome.metrics),

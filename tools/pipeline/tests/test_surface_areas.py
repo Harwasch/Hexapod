@@ -204,3 +204,14 @@ def test_only_as_many_areas_run_at_once_as_fit(tmp_path: Path) -> None:
             with path.open("wb") as handle:
                 handle.truncate(gigabytes * 2**30)
         assert surface_areas.together(clouds) == count
+
+
+def test_lists_of_different_lengths_are_refused(tmp_path: Path) -> None:
+    points = np.random.default_rng(1).uniform(size=(100, 3))
+    path = tmp_path / "dense.ply"
+    cloud(path, points, np.full(100, 3))
+    data = bytearray(path.read_bytes())
+    data[data.index(b"end_header\n") + 11 + 16 + 12] = 2
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match="different lengths"):
+        surface_areas.split(path, surface_areas.areas(points, 2), [tmp_path / "0", tmp_path / "1"])

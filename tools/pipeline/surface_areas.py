@@ -82,8 +82,9 @@ def split(cloud: Path, boxes: Sequence[F64], targets: Sequence[Path]) -> list[in
     """Write each box's own points, margin included, to its own file; how many each got.
 
     `ReconstructMesh` can leave out what is outside a box itself, but it reads the whole
-    cloud first, and every point it leaves out is added to the cloud's first point instead:
-    its index list keeps a zero there. So it never gets to see them.
+    cloud first, and for every point it leaves out it adds the cloud's first point once more
+    (its index list keeps a zero there), often from a place never filled in. So it never
+    gets to see them.
     """
     data = np.memmap(cloud, np.uint8, "r")
     end = bytes(data[:4096]).index(b"end_header\n") + len(b"end_header\n")
@@ -110,6 +111,8 @@ def split(cloud: Path, boxes: Sequence[F64], targets: Sequence[Path]) -> list[in
             seen += len(starts)
             where = np.array(starts)
             photos = data[where + fixed]
+            if lists == 2 and (data[where + fixed + 1 + 4 * photos.astype(int)] != photos).any():
+                raise ValueError("a point cloud with lists of different lengths")
             for number in np.unique(photos):
                 row = np.dtype((np.void, base + each * int(number)))
                 rows = np.ndarray(size - row.itemsize + 1, row, data, strides=(1,))
