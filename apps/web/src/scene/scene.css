@@ -1003,7 +1003,7 @@ canvas[data-pressed]:focus-visible {
   bottom: calc(84px + var(--lift, 0px));
   left: var(--edge);
   right: auto;
-  max-width: 90%;
+  max-width: calc(100% - 2 * var(--edge));
   overflow: auto;
 }
 .room-stage .scale {
@@ -1024,7 +1024,7 @@ canvas[data-pressed]:focus-visible {
 }
 .room[data-panel="draw"]
   :is(.device-sheet, .line-dock, .room-controls, .scan-status, .scan, .scale),
-.room[data-panel="scenes"] .scale {
+.room:has(.place-scenes) .scale {
   display: none;
 }
 .room-head {
@@ -1230,7 +1230,7 @@ canvas[data-pressed]:focus-visible {
   top: 50%;
   transform: translate(-50%, -50%);
   max-height: calc(100% - 210px);
-  max-width: 90%;
+  max-width: calc(100% - 2 * var(--edge));
   overflow: auto;
 }
 .room-controls {

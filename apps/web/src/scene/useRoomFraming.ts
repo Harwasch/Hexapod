@@ -105,7 +105,12 @@ export function useRoomFraming(
     const unsubscribe =
       mobile &&
       session.state.store.subscribe((next, prev) => {
-        if (manual.current || timer !== undefined || next.elements === prev.elements) return;
+        if (
+          manual.current ||
+          timer !== undefined ||
+          (next.elements === prev.elements && next.asked === prev.asked)
+        )
+          return;
         timer = window.setTimeout(() => fit(true), 500);
       });
     return () => {

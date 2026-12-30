@@ -384,7 +384,12 @@ export default function RoomView({
 
         {session && tools.scale && <ScaleBar view={session.view} />}
         {session && (
-          <PlaceScenes session={session} place={model.scene.id} at={cursor} active={panel === "scenes"} />
+          <PlaceScenes
+            session={session}
+            place={model.scene.id}
+            at={cursor}
+            active={panel === "scenes"}
+          />
         )}
         {first && <FirstDevice id={model.scene.id} />}
         {moved && !panel && (

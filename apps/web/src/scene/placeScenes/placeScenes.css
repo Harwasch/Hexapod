@@ -6,7 +6,7 @@
   display: flex;
   gap: 8px;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: safe flex-end;
   max-width: calc(100% - 44px);
 }
 .place-scenes button {
@@ -15,21 +15,24 @@
   background: var(--raised);
   border: 1px solid var(--line);
   border-radius: var(--radius);
+  min-height: 44px;
+  min-width: 44px;
   padding: 9px;
   color: var(--mute);
 }
 .place-choices {
   display: flex;
-  background: #1a2029;
-  border: 1px solid #353c46;
-  border-radius: 9px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
   overflow-x: auto;
 }
 .place-scenes .place-choices button {
+  min-width: max-content;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   padding: 9px 12px;
-  font-size: 13px;
+  font-size: var(--type-small);
   white-space: nowrap;
 }
 .place-scenes button[data-placement="approximate"] {
