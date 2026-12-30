@@ -22,7 +22,15 @@ const STEP_RAD = (5 * Math.PI) / 180;
  * The place's other scenes: each one's ring and faintness on the stage, a smooth slide
  * when the server places one, and a hand nudge (drag, turn, Done, Undo) for the operator.
  */
-export function PlaceScenes({ session, place }: { session: Session; place: string }) {
+export function PlaceScenes({
+  session,
+  place,
+  active = true,
+}: {
+  active?: boolean;
+  session: Session;
+  place: string;
+}) {
   const overlay = useRef<PlaceOverlay | null>(null);
   const [scenes, setScenes] = useState<PlaceScene[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -87,8 +95,8 @@ export function PlaceScenes({ session, place }: { session: Session; place: strin
   }, [session, refresh]);
 
   useEffect(() => {
-    overlay.current?.select(selected);
-  }, [selected, scenes]);
+    overlay.current?.select(active ? selected : null);
+  }, [selected, scenes, active]);
 
   const others = scenes.filter((s) => !s.main);
   const choose = (group: string) => {
@@ -159,6 +167,7 @@ export function PlaceScenes({ session, place }: { session: Session; place: strin
   }
 
   if (!others.length && !batch) return null;
+  if (!active) return <span hidden className="scenes-available" />;
   return (
     <>
       <div className="place-scenes" role="toolbar" aria-label="Scenes">

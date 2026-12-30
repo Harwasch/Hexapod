@@ -364,13 +364,17 @@ test("cutaway hides the near wall and ceiling, and orbit, pan and zoom move the 
   await expect(stage).toHaveAttribute("data-mesh-lod", "2");
   await pickView(page, "Shape");
   await expect(stage).toHaveAttribute("data-mesh", "2");
-  const button = page.getByRole("button", { name: "Cutaway" });
+  await page.getByRole("button", { name: "Place menu" }).click();
+  const button = page.getByRole("switch", { name: "Walls" });
   // Off by default; one tap cuts the near walls and ceiling.
-  await expect(button).toHaveAttribute("aria-pressed", "false");
+  await expect(button).toBeChecked();
+  await page.keyboard.press("Escape");
   await page.waitForTimeout(300);
   const whole = await canvas.screenshot();
   await shot(page, "cutaway-off");
+  await page.getByRole("button", { name: "Place menu" }).click();
   await button.click();
+  await page.keyboard.press("Escape");
   await expect(stage).toHaveAttribute("data-cutaway", "true");
   await expect(stage).toHaveAttribute("data-ceiling", "2.50");
   await expect.poll(async () => (await canvas.screenshot()).equals(whole)).toBe(false);
@@ -403,8 +407,9 @@ test("cutaway hides the near wall and ceiling, and orbit, pan and zoom move the 
 test("one iPhone is one sensor, and its portrait video stands upright", async ({ page }) => {
   const { scene, send } = await place(page);
   await page.goto("/scene.html#" + scene.id);
-  const aside = page.locator("aside");
-  await expect(aside.getByRole("heading", { name: /Sensors/ })).toHaveText("Sensors 1");
+  const aside = page.locator(".device-sheet");
+  await expect(aside).toHaveAccessibleName("Cameras");
+  await expect(aside).toHaveAttribute("data-count", "1");
   await expect(aside.locator("article")).toHaveCount(1);
   await expect(aside.locator("article").getByText("Simulated")).toBeVisible();
   const preview = aside.locator(".preview");
@@ -414,6 +419,7 @@ test("one iPhone is one sensor, and its portrait video stands upright", async ({
   const s = Math.SQRT1_2;
   await send("pose", encode({ kind: "pose", ms: Date.now(), values: [0, 1.4, 1.5, 0, 0, -s, s] }));
   await expect(preview).toHaveAttribute("data-rotation", "90");
+  await page.locator(".camera-open").click();
   const size = await preview.boundingBox();
   expect(size!.height).toBeGreaterThan(size!.width);
   await shot(page, "sensors-one-phone");
@@ -422,14 +428,17 @@ test("one iPhone is one sensor, and its portrait video stands upright", async ({
 test("a phone whose frames carry WebRTC rotation is not turned twice", async ({ page }) => {
   const { scene, send } = await place(page, true);
   await page.goto("/scene.html#" + scene.id);
-  const preview = page.locator("aside .preview");
+  const preview = page.locator(".device-sheet .preview");
   await expect
-    .poll(() => page.locator("aside video").evaluate((v) => (v as HTMLVideoElement).videoHeight))
+    .poll(() =>
+      page.locator(".device-sheet video").evaluate((v) => (v as HTMLVideoElement).videoHeight),
+    )
     .toBeGreaterThan(0);
   const s = Math.SQRT1_2;
   await send("pose", encode({ kind: "pose", ms: Date.now(), values: [0, 1.4, 1.5, 0, 0, -s, s] }));
   await expect(preview).toHaveAttribute("data-portrait", "true");
   await expect(preview).toHaveAttribute("data-rotation", "0");
+  await page.locator(".camera-open").click();
   const size = await preview.boundingBox();
   expect(size!.height).toBeGreaterThan(size!.width);
 });
@@ -522,6 +531,8 @@ test("Model manages a place agent and tolerates missing routes", async ({ page }
   await page.goto("/scene.html#" + scene.id);
   const pick = (name: string) => pickView(page, name);
   await pick("Model");
+  await page.getByRole("button", { name: "Place menu" }).click();
+  await page.getByRole("button", { name: "Model and robot" }).click();
   const agent = page.getByRole("region", { name: "Model agent" });
   await agent.getByRole("button", { name: "Start" }).click();
   await expect(agent).toContainText("Done");

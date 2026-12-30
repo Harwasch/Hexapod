@@ -15,7 +15,7 @@ const attr = (layer: string) => "data-" + layer.replace(" ", "-").toLowerCase() 
 async function visible(page: Page, layer: string) {
   return (await page.locator(".stage").getAttribute(attr(layer))) === "true";
 }
-async function set(page: Page, layer: string, on: boolean) {
+export async function setLayer(page: Page, layer: string, on: boolean) {
   await page.evaluate(
     ([name, value]) => (window as unknown as { sceneBench: Bench }).sceneBench.visible(name, value),
     [layer, on] as [string, boolean],
@@ -33,16 +33,29 @@ export async function pick(page: Page, name: string) {
   });
   const overlays = { Cameras: await visible(page, "Cameras"), Live: await visible(page, "Live") };
   if (name === "Shape") {
-    for (const layer of ["Photo", "Agent model"]) await set(page, layer, false);
-    await set(page, "Mesh", true);
+    for (const layer of ["Photo", "Agent model"]) await setLayer(page, layer, false);
+    await setLayer(page, "Mesh", true);
   } else if (name in layerOf) {
     const layer = layerOf[name as keyof typeof layerOf];
-    await set(page, layer, !(await visible(page, layer)));
+    await setLayer(page, layer, !(await visible(page, layer)));
     return;
   } else {
-    const label = name === "Model" ? "Simulator" : name === "Real" ? "Scan" : name;
-    await page.locator("nav").getByRole("button", { name: label, exact: true }).click();
+    const simulated = (await page.locator(".room").getAttribute("data-sim")) === "true";
+    const model = name === "Model" || name === "Simulator";
+    if (await page.locator(".sheet-handle").isVisible())
+      await page.locator(".sheet-handle").click();
+    if (model !== simulated)
+      await page
+        .locator("nav")
+        .getByRole("button", { name: model ? "Simulate" : "Return to place", exact: true })
+        .click();
+    else {
+      // Return from a bench-only layer without toggling into the other view.
+      await setLayer(page, "Photo", !model);
+      await setLayer(page, "Agent model", model);
+      await setLayer(page, "Mesh", false);
+    }
   }
   // The old view buttons left the trail and live toggles as they were.
-  for (const [layer, on] of Object.entries(overlays)) await set(page, layer, on);
+  for (const [layer, on] of Object.entries(overlays)) await setLayer(page, layer, on);
 }

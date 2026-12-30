@@ -79,7 +79,10 @@ test("approve the matching bridge, then drag and save an uncertain camera", asyn
     });
     await page.getByRole("link", { name }).click();
     const card = page.locator('[data-sensor="' + first.name + '"]');
+    await card.locator(".camera-open").click();
     await expect(card.getByText(/Not sure/)).toBeVisible();
+    if (await card.getAttribute("data-enlarged"))
+      await card.getByRole("button",{name:"Sensor details"}).click();
     await card.getByText("Adjust camera").click();
     const canvas = page.locator("canvas[data-placing]");
     // The data attribute is set on attach. Let Three update the transform

@@ -8,6 +8,8 @@ import type { Look } from "./occupancy";
 import type { Models } from "./models";
 export interface Context {
   camera: PerspectiveCamera;
+  /** Show pose frustums and trails when inspecting a camera. */
+  poseGuides?: boolean;
   cameraSource?: (id: string) => Source | undefined;
   renderer: WebGLRenderer;
   state: ReturnType<typeof memory>;

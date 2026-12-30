@@ -141,12 +141,21 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
   await expect(stage).toHaveAttribute("data-mesh", "2");
   // The Mesh layer is displaying photo depth fallback, not stored room planes.
   // The cut (off by default) fits walls only while on; keep it on from here.
-  await page.getByRole("button", { name: "Cutaway" }).click();
+  await page.getByRole("button", { name: "Place menu" }).click();
+  await page.getByRole("switch", { name: "Walls" }).click();
+  await page.keyboard.press("Escape");
   await expect(stage).toHaveAttribute("data-cutaway", "true");
   await expect(stage).toHaveAttribute("data-walls", "0");
   await toggle("Trail");
   await toggle("Live");
   await toggle("Model");
+  await expect(stage).toHaveAttribute("data-agent-empty", "true");
+  // The scan remains as context until a model arrives. Isolate the empty layer for this draw comparison.
+  await page.evaluate(() =>
+    (
+      window as unknown as { sceneBench: { visible: (name: string, on: boolean) => void } }
+    ).sceneBench.visible("Photo", false),
+  );
   const empty = await canvas.screenshot();
   async function drawn(name: string) {
     await expect.poll(async () => !(await canvas.screenshot()).equals(empty)).toBe(true);
@@ -200,16 +209,16 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
   for (const x of [0, 1])
     await send("pose", encode({ kind: "pose", values: [x, 1, 1, 0, 0, 0, 1], ms: time + x }));
   await expect(stage).toHaveAttribute("data-trail", "2");
+  await toggle("Real");
   await expect(page.locator("video")).toBeVisible();
+  await toggle("Model");
   await expect
     .poll(() => page.locator("video").evaluate((v) => (v as HTMLVideoElement).videoWidth))
     .toBeGreaterThan(0);
   await drawn("live");
   // The phone's picture stays: Live has no button any more, so only its 3D layer goes off here.
   await toggle("Live");
-  await expect(
-    page.locator("nav").getByRole("button", { name: "Simulator", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".room")).toHaveAttribute("data-sim", "true");
   // Empty until an agent model commits: no words, a dimmed chip.
   await expect(stage).toHaveAttribute("data-agent-empty", "true");
   await expect(page.locator(".agent-key")).toHaveCount(0);

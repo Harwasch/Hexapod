@@ -141,6 +141,7 @@ export const live: Factory = (context) => {
     frame(ms) {
       clearTimeout(timer);
       let redraw = Infinity;
+      moving.group.visible = context.poseGuides ?? true;
       moving.frame?.(ms);
       Object.assign(group.userData, moving.group.userData);
       const { elements, events } = state.at(ms);

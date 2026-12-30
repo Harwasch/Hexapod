@@ -166,11 +166,6 @@ main:has(.stage canvas[inert]) .reset {
 .draw-frame [role="slider"]:focus-visible svg {
   outline: 3px solid var(--ink);
 }
-@media (min-width: 1001px) {
-  main:has(> .draw-bar) > :is(.stage, .draw-layer) {
-    bottom: var(--lift, 0);
-  }
-}
 @media (max-width: 1000px), (pointer: coarse) {
   .draw-sensor select {
     height: 44px;

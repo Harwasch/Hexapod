@@ -68,7 +68,7 @@ test("Stop asks no quality question while the calibrated room stays live", async
       quality: null,
       buildJobId: null,
     });
-    await menu.click();
+    await page.keyboard.press("Escape");
     expect(await (await request.get(path)).json()).toMatchObject({
       quality: null,
       buildJobId: null,

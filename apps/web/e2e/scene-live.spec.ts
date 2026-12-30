@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { pick as pickView } from "./sceneViews";
+import { pick as pickView, setLayer } from "./sceneViews";
 
 const live = resolve(import.meta.dirname, "../../../tools/live");
 const measure = process.env.SCENE_BENCH === "1";
@@ -34,15 +34,18 @@ async function benchmark(page: Page) {
   const results = [];
   if (process.env.SCENE_PROFILE) {
     const stage = page.locator(".stage");
-    await page.locator("nav").getByRole("button", { name: "Simulator" }).click();
+    // Profile the live stream alone, without the fallback photo or a model.
+    await setLayer(page, "Photo", false);
     await expect(stage).toHaveAttribute("data-photo-visible", "false");
   }
   for (const level of ["Idle", "Watch", "Live", "Scan"]) {
     for (const tile of await page.locator("article").all()) {
+      await tile.locator(".camera-open").click();
       if (!(await tile.locator(".levels").isVisible()))
         await tile.getByRole("button", { name: "Sensor details" }).click();
       await tile.getByRole("button", { name: level, exact: true }).click();
       await expect(tile).toHaveAttribute("data-level", level);
+      await page.keyboard.press("Escape");
     }
     await expect
       .poll(() =>
@@ -141,7 +144,8 @@ test("scene room draws the scanning phone and the RTSP camera", async ({ page })
     await pick("Trail");
     await pick("Live");
     await pick("Model");
-    for (const key of ["cameras", "live", "mesh", "photo"])
+    await expect(stage).toHaveAttribute("data-photo-visible", "true");
+    for (const key of ["cameras", "live", "mesh"])
       await expect(stage).toHaveAttribute("data-" + key + "-visible", "false");
     await expect(stage).toHaveAttribute("data-agent-model-visible", "true");
     await pick("Shape");
@@ -151,11 +155,13 @@ test("scene room draws the scanning phone and the RTSP camera", async ({ page })
     await pick("Trail");
     await pick("Live");
     const phone = page.locator('[data-sensor="iPhone"]');
+    await phone.locator(".camera-open").click();
     await phone.getByRole("button", { name: "Sensor details" }).click();
     await phone.getByText("Watch", { exact: true }).click();
     await expect(phone).toHaveAttribute("data-level", "Watch");
     await phone.getByRole("button", { name: "Auto" }).click();
     await expect(phone).toHaveAttribute("data-level", "Scan");
+    await page.keyboard.press("Escape");
     if (measure) await benchmark(page);
     expect(errors).toEqual([]);
     expect(cesium).toEqual([]);
