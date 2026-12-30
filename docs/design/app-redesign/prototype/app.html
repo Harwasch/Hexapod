@@ -18,9 +18,18 @@
     <script type="module" src="./app.js"></script>
   </head>
   <body>
-    <canvas id="world" aria-label="Living room" tabindex="0"></canvas>
-    <main></main>
+    <div id="app">
+      <canvas id="world" aria-label="Living room" tabindex="0"></canvas>
+      <main></main>
+    </div>
     <dialog></dialog>
-    <aside><button data-act="samples">Made-up data</button></aside>
+    <aside>
+      <button data-act="samples">
+        Made-up data
+        <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor">
+          <path d="m4 10 4-4 4 4" />
+        </svg>
+      </button>
+    </aside>
   </body>
 </html>

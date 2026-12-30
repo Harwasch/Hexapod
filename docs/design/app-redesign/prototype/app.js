@@ -6,6 +6,20 @@ const canvas = $("#world");
 const renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: true });
 renderer.autoClear = false;
 renderer.setClearColor(0, 0);
+// A single repeating grain tile breaks up the low-contrast ground gradient.
+function groundGrain() {
+  const tile = document.createElement("canvas");
+  tile.width = tile.height = 128;
+  const ctx = tile.getContext("2d"),
+    pixels = ctx.createImageData(128, 128);
+  for (let i = 0; i < pixels.data.length; i += 4) {
+    const tone = Math.random() < 0.5 ? 255 : 0;
+    pixels.data.set([tone, tone, tone, Math.random() * (tone ? 2.5 : 20)], i);
+  }
+  ctx.putImageData(pixels, 0, 0);
+  canvas.style.setProperty("--grain", "url(" + tile.toDataURL() + ")");
+}
+groundGrain();
 const camera = new T.PerspectiveCamera(34, 1, 0.025, 80);
 camera.up.set(0, 0, 1);
 const clamp = T.MathUtils.clamp;
@@ -19,7 +33,7 @@ function invalidate() {
 }
 function resize() {
   width = innerWidth;
-  height = innerHeight;
+  height = $("#app").clientHeight;
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.setSize(width, height);
   if (document.body.classList.contains("sim")) simBox = stage();
@@ -232,14 +246,14 @@ async function loadModel(key) {
   texture.needsUpdate = true;
   if (framing?.photo) {
     const photo = new T.Mesh(
-      new T.PlaneGeometry(5.7, 4.2),
+      new T.PlaneGeometry(6.72, 5.46),
       new T.ShaderMaterial({
         uniforms: { picture: { value: texture } },
         vertexShader: `varying vec2 st;void main(){st=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
         fragmentShader: `varying vec2 st;uniform sampler2D picture;void main(){
- vec2 edge=abs(st-.5)*vec2(1.36,1.);
- if(length(max(edge-vec2(.61,.43),0.))>.07)discard;
- gl_FragColor=texture2D(picture,vec2(.5+.78*(st.x-.5),.56-.88*(st.y-.5)));
+ vec2 edge=abs(st-.5)*vec2(1.23,1.);
+ if(length(max(edge-vec2(.545,.43),0.))>.07)discard;
+ gl_FragColor=texture2D(picture,vec2(.5+.71*(st.x-.5),.56-.88*(st.y-.5)));
  }`,
       }),
     );
@@ -407,7 +421,7 @@ function stage() {
   const w = landscape ? width * 0.52 : phone.matches ? width : width - clamp(width * 0.2, 216, 290);
   // Reserve space once. Timeline and simulation state never enter the projection.
   const top = landscape ? 82 : phone.matches ? 102 : 88;
-  const base = landscape ? 38 : phone.matches ? (height < 740 ? 196 : 338) : 194;
+  const base = landscape ? 26 : phone.matches ? (height < 700 ? 263 : 333) : 194;
   const space = height - top - base;
   const s = Math.min(w * 0.935, space * 1.27);
   return { w: s, h: s, x: w * 0.512, y: top + space * 0.45 };
@@ -1144,10 +1158,10 @@ function showPlaces() {
 }
 function bounds(el) {
   const r = el.getBoundingClientRect();
-  const hero = width > 900 && el.closest("article").matches(":first-child");
-  const lead = width > height && phone.matches && el.closest("article").matches(":first-child");
-  const s = Math.min(r.width * (hero ? 0.78 : 0.94), r.height * (lead ? 1.22 : hero ? 1.04 : 1.15));
-  return { w: s, h: s, x: r.left + r.width * 0.51, y: r.top + r.height * 0.455 };
+  const lead = el.closest("article").matches(":first-child");
+  const s = Math.min(r.width * (lead ? 0.99 : 0.96), r.height * 1.23);
+  // Hold the base against the caption, including in unequal grid columns.
+  return { w: s, h: s, x: r.left + r.width * 0.51, y: r.bottom - s * 0.435 };
 }
 function drawGallery() {
   let ready = true;
@@ -1229,8 +1243,8 @@ function route() {
   dialog.close();
   transition = null;
   document.body.className = "";
-  if (["places", "one", "twelve", "empty"].includes(name)) {
-    places = catalog.slice(0, { one: 1, twelve: 12, empty: 0 }[name] ?? 4);
+  if (["places", "one", "two", "twelve", "empty"].includes(name)) {
+    places = catalog.slice(0, { one: 1, two: 2, twelve: 12, empty: 0 }[name] ?? 4);
     scrollTop = 0;
     showPlaces();
     return;
@@ -1397,7 +1411,7 @@ function dissolve() {
   layer.className = "dissolve";
   draw(performance.now());
   layer.getContext("2d").drawImage(canvas, 0, 0);
-  document.body.append(layer);
+  $("#app").append(layer);
   layer.addEventListener("animationend", () => layer.remove());
 }
 function startBuild() {
@@ -1982,8 +1996,10 @@ function menuAction(a) {
     case "samples":
       sheet(
         "Made-up data",
-        ["empty", "one", "places", "twelve"]
-          .map((s, i) => row("sample-" + s, ["0 places", "1 place", "3 places", "12 places"][i]))
+        ["empty", "one", "two", "places", "twelve"]
+          .map((s, i) =>
+            row("sample-" + s, ["0 places", "1 place", "2 places", "4 places", "12 places"][i]),
+          )
           .join(""),
       );
       break;
