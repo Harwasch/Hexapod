@@ -79,18 +79,18 @@ function makeRoom() {
   box(-2, 0.56, 0.81, 0.3, 0.42, 0.44, linen);
   box(-2, 0.56, -1.21, 0.26, 0.38, 0.51, 0x364e51);
   for (const [x, z, r, h] of [
-    [-0.28, 0, 0.6, 0.42],
-    [0.35, 0.64, 0.32, 0.31],
+    [-0.56, 0, 0.6, 0.42],
+    [-0.04, 0.64, 0.32, 0.31],
   ]) {
     for (let i = 0; i < 4800; i++) {
-      const a = i * 2.4,
-        b = r * Math.sqrt(rand());
+      const a = i * Math.PI * (3 - Math.sqrt(5)),
+        b = r * Math.sqrt((i + 0.5) / 4800);
       sample(x + b * Math.cos(a), h, z + b * Math.sin(a), wood, 1.2);
-      sample(x + r * 0.64 * Math.cos(a), h * rand(), z + r * 0.64 * Math.sin(a), oak);
+      sample(x + r * 0.64 * Math.cos(a), (h * (i % 30)) / 30, z + r * 0.64 * Math.sin(a), oak);
     }
   }
-  box(-0.42, 0.43, -0.17, 0.31, 0.04, 0.4, 0x2f4144);
-  box(-0.43, 0.47, -0.13, 0.26, 0.04, 0.33, linen);
+  box(-0.7, 0.43, -0.17, 0.31, 0.04, 0.4, 0x2f4144);
+  box(-0.71, 0.47, -0.13, 0.26, 0.04, 0.33, linen);
   // Wall shelving and trailing plants.
   box(-2.1, 0, -2.14, 2.02, 0.7, 0.41, oak);
   box(-2.12, 0.7, -2.14, 2.06, 0.05, 0.45, wood);
@@ -99,7 +99,7 @@ function makeRoom() {
   for (let i = 0; i < 52; i++) box(-2.26 + i * 0.043, 1.14, -2.16, 0.016, 1.48, 0.04, wood, 0.019);
   for (const [x, z, h] of [
     [1.84, -1.57, 1.9],
-    [1.93, 1.46, 1.12],
+    [2.02, 0.91, 1.12],
     [-1.96, 1.64, 1.5],
   ]) {
     box(x - 0.21, 0.01, z - 0.21, 0.42, 0.43, 0.42, linen);
