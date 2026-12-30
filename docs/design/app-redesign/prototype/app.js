@@ -404,8 +404,23 @@ function pose(view, box, framing) {
     height,
   );
 }
-const phone = matchMedia("(max-width:699px), (max-height:500px) and (max-width:950px)");
-let camerasShown = true;
+const phone = matchMedia("(max-width:700px), (max-height:500px) and (max-width:950px)");
+let camerasShown = false;
+let layout = new URLSearchParams(location.search).get("phone") === "2" ? 2 : 1;
+function switchPhone(n) {
+  layout = n;
+  const url = new URL(location.href);
+  url.searchParams.set("phone", n);
+  history.replaceState(null, "", url);
+  reflectPhone();
+  invalidate();
+}
+function reflectPhone() {
+  document.documentElement.dataset.phone = layout;
+  document
+    .querySelectorAll(".layouts button")
+    .forEach((b, i) => b.setAttribute("aria-pressed", i + 1 === layout));
+}
 function stage() {
   if (document.body.classList.contains("building") && height > 500) {
     const s = Math.min(width * 0.935, (height - 197) * 1.18);
@@ -420,26 +435,35 @@ function stage() {
     const s = Math.min((landscape ? width - 280 : width) * 0.89, available * 1.16);
     return { w: s, h: s, x: landscape ? (width - 280) / 2 : width / 2, y: top + available * 0.47 };
   }
-  const w = phone.matches
-    ? width
-    : width - Math.max(expert && width < 1100 ? 280 : 0, clamp(width * 0.2, 216, 290));
-  if (landscape) {
-    if (!expanded) {
-      const s = height * 0.8;
-      return { w: s, h: s, x: width * 0.39, y: height * 0.5 };
-    }
-    const s = Math.min(
-      height * 0.49,
-      (height - Number.parseFloat(document.body.style.getPropertyValue("--edge") || "180")) * 1.05,
-    );
-    return { w: s, h: s, x: width * 0.423, y: s * 0.47 };
+  if (phone.matches) {
+    const dock = $(".dock");
+    const open = expanded && !!dock;
+    const top = landscape
+      ? 62
+      : layout === 2 && !open && !camerasShown && !past() && !simulation
+        ? 132
+        : 72;
+    const areaW = landscape ? width * 0.436 : width;
+    const reserved = landscape
+      ? 0
+      : open
+        ? dock.offsetHeight
+        : camerasShown
+          ? 168
+          : simulation
+            ? 117
+            : past()
+              ? 138
+              : 167;
+    const free = height - reserved - top;
+    const s = Math.min(areaW * 0.968, Math.max(90, free * 1.18));
+    return { w: s, h: s, x: areaW * 0.504, y: top + free * 0.47 };
   }
-  // Reserve space once. Timeline and simulation state never enter the projection.
-  const top = phone.matches ? (height < 700 ? 76 : 94) : 88;
-  const base = phone.matches ? (height < 700 ? 326 : 357) : 226;
-  const space = height - top - base;
-  const s = Math.min(w * 0.935, space * 1.23);
-  return { w: s, h: s, x: w * 0.512, y: top + space * 0.45 };
+  const w = width - Math.max(expert && width < 1100 ? 280 : 0, clamp(width * 0.2, 216, 290));
+  // The open rows need a little more headroom at laptop heights.
+  const space = height - 340;
+  const s = Math.min(w * 0.935, space * 1.22);
+  return { w: s, h: s, x: w * 0.512, y: 86 + space * 0.45 };
 }
 function renderRoom(model, view, box) {
   pose(view, box, model.userData.framing);
@@ -534,15 +558,19 @@ canvas.onpointerup = canvas.onpointercancel = (e) => {
     }
   }
   if (
-    pro() &&
+    (pro() ||
+      (phone.matches && !simulation && !capturing && !gallery && activeCam < 0 && $(".dock"))) &&
     room &&
     tapStart &&
     e.type === "pointerup" &&
     Math.hypot(tapStart.x - e.x, tapStart.y - e.y) < 4
   ) {
-    if (section === "Measure") measureAt(e);
-    else if (section === "Robot" && options.picking >= 0) putTarget(e);
-    else if (!simulation && !room.userData.photo) pickScene(e);
+    if (phone.matches && !simulation && tapMount(e)) openTiles();
+    else if (pro()) {
+      if (section === "Measure") measureAt(e);
+      else if (section === "Robot" && options.picking >= 0) putTarget(e);
+      else if (!simulation && !room.userData.photo) pickScene(e);
+    }
   }
   tapStart = null;
   fingers.delete(e.pointerId);
@@ -682,8 +710,13 @@ function icon(name) {
   return `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${name === "more" ? 3.5 : 1.7}" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`;
 }
 function button(action, label, symbol = "", style = "") {
-  const name = { back: "Back", close: "Close", more: "More" }[symbol];
-  return `<button type="button" class="${style}" data-act="${action}" ${label ? "" : 'aria-label="' + name + '"'}>${symbol ? icon(symbol) : ""}${label}</button>`;
+  const name =
+    action === "add-camera"
+      ? "Add camera"
+      : label
+        ? ""
+        : { back: "Back", close: "Close", more: "More" }[symbol];
+  return `<button type="button" class="${style}" data-act="${action}" ${name ? 'aria-label="' + name + '"' : ""}>${symbol ? icon(symbol) : ""}${label}</button>`;
 }
 const scanButton = () => button("scan", "Scan", "scan", "primary scan");
 const dot = '<i class="dot"></i>';
@@ -801,9 +834,6 @@ function noise(i) {
   return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
 }
 const kinds = ["Door opened", "Person seen", "Chair moved", "Scan", "Room changed", "Door after 9"];
-const variants = ["Scale", "Activity", "Tracks"];
-let variant = Number(new URLSearchParams(location.search).get("timeline")) || 2;
-if (!variants[variant - 1]) variant = 2;
 let order = [],
   muted = new Set(),
   selectionRange;
@@ -896,14 +926,22 @@ for (const [i, offset] of [
   19021, 16108, 11891, 11682, 9011, 8712, 6920, 5401, 2014, 284, 141, 35,
 ].entries())
   addEvent(now - offset, [1, 0, 4, 2][i % 4]);
+// Visits on either side of the July sample evening.
+for (const d of [187, 188, 190, 191, 192]) {
+  for (let i = 0; i < 2 + noise(d) * 4; i++) {
+    const hourOfDay = i === 0 ? 7 + noise(d) * 2 : 16 + noise(31 * d + i) * 6;
+    addEvent(start + d * day + Math.round(hourOfDay * hour), [0, 1, 2, 1, 4, 0][i]);
+  }
+}
 // The last week has distinct morning visits and longer evening clusters.
 for (let d = 357; d <= 363; d++) {
   const base = start + d * day;
   const visits = [7.2 + noise(d) * 1.7, 17.1 + noise(d + 1), 19 + noise(d + 7) * 1.2];
   for (const [i, at] of visits.entries()) {
-    const count = i ? 2 + Math.floor(noise(d * 5 + i) * 5) : 1 + Number(d % 3 === 0);
+    const count = i ? 3 + Math.floor(noise(d * 5 + i) * 9) : 1 + Math.floor(noise(d) * 4);
     for (let j = 0; j < count; j++) {
-      const t = base + Math.round((at + noise(d * 62 + i * 15 + j) * (i ? 1.5 : 0.28)) * hour);
+      const t =
+        base + Math.round((at + noise(d * 62 + i * 15 + j) ** 1.5 * (i ? 2.12 : 0.48)) * hour);
       if (t <= now) addEvent(t, j === 0 ? 0 : [1, 2, 4, 1][(d + j) % 4]);
     }
   }
@@ -936,7 +974,7 @@ function stepTime(dir, fine = false) {
   const next = dir > 0 ? list.find((m) => m.t > t) : list.findLast((m) => m.t < t);
   seek(fine ? t + dir : (next?.t ?? (dir > 0 ? endTime() : start)));
 }
-function trackMenu() {
+function rowMenu() {
   sheet(
     "Rows",
     rows()
@@ -947,23 +985,11 @@ function trackMenu() {
       .join(""),
   );
 }
-function switchVersion(n) {
-  variant = n;
-  const url = new URL(location.href);
-  url.searchParams.set("timeline", n);
-  history.replaceState(null, "", url);
-  document
-    .querySelectorAll(".versions button")
-    .forEach((b, i) => b.setAttribute("aria-pressed", i + 1 === n));
-  if ($(".track")) updateTime();
-}
 $("aside").insertAdjacentHTML(
   "afterbegin",
-  `<div class="versions" role="group" aria-label="Time line">${variants.map((name, i) => button("version-" + (i + 1), name)).join("")}</div>`,
+  `<div class="layouts" role="group" aria-label="Phone layout">${button("phone-1", "Phone 1")}${button("phone-2", "Phone 2")}</div>`,
 );
-document
-  .querySelectorAll(".versions button")
-  .forEach((b, i) => b.setAttribute("aria-pressed", i + 1 === variant));
+reflectPhone();
 
 let span,
   first,
@@ -1128,7 +1154,7 @@ function leaders() {
   const svg = $(".leaders");
   if (!svg) return;
   svg.toggleAttribute("hidden", !!flight);
-  if (flight || !$(".feeds").offsetWidth) return;
+  if (flight || (!phone.matches && !$(".feeds").offsetWidth)) return;
   const row = !pro() && getComputedStyle($(".feeds")).flexDirection === "row";
   const rail = $(".feeds").getBoundingClientRect();
   const { x: cx, y: cy, w } = stage();
@@ -1143,13 +1169,16 @@ function leaders() {
       drawing()?.hidden === i + 1 ||
       !pin.point ||
       cut[pin.side] < pin.point.z ||
-      (!pro() &&
+      (!phone.matches &&
+        !pro() &&
         (row
           ? r.left < rail.left || r.right > rail.right
           : r.top < rail.top || r.bottom > rail.bottom));
     point.style.display = hide ? "none" : "";
     path.style.display =
-      !hide && !(pro() && phone.matches) && el.matches(":hover,:focus-visible") ? "" : "none";
+      !hide && (!phone.matches || camerasShown) && el.matches(":hover,:focus-visible")
+        ? ""
+        : "none";
     if (hide) return;
     const p = pin.point.clone().applyMatrix4(room.matrixWorld).project(camera);
     const x = ((1 + p.x) * width) / 2,
@@ -1235,6 +1264,7 @@ function openCamera(i) {
     );
     $(".enlarged").focus({ preventScroll: true });
   } else if (previous >= 0) {
+    if (phone.matches && !pro()) openTiles();
     (pro() ? $("[data-act=enlarge]") : document.querySelectorAll(".feed")[previous])?.focus({
       preventScroll: true,
     });
@@ -1256,11 +1286,12 @@ function timeline() {
  <div class="mobile-cue"></div><div class="strip"><div class="labels"></div>
  <div class="rail"><canvas class="track" role="slider" tabindex="0" aria-label="Time line" aria-valuemin="${start}" aria-valuemax="${endTime()}"></canvas>
  <button class="clock" data-act="reveal" disabled></button><canvas class="overview" tabindex="0" role="slider" aria-label="Visible range" hidden></canvas></div></div>
- <div class="tools">${button("tracks", "Rows")}${button("zoom-time", "Fit")}${button("alerts", "Tell me when…")}</div>
+ <div class="tools">${button("rows", "Rows")}${button("zoom-time", "Fit")}${button("alerts", "Tell me when…")}</div>
  <div class="peek" hidden><canvas width="320" height="192"></canvas><div></div></div>
  </div>
  <nav>${button("live", (isLive() ? dot : "") + endLabel(), "", "go-live")}${phoneActions()}${button("simulate", "Simulate", "box")}</nav>
- <div class="grip"></div></section>`;
+ <button class="grip" aria-label="Close time line" data-act="dismiss"></button>
+ <button class="time-more" data-act="time-more" aria-label="More time controls">${icon("more")}</button></section>`;
 }
 
 const scales = [
@@ -1309,7 +1340,7 @@ function ink(ctx, x, y, w, h, color) {
 }
 function ruler(ctx, w, h, exclude) {
   const unit = span / w;
-  const major = scales.find((s) => s / unit > (s < 60 ? 73 : 55)) ?? 180 * day;
+  const major = scales.find((s) => s / unit > (s < 60 ? 62 : phone.matches ? 36 : 55)) ?? 180 * day;
   const minor =
     major >= day
       ? major === day
@@ -1318,17 +1349,21 @@ function ruler(ctx, w, h, exclude) {
           ? day * 7
           : day
       : major / (major % 5 === 0 && major < 60 ? 5 : 6);
-  ctx.font = '500 12px "Instrument Sans"';
+  ctx.font = phone.matches ? '500 11px "Instrument Sans"' : '500 12px "Instrument Sans"';
   const top = expanded ? 29 : 19;
+  let end = -1;
   function tick(t, next) {
     const a = (t - first) / unit;
     if (a >= 0) {
       const label =
         major >= day || t % day === 0 ? dateAt(t) : clockAt(t).slice(0, major < 60 ? 8 : 5);
-      const len = ctx.measureText(label).width;
-      if (a + len < w && (a + len < exclude[0] - 6 || a > exclude[1] + 6)) {
+      const len = Math.min(ctx.measureText(label).width, major / unit - 5);
+      const x = Math.max(0, Math.min(a - len / 2, w - len));
+      const fits = a >= len / 2 || x + len + 3 < (next - first) / unit - len / 2;
+      if (fits && x >= end && (x + len < exclude[0] - 3 || x > exclude[1] + 3)) {
         ctx.fillStyle = "#bbc1be";
-        ctx.fillText(label, a, expanded ? 14 : 11);
+        ctx.fillText(label, x, expanded ? 14 : 11, len);
+        end = x + len + 3;
       }
       ink(ctx, a, top - 6, 1, 6, "#858d8b");
       if (expanded) ink(ctx, a, top, 1, h - top, "#ffffff0e");
@@ -1353,48 +1388,46 @@ function ruler(ctx, w, h, exclude) {
       tick(t, t + major);
 }
 const laneColors = ["#91a7b9", "#bdab92", "#a6b6ae", "#a4a0b0"];
-// Sliding intervals are sampled at the pixel resolution of the current window.
-// Each histogram bar counts events within its own interval (never scan duration).
-function activity(ctx, list, w, base, h) {
-  const bars = Math.ceil(w / 3);
-  const counts = new Uint16Array(bars);
-  const interval = Math.max(span / bars, Math.min(hour * 1.4, span / 64));
+// Each visible event belongs to one half-open interval. The final bin also owns the endpoint.
+function histogram(list, w) {
+  const counts = new Uint16Array(Math.max(1, Math.floor(w / 3)));
   for (const m of list) {
-    if (m.kind === 3) continue;
-    const center = ((m.t - first) * bars) / span;
-    const reach = (interval * bars) / span / 2;
-    for (
-      let i = Math.max(0, Math.floor(center - reach));
-      i < Math.min(bars, Math.ceil(center + reach));
-      i++
-    )
-      counts[i]++;
+    if (m.kind === 3 || m.t < first || m.t > first + span) continue;
+    counts[Math.min(counts.length - 1, Math.floor(((m.t - first) * counts.length) / span))]++;
   }
-  const peak = Math.max(2, ...counts);
-  const selected = Math.floor(((cursor() - first) * bars) / span);
-  for (let i = 0; i < bars; i++) {
-    const size = Math.round(h * Math.pow(counts[i] / peak, 0.66));
-    if (size)
-      ink(ctx, (i * w) / bars, base - size, 2, size, i === selected ? "#f5f4f0" : "#98aeae");
-  }
+  return counts;
+}
+function activity(ctx, list, w, base, h) {
+  const counts = histogram(list, w),
+    peak = Math.max(2, ...counts);
+  const selected =
+    cursor() === first + span
+      ? counts.length - 1
+      : Math.floor(((cursor() - first) * counts.length) / span);
+  counts.forEach((n, i) => {
+    if (!n) return;
+    // At Fit, one event may occupy less than a pixel. Let the canvas
+    // cover a fraction of that pixel instead of rounding the bar away.
+    const height = (n * h) / peak;
+    const size = peak > h ? height : Math.round(height);
+    ctx.fillStyle = i === selected ? "#f5f4f0" : "#9bb0b0";
+    ctx.fillRect(Math.round((i * w) / counts.length), Math.round(base) - size, 2, size);
+  });
 }
 function lanes() {
-  const cameras = feeds.map((f) => f.name).filter(visible);
-  if (variant === 3) return rows().filter(visible);
-  return [
-    ...(variant === 2 && feeds.length ? ["Activity"] : []),
-    ...cameras,
-    ...(variant === 1 && feeds.length ? ["Events"] : []),
-    ...(visible("Scans") ? ["Scans"] : []),
-  ];
+  return [...(feeds.length ? ["Activity"] : []), ...rows().filter(visible)];
 }
-function drawEvents(ctx, list, project, y, h, tracks) {
+function rowHeight() {
+  if (!phone.matches) return 24;
+  return height < 500 ? 17 : height < 680 ? 19 : 24;
+}
+function drawEvents(ctx, list, project, y, h) {
   // Group by screen distance within a lane. A crowd is a single translucent
   // span, so closely spaced events cannot accumulate to white.
-  for (const name of new Set(list.map((m) => (tracks ? m.row : "Events")))) {
+  for (const name of new Set(list.map((m) => m.row))) {
     const groups = [];
     for (const m of list) {
-      if (m.kind === 3 || (tracks && m.row !== name)) continue;
+      if (m.kind === 3 || m.row !== name) continue;
       const x = project(m.t);
       if (x < 0 || x > ctx.canvas.clientWidth) continue;
       const previous = groups.at(-1);
@@ -1404,16 +1437,14 @@ function drawEvents(ctx, list, project, y, h, tracks) {
       } else groups.push({ x, end: x, count: 1, m });
     }
     const Y = y(name);
-    const tone = tracks
-      ? ({ People: "#b4c4be", Changes: "#baabb5", Alerts: "#beb89d" }[name] ?? "#bdab92")
-      : "#aab1af";
+    const tone = { People: "#b4c4be", Changes: "#baabb5", Alerts: "#beb89d" }[name] ?? "#bdab92";
     groups.forEach(({ x, end, count, m }, i) => {
       const selected = m.t === cursor();
       const room =
         x - (groups[i - 1]?.end ?? -Infinity) > 14 && (groups[i + 1]?.x ?? Infinity) - x > 14;
       if (count > 1) {
         ctx.globalAlpha = Math.min(0.82, 0.35 + Math.log2(count) * 0.12);
-        ink(ctx, x - 1, Y - h / 2, Math.max(tracks ? 5 : 3, end - x + 3), h, tone);
+        ink(ctx, x - 1, Y - h / 2, Math.max(4, end - x + 3), h, tone);
         ctx.globalAlpha = 1;
       } else if (expanded && span < 7 * day && room) {
         glyph(ctx, Math.round(x) + 0.5, Math.round(Y) + 0.5, m.kind);
@@ -1422,9 +1453,7 @@ function drawEvents(ctx, list, project, y, h, tracks) {
           ctx,
           x,
           Y - h / 2,
-          tracks
-            ? Math.max(4, Math.min(16, ((m.duration ?? 0) * ctx.canvas.clientWidth) / span))
-            : 1,
+          Math.max(3, Math.min(16, ((m.duration ?? 0) * ctx.canvas.clientWidth) / span)),
           h,
           selected ? "#fff" : tone,
         );
@@ -1472,9 +1501,7 @@ function renderAxis() {
   if (!c?.clientWidth) return;
   const names = lanes(),
     labels = $(".labels"),
-    tracks = variant === 3;
-  const labelHeight = tracks ? 24 : variant === 2 ? 23 : 18;
-  document.body.classList.toggle("tall-ruler", expanded && (names.length >= 6 || height < 760));
+    labelHeight = rowHeight();
   const labelKey = names.join("|") + labelHeight + expanded + phone.matches;
   if (labels.dataset.key !== labelKey) {
     labels.dataset.key = labelKey;
@@ -1508,23 +1535,53 @@ function renderAxis() {
     (off > 0 ? "  →" : "");
   stamp.disabled = !off;
   stamp.setAttribute("aria-label", (off ? "Return to " : "") + stamp.textContent);
-  const len = stamp.offsetWidth,
-    left = off ? (off < 0 ? 0 : w - len) : px + len + 6 < w ? px + 6 : Math.max(0, px - len - 6);
-  stamp.style.left = left + "px";
-  ruler(ctx, w, h, [left, left + len]);
-  const top = expanded ? 29 : 20;
-  const step = expanded ? labelHeight : (h - top - 2) / Math.max(1, names.length);
-  const y = (name) => {
-    if (expanded || tracks) return top + (names.indexOf(name) + 0.5) * step;
-    if (name === "Scans") return h - 6;
-    if (name === "Events") return h - 13;
-    return top + 6 + names.indexOf(name) * 3;
-  };
+  const len = stamp.offsetWidth;
+  const left = off
+    ? off < 0
+      ? 0
+      : w - len
+    : px + len + 6 < w
+      ? px + 6
+      : Math.max(0, px - len - 6);
+  const bare = phone.matches && !expanded;
+  stamp.style.left = phone.matches ? "" : left + "px";
+  stamp.dataset.edge = off;
+  if (bare) {
+    ctx.font = '500 12px "Instrument Sans"';
+    ctx.fillStyle = "#b7bfbc";
+    const label = (t) => (span < day ? clockAt(t).slice(0, span < 90 ? 8 : 5) : dateAt(t));
+    ctx.fillText((span < day ? dateAt(first) + "  " : "") + label(first), 0, 12);
+    const last = label(first + span);
+    ctx.fillText(last, w - ctx.measureText(last).width - 11, 12);
+    ink(ctx, 0, h - 5, w, 1, "#ffffff29");
+    if (!feeds.length) {
+      const step = scales.find((s) => (s * w) / span >= 32) ?? day;
+      for (let t = Math.ceil(first / step) * step; t < first + span; t += step)
+        ink(ctx, project(t), h - 11, 1, 6, "#828987");
+    }
+  } else
+    ruler(
+      ctx,
+      w,
+      h,
+      phone.matches
+        ? [-10, -10]
+        : off
+          ? [left, left + len]
+          : [Math.min(px, left), Math.max(px, left + len)],
+    );
+  const y = (name) => 29 + (names.indexOf(name) + 0.5) * labelHeight;
   if (expanded)
-    for (let i = 0; i <= names.length; i++) ink(ctx, 0, top + step * i, w, 1, "#ffffff0e");
-  if (variant === 2 && names.includes("Activity"))
-    activity(ctx, list, w, expanded ? y("Activity") + 10 : h - 3, expanded ? 21 : h - top - 4);
-  if (variant !== 2 || expanded)
+    for (let i = 0; i <= names.length; i++) ink(ctx, 0, 29 + labelHeight * i, w, 1, "#ffffff0f");
+  if (feeds.length)
+    activity(
+      ctx,
+      list,
+      w,
+      expanded ? y("Activity") + labelHeight / 2 - 2 : h - (bare ? 5 : 3),
+      expanded ? labelHeight - 4 : bare ? 22 : 24,
+    );
+  if (expanded)
     feeds.forEach((f, i) => {
       if (!names.includes(f.name)) return;
       for (const [a, b] of recordings[i]) {
@@ -1541,34 +1598,33 @@ function renderAxis() {
       end = project(m.t + m.length);
     if (x > w || end < 0) continue;
     const length = Math.max(2, Math.ceil(end - x));
-    const size = expanded ? 11 : tracks ? 4 : variant === 2 ? 6 : 8;
-    const at = variant === 2 && !expanded ? top + size / 2 : y("Scans");
+    const size = expanded ? 10 : 7;
+    const at = expanded ? y("Scans") : bare ? 20 : 24;
     ink(ctx, clamp(x, -length, w - 2), at - size / 2, length, size, "#edece9");
     if (length > 3) ink(ctx, x + 1, at - size / 2 + 1, length - 2, size - 2, "#777d79");
   }
-  if (tracks || (variant === 1 && (expanded || span < 7 * day))) {
-    drawEvents(ctx, list, project, y, expanded ? 9 : tracks ? 3 : 4, tracks);
-  }
+  if (expanded) drawEvents(ctx, list, project, y, 9);
   if (selectionRange) {
     const [a, b] = selectionRange;
     ink(ctx, Math.min(a, b) * w, 0, Math.abs(b - a) * w, h, "#ffffff24");
   }
   if (!off) {
     const color = live ? "#3fd0c9" : "#f5f4f0";
-    ink(ctx, px - 1, 0, 3, h, "#0e0f0f88");
-    ink(ctx, px, 0, 1, h, color);
-    ink(ctx, clamp(px - 3, 0, w - 7), 0, 7, 2, color);
+    const head = bare ? (px < 85 || (px > w - 60 && px < w - 9) ? 16 : 5) : phone.matches ? 17 : 0;
+    ink(ctx, px, head, 1, h - head - (bare ? 2 : 0), color);
+    ink(ctx, clamp(px - 3, 0, w - 7), head, 7, 2, color);
   }
   const bar = $(".overview");
   bar.hidden = !expanded || span >= total();
   if (bar.hidden) return;
-  const [mini, W] = pixels(bar);
+  const [mini, W, H] = pixels(bar);
+  const mid = H / 2 - 2;
   const X = (t) => (W * (t - start)) / total();
   const windowWidth = Math.max(3, (W * span) / total()),
     windowLeft = Math.min(W - windowWidth, X(first));
-  ink(mini, 0, 6, W, 4, "#383e3d");
-  for (const m of list) ink(mini, X(m.t), 6, 1, 4, "#636c69");
-  ink(mini, windowLeft, 6, windowWidth, 4, "#c5ccc9");
+  ink(mini, 0, mid, W, 4, "#383e3d");
+  for (const m of list) ink(mini, X(m.t), mid, 1, 4, "#636c69");
+  ink(mini, windowLeft, mid, windowWidth, 4, "#c5ccc9");
 
   bar.setAttribute("aria-valuenow", Math.round((X(first) * 100) / W));
   bar.setAttribute(
@@ -1605,6 +1661,31 @@ function preview() {
   frame.style.left = clamp(peek.x - frame.offsetWidth / 2, 8, width - frame.offsetWidth - 8) + "px";
 }
 
+// Fade the outgoing buttons in their original positions without keeping
+// a copy of the controls or letting them participate in the new grid.
+function fadeActions() {
+  if (motion.matches || !phone.matches || past()) return;
+  for (const b of document.querySelectorAll(".dock nav button:not(.go-live)")) {
+    const { x, y, width, height } = b.getBoundingClientRect();
+    if (!width) continue;
+    const frame = {
+      position: "fixed",
+      display: "inline-flex",
+      pointerEvents: "none",
+      left: x + "px",
+      top: y + "px",
+      width: width + "px",
+      height: height + "px",
+    };
+    b.animate(
+      [
+        { ...frame, opacity: 1 },
+        { ...frame, opacity: 0 },
+      ],
+      120,
+    );
+  }
+}
 function updateTime() {
   const t = $(".track");
   if (!t) return;
@@ -1626,9 +1707,19 @@ function updateTime() {
   const date = dateAt(cursor()),
     stamp = clockAt(cursor());
   document.body.classList.toggle("past", past());
+  if (phone.matches && expanded) {
+    if (expert) {
+      expert = false;
+      panel();
+    }
+    camerasShown = false;
+    document.body.classList.remove("cameras");
+  }
   if (expanded && options.full) setSheet(false);
   const layoutChanged = $(".dock").classList.contains("open") !== expanded;
+  if (layoutChanged && expanded) fadeActions();
   $(".dock").classList.toggle("open", expanded);
+  if (!isLive()) $(".go-live").setAttribute("aria-label", "Last scan, " + endLabel());
   $(".go-live").setAttribute("aria-pressed", !past() && !simulation);
   $("[data-act=simulate]").setAttribute("aria-pressed", simulation);
   t.setAttribute("aria-valuenow", cursor());
@@ -1665,28 +1756,48 @@ function resetRange() {
   const s = 7 * day;
   range(s, endTime() - s);
 }
+function openTiles() {
+  pause();
+  expanded = false;
+  peek = null;
+  if (expert) toggleExpert(false);
+  camerasShown = true;
+  document.body.classList.add("cameras");
+  updateTime();
+  invalidate();
+  focusForKeys(".feeds button");
+}
+function dismiss() {
+  const wasCamera = camerasShown;
+  camerasShown = false;
+  document.body.classList.remove("cameras");
+  pause();
+  peek = null;
+  expanded = false;
+  revealTime(cursor());
+  updateTime();
+  invalidate();
+  focusForKeys(wasCamera ? '[data-act="cameras"]' : ".track");
+}
 function wireTime() {
   const track = $(".track"),
     bar = $(".overview");
 
-  const grip = $(".grip");
-  let edge;
-  grip.onpointerdown = (e) => {
-    edge = e.y;
-    grip.setPointerCapture(e.pointerId);
-  };
-  grip.onpointermove = (e) => {
-    if (grip.hasPointerCapture(e.pointerId) && Math.abs(edge - e.y) > 6) {
-      expanded = e.y < edge;
-      updateTime();
-    }
-  };
-  grip.onpointerup = (e) => {
-    if (Math.abs(edge - e.y) <= 6) {
-      expanded = !expanded;
-      updateTime();
-    }
-  };
+  for (const grip of document.querySelectorAll(".grip,.camera-grip")) {
+    let origin;
+    grip.onpointerdown = (e) => {
+      origin = e.y;
+      grip.setPointerCapture(e.pointerId);
+    };
+    grip.onpointerup = (e) => {
+      if (Math.abs(e.y - origin) < 6) return;
+      if (e.y > origin) dismiss();
+      else if (!phone.matches) {
+        expanded = true;
+        updateTime();
+      }
+    };
+  }
   // Expansion moves the lower controls under the finger. Consume the synthetic
   // click so lifting a finger cannot activate a newly exposed button.
   let lastTap = -Infinity;
@@ -1718,7 +1829,7 @@ function wireTime() {
       t = first + span * x,
       unit = span / track.clientWidth;
     const y = e.clientY - track.getBoundingClientRect().top;
-    const lane = lanes()[Math.floor((y - 29) / (variant === 3 ? 24 : variant === 2 ? 23 : 18))];
+    const lane = lanes()[Math.floor((y - 29) / rowHeight())];
     peek = {
       x: e.clientX,
       cam: Math.max(
@@ -1746,7 +1857,7 @@ function wireTime() {
     const fraction = local(e),
       rowY = e.y - track.getBoundingClientRect().top;
     const select =
-      opened && variant === 2 && feeds.length && (e.shiftKey || (rowY >= 29 && rowY < 48));
+      opened && feeds.length && (e.shiftKey || (rowY >= 29 && rowY < 29 + rowHeight()));
     selectionRange = null;
     const original = hover ?? scrub;
     hover = null;
@@ -1770,16 +1881,18 @@ function wireTime() {
     drag = {
       x: e.clientX,
       from: first,
+      opened,
       select,
       fraction,
       pan: !select && opened && span < total() && !near && rowY > 29,
       original,
     };
-    if (!drag.pan) sample(e, fraction);
+    if (!drag.pan && (opened || !phone.matches)) sample(e, fraction);
   };
   track.onpointermove = (e) => {
     if (!hands.has(e.pointerId)) {
       if (
+        (!phone.matches || expanded) &&
         !e.buttons &&
         (hover != null || $(".clock").disabled) &&
         e.pointerType === "mouse" &&
@@ -1828,7 +1941,7 @@ function wireTime() {
       if (drag?.pan && !drag.moved) sample(e);
       if (e.pointerType === "touch" && drag && !drag.pinch && Math.abs(e.clientX - drag.x) < 5) {
         if (e.timeStamp - lastTap < 310) range(total(), start);
-        lastTap = e.timeStamp;
+        lastTap = drag.opened ? e.timeStamp : -Infinity;
       }
       drag = null;
       clearHover(true);
@@ -1888,12 +2001,14 @@ function wireTime() {
     e.preventDefault();
     clearHover();
     if (k === " ") {
+      if (phone.matches) expanded = true;
       play();
       return;
     }
     pause();
     if (k === "Enter") {
-      expanded = !expanded;
+      if (expanded) return dismiss();
+      expanded = true;
       updateTime();
       return;
     }
@@ -1916,6 +2031,10 @@ function wireTime() {
   getModel(current.model);
 }
 addEventListener("resize", () => {
+  if (!phone.matches) {
+    camerasShown = false;
+    document.body.classList.remove("cameras");
+  }
   if ($(".track")) updateTime();
 });
 document.fonts.ready.then(() => {
@@ -1934,11 +2053,11 @@ function place() {
   feeds = current.feeds ??= isLive() ? defaultFeeds.slice() : [];
   canvas.tabIndex = 0;
   canvas.setAttribute("aria-label", current.name);
-  document.body.classList.toggle("no-feeds", !camerasShown);
+  document.body.classList.toggle("cameras", camerasShown && phone.matches);
   main.innerHTML = `<header class="place-head"><div>${backButton()}<div class="identity"><h1>${escapeText(current.name)}</h1>${isLive() ? dot : '<span class="status">' + statusText(current) + "</span>"}</div></div><div>${scanButton()}${button("more", "", "more", "glass round")}</div></header>
 
 ${button("centre", "Centre", "centre", "glass centre")}
-${cameraTiles()}${timeline()}`;
+${cameraTiles()}<button class="camera-grip" aria-label="Close cameras" data-act="dismiss"></button>${timeline()}`;
   $(".centre").hidden = !changed;
   for (const event of ["scroll", "pointerover", "pointerout", "focusin", "focusout"])
     $(".feeds").addEventListener(event, invalidate);
@@ -2023,7 +2142,13 @@ function act(a) {
     startScan();
   }
   if (a.startsWith("pick-")) enterPlace(+a.slice(5));
-  if (a === "Back") leavePlace();
+  if (a === "dismiss") dismiss();
+  if (a === "Back") {
+    if (phone.matches && $(".dock") && (camerasShown || expanded)) dismiss();
+    else if (phone.matches && pro()) toggleExpert(false);
+    else if (phone.matches && simulation) exitSimulation();
+    else leavePlace();
+  }
   if (a.startsWith("options-")) {
     current = places[+a.slice(8)];
     act("more");
@@ -2035,21 +2160,10 @@ function act(a) {
   }
   if (a === "exit-camera") openCamera(-1);
   if (a === "Close") dialog.close();
-  if (a === "cameras" && pro()) {
-    expanded = false;
-    updateTime();
-    setSheet(false);
-    $(".expert").scrollTop = 0;
-    focusForKeys(".expert .feeds button");
-    return;
-  }
-  if (a === "cameras") {
-    camerasShown = !camerasShown;
-    document.body.classList.toggle("no-feeds", !camerasShown);
-    invalidate();
-  }
-  if (a.startsWith("version-")) switchVersion(+a.at(-1));
-  if (a === "tracks") trackMenu();
+  if (a === "cameras") openTiles();
+  if (a.startsWith("phone-")) switchPhone(+a.at(-1));
+  if (a === "time-more") sheet("Time", row("rows", "Rows") + row("alerts", "Tell me when…"));
+  if (a === "rows") rowMenu();
   if (/^(raise|lower|lane)-/.test(a)) {
     const i = +a.split("-")[1],
       r = rows(),
@@ -2062,14 +2176,9 @@ function act(a) {
       r.splice(i + (a.startsWith("raise") ? -1 : 1), 0, name);
       order = r;
     }
-    trackMenu();
+    rowMenu();
     updateTime();
     focusForKeys('[data-act="' + a + '"]');
-  }
-  if (a === "expand") {
-    expanded = !expanded;
-    revealTime(cursor());
-    updateTime();
   }
   if (a === "play") play();
   if (a === "reveal") {
@@ -2092,6 +2201,7 @@ function act(a) {
     setHash("place");
   }
   if (a === "centre") {
+    if (dialog.open) dialog.close();
     focusForKeys("#world");
     changed = false;
     orbit = { ...natural };
@@ -2148,7 +2258,7 @@ document.addEventListener("click", (e) => {
   if (el) act(el.dataset.act);
 });
 document.addEventListener("pointerdown", (e) => {
-  if (expanded && !e.target.closest(".dock,dialog,aside,.expert,.overlay")) {
+  if (!phone.matches && expanded && !e.target.closest(".dock,dialog,aside,.expert,.overlay")) {
     expanded = false;
     updateTime();
   }
@@ -2170,9 +2280,11 @@ document.addEventListener("keydown", (e) => {
       !e.defaultPrevented &&
       !simulation &&
       activeCam < 0 &&
+      !(phone.matches && (camerasShown || expert)) &&
       !e.target.closest("button")
     ) {
       e.preventDefault();
+      if (phone.matches) expanded = true;
       play();
       return;
     }
@@ -2205,6 +2317,10 @@ document.addEventListener("keydown", (e) => {
     }
   }
   if (e.key === "Escape" && !dialog.open) {
+    if (phone.matches && activeCam < 0 && (camerasShown || expanded) && $(".dock")) {
+      dismiss();
+      return;
+    }
     if (pro() && options.full) {
       setSheet(false);
       focusForKeys(".sheet-size");
@@ -2222,17 +2338,17 @@ document.addEventListener("keydown", (e) => {
       focusForKeys('[data-act="fold-' + last + '"]');
       return;
     }
+    if (phone.matches && pro() && !simulation) {
+      toggleExpert(false);
+      return;
+    }
     if (simulation && selected) cancelDrag();
     else if (simulation) {
       exitSimulation();
       focusForKeys("[data-act=simulate]");
     } else if (capturing) cancelScan();
     else if (activeCam >= 0) openCamera(-1);
-    else if (expanded) {
-      expanded = false;
-      updateTime();
-      focusForKeys(".track");
-    }
+    else if (expanded) dismiss();
   }
 });
 
@@ -2373,7 +2489,7 @@ async function enterPlace(i) {
   current = p;
   options = prefs();
   section = "View";
-  camerasShown = true;
+  camerasShown = false;
   scrollTop = $(".collection").scrollTop;
   const from = cardPose(i);
   gallery = false;
@@ -2408,7 +2524,7 @@ function route() {
   orbit = { ...natural };
   changed = false;
   flight = 0;
-  camerasShown = true;
+  camerasShown = false;
   capturing = false;
   recording = 0;
   clearInterval(buildTimer);
@@ -2777,7 +2893,7 @@ function buildModel() {
 }
 function restorePlace() {
   resetSimulation();
-  document.body.className = camerasShown ? "" : "no-feeds";
+  document.body.className = "";
   $(".sim-actions")?.remove();
   $(".sim-label")?.remove();
   section = "View";
@@ -3144,6 +3260,7 @@ function placeMenu() {
   sheet(
     escapeText(current.name),
     row("expert", "Expert", "", expert) +
+      (phone.matches && changed ? row("centre", "Centre", "centre") : "") +
       row("improve", "Improve", "improve") +
       row("share", "Share", "share") +
       "<hr>" +
@@ -3707,6 +3824,8 @@ function panel() {
   $(".overlay")?.remove();
   document.body.classList.toggle("advanced", expert);
   invalidate();
+  if (phone.matches)
+    document.body.style.setProperty("--edge", ($(".dock")?.offsetHeight ?? 0) + "px");
   if (!expert) return;
   knobs.clear();
   const tools = {
@@ -3851,11 +3970,20 @@ function bindNumber(input) {
   };
 }
 function toggleExpert(value) {
+  if (value && phone.matches) {
+    expanded = false;
+    camerasShown = false;
+    peek = null;
+    document.body.classList.remove("cameras");
+    pause();
+    updateTime();
+  }
   expert = value;
   localStorage.setItem("expert", value ? "on" : "off");
   if (dialog.open) dialog.close();
   if (simulation) section = "Simulate";
   panel();
+  if (phone.matches && $(".dock")) updateTime();
   if (!value && ["#expert", "#measure", "#compare", "#expert-simulate"].includes(location.hash))
     setHash(simulation ? "simulate" : "place");
   focusForKeys(value ? ".fold" : "[data-act=more]");
@@ -4311,13 +4439,19 @@ function alignScan() {
     .add(new T.Vector3(p.x, p.y, p.z));
   room.updateMatrixWorld();
 }
-function pickScene(e) {
+function tapMount(e) {
   for (const [i, c] of [...document.querySelectorAll(".leaders circle")].entries()) {
     const box = c.getBoundingClientRect();
-    if (box.width && Math.hypot(e.x - box.x - box.width / 2, e.y - box.y - box.height / 2) < 20) {
-      selectCamera(i);
-      return;
-    }
+    if (box.width && Math.hypot(e.x - box.x - box.width / 2, e.y - box.y - box.height / 2) <= 22)
+      return i + 1;
+  }
+  return 0;
+}
+function pickScene(e) {
+  const mount = tapMount(e);
+  if (mount) {
+    selectCamera(mount - 1);
+    return;
   }
   floorAt(e);
   if (ray.intersectObject(room).length) activate("Scan");

@@ -528,7 +528,7 @@ article:hover .options,
 .place-head h1 {
   max-width: 30vw;
 }
-@media (max-width: 699px), (max-height: 500px) and (max-width: 950px) {
+@media (max-width: 700px), (max-height: 500px) and (max-width: 950px) {
   :root {
     --top: max(16px, env(safe-area-inset-top));
     --pad: max(16px, env(safe-area-inset-left));
@@ -624,38 +624,17 @@ article:hover .options,
     left: 10px;
     bottom: 7px;
   }
-  .feed:nth-child(2) {
-    order: -1;
-  }
   .add {
     padding: 0 6px;
     font-size: 13px;
     gap: 3px;
-  }
-  .no-feeds .feeds,
-  .no-feeds .leaders {
-    display: none;
-  }
-  .no-feeds [data-act="cameras"] {
-    color: var(--mute);
-  }
-  body:has(.open) .feeds {
-    bottom: calc(var(--foot) + 236px);
-  }
-  .past .centre {
-    top: var(--top);
-    left: auto;
-    right: calc(var(--pad) + 50px);
-  }
-  .past:has(.centre:not([hidden])) h1 {
-    max-width: 36vw;
   }
   .enlarged {
     width: 90vw;
     height: 68dvh;
   }
 }
-@media (max-height: 740px) and (max-width: 699px) {
+@media (max-height: 740px) and (max-width: 700px) {
   :root {
     --rail: 112px;
   }
@@ -663,20 +642,6 @@ article:hover .options,
 @media (max-height: 500px) and (max-width: 950px) {
   :root {
     --rail: 118px;
-  }
-  .dock,
-  .feeds {
-    left: 53%;
-    right: var(--pad);
-    width: auto;
-    transform: none;
-  }
-  .past:has(.open) .feeds,
-  body:has(.open) .feeds {
-    display: none;
-  }
-  body:has(.open) .leaders {
-    display: none;
   }
   .gallery-head .scan {
     bottom: 10px;
@@ -1011,7 +976,7 @@ dd {
   font-size: 17px;
   z-index: 1;
 }
-@media (max-width: 699px) {
+@media (max-width: 700px) {
   dialog {
     margin: auto auto 10px;
     max-height: calc(100dvh - 70px);
@@ -1055,7 +1020,7 @@ dialog:not(:focus-within) header .round {
 dialog h2:focus {
   outline: none;
 }
-@media (min-width: 700px) and (min-height: 501px) {
+@media (min-width: 701px) and (min-height: 501px) {
   .collection:has(.many) {
     padding-bottom: 60px;
   }
@@ -1074,11 +1039,6 @@ body:not(:has(.feeds.ready)) .leaders,
 .leaders[hidden] {
   display: none;
 }
-@media (max-height: 740px) and (max-width: 699px) {
-  body:has(.open) :is(.feeds, .leaders) {
-    display: none;
-  }
-}
 .feed small,
 .enlarged small {
   font-size: 13px;
@@ -1092,7 +1052,7 @@ body:not(:has(.feeds.ready)) .leaders,
 .past .feed span {
   gap: 6px;
 }
-@media (max-width: 699px) {
+@media (max-width: 700px) {
   .past .go-live {
     background: var(--bg);
     border: 1px solid var(--line);
@@ -1118,7 +1078,7 @@ body:not(:has(.feeds.ready)) .leaders,
 .sim-actions {
   bottom: 116px;
 }
-@media (max-width: 699px), (max-height: 500px) and (max-width: 950px) {
+@media (max-width: 700px), (max-height: 500px) and (max-width: 950px) {
   .sim nav .go-live {
     display: flex;
     flex-direction: row;
@@ -1237,7 +1197,7 @@ aside button:hover {
     max-width: 100%;
   }
 }
-@media (max-width: 699px) and (orientation: portrait) {
+@media (max-width: 700px) and (orientation: portrait) {
   .gallery .collection {
     padding-top: 76px;
     padding-bottom: 96px;
@@ -1312,7 +1272,7 @@ aside button:hover {
     font-size: 13px;
   }
 }
-@media (max-width: 699px) and (orientation: portrait) {
+@media (max-width: 700px) and (orientation: portrait) {
   .grid.many {
     row-gap: 36px;
   }
@@ -1349,7 +1309,7 @@ aside button:hover {
 .sim .status {
   display: none;
 }
-@media (max-width: 699px), (max-height: 500px) and (max-width: 950px) {
+@media (max-width: 700px), (max-height: 500px) and (max-width: 950px) {
   .identity {
     gap: 10px;
   }
@@ -1465,7 +1425,7 @@ aside button:focus-visible {
   color: #cdd2ce;
   padding: 0 5px;
 }
-.tools [data-act="tracks"] {
+.tools [data-act="rows"] {
   margin-right: auto;
 }
 .dock .clock {
@@ -1492,19 +1452,9 @@ aside button:focus-visible {
 .dock .clock:not(:disabled):after {
   content: "";
   position: absolute;
-  inset: -6px 0 -14px;
+  inset: -6px 0 -19px;
 }
-.grip {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: -9px;
-  height: 13px;
-  cursor: ns-resize;
-  touch-action: none;
-}
-.row-setting,
-.versions {
+.row-setting {
   display: flex;
   align-items: center;
 }
@@ -1515,13 +1465,13 @@ aside button:focus-visible {
   padding: 0 10px;
   color: #ccd1ce;
 }
-.versions button {
+.layouts button {
   padding: 0 12px;
   font-size: 13px;
   border-radius: 0;
   font-weight: 500;
 }
-.versions [aria-pressed="true"] {
+.layouts [aria-pressed="true"] {
   color: white;
   box-shadow: inset 0 2px white;
 }
@@ -1529,12 +1479,8 @@ aside {
   gap: 30px;
 }
 .peek {
-  position: fixed !important;
-  bottom: calc(var(--edge, 56px) + 8px) !important;
-}
-.peek {
-  position: absolute;
-  bottom: calc(100% + 7px);
+  position: fixed;
+  bottom: calc(var(--edge, 56px) + 8px);
   background: var(--up);
   border: 1px solid #454948;
   border-radius: 5px;
@@ -1553,341 +1499,534 @@ nav button {
   border-radius: 6px;
   font-size: 15px;
 }
-.sim .history,
-.sim .transport {
-  visibility: hidden;
+.camera-grip,
+.time-more,
+.grip,
+.layouts,
+.mobile-cue {
+  display: none;
 }
-.sim .dock {
-  min-height: 58px;
-}
-@media (max-width: 699px), (max-height: 500px) and (max-width: 950px) {
-  .dock {
-    gap: 0;
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    padding: 0 14px 7px;
-  }
-  .transport {
-    gap: 0;
-  }
-  .transport button {
-    font-size: 13px;
-    min-width: 52px;
-  }
-  .dock nav {
-    grid-column: 1/-1;
-  }
-  .open .history {
-    grid-column: 1/-1;
-    grid-row: 1;
-  }
-  .open .transport {
-    position: absolute;
-    bottom: 74px;
-    left: 8px;
-    z-index: 1;
-  }
-  .open .tools {
-    padding-left: 55px;
-    gap: 4px;
-  }
-  .open .labels {
-    width: 59px;
-  }
-  .open .labels div {
-    font-size: 13px;
-  }
-  .past:not(.sim) nav .go-live {
-    display: flex;
-    position: fixed;
-    top: 74px;
-    right: 14px;
-    min-height: 44px;
-    flex-direction: row;
-    padding: 0 14px;
-  }
-  .sim .history,
-  .sim .transport {
-    display: none;
-  }
-  aside {
-    gap: 6px;
-  }
-  .versions button {
-    padding: 0 7px;
-  }
-  aside button {
-    padding: 0 8px;
-  }
-  .track {
-    height: 46px;
-  }
-}
-.dock:not(.open) .clock {
-  top: 1px;
-}
-.dock:not(.open) .history {
-  padding-block: 1px;
+.open .mobile-cue:not(:empty) {
+  display: block;
+  position: absolute;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: #c6ccc9;
+  font-size: 13px;
 }
 .dock button:focus-visible,
 .track:focus-visible,
 .overview:focus-visible {
   outline-offset: -2px;
 }
-.clock {
-  width: max-content;
+.dock:not(.open) .clock {
+  top: 1px;
 }
-.clock span {
-  flex-shrink: 1;
-  min-width: 0;
+.grip,
+.camera-grip {
+  touch-action: none;
+  cursor: ns-resize;
+  padding: 0;
 }
-@media (min-width: 700px) and (max-width: 1024px) {
-  .dock {
-    gap: 10px;
-    padding-inline: 16px;
-  }
-  .dock nav button {
-    padding-inline: 10px;
-  }
-  .dock .tools {
-    gap: 6px;
-  }
+.open .grip,
+.cameras .camera-grip {
+  display: flex;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 64px;
+  height: 44px;
 }
-.mobile-cue {
+.grip:after,
+.camera-grip:after {
+  content: "";
+  width: 32px;
+  height: 3px;
+  border-radius: 3px;
+  background: #818988;
+}
+.sim .history,
+.sim .grip,
+.sim .transport {
   display: none;
 }
-.open .mobile-cue:not(:empty) {
-  display: block;
-  padding: 6px 0 1px;
-  color: #cdd2d0;
-  line-height: 16px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.sim .dock {
+  background: none;
+  border: none;
+  left: auto;
+  bottom: 12px;
 }
-@media (max-width: 699px) and (orientation: portrait) {
-  .open .mobile-cue {
-    display: block;
-    height: 24px;
-    text-align: center;
+.sim .dock nav {
+  border: none;
+}
+.sim-actions {
+  bottom: 24px;
+}
+@media (min-width: 701px) and (min-height: 501px) {
+  main > .feeds {
+    top: min(46%, calc((100% - var(--edge, 0px) + 80px) / 2));
+    max-height: calc(100% - var(--edge, 0px) - 104px);
   }
-  .open .history {
-    padding-top: 2px;
-  }
-  .dock .tools button {
-    padding-inline: 2px;
-  }
-  .dock .tools [data-act="tracks"] {
-    min-width: 48px;
-  }
-  .open .tools {
-    gap: 6px;
+  .dock {
+    gap: 16px;
+    padding: 0 18px;
   }
   .dock:not(.open) .history {
-    padding: 0;
-  }
-  .dock:not(.open) .transport {
-    padding-right: 7px;
-  }
-  .dock .track {
-    height: 46px;
-  }
-  .dock .overview {
-    height: 44px;
+    padding-block: 1px;
   }
   .dock nav {
-    align-items: center;
-  }
-  .dock .shutter {
-    width: 58px;
-    height: 58px;
-    justify-self: center;
+    gap: 6px;
+    padding-left: 16px;
   }
   .dock nav button {
-    min-height: 54px;
+    padding-inline: 15px;
   }
-  .open .transport {
-    bottom: 65px;
-    left: 12px;
-  }
-  .dock:has(.open) .transport {
-    padding: 0;
-  }
-  body:has(.dock) .feeds {
-    bottom: calc(var(--edge) + 12px);
-  }
-  .tall-ruler .feeds {
-    --rail: 89px;
-    justify-content: center;
-  }
-  .tall-ruler .feed span {
-    left: 7px;
-    bottom: 5px;
-  }
-  .tall-ruler .feed small {
+  .dock nav [data-act="simulate"] svg {
     display: none;
   }
-  .tall-ruler .feed {
-    border-radius: 7px;
-  }
-  .past:not(.sim) nav .go-live {
-    position: fixed;
-    top: 69px;
-    right: 16px;
-    min-width: 72px;
-  }
-}
-@media (max-width: 699px) and (max-height: 810px) {
-  .tall-ruler :is(.feeds, .leaders) {
-    display: none;
-  }
-}
-@media (max-width: 950px) and (max-height: 500px) {
-  .dock {
-    display: flex;
-    padding: 0 12px;
-    gap: 12px;
-  }
-  .dock nav {
-    display: flex;
-    position: fixed;
-    right: 84px;
-    top: var(--top);
-    gap: 12px;
-  }
-  .dock nav button,
-  .dock nav .shutter {
-    height: 44px;
-    min-height: 44px;
-    flex-direction: row;
-    border-radius: 6px;
-    padding: 0 10px;
-  }
-  .dock nav svg {
-    width: 18px;
-    height: 18px;
-  }
-  .dock nav .shutter {
-    gap: 6px;
-  }
-  .dock.open .history {
-    display: flex;
-  }
-  .dock.open .strip {
-    flex: 1;
-    min-width: 0;
-  }
-  .dock.open .transport {
-    position: static;
-  }
-  .dock.open .tools {
-    width: 128px;
-    flex: none;
+  .dock.open {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    padding: 0 0 0 10px;
-    gap: 0;
+    grid-template-columns: 44px 1fr auto;
+    grid-template-rows: auto 48px;
+    gap: 0 14px;
   }
-  .open .tools .overview,
-  .open .tools [data-act="alerts"] {
+  .open .history {
+    display: contents;
+  }
+  .open .strip {
     grid-column: 1/-1;
-  }
-  .open .tools [data-act="zoom-time"] {
-    grid-column: 2;
     grid-row: 1;
   }
-  .dock.open .labels {
-    width: 60px;
+  .open .transport {
+    grid-column: 1;
+    grid-row: 2;
   }
-  .open .mobile-cue:not(:empty) {
-    position: fixed;
-    top: 64px;
-    left: 16px;
-    max-width: 220px;
+  .open .tools {
+    grid-column: 2;
+    grid-row: 2;
+    gap: 22px;
   }
-  .past:not(.sim) nav .go-live {
-    top: 74px;
+  .open .mobile-cue {
+    left: 150px;
+    bottom: 15px;
+    max-width: calc(100% - 590px);
   }
-  .feeds,
-  body:has(.open) .feeds {
-    bottom: auto;
-    top: 72px;
-    left: 58%;
-    right: 12px;
-    display: flex;
-    --rail: 104px;
+  .open .labels {
+    width: 75px;
   }
-  .past:has(.open) .feeds {
-    right: 96px;
+  .open .grip {
+    width: 70px;
+    left: 14px;
+    top: -6px;
   }
-  body:has(.open) .leaders {
-    display: block;
+  .open .grip:after {
+    width: 9px;
+    height: 9px;
+    border: solid var(--mute);
+    border-width: 0 1px 1px 0;
+    transform: rotate(45deg);
+    background: none;
+    border-radius: 0;
   }
-  .centre,
-  .past .centre {
-    left: 12px;
-    top: 100px;
-    right: auto;
+  .open .grip:hover {
+    background: none;
   }
-  .sim-actions {
-    bottom: auto;
-    top: 85px;
-    right: 28px;
+  .sim .dock {
+    right: var(--pad);
   }
-  .place-head h1 {
-    max-width: 180px;
+  .advanced.sim .dock {
+    right: calc(var(--pad) + var(--panel));
   }
-  .dock .track {
-    height: 46px;
+  .sim .dock nav {
+    padding-left: 0;
   }
-  .dock:not(.open) .history {
-    padding: 0;
+  .advanced.sim {
+    --edge: 0px !important;
   }
-  .dock .peek canvas {
-    width: 122px;
+  .advanced.sim .scale {
+    bottom: 32px;
   }
 }
-@media (max-width: 699px), (max-height: 500px) and (max-width: 950px) {
-  body:has(.peek:not([hidden])) :is(.feeds, .leaders) {
-    visibility: hidden;
+@media (pointer: coarse), (max-width: 700px), (max-height: 500px) and (max-width: 950px) {
+  .open .overview {
+    height: 44px;
   }
-  .dock .peek canvas {
-    width: 147px;
-    margin: auto;
+}
+@media (max-width: 700px), (max-height: 500px) and (max-width: 950px) {
+  /* The phone has one lower surface. Nothing from a previous task remains focusable. */
+  aside {
+    gap: 18px;
   }
-  .dock .peek div {
-    padding: 4px 7px;
+  .layouts {
+    display: flex;
+  }
+  .layouts button,
+  aside button {
+    padding-inline: 10px;
+  }
+  .centre,
+  main > .feeds,
+  .advanced .camline,
+  .advanced .dock,
+  .cameras .dock,
+  .dock:not(.open) .transport,
+  .dock:not(.open) .clock,
+  .dock.open .tools {
+    display: none;
+  }
+  .dock {
+    border: 0;
+    background: none;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 24px;
+    padding: 0 16px 20px;
+  }
+  .dock:not(.open) .track {
+    height: 44px;
+  }
+  .dock nav {
+    grid-template-columns: 1fr 68px 1fr;
+    gap: 0;
+    padding: 0 4px;
+  }
+  .dock nav button {
+    font-size: 13px;
+    line-height: 17px;
+    gap: 6px;
+    min-height: 60px;
+    font-weight: 500;
+    letter-spacing: 0;
+  }
+  .dock nav .shutter {
+    height: 68px;
+    gap: 2px;
+    font-weight: 600;
+  }
+  .dock nav [data-act="cameras"] {
+    justify-self: start;
+    width: 70px;
+  }
+  .dock nav [data-act="simulate"] {
+    justify-self: end;
+    width: 70px;
+  }
+  .dock nav button:not(.shutter) svg {
+    width: 24px;
+    height: 24px;
+    stroke-width: 1.5;
+  }
+  /* The second layout keeps the primary action at the thumb and puts the other views by More. */
+  [data-phone="2"] body:not(.past, .sim) .dock:not(.open) {
+    flex-direction: column-reverse;
+    padding-bottom: 24px;
+  }
+  [data-phone="2"] body:not(.past, .sim) .dock:not(.open) nav {
+    display: flex;
+    justify-content: center;
+  }
+  [data-phone="2"] .dock .shutter {
+    width: 72px;
+    height: 72px;
+  }
+  [data-phone="2"] body:not(.past, .sim) .dock:not(.open) nav button:not(.shutter, .go-live) {
+    position: fixed;
+    top: calc(var(--top) + 55px);
+    right: var(--action-right, 8px);
+    color: #d7dcd9;
+    font-size: 13px;
+    min-height: 54px;
+    gap: 4px;
+  }
+  [data-phone="2"] body:not(.past, .sim) .dock:not(.open) nav [data-act="cameras"] {
+    --action-right: 88px;
+  }
+  [data-phone="2"] body:not(.past, .sim) .dock:not(.open) nav button:not(.shutter) svg {
+    width: 21px;
+    height: 21px;
+  }
+  .open nav .mobile,
+  .open nav [data-act="simulate"],
+  .past .dock nav .shutter,
+  .past .dock nav [data-act="simulate"],
+  .sim .dock nav button:not(.go-live) {
+    display: none;
+  }
+  .dock.open nav,
+  .past .dock:not(.open) nav,
+  .sim .dock nav {
+    display: flex;
+    gap: 12px;
+  }
+  .past .dock:not(.open) nav,
+  .sim .dock nav {
+    justify-content: center;
+  }
+  .past .dock:not(.open) nav {
+    justify-content: space-between;
+  }
+  .dock.open nav .go-live,
+  .past .dock nav .go-live,
+  .sim .dock nav .go-live {
+    display: inline-flex;
+    flex-direction: row;
+    font-size: 15px;
+    min-height: 44px;
+    padding-inline: 12px;
+    border: 0;
+    background: none;
+    color: var(--ink);
+  }
+  .sim .dock {
+    align-items: center;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 0 0 18px;
+  }
+  .sim .dock nav .go-live,
+  .past .dock:not(.open) nav .go-live {
+    background: var(--up);
+    padding-inline: 20px;
+    border-radius: 24px;
+  }
+  .sim-actions {
+    bottom: 78px;
+    padding: 4px;
+    border-radius: 14px;
+  }
+  .sim-actions button {
+    border-radius: 11px;
+  }
+  .sim.no-model .sim-actions {
+    bottom: 99px;
+  }
+  .dock.open {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    grid-template-rows: auto 48px;
+    background: rgb(20 22 22 / 98%);
+    border-top: 1px solid #343737;
+    gap: 0;
+    padding: 68px 14px 8px;
+  }
+  .open .grip,
+  .cameras .camera-grip {
+    width: 100px;
+    left: 50%;
+    transform: translateX(-50%);
+    border-radius: 0;
+    z-index: 1;
+  }
+  .open .grip:after,
+  .camera-grip:after {
+    width: 38px;
+    margin-top: -14px;
+  }
+  .open .grip:hover,
+  .camera-grip:hover {
+    background: none;
+  }
+  .open .history {
+    display: contents;
+  }
+  .open .strip {
+    grid-column: 1/-1;
+    grid-row: 1;
+    align-items: flex-start;
+  }
+  .open .labels {
+    width: 68px;
+    line-height: 1.12;
+  }
+  .open .rail {
+    position: static;
+  }
+  .open .clock {
+    position: absolute;
+    left: 14px;
+    top: 23px;
+    min-height: 44px;
+    font-size: 19px;
+    font-weight: 550;
+    letter-spacing: -0.02em;
+    line-height: 1;
+    white-space: nowrap;
+  }
+  .open .clock:not(:disabled) {
+    padding: 0 6px;
+    font-size: 16px;
+    z-index: 2;
+  }
+  .open .clock:not(:disabled):after {
+    display: none;
+  }
+  .open .clock[data-edge="1"] {
+    left: auto;
+    right: 14px;
+  }
+  .open .mobile-cue {
+    right: 14px;
+    top: 37px;
+    max-width: calc(100% - 186px);
+  }
+  .open .transport {
+    grid-row: 2;
+    grid-column: 2;
+    justify-self: center;
+  }
+  .open .transport button {
+    width: 60px;
+  }
+  .open .transport button:before {
+    border-width: 7px 0 7px 11px;
+  }
+  .open .transport button[aria-pressed="true"]:before {
+    border-width: 0 3px;
+    height: 15px;
+  }
+  .dock.open nav {
+    grid-row: 2;
+    grid-column: 1;
+    padding: 0;
+    justify-self: start;
+  }
+  .dock.open nav .go-live {
+    padding: 0 8px;
+  }
+  .open .time-more {
+    display: flex;
+    grid-column: 3;
+    grid-row: 2;
+    justify-self: end;
+    padding: 0;
+  }
+  .open .time-more svg {
+    width: 24px;
+  }
+  .open .peek canvas {
+    width: 154px;
+  }
+  .peek div {
+    font-size: 13px;
+  }
+  .cameras:not(.viewing) main > .feeds {
+    display: flex;
+    gap: 10px;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    align-items: center;
+    background: rgb(20 22 22 / 98%);
+    border-top: 1px solid #343737;
+    padding: 44px 14px 24px;
+    max-height: none;
+    min-height: 148px;
+  }
+  .cameras main > .feeds .feed {
+    width: clamp(118px, 34vw, 178px);
+  }
+  .cameras main > .feeds .add {
+    gap: 4px;
+    padding: 0 2px;
+    min-width: 60px;
+  }
+  .cameras main > .feeds:has(.add:only-child) {
+    justify-content: center;
+  }
+  .cameras main > .feeds:has(.add:only-child) .add {
+    font-size: 15px;
+  }
+  .cameras .camera-grip {
+    position: fixed;
+    top: auto;
+    bottom: calc(24px + max(80px, clamp(70.8px, 20.4vw, 106.8px)));
+  }
+  .viewing .camera-grip {
+    display: none;
+  }
+  .dock.open,
+  .cameras main > .feeds {
+    animation: appear 0.18s ease-out;
+  }
+  .dock:not(.open) nav {
+    animation: appear 0.18s ease-out;
+  }
+  .advanced .expert header .sheet-size {
+    min-height: 44px;
+  }
+}
+@media (min-height: 501px) and (max-height: 720px) and (max-width: 700px) {
+  .dock.open {
+    padding-block: 58px 4px;
+  }
+  .open .clock {
+    top: 16px;
+  }
+  .open .mobile-cue {
+    top: 30px;
   }
 }
 @media (max-height: 500px) and (max-width: 950px) {
-  body:has(.open) .feeds {
-    bottom: auto;
-    max-height: 70px;
+  /* In landscape the instrument and the model each keep the full available height. */
+  .dock,
+  .dock.open {
+    left: 44%;
+    right: 0;
   }
-  body:has(.open) .leaders {
-    display: block;
+  .dock:not(.open) {
+    bottom: 28px;
+    padding-inline: 22px;
   }
-  .past .feeds {
-    right: 102px;
+  [data-phone="2"] body:not(.past, .sim) .dock:not(.open) {
+    bottom: 18px;
   }
-  .dock .peek canvas {
-    width: 102px;
+  .dock.open {
+    padding: 45px 14px 0;
+    grid-template-rows: auto 44px;
+  }
+  .open .clock {
+    top: 1px;
+    font-size: 17px;
+  }
+  .open .mobile-cue {
+    top: 15px;
+    max-width: calc(100% - 236px);
+  }
+  .open .grip {
+    width: 54px;
+  }
+  .open .grip:after {
+    margin-top: 0;
+    width: 27px;
+  }
+  .open .peek {
+    bottom: 16px !important;
+    left: 14px !important;
+  }
+  .cameras:not(.viewing) main > .feeds {
+    left: 44%;
+    padding-inline: 20px;
+    justify-content: safe center;
+  }
+  .cameras .camera-grip {
+    left: 72%;
+    bottom: 131px;
+  }
+  .sim .dock:not(.open) {
+    left: 44%;
+    bottom: 36px;
+  }
+  .sim:not(.advanced) .sim-actions {
+    left: 72%;
+    right: auto;
+    translate: -50% 0;
+    bottom: 125px;
   }
 }
-@media (max-width: 699px) and (max-height: 735px) {
-  .past:not(.sim) nav .go-live {
-    top: var(--top);
-    right: 66px;
-    padding: 0 8px;
-  }
-  .past .centre {
-    top: auto;
-    bottom: calc(var(--edge) + 6px);
-    right: 4px;
-    padding-inline: 7px;
-    font-size: 13px;
-  }
-}
+
 /* One inspector. The timeline always owns the lower edge. */
 :root {
   --panel: clamp(276px, 21vw, 316px);
@@ -2184,7 +2323,7 @@ nav button {
   );
   box-shadow: 0 1px 7px #0008;
 }
-@media (min-width: 700px) and (min-height: 501px) {
+@media (min-width: 701px) and (min-height: 501px) {
   .advanced .place-head {
     right: calc(var(--panel) + var(--pad));
   }
@@ -2192,131 +2331,12 @@ nav button {
     left: calc((100vw - var(--panel)) / 2);
   }
 }
-@media (max-width: 699px), (max-height: 500px) and (max-width: 950px) {
+@media (max-width: 700px), (max-height: 500px) and (max-width: 950px) {
   .expert {
     top: auto;
     width: 100%;
     height: 36%;
     border-top: 1px solid var(--line);
-  }
-}
-
-.dock .transport button {
-  min-width: 44px;
-}
-.dock .labels {
-  align-self: flex-start;
-}
-.dock .overview {
-  height: 16px;
-}
-.dock .mobile-cue {
-  font-size: 13px;
-}
-.dock.open .mobile-cue:not(:empty) {
-  display: block;
-}
-@media (min-width: 700px) and (min-height: 501px) {
-  .dock {
-    gap: 6px;
-    padding-inline: 12px;
-  }
-  .dock nav {
-    padding-left: 8px;
-    margin-left: 6px;
-  }
-  .dock nav button {
-    padding-inline: 12px;
-  }
-  .dock nav [data-act="simulate"] svg {
-    display: none;
-  }
-  .dock.open {
-    display: grid;
-    grid-template-columns: 44px 1fr auto;
-    grid-template-rows: auto 44px;
-    gap: 0 6px;
-  }
-  .open .history {
-    display: contents;
-  }
-  .open .strip {
-    grid-column: 1/-1;
-    grid-row: 1;
-  }
-  .open .transport {
-    grid-column: 1;
-    grid-row: 2;
-  }
-  .open .tools {
-    grid-row: 2;
-    grid-column: 2;
-  }
-  .open .mobile-cue {
-    position: absolute;
-    left: 148px;
-    bottom: 15px;
-    padding: 0;
-    max-width: calc(100% - 560px);
-  }
-  .open .labels {
-    width: 70px;
-    padding-left: 10px;
-  }
-  .open .track {
-    margin-top: 0;
-  }
-}
-@media (max-width: 699px) and (orientation: portrait) {
-  .dock {
-    padding-inline: 9px;
-  }
-  .dock .transport {
-    padding-right: 2px;
-  }
-  .dock.open .tools {
-    padding-left: 54px;
-  }
-  .dock.open .mobile-cue {
-    height: 19px;
-    padding: 0;
-  }
-  .dock.open .mobile-cue:empty {
-    display: none;
-  }
-  .dock:not(.open) .track {
-    height: 47px;
-  }
-  .dock:not(.open) .history {
-    padding: 0;
-  }
-  .dock.open .transport {
-    bottom: 65px;
-  }
-  .dock.open .labels {
-    padding-left: 3px;
-  }
-}
-@media (max-width: 950px) and (max-height: 500px) {
-  .dock.open .tools {
-    display: flex;
-    flex-direction: column;
-    gap: 0;
-  }
-  .dock.open .tools [data-act="tracks"] {
-    margin: 0;
-    justify-content: center;
-  }
-  .open .strip {
-    align-items: flex-start;
-  }
-  .open .history {
-    align-items: center;
-  }
-  .open .mobile-cue {
-    left: 20px;
-    top: 66px;
-    max-width: 204px;
   }
 }
 
@@ -2378,7 +2398,7 @@ nav button {
 .advanced .expert .feed span {
   white-space: nowrap;
 }
-@media (max-width: 699px), (max-height: 500px) and (max-width: 950px) {
+@media (max-width: 700px), (max-height: 500px) and (max-width: 950px) {
   .expert {
     --row: 44px;
     scroll-padding-top: 46px;
@@ -2472,12 +2492,9 @@ nav button {
     padding-inline: 10px;
   }
 }
-@media (max-width: 699px) and (orientation: portrait) {
+@media (max-width: 700px) and (orientation: portrait) {
   .advanced {
     --half: calc((100% - var(--edge)) * 0.42);
-  }
-  .advanced:has(.dock.open) {
-    --half: 46px;
   }
   .advanced .expert {
     height: var(--half);
@@ -2518,22 +2535,8 @@ nav button {
   .advanced .expert.full {
     width: 50vw;
   }
-  .advanced:has(.dock.open) .expert {
-    display: none;
-  }
-  .advanced:not(:has(.dock.open)) .place-head {
+  .advanced .place-head {
     right: 292px;
-  }
-  .advanced:not(:has(.dock.open)) .dock nav {
-    right: 344px;
-    gap: 4px;
-  }
-  .advanced .dock nav [data-act="cameras"] {
-    display: none;
-  }
-  .advanced .dock nav button {
-    font-size: 13px;
-    padding-inline: 6px;
   }
   .advanced .place-head h1 {
     max-width: 144px;
@@ -2561,12 +2564,6 @@ nav button {
   }
 }
 @media (max-height: 500px) and (max-width: 950px) {
-  .sim .dock {
-    min-height: 0;
-    height: 0;
-    padding: 0;
-    border: none;
-  }
   .advanced .sim-label {
     display: block;
     position: fixed;
@@ -2577,12 +2574,12 @@ nav button {
     left: 53%;
   }
 }
-@media (max-width: 699px) and (orientation: portrait) and (max-height: 700px) {
+@media (max-width: 700px) and (orientation: portrait) and (max-height: 700px) {
   .advanced {
     --half: calc((100% - var(--edge)) * 0.47);
   }
 }
-@media (max-width: 699px) and (orientation: portrait) {
+@media (max-width: 700px) and (orientation: portrait) {
   .sim:not(.no-model) .sim-label {
     font-size: 13px;
   }
@@ -2613,18 +2610,10 @@ body {
   background: rgb(23 25 25 / 98%);
 }
 /* End a half sheet on a whole parameter row when it opens at a section. */
-@media (max-width: 699px) and (min-height: 710px) and (orientation: portrait) {
+@media (max-width: 700px) and (min-height: 710px) and (orientation: portrait) {
   .advanced:not(.sim):has(.dock:not(.open)):has(
       .fold[aria-expanded="true"]:not([data-act="fold-View"])
     ) {
     --half: calc(50px + round(nearest, calc((100% - var(--edge)) * 0.42 - 50px), 44px));
-  }
-}
-@media (max-width: 699px) and (max-height: 709px) and (orientation: portrait) {
-  .advanced:has(.dock.open) .expert {
-    display: none;
-  }
-  .advanced:has(.dock.open) .overlay {
-    bottom: var(--edge);
   }
 }
