@@ -1,0 +1,41 @@
+#pragma once
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Private bridge. Buffers are borrowed for one call. Poses on the boundary are ARKit.
+typedef struct DTState DTState;
+typedef struct {
+  double x, y, z;
+} DTVec;
+typedef struct {
+  DTVec p;
+  double x, y, z, w;
+} DTPose;
+typedef struct {
+  int width, height;
+  double fx, fy, cx, cy;
+} DTLens;
+typedef struct {
+  DTVec velocity;
+  DTVec offset;
+  double altitude, pitch, gimbal, yaw;
+} DTPrior;
+typedef struct {
+  DTPose pose;
+  double error, confidence;
+  int support;
+  double relative;
+  DTPose body;
+  DTVec velocity;
+  int hasVelocity;
+} DTResult;
+DTState *dt_create(void);
+void dt_free(DTState *);
+int dt_add(DTState *, DTLens, const uint8_t *, DTLens, const float *, DTPose, double);
+DTResult dt_track(DTState *, DTLens, const uint8_t *, double, DTPrior, float *, int, int);
+void dt_reset(DTState *);
+#ifdef __cplusplus
+}
+#endif
