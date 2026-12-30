@@ -9,6 +9,10 @@ let package = Package(
   targets: [
     .target(name: "CTracking"),
     .target(name: "DroneTrack", dependencies: ["DroneKit", "CTracking"]),
-    .testTarget(name: "DroneTrackTests", dependencies: ["DroneTrack", "DroneKit"]),
+    .testTarget(
+      name: "DroneTrackTests",
+      dependencies: [
+        "DroneTrack", "DroneKit", .product(name: "DroneSimulated", package: "DroneKit"),
+      ]),
   ],
   cxxLanguageStandard: .cxx17)

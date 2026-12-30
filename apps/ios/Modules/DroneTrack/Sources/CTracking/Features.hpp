@@ -18,7 +18,28 @@ using Features = std::vector<Feature>;
 struct Image {
   Camera k;
   std::vector<uint8_t> pixels;
-  explicit Image(Camera camera, const uint8_t *src) : k(camera), pixels(src, src + k.w * k.h) {}
+  explicit Image(DTLens lens, const uint8_t *src) : k(lens) {
+    // Bound retained keyframe memory independently of decoder output size.
+    int w = k.w, h = k.h;
+    double factor = std::max(w, h) / 480.;
+    if (factor <= 1) {
+      pixels.assign(src, src + w * h);
+      return;
+    }
+    lens.width = std::max(1, int(std::round(w / factor)));
+    lens.height = std::max(1, int(std::round(h / factor)));
+    k = Camera(lens);
+    pixels.resize(k.w * k.h);
+    for (int y = 0; y < k.h; y++)
+      for (int x = 0; x < k.w; x++) {
+        int x0 = x * w / k.w, x1 = (x + 1) * w / k.w, y0 = y * h / k.h, y1 = (y + 1) * h / k.h;
+        int sum = 0;
+        for (int j = y0; j < y1; j++)
+          for (int i = x0; i < x1; i++)
+            sum += src[j * w + i];
+        pixels[y * k.w + x] = sum / ((x1 - x0) * (y1 - y0));
+      }
+  }
   // All sampling callers check the complete footprint before converting to integer.
   double sample(double x, double y) const {
     int i = int(x), j = int(y);
@@ -49,7 +70,7 @@ struct Image {
       blur[i] = sum / 12;
     }
     Features f;
-    int grid = std::max(9, k.w / 25);
+    int grid = std::max(9, std::max(k.w, k.h) / 36);
     for (int top = 11; top < k.h - 11; top += grid) {
       for (int left = 11; left < w - 11; left += grid) {
         double highest = 1800;
@@ -58,9 +79,9 @@ struct Image {
           for (int x = left; x < std::min(w - 11, left + grid); x++) {
             auto p = blur.data() + y * w + x;
             int xx = 0, xy = 0, yy = 0;
-            for (int j = -w; j <= w; j += w) {
-              for (int i = j - 1; i <= j + 1; i++) {
-                int dx = p[i + 1] - p[i - 1], dy = p[i + w] - p[i - w];
+            for (int j = -2 * w; j <= 2 * w; j += w) {
+              for (int i = j - 2; i <= j + 2; i++) {
+                int dx = p[i + 2] - p[i - 2], dy = p[i + 2 * w] - p[i - 2 * w];
                 xx += dx * dx;
                 yy += dy * dy;
                 xy += dx * dy;
@@ -92,6 +113,7 @@ struct Reference {
   Pose pose;
   Features points;
   double uncertainty;
+  Image image;
 };
 
 inline Features lift(const Features &features, Camera k, Camera dk, const float *depth, Pose pose) {
@@ -106,12 +128,14 @@ inline Features lift(const Features &features, Camera k, Camera dk, const float 
     if (!(d > 0.2 && d < 15))
       continue;
     // Discontinuities often put a foreground descriptor on the far wall.
-    bool stable = true;
+    int stable = 0;
     for (int j = -1; j <= 1; j++)
       for (int i = -1; i <= 1; i++)
-        if (!(std::abs(depth[(y + j) * dk.w + x + i] - d) < 0.05 * d))
-          stable = false;
-    if (!stable)
+        if (std::abs(depth[(y + j) * dk.w + x + i] - d) < 0.05 * d)
+          ++stable;
+        else if (depth[(y + j) * dk.w + x + i] > 0)
+          stable -= 9;
+    if (stable < 6)
       continue;
     f.point = pose.world(ray * d);
     result.push_back(f);
