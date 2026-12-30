@@ -195,6 +195,7 @@ export function stage(
       const head = at ?? Number.POSITIVE_INFINITY;
       const active = review ?? layersByName;
       for (const [name, l] of Object.entries(active)) {
+        if (compare && name === "Photo") continue;
         // mesh.frame skips hidden layers. Still resolve the current anchors for
         // Photo and Agent cuts, including during a seek with Mesh switched off.
         const resolveHidden = name === "Mesh" && cut && !l.group.visible;
@@ -449,13 +450,15 @@ export function stage(
       };
     },
     compare(left: Instant, right: Instant) {
+      compare?.dispose();
       const pair = comparison(context, left, right);
       compare = pair;
       invalidate();
       return {
         split: (value: number) => pair.split(value),
         remove() {
-          if (compare === pair) compare = undefined;
+          if (compare !== pair) return;
+          compare = undefined;
           pair.dispose();
           invalidate();
         },
@@ -615,6 +618,8 @@ export function stage(
     },
     dispose() {
       disposed = true;
+      compare?.dispose();
+      compare = undefined;
       surfaces.reset();
       delete host.dataset.aligning;
       extras.forEach((l) => void l.dispose?.());
