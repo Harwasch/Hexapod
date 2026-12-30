@@ -307,7 +307,7 @@ test("Walls stays centred over a guest scan", async ({ page }) => {
     r.fulfill({ json: { scene, sensors: [], elements: [surface], events: [], scans: [] } }),
   );
   await page.goto("/scene.html#" + scene.id);
-  const walls = page.getByRole("switch", { name: "Walls" });
+  const walls = page.getByRole("switch", { name: "Show walls", checked: false });
   await expect(walls).toBeVisible();
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 844 });

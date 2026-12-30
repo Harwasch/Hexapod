@@ -18,6 +18,7 @@ const PASSWORD = "correct horse";
 
 interface World {
   session: boolean;
+  token: string;
   age: boolean;
   founder: boolean;
   deleted: boolean;
@@ -33,9 +34,10 @@ function jwt() {
   return `e30.${claims}.sig`;
 }
 
-async function open(page: Page, start: Partial<World> = {}, key = ""): Promise<World> {
+async function account(page: Page, start: Partial<World>, key = ""): Promise<World> {
   const world: World = {
     session: false,
+    token: jwt(),
     age: false,
     founder: false,
     deleted: false,
@@ -67,7 +69,7 @@ async function open(page: Page, start: Partial<World> = {}, key = ""): Promise<W
       case "/get-session":
         return world.session
           ? route.fulfill({
-              headers: { "set-auth-jwt": jwt() },
+              headers: { "set-auth-jwt": world.token },
               json: { session: { id: "s", token: "opaque" }, user: { id: "u", email: EMAIL } },
             })
           : route.fulfill({ json: null });
@@ -104,6 +106,11 @@ async function open(page: Page, start: Partial<World> = {}, key = ""): Promise<W
       json: { ageConfirmed: world.age, minAge: 18, founder: world.founder, email: EMAIL },
     });
   });
+  return world;
+}
+
+async function open(page: Page, start: Partial<World> = {}, key = "") {
+  const world = await account(page, start, key);
   await page.goto(base + "/scene.html");
   return world;
 }
@@ -154,6 +161,7 @@ test("a new customer signs in by code, confirms their age, and stays signed in",
   for (const name of ["Report", "Privacy", "Terms"])
     await expect(page.getByRole("link", { name })).toBeVisible();
   await button(page, "Account").tap();
+  await expect(button(page, "Use token")).toHaveCount(0);
   await fits(page, "sign-in");
   await page.getByLabel("Email").fill(EMAIL);
   await button(page, "Email me a code").tap();
@@ -313,4 +321,158 @@ test("Google opens, and a failure to open it shows", async ({ page }) => {
   await button(page, "Continue with Google").tap();
   await page.waitForURL("**/scene.html?from=google");
   await home(page);
+});
+
+const SAVE = "Save and get the detailed scan";
+const kept = (page: Page) =>
+  page.evaluate(() => JSON.parse(localStorage.getItem("worldops.guest") ?? "null") as unknown);
+
+/** Record a real canvas stream. Only the camera, live transport, storage and servers stand in. */
+async function visit(page: Page, refusals: number[] = []) {
+  const world = await account(page, { age: true });
+  const placeId = crypto.randomUUID();
+  const key = "wo_pk_" + crypto.randomUUID();
+  const scene = { ...OFFICE, id: placeId, scanId: "visit", stoppedAt: OFFICE.createdAt };
+  const claims: unknown[] = [];
+  const snapshots: (string | null)[] = [];
+  let uploaded = false;
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "mediaDevices", {
+      value: {
+        getUserMedia() {
+          const frame = document.createElement("canvas");
+          const ctx = frame.getContext("2d")!;
+          setInterval(() => ctx.fillRect(0, 0, frame.width, frame.height), 100);
+          return Promise.resolve(frame.captureStream(10));
+        },
+      },
+    });
+  });
+  await page.route(/\/capture\/session\.ts(\?|$)/, (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `
+        export const FPS=10;
+        export async function joinPlace(){return {guest:true, test:false, sensorId:"phone"}}
+        export async function connect(){
+          return {push(){},wantEstimates(){},setLevel(){},close(){},hide(){},walk:{placed:0},motion(){},orient(){}};
+        }`,
+    }),
+  );
+  await page.route(/\/livekit-client\.js(\?|$)/, (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `
+        export const RoomEvent={}, Track={Kind:{Video:"video"}};
+        export class Room { remoteParticipants=new Map(); on(){} async connect(){} async disconnect(){} }`,
+    }),
+  );
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.slice("/api/v1".length);
+    const authorization = await request.headerValue("authorization");
+    if (path === "/guest-scans")
+      return route.fulfill({
+        json: { placeId, key, expiresAt: new Date(Date.now() + 86400000).toISOString() },
+      });
+    if (path === "/guest-scans/claim") {
+      claims.push({ body: request.postDataJSON() as unknown, authorization, uploaded });
+      return route.fulfill({ status: refusals.shift() ?? 200, json: {} });
+    }
+    if (
+      path === "/places/" + placeId + "/browser-camera/phone/recordings" &&
+      authorization === "Bearer " + key
+    )
+      return route.fulfill({ json: { captureId: "visit", token: "upload" } });
+    if (path === "/captures/visit/files") {
+      const { contentType, bytes } = request.postDataJSON() as {
+        contentType: string;
+        bytes: number;
+      };
+      const id = contentType.startsWith("video/") ? "video" : "data";
+      const parts = [{ partNumber: 1, url: base + "/api/v1/part/" + id }];
+      return route.fulfill({
+        json: { file: { id }, upload: { parts, partSize: bytes, nextPartNumber: null } },
+      });
+    }
+    if (path.startsWith("/part/") && request.postDataBuffer()?.length)
+      return route.fulfill({ headers: { etag: "received" }, body: "" });
+    if (path === "/captures/visit/files/video/complete") uploaded = true;
+    if (path === "/scenes/" + placeId + "/snapshot") {
+      snapshots.push(authorization);
+      return route.fulfill({ json: { scene, sensors: [], elements: [], events: [], scans: [] } });
+    }
+    if (path === "/scenes/" + placeId) return route.fulfill({ json: scene });
+    return route.fallback();
+  });
+  await page.goto(base + "/scan");
+  await button(page, "Record").tap();
+  await expect(page.getByText(/^00:[0-5][1-9]$/)).toBeVisible();
+  await button(page, "Stop").tap();
+  await expect(page.getByText("Uploaded", { exact: true })).toBeVisible();
+  expect(uploaded).toBe(true);
+  await button(page, SAVE).tap();
+  await expect(page.getByRole("dialog", { name: "Save your scan" })).toBeVisible();
+  const url = base + "/scene.html#" + placeId;
+  return {
+    world,
+    url,
+    snapshots,
+    key,
+    placeId,
+    async saved(attempts = 1) {
+      await expect(page.locator(".room h1")).toHaveText(scene.name);
+      await expect(page).toHaveURL(url);
+      const authorization = "Bearer " + world.token;
+      expect(claims).toEqual(
+        Array.from({ length: attempts }, () => ({ body: { key }, authorization, uploaded: true })),
+      );
+      expect(snapshots.at(-1)).toBe(authorization);
+      expect(await kept(page)).toBeNull();
+    },
+  };
+}
+
+test("a visitor saves this phone scan once by email code", async ({ page }) => {
+  const scan = await visit(page);
+  await byCode(page);
+  await scan.saved();
+});
+
+test("a visitor returns from Google and saves this phone scan once", async ({ page }) => {
+  const scan = await visit(page);
+  let callback = "";
+  await page.route("**/neon-auth/sign-in/social", (route) => {
+    callback = (route.request().postDataJSON() as { callbackURL: string }).callbackURL;
+    return route.fulfill({ json: { url: base + "/local-provider" } });
+  });
+  await page.route("**/local-provider", (route) =>
+    route.fulfill({ contentType: "text/html", body: "Sign in" }),
+  );
+  await button(page, "Continue with Google").tap();
+  await page.waitForURL(base + "/local-provider");
+  expect(callback).toBe(scan.url);
+  expect(await kept(page)).toMatchObject({ key: scan.key, placeId: scan.placeId, save: true });
+  scan.world.session = true;
+  await page.goto(callback);
+  await scan.saved();
+});
+
+test("a visitor keeps the phone scan through a failed save and a refused account", async ({
+  page,
+}) => {
+  const scan = await visit(page, [500, 401]);
+  const original = await kept(page);
+  expect(original).toMatchObject({ key: scan.key, placeId: scan.placeId });
+  await byCode(page);
+  await expect(page.getByRole("alert")).toHaveText("Couldn't save. Try again.");
+  await expect(button(page, SAVE)).toBeEnabled();
+  expect(await kept(page)).toEqual(original);
+  const reads = scan.snapshots.length;
+  await button(page, SAVE).tap();
+  await expect(page.getByRole("dialog", { name: "Save your scan" })).toBeVisible();
+  expect(scan.snapshots.slice(reads)).toContain("Bearer " + scan.key);
+  expect(await kept(page)).toEqual(original);
+  await byCode(page);
+  await scan.saved(3);
 });

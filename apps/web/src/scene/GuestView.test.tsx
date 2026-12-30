@@ -94,7 +94,12 @@ test.each([0, 1])(
     room.elements = [{ layer: "mesh" }];
     act(() => room.update!("", [], "Online", saved));
     expect(screen.queryByRole("status", { name: "Building your scan" })).toBeNull();
-    expect(screen.getByRole("switch", { name: "Walls" })).toBeVisible();
+    const walls = screen.getByRole("switch", { name: "Show walls", checked: false });
+    expect(walls).toBeVisible();
+    expect(walls).toHaveAttribute("title", "Show walls");
+    fireEvent.click(walls);
+    expect(screen.getByRole("switch", { name: "Hide walls", checked: true })).toBe(walls);
+    expect(walls).toHaveAttribute("title", "Hide walls");
   },
 );
 

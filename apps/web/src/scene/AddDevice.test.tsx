@@ -62,6 +62,7 @@ test("with the code in the panel, the dialog adds cameras and asks for no second
 
 test("bridge approval cannot sign in with a viewer's phone-paired browser", () => {
   render(<SignIn retry={vi.fn()} ownerOnly />);
+  expect(screen.getByLabelText("Write token")).toBeVisible();
   expect(screen.queryByText("Use phone")).toBeNull();
   expect(screen.queryByText("Pair this browser")).toBeNull();
 });

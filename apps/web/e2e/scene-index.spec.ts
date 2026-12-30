@@ -215,6 +215,10 @@ test("a rejected token can be replaced in the shared setting", async ({ page }) 
     await route.fulfill(valid ? { json: [] } : { status: 401 });
   });
   await page.goto("/scene.html");
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Use token" })).toHaveCount(0);
+  await page.goto("/scene.html?token");
+  await page.getByRole("button", { name: "Use phone" }).click();
   await page.getByRole("button", { name: "Use token" }).click();
   const field = page.getByLabel("Write token");
   await expect(field).toHaveAttribute("type", "password");

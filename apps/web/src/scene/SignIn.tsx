@@ -510,14 +510,9 @@ export function SignIn({
   /** Finished before the page is left for Google. */
   before?: () => Promise<void>;
 }) {
+  const token = new URLSearchParams(location.search).has("token");
   const [method, setMethod] = useState<Method>(() =>
-    new URLSearchParams(location.search).has("token")
-      ? "token"
-      : customerSignIn
-        ? "email"
-        : ownerOnly
-          ? "token"
-          : "phone",
+    token ? "token" : customerSignIn ? "email" : ownerOnly ? "token" : "phone",
   );
   const [age, setAge] = useState(ageNeeded);
   const [link, setLink] = useState(linkOffered);
@@ -535,6 +530,7 @@ export function SignIn({
     (m) =>
       m !== method &&
       (!ownerOnly || m !== "phone") &&
+      (m !== "token" || token || ownerOnly) &&
       (!before || customer(m)) &&
       (customerSignIn || !customer(m)),
   );

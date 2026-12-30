@@ -115,6 +115,7 @@ export default function GuestView({
   const id = initial.scene.id;
   const scanned = still !== undefined;
   const [walls, setWalls] = useState(false);
+  const wallsAction = walls ? "Hide walls" : "Show walls";
   const [code, setCode] = useState(!scanned && !initial.scene.version && !initial.scene.stoppedAt);
 
   useEffect(() => {
@@ -279,8 +280,8 @@ export default function GuestView({
         {shown && (
           <button
             className="guest-round"
-            aria-label="Walls"
-            title="Walls"
+            aria-label={wallsAction}
+            title={wallsAction}
             role="switch"
             aria-checked={walls}
             onClick={() => {

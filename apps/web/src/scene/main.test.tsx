@@ -321,10 +321,19 @@ test("an empty index never starts a room", async () => {
   expect(join).not.toHaveBeenCalled();
 });
 
-test("production waits for the operator token before discovery", async () => {
-  const request = setup();
+test("production keeps the operator key out of normal sign-in", () => {
+  setup();
   vi.stubEnv("PROD", true);
   render(<App />);
+  expect(screen.queryByLabelText("Write token")).toBeNull();
+  expect(screen.queryByText("Use token")).toBeNull();
+});
+
+test("production waits for the operator token before discovery", async () => {
+  const request = setup("?token");
+  vi.stubEnv("PROD", true);
+  render(<App />);
+  fireEvent.click(screen.getByText("Use phone"));
   expect(screen.queryByLabelText("Write token")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Use token" }));
   const field = screen.getByLabelText("Write token");
@@ -725,7 +734,7 @@ test("only the development picker includes JSON observations", async () => {
 
 test("an expired browser exchange stops polling without replacing a credential", async () => {
   vi.useFakeTimers();
-  const request = setup();
+  const request = setup("?token");
   vi.stubEnv("PROD", true);
   request.mockImplementation((url) =>
     url.endsWith("/browser")
@@ -738,6 +747,7 @@ test("an expired browser exchange stops polling without replacing a credential",
       : Promise.resolve(new Response(null, { status: 410 })),
   );
   render(<App />);
+  fireEvent.click(screen.getByText("Use phone"));
   await act(() => vi.advanceTimersByTimeAsync(0));
   await act(() => vi.advanceTimersByTimeAsync(10000));
   expect(request).toHaveBeenCalledTimes(2);
