@@ -493,9 +493,16 @@ def test_publish_refuses_a_deleted_scan_and_bad_documents(db: Session, tmp_path:
     assert not meshes(db, head)
 
 
+@pytest.mark.parametrize("kept", [None, "it covers 61% of the LiDAR, the model shown 100%"])
 def test_the_worker_publishes_a_finished_mesh_run(
-    db: Session, sessions: sessionmaker[Session], storage: S3Storage, tmp_path: Path
+    db: Session,
+    sessions: sessionmaker[Session],
+    storage: S3Storage,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kept: str | None,
 ) -> None:
+    monkeypatch.setattr(mesh_publish, "lost_too_much", lambda *_: kept)
     head, scan, capture = mesh_place(db)
     capture.metadata_ = {"bundleFormat": "hex-capture-v1"}
     capture.files = [
@@ -518,9 +525,10 @@ def test_the_worker_publishes_a_finished_mesh_run(
     done = db.get(Job, job.id)
     assert done is not None and done.status is RunStatus.COMPLETE, done.error if done else None
     found = meshes(db, head)
-    assert sorted(e.lod or 0 for e in found.values()) == [0, 1]
+    assert sorted(e.lod or 0 for e in found.values()) == ([] if kept else [0, 1])
     assert scan_progress.job_progress(db, done).step == "ready"
-    # No photo arrived while it was recorded: the pass that adds them is next in line.
+    # No photo arrived while it was recorded: the pass that adds them is next in line, also
+    # when the model shown before stayed.
     follow = select(Job).where(Job.capture_id == capture.id, Job.id != job.id)
     queued = db.scalars(follow).all()
     assert [(j.recipe, j.status) for j in queued] == [("photo-fullres", RunStatus.NOT_STARTED)]
