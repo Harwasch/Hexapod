@@ -139,7 +139,75 @@ test("an undecodable texture leaves both parts of the old gauge drawing", async 
 });
 
 const sensors = ".kinds li:not(.node) canvas";
-const samples = ["phone", "thermal", "air", "motion", "puck"];
+const samples = {
+  phone: ["phone", "glass"],
+  thermal: ["thermal"],
+  air: ["air"],
+  motion: ["motion"],
+  puck: ["puck", "glass"],
+  tag: ["tagcard", "tagdisc"],
+  plc: ["plc"],
+  power: ["clamp"],
+  vib: ["vib"],
+  any: ["tricam"],
+};
+// Longest solid dimensions in the 2× desktop references. Ignore translucent
+// scan rays, tag pulses and contact shadows when measuring the equipment.
+const spans = {
+  cam: 128,
+  phone: 143,
+  any: 130,
+  thermal: 139,
+  lidar: 111,
+  tag: 105,
+  plc: 129,
+  power: 135,
+  vib: 141,
+  gauge: 131,
+  puck: 118,
+  air: 122,
+  motion: 113,
+};
+async function checkFraming(tiles, resting) {
+  const bounds = await tiles.evaluateAll(
+    (nodes, refs) =>
+      nodes
+        .filter((c) => c.id.slice(2) in refs)
+        .map((c) => {
+          const { width: w, height: h } = c;
+          const pixels = c.getContext("2d").getImageData(0, 0, w, h).data;
+          let left = w,
+            right = -1,
+            top = h,
+            bottom = -1;
+          for (let y = 0; y < h; y++)
+            for (let x = 0; x < w; x++) {
+              if (pixels[4 * (y * w + x) + 3] < 250) continue;
+              left = Math.min(left, x);
+              right = Math.max(right, x);
+              top = Math.min(top, y);
+              bottom = Math.max(bottom, y);
+            }
+          return {
+            name: c.id.slice(2),
+            w,
+            h,
+            margin: Math.min(left, top, w - 1 - right, h - 1 - bottom),
+            span: Math.max(right - left, bottom - top) + 1,
+          };
+        }),
+    spans,
+  );
+  expect(bounds).toHaveLength(Object.keys(spans).length);
+  for (const { name, w, h, margin, span } of bounds) {
+    expect(span, name).toBeGreaterThan(0);
+    expect(margin, name).toBeGreaterThan(0);
+    if (resting && w === h)
+      expect(Math.abs((162 * span) / w - spans[name]), name).toBeLessThanOrEqual(
+        0.05 * spans[name],
+      );
+  }
+}
 async function section(page) {
   await page.goto("/");
   await page
@@ -175,8 +243,8 @@ test("upgrades visible tiles, leaves reduced-motion copies still, and turns all 
   await page
     .locator("#net")
     .evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
-  for (const name of samples.filter((n) => n !== "air"))
-    await drawn(page, "studio/" + name, [name]);
+  for (const [name, keys] of Object.entries(samples))
+    if (name !== "air") await drawn(page, "studio/" + name, keys);
   expect(requests.some((url) => url.includes("/air-base-"))).toBe(false);
   expect(await page.evaluate(() => window.copies["s-air"] || 0)).toBe(0);
   await page.evaluate(() => document.getElementById("outside").remove());
@@ -195,6 +263,7 @@ test("upgrades visible tiles, leaves reduced-motion copies still, and turns all 
   await frames(page, 5);
   expect(await page.evaluate(() => window.copies)).toEqual(counts);
   const tiles = page.locator(sensors);
+  await checkFraming(tiles, true);
   const initial = await tiles.evaluateAll((nodes) =>
     nodes.map((c) => {
       const before = c.toDataURL();
@@ -214,6 +283,7 @@ test("upgrades visible tiles, leaves reduced-motion copies still, and turns all 
       initial,
     ),
   ).toEqual([]);
+  await checkFraming(tiles, false);
   await page.locator("#s-puck").evaluate((c) => {
     c.style.width = "103px";
   });
@@ -271,11 +341,24 @@ for (const fault of ["derivatives", "shader", "texture size", "context loss"]) {
     await drawn(
       page,
       "sensors/gear",
-      ["gauge", "needle", "lidar", "lidarhead", "air", "motion", "thermal"],
+      [
+        "gauge",
+        "needle",
+        "lidar",
+        "lidarhead",
+        "air",
+        "motion",
+        "thermal",
+        "tagcard",
+        "tagdisc",
+        "clamp",
+        "plc",
+        "vib",
+      ],
       "kit",
     );
     await drawn(page, "bots", ["puck"], "kit");
-    await drawn(page, "drone/gear", ["phone"], "kit");
+    await drawn(page, "drone/gear", ["phone", "tricam"], "kit");
     await frames(page, 3);
     expect(await page.evaluate(() => window.draws.some(([mode]) => mode === "studio"))).toBe(false);
     expect(
@@ -307,6 +390,13 @@ test("a missing phone mesh stays turnable while other upgrades and animations co
   await failed;
   await drawn(page, "studio/air", ["air"]);
   await drawn(page, "studio/gauge", ["needle"]);
+  for (const id of ["tag", "vib"]) {
+    await drawn(page, "studio/" + id, samples[id]);
+    const tile = page.locator("#s-" + id);
+    const image = () => tile.evaluate((c) => c.toDataURL());
+    const first = await image();
+    await expect.poll(image, { timeout: 60000, message: id }).not.toBe(first);
+  }
   const tile = page.locator("#s-phone");
   const before = await turnFallback(page, tile);
   await drawn(page, "drone/gear", ["phone"], "kit");

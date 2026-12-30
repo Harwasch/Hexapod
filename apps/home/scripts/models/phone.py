@@ -37,15 +37,27 @@ def model():
         for i in range(6):
             face("boot", (0, s * (11 + i * 2.3), -77.61), 0.76, bottom, 14)
     face("void", (0, -20, 77.61), 0.52, Z, 14)
-    # Stepped camera island. Machined rings, optical stops and coated glass.
-    panel("flange", (5.3, 12, 51), 43, 42, 2.8, 10, 1.25, n=9)
-    panel("coat", (6.55, 12, 51), 41.7, 40.7, 1, 9.2, 0.43, n=9)
-    for y, z, r in [(21, 60, 8.8), (21, 42, 8.4), (3, 51, 8.9)]:
-        c = (0, y, z)
+    # Independent seats on a shallow diagonal, each with its own gasket.
+    lenses = [(15, 51, 11.2, -0.6), (-8, 60, 8.2, -1.35)]
+    for y, z, r, lift in lenses:
+        c = (lift, y, z)
         lathe(
-            "steel",
+            "trim",
             c,
-            [(r, 6.8), (r, 8.4), (r - 0.35, 8.85), (r - 0.9, 8.85), (r - 1, 8.6)],
+            [(r + 0.9, 4.26 - lift), (r + 0.7, 4.8 - lift), (r, 5.1 - lift)],
+            X,
+            64,
+        )
+        lathe(
+            "alloy",
+            c,
+            [
+                (r, 4.9 - lift),
+                (r, 8.4),
+                (r - 0.35, 8.85),
+                (r - 0.9, 8.85),
+                (r - 1, 8.6),
+            ],
             X,
             56,
         )
@@ -63,16 +75,21 @@ def model():
             64,
         )
         lathe("optic", c, [(r - 3.5, 8.2), (r - 3.7, 8.4), (r - 4.25, 8.1)], X, 56)
-        face("objective", (8.15, y, z), r - 4.15, X, 56)
-    face("guard", (7.14, 2, 64), 3.45, X)
-    face("brass", (7.22, 2, 64), 2.5, X)
-    face("white", (7.26, 2, 64), 2.28, X)
-    for i in [-1, 1]:
-        face("satin", (7.29, 2 + i * 0.95, 64), 0.85, X, 24)
-        face("brass", (7.32, 2 + i * 0.95, 64), 0.48, X, 24)
-    face("boot", (7.13, 2, 38), 1.25, X)
-    face("void", (7.22, 2, 38), 0.93, X)
+        face("objective", (8.15 + lift, y, z), r - 4.15, X, 56)
+    panel("trim", (4.4, -23, 61), 5.2, 9.4, 0.76, 2.58, 0.35, n=7, steps=2)
+    panel("satin", (4.76, -23, 61), 4, 8, 0.4, 1.97, 0.16, n=7, steps=2)
+    for z in (59.25, 62.75):
+        face("white", (5, -23, z), 1.58, X, 32)
+        face("brass", (5.05, -23, z), 0.91, X, 32)
+    face("guard", (4.39, -8, 46), 1.3, X)
+    face("void", (4.47, -8, 46), 0.84, X)
     select("glass")
-    for y, z in ((21, 60), (21, 42), (3, 51)):
-        lathe("glass", (0, y, z), [(7.25, 8.75), (6.8, 8.79), (6.5, 8.8)], X, 56)
+    for y, z, r, lift in lenses:
+        lathe(
+            "glass",
+            (lift, y, z),
+            [(r - 1.6, 8.75), (r - 2, 8.79), (r - 2.4, 8.8)],
+            X,
+            64,
+        )
     shadow((0, 0, -77.9), 36, 66)

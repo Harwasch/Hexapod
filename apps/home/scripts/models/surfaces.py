@@ -34,7 +34,18 @@ patches["flange"] = (896, 640, 128, 128)
 
 # Instruments share the same material channels. Only the colour of the optics
 # and the markings on each face vary between models.
-instruments = {"thermal", "puck", "air", "motion", "phone"}
+instruments = {
+    "thermal",
+    "puck",
+    "air",
+    "motion",
+    "phone",
+    "tag",
+    "plc",
+    "power",
+    "vib",
+    "any",
+}
 patches.update(
     objective=(0, 0, 512, 512),
     fresnel=(512, 0, 256, 512),

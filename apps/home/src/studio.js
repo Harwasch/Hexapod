@@ -129,7 +129,48 @@ function upload(E, image, mip = true) {
   return t;
 }
 
-async function create(E, name) {
+// Keep the original orbit and the same projection for overlays. Limit the
+// requested magnification only when a turn would push a part out of frame.
+// Use the packed positions so even thin cables and angled rails are included.
+function tileFraming(meta, geometry) {
+  const indices = new Uint16Array(geometry, meta.verts * 16);
+  const raw = new Uint16Array(geometry, 0, meta.verts * 4);
+  const points = {};
+  for (const [key, [start, count]] of Object.entries(meta.parts)) {
+    const unique = new Set(indices.subarray(start, start + count));
+    const xyz = new Float32Array(unique.size * 3);
+    let j = 0;
+    for (const i of unique)
+      for (let k = 0; k < 3; k++)
+        xyz[j++] = meta.lo + (raw[i * 4 + k] / 65535) * (meta.hi - meta.lo);
+    points[key] = xyz;
+  }
+  return (vp, list, scale = 1) => {
+    let edge = 0;
+    for (const [key, transform] of list) {
+      const m = window.Place.chain(vp, transform),
+        p = points[key];
+      for (let i = 0; i < p.length; i += 3) {
+        const x = p[i],
+          y = p[i + 1],
+          z = p[i + 2];
+        const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+        edge = Math.max(
+          edge,
+          Math.abs(m[0] * x + m[4] * y + m[8] * z + m[12]) / w,
+          Math.abs(m[1] * x + m[5] * y + m[9] * z + m[13]) / w,
+        );
+      }
+    }
+    const zoom = Math.min(scale, 0.96 / edge);
+    for (let i = 0; i < 16; i += 4) {
+      vp[i] *= zoom;
+      vp[i + 1] *= zoom;
+    }
+  };
+}
+
+async function create(E, name, tile) {
   const gl = E.gl;
   if (!contexts.has(E)) {
     // A failed program applies to the whole context. Avoid recompiling for
@@ -171,6 +212,7 @@ async function create(E, name) {
   const indices = buffer(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(geometry, offset));
   if (!vertices || !indices || gl.getError() !== gl.NO_ERROR)
     throw new Error("studio buffer upload failed");
+  const frame = tile && tileFraming(meta, geometry);
   const drawModel = (cam, list, options) => {
     const { p, u, a } = program;
     const { parts, verts } = meta;
@@ -183,6 +225,7 @@ async function create(E, name) {
       scene && Math.hypot(dx, dy, cam.eye[2] - M[14]) > 3.5 * Math.hypot(M[0], M[1], M[2]);
     const part = (key) => (far && parts["far" + key]) || parts[key];
     if (!list.every(([key]) => part(key))) return false;
+    if (frame) frame(cam.m, list, options.scale);
     gl.useProgram(p);
     gl.bindBuffer(gl.ARRAY_BUFFER, vertices);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
@@ -275,7 +318,7 @@ export function studioDraw(kit, name, cam, list, options) {
         return;
       }
       try {
-        const model = await create(kit.E, name);
+        const model = await create(kit.E, name, options.tile);
         if (model) {
           models.set(name, model);
           options.settled?.();

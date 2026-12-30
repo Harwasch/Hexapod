@@ -1,5 +1,6 @@
+import { studioReady } from "./studio.js";
 // The tile name, original kit, distance, elevation, azimuth, narrow-column
-// magnification, studio asset and pose. A fixed pose needs no animation loop.
+// magnification, [studio asset, scale, optional pose] and pose. A fixed pose needs no animation loop.
 const { Orbit, viewProj, chain, T, RZ, RY, RX, SK, four, human, at } = window.Place;
 const TAU = Math.PI * 2;
 const AQUA = [0.25, 0.82, 0.79];
@@ -10,29 +11,43 @@ const tags = [
   ["tagcard", T(-0.02, -0.02, 0.02)],
   ["tagdisc", T(0.05, 0.055, -0.055)],
 ];
+const badge = [
+  ["tagcard", T(-0.016, -0.024, 0.013)],
+  ["tagdisc", T(0.016, 0.028, -0.025)],
+];
 const tiles = [
-  ["cam", "bots", 0.86, 0.14, -0.65, 1.5, "camera", pan],
-  ["phone", "drone", 0.46, 0.16, -0.65, 1.5, "phone"],
+  ["cam", "bots", 0.86, 0.14, -0.65, 1.5, ["camera", 0.81], pan],
+  ["phone", "drone", 0.46, 0.16, -0.65, 1.5, ["phone", 1.03]],
   ["robot", "bots", 2, 0.2, -0.75, 1.5, null, dog],
-  ["any", "drone", 0.66, 0.16, -0.65, 1.15, null, [["tricam", T(-0.03, 0, 0.035)]]],
-  ["thermal", "sensors", 0.74, 0.14, -0.7, 1.42, "thermal", [["thermal", RZ(0.2 * resting)]]],
-  ["lidar", "sensors", 0.78, 0.3, -0.65, 1.15, "lidar", spin, rays],
+  ["any", "drone", 0.66, 0.16, -0.65, 1.15, ["any", 1.455], [["tricam", T(-0.03, 0, 0.035)]]],
+  [
+    "thermal",
+    "sensors",
+    0.74,
+    0.14,
+    -0.7,
+    1.42,
+    ["thermal", 1.255],
+    [["thermal", RZ(0.2 * resting)]],
+  ],
+  ["lidar", "sensors", 0.78, 0.3, -0.65, 1.15, ["lidar", 1.01], spin, rays],
   ["state", "bots", 3.5, 0.12, -0.7, 1.25, null, walker, joints],
-  ["tag", "sensors", 0.66, 0.12, -0.55, 1, null, tags, rings],
-  ["plc", "sensors", 0.86, 0.18, -0.62, 1.24, null, [["plc", T(0, 0.01, 0.03)]]],
-  ["power", "sensors", 0.92, 0.24, -0.75, 1, null, [["clamp", RZ(0.5)]]],
-  ["vib", "sensors", 0.84, 0.3, -0.7, 1.12, null, vibrate],
-  ["gauge", "sensors", 0.92, 0.14, -0.5, 1.18, "gauge", dial],
-  ["puck", "bots", 0.8, 0.12, -1, 1.5, "puck", [["puck", SK(2.6)]]],
-  ["air", "sensors", 0.82, 0.12, -0.6, 1.5, "air"],
-  ["motion", "sensors", 0.72, 0.1, -0.45, 1.35, "motion", [["motion", RZ(0.12 * resting)]]],
+  ["tag", "sensors", 0.66, 0.12, -0.55, 1, ["tag", 2.12, badge], tags, rings],
+  ["plc", "sensors", 0.86, 0.18, -0.62, 1.24, ["plc", 2.14], [["plc", T(0, 0.01, 0.03)]]],
+  ["power", "sensors", 0.92, 0.24, -0.75, 1, ["power", 3.23], [["clamp", RZ(0.5)]]],
+  ["vib", "sensors", 0.84, 0.3, -0.7, 1.12, ["vib", 2.58], vibrate],
+  ["gauge", "sensors", 0.92, 0.14, -0.5, 1.18, ["gauge", 1.04], dial],
+  ["puck", "bots", 0.8, 0.12, -1, 1.5, ["puck", 1.04], [["puck", SK(2.6)]]],
+  ["air", "sensors", 0.82, 0.12, -0.6, 1.5, ["air", 1.32]],
+  ["motion", "sensors", 0.72, 0.1, -0.45, 1.35, ["motion", 1.37], [["motion", RZ(0.12 * resting)]]],
   ["leak", "sensors", 0.76, 0.42, -0.7, 1.05, null, [["leak", T(0, 0, 0.02)]], drip],
   ["weather", "sensors", 0.92, 0.14, -0.8, 1.05, null, wind],
   ["scale", "sensors", 0.92, 0.24, -0.6, 1.22, null],
 ];
 
 export function registerTiles(view, control, source, calm) {
-  for (const [id, kit, d, el, az, fit, studio, pose = [[id, SK(1)]], overlay] of tiles) {
+  for (const [id, kit, d, el, az, fit, upgrade, pose = [[id, SK(1)]], overlay] of tiles) {
+    const [studio, scale, studioPose] = upgrade ?? [];
     const orbit = new Orbit({
       az,
       el,
@@ -53,15 +68,17 @@ export function registerTiles(view, control, source, calm) {
         0.02,
         30,
       );
-      const t = calm ? 2 : now,
-        parts = moving ? pose(t) : pose;
       const model = source(kit);
+      const upgraded = studioReady(model, studio);
+      const t = calm ? 2 : now,
+        parts = moving ? pose(t) : upgraded && studioPose ? studioPose : pose;
       model.draw(cam, parts, options);
-      overlay?.(model, cam, t, parts);
+      overlay?.(model, cam, t, parts, upgraded);
     });
     const options = {
       tile: true,
       studio,
+      scale,
       near: () => tile.on && options.studio,
       settled: () => {
         tile.dirty = true;
@@ -156,21 +173,21 @@ function rays(sens, cam, t) {
     ]);
   sens.wire(cam, S, 0.006, AQUA, 0.8, true);
 }
-function rings(sens, cam, t, parts) {
+function rings(sens, cam, t, parts, upgraded) {
   const p = at(parts[1][1], [0, 0, 0]);
   for (let i = 0; i < 2; i++) {
     const u = (t * 0.45 + i / 2) % 1,
       S = [];
-    for (let k = 0; k < 40; k++) {
-      const a = (k / 40) * TAU,
-        b = ((k + 1) / 40) * TAU,
-        R = 0.068 + 0.075 * u;
+    for (let k = 0; k < 72; k++) {
+      const a = (k / 72) * TAU,
+        b = ((k + 1) / 72) * TAU,
+        R = (0.068 + 0.075 * u) * (upgraded ? 0.45 : 1);
       S.push([
         [p[0], p[1] + R * Math.cos(a), p[2] + R * Math.sin(a)],
         [p[0], p[1] + R * Math.cos(b), p[2] + R * Math.sin(b)],
       ]);
     }
-    sens.wire(cam, S, 0.007, AQUA, (1 - u) * 0.9, true);
+    sens.wire(cam, S, upgraded ? 0.003 : 0.007, AQUA, (1 - u) * 0.9, true);
   }
 }
 function drip(sens, cam, t) {

@@ -4,13 +4,25 @@ import { it, expect } from "vitest";
 import { decode } from "./mesh.js";
 
 const read = (name) => readFileSync("models/studio/" + name);
-it.each(["phone", "thermal", "air", "motion", "puck"])(
+const instruments = {
+  phone: ["phone", "glass"],
+  thermal: ["thermal"],
+  air: ["air"],
+  motion: ["motion"],
+  puck: ["puck", "glass"],
+  tag: ["tagcard", "tagdisc"],
+  plc: ["plc"],
+  power: ["clamp"],
+  vib: ["vib"],
+  any: ["tricam"],
+};
+it.each(Object.entries(instruments))(
   "packs a complete %s kit using the common instrument finishes",
-  (name) => {
+  (name, parts) => {
     const packed = read(name + ".mesh");
     const { meta, geometry } = decode(Uint8Array.from(gunzipSync(packed)).buffer);
     expect(meta.finishMaps).toBe("instruments");
-    expect(meta.parts[name][1]).toBeGreaterThan(0);
+    for (const key of parts) expect(meta.parts[key][1]).toBeGreaterThan(0);
     expect(meta.parts.shadow[1]).toBeGreaterThan(0);
     expect(meta.idx / 3).toBeLessThanOrEqual(15000);
     const indices = new Uint16Array(geometry, meta.verts * 16);

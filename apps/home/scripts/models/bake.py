@@ -74,6 +74,14 @@ def atlas():
         materials["black"] = ("212429", 0.38, 0.58, "powder")
         materials["steel"] = ("a7aeb3", 0.34, 0.79, "powder")
         materials["alloy"] = ("5f656b", 0.39, 0.75, "powder")
+    if asset == "vib":
+        materials["satin"] = ("315075", 0.38, 0, "powder")
+    if asset == "power":
+        materials["satin"] = ("d87922", 0.38, 0, "powder")
+        materials["anodised"] = ("c47a43", 0.3, 0.56, "powder")
+    if asset == "plc":
+        materials["white"] = ("b05a2c", 0.43, 0, "")
+        materials["satin"] = ("187864", 0.38, 0, "powder")
     if asset == "drone":
         materials["satin"] = ("c8cccf", 0.365, 0, "")
         materials["boot"] = ("20252a", 0.63, 0, "")
@@ -227,7 +235,8 @@ def atlas():
         data.save(
             output / f"{prefix}-{name}.webp",
             quality=q,
-            lossless=asset in instruments and (name != "base" or asset == "phone"),
+            lossless=asset in instruments
+            and (name != "base" or asset in ("phone", "tag")),
             method=6,
         )
 
@@ -329,6 +338,28 @@ def lcd(base):
 
 def instrument_maps(base, normal, orm):
     orm[512:768, :512] = [255, 121, 0]
+    if asset == "plc":
+        d = ImageDraw.Draw(base)
+        d.rectangle((0, 512, 511, 767), "#24282b")
+        for i, legend in enumerate(("IN", "OUT")):
+            v = 550 + 180 * i
+            text(d, (63, v), legend, 28, "#eeeeea", True)
+            d.line([(108, v), (479, v)], "#768386", 4)
+            for j in range(10):
+                text(d, (32 + 49.5 * j, 588 + 105 * i), str(j), 24, "#d8e0db")
+    if asset == "tag":
+        d = ImageDraw.Draw(base)
+        d.rectangle((0, 512, 511, 767), "#d7d8d4")
+        for i in range(5):
+            t = 10 * i
+            d.rounded_rectangle(
+                (23 + t, 580 + t, 489 - t, 741 - t),
+                radius=46 - t,
+                outline="#8b4d22",
+                width=4,
+            )
+        d.line([(244, 648), (215, 648), (215, 701)], "#95552f", 4)
+        d.line([(276, 648), (301, 648), (301, 620)], "#95552f", 4)
     if asset == "puck":
         lcd(base)
     # Staggered punched holes. Keep the relief in the mip chain rather
@@ -375,17 +406,22 @@ def instrument_maps(base, normal, orm):
         )
         base.paste(Image.fromarray(np.uint8(level[:, :, None] + [0, 4, 4])), (512, 0))
     # Frosted rear panel. A gentle edge roll in the roughness catches
-    # a broad highlight, with a shadow under the raised camera deck.
+    # a broad highlight, with a shadow under each lens bezel.
     y, x = np.mgrid[:256, :256]
     orm[:256, 768:] = [255, 119, 68]
     orm[:256, 768:, 1] += 12 * np.sin(x * 0.012 + y * 0.004)
-    if asset == "phone":
-        d = np.hypot(np.maximum(abs(x - 166) - 46, 0), np.maximum(abs(y - 49) - 17, 0))
-        level = (
-            1
-            - 0.32 * np.exp(-np.maximum(0, d - 16) / 5)
-            + 0.1 * np.cos((y + x) * 0.014)
+    if asset == "any":
+        fleck = rng.normal(0, 10, (256, 256))
+        base.paste(
+            Image.fromarray(
+                np.uint8(np.clip(fleck[:, :, None] + [28, 32, 36], 0, 255))
+            ),
+            (768, 0),
         )
+    if asset == "phone":
+        u, v = (x - 128) * 73.6 / 236, (128 - y) * 153.6 / 236
+        d = np.minimum(np.hypot(u - 15, v - 51) - 11.2, np.hypot(u + 8, v - 60) - 8.2)
+        level = 1 - 0.32 * np.exp(-np.maximum(0, d) / 2) + 0.1 * np.cos((y + x) * 0.014)
         base.paste(
             Image.fromarray(np.uint8(level[:, :, None] * [139, 148, 151])), (768, 0)
         )
@@ -396,7 +432,7 @@ def instrument_maps(base, normal, orm):
     orm[:512, :512] = [255, 24, 132]
     normal[:512, :512, 0] += x * 63
     normal[:512, :512, 1] += y * 63
-    if asset in ("thermal", "phone"):
+    if asset in ("thermal", "phone", "any"):
         warm = asset == "thermal"
         tint = np.array([142, 87, 23] if warm else [18, 55, 83])
         rim = np.exp(-(((r - 0.83) / 0.19) ** 2))
