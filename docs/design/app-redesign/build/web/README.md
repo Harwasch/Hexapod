@@ -66,7 +66,7 @@ The second import check found the same entry and spec boundaries. No additional 
 
 ## Expert
 
-The `step-5/` pictures show the dock, the phone sheet, the Office scan and Compare. At 390 × 844 and 1440 × 900 the series includes each Expert section. Model and Robot appear inside Simulate. Closing a temporary panel returns to the desktop dock while Expert is on. Scan lists its available actions by name. Camera rows open the camera and show its connection state or last sighting. The phone picture of an unaligned scan uses the release test's triangles. The date buttons switch between the scans. Line up opens the existing move and turn controls.
+The `step-5/` pictures show the dock, the phone sheet, the Office scan and Compare. At 390 × 844 and 1440 × 900 the series includes each Expert section. Model and Robot appear inside Simulate. The robot chooser opens over the room on [a phone](step-5/robot-chooser-390x844.jpg) and [a computer](step-5/robot-chooser-1440x900.jpg). Closing a temporary panel returns to the desktop dock while Expert is on. Scan lists its available actions by name. Camera rows open the camera and show its connection state or last sighting. The phone picture of an unaligned scan uses the release test's triangles. The date buttons switch between the scans. Line up opens the existing move and turn controls.
 
 [Picking the chair](step-5/office-chair-open-1440x900.jpg) shows the simulation test’s three simple shapes with the Office framing. The selected box represents the chair. The click uses the current camera to project its centre into the canvas.
 
