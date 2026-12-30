@@ -13,7 +13,7 @@ the phone really moved between them. This lays every such pair on each other at 
 2. `_settle`: every camera free, held to that path, to the phone's own turning (which is
    good) and to gravity.
 
-One pair in `HELD_OUT` is never used. The new path is returned only when those pairs lie on
+One pair in `HELD_OUT` is never used to fit. The new path is returned only when those pairs lie on
 each other clearly better than before; otherwise the phone's own is, with the reason.
 """
 
@@ -58,12 +58,20 @@ STEP_M, STEP_SHARE = 0.0005, 0.01
 TURN_RAD, TILT_RAD = np.radians(0.03), np.radians(0.4)
 #: Factors outside this are not a short path but a failed fit.
 LEAST, MOST = 0.6, 1.9
+#: A step's length counts as measured when the path this near it is known to this share.
+AROUND_M, KNOWN = 0.3, 0.1
+#: Share of the path that must be measured, and that may run into `LEAST` or `MOST`.
+MEASURED, LIMITED = 0.5, 0.05
+#: Points this far behind the other frame's surface are hidden by it and say nothing.
+HIDDEN_M = 0.1
+#: Pairs the new path may lose: surfaces pushed out of each other's sight are no proof.
+KEPT = 0.8
 #: The held-out pairs' median distance must fall to this share of what it was.
 BETTER = 0.9
-#: A path out by less than this (median, m) is left to the camera solve, which moves cameras
-#: that far by itself. Measured: a scan from one spot, out by 3 cm, lost a third of its
-#: matched points to the correction; one out by 12 cm gained.
-LEAVE_M = 0.05
+#: A path out by less than this (9 of 10 cameras, m) is left to the camera solve, which
+#: moves cameras that far by itself. Measured: a scan from one spot, out by 3 cm, lost a
+#: third of its matched points to the correction; one out by 12 cm gained.
+LEAVE_M = 0.08
 MIN_FRAMES, MIN_PAIRS = 10, 30
 
 
@@ -157,14 +165,30 @@ def _soft(off: F64, reach: float) -> F64:
     return np.asarray((1 - (off / reach) ** 2) ** 2 / (SIGMA_M**2 * ALIKE))
 
 
+def _held(a: int, b: int) -> bool:
+    """Whether a pair is only ever used to judge the result, however it comes to be listed."""
+    return (a * 7919 ^ b * 104729) % HELD_OUT == 0
+
+
+def _measured(evidence: F64, lengths: F64) -> npt.NDArray[np.bool_]:
+    """The steps whose length the LiDAR says something about: known to `KNOWN` over the
+    path within `AROUND_M`, or no further than that from one that is."""
+    along = np.concatenate([[0.0], np.cumsum(lengths)])
+    middle = (along[1:] + along[:-1]) / 2
+    near = np.abs(middle[:, None] - middle[None]) <= AROUND_M
+    known = np.einsum("ki,ij,kj->k", near * 1.0, evidence, near * 1.0) >= 1 / KNOWN**2
+    return np.asarray((near & known[None]).any(1))
+
+
 def _stretch(
-    looks: Sequence[Look], turns: F64, centres: F64, times: F64, held: set[tuple[int, int]]
-) -> F64:
-    """A factor for each step between neighbouring cameras."""
+    looks: Sequence[Look], turns: F64, centres: F64, times: F64
+) -> tuple[F64, npt.NDArray[np.bool_], float]:
+    """A factor for each step between neighbouring cameras, which of them were measured (the
+    others keep the phone's length), and the share of the path that ran into the limits."""
     steps = np.diff(centres, axis=0)
     lengths = np.linalg.norm(steps, axis=1)
     count = len(steps)
-    factors = np.ones(count)
+    factors, measured = np.ones(count), np.ones(count, bool)
     prior = np.eye(count) / LOOSE**2 / count
     between = np.maximum((lengths[1:] + lengths[:-1]) / 2, 0.01)
     for k, metres in enumerate(between):
@@ -173,9 +197,9 @@ def _stretch(
     for turn, reach in enumerate(REACH):
         now = np.concatenate([centres[:1], centres[0] + np.cumsum(factors[:, None] * steps, 0)])
         soon, back = _pairs(now, turns, times)
-        top, bottom = prior @ np.ones(count), prior.copy()
+        top, evidence = prior @ np.ones(count), np.zeros((count, count))
         for a, b in soon if turn < len(REACH) // 2 else soon + back:
-            found = None if (a, b) in held else _match(looks, turns, now, a, b, reach)
+            found = None if _held(a, b) else _match(looks, turns, now, a, b, reach)
             if found is None:
                 continue
             _, normal, off = found
@@ -183,10 +207,15 @@ def _stretch(
             # The offset grows with b's lead: off = n . (p - c_b), and c_b - c_a = sum f_k d_k.
             lever = -normal @ steps[a:b].T
             wanted = lever @ factors[a:b] - off
-            bottom[a:b, a:b] += (lever * weight[:, None]).T @ lever
+            evidence[a:b, a:b] += (lever * weight[:, None]).T @ lever
             top[a:b] += (lever * weight[:, None]).T @ wanted
-        factors = np.clip(np.linalg.solve(bottom, top), LEAST, MOST)
-    return factors
+        raw = np.linalg.solve(prior + evidence, top)
+        measured = _measured(evidence, lengths)
+        # A stretch no LiDAR saw keeps the phone's length: its neighbours' error isn't its own.
+        raw[~measured] = 1.0
+        factors = np.clip(raw, LEAST, MOST)
+    limit = float(lengths[raw != factors].sum() / max(lengths.sum(), 1e-9))
+    return factors, measured, limit
 
 
 def _cross(v: F64) -> F64:
@@ -216,9 +245,7 @@ def _vector(rotation: F64) -> F64:
     )
 
 
-def _settle(
-    looks: Sequence[Look], turns: F64, path: F64, times: F64, held: set[tuple[int, int]]
-) -> tuple[F64, F64]:
+def _settle(looks: Sequence[Look], turns: F64, path: F64, times: F64) -> tuple[F64, F64]:
     """Every camera's turn and centre, held to `path`, the phone's turning and gravity."""
     count = len(path)
     steps = np.diff(path, axis=0)
@@ -230,7 +257,7 @@ def _settle(
         soon, back = _pairs(centres, turns, times)
         bottom, top = np.zeros((6 * count, 6 * count)), np.zeros(6 * count)
         for a, b in soon + back:
-            found = None if (a, b) in held else _match(looks, turns, centres, a, b, reach)
+            found = None if _held(a, b) else _match(looks, turns, centres, a, b, reach)
             if found is None:
                 continue
             p, normal, off = found
@@ -273,29 +300,49 @@ def _settle(
     return turns, centres
 
 
+def _agree(
+    looks: Sequence[Look], turns: F64, centres: F64, a: int, b: int
+) -> tuple[float, float] | None:
+    """Median distance of `a`'s points to `b`'s surfaces, and the share within 2 cm.
+
+    A point in front of what `b` measured counts against it, however far: `b` saw through
+    it, so a room standing in two places shows. A point well behind is only hidden."""
+    one, two = looks[a], looks[b]
+    here = one.good.ravel().nonzero()[0][::STEP]
+    q = (one.points.reshape(-1, 3)[here] @ turns[a] + centres[a] - centres[b]) @ turns[b].T
+    q = q[q[:, 2] > 0.1]
+    u, v = np.floor(q[:, :2] / q[:, 2:] * two.focal + two.middle).astype(int).T
+    height, width = two.good.shape
+    on = (u >= 0) & (v >= 0) & (u < width) & (v < height)
+    on[on] = two.good[v[on], u[on]]
+    q, target, normal = q[on], two.points[v[on], u[on]], two.normals[v[on], u[on]]
+    off = np.abs(((q - target) * normal).sum(1))
+    seen = (off < 0.02) | (q[:, 2] < target[:, 2] + HIDDEN_M)
+    if np.count_nonzero(seen) < MIN_POINTS:
+        return None
+    return float(np.median(off[seen])), float(np.mean(off[seen] < 0.02))
+
+
 def _apart(looks: Sequence[Look], turns: F64, centres: F64, pairs: Pairs) -> dict[str, float]:
     """How far apart (m) the surfaces of `pairs` lie, and the share within 2 cm."""
-    middles, shares = [], []
-    for a, b in pairs:
-        found = _match(looks, turns, centres, a, b, 0.5)
-        if found is not None:
-            middles.append(float(np.median(np.abs(found[2]))))
-            shares.append(float(np.mean(np.abs(found[2]) < 0.02)))
-    if not middles:
+    both = [_agree(looks, turns, centres, *way) for a, b in pairs for way in ((a, b), (b, a))]
+    found = np.array([one for one in both if one is not None])
+    if not len(found):
         return {"pairs": 0, "medianM": 0.0, "within2cm": 0.0}
     return {
-        "pairs": len(middles),
-        "medianM": round(float(np.median(middles)), 4),
-        "within2cm": round(float(np.mean(shares)), 3),
+        "pairs": len(found) // 2,
+        "medianM": round(float(np.median(found[:, 0])), 4),
+        "within2cm": round(float(np.mean(found[:, 1])), 3),
     }
 
 
 def surfaces(looks: Sequence[Look], turns: F64, centres: F64) -> dict[str, float]:
     """How well the LiDAR surfaces of neighbouring and returning cameras lie on each other.
 
-    A scan whose parts were solved apart shows here whatever its photos say."""
+    A scan whose parts were solved apart shows here whatever its photos say, as long as they
+    lie within sight of each other: parts further apart than `FAR_M` are never compared."""
     soon, back = _pairs(centres, turns, np.arange(len(looks), dtype=np.float64))
-    return _apart(looks, turns, centres, soon[::HELD_OUT] + back[::HELD_OUT])
+    return _apart(looks, turns, centres, [pair for pair in soon + back if _held(*pair)])
 
 
 def find(
@@ -324,15 +371,13 @@ def find(
     turns = np.array([r for r, _ in poses])
     centres = np.array([-r.T @ t for r, t in poses])
     times = np.array([float(records[i]["timestamp"]) for i in seen])
-    soon, back = _pairs(centres, turns, times)
-    held = set(soon[::HELD_OUT]) | set(back[::HELD_OUT])
-    factors = _stretch(looks, turns, centres, times, held)
+    factors, measured, limited = _stretch(looks, turns, centres, times)
     steps = np.diff(centres, axis=0)
     path = np.concatenate([centres[:1], centres[0] + np.cumsum(factors[:, None] * steps, 0)])
-    new_turns, new_centres = _settle(looks, turns, path, times, held)
-    # Judged on the pairs near on either path: only the old one would hide its own misses.
-    judged = _pairs(new_centres, new_turns, times)
-    check = sorted(held | set(judged[0][2::HELD_OUT]) | set(judged[1][2::HELD_OUT]))
+    new_turns, new_centres = _settle(looks, turns, path, times)
+    # Judged on the same pairs, near on either path: one alone would hide its own misses.
+    listed = [*_pairs(centres, turns, times), *_pairs(new_centres, new_turns, times)]
+    check = sorted({pair for pairs in listed for pair in pairs if _held(*pair)})
     before = _apart(looks, turns, centres, check)
     after = _apart(looks, new_turns, new_centres, check)
     lengths = np.linalg.norm(steps, axis=1)
@@ -341,21 +386,30 @@ def find(
     moved = np.linalg.norm(new_centres - centres, axis=1)
     report.update(
         frames=len(seen),
+        measured=round(float(lengths[measured].sum()) / total, 3),
         factor=round(float((factors * lengths).sum() / total), 4),
         parts=[
             round(float(np.average(factors[part == k], weights=lengths[part == k] + 1e-9)), 3)
             for k in range(8)
             if (part == k).any()
         ],
-        movedM={"median": round(float(np.median(moved)), 3), "max": round(float(moved.max()), 3)},
+        movedM={
+            "median": round(float(np.median(moved)), 3),
+            "most": round(float(np.percentile(moved, 90)), 3),
+            "max": round(float(moved.max()), 3),
+        },
         before=before,
         after=after,
     )
-    if after["pairs"] < MIN_PAIRS:
+    if limited > LIMITED:
+        return [], {**report, "reason": "the path is further out than a short path can be"}
+    if report["measured"] < MEASURED:
+        return [], {**report, "reason": "the LiDAR saw too little of the path"}
+    if after["pairs"] < max(MIN_PAIRS, KEPT * before["pairs"]):
         return [], {**report, "reason": "too few pairs of frames see the same surfaces"}
     if after["medianM"] > BETTER * before["medianM"] or after["within2cm"] < before["within2cm"]:
         return [], {**report, "reason": "the phone's own path fits its LiDAR as well"}
-    if float(np.median(moved)) < LEAVE_M:
+    if report["movedM"]["most"] < LEAVE_M:
         return [], {**report, "reason": "the camera solve puts so little right by itself"}
     changes = []
     for k in range(len(seen)):

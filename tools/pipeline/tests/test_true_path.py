@@ -82,9 +82,9 @@ def test_a_good_path_stays_as_it_is() -> None:
 
 
 def test_a_path_the_solve_can_put_right_itself_stays_as_it_is() -> None:
-    records, lidar, _ = walk(halves(0.975, 0.975))
+    records, lidar, _ = walk(halves(0.985, 0.985))
     fixed, report = true_path.correct(records, lidar, [str(n) for n in range(FRAMES)])
-    assert report["movedM"]["median"] < true_path.LEAVE_M
+    assert report["movedM"]["most"] < true_path.LEAVE_M
     assert not report["corrected"] and fixed == records
 
 
@@ -100,3 +100,36 @@ def test_frames_between_the_measured_ones_move_with_them() -> None:
     fixed, report = true_path.correct(records, lidar, names)
     assert report["corrected"]
     assert np.linalg.norm(centres(fixed) - true, axis=1).max() < 0.05
+
+
+def test_a_path_out_by_more_than_the_limits_is_refused() -> None:
+    records, lidar, _ = walk(halves(0.5, 0.5))
+    fixed, report = true_path.correct(records, lidar, [str(n) for n in range(FRAMES)])
+    assert not report["corrected"] and fixed == records, report
+
+
+def test_a_stretch_the_lidar_never_saw_keeps_the_phones_length() -> None:
+    records, lidar, true = walk(halves(0.7, 1.0))
+    # The second half is right; the last third has no usable depth.
+    blind = range(60, FRAMES)
+    for n in blind:
+        lidar[f"{n}.confidence"][:] = 0
+    fixed, report = true_path.correct(records, lidar, [str(n) for n in range(FRAMES)])
+    assert report["corrected"] and report["measured"] < 0.8, report
+    walked = [np.linalg.norm(np.diff(p[62:], axis=0), axis=1).sum() for p in (centres(fixed), true)]
+    assert walked[0] == pytest.approx(walked[1], rel=0.01)
+
+
+@pytest.mark.parametrize("apart", [0.0, 0.25, 0.7])
+def test_a_room_standing_in_two_places_shows(apart: float) -> None:
+    records, lidar, true = walk(halves(1.0, 1.0))
+    looks = [
+        true_path._look(r, lidar[f"{n}.depth"], lidar[f"{n}.confidence"])
+        for n, r in enumerate(records)
+    ]
+    turns = np.array(
+        [np.diag([1, -1, -1]) @ np.reshape(r["transform"], (4, 4))[:3, :3].T for r in records]
+    )
+    true[FRAMES // 2 :] += [apart, 0, apart / 2]
+    fit = true_path.surfaces(looks, turns, true)
+    assert (fit["within2cm"] > 0.85) if apart == 0 else (fit["within2cm"] < 0.7), fit

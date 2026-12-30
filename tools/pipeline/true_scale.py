@@ -154,24 +154,35 @@ def observed(
 
 
 def measure(poses: Path, lidar: Lidar) -> dict[str, Any]:
-    """`factor` to grow the mesh by about `centre`, and the evidence for it."""
+    """`factor` to grow the mesh by about `centre`, and the evidence for it.
+
+    `surfaces`: how well the frames' LiDAR lies on each other once grown by it."""
     model = sfm.read_model(poses)
     images = list(model.images)
     cameras = {c.id: c for c in model.cameras}
-    centre = np.median(model.centres(), axis=0) if images else np.zeros(3)
-    report: dict[str, Any] = {"factor": 1.0, "centre": centre.tolist(), "reason": None}
     views = [
         _view(i, cameras[i.camera_id], lidar)
         for i in images
         if f"{Path(i.name).stem}.depth" in lidar
     ]
+    report = _measure(poses, model, views, lidar)
+    if len(views) > 1:
+        report["surfaces"] = true_path.surfaces(
+            views,
+            np.array([v.rotation for v in views]),
+            report["factor"] * np.array([v.centre for v in views]),
+        )
+    return report
+
+
+def _measure(poses: Path, model: sfm.Model, views: list[View], lidar: Lidar) -> dict[str, Any]:
+    images = list(model.images)
+    cameras = {c.id: c for c in model.cameras}
+    centre = np.median(model.centres(), axis=0) if images else np.zeros(3)
+    report: dict[str, Any] = {"factor": 1.0, "centre": centre.tolist(), "reason": None}
     path = path_factor(views)
     if path is not None and path[1] >= MIN_PAIRS:
         report["path"], report["pairs"] = round(path[0], 4), path[1]
-    if len(views) > 1:
-        report["surfaces"] = true_path.surfaces(
-            views, np.array([v.rotation for v in views]), np.array([v.centre for v in views])
-        )
     points = sfm.read_points3d(poses / "points3D.bin")
     if len(points) == 0:
         # Cameras straight from the phone's tracking come without points.

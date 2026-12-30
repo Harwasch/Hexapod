@@ -817,37 +817,17 @@ def ffmpeg_frames(ctx: StageContext) -> StageOutcome:
 )
 def phone_frames(ctx: StageContext) -> StageOutcome:
     """A capture bundle's frames plus `lidar.npz`; empty when the phone had no LiDAR."""
-    import capture_bundle
     import fill_depth
-    import true_path
 
     outcome = arkit_ingest.normalize(ctx)
     meta = json.loads(ctx.output(FRAMES_META.name).read_text())
     directory = ctx.work_dir / "capture-bundle"
     names = [frame["name"] for frame in meta["frames"]]
-    metrics = dict(outcome.metrics)
     # Only a LiDAR surface uses the frames in between.
     every = bool(ctx.param("lidar_between", False))
-    log = capture_bundle.read_bundle(directory).frames if every else None
-    if bool(ctx.param("true_path", False)):
-        kept = fill_depth.kept_lidar(directory, meta["arkit"], names)
-        changes, report = true_path.find(meta["arkit"], kept, [Path(name).stem for name in names])
-        ctx.log("true path: " + json.dumps(report))
-        metrics["truePath"] = json.dumps(report)
-        if changes:
-            if log is not None:
-                # The kept frames' clock starts at the first of them.
-                files = {r["depth"]["file"]: r for r in meta["arkit"] if r.get("depth")}
-                same = next(r for r in log if r.get("depth") and r["depth"]["file"] in files)
-                late = same["timestamp"] - files[same["depth"]["file"]]["timestamp"]
-                log = true_path.carry(
-                    [{**r, "timestamp": r["timestamp"] - late} for r in log], changes
-                )
-            meta["phoneTransforms"] = [r["transform"] for r in meta["arkit"]]
-            meta["arkit"] = true_path.carry(meta["arkit"], changes)
-            ctx.output(FRAMES_META.name).write_text(json.dumps(meta) + "\n")
+    log = arkit_ingest.true_log(directory) if every else None
     saved = fill_depth.save_lidar(directory, meta["arkit"], names, ctx.output(LIDAR.name), log)
-    return replace(outcome, metrics={**metrics, "lidarFrames": saved})
+    return replace(outcome, metrics={**outcome.metrics, "lidarFrames": saved})
 
 
 @stage_impl(
@@ -1248,7 +1228,7 @@ def _viewpoint_record(
 @stage_impl(
     "colmap",
     consumes=("frames",),
-    optional_consumes=("source_meta.json", "frames_meta.json"),
+    optional_consumes=("source_meta.json", "frames_meta.json", "lidar.npz"),
     produces=(POSES,),
     summary="COLMAP SfM poses",
 )
