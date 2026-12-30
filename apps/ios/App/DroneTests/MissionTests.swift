@@ -85,7 +85,9 @@ private func unit(_ time: Double) -> DroneEvent {
   .video(VideoUnit(codec: .hevc, receivedAt: time, keyframe: true, annexB: Data([1])))
 }
 
-private func eventually(_ check: () async -> Bool) async throws {
+private func eventually(
+  isolation: isolated (any Actor)? = #isolation, _ check: () async -> Bool
+) async throws {
   for _ in 0..<100 {
     if await check() { return }
     try await Task.sleep(for: .milliseconds(5))

@@ -10,7 +10,10 @@ struct FlightJournal: Sendable {
   }
   let file: URL
   static var device: Self {
-    Self(file: URL.applicationSupportDirectory.appendingPathComponent("drone.flight"))
+    let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+    return Self(
+      file: (folder.first ?? URL(fileURLWithPath: NSHomeDirectory())).appendingPathComponent(
+        "drone.flight"))
   }
 
   /// A file that cannot be read still means a flight is unresolved.
