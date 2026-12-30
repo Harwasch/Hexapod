@@ -37,6 +37,7 @@ public struct FlightGuardCore: Sendable {
   }
 
   public let profile: DroneProfile
+  private var boundary: MissionGuard
   private let cap: Double
   private var touchdown = Touchdown()
   private var lastTime = -Double.infinity
@@ -63,9 +64,32 @@ public struct FlightGuardCore: Sendable {
   private var previousEvidence = -Double.infinity
   private var progress: Double?
 
-  public init(profile: DroneProfile, outdoors: Bool = false) {
+  public init(profile: DroneProfile, outdoors: Bool = false, controls: MissionControls? = nil) {
     self.profile = profile
+    boundary = MissionGuard(controls)
     cap = outdoors ? 1.5 : 0.5
+  }
+
+  public var mission: Mission? { boundary.mission }
+
+  public mutating func previewMission(_ draft: Mission, at now: Double) -> MissionPreview? {
+    guard now >= lastTime, landing == nil, seeking == nil else { return nil }
+    return boundary.preview(draft, at: now, flying: start != nil && airborne)
+  }
+
+  public mutating func confirmByPersonPress(_ shown: MissionPreview, current: Mission,
+    using controls: MissionControls, at now: Double) -> Mission?
+  {
+    guard now >= lastTime, landing == nil, seeking == nil,
+      start == nil || (airborne && lastMotion?.flight == .flying && unsafeSince == nil)
+    else { return nil }
+    return boundary.confirm(shown, current: current, using: controls, at: now)
+  }
+
+  public mutating func withdrawArea(_ id: String) { boundary.withdraw(id) }
+
+  public mutating func tightenTie(error: Double, displacement: Double) {
+    boundary.tighten(error: error, displacement: displacement)
   }
 
   /// Times use the same monotonic clock. appAt is the last mission update, independent of incoming
@@ -154,6 +178,7 @@ public struct FlightGuardCore: Sendable {
       return Decision(reason: airborne ? .landed : .grounded)
     }
 
+    if down && command == .takeOff && !boundary.ready(at: time) { return Decision(reason: .locked) }
     if !fresh(appAt, 0.25) { return Decision(reason: .silent) }
     let image = fresh(pictureAt) && pictureAt >= lastPicture
     if image { lastPicture = pictureAt }
@@ -469,9 +494,32 @@ public actor FlightGuard {
       limit: Double) -> Double { 0 }
   }
 
-  public init(drone: any Drone, outdoors: Bool = false) {
+  public init(drone: any Drone, outdoors: Bool = false, controls: MissionControls? = nil) {
     self.drone = drone
-    core = FlightGuardCore(profile: drone.profile, outdoors: outdoors)
+    core = FlightGuardCore(profile: drone.profile, outdoors: outdoors, controls: controls)
+  }
+
+  public var mission: Mission? { core.mission }
+
+  public func previewMission(_ draft: Mission) -> MissionPreview? {
+    core.previewMission(draft, at: ProcessInfo.processInfo.systemUptime)
+  }
+
+  public func confirmByPersonPress(_ shown: MissionPreview, current: Mission,
+    using controls: MissionControls) -> Mission?
+  {
+    core.confirmByPersonPress(shown, current: current, using: controls,
+      at: ProcessInfo.processInfo.systemUptime)
+  }
+
+  public func withdrawArea(_ id: String) async {
+    core.withdrawArea(id)
+    await drone.setSticks(.neutral)
+  }
+
+  public func tightenTie(error: Double, displacement: Double) async {
+    core.tightenTie(error: error, displacement: displacement)
+    await drone.setSticks(.neutral)
   }
 
   public func observe(_ sample: Telemetry) {

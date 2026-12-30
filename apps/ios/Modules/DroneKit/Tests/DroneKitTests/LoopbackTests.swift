@@ -119,7 +119,11 @@ private actor Reports {
 @Test(.enabled(if: scenario != nil))
 func isolatedNeoFlight() async throws {
   let aircraft = Neo2Drone(loopbackBLE: Socket(), loopbackUDP: Socket())
-  let pilot = FlightGuard(drone: aircraft)
+  let controls = MissionControls(aircraftCeiling: 10, legalCeiling: 10, tieError: 0)
+  let pilot = FlightGuard(drone: aircraft, controls: controls)
+  let draft = testDraft()
+  let preview = try #require(await pilot.previewMission(draft))
+  _ = try #require(await pilot.confirmByPersonPress(preview, current: draft, using: controls))
   let events = await aircraft.connect()
   let reports = Reports()
   let observer = Task { for await event in events { await reports.consume(event, guard: pilot) } }
