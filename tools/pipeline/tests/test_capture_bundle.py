@@ -1153,3 +1153,41 @@ def test_a_failed_path_correction_leaves_the_phones_path(
     )
     meta = json.loads((out / "frames_meta.json").read_text())
     assert len(meta["arkit"]) == 10 and "phoneTransform" not in meta["arkit"][0]
+
+
+@pytest.mark.parametrize("corrected", [True, False])
+def test_the_pose_step_solves_on_the_path_it_chose_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, corrected: bool
+) -> None:
+    from types import SimpleNamespace
+
+    import arkit_refine
+
+    records = [
+        {**moving(i, 0.2 * i), "phoneTransform": moving(i, 0.1 * i)["transform"]} for i in range(12)
+    ]
+    for record in records:
+        record["trackingState"] = "normal"
+    ctx = pose_context(tmp_path, records)
+    (tmp_path / "lidar.npz").touch()
+    ctx.has_input = lambda name: (tmp_path / name).exists()
+    ctx.run = ctx.log = lambda _: None
+    solved: list[Any] = []
+
+    def refined(ctx: Any, tracked: Any, *_: Any) -> Any:
+        solved.extend(row["transform"][3] for row in tracked)
+        model = SimpleNamespace(
+            registered=12, points3d=1, mean_reprojection_error=1.0, cameras=[], images=[]
+        )
+        return model, arkit_refine.empty_report("disabled")
+
+    def seed(_: Any, rows: Any, out: Path, suffix: str) -> None:
+        out.mkdir(exist_ok=True)
+
+    monkeypatch.setattr(arkit_ingest, "_photos_say", lambda *_: {"corrected": corrected})
+    monkeypatch.setattr(arkit_ingest, "_refined", refined)
+    monkeypatch.setattr(arkit_ingest, "seed_model", seed)
+    monkeypatch.setattr("sfm.vocab_tree_path", lambda: None)
+    outcome = arkit_ingest.pose(ctx)
+    assert json.loads(str(outcome.metrics["truePath"])) == {"corrected": corrected}
+    assert solved[-1] == pytest.approx(11 * (0.2 if corrected else 0.1))
