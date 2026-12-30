@@ -4,7 +4,7 @@ const PLACES =
   "factory warehouse depot construction store farm garden recovery lumberyard substation living";
 
 // Whatever a test does, nothing may break and nothing may be asked of another site. The built page here
-// has no payment account behind it, so the reservation page only sends a request.
+// has no payment account behind it, so the reservation page sends a request and its pay buttons take nothing.
 test.beforeEach(async ({ page, baseURL }) => {
   page.faults = [];
   page.on("pageerror", (e) => page.faults.push(e.message));
@@ -332,8 +332,13 @@ test("asks what to scan, and claims no payment while none can be taken", async (
   await fill(page);
   expect(await sideways(page)).toBeLessThanOrEqual(0);
   await page.locator("#send").click();
+  await expect(page.locator("#wallets button:visible")).toHaveCount(1);
+  expect(await sideways(page)).toBeLessThanOrEqual(0);
+  await page.locator("#by-card").click();
+  await expect(page.locator("#card")).toBeHidden();
+  await expect(page.locator("#paid")).toBeVisible();
   await expect(page.locator("#done")).toHaveText("Request sent");
-  await expect(page.locator("#paid")).toContainText("arrange the $100 deposit");
+  await expect(page.locator("#unpaid")).toContainText("Nothing was charged");
   expect(asked).toEqual([ANSWERS]);
   expected(page);
 });
@@ -349,12 +354,14 @@ test("a request that fails says so and keeps the answers", async ({ page }) => {
   page.faults = page.faults.filter((f) => !/request|502/.test(f));
 });
 
-test("a test key never shows the public a way to pay", async ({ page }) => {
+test("a test key never tells the public they have paid", async ({ page }) => {
   await connect(page, "pk_test_x");
   await listen(page);
   await page.goto("/#drone-scan");
   await fill(page);
   await page.locator("#send").click();
+  await page.locator("#wallets button:visible").click();
+  await expect(page.locator("#unpaid")).toBeVisible();
   await expect(page.locator("#done")).toHaveText("Request sent");
   expected(page);
 });
