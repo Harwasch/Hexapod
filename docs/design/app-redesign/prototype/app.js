@@ -248,9 +248,10 @@ varying vec3 point; varying vec2 st; varying float surface;
 void main(){
 float h=4.;
 if(surface>.5){
- if(point.x<.28)h=cut.x;
- if(point.y>4.44)h=min(h,cut.y);
- if(point.z>h)discard;
+ if(point.x<.31 && point.y<4.59)h=cut.x;
+ if(point.y>4.42 && point.x>.01)h=min(h,cut.y);
+ if(point.x<=.01&&point.y>=4.59)h=min(cut.x,cut.y);
+ if(point.z>max(h,.00025)||(h<=.001&&(point.x<-.001||point.y>4.601)))discard;
 }
 vec3 color=texture2D(picture,st).rgb;
 if(rough>.5){
@@ -274,7 +275,8 @@ if(rough>.5){
  }
 }
 color=(color-.36)*1.065+.376;
-if(h<2.7 && point.z>.012)color=mix(vec3(.18),vec3(.76),smoothstep(h-.028,h-.01,point.z));
+if(h<=.001&&point.z<-.001)color=vec3(.21,.145,.10);
+
 if(sweep>0.){
  vec2 v=point.xy-vec2(4.45,.38);
  float angle=atan(v.y,v.x);if(angle<0.)angle+=6.283;
@@ -337,14 +339,11 @@ function stage() {
   }
   const landscape = phone.matches && width > height;
   const w = landscape ? width * 0.52 : phone.matches ? width : width - clamp(width * 0.2, 216, 290);
-  const top = phone.matches ? (past() ? 112 : 68) : past() ? 105 : 74;
-  const base = landscape
-    ? 44
-    : phone.matches
-      ? 166 + (expanded ? 119 : 0) + (camerasShown ? 96 : 0)
-      : 125 + (expanded ? 119 : 0);
+  // Reserve space once. Timeline and simulation state never enter the projection.
+  const top = landscape ? 82 : phone.matches ? 102 : 88;
+  const base = landscape ? 38 : phone.matches ? (height < 740 ? 196 : 338) : 194;
   const space = height - top - base;
-  const s = Math.min(w * 0.935, space * 1.23);
+  const s = Math.min(w * 0.935, space * 1.27);
   return { w: s, h: s, x: w * 0.512, y: top + space * 0.45 };
 }
 function renderRoom(model, view, box) {
@@ -356,8 +355,8 @@ function renderRoom(model, view, box) {
   }
   renderer.render(model.userData.ground ?? shadow, camera);
   const cut = model.material.uniforms.cut.value;
-  const x = !walls || camera.position.x < 0 ? 0.08 : 4,
-    y = !walls || camera.position.y > 4.6 ? 0.08 : 4;
+  const x = !walls || camera.position.x < 0 ? 0 : 4,
+    y = !walls || camera.position.y > 4.6 ? 0 : 4;
   const step = motion.matches ? 4 : Math.min(1, delta * 0.016);
   cut.x += clamp(x - cut.x, -step, step);
   cut.y += clamp(y - cut.y, -step, step);
@@ -458,7 +457,8 @@ gl_FragColor=vec4(tint*(.78+.21*smoothstep(0.,.55,edge)-.045*p.x),1.);}`,
 lining.position.set(2.5, 2.3, 1.31);
 function renderInterior() {
   renderer.render(room, camera);
-  if (current.id === "living" || current.id === "factory") renderer.render(lining, camera);
+  if (current.id === "living" || current.id === "factory" || room.userData.framing)
+    renderer.render(lining, camera);
 }
 const paths = {
   cameras: "M3 6h12v12H3zM15 10l6-3v10l-6-3",
@@ -505,8 +505,8 @@ const escapeText = (value) => {
 };
 let current = { name: "Living room", id: "living", model: "living-now" };
 const defaultFeeds = [
-  { name: "Shelf", eye: [4.74, 4.06, 2.1], target: [1, 2.15, 0.54] },
-  { name: "Door", eye: [4.78, 0.44, 1.36], target: [1.78, 3.54, 0.68] },
+  { name: "Shelf", eye: [4.74, 4.06, 2.1], target: [1.12, 2.28, 0.46] },
+  { name: "Door", at: 0.58, eye: [0.2, 0.5, 2.3], target: [2.62, 3.38, 0.67] },
 ];
 const cache = new Map();
 const models = new Map();
@@ -559,22 +559,72 @@ function interior(cam) {
   camera.lookAt(...target);
   camera.updateProjectionMatrix();
 }
+// Pick a real point on the shell for each mount. A vanished wall has no pin.
+// Search down and along the wall if the intended mounting spot was never scanned.
+function mounts(model) {
+  if (model.userData.mounts?.length === feeds.length) return model.userData.mounts;
+  const raycaster = new T.Raycaster();
+  const result = feeds.map((feed, i) => {
+    const side = i === 0 ? "y" : "x";
+    const target = feed.target;
+    for (const z of [2.29, 2.14, 1.98, 1.77, 1.57]) {
+      for (const offset of [0, 0.19, 0.41, 0.68, 1.05, 1.6]) {
+        const base =
+          side === "y"
+            ? new T.Vector3(4.56 - offset, 3.95, z)
+            : new T.Vector3(0.58, feed.at + offset, z);
+        const dir = side === "y" ? new T.Vector3(0, 1, 0) : new T.Vector3(-1, 0, 0);
+        raycaster.set(base, dir);
+        raycaster.far = 1;
+        const hit = raycaster
+          .intersectObject(model)
+          .find(
+            (h) =>
+              model.geometry.attributes.wall.getX(h.face.a) > 0 &&
+              Math.abs(h.face.normal[side]) > 0.65,
+          );
+        if (hit) {
+          const eye = hit.point.clone().addScaledVector(dir, -0.22).toArray();
+          return { eye, target, point: hit.point, side };
+        }
+      }
+    }
+    const box = model.userData.framing?.box;
+    if (box && i === 0) {
+      const shelf = model.userData.parts.find((p) => p.name === "shelf" && p.count);
+      if (shelf) {
+        const bounds = new T.Box3();
+        const g = model.geometry;
+        for (let j = shelf.start; j < shelf.start + shelf.count; j++)
+          bounds.expandByPoint(
+            new T.Vector3().fromBufferAttribute(g.attributes.position, g.index.array[j]),
+          );
+        const point = new T.Vector3(bounds.max.x - 0.08, bounds.min.y, bounds.max.z - 0.17);
+        return {
+          point,
+          eye: [point.x + 0.06, point.y - 0.18, point.z + 0.1],
+          target: [1, 1.95, 0.65],
+        };
+      }
+    }
+    const eye = box ? [box.max.x - 0.3, box.max.y - 0.44, 1.95] : feed.eye;
+    return { eye, target };
+  });
+  model.userData.mounts = result;
+  return result;
+}
 function paintTiles() {
   const tiles = [...document.querySelectorAll(".feed canvas")];
-  const large = $(".enlarged canvas");
-  if (large) {
-    if (large.dataset.key === room.userData.key) return;
-    tiles.splice(0, tiles.length, large);
-  } else if (!tiles.length || tiles[0].dataset.key === room.userData.key) return;
+  if (!tiles.length || tiles[0].dataset.key === room.userData.key) return;
   const cut = room.material.uniforms.cut.value,
     save = cut.clone();
   cut.set(4, 4);
   const scale = renderer.getPixelRatio(),
-    w = Math.min(tiles[0].width, canvas.width, canvas.height / 0.6),
+    w = Math.min(400, canvas.width, canvas.height / 0.6),
     h = w * 0.6;
   renderer.setViewport(0, 0, w / scale, h / scale);
   tiles.forEach((target, i) => {
-    interior(feeds[large ? activeCam : i]);
+    interior(mounts(room)[i]);
     renderer.clear();
     renderInterior();
     const ctx = target.getContext("2d");
@@ -583,31 +633,50 @@ function paintTiles() {
     ctx.drawImage(canvas, 0, canvas.height - h, w, h, 0, 0, target.width, target.height);
     target.dataset.key = room.userData.key;
   });
+  $(".feeds").classList.add("ready");
   renderer.setViewport(0, 0, width, height);
   renderer.clear();
   cut.copy(save);
 }
 function leaders() {
   const svg = $(".leaders");
-  if (!svg || flight || !$(".feeds").offsetWidth) return;
+  if (!svg) return;
+  svg.toggleAttribute("hidden", !!flight);
+  if (flight || !$(".feeds").offsetWidth) return;
   const row = getComputedStyle($(".feeds")).flexDirection === "row";
   const rail = $(".feeds").getBoundingClientRect();
+  const { x: cx, y: cy, w } = stage();
+  const radius = w * orbit.zoom;
+  const cut = room.material.uniforms.cut.value;
   document.querySelectorAll(".feed").forEach((el, i) => {
-    const p = new T.Vector3(...feeds[i].eye).project(camera);
-    const x = ((1 + p.x) * width) / 2,
-      y = ((1 - p.y) * height) / 2,
-      r = el.getBoundingClientRect();
-    const tx = row ? r.x + r.width / 2 : r.left,
-      ty = row ? (height < width && i === 1 ? r.bottom : r.top) : r.y + r.height / 2;
-    const path = svg.children[i * 2],
+    const pin = mounts(room)[i],
+      path = svg.children[i * 2],
       point = path.nextElementSibling;
-    const hide = row
-      ? tx < rail.left || tx > rail.right || (height > width && y > ty - 10)
-      : x > tx - 10;
-    path.style.display = point.style.display = hide ? "none" : "";
-    path.setAttribute("d", `M${x} ${y}L${tx} ${ty}`);
+    const r = el.getBoundingClientRect();
+    const hide =
+      !pin.point ||
+      cut[pin.side] < pin.point.z ||
+      (row
+        ? r.left < rail.left || r.right > rail.right
+        : r.top < rail.top || r.bottom > rail.bottom);
+    point.style.display = hide ? "none" : "";
+    path.style.display = !hide && el.matches(":hover,:focus-visible") ? "" : "none";
+    if (hide) return;
+    const p = pin.point.clone().project(camera);
+    const x = ((1 + p.x) * width) / 2,
+      y = ((1 - p.y) * height) / 2;
     point.setAttribute("cx", x);
     point.setAttribute("cy", y);
+    // Travel round the outside of the projected footprint.
+    const top = cy - radius * 0.37,
+      side = cx + Math.sign(x - cx) * radius * 0.52;
+    const tx = row ? r.left + r.width / 2 : r.left,
+      ty = row ? r.top : r.top + r.height / 2;
+    const route =
+      row && height > width
+        ? `L${side} ${y} V${ty - 14} L${tx} ${ty}`
+        : `V${top} H${cx + radius * 0.53} L${tx} ${ty}`;
+    path.setAttribute("d", `M${x} ${y} ${route}`);
   });
 }
 function drawPlace() {
@@ -627,25 +696,27 @@ function drawPlace() {
     return;
   }
   const t = flight * flight * (3 - 2 * flight);
-  pose(orbit, stage());
-  const c = feeds[flightCam];
-  const aim = focus.clone().lerp(new T.Vector3(...c.target), t);
+  const framing = room.userData.framing;
+  pose(orbit, stage(), framing);
+  const c = mounts(room)[flightCam];
+  const aim = (framing?.center ?? focus).clone().lerp(new T.Vector3(...c.target), t);
   camera.position.lerp(new T.Vector3(...c.eye), t);
   camera.lookAt(aim);
   camera.clearViewOffset();
   camera.setViewOffset(
     width,
     height,
-    (width / 2 - stage().x) * (1 - t),
-    (height / 2 - stage().y) * (1 - t),
+    (width / 2 - stage().x - (framing?.offset?.x ?? 0) * stage().w) * (1 - t),
+    (height / 2 - stage().y - (framing?.offset?.y ?? 0) * stage().h) * (1 - t),
     width,
     height,
   );
-  camera.fov = T.MathUtils.lerp(34, 61, t);
-  camera.zoom = T.MathUtils.lerp((orbit.zoom * stage().h) / height, 1, t);
+  camera.fov = T.MathUtils.lerp(34, clamp(75 / Math.sqrt(width / height), 52, 86), t);
+  camera.zoom = T.MathUtils.lerp((orbit.zoom * (framing?.zoom ?? 1) * stage().h) / height, 1, t);
   camera.updateProjectionMatrix();
   room.material.uniforms.cut.value.set(4, 4);
   renderInterior();
+  if (flight === 1) $(".enlarged")?.classList.add("ready");
 }
 function moved() {
   if (!changed) {
@@ -655,7 +726,7 @@ function moved() {
 }
 function openCamera(i) {
   if (i < 0 && location.hash === "#camera") setHash("place");
-  if (room?.userData.photo && i >= 0) return;
+
   if (i >= 0) flightCam = i;
   activeCam = i;
   document.body.classList.toggle("viewing", i >= 0);
@@ -663,9 +734,9 @@ function openCamera(i) {
   if (i >= 0) {
     main.insertAdjacentHTML(
       "beforeend",
-      `<button class="feed enlarged" data-act="exit-camera"><canvas width="1200" height="720"></canvas><span>${dot}${feeds[i].name}</span>${icon("close")}</button>`,
+      `<button class="enlarged" data-act="exit-camera"><span>${dot}${feeds[i].name}</span>${icon("close")}</button>`,
     );
-    $(".enlarged").classList.remove("feed");
+    $(".enlarged").focus({ preventScroll: true });
   }
   invalidate();
 }
@@ -760,7 +831,8 @@ function place() {
 ${button("centre", "Centre", "centre", "glass centre")}
 ${cameraTiles()}${timeline()}`;
   $(".centre").hidden = !changed;
-  $(".feeds").onscroll = invalidate;
+  for (const event of ["scroll", "pointerover", "pointerout", "focusin", "focusout"])
+    $(".feeds").addEventListener(event, invalidate);
   wireTime();
   openCamera(activeCam);
 }
@@ -788,6 +860,7 @@ dialog.onsubmit = (e) => {
         $("dialog input")
           .value.replace(/[^a-zA-Z0-9 -]/g, "")
           .slice(0, 14) || "Window",
+      at: 2 + 0.5 * (feeds.length - 2),
       eye: [0.32, 2 + 0.5 * (feeds.length - 2), 1.8],
       target: [3.8, 3, 0.85],
     });

@@ -263,18 +263,42 @@ header {
 .viewing .place-head {
   display: none;
 }
-.viewing #world {
-  filter: blur(18px) brightness(0.45);
-  transform: scale(1.1);
-}
+/* The live window and its surround are one frustum. Only exposure changes. */
 .enlarged {
   position: fixed;
   inset: 0;
   margin: auto;
-  width: min(84vw, 130dvh, 1140px);
+  width: min(82vw, 148dvh);
+  height: min(76dvh, 62vw);
+  aspect-ratio: auto;
   border-radius: 20px;
-  box-shadow: 0 28px 120px #0008;
+  opacity: 0;
+  background: transparent;
+  transition: opacity 0.26s;
+  box-shadow:
+    0 0 0 120vmax #090b0b80,
+    0 0 0 1px #f5f4f088;
 }
+.enlarged:active {
+  transform: none;
+}
+.enlarged:hover {
+  background: transparent;
+}
+.enlarged:after {
+  background: linear-gradient(transparent 76%, #0008);
+}
+.enlarged.ready {
+  opacity: 1;
+}
+.feed {
+  opacity: 0;
+  transition: opacity 0.26s;
+}
+.feeds.ready .feed {
+  opacity: 1;
+}
+
 .enlarged span {
   font-size: 17px;
   left: 22px;
@@ -531,9 +555,7 @@ form {
     scale: 1;
   }
 }
-.enlarged {
-  animation: enter 0.32s 0.12s both;
-}
+
 #world {
   transition: filter 0.32s;
 }
@@ -912,7 +934,8 @@ article:hover .options,
     bottom: calc(var(--foot) - 24px);
   }
   .enlarged {
-    width: min(95vw, 130dvh);
+    width: 90vw;
+    height: 68dvh;
   }
 }
 @media (max-height: 740px) and (max-width: 699px) {
@@ -1507,5 +1530,18 @@ body.gallery:not(.empty) aside button {
     bottom: -7px;
     left: 50%;
     translate: -50% 0;
+  }
+}
+
+.leaders:not(:has(+ .feeds.ready)),
+.leaders[hidden] {
+  display: none;
+}
+@media (max-height: 740px) and (max-width: 699px) {
+  body:has(.open) :is(.feeds, .leaders) {
+    display: none;
+  }
+  .past .open .go-live {
+    bottom: calc(100% + 8px);
   }
 }
