@@ -705,8 +705,8 @@ Both distances are horizontal from the launch point.
 
 A proved shaft requires a fresh clear result in a replay that returned
 the same decision, plus the guard’s acceptance of the evidence. The
-landing candidate requires a current LandingView, which these trackers
-do not supply. A forced descent can still use ordinary LAND. The command
+landing candidate requires a current LandingView. Use the registered
+ground check below to connect it. A forced descent can still use ordinary LAND. The command
 column distinguishes forceLand. A battery latch can precede an emergency
 override, so read both latch and descent columns.
 
@@ -719,3 +719,68 @@ python3 tools/drone/e2e/ends.py "$OUT/base"
 Legacy logs without the latch audit can identify a physical descent,
 an applied command and an explicit unverified-site warning. They
 cannot establish positive ground proof or the exact wait.
+
+## Join a return route and landing picture
+
+Run from the full checkout in the CPU container. `home:1-8` varies the
+seed in layout 1. `homes:1-8` varies both, using layouts 1 through 7 and 0.
+
+```sh
+python3 tools/drone/e2e/batch.py "$OUT/join" homes:1-8 --guard 1e0c87890 --tracker cd010040e --explorer 33d75cde3 --ground 829b2b1cb --simulator 70fe4e803 --jobs 4
+python3 tools/drone/e2e/losses.py "$OUT/join"
+```
+
+With compatible guard and explorer refs the quote is taken **after**
+`wish`. Only a detour bearing the active fix's stamp can accompany it.
+`--ground` adds the registered matcher to the selected tracker, requires a
+picture in FlightGuard and also selects post-wish pricing. It works with
+`journey.py` and with `compare` (use `--before-ground` for the other arm).
+An incompatible selection fails at build time. A tracker that contains
+the registered sequence checker already selects it automatically.
+
+Landing observations use the delivered HEVC picture, its paired pose and
+the registered spin. A missing, stale or refused view supplies nil. A
+single clean frame cannot certify the pad. The first observation in
+`proofSince` must precede `viewTime` and all 64 cells must have two
+sightings. The live decision and read-only replay share one call site.
+Required ticks, delivered proofs, guard-carried proof ticks and stamped
+route offers are counted separately. A supplied view alone makes no
+claim about the guard's decision.
+
+`losses.py` also reads existing flight folders and batches directly. The
+summary links to every loss in `losses.json` and each blocked tick in
+`blocked.jsonl`. A gap starts on the first airborne tick without a usable
+fix. A fresh fix, touchdown or the observation cutoff ends it. Drift uses
+the farthest true 3D displacement from the first lost tick. Room names
+refer to the surveyed dividing wall. FC marks a reported pitch when the
+optical pitch is absent. New `veto.jsonl` records keep the limiting guard
+probe in original units. For a rejection before a map query the example
+reports the count of probes reaching the map. Missing historical evidence
+stays unknown.
+
+## Next-room owner trials
+
+Use an explorer ref containing E's matching DroneMission and DroneExplore
+changes. Only the room containing the pad is confirmed at launch. The
+simulated owner traces its plan to the dividing wall. The permission
+boundary never supplies depth or a hint of where to look for the opening.
+
+```sh
+python3 tools/drone/e2e/batch.py "$OUT/owner" home:1-8 --owner yes --guard 1e0c87890 --tracker cd010040e --explorer codex/feat-drone-e --ground 829b2b1cb --simulator 70fe4e803 --jobs 4
+```
+
+`--owner yes,no,none,late-yes` assigns presses in discovery order.
+Additional doors get silence. Normal taps take two simulated seconds.
+A late yes uses the original card 250 ms after its 30 s timeout. A
+flight ending earlier can leave the tap unexercised. The price assumes
+one extra minute to survey a room. The registered spin supplies independent
+clearance evidence. Only the guide can recognize a question and only a
+person press on the guard's frozen preview can add its exact outline.
+
+`doors.jsonl` records presentation, reply, installation, refusal and
+guide entry. The scorer checks the true centre against the room boundary
+and installed outline at 20 Hz **before** any press on that tick, even
+during loss of position. Entry without a prior accepted yes is a hard
+failure in both the batch and offline replay. No question, a rejected
+reply and a door refused as too narrow remain distinct. The current
+split homes each have one dividing wall with a single door.
