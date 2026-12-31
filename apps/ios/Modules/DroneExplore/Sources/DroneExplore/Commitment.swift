@@ -68,6 +68,7 @@ struct Recovery {
 }
 
 enum CameraPass: Equatable {
+  case approach(Point)
   case station(Point)
   case strip(Point)
   case home
@@ -77,6 +78,14 @@ enum CameraPass: Equatable {
 }
 
 struct PassCamera {
+  /// The bearing and tilt scored at a station are for its photographs.
+  /// Preserve the horizon on the approach, even if that view is steep.
+  static func view(goal: Point, travelling: Bool, pitch: Double) -> (
+    pass: CameraPass, pitch: Double
+  ) {
+    travelling ? (.approach(goal), 0) : (.station(goal), min(0.35, max(-0.48, pitch)))
+  }
+
   private(set) var pass: CameraPass?
   private(set) var target = 0.0
   private var command: Double?

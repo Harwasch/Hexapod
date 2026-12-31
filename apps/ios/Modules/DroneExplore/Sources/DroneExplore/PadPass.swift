@@ -73,9 +73,14 @@ struct PadPass {
 
   mutating func destination(at now: Double, position p: Point, home: Point) -> Point {
     let centre = Point(home.x, p.y, home.z)
-    if ((p - centre) * side).sum() >= 0.18 { crossed = true }
-    guard active, now.isFinite, end - now > 2, (p - centre).length < 0.4 else { return centre }
-    return centre + side * (crossed ? -0.24 : 0.24)
+    // On the final pass a depth update can close the last few
+    // centimetres above the pad. Keep both ends inside its arrival
+    // radius. Use the longer baseline on the outbound sample.
+    let extent = final ? 0.08 : 0.24
+    if ((p - centre) * side).sum() >= extent * 0.75 { crossed = true }
+    guard active, now.isFinite, end - now > 2, (p - centre).length < (final ? 0.10 : 0.4)
+    else { return centre }
+    return centre + side * (crossed ? -extent : extent)
   }
 }
 

@@ -311,10 +311,12 @@ public actor DroneExplorer: DroneExploring {
     let hold = FlightWish(phase: .hover, gimbalPitch: down)
     let age = now - min(pose.time, telemetry.receivedAt)
     var proof = pose
-    if let visual = pose.velocity, let fc = telemetry.velocity,
-      (visual - DriftControl.worldVelocity(fc, body: body)).length > 0.03
-    {
-      proof.velocityError = max(proof.velocityError, 0.08)
+    if let visual = pose.velocity, let fc = telemetry.velocity {
+      if (visual - DriftControl.worldVelocity(fc, body: body)).length > 0.03 {
+        proof.velocityError = max(proof.velocityError, 0.08)
+      }
+    } else {
+      proof.velocityError = max(proof.velocityError, 0.05)
     }
     let half =
       profile.halfExtents.length + 0.08
@@ -599,7 +601,9 @@ public actor DroneExplorer: DroneExploring {
     if let pass {
       return (.strip(goal), pass.lanes.count > 1 ? -0.08 : (pass.near ? -1.30 : -0.82))
     }
-    return (.station(goal), visited.isEmpty ? 0 : min(0.35, max(-0.48, target?.pitch ?? 0)))
+    return PassCamera.view(
+      goal: goal, travelling: !path.isEmpty,
+      pitch: visited.isEmpty ? 0 : (target?.pitch ?? 0))
   }
 
   private func navigate(pose: PoseEstimate, telemetry t: Telemetry, now: Double) -> FlightWish {

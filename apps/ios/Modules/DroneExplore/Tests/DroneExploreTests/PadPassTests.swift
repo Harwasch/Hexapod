@@ -119,3 +119,22 @@ private func weakFloor(_ explorer: isolated DroneExplorer) throws {
   let timeouts = explorer.padTimeouts
   #expect(timeouts == 0)
 }
+
+@Test func finalBaselineStaysOverThePadIfTheWayBackCloses() {
+  let p = Point(0, 1.26, 0)
+  var pass = PadPass()
+  _ = pass.start(at: 0, position: p, home: p, yaw: 0, final: true)
+  let left = pass.destination(at: 4, position: p, home: p)
+  let right = pass.destination(at: 6, position: left, home: p)
+  #expect((left - p).length < 0.1 && (right - p).length < 0.1)
+  #expect((left - right).length > 0.15)
+  #expect(pass.destination(at: 8, position: p + Point(0, 0, 0.12), home: p) == p)
+}
+
+@Test func secondStationPreservesTheLevelApproachThatEstablishedLock() {
+  let goal = Point(-0.64, 1.26, 0.96)
+  let approach = PassCamera.view(goal: goal, travelling: true, pitch: -0.48)
+  let station = PassCamera.view(goal: goal, travelling: false, pitch: -0.48)
+  #expect(approach.pitch == 0 && station.pitch == -0.48)
+  #expect(approach.pass != station.pass)
+}
