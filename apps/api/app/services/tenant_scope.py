@@ -9,6 +9,14 @@ from sqlalchemy.orm import Session, SessionTransaction
 # Identity changes can span home and team, including serialized per-person quotas.
 # Use the matched operation, never a prefix or a client-supplied path parameter.
 IDENTITY = {
+    # Pending identities may have no live membership. Personal files and choices
+    # follow a person across teams, including while handing off the last team.
+    ("GET", "/privacy/pending"),
+    ("POST", "/privacy/cancel"),
+    ("POST", "/privacy/agree"),
+    ("GET", "/privacy"),
+    ("POST", "/privacy"),
+    ("GET", "/privacy/export/{part}"),
     ("GET", "/organizations"),
     ("POST", "/organizations"),
     ("POST", "/invites/accept"),
@@ -31,6 +39,7 @@ def bind(db: Session, tenant: UUID, place: UUID | None, *, snapshot: bool = Fals
 
     db.info["tenant_scope"] = (tenant, place)
 
+    person = str(db.info.get("tenant_person") or "")
     run_key = str(db.info.get("run_key", ""))
     camera = str(db.info.get("camera_parent", ""))
 
@@ -43,8 +52,15 @@ def bind(db: Session, tenant: UUID, place: UUID | None, *, snapshot: bool = Fals
             c.execute(
                 text("""SELECT public.teloverse_scope(:tenant,:place),
                         set_config('teloverse.run_key',:run_key,true),
+                        set_config('teloverse.person',:person,true),
                         set_config('teloverse.camera',:camera,true)"""),
-                {"tenant": tenant, "place": place, "run_key": run_key, "camera": camera},
+                {
+                    "tenant": tenant,
+                    "place": place,
+                    "person": person,
+                    "run_key": run_key,
+                    "camera": camera,
+                },
             )
 
 
@@ -53,6 +69,9 @@ def protect(request: Request, db: Session) -> None:
     if caller.kind not in ("customer", "place-key"):
         return
     path = request.scope["route"].path_format.removeprefix("/api/v1")
+    if path.startswith("/staff/") and request.app.state.settings.staff_login:
+        # Per-operation staff authorization and support grants span tenants.
+        return
     if (request.method, path) in IDENTITY:
         return
     place = caller.place_key.scene_id if caller.place_key else caller.shared_place
@@ -61,4 +80,6 @@ def protect(request: Request, db: Session) -> None:
             db.info["camera_parent"] = caller.place_key.key_id
         elif path in ("/mcp", "/agent/run", "/agent/run/beat", "/agent/run/save"):
             db.info["run_key"] = caller.place_key.key_id
+    if caller.person_id:
+        db.info["tenant_person"] = caller.person_id
     bind(db, caller.owner_id, place)

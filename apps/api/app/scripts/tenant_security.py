@@ -20,7 +20,28 @@ SCENE = "scene_id IN (SELECT id FROM public.scenes)"
 CAPTURE = "capture_id IN (SELECT id FROM public.captures)"
 JOB = "job_id IN (SELECT id FROM public.jobs)"
 SITE = "site_id IN (SELECT id FROM public.sites)"
+# Identity records belong to the gate and the sign-in, staff and retention services.
+# An organization or place alone never authorizes reading one.
+IDENTITY_ONLY = {
+    "staff",
+    "signin_links",
+    "signin_sessions",
+    "signin_recovery",
+    "deletion_notices",
+    "expired_principals",
+    "account_erasures",
+}
+PERSON = "nullif(current_setting('teloverse.person',true),'')::uuid"
 POLICIES = {
+    **dict.fromkeys(IDENTITY_ONLY, "NOT EXISTS (SELECT 1)"),
+    "signin_policy": ORG,
+    "signin_removed": ORG,
+    "data_exports": f"{ORG} AND person_id={PERSON}",
+    "consents": f"""(person_id={PERSON} AND person_id IN (SELECT person_id FROM public.memberships))
+                    OR guest_id IN (SELECT id FROM public.scenes)
+                    OR guest_capture_id IN (SELECT id FROM public.captures)""",  # noqa: S608 - static policy fragments
+    "agent_permissions": SCENE,
+    "run_permissions": "run_id IN (SELECT id FROM public.agent_runs)",
     "captures": f"""{OWNER} AND ({PLACE} IS NULL OR metadata->>'sceneId'={PLACE}::text
         OR metadata->>'liveScan' IN (SELECT id::text FROM public.scene_scans)
         OR id IN (SELECT capture_id FROM public.scene_scans)
@@ -144,6 +165,8 @@ def install(c: Connection) -> None:
         privileges = (
             "SELECT, INSERT" if table == "audit_events" else "SELECT, INSERT, UPDATE, DELETE"
         )
+        if table in IDENTITY_ONLY or table in {"signin_policy", "signin_removed"}:
+            privileges = "SELECT"
         # On install and removal, take the policy lock before changing grants.
         # Maintenance can hold a table lock while updating the same catalog row.
         # Gate, migration, identity and worker connections retain their existing grants.

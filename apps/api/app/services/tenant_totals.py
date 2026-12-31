@@ -69,7 +69,7 @@ def install_totals(c: Connection) -> None:
           WHEN 'signups' THEN RETURN (
             SELECT count(*) FROM public.accounts WHERE created_at>since AND (bucket IS NULL OR kind=bucket));
           WHEN 'personal' THEN RETURN (
-            SELECT (bucket::jsonb->>a.plan)::bigint FROM public.accounts a
+            SELECT (bucket::jsonb->>public.signin_plan(a))::bigint FROM public.accounts a
             JOIN public.people p ON p.principal_id=a.principal_id
             JOIN public.memberships m ON m.person_id=p.id
             WHERE p.id=subject AND m.account_id=nullif(current_setting('teloverse.tenant',true),'')::uuid);
@@ -82,7 +82,7 @@ def install_totals(c: Connection) -> None:
           WHEN 'guest' THEN RETURN (
             SELECT count(*) FROM public.usage_events WHERE owner_id=subject AND kind='scan' AND at>since);
           WHEN 'place_limit' THEN RETURN (
-            SELECT (bucket::jsonb->>plan)::bigint FROM public.accounts
+            SELECT (bucket::jsonb->>public.signin_plan(a))::bigint FROM public.accounts a
             WHERE id=nullif(current_setting('teloverse.tenant',true),'')::uuid);
           WHEN 'places' THEN RETURN (
             SELECT count(*) FROM public.scenes WHERE owner_id=subject AND deleted_at IS NULL);

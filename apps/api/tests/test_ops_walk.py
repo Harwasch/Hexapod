@@ -9,12 +9,24 @@ from tests.test_ops_rls import protected as protected
 
 def test_walk(engine: Engine, protected: None) -> None:
     ids = {name: uuid4() for name in POLICIES}
-    assert len(ids) == 57
+    assert len(ids) == 70
+    private = {
+        "staff",
+        "signin_links",
+        "signin_sessions",
+        "signin_recovery",
+        "deletion_notices",
+        "expired_principals",
+        "account_erasures",
+    }
     other_scan = uuid4()
     with engine.connect() as c:
         for sql in Path("tests/ops_rows.sql").read_text().split(";"):
             if sql.strip():
                 c.execute(text(sql), ids | {"other_scan": other_scan})
+        for name in private:
+            assert c.exec_driver_sql(f"SELECT count(*) FROM public.{name}").scalar_one() >= 1
+        c.execute(text("select set_config('teloverse.person',:p,true)"), dict(p=str(ids["people"])))
         for org in (None, uuid4(), ids["accounts"]):
             with c.begin_nested() as save:
                 if org:
@@ -24,7 +36,7 @@ def test_walk(engine: Engine, protected: None) -> None:
                 for name in ids:
                     assert c.exec_driver_sql(
                         f"SELECT count(*) FROM public.{name}"
-                    ).scalar_one() == int(org == ids["accounts"]) * (
+                    ).scalar_one() == int(org == ids["accounts"] and name not in private) * (
                         2 if name == "scene_scans" else 1
                     ), name
                 save.rollback()
@@ -42,6 +54,11 @@ def test_walk(engine: Engine, protected: None) -> None:
             "usage_events",
             "people",
             "memberships",
+            "signin_policy",
+            "signin_removed",
+            "data_exports",
+            "consents",
+            *private,
             "organization_invites",
             "invite_deliveries",
             "place_shares",

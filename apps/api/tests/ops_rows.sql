@@ -113,3 +113,17 @@ INSERT INTO scene_nudges (id, scene_id, scene_group, anchor_scan_id, pose, sigma
 VALUES (:scene_nudges, :scenes, gen_random_uuid(), :scene_scans, '{}', 1, 1, gen_random_uuid(), now());
 INSERT INTO scene_placements (id, scene_id, batch_id, scan_id, reason, before, after, created_at)
 VALUES (:scene_placements, :scenes, gen_random_uuid(), :scene_scans, 'x', '{}', '{}', now());
+INSERT INTO signin_links(principal_id,person_id,subject,hosted) VALUES('test',:people,'test',true);
+INSERT INTO signin_sessions VALUES('test','test',now(),now(),'primary');
+INSERT INTO signin_policy(account_id) VALUES(:accounts);
+INSERT INTO signin_recovery VALUES('test');
+INSERT INTO signin_removed(account_id,person_id) VALUES(:accounts,:people);
+INSERT INTO staff VALUES(:people,'support');
+INSERT INTO consents(id,person_id,document,version,surface,at) VALUES(:consents,:people,'Recording','1','web',now());
+INSERT INTO agent_permissions VALUES(:scenes,'modeling',:consents);
+INSERT INTO run_permissions VALUES(:agent_runs,:consents);
+INSERT INTO data_exports(id,person_id,account_id,state,created_at,parts)
+VALUES(:data_exports,:people,:accounts,'Preparing',now(),'{}');
+INSERT INTO account_erasures(account_id,person_id,subject,requested_at) VALUES(:accounts,:people,'test',now());
+INSERT INTO deletion_notices(email,event,at) VALUES('test@example.com','requested',now());
+INSERT INTO expired_principals VALUES('test',now());

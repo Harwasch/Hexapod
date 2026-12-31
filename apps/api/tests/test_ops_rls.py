@@ -125,6 +125,19 @@ def test_coverage(engine: Engine) -> None:
             assert "teloverse.tenant" in expr or "SELECT" in expr, table
         assert enabled == set(
             [
+                "signin_links",
+                "signin_sessions",
+                "signin_policy",
+                "signin_recovery",
+                "signin_removed",
+                "staff",
+                "consents",
+                "data_exports",
+                "account_erasures",
+                "expired_principals",
+                "agent_permissions",
+                "run_permissions",
+                "deletion_notices",
                 "accounts",
                 "scenes",
                 "captures",
