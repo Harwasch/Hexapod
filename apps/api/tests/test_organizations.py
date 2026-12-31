@@ -345,7 +345,7 @@ def test_shares_and_links(api: TestClient, db: Session) -> None:
         return api.post(
             path + "/links",
             headers=a,
-            json={"expiresAt": (utcnow() + timedelta(hours=1)).isoformat()},
+            json={"days": 7},
         )
 
     def redeem(secret: str) -> Response:

@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from uuid import UUID
 
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.orm import Session, aliased
 
 from app.config import Settings
@@ -11,7 +11,9 @@ from app.models.account import (
     FOUNDER_ACCOUNT_ID,
     Account,
     Membership,
+    OrganizationInvite,
     Person,
+    PlaceKey,
 )
 from app.models.base import utcnow
 from app.services import audit, customer_auth
@@ -109,6 +111,7 @@ def reconcile(
     if person.legacy_account_id and (not home or home.id != person.legacy_account_id):
         stale = db.get(Membership, (person.legacy_account_id, person.id))
         if stale:
+            revoke_issued(db, stale.account_id, person.id)
             db.delete(stale)
             audit.record(db, stale.account_id, "membership.removed", person.id)
         person.legacy_account_id = None
@@ -250,3 +253,21 @@ def sole_personal(db: Session, org: Account, person: Person) -> None:
         )
     ):
         raise ConflictError("Manage team membership first.")
+
+
+def revoke_issued(db: Session, org: UUID, person: UUID) -> None:
+    for key in db.scalars(
+        update(PlaceKey)
+        .where(
+            PlaceKey.owner_id == org, PlaceKey.issued_by == person, PlaceKey.revoked_at.is_(None)
+        )
+        .values(revoked_at=utcnow())
+        .returning(PlaceKey.id)
+    ):
+        audit.record(db, org, "key.revoked", key)
+    for key in db.scalars(
+        delete(OrganizationInvite)
+        .where(OrganizationInvite.account_id == org, OrganizationInvite.invited_by == person)
+        .returning(OrganizationInvite.id)
+    ):
+        audit.record(db, org, "invite.revoked", key)

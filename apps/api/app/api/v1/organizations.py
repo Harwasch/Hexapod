@@ -15,7 +15,7 @@ from sqlalchemy import Select, delete, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep
-from app.api.gate import LINK_PREFIX, lock_member
+from app.api.gate import LINK_PREFIX, RANK, lock_member
 from app.api.v1.account import SignedIn, own_place
 from app.models.account import (
     Account,
@@ -32,6 +32,7 @@ from app.services import audit, invite_mail, place_keys, usage
 from app.services import organizations as teams
 from app.services.entitlements import limits
 from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
+from app.services.ratelimit import client_key, limits_of
 
 router = APIRouter(tags=["organizations"])
 
@@ -83,12 +84,17 @@ def organizations(caller: SignedIn, db: DbSession) -> list[schema.OrganizationRe
 
 @router.post("/organizations")
 def create_team(
-    caller: SignedIn, value: schema.NameInput, db: DbSession, settings: SettingsDep
+    caller: SignedIn,
+    value: schema.NameInput,
+    db: DbSession,
+    settings: SettingsDep,
+    request: Request,
 ) -> schema.OrganizationRead:
     person = db.get_one(Person, caller.person_id, with_for_update=True)
     if person.deleted_at:
         raise ForbiddenError("Account unavailable.")
-    usage.admit_new_account(db, settings)
+    limits_of(request).new_teams.take(client_key(request, settings))
+    usage.admit_team(db, settings, person.id)
     org = Account(kind="team", name=value.name)
     db.add(org)
     db.flush()
@@ -146,7 +152,7 @@ def check_role(caller: SignedIn, role: str) -> None:
 
 
 def change(
-    db: Session, caller: SignedIn, person_id: UUID, role: str | None
+    db: Session, caller: SignedIn, person_id: UUID, role: str | None, settings: SettingsDep
 ) -> schema.OrganizationMember:
     org = lock_member(db, caller)
     row = db.get(Membership, (org.id, person_id))
@@ -168,6 +174,10 @@ def change(
     ):
         raise ConflictError("Keep at least one Owner.")
     person = db.get_one(Person, person_id, with_for_update=True)
+    if role == "owner" and row.role != "owner" and org.kind == "team":
+        usage.admit_owner(db, settings, person_id)
+    if not role or RANK[role] < RANK[row.role]:
+        teams.revoke_issued(db, org.id, person_id)
     if role:
         row.role = role
         audit.record(db, org.id, "membership.role", person_id, role=role)
@@ -207,20 +217,24 @@ def change(
 
 @router.patch("/memberships/{person_id}")
 def change_role(
-    caller: SignedIn, person_id: UUID, value: schema.RoleChange, db: DbSession
+    caller: SignedIn,
+    person_id: UUID,
+    value: schema.RoleChange,
+    db: DbSession,
+    settings: SettingsDep,
 ) -> schema.OrganizationMember:
-    return change(db, caller, person_id, value.role)
+    return change(db, caller, person_id, value.role, settings)
 
 
 @router.delete("/memberships/{person_id}", status_code=204)
-def remove_member(caller: SignedIn, person_id: UUID, db: DbSession) -> None:
-    change(db, caller, person_id, None)
+def remove_member(caller: SignedIn, person_id: UUID, db: DbSession, settings: SettingsDep) -> None:
+    change(db, caller, person_id, None, settings)
 
 
 @router.post("/organization/leave", status_code=204)
-def leave(caller: SignedIn, db: DbSession) -> None:
+def leave(caller: SignedIn, db: DbSession, settings: SettingsDep) -> None:
     assert caller.person_id
-    change(db, caller, caller.person_id, None)
+    change(db, caller, caller.person_id, None, settings)
 
 
 @router.get("/invites")
@@ -234,7 +248,19 @@ def invites(caller: SignedIn, db: DbSession) -> list[schema.OrganizationInviteRe
 
 
 def send(request: Request, db: Session, row: OrganizationInvite) -> schema.OrganizationInviteRead:
+    settings = request.app.state.settings
+    actor = request.state.caller.person_id
+    with db.no_autoflush:
+        usage.reserve_delivery(db, settings, row.account_id, actor, place_keys.digest(row.email))
+    row.invited_by = actor
     sender: invite_mail.Sender | None = getattr(request.app.state, "invite_sender", None)
+    if sender is None and settings.invite_smtp_host and settings.invite_from:
+        sender = invite_mail.SMTP(
+            settings.invite_smtp_host,
+            settings.invite_smtp_port,
+            settings.invite_from,
+            settings.public_web_base,
+        )
     if sender is None:
         if request.app.state.settings.is_production:
             raise ConflictError("Invite delivery unavailable.")
@@ -295,7 +321,7 @@ def revoke_invite(caller: SignedIn, invite_id: UUID, db: DbSession) -> None:
 
 @router.post("/invites/accept")
 def accept_invite(
-    caller: SignedIn, value: schema.RedeemToken, db: DbSession
+    caller: SignedIn, value: schema.RedeemToken, db: DbSession, settings: SettingsDep
 ) -> schema.OrganizationRead:
     match = OrganizationInvite.token_hash == place_keys.digest(value.token.get_secret_value())
     org_id = db.scalar(select(OrganizationInvite.account_id).where(match))
@@ -312,11 +338,24 @@ def accept_invite(
     )
     if not row:
         raise NotFoundError("invitation", "")
+    inviter = db.scalar(
+        select(Membership.role)
+        .join(Person)
+        .where(
+            Membership.account_id == org.id,
+            Membership.person_id == row.invited_by,
+            Person.deleted_at.is_(None),
+        )
+    )
+    if inviter not in ("admin", "owner") or (row.role == "owner" and inviter != "owner"):
+        raise NotFoundError("invitation", "")
     person = db.get_one(Person, caller.person_id, with_for_update=True)
     if person.deleted_at or person.email != caller.email:
         raise NotFoundError("invitation", "")
     if db.get(Membership, (org.id, person.id)):
         raise ConflictError("Already a member.")
+    if org.kind == "team" and row.role == "owner":
+        usage.admit_owner(db, settings, person.id)
     db.add(Membership(account_id=org.id, person_id=person.id, role=row.role))
     person.last_account_id = org.id
     db.delete(row)

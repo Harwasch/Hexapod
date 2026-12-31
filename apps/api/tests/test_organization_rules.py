@@ -5,16 +5,25 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from app.models.account import (
     FOUNDER_ACCOUNT_ID,
+    GUEST_ACCOUNT_ID,
+    Account,
+    AuditEvent,
     Membership,
+    OrganizationInvite,
+    PlaceKey,
+    PlaceShare,
 )
-from tests.test_organizations import Headers, V, login, profile
+from app.models.scene import Scene
+from app.services import place_keys
+from tests.test_organizations import Headers, V, accept, issue, login, profile, team
 from tests.test_organizations import api as api
 from tests.test_organizations import sent as sent
+from tests.test_query_counts import counting
 from tests.test_scan_lockdown import bearer, token
 
 
@@ -28,6 +37,62 @@ def signed(name: str, subject: str | None = None, **claims: Any) -> Headers:
             **claims,
         )
     )
+
+
+def place(db: Session, org: str | UUID) -> Scene:
+    p = Scene(name="Room", owner_id=UUID(str(org)))
+    db.add(p)
+    db.commit()
+    return p
+
+
+def actions(db: Session, org: UUID) -> set[str]:
+    return set(db.scalars(select(AuditEvent.action).where(AuditEvent.account_id == org)))
+
+
+def test_request_costs(api: TestClient, db: Session, engine: Engine) -> None:
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    settings.founder_emails = "chief@example.com"
+    a, b, f = login(api, "one"), login(api, "two"), login(api, "chief")
+    p = place(db, profile(api, a)["organization"]["id"])
+    g = place(db, GUEST_ACCOUNT_ID)
+    _, k = place_keys.issue(
+        db, owner_id=g.owner_id, scene_id=g.id, label="visit", scopes=["place:view"]
+    )
+    db.commit()
+    assert api.post(
+        V + f"/places/{p.id}/shares", headers=a, json={"email": "two@example.com", "role": "viewer"}
+    ).is_success
+    # Measured with the previous release on the same additive schema.
+    from app.main import create_app
+
+    legacy = create_app(settings.model_copy(update={"organizations": False}))
+    legacy.dependency_overrides.update(api.app.dependency_overrides)  # type: ignore[attr-defined]
+    for enabled, client in [(False, TestClient(legacy)), (True, api)]:
+        for name, h, path, off, on in [
+            ("list", a, "/scenes", 8, 7),
+            ("place", a, f"/scenes/{p.id}", 6, 5),
+            ("team", a, "/memberships", 0, 2),
+            ("shared", b, f"/scenes/{p.id}", 3, 6),
+            ("founder", f, "/scenes", 4, 5),
+            ("guest", bearer(k), f"/scenes/{g.id}", 6, 5),
+        ]:
+            client.get(V + path, headers=h)
+            with counting(engine) as sql:
+                result = client.get(V + path, headers=h)
+            assert result.status_code == (
+                404 if not enabled and name in ("team", "shared") else 200
+            )
+            if enabled:
+                assert all(s.startswith("SELECT") for s in sql), name
+                assert len(sql) <= on, (name, len(sql))
+                if name != "guest":
+                    assert (
+                        sum("people" in s and "memberships" in s and "accounts" in s for s in sql)
+                        == 1
+                    )
+            else:
+                assert len(sql) == off, (name, len(sql))
 
 
 def test_legacy_founder_sync(api: TestClient, db: Session) -> None:
@@ -85,3 +150,285 @@ def test_sync_preflight(api: TestClient, db: Session) -> None:
     assert organizations.sync(db, settings, write=True) == 0
     organizations.check_sync(db, settings)
     assert profile(api, h)["organization"]["id"] == str(home)
+
+
+@pytest.mark.parametrize("remove", [False, True])
+def test_issuer_authority(api: TestClient, db: Session, sent: list[str], remove: bool) -> None:
+    a = team(api, login(api, "a"))
+    p = place(db, a["X-Organization"])
+    b = login(api, "b")
+    issue(api, a, "b", "owner")
+    assert accept(api, b, sent[-1]).is_success
+    person = profile(api, b)["id"]
+    path = V + f"/places/{p.id}"
+    r = api.post(path + "/keys", headers=b, json={"label": "k", "scopes": ["place:view"]}).json()
+    issue(api, b, "other", "owner")
+    share = api.post(
+        path + "/shares", headers=a, json={"email": "b@example.com", "role": "editor"}
+    ).json()
+    member = V + "/memberships/" + person
+    if remove:
+        assert api.delete(member, headers=a).is_success
+        assert not db.get(PlaceShare, UUID(share["id"]))
+    else:
+        assert api.patch(member, headers=a, json={"role": "viewer"}).is_success
+    assert api.get(V + f"/scenes/{p.id}", headers=bearer(r["key"])).status_code == 401
+    key = db.get_one(PlaceKey, UUID(r["id"]))
+    assert key.revoked_at and str(key.issued_by) == person
+    assert accept(api, login(api, "other"), sent[-1]).status_code == 404
+    assert not db.scalar(
+        select(OrganizationInvite).where(OrganizationInvite.account_id == p.owner_id)
+    )
+    assert {
+        "key.revoked",
+        "invite.revoked",
+        "invite.accepted",
+        "share.granted",
+        "membership.removed" if remove else "membership.role",
+    } <= actions(db, p.owner_id)
+
+
+def test_inviter_rechecked(api: TestClient, db: Session, sent: list[str]) -> None:
+    a = team(api, login(api, "a"))
+    b = login(api, "b")
+    issue(api, a, "b", "admin")
+    assert accept(api, b, sent[-1]).is_success
+    issue(api, a, "c", "owner")
+    assert (
+        api.post(
+            V + "/invites", headers=b, json={"email": "c@example.com", "role": "viewer"}
+        ).status_code
+        == 403
+    )
+    row = db.get_one(Membership, (UUID(a["X-Organization"]), UUID(profile(api, a)["id"])))
+    row.role = "admin"
+    db.commit()
+    assert accept(api, login(api, "c"), sent[-1]).status_code == 404
+
+
+def test_team_limits(api: TestClient, db: Session) -> None:
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    settings.customer_new_accounts_per_day = 5
+    a = login(api, "a")
+    for _ in range(3):
+        team(api, a)
+    assert api.post(V + "/organizations", headers=a, json={"name": "More"}).status_code == 429
+    assert api.get(V + "/entitlements", headers=a).json()["ownedTeams"] == 3
+    login(api, "b")
+
+
+def test_build_budget(api: TestClient, db: Session) -> None:
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    settings.customer_daily_builds = 1
+    a = login(api, "a")
+    for i in range(2):
+        h = team(api, a)
+        p = place(db, h["X-Organization"])
+        assert (
+            api.post(V + f"/scenes/{p.id}/build", headers=h, json={}).status_code == 429
+        ) == bool(i)
+
+
+def test_founder_and_shared_editor(api: TestClient, db: Session) -> None:
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    settings.customer_daily_builds = 1
+    p = place(db, FOUNDER_ACCOUNT_ID)
+    b = login(api, "b")
+    db.add(PlaceShare(scene_id=p.id, account_id=p.owner_id, email="b@example.com", role="editor"))
+    db.commit()
+    path = V + f"/scenes/{p.id}"
+    assert api.post(path + "/build", headers=b, json={}).status_code != 429
+    assert api.post(path + "/build", headers=b, json={}).status_code == 429
+    for root in ("places", "scenes"):
+        assert api.delete(V + f"/{root}/{p.id}", headers=b).status_code == 404
+
+
+@pytest.mark.parametrize("scope", ["organization", "sender", "address"])
+def test_mail_budget(api: TestClient, sent: list[str], scope: str) -> None:
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    setattr(settings, f"invite_{scope}_per_day", 1)
+    a = login(api, "one")
+    i = issue(api, a, "other")
+    assert api.post(V + f"/invites/{i}/resend", headers=a).status_code == 429
+    if scope == "sender":
+        a = team(api, a)
+    if scope == "address":
+        a = login(api, "second")
+    assert (
+        api.post(
+            V + "/invites",
+            headers=a,
+            json={
+                "email": "other@example.com" if scope == "address" else "new@example.com",
+                "role": "viewer",
+            },
+        ).status_code
+        == 429
+    )
+    assert len(sent) == 1
+
+
+def test_viewer_and_first_visit(
+    api: TestClient, db: Session, sent: list[str], engine: Engine
+) -> None:
+    a = team(api, login(api, "a"))
+    p = place(db, a["X-Organization"])
+    path = V + f"/scenes/{p.id}"
+    b = login(api, "b")
+    issue(api, a, "b")
+    assert accept(api, b, sent[-1]).is_success
+    assert api.get(V + "/scenes?deleted=true", headers=b).status_code == 403
+    assert api.post(
+        V + f"/places/{p.id}/shares", headers=a, json={"email": "c@example.com", "role": "viewer"}
+    ).is_success
+    h = signed("c")
+    with counting(engine) as sql:
+        assert api.get(path, headers=h).status_code == 403
+    assert all("place_shares" not in query for query in sql)
+    assert api.post(V + "/me/age", headers=h, json={"confirmed": True}).is_success
+    assert api.get(path, headers=h).is_success
+    other = place(db, p.owner_id)
+    missing = api.get(V + f"/scenes/{uuid4()}", headers=h)
+    forbidden = api.get(V + f"/scenes/{other.id}", headers=h)
+    assert (
+        forbidden.status_code == missing.status_code == 404 and forbidden.json() == missing.json()
+    )
+
+
+def test_lock_checks_current_authority(api: TestClient, db: Session) -> None:
+    from app.api.gate import Caller, lock_member
+    from app.services.errors import NotFoundError
+
+    a = team(api, login(api, "a"))
+    person = UUID(profile(api, a)["id"])
+    org = UUID(a["X-Organization"])
+    before = Caller("customer", org, role="owner", person_id=person)
+    db.get_one(Membership, (org, person)).role = "viewer"
+    db.commit()
+    with pytest.raises(NotFoundError):
+        lock_member(db, before)
+
+
+def test_first_login_serialized(api: TestClient, engine: Engine) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from sqlalchemy import event
+
+    h = signed("new")
+    wait = Barrier(2)
+    seen = set()
+
+    def meet(conn: Any, cursor: Any, stmt: str, *args: Any) -> None:
+        if "FROM people" in stmt and conn not in seen and len(seen) < 2:
+            seen.add(conn)
+            wait.wait(timeout=15)
+
+    event.listen(engine, "after_cursor_execute", meet)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(api.get, V + "/me", headers=h) for _ in range(2)]
+            assert len({f.result().json()["accountId"] for f in futures}) == 1
+        assert len(seen) == 2
+    finally:
+        event.remove(engine, "after_cursor_execute", meet)
+
+
+def test_plan_applies_to_budget(api: TestClient, db: Session) -> None:
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    settings.organization_plans = {"test": {"dailyBuilds": 0, "places": 0}}
+    a = team(api, login(api, "a"))
+    org = db.get_one(Account, UUID(a["X-Organization"]))
+    org.plan = "test"
+    p = place(db, org.id)
+    assert api.get(V + "/entitlements", headers=a).json()["dailyBuilds"] == 0
+    assert api.post(V + f"/scenes/{p.id}/build", json={}, headers=a).status_code == 429
+
+
+def test_team_daily_limit_is_separate(api: TestClient) -> None:
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    settings.new_teams_per_day = 1
+    team(api, login(api, "a"))
+    b = login(api, "b")
+    assert api.post(V + "/organizations", headers=b, json={"name": "Second"}).status_code == 429
+
+
+def test_smtp_delivery_is_injectable(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from email.message import EmailMessage
+    from smtplib import SMTPException
+    from unittest.mock import MagicMock
+
+    relay = MagicMock()
+    monkeypatch.setattr("smtplib.SMTP_SSL", relay)
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    settings.invite_smtp_host = "smtp.example.com"
+    settings.invite_from = "invites@example.com"
+    settings.public_web_base = "https://example.com"
+    a = login(api, "a")
+    issue(api, a, "b")
+    send = relay.return_value.__enter__.return_value.send_message
+    message = send.call_args.args[0]
+    assert isinstance(message, EmailMessage) and message["To"] == "b@example.com"
+    assert "https://example.com/#invite=" in message.get_content()
+    send.side_effect = SMTPException("internal detail")
+    result = api.post(V + "/invites", headers=a, json={"email": "c@example.com", "role": "viewer"})
+    assert result.status_code == 409 and "internal detail" not in result.text
+
+
+def test_replaced_founder_has_no_explicit_access(api: TestClient, db: Session) -> None:
+    a = login(api, "one")
+    b = login(api, "two")
+    payload = {"operatorToken": api.app.state.settings.api_write_token}  # type: ignore[attr-defined]
+    for h in (a, b):
+        assert api.post(V + "/me/founder", headers=h, json=payload).is_success
+    assert (
+        api.get(V + "/me", headers=a | {"X-Organization": str(FOUNDER_ACCOUNT_ID)}).status_code
+        == 404
+    )
+
+
+def test_bad_share_binding(api: TestClient, db: Session) -> None:
+    a = team(api, login(api, "one"))
+    p = place(db, a["X-Organization"])
+    h = login(api, "two")
+    db.add(
+        PlaceShare(
+            account_id=FOUNDER_ACCOUNT_ID, scene_id=p.id, role="viewer", email="two@example.com"
+        )
+    )
+    db.commit()
+    assert api.get(V + f"/scenes/{p.id}", headers=h).status_code == 404
+
+
+def test_team_key_revocation_atomic(api: TestClient, db: Session, sent: list[str]) -> None:
+    from sqlalchemy import event
+
+    a = team(api, login(api, "one"))
+    p = place(db, a["X-Organization"])
+    b = login(api, "two")
+    issue(api, a, "two", "editor")
+    assert accept(api, b, sent[-1]).is_success
+    key = api.post(
+        V + f"/places/{p.id}/keys", headers=b, json={"label": "work", "scopes": ["place:read"]}
+    ).json()
+
+    def fail(mapper: Any, conn: Any, row: AuditEvent) -> None:
+        if row.action == "key.revoked":
+            raise RuntimeError("audit unavailable")
+
+    event.listen(AuditEvent, "before_insert", fail)
+    try:
+        with pytest.raises(RuntimeError, match="audit unavailable"):
+            api.delete(V + "/memberships/" + profile(api, b)["id"], headers=a)
+    finally:
+        event.remove(AuditEvent, "before_insert", fail)
+    assert profile(api, b)["organization"]["id"] == str(p.owner_id)
+    assert api.get(V + f"/scenes/{p.id}", headers=bearer(key["key"])).is_success
+
+
+def test_team_ownership_limit(api: TestClient) -> None:
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    settings.customer_owned_teams = 1
+    h = login(api, "one")
+    team(api, h)
+    assert api.post(V + "/organizations", headers=h, json={"name": "Next"}).status_code == 429

@@ -59,6 +59,7 @@ def upgrade() -> None:
             account_id uuid NOT NULL REFERENCES accounts ON DELETE CASCADE,
             email varchar(320) NOT NULL,
             role varchar(16) NOT NULL CHECK (role IN ('owner','admin','editor','viewer')),
+            invited_by uuid NOT NULL REFERENCES people ON DELETE CASCADE,
             token_hash varchar(64) UNIQUE NOT NULL,
             expires_at timestamptz NOT NULL,
             UNIQUE (account_id,email)
@@ -81,6 +82,23 @@ def upgrade() -> None:
                     AND (token_hash IS NULL) <> (session_hash IS NULL)))
         )
     """)
+    op.execute("""
+        ALTER TABLE place_keys ADD issued_by uuid REFERENCES people ON DELETE SET NULL
+    """)
+    op.execute("""
+        ALTER TABLE usage_events ADD person_id uuid REFERENCES people ON DELETE SET NULL
+    """)
+    op.create_index("usage_person", "usage_events", ["person_id", "kind", "at"])
+    op.execute("""
+        CREATE TABLE invite_deliveries (
+            id uuid PRIMARY KEY,
+            account_id uuid NOT NULL REFERENCES accounts ON DELETE CASCADE,
+            sender_id uuid NOT NULL REFERENCES people ON DELETE CASCADE,
+            address_hash varchar(64) NOT NULL,
+            sent_at timestamptz NOT NULL
+        )
+    """)
+    op.create_index("ix_invite_deliveries_sent_at", "invite_deliveries", ["sent_at"])
     op.execute("""
         CREATE TABLE audit_events (
             id bigserial PRIMARY KEY,
@@ -115,7 +133,16 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_table("audit_events")
     op.execute("DROP FUNCTION protect_audit()")
-    for table in ("place_shares", "organization_invites", "memberships", "people"):
+    op.drop_table("invite_deliveries")
+    op.drop_index("usage_person", table_name="usage_events")
+    op.drop_column("usage_events", "person_id")
+    op.drop_column("place_keys", "issued_by")
+    for table in (
+        "place_shares",
+        "organization_invites",
+        "memberships",
+        "people",
+    ):
         op.drop_table(table)
     for column in ("name", "kind", "settings", "suspended_at", "suspension_reason", "plan"):
         op.drop_column("accounts", column)

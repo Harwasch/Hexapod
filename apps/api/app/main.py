@@ -415,6 +415,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(NotFoundError)
     async def not_found_handler(_: Request, exc: NotFoundError) -> JSONResponse:
+        if (
+            settings.organizations
+            and getattr(getattr(_.state, "caller", None), "kind", None) == "customer"
+        ):
+            return _problem(status.HTTP_404_NOT_FOUND, "Not found", "Not found")
         return _problem(status.HTTP_404_NOT_FOUND, "Not found", str(exc), code=exc.code)
 
     @app.exception_handler(ConflictError)

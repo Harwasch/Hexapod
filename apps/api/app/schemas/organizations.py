@@ -122,6 +122,7 @@ class ActivityRead(Model):
 
 class Entitlements(Model):
     plan: str
+    owned_teams: int
     seats: int | None
     storage_bytes: int | None
     daily_builds: int

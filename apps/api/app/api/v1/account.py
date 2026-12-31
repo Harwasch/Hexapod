@@ -161,6 +161,7 @@ def link_founder(value: FounderLink, db: DbSession, settings: SettingsDep, calle
         if previous and previous.id != person.id:
             old = db.get(Membership, (founder.id, previous.id))
             if old:
+                organizations.revoke_issued(db, founder.id, previous.id)
                 db.delete(old)
                 audit.record(db, founder.id, "membership.removed", previous.id)
         customer_auth.link_founder(db, org.id)

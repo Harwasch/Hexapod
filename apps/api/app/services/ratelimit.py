@@ -187,6 +187,8 @@ class RateLimits:
         self.reports = TokenBucket(REPORTS, clock=clock)
         self.live_wake = TokenBucket(LIVE_WAKE, clock=clock)
         self.new_accounts = TokenBucket(NEW_ACCOUNTS, clock=clock)
+        self.share_opens = TokenBucket(Limit(burst=20, per_minute=30), clock=clock)
+        self.new_teams = TokenBucket(NEW_ACCOUNTS, clock=clock)
         self.guest_scans = TokenBucket(GUEST_SCANS, clock=clock)
 
 
