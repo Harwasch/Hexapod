@@ -16,6 +16,7 @@ from app.models.account import AuditEvent, Person
 from app.models.base import utcnow
 from app.models.signin import SigninSession
 from app.services import customer_auth
+from tests.test_organizations import sent as sent
 from tests.test_scan_lockdown import _Jwks, bearer, token
 from tests.test_signin import SITE, config
 
@@ -185,3 +186,305 @@ def test_machine_boundary(api: TestClient, db: Session) -> None:
     api.app.state.settings.staff_login = False  # type: ignore[attr-defined]
     assert api.get(path, headers=operator).is_success
     assert str(scene.id) in api.get(V + "/scenes", headers=operator | {"Origin": SITE}).text
+
+
+@pytest.mark.parametrize("role", ["support", "operator", "admin", ""])
+def test_staff_permissions(api: TestClient, db: Session, role: str) -> None:
+    from app.services.staff import allowed
+    from tests.test_scan_lockdown import routes
+
+    expected = {"session", "find", "customer", "visit", "reports", "requests", "resend"}
+    ops = expected | {"suspend", "restore"}
+    admin = ops | {"credit", "refund", "role", "directory", "assign", "retire"}
+    published = {(m, p) for m, p, _ in routes(api) if p.startswith(S)}
+    assert len(published) == 15
+    assert published == {("POST", S + action) for action in admin}
+    actions = {"support": expected, "operator": ops, "admin": admin, "": set()}[role]
+    h, _, _ = person(api, db, role)
+    assert not allowed(role, "unknown")
+    for action in admin:
+        assert allowed(role, action) == (action in actions)
+        response = api.post(S + action, headers=h, json={})
+        assert response.status_code == (422 if action in actions else 403)
+    if role:
+        data = api.post(S + "session", headers=h, json=WHY).json()
+        assert data["role"] == role and set(data["actions"]) == actions
+    assert not allowed("new-role", "session")
+
+
+def test_last_admin(db: Session, api: TestClient) -> None:
+    from app.services.errors import ConflictError
+    from app.services.staff import change_role
+
+    _, admin, _ = person(api, db, "admin")
+    with pytest.raises(ConflictError):
+        change_role(db, uuid4(), admin, "operator")
+
+
+@pytest.mark.parametrize("role", ["support", "operator", "admin"])
+def test_visits(api: TestClient, db: Session, role: str) -> None:
+    from app.models.account import AccessLog, SupportGrant
+    from app.models.scene import Scene
+
+    customer, _, org = person(api, db)
+    peer, _, other = person(api, db)
+    scene = Scene(owner_id=org, name="Field")
+    another = Scene(owner_id=org, name="Shed")
+    db.add_all([scene, another])
+    db.commit()
+    data = dict(**WHY, organizationId=str(org), placeId=str(scene.id))
+    path = V + f"/places/{scene.id}/support"
+    h, actor, _ = person(api, db, role)
+
+    def visit(**overrides: str) -> int:
+        r = api.post(S + "visit", headers=h, json=data | overrides)
+        if r.is_success:
+            assert r.json()["scene"]["name"] == "Field"
+            assert "no-store" in r.headers["cache-control"]
+        return r.status_code
+
+    assert visit() == 404
+    grant = UUID(
+        api.post(path, headers=customer, json={"reason": "help", "hours": 24}).json()["id"]
+    )
+    assert visit(organizationId=str(other)) == 404
+    assert visit(placeId=str(another.id)) == 404
+    assert visit(reason="") == 422
+    assert visit() == 200
+    assert events(db, actor)[0].detail == WHY
+    row = db.get_one(SupportGrant, grant)
+    row.expires_at = utcnow()
+    db.commit()
+    assert visit() == 404
+    row.expires_at = utcnow() + timedelta(hours=1)
+    db.commit()
+    assert api.delete(path + "/" + str(grant), headers=customer).is_success
+    assert visit() == 404
+    activity = V + "/activity?action=support.visit"
+    assert len(api.get(activity, headers=customer).json()) == 1
+    assert not api.get(activity, headers=peer).json()
+    assert len(list(db.scalars(select(AccessLog).where(AccessLog.scene_id == scene.id)))) == 1
+
+
+def test_suspend(api: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.models.account import Account
+    from app.models.scene import Scene
+    from app.services import audit
+
+    h, actor, _ = person(api, db, "operator")
+    member, _, org = person(api, db)
+    scene = Scene(name="Field", owner_id=org)
+    db.add(scene)
+    db.commit()
+    path = V + f"/places/{scene.id}"
+    key = bearer(
+        api.post(
+            path + "/keys", headers=member, json={"label": "test", "scopes": ["place:read"]}
+        ).json()["key"]
+    )
+    secret = api.post(path + "/links", headers=member, json={"days": 7}).json()["token"]
+    link = bearer(api.post(V + "/shares/open", json={"token": secret}).json()["bearer"])
+    read = V + f"/scenes/{scene.id}"
+    value = {**WHY, "organizationId": str(org)}
+
+    def change(action: str) -> int:
+        return api.post(S + action, headers=h, json=value).status_code
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("activity unavailable")
+
+    with monkeypatch.context() as m:
+        m.setattr(audit, "record", fail)
+        with pytest.raises(RuntimeError, match="activity unavailable"):
+            change("suspend")
+    assert not db.get_one(Account, org).suspended_at
+    for state, code in (("suspend", 401), ("restore", 200)):
+        assert change(state) == 200
+        assert change(state) == 409
+        assert api.get(read, headers=member).is_success
+        assert api.patch(V + "/people/me", headers=member, json={"name": "New"}).is_success == (
+            code == 200
+        )
+        assert api.get(read, headers=key).status_code == code
+        assert api.get(read, headers=link).status_code == code
+        assert api.post(V + "/shares/open", json={"token": secret}).is_success == (code == 200)
+    assert [(e.action, e.detail) for e in events(db, actor)] == [
+        ("staff.suspend", WHY),
+        ("staff.restore", WHY),
+    ]
+
+
+def test_customer(api: TestClient, db: Session) -> None:
+    from app.models import Capture, Job
+    from app.models.account import Account, UsageEvent
+    from app.models.enums import CaptureKind
+    from app.models.report import Report
+    from app.models.scan_request import ScanRequest
+    from app.models.scene import Scene
+
+    h, actor, _ = person(api, db, "support")
+    _, who, org = person(api, db)
+    _, _, other = person(api, db)
+    customer = db.get_one(Account, org)
+    customer.plan = "trial"
+    customer.name = "North"
+    email = db.get_one(Person, who).email
+    assert email
+    for target in (org, other):
+        capture = Capture(owner_id=target, name="Sample", slug=uuid4().hex, kind=CaptureKind.VIDEO)
+        db.add(capture)
+        db.flush()
+        db.add_all(
+            [
+                Job(capture_id=capture.id, recipe="sample", recipe_version="1"),
+                UsageEvent(owner_id=target, kind="scan"),
+                Scene(owner_id=target, name="Private"),
+            ]
+        )
+    db.add_all(
+        [
+            Report(email=email, reason="Help"),
+            ScanRequest(email=email, name="Visitor", notes="Tree", video_token_hash=uuid4().hex),
+        ]
+    )
+    db.commit()
+    for query in (email, "north", str(org)):
+        rows = api.post(S + "find", headers=h, json={**WHY, "query": query}).json()
+        assert [row["id"] for row in rows] == [str(org)]
+    value = {**WHY, "organizationId": str(org)}
+    r = api.post(S + "customer", headers=h, json=value)
+    info = r.json()
+    assert info["plan"] == "trial" and not info["deletedAt"] and not info["suspendedAt"]
+    assert [m["email"] for m in info["people"]] == [email]
+    assert len(info["builds"]) == info["dailyScans"] == len(info["places"]) == 1
+    assert info["generatedBytes"] is None and "Private" not in r.text
+    assert api.post(S + "reports", headers=h, json=WHY).json()[0]["reason"] == "Help"
+    response = api.post(S + "requests", headers=h, json=WHY)
+    assert response.json()[0]["notes"] == "Tree" and "token" not in response.text
+    customer.deleted_at = utcnow()
+    db.commit()
+    assert api.post(S + "customer", headers=h, json=value).json()["deletedAt"]
+    assert (
+        api.post(S + "visit", headers=h, json={**value, "placeId": info["places"][0]}).status_code
+        == 404
+    )
+    assert [e.action for e in events(db, actor)] == ["staff.find"] * 3 + [
+        "staff.customer",
+        "staff.reports",
+        "staff.requests",
+        "staff.customer",
+    ]
+
+
+def test_invitation(api: TestClient, db: Session, sent: list[str]) -> None:
+    from app.models.account import OrganizationInvite
+
+    h, actor, other = person(api, db, "support")
+    member, owner, org = person(api, db)
+    recipient, who, _ = person(api, db)
+    invite = api.post(
+        V + "/invites",
+        headers=member,
+        json={"email": db.get_one(Person, who).email, "role": "editor"},
+    ).json()
+    value = dict(**WHY, organizationId=str(org), inviteId=invite["id"])
+    assert (
+        api.post(S + "resend", headers=h, json=value | {"organizationId": str(other)}).status_code
+        == 404
+    )
+    assert api.post(S + "resend", headers=h, json=value).is_success
+    assert len(sent) == 2 and sent[0] != sent[1]
+    assert db.get_one(OrganizationInvite, UUID(invite["id"])).invited_by == owner
+    for secret, code in zip([*sent, sent[1]], [404, 200, 404], strict=True):
+        assert (
+            api.post(V + "/invites/accept", headers=recipient, json={"token": secret}).status_code
+            == code
+        )
+    assert api.post(S + "resend", headers=h, json=value).status_code == 404
+    assert "staff.resend" in {e.action for e in events(db, actor)}
+
+
+def test_recovery(api: TestClient, db: Session) -> None:
+    from app.models.account import Account, Membership
+
+    h, actor, _ = person(api, db, "admin")
+    _, who, org = person(api, db)
+    _, new, other = person(api, db)
+    team = Account(name="Team", kind="team")
+    db.add(team)
+    db.flush()
+    db.add_all(
+        [
+            Membership(account_id=team.id, person_id=who, role="owner"),
+            Membership(account_id=team.id, person_id=new, role="admin"),
+            Membership(account_id=team.id, person_id=actor, role="viewer"),
+        ]
+    )
+    db.commit()
+
+    def act(action: str, customer: UUID, member: UUID) -> int:
+        return api.post(
+            S + action,
+            headers=h,
+            json=dict(**WHY, organizationId=str(customer), personId=str(member)),
+        ).status_code
+
+    assert act("assign", team.id, new) == 409
+    assert act("retire", other, who) == 404
+    assert act("retire", team.id, actor) == 409
+    assert act("retire", org, who) == 200
+    db.refresh(team)
+    assert team.owner_required
+    assert act("assign", team.id, actor) == 409
+    assert act("assign", team.id, new) == 200
+    db.refresh(team)
+    assert not team.owner_required and db.get_one(Membership, (team.id, new)).role == "owner"
+    assert {"staff.retire", "organization.recovered", "staff.assign"} <= {
+        e.action for e in events(db, actor) if e.detail == WHY
+    }
+    assert api.post(S + "directory", headers=h, json=WHY).json()[0]["id"] == str(actor)
+
+
+def test_adjustments(api: TestClient, db: Session) -> None:
+    from app.models.account import Account
+
+    h, actor, _ = person(api, db, "admin")
+    _, _, org = person(api, db)
+    calls = []
+
+    class Billing:
+        def generated_bytes(self, db: Session, account: UUID) -> int:
+            assert account == org
+            return 101
+
+        def adjust(
+            self,
+            db: Session,
+            account: Account,
+            action: str,
+            amount: int,
+            reference: UUID,
+            staff: UUID,
+        ) -> None:
+            calls.append((account.id, action, amount, reference, staff))
+
+    state = api.app.state  # type: ignore[attr-defined]
+    why = {**WHY, "organizationId": str(org)}
+    value = {**why, "amount": 25, "reference": str(uuid4())}
+    state.staff_billing = Billing()
+    assert api.post(S + "credit", headers=h, json=value).status_code == 409
+    state.settings.billing = "test"
+    assert api.post(S + "customer", headers=h, json=why).json()["generatedBytes"] == 101
+    for action in ("refund", "credit"):
+        assert api.post(S + action, headers=h, json=value | {"amount": 0}).status_code == 422
+        assert api.post(S + action, headers=h, json=value).is_success
+        assert calls[-1] == (org, action, 25, UUID(str(value["reference"])), actor)
+        assert api.post(S + action, headers=h, json=value).status_code == 409
+    assert len(calls) == 2
+    assert [e.action for e in events(db, actor)] == [
+        "staff.customer",
+        "staff.refund",
+        "staff.credit",
+    ]
+    del state.staff_billing
+    assert api.post(S + "refund", headers=h, json=value).status_code == 409
