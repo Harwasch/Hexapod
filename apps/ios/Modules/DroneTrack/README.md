@@ -382,23 +382,26 @@ The real tracker produced the following first failures on decoded video.
 The baseline includes the pivot change. The revised version matches
 floor patches to fixed phone points during landing and checks stereo
 at 150 ms intervals when moving, separate from map augmentation.
+Map publication earns three credits per second up to a two-second
+reserve. This allows a short burst after hover while bounding sustained
+map traffic. Suppressed publications count under cadence.
 
 | Gate | Before | Revised |
 | --- | ---: | ---: |
 | Missing delivery | 31 | 31 |
 | No lock | 37 | 29 |
-| Skipped by cadence | 22 | 17 |
+| Skipped by cadence | 22 | 18 |
 | Short metric baseline | 1,567 | 1,571 |
 | Insufficient overlap | 7 | 8 |
 | No second view | 3 | 4 |
 | Failed match or uncertainty | 0 | 0 |
-| Measured | 8 | 15 |
+| Measured | 8 | 14 |
 
 The scorer in `Benchmarks/depth.py` counts a moving picture when truth
 has moved at least 3 cm from any of the preceding five positions. Of
-55 such pictures, measured depth went from 7 to 14 (1.27 to 2.55 Hz).
-Raw video gave 13 (2.36 Hz). F’s subsequent 836-picture optics flight
-gave 46/164 moving decoded and 56/164 raw (2.80 and 3.41 Hz).
+55 such pictures, measured depth went from 7 to 13 (1.27 to 2.36 Hz).
+Raw video gave 12 (2.18 Hz). F’s subsequent 836-picture optics flight
+gave 45/164 moving decoded and 54/164 raw (2.74 and 3.29 Hz).
 These are averages. They count nonempty stereo results, without
 claiming that the map accepts every ray. A few centimetres of motion
 at long range or straight into the scene can still leave insufficient

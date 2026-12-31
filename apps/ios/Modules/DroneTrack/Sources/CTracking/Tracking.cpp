@@ -9,6 +9,9 @@ using namespace vision;
 struct DTState {
   std::vector<Reference> spin;
   Window window;
+  // Save up to two seconds of unused map bandwidth for a short
+  // baseline opportunity. Optical resets cannot replenish the bucket.
+  double depthCredit = 0, creditTime = -1;
   Field field;
   Pad pad;
   Survey survey;
@@ -449,6 +452,9 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
 
 DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior prior, float *depth,
                   int width, int height) {
+  if (s->creditTime >= 0)
+    s->depthCredit = std::clamp(s->depthCredit + 3 * (time - s->creditTime), 0., 6.);
+  s->creditTime = time;
   s->usablePicture = false;
   Image frame(l, y);
   if (s->last && (time - s->last->time > 0.4 || time - s->last->time < 0.001))
@@ -637,6 +643,16 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   if (confidence > 0.5) {
     relative = s->window.measure(*s->last, depth, width, height, spinSigma);
     s->window.append(*s->last);
+    // Keep pose refinement and keyframe selection independent of the
+    // downstream 3 Hz publication budget.
+    if (relative > 0) {
+      if (s->depthCredit >= 1) {
+        s->depthCredit -= 1;
+      } else {
+        relative = 0;
+        s->window.reason = Window::cadence;
+      }
+    }
   }
   return {fit.pose.ar(),
           error,
