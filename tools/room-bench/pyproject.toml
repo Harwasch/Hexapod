@@ -1,0 +1,49 @@
+[project]
+name = "room-bench"
+version = "0.1.0"
+description = "Local simulated room reconstruction benchmark"
+requires-python = "==3.12.*"
+dependencies = [
+  "worldops",
+  "trimesh>=4.5,<6",
+  "lpips==0.1.4",
+  "torch==2.16.0+cpu",
+  "torchvision==0.29.2+cpu",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[[tool.uv.index]]
+name = "cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+worldops = { path = "../agent-kit" }
+torch = { index = "cpu" }
+torchvision = { index = "cpu" }
+
+[dependency-groups]
+dev = ["mypy>=1.13", "pytest>=8.4", "ruff>=0.13"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+
+[tool.mypy]
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["agent.*", "worldops.*", "sim.*", "model_ratchet", "scipy.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["lpips", "torch"]
+follow_imports = "skip"
+ignore_missing_imports = true

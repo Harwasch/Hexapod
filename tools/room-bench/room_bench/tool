@@ -1,0 +1,2 @@
+#!/bin/sh
+exec python3 -P -m room_bench "${0##*/}" "$@"

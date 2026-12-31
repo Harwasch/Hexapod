@@ -1,0 +1,213 @@
+"""Self-contained metre, +Y-up GLBs. Only visible triangles enter the camera pass."""
+
+import io
+import json
+import math
+import struct
+from dataclasses import dataclass
+from importlib.metadata import version
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import trimesh
+from agent.rendering import Geometry
+
+Row = dict[str, Any]
+
+
+def header(data: bytes) -> Row:
+    if len(data) < 20:
+        raise ValueError("truncated GLB")
+    tag, v, size, length, kind = struct.unpack_from("<4sIII4s", data)
+    if (tag, v, size, kind) != (b"glTF", 2, len(data), b"JSON") or length > size - 20:
+        raise ValueError("expected GLB 2")
+    doc = json.loads(data[20 : 20 + length])
+    if not isinstance(doc, dict) or not doc.get("nodes"):
+        raise ValueError("empty GLB")
+    for resource in doc.get("buffers", []) + doc.get("images", []):
+        if "uri" in resource and not resource["uri"].startswith("data:"):
+            raise ValueError("external GLB resource")
+    # Reject cycles and shared children before traversing an untrusted graph.
+    nodes = doc["nodes"]
+    parents: dict[int, int] = {}
+    for i, node in enumerate(nodes):
+        for child in node.get("children", []):
+            if type(child) is not int or not 0 <= child < len(nodes) or child in parents:
+                raise ValueError("invalid GLB child")
+            parents[child] = i
+    remaining = [i for i in range(len(nodes)) if i not in parents]
+    visited = 0
+    while remaining:
+        visited += 1
+        remaining.extend(nodes[remaining.pop()].get("children", []))
+    if visited != len(nodes):
+        raise ValueError("cyclic GLB graph")
+    return doc
+
+
+def surface(mesh: trimesh.Trimesh) -> Geometry:
+    visual: Any = mesh.visual
+    texture = None
+    if visual.kind == "texture":
+        material = visual.material
+        image = getattr(material, "baseColorTexture", None)
+        if image is None:
+            image = getattr(material, "image", None)
+        color = np.asarray(material.main_color)[:3] / 255
+        if image is not None and visual.uv is not None:
+            texture = np.asarray(image.convert("RGB"))
+            if getattr(material, "baseColorFactor", None) is not None:
+                texture = np.rint(texture * color).astype("uint8")
+            u, v = visual.uv.T
+            attrs = np.column_stack((u, 1 - v, np.zeros_like(u)))
+        else:
+            attrs = np.broadcast_to(color, mesh.vertices.shape)
+    else:
+        attrs = visual.vertex_colors[:, :3] / 255
+    vertices = np.column_stack((mesh.vertices, attrs))
+    if not len(mesh.faces) or not np.isfinite(vertices).all() or not mesh.area > 0:
+        raise ValueError("empty or nonfinite geometry")
+    return Geometry(vertices, mesh.faces, texture)
+
+
+def objects(doc: Row, meshes: dict[str, trimesh.Trimesh]) -> list[Row]:
+    nodes = doc["nodes"]
+    names = [n.get("name") for n in nodes if "mesh" in n]
+    if (
+        not all(isinstance(n, str) and n.strip() for n in names)
+        or len(names) != len(set(names))
+        or set(names) != meshes.keys()
+    ):
+        raise ValueError("expected one mesh per unique named node")
+    colliders: set[str] = set()
+    rows = []
+    for node in nodes:
+        if "mesh" not in node:
+            continue
+        extra = node.get("extras", {})
+        if "collision" not in extra:
+            continue
+        name = node["name"]
+        mass, movable = extra.get("massKg"), extra.get("movable")
+        if (
+            type(movable) is not bool
+            or type(mass) not in (int, float)
+            or not math.isfinite(mass)
+            or mass < 0
+            or (movable and not mass)
+            or extra.get("massSource") not in ("estimated", "measured")
+            or not all(
+                isinstance(extra.get(k), str) and extra[k].strip() for k in ("class", "material")
+            )
+        ):
+            raise ValueError(f"invalid object metadata for {name}")
+        collision = extra["collision"]
+        if collision == "static":
+            if movable:
+                raise ValueError("movable object needs convex collision children")
+        else:
+            children = {nodes[i].get("name") for i in node.get("children", [])}
+            if not isinstance(collision, list) or not collision:
+                raise ValueError("missing collision children")
+            for key in collision:
+                if (
+                    key not in children
+                    or key not in meshes
+                    or key in colliders
+                    or not meshes[key].is_convex
+                ):
+                    raise ValueError("expected unique convex collision child")
+                colliders.add(key)
+        rows.append(
+            {
+                "name": name,
+                **{
+                    k: extra[k]
+                    for k in ("class", "material", "massSource", "massKg", "movable", "collision")
+                },
+            }
+        )
+    shell = [r for r in rows if r["class"] == "shell"]
+    if len(shell) != 1 or shell[0]["movable"]:
+        raise ValueError("expected one static shell")
+    if {r["name"] for r in rows} != meshes.keys() - colliders:
+        raise ValueError("missing object extras or collider also marked as object")
+    return rows
+
+
+@dataclass
+class Model:
+    meshes: dict[str, trimesh.Trimesh]
+    rows: list[Row]
+
+    def encode(self) -> bytes:
+        """Build named GLB nodes from world-space meshes and per-object metadata."""
+        scene = trimesh.Scene()
+        used: set[str] = set()
+
+        def add(name: str, parent: str | None, extras: Row | None) -> None:
+            if name in used or name not in self.meshes:
+                raise ValueError("duplicate or missing object mesh")
+            used.add(name)
+            scene.add_geometry(
+                self.meshes[name], node_name=name, parent_node_name=parent, metadata=extras
+            )
+
+        for row in self.rows:
+            extra = {"massSource": "estimated", **row}
+            name = extra.pop("name")
+            add(name, None, extra)
+            if isinstance(extra.get("collision"), list):
+                for child in extra["collision"]:
+                    add(child, name, None)
+        if used != self.meshes.keys():
+            raise ValueError("unassigned mesh")
+        data = bytes(scene.export(file_type="glb"))  # type: ignore[no-untyped-call]
+        objects(header(data), self.meshes)
+        return data
+
+    def geometry(self) -> list[Geometry]:
+        return [surface(self.meshes[row["name"]]) for row in self.rows]
+
+
+def load_glb(data: bytes, *, final: bool = False) -> Model:
+    doc = header(data)
+    scene = trimesh.load_scene(io.BytesIO(data), file_type="glb", process=False)
+    meshes = {}
+    for mesh in scene.dump():
+        if not isinstance(mesh, trimesh.Trimesh):
+            raise TypeError("expected triangle mesh")
+        meshes[mesh.metadata["node"]] = mesh
+    if not meshes:
+        raise ValueError("empty GLB")
+    if final or any("collision" in n.get("extras", {}) for n in doc["nodes"]):
+        rows = objects(doc, meshes)
+    else:
+        rows = [{"name": key} for key in meshes]
+    return Model(meshes, rows)
+
+
+def write_room(
+    folder: Path, data: bytes, *, seconds: float, log: list[Row], versions: list[Row]
+) -> None:
+    """Validate the very bytes being published, keeping UVs and transforms intact."""
+    model = load_glb(data, final=True)
+    model.geometry()
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("invalid elapsed time")
+    report = json.dumps(
+        {
+            "simulated": True,
+            "objects": model.rows,
+            "seconds": seconds,
+            "tools": log,
+            "versions": versions,
+            "packages": {key: version(key) for key in ("worldops", "trimesh", "lpips", "torch")},
+        },
+        indent=2,
+        allow_nan=False,
+    )
+    folder.mkdir()
+    (folder / "room.glb").write_bytes(data)
+    (folder / "room.json").write_text(report + "\n")
