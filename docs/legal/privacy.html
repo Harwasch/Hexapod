@@ -35,7 +35,8 @@
 <h2>Optional processing</h2>
 <p id="choices">
   Scanning requires recording consent. Permission for Anthropic is a separate choice. You can
-  withdraw it for future processing.
+  withdraw it for future processing. The optional OpenAI finishing step requires its own permission
+  from the person starting the run.
 </p>
 <p id="modeling">
   The hosted modeling agent can send photos to Anthropic and OpenAI. Anthropic keeps what the agent
@@ -75,17 +76,19 @@
 <p id="erasure">
   After seven days, the next successful cleanup removes your profile, consents, memberships,
   personal places, uploads, sites, models and export files. With managed sign-in it removes your
-  sign-in record, sessions and linked logins, and revokes linked Apple authorization. With Teloverse
-  sign-in, an identifier can remain to prevent an old login from reopening the account. We send
-  email when deletion is requested, cancelled or completed.
+  sign-in record, sessions and linked logins. We ask Apple to revoke linked access when possible. If
+  we lack the information to do that or seven days have passed since the first cleanup failure, we
+  can remove the link and record that revocation was unavailable. With Teloverse sign-in, an
+  identifier can remain to prevent an old login from reopening the account. We send email when
+  deletion is requested, cancelled or completed.
 </p>
 <p id="requests">
-  We remove associated scan requests and reports matched to your verified email. Contact us about
+  We remove personal scan requests and reports matched to your verified email. Contact us about
   other submissions. Reports and scan requests otherwise have no automatic deadline by default.
 </p>
 <p id="remains">
-  Activity records and deletion receipts can remain, including identifiers, dates and counts.
-  Erasure cannot remove another person’s downloads or copies on your devices.
+  Activity records can retain the action and date. Deletion receipts can retain identifiers, dates
+  and counts. Erasure cannot remove another person’s downloads or copies on your devices.
 </p>
 <p id="rotation">
   Database backups can still contain deleted records. The standard rotation keeps 14 daily copies

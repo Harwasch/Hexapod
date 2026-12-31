@@ -51,7 +51,7 @@ and `PRIVACY_VERSION` in the data-rights API. With `ORGANIZATIONS`, `DATA_EXPORT
 and API `LEGAL_LIVE` enabled, signed-in people must agree to each current
 document for which they lack an active decision. Updating both versions asks for
 both again. Agreeing once clears that version until withdrawal or replacement.
-Recording, Anthropic and optional World Labs decisions have separate versions
+Recording, Anthropic, optional OpenAI finishing and World Labs decisions have separate versions
 and remain separate choices. Publishing static files alone collects no consent.
 
 To withdraw the release, disable the API prompt first. Rebuild from clean

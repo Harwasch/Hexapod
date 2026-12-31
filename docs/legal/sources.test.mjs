@@ -18,6 +18,7 @@ test("each paragraph and all its sentences have a source entry", () => {
     const body = html.split("</main>")[0];
     for (const match of body.matchAll(/<p id="([^"]+)">([\s\S]+?)<\/p>/g)) {
       const sentences = match[2]
+        .replace(/<code>[^<]+<\/code>/g, "key")
         .replace(/<[^>]+>/g, "")
         .trim()
         .split(/(?<=[.!?])\s+/);
