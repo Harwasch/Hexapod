@@ -76,3 +76,17 @@ low battery, radio contention, a delayed or frozen speed report and video loss a
 
 Leave the key absent on an exceedance or missing evidence. Replace unsupported assumptions with
 reviewed measured bounds and repeat the tests before considering real direction changes.
+
+## Required evidence for `outline`
+
+[DJI specifies](https://www.dji.com/neo-2/specs) 167 × 171 × 54 mm with propeller guards and
+the digital transceiver. The additional 5 mm on **each face** is assumed. With power isolated,
+measure all six extremes about the tracked body origin, including blade sweep, flex, fitting
+variation and installed accessories. Repeat after reassembly. Include measurement error. Fail
+if any extreme exceeds 90.5 mm sideways, 88.5 mm fore or aft or 32 mm vertically.
+
+In the protected range measure all corners through peak braking, gusts and turns, including
+lag after neutral. Verify heading against independent truth through biased and late reports.
+Simulation assumes 0.15 rad heading error, 0.20 rad extra tilt and a 120 ms yaw-rate filter
+in addition to the stick response. Hardware reserves the entire three-dimensional corner
+radius regardless of heading. Keep this key absent until the installed outline is verified.

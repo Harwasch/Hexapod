@@ -26,7 +26,7 @@ public struct FlightGuardCore: Sendable {
   }
 
   public static let requiredProof: Set<String> = [
-    "transition", "open-air", "gps", "slope", "wires", "sections",
+    "outline", "transition", "open-air", "gps", "slope", "wires", "sections",
     "link", "land", "link-loss", "lens", "sticks", "ring", "files", "track", "room",
   ]
 
@@ -58,6 +58,7 @@ public struct FlightGuardCore: Sendable {
   private var witness = MotionWitness()
   private var needsVisualLock = false
   private var visualSince: Double?
+  private var peakYawRate = 0.0
   private var headingOffset: Double?
   private var reacquiring: Double?
   private var lockStart: Double?
@@ -284,13 +285,12 @@ public struct FlightGuardCore: Sendable {
     let home = launch ?? position
     // The profile may lower this cap. Only simulation may exceed the hardware ceiling.
     let cruise = profile.simulated ? profile.speedCap : min(1.5, profile.speedCap)
-    let extents = profile.halfExtents
-    let radius = hypot(extents.x, extents.z)
-    // Envelope over every yaw during braking. Include tilt in the vertical extent.
     let vertical = body.rotation.rotate(SIMD3(0, 1, 0))
-    let tilt = hypot(vertical.x, vertical.z)
-    let box = SIMD3(radius + extents.y * tilt, extents.y + radius * tilt,
-      radius + extents.y * tilt) + SIMD3(repeating: margin)
+    let tilt = atan2(hypot(vertical.x, vertical.z), vertical.y)
+    let heading = !coarse && headingOffset != nil ? body.rotation.heading : nil
+    let sweptBody = profile.sweptBody(heading: heading, age: age,
+      rate: max(peakYawRate, min(abs(wish.turn), full.turn)), tilt: tilt)
+    let box = sweptBody + SIMD3(repeating: margin)
     let launching = down && command == .takeOff
     if !launching && (wish.phase == .land || wish.phase == .done) { seeking = seeking ?? .explorer }
     let turning = seeking == nil && abs(wish.turn) > 0.1 && wish.phase != .hover
@@ -477,6 +477,7 @@ public struct FlightGuardCore: Sendable {
     let scaled = bodyMotion / SIMD3(full.right, full.up, full.forward)
     let axes = scaled / max(1, scaled.max(), -scaled.min())
     let turn = coarse || seeking != nil || wish.phase == .hover ? 0 : min(1, max(-1, wish.turn / full.turn)) * pose.confidence
+    peakYawRate = max(peakYawRate, abs(turn) * full.turn)
     let pitch = wish.gimbalPitch.map { min(profile.gimbalRange.upperBound, max(profile.gimbalRange.lowerBound, $0)) }
     return Decision(reason: seeking ?? .explorer,
       sticks: Sticks(right: axes.x, up: axes.y, forward: -axes.z, turn: turn),

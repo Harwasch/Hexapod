@@ -48,9 +48,9 @@ public actor Neo2Drone: Drone, MotionRevoking, ProtectedDescent {
     self.ble = ble
     self.udp = udp
     service = Service(identity: identity)
-    // Placeholder geometry and intrinsics for preview only. No measured stick mapping or proof.
+    // Specified outline and placeholder intrinsics for preview only. No measured stick mapping or proof.
     profile = DroneProfile(model: "DJI Neo 2", simulated: false,
-      halfExtents: SIMD3(0.14, 0.06, 0.14),
+      halfExtents: DroneProfile.neo2HalfExtents,
       lens: Lens(fx: 0.55, fy: 0.98, cx: 0.5, cy: 0.5, calibrated: false),
       gimbalRange: (-Double.pi / 6)...0, fullStick: nil, flightSeconds: 0)
   }
@@ -64,7 +64,7 @@ public actor Neo2Drone: Drone, MotionRevoking, ProtectedDescent {
     udp = loopbackUDP
     service = Service(identity: identity)
     profile = DroneProfile(model: "Simulated Neo 2", simulated: true,
-      halfExtents: SIMD3(0.14, 0.06, 0.14),
+      halfExtents: DroneProfile.neo2HalfExtents,
       lens: Lens(fx: 0.55, fy: 0.98, cx: 0.5, cy: 0.5, calibrated: true),
       gimbalRange: (-Double.pi / 6)...0,
       fullStick: StickCalibration(right: 1, up: 0.8, forward: 1, turn: 1, braking: 0.6, takeOffExcursion: 1.2), flightSeconds: 720)

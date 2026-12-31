@@ -115,3 +115,9 @@ import Testing
   #expect(state.estimate(survey: true, trackerStress: true).state == .lost)
   #expect(state.estimate(survey: true, trackerStress: true).body == nil)
 }
+
+@Test func launchHeightUsesInstalledHull() {
+  let h = SimulatedWorld.profile.halfExtents
+  #expect(h.y == 0.032)
+  #expect(SimulatedWorld(home: 1).launch.position.y == h.y)
+}
