@@ -96,13 +96,18 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
   for (int n : counts) supported += n >= 12;
   if (supported < 3 || anchors.size() < 64) return veto(5);
   auto score = [&](double u, double v, int edge = -1) {
-    double sum = 0;
+    double sum = 0, signedSum = 0;
     for (auto &a : anchors) {
       if (edge >= 0 && a.edge != edge) continue;
       double e = sample(base, ref.w, {a.p.x + u, a.p.y + v}) - a.value;
       sum += std::min(1600., e * e);
+      signedSum += std::clamp(e, -40., 40.);
     }
-    return sum / (edge < 0 ? anchors.size() : counts[edge]);
+    // A uniform lamp shift must not give a nearby repeated pattern a
+    // competitive alignment score. Remove only a bounded common offset.
+    double n = edge < 0 ? anchors.size() : counts[edge];
+    double bias = std::clamp(signedSum / n, -10., 10.);
+    return (sum - 2 * bias * signedSum) / n + bias * bias;
   };
   double best = 1e9, u = 0, v = 0;
   double costs[49][49];
@@ -317,6 +322,33 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
   // narrower than the square windows. Require many individually unusual
   // samples so a single hot pixel cannot dominate this statistic.
   if (result.matched) {
+    // An almost periodic rug may move one period while leaving small
+    // residuals. Veto if a displaced interior patch explains the actual
+    // pixels substantially better. Never accept the alternative warp.
+    for (int y = t + 4; y + 16 <= b - 3; y += 12) {
+      for (int x = l + 4; x + 16 <= r - 3; x += 12) {
+        auto energyAt = [&](int offset) {
+          int total = 0;
+          for (int j = 0; j < 16; j += 2) {
+            for (int i = 0; i < 16; i += 2) {
+              int p = (y + j) * k.w + x + i;
+              int delta = live[p] - registered[p + offset];
+              total += delta * delta;
+            }
+          }
+          return total;
+        };
+        int original = energyAt(0);
+        if (original < 64 * 9) continue;
+        for (int stride : {1, k.w})
+          for (int d : {-4, -3, -2, -1, 1, 2, 3, 4})
+            if (energyAt(stride * d) * 3 < original) {
+              result.failure = 10;
+              result.matched = 0;
+              return result;
+            }
+      }
+    }
     for (int axis : {0, 1}) {
       int rows = axis ? w : h, cols = axis ? h : w;
       int sx = axis ? k.w : 1, sy = axis ? 1 : k.w;
