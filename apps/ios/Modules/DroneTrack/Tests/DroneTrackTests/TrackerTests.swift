@@ -72,8 +72,9 @@ import Testing
   var maps = 0
   for i in 0...25 {
     let view = Room.view(Room.pose(Double(i) * 0.03), Double(i) / 12)
-    _ = await tracker.track(view.picture, telemetry: nil)
+    let estimate = await tracker.track(view.picture, telemetry: nil)
     if let map = await tracker.takeDepth() {
+      #expect(map.positionBound == estimate.positionBound(age: 0))
       maps += 1
       #expect(i > 3)
       #expect(map.time == view.picture.time)

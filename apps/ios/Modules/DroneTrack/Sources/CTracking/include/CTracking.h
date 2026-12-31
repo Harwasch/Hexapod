@@ -21,6 +21,8 @@ typedef struct {
   DTVec velocity;
   DTVec offset;
   double altitude, pitch, gimbal, yaw;
+  DTPose hint;
+  int hasHint;
 } DTPrior;
 typedef struct {
   DTPose pose;

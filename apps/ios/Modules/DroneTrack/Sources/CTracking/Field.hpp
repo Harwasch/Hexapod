@@ -1,8 +1,67 @@
 #pragma once
-#include <optional>
 #include "Chain.hpp"
+#include <optional>
 
 namespace vision {
+// On descent a horizontal surface is foreshortened differently in
+// the two views. Resample the spin patch on the live pixel grid using
+// the plane through each landmark. A wrong plane simply fails NCC.
+// No generated point can enter the pose fit.
+inline Patch planePatch(const Reference &ref, V point, Pose pose, const Camera &k, Pixel p) {
+  Patch patch;
+  int squares = 0;
+  for (int j = -3; j <= 3; ++j)
+    for (int i = -3; i <= 3; ++i) {
+      V d = pose.q * k.ray({p.x + 2 * i, p.y + 2 * j});
+      if (d.y < .25)
+        return {};
+      V q = ref.pose.local(pose.p + d * ((point.y - pose.p.y) / d.y));
+      if (q.z < .2)
+        return {};
+      auto pixel = ref.image.k.project(q);
+      if (!ref.image.k.inside(pixel, 1))
+        return {};
+      int v = int(ref.image.sample(pixel.x, pixel.y) + .5);
+      patch.values[j + 3][i + 3] = int16_t(v);
+      patch.sum += v;
+      squares += v * v;
+    }
+  patch.energy = squares - patch.sum * patch.sum / 49.;
+  return patch;
+}
+
+inline Fit returningView(const std::vector<Reference> &spin, const Image &frame, Pose seed,
+                         double &error) {
+  Matches matches;
+  int tried = 0;
+  for (const auto &ref : spin) {
+    if (norm(ref.pose.p - seed.p) > 5 || norm((ref.pose.q.inverse() * seed.q).v) > .45)
+      continue;
+    const size_t stride = (ref.points.size() + 239) / 240;
+    for (size_t i = 0; i < ref.points.size(); i += stride) {
+      auto point = ref.points[i].point;
+      if (point.y - seed.p.y < 1 || point.y - ref.pose.p.y < .6)
+        continue;
+      V q = seed.local(point);
+      if (q.z < .4)
+        continue;
+      Pixel p = frame.k.project(q);
+      if (!frame.k.inside(p, 20))
+        continue;
+      auto patch = planePatch(ref, point, seed, frame.k, p);
+      if (patch.find(frame, p, 10, .80)) {
+        matches.push_back({point, p});
+        error = std::max(error, ref.uncertainty);
+      }
+      if (++tried == 600)
+        break;
+    }
+    if (tried == 600)
+      break;
+  }
+  return consensus(frame.k, matches, seed, false);
+}
+
 // A second timescale for broad views. Absolute registration has stricter
 // requirements than measuring rotation. A distant edge may constrain a
 // turn but can never become a point or establish absolute position.
@@ -61,12 +120,26 @@ struct Field {
       result.angularError =
           std::hypot(1 / k.fx, angles[3 * angles.size() / 4] - angles[angles.size() / 4]);
     }
-    if (result.valid) {
+    // Three-view depth may provide evidence on a different timescale
+    // than adjacent flow. Require coverage across the image before
+    // using this as a fresh observation. Never count depth as a fix.
+    if (result.matches >= 8) {
       // Window positions share a common anchor. Relative scale error
       // and common-frame heading uncertainty remain in the depth error.
       result.relative =
           stereo.measure(current, depth, width, height, scaleNoise, speedNoise, yawNoise);
-      stereo.append(current, 24);
+      if (result.relative > 0 && !result.valid) {
+        unsigned regions = 0;
+        for (auto &point : current.points) {
+          auto p = point.pixel;
+          regions |= 1u << (int(4 * p.x / k.w) + 4 * int(3 * p.y / k.h));
+        }
+        result.valid = __builtin_popcount(regions) >= 5;
+      }
+    }
+    stereo.append(current, 24);
+    if (result.relative > 0 && !result.valid) {
+      result.relative = 0;
     }
     last = std::move(current);
     return result;

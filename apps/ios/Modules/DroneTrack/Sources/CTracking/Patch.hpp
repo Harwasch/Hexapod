@@ -11,6 +11,7 @@ struct Patch {
   alignas(16) int16_t values[7][8] = {};
   int sum = 0;
   double energy = 0;
+  Patch() = default;
   Patch(const Image &image, Pixel p, double scale = 1) {
     if (!image.k.inside(p, int(std::ceil(scale * 6))))
       return;

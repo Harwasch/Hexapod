@@ -39,18 +39,26 @@ public actor DroneTracker: DroneTracking {
 
   public nonisolated let globeTie: GlobeTie?
   private var gps = GPSStream()
+  private let motionNoise: MotionNoise?
+  private var navigation = Navigation()
+  private(set) var evidence = Navigation.Evidence.none
+  var distantBearings: Int { navigation.distant }
+  var fieldBearings: Int { navigation.bearings }
   private let cameraOffset: SIMD3<Double>
 
   /// Vector from airframe centre to optical centre, in metres, in the
   /// tilting camera frame (right, up, back). Zero preserves coincident
   /// centres for unmounted recordings. Use a measured offset for flight.
-  public init(cameraOffset: SIMD3<Double> = .zero, globeTie: GlobeTie? = nil) {
+  public init(
+    cameraOffset: SIMD3<Double> = .zero, globeTie: GlobeTie? = nil, motionNoise: MotionNoise? = nil
+  ) {
+    self.motionNoise = motionNoise
     self.cameraOffset = cameraOffset
     self.globeTie = globeTie
   }
 
   /// Submit each measurement once, in phone monotonic time. A fix needs
-  /// an independently surveyed tie and a concurrent visual lock.
+  /// an independently surveyed tie and an initial visual heading reference.
   public func observeGPS(_ fix: GPSMeasurement) {
     guard engine != nil, lastTime.isFinite, fix.time > lastTime, fix.time - lastTime <= 0.5 else {
       return
@@ -64,6 +72,7 @@ public actor DroneTracker: DroneTracking {
     acquired = false
     lastAccepted = nil
     gps = GPSStream()
+    navigation = Navigation()
     lastTime = -.infinity
     calibrated = profile.lens.calibrated
     guard (cameraOffset * cameraOffset).sum() <= 1, scan.launch.checked != nil,
@@ -88,6 +97,7 @@ public actor DroneTracker: DroneTracking {
   }
 
   public func track(_ frame: CameraFrame, telemetry: Telemetry?) -> PoseEstimate {
+    evidence = .none
     let t = frame.time
     if let depth = pending, !(0...0.25).contains(t - depth.time) { pending = nil }
     let failure = PoseEstimate(time: t.isFinite ? t : 0, state: acquired ? .lost : .searching)
@@ -96,15 +106,70 @@ public actor DroneTracker: DroneTracking {
       let lens = frame.lens.checked(frame.width, frame.height, count: frame.luma.count)
     else {
       pending = nil
+      navigation = Navigation()
       dt_reset(engine.handle)
       return failure
     }
+    let fixTime = gps.pending?.time
     let gpsFix = gps.take(at: t, tie: globeTie)
     lastTime = t
+    var calibratedNoise: MotionNoise?
+    if let noise = motionNoise, globeTie != nil, calibrated, frame.lens.calibrated,
+      let pitch = telemetry?.gimbalPitch, gimbalRange.contains(pitch),
+      navigation.advance(telemetry, at: t, launch: launchHeight, noise: noise)
+    {
+      calibratedNoise = noise
+    } else {
+      navigation = Navigation()
+    }
+    var estimate = visual(
+      frame, telemetry: telemetry, engine: engine, lens: lens, gpsFix: gpsFix, failure: failure)
+    if let noise = calibratedNoise {
+      let anchored = dt_stats(engine.handle).anchored != 0
+      let seen =
+        estimate.usableLock
+        && navigation.observe(estimate, launch: launchHeight, fixed: anchored, noise: noise)
+      if let gpsFix, let fixTime { navigation.fix(gpsFix, time: fixTime, noise: noise) }
+      if !seen, let camera = navigation.camera(offset: cameraOffset), let pose = camera.checked {
+        pending = nil
+        var map = [Float](repeating: 0, count: 64 * 36)
+        let field = dt_field(
+          engine.handle, lens, frame.luma, t, pose, noise.scale, noise.speed, noise.yawWalk, &map,
+          64, 36)
+        guard field.valid >= 0, let coarse = navigation.coast(field, noise: noise) else {
+          return failure
+        }
+        estimate = coarse
+        if field.valid > 0, field.relative > 0, coarse.usableLock {
+          pending = DepthView(
+            time: t, width: 64, height: 36, metres: map, lens: frame.lens,
+            camera: camera, relativeError: field.relative)
+          pending?.texture = min(1, Double(field.matches) / 168)
+        }
+      }
+    }
+    if estimate.usableLock {
+      evidence = estimate.source == .camera ? .camera : navigation.evidence
+    }
+    if pending?.time == t {
+      pending?.positionBound = estimate.positionBound(age: max(0, t - estimate.time))
+    }
+    return estimate
+  }
+
+  private func visual(
+    _ frame: CameraFrame, telemetry: Telemetry?, engine: Engine, lens: DTLens,
+    gpsFix: SpinPosition?, failure: PoseEstimate
+  ) -> PoseEstimate {
+    let t = frame.time
     var prior = DTPrior(
       velocity: DTVec(x: .nan, y: .nan, z: .nan),
       offset: DTVec(x: cameraOffset.x, y: cameraOffset.y, z: cameraOffset.z), altitude: .nan,
-      pitch: .nan, gimbal: .nan, yaw: .nan)
+      pitch: .nan, gimbal: .nan, yaw: .nan, hint: DTPose(), hasHint: 0)
+    if let hint = navigation.camera(offset: cameraOffset)?.checked {
+      prior.hint = hint
+      prior.hasHint = 1
+    }
     if let info = telemetry, abs(info.receivedAt - t) <= 0.15 {
       if let v = info.velocity, (v * v).sum() <= 9 {
         prior.velocity = DTVec(x: v.x, y: v.y, z: v.z)
@@ -136,6 +201,7 @@ public actor DroneTracker: DroneTracking {
       let reachable = 2 * (t - old.time) + min(0.15, fit.error + old.error) + 0.05
       if (delta * delta).sum() > reachable * reachable {
         pending = nil
+        navigation = Navigation()
         dt_reset(engine.handle)
         return failure
       }
@@ -155,6 +221,34 @@ public actor DroneTracker: DroneTracking {
       result.body = body
       result.camera = camera
       result.error = sqrt(fit.error * fit.error + (d * d).sum())
+    }
+    // Arrival time is known, exposure time is not. Propagate a bounded
+    // ±80 ms residual delay as a uniform random variable. Neighbouring
+    // features share this error even when reprojection RMS is tiny.
+    if let velocity {
+      let speed = sqrt((velocity * velocity).sum())
+      result.error = hypot(result.error, speed * 0.08 / sqrt(3))
+      result.velocityError = 0.05
+      if let info = telemetry, let v = info.velocity,
+        (0...0.15).contains(t - info.receivedAt), (v * v).sum() <= 9
+      {
+        let q = body.rotation
+        let u = SIMD3(q.x, q.y, q.z)
+        func cross(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> SIMD3<Double> {
+          SIMD3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+        }
+        let measured = v + cross(u, v * q.w + cross(u, v)) * 2
+        let delta = measured - velocity
+        let residual = sqrt((delta * delta).sum())
+        if residual < 0.5 {
+          let sigma = motionNoise?.speed ?? 0.08
+          let gain = 0.01 / (0.01 + sigma * sigma)
+          result.velocity = velocity + delta * gain
+          result.velocityError = hypot(max(0.05, sigma), residual * (1 - gain))
+        } else {
+          result.velocityError = residual
+        }
+      }
     }
     if !result.usableLock {
       pending = nil

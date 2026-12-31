@@ -177,7 +177,8 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
       flow = {};
   }
   auto lock = [&](Pose seed, int radius) -> Fit {
-    auto fixed = anchor(s, frame, seed, error, radius);
+    auto fixed =
+        radius ? anchor(s, frame, seed, error, radius) : returningView(s.spin, frame, seed, error);
     if (fixed.cells < 5 || fixed.count() < 24 || incompatible(fixed.pose, seed) ||
         !agrees(fixed.pose))
       return {};
@@ -219,6 +220,16 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
       return fixed;
   }
   if (guess.valid && s.chain.connected) {
+    // The coarse pose can supply a search centre, never a correspondence.
+    // Keep all the regular PnP, spread and motion-consistency gates.
+    if (s.guide.previous.hasHint && s.guide.age > 1 && !s.last) {
+      Pose seed(s.guide.previous.hint);
+      if ((seed.q * V{0, 0, 1}).y > .35 && agrees(seed)) {
+        auto fixed = lock(seed, 0);
+        if (fixed.count())
+          return fixed;
+      }
+    }
     // On a tight turn the delayed yaw can miss even the wider patch
     // search. A descriptor resection to the nearest known spin key
     // can close the loop from outside the optical flow capture radius.

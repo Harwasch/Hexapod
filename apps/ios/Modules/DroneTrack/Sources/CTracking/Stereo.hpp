@@ -102,10 +102,38 @@ inline bool surrounded(const Image &image, Pixel p) {
   return true;
 }
 
+// A patch straddling a tree and sky can move exactly with the tree.
+// In a wide view check an extended collar for flat gaps. Near the
+// horizon also reject thin slivers by requiring signal inside the
+// match, away from the edge that drove correlation.
+inline bool interior(const Image &image, Pixel p, V direction) {
+  const bool grazing = direction.y < 0.30 * norm(direction);
+  const int radius = grazing ? 12 : 4;
+  if (!image.k.inside(p, radius + 3))
+    return false;
+  const int w = image.k.w;
+  auto center = image.pixels.data() + int(p.y + .5) * w + int(p.x + .5);
+  for (int j = -radius; j <= radius; j += 4)
+    for (int i = -radius; i <= radius; i += 4) {
+      int low = 255, high = 0;
+      auto a = center + j * w + i;
+      for (int v = -2; v <= 2; ++v)
+        for (int u = -2; u <= 2; ++u) {
+          int x = a[v * w + u];
+          low = std::min(low, x);
+          high = std::max(high, x);
+        }
+      if (high - low < 13)
+        return false;
+    }
+  return true;
+}
+
 struct Window {
   std::deque<Observation> history;
   int nextPhase = 0;
   double lastDepth = -1e10;
+  unsigned attempts = 0;
   void append(const Observation &view, size_t capacity = 12) {
     if (!history.empty() && view.time - history.back().time < 0.12)
       return;
@@ -187,11 +215,16 @@ struct Window {
     // Pick two independent baselines with overlapping fields of view.
     if (now.time - lastDepth < 0.30 - 1e-9)
       return 0;
+    // Alternate working distances. A long baseline is useful for
+    // distant ground, but the same motion can double the apparent
+    // scale of a nearby wall and destroy patch correspondence.
+    const bool field = speedNoise > 0;
+    double limit = field ? (++attempts % 3 == 0 ? 0.64 : 2.1) : 1.8;
     const Observation *far = nullptr, *near = nullptr;
     double baseline = 0, mid = 0;
     for (auto &ref : history) {
       double d = norm(ref.pose.p - now.pose.p);
-      if (d > 0.10 && d < (history.size() > 12 ? 2.1 : 1.8) && d > baseline &&
+      if (d > 0.10 && d < limit && d > baseline &&
           norm((ref.pose.q.inverse() * now.pose.q).v) < 0.21) {
         baseline = d;
         far = &ref;
@@ -249,6 +282,8 @@ struct Window {
           double var = common * common + translation * translation +
                        (1 + anglePixels * anglePixels) * sa * sa +
                        0.25 * (v - u) * (v - u) / (u * u);
+          if (field && (var > 0.04 || !interior(now.image, p, now.pose.q * r)))
+            continue;
           variance += var;
           out[y * width + x] = float(z);
           if (count % 2 == 0)
