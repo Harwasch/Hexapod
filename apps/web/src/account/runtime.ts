@@ -1,3 +1,4 @@
+import { clearTrip, resumeTrip } from "./returnTrip";
 import { privacy } from "./privacy";
 import { plan } from "./plan";
 import { hosted, security } from "./hosted";
@@ -37,6 +38,7 @@ export function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 export function discard() {
+  if (enabled().organizations) clearTrip();
   receipt = null;
   listeners.forEach((f) => f());
 }
@@ -47,6 +49,12 @@ function capture() {
     receipt = { ...next, id: ++sequence };
     listeners.forEach((f) => f());
   }
+}
+if (enabled().organizations) {
+  resumeTrip(current, (token) => {
+    receipt = { kind: "invite", token, id: ++sequence };
+    listeners.forEach((f) => f());
+  });
 }
 capture();
 window.addEventListener("hashchange", capture, { capture: true });

@@ -1,3 +1,4 @@
+import { googleTrip } from "../account/returnTrip";
 import type { Schema } from "../account/access";
 /** Customer sign-in with Neon Auth (email code). Loaded only when someone signs in.
  *
@@ -371,6 +372,7 @@ export async function signInGoogle(): Promise<void> {
     callback.hash = "";
     callback.searchParams.set(BRIDGE_RETURN, "1");
   }
+  const save = import.meta.env.VITE_ORGANIZATIONS === "true" ? googleTrip(callback) : undefined;
   const data = (await post("/sign-in/social", {
     provider: "google",
     callbackURL: callback.href,
@@ -378,6 +380,7 @@ export async function signInGoogle(): Promise<void> {
     disableRedirect: true,
   })) as { url?: string } | null;
   if (!data?.url) throw Error("Google sign-in unavailable");
+  save?.();
   location.assign(data.url);
 }
 
