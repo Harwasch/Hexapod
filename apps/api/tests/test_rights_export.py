@@ -227,6 +227,10 @@ with Session(create_engine(os.environ["TEST_DATABASE_URL"])) as db:
     assert killed.returncode == 71
     db.expire_all()
     assert job.state == "Preparing" and not job.parts
+    assert job.lease_until and job.lease_until > utcnow()
+    assert not data_export.work(db, settings, [storage])
+    job.lease_until = utcnow() - timedelta(seconds=1)
+    db.commit()
     assert data_export.work(db, settings, [storage])
     assert not storage._client.list_multipart_uploads(Bucket=storage.bucket).get("Uploads")
     assert not storage.head_object(prefix + "partial")
@@ -248,12 +252,12 @@ def test_export_rechecks_authority(
     assert not data_export.work(db, settings, [storage])
     settings.data_export = True
     account = db.get_one(Account, org)
-    account.suspended_at = utcnow()
+    account.kind = "team"
     db.commit()
     assert data_export.work(db, settings, [storage])
     assert db.scalars(select(DataExport)).one().state == "Failed"
     assert not storage.list_objects("exports/").objects
-    account.suspended_at = None
+    account.kind = "personal"
     db.commit()
     assert api.post(P, headers=h, json={"type": "export"}).is_success
     assert data_export.work(db, settings, [storage])

@@ -1,10 +1,11 @@
 """Personal choices and the selected organization's retention and support settings."""
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Response
+from fastapi import APIRouter, Body, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import Field, StrictBool
 from sqlalchemy import select
@@ -12,12 +13,12 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep, Storage
 from app.api.gate import lock_member
-from app.api.v1.account import SignedIn, own_place, require_fresh_sign_in
+from app.api.v1.account import SignedIn, delete_me, own_place
 from app.models.account import FOUNDER_ACCOUNT_ID, AccessLog, Account, Person, SupportGrant
 from app.models.base import utcnow
 from app.models.privacy import AccountErasure
 from app.models.scene import Scene
-from app.schemas.organizations import Email, Model
+from app.schemas.organizations import DecisionsRequired, DeletePerson, Email, Model
 from app.services import account_deletion, audit, consents, data_export, place_retention
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError
 
@@ -36,7 +37,7 @@ class Agreement(Model):
 
 
 class Choice(Model):
-    type: Literal["recording", "provider", "drawProvider"]
+    type: Literal["recording", "provider", "openai", "drawProvider"]
     enabled: StrictBool
     surface: Surface = "web"
 
@@ -56,7 +57,7 @@ class Export(Model):
     type: Literal["export"]
 
 
-class DeleteAccount(Model):
+class DeleteAccount(DeletePerson):
     type: Literal["delete"]
 
 
@@ -105,6 +106,7 @@ class PrivacySupport(Model):
     places: list[PrivacyPlace]
     grants: list[PrivacyGrant]
     visits: list[SupportVisit]
+    next_visit: str | None = None
 
 
 class DeletionImpact(Model):
@@ -122,6 +124,7 @@ class PrivacyRead(Model):
     recording: bool
     retention: Literal[30, 90, 365] | None
     provider: ProviderChoice | None = None
+    openai: ProviderChoice | None = None
     draw_provider: ProviderChoice | None = None
     support: PrivacySupport | None = None
     deletion: DeletionImpact | None = None
@@ -172,7 +175,7 @@ def places(db: Session, org: Account) -> dict[UUID, str]:
     )
 
 
-def support(db: Session, org: Account) -> dict[str, Any]:
+def support(db: Session, org: Account, before: int | None) -> dict[str, Any]:
     names = places(db, org)
     grants = db.scalars(
         select(SupportGrant).where(
@@ -181,9 +184,10 @@ def support(db: Session, org: Account) -> dict[str, Any]:
             SupportGrant.expires_at > utcnow(),
         )
     )
-    visits = db.scalars(
-        select(AccessLog).where(AccessLog.owner_id == org.id).order_by(AccessLog.at.desc())
-    )
+    history = select(AccessLog).where(AccessLog.owner_id == org.id)
+    if before is not None:
+        history = history.where(AccessLog.id < before)
+    visits = db.scalars(history.order_by(AccessLog.id.desc()).limit(51)).all()
     return {
         "places": [{"id": key, "name": name} for key, name in names.items()],
         "grants": [
@@ -192,13 +196,19 @@ def support(db: Session, org: Account) -> dict[str, Any]:
         ],
         "visits": [
             {"id": str(v.id), "name": names.get(v.scene_id, "Deleted place"), "at": v.at}
-            for v in visits
+            for v in visits[:50]
         ],
+        **({"nextVisit": str(visits[49].id)} if len(visits) > 50 else {}),
     }
 
 
 @router.get("", response_model=PrivacyRead, response_model_exclude_unset=True)
-def privacy(db: DbSession, settings: SettingsDep, caller: SignedIn) -> dict[str, Any]:
+def privacy(
+    db: DbSession,
+    settings: SettingsDep,
+    caller: SignedIn,
+    before_visit: Annotated[int | None, Query(alias="beforeVisit", ge=1, le=2**63 - 1)] = None,
+) -> dict[str, Any]:
     org = db.get_one(Account, caller.owner_id)
     person = caller.person_id
     result: dict[str, Any] = {
@@ -218,6 +228,11 @@ def privacy(db: DbSession, settings: SettingsDep, caller: SignedIn) -> dict[str,
                 consents.current(db, person, consents.PROVIDER, settings.provider_version)
             ),
         }
+    if settings.openai_version:
+        result["openai"] = {
+            "name": consents.OPENAI,
+            "enabled": bool(consents.current(db, person, consents.OPENAI, settings.openai_version)),
+        }
     if org.id == FOUNDER_ACCOUNT_ID and settings.draw_provider_version:
         result["drawProvider"] = {
             "name": consents.DRAW_PROVIDER,
@@ -226,27 +241,35 @@ def privacy(db: DbSession, settings: SettingsDep, caller: SignedIn) -> dict[str,
             ),
         }
     if caller.role in ("owner", "admin"):
-        result["support"] = support(db, org)
+        result["support"] = support(db, org, before_visit)
     return result
 
 
-@router.post("", status_code=204)
+@router.post(
+    "", status_code=204, response_model=None, responses={409: {"model": DecisionsRequired}}
+)
 def change(
+    request: Request,
     value: Annotated[
         Choice | Retention | Support | Revoke | DeleteAccount | Export, Body(discriminator="type")
     ],
     db: DbSession,
     settings: SettingsDep,
     caller: SignedIn,
-) -> None:
+) -> Response | None:
     assert caller.person_id
     if isinstance(value, DeleteAccount):
-        require_fresh_sign_in(caller)
-        account_deletion.schedule(db, settings, caller.person_id, caller.subject, caller.email)
-        db.commit()
-        return
-    org = lock_member(db, caller)
+        # Use the same locked membership decisions, notification and freshness checks as /me.
+        home = db.get_one(Person, caller.person_id).legacy_account_id
+        if not home:
+            raise ConflictError("Personal account unavailable.")
+        response = delete_me(db, replace(caller, owner_id=home), request, settings, value)
+        return response if isinstance(response, Response) else Response(status_code=204)
+    leaving = isinstance(value, Export) or (isinstance(value, Choice) and not value.enabled)
+    org = lock_member(db, caller, leaving=leaving)
     person = locked_person(db, caller.person_id)
+    if not leaving and consents.pending(db, settings, person.id):
+        raise ForbiddenError("Agreement required.")
     if isinstance(value, Export):
         data_export.request(db, person)
     elif isinstance(value, Choice):
@@ -255,6 +278,7 @@ def change(
         name, version = {
             "recording": (consents.RECORDING, settings.recording_version),
             "provider": (consents.PROVIDER, settings.provider_version),
+            "openai": (consents.OPENAI, settings.openai_version),
             "drawProvider": (consents.DRAW_PROVIDER, settings.draw_provider_version),
         }[value.type]
         consents.decide(db, org.id, person.id, name, version, value.surface, value.enabled)
@@ -290,6 +314,7 @@ def change(
             row.revoked_at = now
             audit.record(db, org.id, "support.revoked", row.id)
     db.commit()
+    return None
 
 
 class RecordAction(Model):
@@ -345,3 +370,41 @@ def download(part: UUID, caller: SignedIn, db: DbSession, storage: Storage) -> S
             "Cache-Control": "private, no-store",
         },
     )
+
+
+def recovery(request: Request) -> Response:
+    """After rollback only a verified customer with an open ticket reaches this handler."""
+    from fastapi.responses import JSONResponse
+    from fastapi.security.utils import get_authorization_scheme_param
+
+    from app.api.gate import LazyDb, identify
+    from app.services import customer_auth
+    from app.services.errors import UnauthorizedError
+
+    scheme, bearer = get_authorization_scheme_param(request.headers.get("authorization"))
+    if scheme.lower() != "bearer" or not customer_auth.looks_like_jwt(bearer):
+        raise NotFoundError("deletion", "")
+    settings = request.app.state.settings
+    session = LazyDb(request)
+    try:
+        try:
+            caller = identify(request, settings, session)
+        except UnauthorizedError:
+            raise NotFoundError("deletion", "") from None
+        if caller.kind != "customer" or not caller.person_id:
+            raise NotFoundError("deletion", "")
+        request.state.caller = caller
+        db = session()
+        audit.context(db, request)
+        if request.method == "POST":
+            cancel(db, caller)
+            return Response(status_code=204, headers={"Cache-Control": "no-store"})
+        row = pending(db, settings, caller)
+        if "deletionAt" not in row:
+            raise NotFoundError("deletion", "")
+        return JSONResponse(
+            {"terms": [], "deletionAt": row["deletionAt"].isoformat()},
+            headers={"Cache-Control": "no-store"},
+        )
+    finally:
+        session.close()

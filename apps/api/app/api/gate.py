@@ -596,34 +596,38 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
         return _link_caller(session(), supplied)
     if customer_auth.enabled(settings) and customer_auth.looks_like_jwt(supplied):
         claims = customer_auth.claims_of(supplied, settings)
+        # A switch rollback cannot reopen a home during its cancellation window.
+        db = session()
+        selected = request.headers.getlist("x-organization")
+        from app.models.privacy import AccountErasure, ExpiredPrincipal
+
+        principal = identity.principal_id(str(claims["iss"]), str(claims["sub"]))
+        if db.get(ExpiredPrincipal, principal):
+            raise UnauthorizedError("Sign in again.")
+        pending = db.scalar(
+            select(AccountErasure).join(Person).where(Person.principal_id == principal)
+        )
+        if pending:
+            if (request.method, request.url.path) not in {
+                ("GET", V1 + "/privacy/pending"),
+                ("POST", V1 + "/privacy/cancel"),
+            }:
+                raise UnauthorizedError("Deletion pending.")
+            if len(selected) > 1 or (selected and _uuid(selected[0]) != pending.account_id):
+                raise NotFoundError("organization", "")
+            return Caller("customer", pending.account_id, person_id=pending.person_id, role="owner")
+        if not settings.rights and request.url.path in (
+            V1 + "/privacy/pending",
+            V1 + "/privacy/cancel",
+        ):
+            raise NotFoundError("deletion", "")
         if settings.organizations:
             db = session()
             audit.context(db, request)
             # Identity is verified before resolving the selected membership.
             request.state.customer_sign_in = True
-            selected = request.headers.getlist("x-organization")
             if len(selected) > 1:
                 raise NotFoundError("organization", "")
-            if settings.rights:
-                from app.models.privacy import AccountErasure, ExpiredPrincipal
-
-                principal = identity.principal_id(str(claims["iss"]), str(claims["sub"]))
-                if db.get(ExpiredPrincipal, principal):
-                    raise UnauthorizedError("Sign in again.")
-                pending = db.scalar(
-                    select(AccountErasure).join(Person).where(Person.principal_id == principal)
-                )
-                if pending:
-                    if (request.method, request.url.path) not in {
-                        ("GET", V1 + "/privacy/pending"),
-                        ("POST", V1 + "/privacy/cancel"),
-                    }:
-                        raise UnauthorizedError("Deletion pending.")
-                    if selected and _uuid(selected[0]) != pending.account_id:
-                        raise NotFoundError("organization", "")
-                    return Caller(
-                        "customer", pending.account_id, person_id=pending.person_id, role="owner"
-                    )
             person, org, role, email = organizations.resolve(
                 db,
                 settings,
@@ -979,6 +983,10 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
                     ("GET", V1 + "/privacy/pending"),
                     ("POST", V1 + "/privacy/cancel"),
                     ("POST", V1 + "/privacy/agree"),
+                    ("GET", V1 + "/privacy"),
+                    ("POST", V1 + "/privacy"),
+                    ("GET", V1 + "/privacy/export/{part}"),
+                    ("DELETE", V1 + "/me"),
                     ("GET", V1 + "/me"),
                     ("POST", V1 + "/me/age"),
                 }

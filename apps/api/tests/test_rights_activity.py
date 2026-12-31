@@ -62,10 +62,10 @@ def test_lifecycle_activity(
         assert rights.post(P, headers=h, json={"type": "recording", "enabled": enabled}).is_success
     assert rights.post(P, headers=h, json={"type": "export"}).is_success
     account = db.get_one(Account, org)
-    account.suspended_at = utcnow()
+    account.kind = "team"
     db.commit()
     assert data_export.work(db, settings, [storage])
-    account.suspended_at = None
+    account.kind = "personal"
     db.commit()
     assert rights.post(P, headers=h, json={"type": "delete"}).is_success
     assert rights.post(P + "/cancel", headers=h, json={}).is_success

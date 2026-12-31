@@ -17,7 +17,14 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models import Capture, Job, ScanRequest, Site
-from app.models.account import FOUNDER_ACCOUNT_ID, Account, AuditEvent, Membership, Person
+from app.models.account import (
+    FOUNDER_ACCOUNT_ID,
+    Account,
+    AuditEvent,
+    DeletionReceipt,
+    Membership,
+    Person,
+)
 from app.models.base import utcnow
 from app.models.draw import DrawView
 from app.models.privacy import Consent, DataExport
@@ -158,7 +165,7 @@ def home(db: Session, person: Person) -> Account:
             Account.kind == "personal",
             Account.id != FOUNDER_ACCOUNT_ID,
             Account.deleted_at.is_(None),
-            Account.suspended_at.is_(None),
+            Account.id == person.legacy_account_id,
             Membership.person_id == person.id,
             Membership.role == "owner",
         )
@@ -171,9 +178,13 @@ def home(db: Session, person: Person) -> Account:
 def request(db: Session, person: Person) -> None:
     org = home(db, person)
     previous = db.scalar(
-        select(DataExport).where(DataExport.person_id == person.id).with_for_update()
+        select(DataExport)
+        .where(DataExport.person_id == person.id)
+        .execution_options(populate_existing=True)
     )
     if previous:
+        if previous.lease_until and previous.lease_until > utcnow():
+            return
         if previous.account_id == org.id and (
             previous.state == "Preparing"
             or (
@@ -181,6 +192,9 @@ def request(db: Session, person: Person) -> None:
             )
         ):
             return
+        if not claim_writer(db, previous.id):
+            return
+        previous.lease_until = None
         previous.account_id = org.id
         previous.state = "Preparing"
         previous.parts = []
@@ -242,6 +256,29 @@ def omissions(db: Session, org: UUID) -> dict[str, Any]:
                 result[label] += 1
                 dates.add((when + place_retention.RETENTION).isoformat())
     result["restoreUntil"] = sorted(dates)
+    # All split parts carry the same omission summary, including the first.
+    shared = 0
+    for sid in db.scalars(
+        select(Scene.id).where(Scene.owner_id == org, Scene.deleted_at.is_(None))
+    ):
+        if not scene_history.hidden_publishers(db, sid):
+            continue
+        candidates = (
+            select(Revision.element_id)
+            .join(
+                ScenePreview,
+                (ScenePreview.scene_id == sid) & (ScenePreview.version == Revision.version),
+            )
+            .where(Revision.scene_id == sid, scene_history.visible_revision(db, sid))
+        )
+        shared += sum(
+            1
+            for ref in db.scalars(candidates.execution_options(yield_per=128))
+            if ref and not scene_history.publisher(ref)
+        )
+    if shared:
+        result["sharedModels"] = shared
+        result["reason"] = "Shared models may include omitted scans."
     return result
 
 
@@ -441,8 +478,19 @@ def build(
             for c in db.scalars(choices.execution_options(yield_per=128))
         ),
     )
+    hidden_target = or_(
+        AuditEvent.target_id.in_(select(Scene.id).where(Scene.deleted_at.is_not(None))),
+        AuditEvent.target_id.in_(
+            select(SceneScan.id)
+            .join(Scene)
+            .where(or_(SceneScan.deleted_at.is_not(None), Scene.deleted_at.is_not(None)))
+        ),
+        AuditEvent.target_id.in_(
+            select(DeletionReceipt.subject_id).where(DeletionReceipt.subject.in_(("place", "scan")))
+        ),
+    )
     events = (
-        select(AuditEvent)
+        select(AuditEvent, hidden_target)
         .where(AuditEvent.actor_id == person.id, AuditEvent.actor_kind == "person")
         .order_by(AuditEvent.id)
     )
@@ -450,14 +498,13 @@ def build(
         "activity.json",
         array(
             {
-                "at": e.at,
+                **({"at": e.at.date()} if hidden else {"at": e.at, "target": e.target_id}),
                 "action": e.action,
-                "target": e.target_id,
                 "organization": e.account_id,
                 "ip": e.ip,
                 "userAgent": e.user_agent,
             }
-            for e in db.scalars(events.execution_options(yield_per=128))
+            for e, hidden in db.execute(events.execution_options(yield_per=128))
         ),
     )
     for request_row in db.scalars(
@@ -570,16 +617,30 @@ def build(
         copy_tree(writer, stores[-1], f"sites/{site.id}/")
 
 
+def claim_writer(db: Session, job_id: UUID) -> bool:
+    # A live writer can exceed its lease. The connection releases this fence on death.
+    return bool(
+        db.scalar(
+            select(
+                func.pg_try_advisory_xact_lock(func.hashtextextended("export:" + str(job_id), 0))
+            )
+        )
+    )
+
+
 def work(
     db: Session, settings: Settings, stores: Sequence[ObjectStorage], *, part_size: int = PART
 ) -> bool:
-    """A row lock is the claim. A dead worker leaves Preparing and no downloadable part."""
+    """Commit a short claim, then stream without holding row locks. Retry expired leases."""
     if not settings.rights or not stores:
         return False
     db.info.setdefault("audit", {"actor_kind": "system"})
     job = db.scalar(
         select(DataExport)
-        .where(or_(DataExport.state == "Preparing", DataExport.expires_at <= utcnow()))
+        .where(
+            or_(DataExport.state == "Preparing", DataExport.expires_at <= utcnow()),
+            or_(DataExport.lease_until.is_(None), DataExport.lease_until <= utcnow()),
+        )
         .order_by(DataExport.created_at)
         .limit(1)
         .with_for_update(skip_locked=True)
@@ -587,8 +648,22 @@ def work(
     )
     if not job:
         return False
+    job_id = job.id
+    if not claim_writer(db, job_id):
+        db.rollback()
+        return False
+    lease = utcnow() + timedelta(minutes=15)
+    job.lease_until = lease
+    db.commit()
+    if not claim_writer(db, job_id):
+        db.rollback()
+        return False
+    claimed = db.get(DataExport, job_id, populate_existing=True)
+    if not claimed or claimed.lease_until != lease:
+        db.rollback()
+        return False
     private = stores[0]
-    root = prefix(job)
+    root = prefix(claimed)
     if full_delete._sweep(private, set(), {root}, multipart=True)[1]:
         raise ConflictError("Export cleanup incomplete.")
     if job.expires_at:
@@ -617,6 +692,7 @@ def work(
         job.parts = []
         if full_delete._sweep(private, set(), {root}, multipart=True)[1]:
             raise ConflictError("Export cleanup incomplete.") from None
+    job.lease_until = None
     job.expires_at = utcnow() + LIFETIME
     audit.record(db, job.account_id, "export." + job.state.lower(), job.id)
     db.commit()

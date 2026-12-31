@@ -543,6 +543,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             from app.api.v1.privacy import router as privacy_router
 
             app.include_router(privacy_router, prefix=api_v1.prefix)
+    if not settings.rights:
+        # No published Privacy API while off. Keep the two ticket operations until drained.
+        from starlette.routing import Route, Router
+
+        from app.api.v1.privacy import recovery
+
+        app.mount(
+            api_v1.prefix + "/privacy",
+            Router(
+                routes=[
+                    Route("/pending", recovery, methods=["GET"]),
+                    Route("/cancel", recovery, methods=["POST"]),
+                ],
+                redirect_slashes=False,
+            ),
+        )
     app.include_router(scenes_router, prefix="/v1", include_in_schema=False)
     app.include_router(places_router, prefix="/v1", include_in_schema=False)
     app.include_router(ask_router, prefix="/v1", include_in_schema=False)
