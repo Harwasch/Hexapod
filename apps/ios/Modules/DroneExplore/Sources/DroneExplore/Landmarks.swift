@@ -117,22 +117,40 @@ struct Passage {
   let centre, forward: Point
   func beyond(_ p: Point) -> Double { ((p - centre) * forward).sum() }
 
-  static func find(from p: Point, along v: Point, map: Volume) -> Passage? {
+  static func find(from p: Point, along v: Point, map: Volume, structural: Bool = false) -> Passage?
+  {
     let axis = abs(v.x) > abs(v.z) ? 0 : 2
-    guard abs(v[axis]) > 0.01 else { return nil }
+    guard p.sane, v.sane, abs(v[axis]) > 0.01 else { return nil }
     var forward = Point.zero
     forward[axis] = v[axis] > 0 ? 1 : -1
     for i in 0...6 {
       let q = p + v * (Double(i) * Key.size / abs(v[axis]))
-      func jamb(_ side: Double) -> Bool {
-        for j in 2...8 {
+      let side = 2 - axis
+      func jamb(_ sign: Double) -> Double? {
+        for j in 1...8 {
           var r = q
-          r[2 - axis] += side * Double(j) * Key.size
-          if map.state(Key(r)) == .solid { return true }
+          r[side] += sign * Double(j) * Key.size
+          let cell = Key(r)
+          if map.state(cell) == .solid {
+            if structural {
+              // Exclude a lone depth hit and the ends of two low objects.
+              r[side] += sign * Key.size
+              guard map.state(Key(r)) == .solid,
+                map.state(cell + Key(0, 1, 0)) == .solid,
+                map.state(cell + Key(0, -1, 0)) == .solid
+              else { return nil }
+            }
+            return cell.centre[side]
+          }
         }
-        return false
+        return nil
       }
-      if jamb(-1) && jamb(1) { return Passage(centre: q, forward: forward) }
+      if let left = jamb(-1), let right = jamb(1) {
+        var centre = q
+        centre[side] = (left + right) / 2
+        centre[axis] = Key(q).centre[axis]
+        return Passage(centre: centre, forward: forward)
+      }
     }
     return nil
   }
