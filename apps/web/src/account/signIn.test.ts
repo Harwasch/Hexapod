@@ -134,3 +134,116 @@ it("refuses an unexpected company redirect before navigation", async () => {
   );
   await expect(adapter().company("work", "https://work.example.com")).rejects.toThrow();
 });
+
+it("pins identity and accepts only the expected session and response shapes", async () => {
+  const state = { person, org, twoStep: true, sessions: [], passkeys: [] };
+  for (const obj of [
+    { ...state, person: "other" },
+    { ...state, twoStep: "false" },
+    { ...state, sessions: [{ id: "other", name: "other", current: false, token: "fixture" }] },
+    { ...state, passkeys: [{ id: "", name: "key", removable: true }] },
+    { ...state, passkeys: [{ id: "key", name: "key", removable: "true" }] },
+    { ...state, policy: { requireTwoStep: false, requireCompany: false, recoveryReady: "true" } },
+    { ...state, sessions: "invalid" },
+  ]) {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(obj)));
+    await expect(adapter().security.read()).rejects.toThrow();
+  }
+  const restore = vi.fn().mockResolvedValue("other");
+  const service = hostedSignIn({ person, org, restore, reauthenticate: vi.fn() }, true);
+  for (const value of ["opaque", "one.two.three"]) {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ session: { token: value } })));
+    await expect(service.restore()).rejects.toThrow();
+  }
+  expect(restore).toHaveBeenCalledTimes(1);
+});
+
+it("sends one same-origin retry only for the scoped freshness challenge", async () => {
+  for (const [status, code, expected] of [
+    [401, "FRESH_SIGN_IN", 1],
+    [403, "FRESH_SIGN_IN", 0],
+    [401, "OTHER", 0],
+  ] as const) {
+    const reauthenticate = vi.fn().mockResolvedValue(person);
+    const service = hostedSignIn({ person, org, restore: vi.fn(), reauthenticate }, true);
+    let tries = 0;
+    const fetch = vi.fn().mockImplementation(async () => {
+      if (++tries > 3) throw Error("retry");
+      return Response.json({ code }, { status });
+    });
+    vi.stubGlobal("fetch", fetch);
+    await expect(service.security.read()).rejects.toThrow();
+    expect(reauthenticate).toHaveBeenCalledTimes(expected);
+    expect(fetch).toHaveBeenCalledTimes(expected + 1);
+    expect(fetch).toHaveBeenCalledWith(
+      "/auth/security",
+      expect.objectContaining({ credentials: "same-origin", cache: "no-store", redirect: "error" }),
+    );
+    await expect(service.challenge.required()).rejects.toThrow();
+    expect(reauthenticate).toHaveBeenCalledTimes(expected);
+  }
+});
+
+it("validates provider destinations before leaving the site", async () => {
+  const assign = vi.fn();
+  vi.stubGlobal("location", { origin: "https://app.example.com", assign });
+  for (const [url, trusted] of [
+    ["https://name@work.example.com", "https://work.example.com"],
+    ["https://:example@work.example.com", "https://work.example.com"],
+    ["http://work.example.com", "http://work.example.com"],
+  ] as const) {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ url })));
+    await expect(adapter().company("work", trusted)).rejects.toThrow();
+  }
+  for (const [provider, url] of [
+    ["apple", "https://accounts.google.com"],
+    ["google", "https://appleid.apple.com"],
+    ["google", "https://name@accounts.google.com"],
+    ["apple", "https://:example@appleid.apple.com"],
+  ] as const) {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ url })));
+    await expect(adapter().social(provider)).rejects.toThrow();
+  }
+  expect(assign).not.toHaveBeenCalled();
+});
+
+it("rejects incomplete enrollment, foreign credentials and unexpected write replies", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockImplementation(async () => Response.json({ secret: "fixture", backupCodes: [] })),
+  );
+  await expect(adapter().security.enroll()).rejects.toThrow();
+  await expect(adapter().security.change({ type: "removePasskey", id: "key" })).rejects.toThrow();
+  vi.stubGlobal(
+    "PublicKeyCredential",
+    class {
+      static parseCreationOptionsFromJSON() {
+        return {};
+      }
+    },
+  );
+  const create = vi.fn().mockResolvedValue({ toJSON: () => ({}) });
+  vi.stubGlobal("navigator", { credentials: { create } });
+  const fetch = vi.fn().mockImplementation(async () => Response.json({}));
+  vi.stubGlobal("fetch", fetch);
+  await expect(adapter().security.addPasskey()).rejects.toThrow();
+  expect(create).toHaveBeenCalledOnce();
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it("refuses failed writes even if the body looks like a successful reply", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({}, { status: 403 })));
+  await expect(adapter().signOut()).rejects.toThrow("Sign-in unavailable");
+});
+
+it("never requests a bearer between the primary and second factor", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ twoFactorRedirect: true }))
+    .mockResolvedValueOnce(Response.json({ session: { token: "one.two.three" } }));
+  vi.stubGlobal("fetch", fetch);
+  expect(
+    await adapter().signIn("email", { email: "sample@example.com", password: "fixture" }),
+  ).toBe("challenge");
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
