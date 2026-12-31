@@ -542,11 +542,11 @@ struct WidePass {
       speedRule = "confidence"
       return .init(
         phase: returning ? .goHome : .explore, velocity: direction * min(speed, 0.35),
-        gimbalPitch: !returning && searching < 0.35 && speed > 0.35 ? -1.1 : -0.14)
+        gimbalPitch: !returning && searching < 0.35 && speed > 0.35 ? PassCamera.wallLimit : -0.14)
     }
     let cycle = (now - start).truncatingRemainder(dividingBy: 8)
     let overview = now < horizonUntil ? 0.43 : min(1.24, 0.58 + (p.y - home.y) * 0.09)
-    let homePitch = deltaHome.length < 4 ? profile.gimbalRange.lowerBound : -0.85
+    let homePitch = deltaHome.length < 4 ? PadView.pitch : -0.85
     let pitch: Double
     if returning {
       pitch = homePitch
@@ -562,7 +562,7 @@ struct WidePass {
         && map.freeTravel(
           from: p, along: direction, halfExtents: nominal + lowRadius,
           limit: 4) < 4
-      pitch = probe ? -0.08 : near ? -1.30 : -overview
+      pitch = probe ? -0.08 : near ? PassCamera.wallLimit : max(PassCamera.wallLimit, -overview)
     }
     let move = min(speed, range * 1.2)
     speedRule = move < speed ? "standoff" : "clearance"

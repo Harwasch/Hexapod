@@ -77,7 +77,19 @@ enum CameraPass: Equatable {
   case sampling
 }
 
+extension FlightWish {
+  func keepingWalls() -> FlightWish {
+    var bounded = self
+    if let pitch = gimbalPitch {
+      bounded.gimbalPitch = pitch.isFinite ? max(PassCamera.wallLimit, pitch) : nil
+    }
+    return bounded
+  }
+}
+
 struct PassCamera {
+  static let wallLimit = -55 * Double.pi / 180
+
   /// The bearing and tilt scored at a station are for its photographs.
   /// Preserve the horizon on the approach, even if that view is steep.
   static func view(goal: Point, travelling: Bool, pitch: Double) -> (
