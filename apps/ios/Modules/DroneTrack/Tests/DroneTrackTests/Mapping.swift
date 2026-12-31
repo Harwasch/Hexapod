@@ -50,6 +50,7 @@ private func chainBeyondTheFirstView(_ tracker: isolated DroneTracker) throws {
   var mapped = 0
   var observed = 0
   var discovered = 0
+  var worst = 0.0
   // Fly past the front panel and look directly at the previously unseen
   // rear wall. Return along the same arc to close on the original image.
   var readings = AircraftReadings(seed: 2)
@@ -93,11 +94,15 @@ private func chainBeyondTheFirstView(_ tracker: isolated DroneTracker) throws {
     }
     if result.usableLock {
       let body = try #require(result.body)
-      #expect(distance(body.position - view.depth.camera.position) < 0.2)
+      let error = distance(body.position - view.depth.camera.position)
+      worst = max(worst, error)
+      #expect(error < 0.2)
+      #expect(error <= result.positionBound(age: 0))
     }
   }
   let snapshot = tracker.mapStats
   let stats = try #require(snapshot)
+  print("Simulated chain worst m", worst, "beyond", locks, "of", observed, "loops", stats.loops)
   #expect(stats.keyframes > 4 && stats.keyframes <= 96)
   #expect(stats.loops > 0)
   #expect(discovered > 0)
