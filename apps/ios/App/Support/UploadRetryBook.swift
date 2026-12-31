@@ -49,7 +49,7 @@ struct UploadRetryBook: Codable, Equatable, Sendable {
         serverDelay = true
         unavailable = outage.database
         let jitter = Double.random(in: 0...min(15, delay / 4))
-        let seconds = outage.seconds.map { Double(max(0, $0)) } ?? (delay + jitter)
+        let seconds = outage.seconds.map { Double(max(1, $0)) } ?? (delay + jitter)
         nextAttempt = now.addingTimeInterval(min(Self.cap, seconds))
       } else {
         nextAttempt = now.addingTimeInterval(delay)

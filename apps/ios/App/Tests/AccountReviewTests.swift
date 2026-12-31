@@ -294,3 +294,28 @@ extension AccountReviewTests {
     #expect(book.nextAttempt == book.started + 5)
   }
 }
+
+private struct RetryHeader: APITransport {
+  let value: String
+  func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 503, httpVersion: nil,
+      headerFields: ["Retry-After": value])!)
+  }
+}
+
+extension AccountReviewTests {
+  @Test func boundEveryRetryHeader() async throws {
+    for value in ["0", "-2", "1", "5", "30000", "invalid", "999999999999999999999999999999"] {
+      let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: directory) }
+      let upload = AccountUploadTransport(inner: RetryHeader(value: value), directory: directory)
+      await #expect(throws: UploadOutage.self) { try await upload.data(for: URLRequest(url: web)) }
+      let book = try #require(UploadRetryBook.load(directory))
+      let until = try #require(book.nextAttempt)
+      let delay = until.timeIntervalSince(book.started)
+      #expect(delay >= 1 && delay <= UploadRetryBook.cap)
+      if value == "5" { #expect(delay == 5) }
+      #expect(book.decide(now: book.started, manual: true) == .run)
+    }
+  }
+}

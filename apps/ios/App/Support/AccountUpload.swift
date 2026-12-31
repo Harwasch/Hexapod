@@ -84,7 +84,10 @@ struct AccountUploadTransport: APITransport {
     guard response.statusCode == 503 else { return (data, response) }
     struct Problem: Decodable { let code: String }
     let problem = try? JSONDecoder().decode(Problem.self, from: data)
-    let outage = UploadOutage(seconds: response.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init),
+    let delay = response.value(forHTTPHeaderField: "Retry-After").map { value in
+      Int(value.trimmingCharacters(in: .whitespaces)) ?? Int(UploadRetryBook.base)
+    }
+    let outage = UploadOutage(seconds: delay,
       database: problem?.code == "database_unavailable")
     guard outage.database || outage.seconds != nil else { return (data, response) }
     let now = Date()
