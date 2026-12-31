@@ -153,7 +153,8 @@ def purge(
     settings = settings or get_settings()
     if write:
         full_delete.lock_erasures(db)
-    cutoff = (now or utcnow()) - RETENTION
+    now = now or utcnow()
+    cutoff = now - RETENTION
     # A cascade must never shorten a child's own recovery window, even
     # if a legacy writer added a visit after the place was marked.
     protected = select(SceneScan.id).where(
@@ -261,6 +262,11 @@ def purge(
         for place in places:
             db.delete(place)
         db.flush()
+        from app.models.account import InviteDelivery, PlaceShare
+
+        db.execute(delete(InviteDelivery).where(InviteDelivery.sent_at <= now - timedelta(days=1)))
+        # The share foreign key ends every associated opening.
+        db.execute(delete(PlaceShare).where(PlaceShare.expires_at <= now))
         counts["accounts"] = full_delete.finish_accounts(
             db, now, stores=stores, settings=settings, eraser=eraser
         )

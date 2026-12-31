@@ -254,11 +254,11 @@ def resolve(
     return person, org, role, email
 
 
-def locked(db: Session, org_id: UUID) -> Account:
+def locked(db: Session, org_id: UUID, *, leaving: bool = False) -> Account:
     org = db.get(Account, org_id, with_for_update=True, populate_existing=True)
     if not org or org.deleted_at:
         raise NotFoundError("organization", "")
-    if org.suspended_at:
+    if org.suspended_at and not leaving:
         raise ForbiddenError("Organization suspended.")
     return org
 

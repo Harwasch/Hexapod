@@ -122,7 +122,13 @@ def admit_owner(db: Session, settings: Settings, person: uuid.UUID) -> None:
         select(func.count())
         .select_from(Membership)
         .join(Account)
-        .where(Membership.person_id == person, Membership.role == "owner", Account.kind == "team")
+        .where(
+            Membership.person_id == person,
+            Membership.role == "owner",
+            Account.principal_id.is_distinct_from(
+                select(Person.principal_id).where(Person.id == person).scalar_subquery()
+            ),
+        )
     )
     if (count or 0) >= limits(settings, plan).owned_teams:
         raise RateLimited(86400)

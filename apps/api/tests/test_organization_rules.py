@@ -744,7 +744,7 @@ def test_audit_lifecycle(api: TestClient, db: Session, sent: list[str]) -> None:
     subject = uuid4().hex
     a = login(api, "a", subject=subject)
     home = UUID(profile(api, a)["organization"]["id"])
-    renamed = signed("renamed", subject)
+    renamed = signed("renamed", subject, auth_time=int(utcnow().timestamp()))
     assert api.patch(V + "/people/me", headers=renamed, json={"name": "Test"}).is_success
     assert {"person.created", "person.age", "person.updated", "person.email"} <= actions(db, home)
     t = team(api, renamed)

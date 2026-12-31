@@ -32,7 +32,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, Request
 from fastapi.security.utils import get_authorization_scheme_param
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 from starlette.routing import compile_path
 
@@ -773,6 +773,7 @@ _REQUEST_ROLES = {
 }
 CUSTOMER_ROUTES = [*_LEGACY_CUSTOMER_ROUTES, *ORGANIZATION_ROUTES, *_REQUEST_ROLES]
 _VIEW_POSTS = {
+    V1 + "/organization/leave",
     _SCENE + "/token",
     V1 + "/me/age",
     V1 + "/live/wake",
@@ -868,7 +869,6 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
                     Scene.deleted_at.is_(None),
                     PlaceShare.email == caller.email,
                 )
-                .with_for_update(of=PlaceShare)
             ).first()
             if not match:
                 raise NotFoundError("place", place)
@@ -881,9 +881,32 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
             if org.deleted_at or (org.suspended_at and operation[0] != "GET"):
                 raise NotFoundError("place", place)
             if grant.person_id is None:
-                grant.person_id = caller.person_id
+                claimed = db.scalar(
+                    update(PlaceShare)
+                    .where(
+                        PlaceShare.id == grant.id,
+                        PlaceShare.person_id.is_(None),
+                        PlaceShare.email == caller.email,
+                        PlaceShare.role == grant.role,
+                    )
+                    .values(person_id=caller.person_id)
+                    .returning(PlaceShare.id)
+                )
+                if (
+                    not claimed
+                    and db.scalar(
+                        select(PlaceShare.person_id).where(
+                            PlaceShare.id == grant.id,
+                            PlaceShare.email == caller.email,
+                            PlaceShare.role == grant.role,
+                        )
+                    )
+                    != caller.person_id
+                ):
+                    raise NotFoundError("place", place)
                 audit.context(db, request)
-                audit.record(db, owner, "share.claimed", grant.id)
+                if claimed:
+                    audit.record(db, owner, "share.claimed", grant.id)
                 db.commit()
             caller.shared_place, caller.owner_id = place, owner
             return
@@ -893,10 +916,10 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
         raise ForbiddenError("Organization suspended.")
 
 
-def lock_member(db: Session, caller: Caller) -> Account:
+def lock_member(db: Session, caller: Caller, *, leaving: bool = False) -> Account:
     """Serialize changes per tenant and fail if authority changed after the gate."""
     assert caller.owner_id and caller.person_id
-    org = organizations.locked(db, caller.owner_id)
+    org = organizations.locked(db, caller.owner_id, leaving=leaving)
     member = db.get(Membership, (org.id, caller.person_id), populate_existing=True)
     if member is None or member.role != caller.role:
         raise NotFoundError("membership", "")
