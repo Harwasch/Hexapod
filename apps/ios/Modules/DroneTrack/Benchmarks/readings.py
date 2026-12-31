@@ -4,6 +4,7 @@ import csv
 from pathlib import Path
 from statistics import median
 import sys
+from validate import slow_flight
 
 SITES = {"optics": 150, "door": 150, "ranch": 360}
 MODES = ("realistic", "missing", "zero", "encoded", "drift", "wrong", "camera")
@@ -35,6 +36,9 @@ def report(directory):
                 empty = True
                 print(name, f"0/{count}", "NO FIX")
                 continue
+            if mode == "realistic":
+                print("Simulated slow speed", site)
+                slow_flight(locks)
             misses = [0, 0]
             for r in locks:
                 for i, (err, bound) in enumerate([("error", "bound"), ("dv", "velocityBound")]):

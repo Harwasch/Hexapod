@@ -20,7 +20,9 @@ extension Pose {
 
 @main
 enum Doorways {
-  static func sample(_ world: SimulatedWorld, _ n: Int, _ route: Int, _ readings: inout ScriptClock?)
+  static func sample(
+    _ world: SimulatedWorld, _ n: Int, _ route: Int, _ readings: inout ScriptClock?
+  )
     -> PathSample
   {
     let path = Passage.doorway
@@ -130,6 +132,17 @@ enum Doorways {
   static func main() async throws {
     print("Simulated · real DroneTracker", AircraftReadings.Mode.selected.rawValue)
     let path = CommandLine.arguments[1]
+    if path == "--level" {
+      let dir = CommandLine.arguments[2]
+      try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: false)
+      var ok = true
+      for i in 1...Int(CommandLine.arguments[3])! {
+        let pass = try await level(DroneTracker(), seed: UInt64(i), dir: dir, steps: 1040)
+        ok = ok && pass
+      }
+      if !ok { exit(1) }
+      return
+    }
     if path == "--readings" {
       try await sensorComparison(CommandLine.arguments[2])
       return
