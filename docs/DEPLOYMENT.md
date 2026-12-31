@@ -1963,6 +1963,9 @@ out of the scan's archive. It prints counts only. A build that already has rows 
 **Rollback:** the same run with `undo` ticked removes all of that build's rows, and its photos
 use the phone's own positions again.
 
+`delete-request` (`ids`: one scan request) deletes that request and its video for good, when the
+person who sent it asks. Daily database backups hold the row until they age out.
+
 ### Re-queue uploaded iPhone bundles after the pose fix
 
 After deploying both the API/worker image and the pipeline's remote pose code,
