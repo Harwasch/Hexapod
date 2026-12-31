@@ -4,7 +4,7 @@ from collections.abc import Callable
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, and_, delete, func, literal, or_, select, text, update
+from sqlalchemy import Select, and_, delete, false, func, literal, or_, select, text, update
 from sqlalchemy.orm import Session, aliased
 
 from app.config import Settings
@@ -112,6 +112,9 @@ def reconcile(
             person.age_minimum = home.age_minimum
             audit.record(db, home.id, "person.age", person.id, person=person.id)
         if home.deleted_at and not person.deleted_at:
+            from app.services import account_deletion
+
+            account_deletion.retire_memberships(db, person, home.id)
             person.deleted_at = home.deleted_at
             audit.record(db, home.id, "person.deleted", person.id, person=person.id)
     # The legacy binding tracks identity changes, independently of role changes.
@@ -149,6 +152,7 @@ def reconcile(
         stale = db.get(Membership, (FOUNDER_ACCOUNT_ID, person.id))
         if stale:
             revoke_issued(db, FOUNDER_ACCOUNT_ID, person.id)
+            remove_grants(db, FOUNDER_ACCOUNT_ID, person)
             db.delete(stale)
             audit.record(db, FOUNDER_ACCOUNT_ID, "membership.removed", person.id)
         person.founder_granted = False
@@ -174,6 +178,7 @@ def detach_legacy(db: Session, person: Person, *, replace: bool) -> None:
         stale = db.get(Membership, (person.legacy_account_id, person.id))
         if stale:
             revoke_issued(db, stale.account_id, person.id)
+            remove_grants(db, stale.account_id, person)
             db.delete(stale)
             audit.record(db, stale.account_id, "membership.removed", person.id)
         person.legacy_account_id = None
@@ -242,7 +247,7 @@ def sync(db: Session, settings: Settings, *, write: bool, activation: bool = Fal
         if org.principal_id:
             candidates = candidates.where(Person.principal_id == org.principal_id)
         elif org.id != FOUNDER_ACCOUNT_ID:
-            candidates = candidates.where(False)
+            candidates = candidates.where(false())
         owners = list(db.scalars(candidates.limit(2)))
         if write:
             if len(owners) == 1:

@@ -71,6 +71,7 @@ def profile(caller: SignedIn, db: DbSession) -> schema.MyProfile:
     org = db.get_one(Account, caller.owner_id)
     return schema.MyProfile(
         **schema.PersonRead.model_validate(person).model_dump(),
+        home_organization_id=person.legacy_account_id or FOUNDER_ACCOUNT_ID,
         organization=describe(org, caller.role),
     )
 
@@ -163,7 +164,15 @@ def delete_organization(caller: SignedIn, db: DbSession) -> schema.OrganizationD
 @router.post("/organization/cancel-deletion")
 def cancel_deletion(caller: SignedIn, db: DbSession) -> schema.OrganizationRead:
     org = db.get_one(Account, caller.owner_id, with_for_update=True)
-    member = db.get(Membership, (org.id, caller.person_id))
+    member = db.scalar(
+        select(Membership)
+        .join(Person)
+        .where(
+            Membership.account_id == org.id,
+            Membership.person_id == caller.person_id,
+            Person.deleted_at.is_(None),
+        )
+    )
     if org.kind != "team" or not member or member.role != "owner" or org.suspended_at:
         raise NotFoundError("organization", "")
     now = utcnow()

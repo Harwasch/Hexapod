@@ -1,4 +1,5 @@
 from datetime import timedelta
+from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
@@ -16,6 +17,7 @@ from app.models.account import (
 from app.models.base import utcnow
 from app.services import account_deletion, organizations, place_keys, place_retention
 from app.services.errors import GoneError
+from app.services.invite_mail import Sender
 from tests.test_organization_rules import actions, place
 from tests.test_organizations import V, issue, login, profile, team
 from tests.test_organizations import api as api
@@ -82,8 +84,10 @@ def test_personal_handover(api: TestClient, db: Session, sent: list[str]) -> Non
     p = place(db, org)
     assert api.delete(V + "/me", headers=a).json()["code"] == "ownership_required"
     decision = {"teams": [{"organizationId": org, "action": "transfer", "personId": who}]}
-    del state(api).invite_sender
+    mail = Mock(spec=Sender)
+    state(api).invite_sender = mail
     assert api.request("DELETE", V + "/me", headers=a, json=decision).is_success
+    mail.ownership.assert_called_once_with("b@example.com", UUID(org))
     db.expire_all()
     assert not p.deleted_at and str(p.owner_id) == org
     assert profile(api, b)["organization"]["kind"] == "team"
@@ -213,3 +217,15 @@ def test_departure_is_atomic(api: TestClient, db: Session, sent: list[str]) -> N
     join(api, sent, a, "b", "owner")
     assert api.post(V + "/organization/leave", headers=a).is_success
     assert db.get_one(Person, who).legacy_account_id not in (FOUNDER_ACCOUNT_ID, None)
+
+
+def test_rollback_deletion_with_team(api: TestClient, db: Session) -> None:
+    settings = state(api).settings
+    a = home(api)
+    t = team(api, a)
+    who = UUID(profile(api, t)["id"])
+    settings.organizations = False
+    assert api.delete(V + "/me", headers=a).status_code == 202
+    settings.organizations = True
+    assert api.get(V + "/me", headers=t).status_code == 401
+    assert db.get_one(Person, who).deleted_at

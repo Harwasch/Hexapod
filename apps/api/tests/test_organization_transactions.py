@@ -50,6 +50,7 @@ from tests.test_team_exit import join, state
         "deleted",
         "cancel",
         "cancel_suspended",
+        "cancel_person",
         "parent",
         "camera_role",
         "camera_org",
@@ -102,7 +103,7 @@ def test_gate_to_write(
     if operation == "claim":
         state(api).settings.guest_scans = True
         extra = {"key": api.post(V + "/guest-scans").json()["key"]}
-    if operation in ("cancel", "cancel_suspended"):
+    if operation in ("cancel", "cancel_suspended", "cancel_person"):
         assert api.delete(V + "/organization", headers=a).status_code == 202
     methods: dict[str, tuple[str, str, dict[str, Any] | None]] = {
         "transfer": ("POST", "/organization/transfer", {"personId": target}),
@@ -123,6 +124,7 @@ def test_gate_to_write(
         "claim": ("POST", "/guest-scans/claim", extra),
         "cancel": ("POST", "/organization/cancel-deletion", None),
         "cancel_suspended": ("POST", "/organization/cancel-deletion", None),
+        "cancel_person": ("POST", "/organization/cancel-deletion", None),
         "parent": ("POST", base + "/browser-camera/link", None),
         "camera_role": ("POST", base + "/browser-camera/link", None),
         "camera_org": ("POST", base + "/browser-camera/link", None),
@@ -136,7 +138,7 @@ def test_gate_to_write(
             member = writer.get_one(Membership, (org, who))
             if operation == "removed":
                 writer.delete(member)
-            elif operation == "person":
+            elif operation in ("person", "cancel_person"):
                 from app.models.account import Person
 
                 writer.get_one(Person, who).deleted_at = utcnow()

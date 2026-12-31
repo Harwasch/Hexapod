@@ -51,6 +51,7 @@ class OrganizationRead(Model):
 
 
 class MyProfile(PersonRead):
+    home_organization_id: UUID
     organization: OrganizationRead
 
 
