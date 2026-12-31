@@ -116,7 +116,9 @@ private struct GroundTest {
   }
   #expect(result(f.frame)?.time == 1)
   var changed = f.frame
-  changed.luma[64 * 128 + 64] = 90
+  changed.luma[64 * 128 + 64] += 1
+  #expect(result(changed) != nil)
+  changed.luma[64 * 128 + 64] = 230
   #expect(result(changed) == nil)
   changed = f.frame
   changed.time = 2
@@ -173,7 +175,7 @@ private struct PadMap: FreeSpace {
   #expect(view(bad, good) == nil)
 }
 
-@Test func padChecksRejectBadTrackingAmbiguityAndEvenOneChangedCode() {
+@Test func padChecksRejectBadTrackingAmbiguityAndLocalChanges() {
   let f = GroundTest(shift: 1, seed: 11)
   let s = LandingSurface(source: .spin, centre: [1.0 / 96, 0, 0], halfWidth: 0.25,
     error: 0.04, slope: 0, relief: 0, clearThrough: 2, minimumReturns: 3)
@@ -185,7 +187,7 @@ private struct PadMap: FreeSpace {
     case 2: a.pose.state = .lost
     case 3: a.frame.lens.calibrated = false
     case 4: a.old.depth.camera.rotation.x = .nan
-    case 5: a.frame.luma[64 * 128 + 64] += 1
+    case 5: a.frame.luma[64 * 128 + 64] ^= 127
     case 6: a.frame.luma.removeLast()
     case 7: a.old.depth.metres.removeLast()
     case 8: a.old.picture.luma = a.frame.luma
@@ -200,4 +202,24 @@ private struct PadMap: FreeSpace {
     #expect(LandingCheck.compare(a.frame, pose: a.pose, now: 1, reference: a.old,
       surface: s, drift: 0.01) == nil)
   }
+}
+
+@Test func approachCoverageUsesTheExposureAndNeverRetimesAPartialView() throws {
+  var f = GroundTest(shift: 1, seed: 11)
+  f.frame.lens = Lens(fx: 0.55, fy: 0.55 * 16 / 9, cx: 0.5, cy: 0.5, calibrated: true)
+  for degrees in [45.0, 50.0, 55.0] {
+    let angle = -degrees * Double.pi / 180
+    f.pose.camera = Pose(position: [0, 1.2, 1.1], rotation: [sin(angle / 2), 0, 0, cos(angle / 2)])
+    f.pose.body?.position = [0, 1.2, 1.1]
+    let ahead = try #require(LandingCoverage(frame: f.frame, pose: f.pose, centre: .zero,
+      halfWidth: 0.55, verticalError: 0.05))
+    #expect(ahead.full && ahead.polygon.count == 4)
+    let below = try #require(LandingCoverage(frame: f.frame, pose: f.pose, centre: [0, 0, 1.1],
+      halfWidth: 0.55, verticalError: 0.05))
+    #expect(!below.full && below.exposure == 1)
+    #expect(below.polygon.allSatisfy { $0.y < 1.1 })
+  }
+  f.frame.time = 1.2
+  #expect(LandingCoverage(frame: f.frame, pose: f.pose, centre: .zero, halfWidth: 0.55,
+    verticalError: 0.05) == nil)
 }

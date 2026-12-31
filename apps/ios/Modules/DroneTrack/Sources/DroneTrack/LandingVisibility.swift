@@ -58,3 +58,62 @@ public struct LandingVisibility: Sendable {
       secondsToContact: (height - contactHeight) / descentSpeed)
   }
 }
+
+/// Portion of the requested square in the camera frustum for both support
+/// heights. This is geometric visibility only. No texture or occupancy claim.
+public struct LandingCoverage: Sendable, Encodable {
+  public let exposure: Double
+  public let centre: SIMD3<Double>
+  public let halfWidth: Double
+  public let polygon: [SIMD2<Double>]
+  public let full: Bool
+
+  public init?(frame: CameraFrame, pose: PoseEstimate, centre: SIMD3<Double>, halfWidth: Double,
+    verticalError: Double)
+  {
+    let k = frame.lens
+    guard frame.time == pose.time, pose.preciseCameraLock(), let camera = pose.camera,
+      camera.canSeeGround, (centre * centre).sum() < 1e8,
+      (0.05...1).contains(halfWidth), (0...0.4).contains(verticalError),
+      k.calibrated, k.checked(frame.width, frame.height, count: frame.luma.count) != nil
+    else { return nil }
+    let q = camera.rotation
+    let inverse = Pose(position: .zero, rotation: [-q.x, -q.y, -q.z, q.w])
+    let u = 1.5 / Double(frame.width), v = 1.5 / Double(frame.height)
+    let base = SIMD2(centre.x, centre.z)
+    let s = halfWidth
+    var points = [base + SIMD2(-s, -s), base + SIMD2(s, -s),
+      base + SIMD2(s, s), base + SIMD2(-s, s)]
+    var clipped = false
+    for dy in [-verticalError, verticalError] {
+      for plane in 0..<5 {
+        func margin(_ point: SIMD2<Double>) -> Double {
+          let p = inverse.padRotate(SIMD3(point.x, centre.y + dy, point.y) - camera.position)
+          switch plane {
+          case 0: return -p.z - 0.1
+          case 1: return k.fx * p.x - (k.cx - u) * p.z
+          case 2: return -k.fx * p.x - (1 - k.cx - u) * p.z
+          case 3: return -k.fy * p.y - (k.cy - v) * p.z
+          default: return k.fy * p.y - (1 - k.cy - v) * p.z
+          }
+        }
+        let input = points
+        guard var a = input.last else { break }
+        var ma = margin(a)
+        points.removeAll(keepingCapacity: true)
+        for b in input {
+          let mb = margin(b)
+          if (ma > 0) != (mb > 0) { points.append(a + (b - a) * (ma / (ma - mb))) }
+          if mb > 0 { points.append(b) } else { clipped = true }
+          a = b
+          ma = mb
+        }
+      }
+    }
+    self.centre = centre
+    self.halfWidth = halfWidth
+    exposure = frame.time
+    polygon = points
+    full = !clipped
+  }
+}

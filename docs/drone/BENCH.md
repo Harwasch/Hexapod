@@ -75,11 +75,28 @@ a previous LAND, or a recent map alone. The tracker and map must supply all of t
 
 ### Simulated assumptions and bench test
 
-The comparison assumes a downward optical axis (world Y below −0.9), a projected span of at
-least eight pixels per axis, luma 24–231, local contrast of at least 12 and exact agreement
-at every tested pixel. These are simulated rejection tests. Noise, codec changes and shadows
-can reject a clear pad. A monocular image cannot rule out subpixel wires, camouflage, an
-identical projection, changes after exposure, or motion hidden from view.
+For the landing track, a non-nil `LandingCheck.Assessment.view` means that at
+`view.time` the **entire** spin X/Z square in `view.surface` was visible, registered
+and consistent with the earlier measured floor within the simulated video noise
+limits. This is an appearance test at one exposure. Check `covers`, the shaft and
+all the existing guard conditions independently. An oblique observation of the
+launch pad ahead of the aircraft gives no licence to descend at the current body
+position. Never retain a view for another tick or stamp an old match with a new time.
+
+`coverage.polygon` gives the visible portion of that square in spin X/Z metres,
+clipped at both support-height limits using the measured camera pose. Its
+`exposure` is only the time of this geometry. A partial polygon, missing support,
+lost lock or missing image yields no positive evidence. F logs `visiblePad`,
+`groundCheck`, `minimumHeight` and elapsed `lastClearAge`. The latter is absent
+until a full match and must keep increasing through every blind interval.
+
+The registered initializer is additive for simulation. The original byte-exact
+initializer still applies to its existing callers. The tracker checks the actual
+optical axis (world Y below −0.70), independent reference depth, full coverage
+and local texture before calling the registered initializer. No interpolation
+across depth holes, adaptation to the current object or local exposure fitting.
+A monocular image cannot rule out subpixel wires, camouflage, transparent objects,
+an identical projection, changes after exposure, or motion hidden from view.
 
 With motors disabled, use a supported camera over carpet, plain floor and grass. Repeat in
 dim light and at the edges of the field of view. Record the measured footprint, registration
