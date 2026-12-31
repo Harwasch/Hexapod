@@ -2,6 +2,7 @@ import { Room, RoomEvent, Track, type RemoteParticipant, type RemoteTrack } from
 import type { components } from "@twin/contracts";
 import { decode, offset, presets, type Level } from "@twin/live";
 import { DrawPoll } from "./draw/poll";
+import { placedCamera } from "./placeScenes/shown";
 import { placed } from "./layers/liveLens";
 import { browserCamera, SceneError, sceneBase, sceneHeaders, wakeLive, type Failure } from "./api";
 import { FUSED } from "./layers/mesh";
@@ -218,16 +219,15 @@ export function join(
   function notify() {
     drawPoll.setOnline(status === "Online");
     if (!closed) view.refreshProjection();
-    if (!closed)
-      update(
-        name,
-        Array.from(sensors.values(), (s) => ({
-          ...s,
-          fresh: status === "Online" && receiving(s, Date.now()),
-        })).sort((a, b) => a.name.localeCompare(b.name)),
-        status,
-        scene,
-      );
+    if (closed) return;
+    const roster = Array.from(sensors.values(), (s) => ({
+      ...s,
+      fresh: status === "Online" && receiving(s, Date.now()),
+    })).sort((a, b) => a.name.localeCompare(b.name));
+    const { scans, preferPlace } = state.store.getState();
+    if (!preferPlace && roster.some((s) => s.fresh && placedCamera(s, scans)))
+      state.cameraArrived();
+    update(name, roster, status, scene);
   }
   function sensor(id: string) {
     let s = sensors.get(id);

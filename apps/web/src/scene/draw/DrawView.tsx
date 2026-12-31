@@ -4,34 +4,32 @@ import { Spinner } from "../Status";
 import type { DrawPoll } from "./poll";
 import { names } from "./api";
 import type { DrawCamera } from "./camera";
-import { History, Picture } from "./Picture";
+import { ContextBar, History, Picture } from "./Picture";
 import { IDLE_MS, left, useAuto } from "./useAuto";
 import { useDraw, useSelectedDeletion } from "./useDraw";
 import "./draw.css";
 
-export function DrawView({
-  place,
-  view,
-  wake,
-  presence,
-  poll,
-}: {
+interface Props {
+  aligned?: boolean;
+  group?: string;
   place: string;
   view: DrawCamera;
   wake?: () => void;
   presence?: (open: boolean) => void;
   poll?: DrawPoll;
-}) {
-  const draw = useDraw(place, wake, poll);
-  usePresence(!!draw.status, presence);
-  const auto = useAuto(place, view, draw, wake, poll);
+}
+
+export function DrawView({ place, view, wake, presence, poll, group, aligned = true }: Props) {
+  const draw = useDraw(place, wake, poll, group);
+  usePresence(!!draw.status && aligned, presence);
+  const auto = useAuto(place, view, draw, wake, poll, aligned ? group : null);
   useSelectedDeletion(place, auto.session ? undefined : draw.cleanupId, draw.updateDeletion);
   const { status, camera, result, progress, problem, model, back } = draw;
   const [painted, setPainted] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const start = useRef<HTMLButtonElement>(null);
   const id = result?.id;
-  const enabled = !!status && !auto.session;
+  const enabled = aligned && !!status && !auto.session;
   useLayoutEffect(() => {
     if (!enabled || !camera) return;
     if (!id) return view.show(camera);
@@ -43,6 +41,18 @@ export function DrawView({
   }, [view, camera, id, back, enabled]);
 
   if (!status) return null;
+  if (!aligned)
+    return (
+      <section className="draw-bar" aria-label="Draw this view">
+        <button className="primary" disabled>
+          Draw this view
+        </button>
+        <button aria-pressed={false} disabled>
+          Auto
+        </button>
+        <span role="status">Not lined up</span>
+      </section>
+    );
   const remaining = left(status, model);
   const close = () => {
     if (auto.session) auto.leave("Auto off · Back");
@@ -58,6 +68,7 @@ export function DrawView({
               <img key={url} src={url} alt={i === auto.urls.length - 1 ? names[model] : ""} />
             ))}
           </div>
+          <ContextBar context={result?.context} />
         </div>
       )}
       {enabled && result && painted === id && (

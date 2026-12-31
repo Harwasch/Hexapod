@@ -230,6 +230,7 @@ class RevisionRead(CamelModel):
 
 
 class Snapshot(CamelModel):
+    present_sensor_ids: list[UUID] = Field(default_factory=list)
     scans: list[ScanRead] = Field(default_factory=list)
     scene: SceneRead
     sensors: list[SensorRead]

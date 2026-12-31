@@ -1,4 +1,6 @@
-import { expect, test } from "vitest";
+import { renderHook } from "@testing-library/react";
+import { expect, test, vi } from "vitest";
+import { useRoomFraming } from "../useRoomFraming";
 import { memory, type Element, type Snapshot } from "../store";
 import { publisher, shownScenes } from "./shown";
 
@@ -108,4 +110,110 @@ test("the store draws one scene, keeps a choice until the next scan, and goes ba
   const past = { ...snapshot, scans: scans.slice(0, 2) };
   state.store.setState({ review: past });
   expect(ids(Date.parse(time(3)))).toEqual(["mesh:s-a:1", "kf:s-b:9"]);
+});
+
+test("placed cameras open the place, except during a new recording or after a choice", () => {
+  expect(shownScenes(scans, rows, null, true)).toMatchObject({ current: "old", aligned: true });
+  const running = [...scans, scan("d", 7, { ...apart, stoppedAt: null })];
+  expect(shownScenes(running, rows, null, true)).toMatchObject({ current: "new", aligned: false });
+  for (const over of [false, true])
+    expect(shownScenes(scans, rows, { key: "new", newest: 0, over }, true)).toMatchObject({
+      current: "new",
+      aligned: false,
+    });
+  expect(shownScenes([scan("a", 1, apart)], rows, null).aligned).toBe(false);
+  // A scan placed by GPS inside the place's own group does not make the place wrong.
+  const mixed = [scan("a", 1, { sceneGroup: "new" }), scan("b", 2, apart)];
+  expect(shownScenes(mixed, rows, null).aligned).toBe(true);
+  expect(shownScenes([], rows, null).aligned).toBe(true);
+});
+
+const camera = {
+  id: "fixed",
+  kind: "tapo",
+  calibration: {
+    registration: "registered",
+    resolution: [640, 360],
+    intrinsics: [500, 500, 320, 180],
+  },
+};
+const snapshot = {
+  scene: { id: "p", name: "P", createdAt: time(0), version: 3 },
+  scans,
+  elements: rows,
+  events: [],
+  sensors: [camera],
+} as unknown as Snapshot;
+
+test("a placed camera can arrive once, never after a gesture or a person's choice", () => {
+  const state = memory();
+  state.load(snapshot);
+  expect(state.scenes(Infinity).current).toBe("new");
+  state.cameraArrived();
+  expect(state.scenes(Infinity).current).toBe("old");
+  state.load(snapshot);
+  expect(state.scenes(Infinity).current).toBe("old");
+  state.choose("new", true);
+  state.cameraArrived();
+  expect(state.scenes(Infinity)).toMatchObject({ current: "new", aligned: false });
+  const moved = memory();
+  moved.load(snapshot);
+  moved.touched();
+  moved.load({ ...snapshot, presentSensorIds: ["fixed"] });
+  moved.cameraArrived();
+  expect(moved.scenes(Infinity).current).toBe("new");
+});
+
+test("only a present registered camera or measured phone counts, including a grouped phone", () => {
+  function open(sensor: unknown, present: string, more: Partial<Scan> = {}) {
+    const state = memory();
+    state.load({
+      ...snapshot,
+      scans: [scan("a", 1, more), ...scans.slice(1)],
+      sensors: [sensor as Snapshot["sensors"][number]],
+      presentSensorIds: [present],
+    });
+    return state.scenes(Infinity).current;
+  }
+  expect(open(camera, "fixed")).toBe("old");
+  expect(open(camera, "other")).toBe("new");
+  expect(
+    open({ ...camera, calibration: { ...camera.calibration, registration: "drift" } }, "fixed"),
+  ).toBe("new");
+  const phone = { ...camera, id: "s-c", kind: "phone", aliases: ["s-a"] };
+  expect(open(phone, "s-a", { result: "relocalized", placement: "relocalized" })).toBe("old");
+  expect(open(phone, "s-a", { result: "confirmed", placement: "locked" })).toBe("old");
+  expect(open(phone, "s-a", { result: "confirmed", placement: "hand" })).toBe("new");
+  expect(open(phone, "s-c")).toBe("new");
+});
+
+test("mobile framing follows the first camera even when no element changed", () => {
+  const state = memory();
+  state.load({
+    ...snapshot,
+    elements: rows.map((e, i) => ({ ...e, bounds: [10 * i, 0, 0, 10 * i + 2, 2, 2] })),
+  });
+  const host = document.createElement("div");
+  Object.defineProperties(host, { clientWidth: { value: 390 }, clientHeight: { value: 640 } });
+  type Session = NonNullable<Parameters<typeof useRoomFraming>[1]>;
+  const look = vi.fn<Session["view"]["look"]>();
+  const session = { state, view: { look, reset: vi.fn() } } as unknown as Session;
+  const { result } = renderHook(() => useRoomFraming({ current: host }, session, true));
+  result.current();
+  expect(look.mock.calls.at(-1)?.[1][0]).toBe(21);
+  state.cameraArrived();
+  expect(look.mock.calls.at(-1)?.[1][0]).toBe(6);
+});
+
+test("a visible unregistered approximate scan needs an anchor for Draw", () => {
+  const loose = scan("c", 5, { ...apart, result: "unregistered" });
+  const visible = [row("kf:s-c:42", 1)];
+  for (const preferPlace of [true, false]) {
+    const shown = shownScenes([loose], visible, null, preferPlace);
+    expect(shown.aligned).toBe(false);
+    expect(shown.current).toBeNull();
+    expect(shown.hidden.size).toBe(0);
+    expect(shownScenes([loose], [], null, preferPlace).aligned).toBe(true);
+    expect(shownScenes([scans[0]!, loose], visible, null, preferPlace).aligned).toBe(true);
+  }
 });

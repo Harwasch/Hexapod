@@ -424,6 +424,16 @@ class RoomReads:
     def __init__(self) -> None:
         self.last: tuple[Settings, float, asyncio.Task[list[tuple[UUID, UUID]]]] | None = None
 
+    def recent(self, scene_id: UUID) -> set[UUID]:
+        """Reuse completed discovery for opening snapshots. Never start or wait on a read."""
+        last = self.last
+        if not last or monotonic() - last[1] >= ROOMS_S:
+            return set()
+        task = last[2]
+        if not task.done() or task.cancelled() or task.exception():
+            return set()
+        return {sensor for place, sensor in task.result() if place == scene_id}
+
     async def __call__(self, settings: SettingsDep) -> list[tuple[UUID, UUID]]:
         """Only sensor presence counts. Workers and viewers must never sustain a room."""
         now = monotonic()
@@ -1203,7 +1213,9 @@ def snapshot(
         result.capture_id = current.capture_id if current else None
         result.quality = current.quality if current else None
         result.build_job_id = current.build_job_id if current else None
+    present = set() if at or as_believed_at else room_sensors.recent(scene_id)
     return s.Snapshot(
+        present_sensor_ids=[r.id for r in rows if r.id in present],
         scans=ordered,
         scene=result,
         sensors=[sensor for sensor in roster if sensor.id not in moved_later],
@@ -1256,6 +1268,14 @@ def history(scene_id: UUID, db: SnapshotReader, at: AwareDatetime) -> s.History:
     )
 
 
+def draw_enabled(settings: SettingsDep, place: Scene) -> bool:
+    return settings.draw_view == "owner" and place.owner_id == FOUNDER_ACCOUNT_ID
+
+
+def draw_owner(caller: gate.Caller) -> bool:
+    return caller.kind in ("operator", "customer") and caller.owner_id == FOUNDER_ACCOUNT_ID
+
+
 def mint(
     settings: SettingsDep,
     scene_id: UUID,
@@ -1263,6 +1283,7 @@ def mint(
     participant: UUID | str,
     *,
     can_subscribe: bool = True,
+    prepare_draw: bool = False,
 ) -> s.Grant:
     if not settings.livekit_url or not settings.livekit_api_key or not settings.livekit_api_secret:
         raise HTTPException(503, "Room unavailable")
@@ -1274,11 +1295,15 @@ def mint(
         can_publish=role == "sensor",
         can_publish_sources=["camera"] if role == "sensor" else None,
         can_publish_data=True,
+        can_update_own_metadata=False,
     )
+    attributes = {"grantId": uuid4().hex}
+    if prepare_draw:
+        attributes["draw"] = "1"
     token = (
         api.AccessToken(settings.livekit_api_key, settings.livekit_api_secret)
         .with_identity(identity)
-        .with_attributes({"grantId": uuid4().hex})
+        .with_attributes(attributes)
         .with_ttl(timedelta(minutes=10))
         .with_grants(grants)
         .to_jwt()
@@ -1299,7 +1324,7 @@ def room_grant(
     agent = getattr(request.state, "api_credential", None) == "agent"
     if agent and (value.role != "worker" or value.sensor_id is not None):
         raise ForbiddenError("Modeling can only join as a worker.")
-    scene(db, scene_id)
+    place = scene(db, scene_id)
     if getattr(request.state, "browser_device", None) and value.role != "viewer":
         raise UnauthorizedError("Viewer only")
     caller = gate.caller_of(request)
@@ -1321,7 +1346,16 @@ def room_grant(
         if not value.sensor_id:
             raise InvalidInputError("Missing sensorId")
         participant = sensor(db, scene_id, value.sensor_id).id
-    grant = mint(settings, scene_id, value.role, participant, can_subscribe=not agent)
+    grant = mint(
+        settings,
+        scene_id,
+        value.role,
+        participant,
+        can_subscribe=not agent,
+        prepare_draw=value.role == "viewer"
+        and draw_enabled(settings, place)
+        and draw_owner(caller),
+    )
     if value.role == "sensor":
         # A fixed camera can reconnect long after the supervisor went to sleep.
         live_wake.WAKER.nudge(settings)

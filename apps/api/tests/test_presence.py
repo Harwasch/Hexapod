@@ -148,10 +148,14 @@ def test_callers_that_ask_together_share_one_room_read(monkeypatch: pytest.Monke
         gone.cancel()
         first, second = await asyncio.gather(rooms(config), rooms(config))
         assert first == second and len(reads) == 1
+        place, camera = first[0]
+        assert rooms.recent(place) == {camera}
+        assert not rooms.recent(uuid4())
         await rooms(other)
         assert reads == [config, other]
         await rooms(other)
         clock[0] += scenes.ROOMS_S
+        assert not rooms.recent(place)
         await rooms(other)
         assert len(reads) == 3
 

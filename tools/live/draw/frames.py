@@ -1,7 +1,9 @@
 """Time-indexed decoded sensor evidence. No scan data participates in frame selection."""
 
+import asyncio
 import io
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import cached_property
@@ -15,6 +17,7 @@ from buildup.geometry import to_sensor
 from draw.contract import TARGET, Camera, SkippedSensor, SkipReason
 
 Row = dict[str, Any]
+Planes = tuple[np.ndarray, np.ndarray, np.ndarray]
 TOLERANCE_MS = 1000  # one full Idle period, either side of the common instant
 HISTORY_MS = 5000
 
@@ -106,6 +109,7 @@ class Frame:
     scan_revision: int | None = None  # reduced preview, fetch original only if selected
     mesh_depth: np.ndarray | None = None  # visibility on the whole scan camera, before cropping
     scan_lens: ScanLens | None = None
+    capture_sharpness: float | None = None
 
     @property
     def live(self) -> bool:
@@ -122,6 +126,8 @@ class Frame:
 
     @cached_property
     def sharp(self) -> float:
+        if self.capture_sharpness is not None:
+            return self.capture_sharpness
         return sharpness(self.thumbnail)
 
     def upright(self) -> "Frame":
@@ -224,10 +230,29 @@ class Frame:
         )
 
 
+class Video:
+    """A decoded frame before colour conversion. The ring fills for as long as the view is
+    open and a draw reads a few of its frames, and converting costs more than decoding."""
+
+    def __init__(self, planes: Planes, read: Callable[[Planes], np.ndarray]):
+        self.planes = planes
+        self.read = read
+        self.nbytes = sum(p.nbytes for p in planes)
+
+    @property
+    def rgb(self) -> np.ndarray:
+        return self.read(self.planes)
+
+    @cached_property
+    def sharp(self) -> float:
+        # Shared across retiming, late geometry and calibration replacements.
+        return sharpness(self.rgb)
+
+
 @dataclass(frozen=True)
 class Capture:
     stamp: int  # clock-corrected UTC milliseconds
-    rgb: np.ndarray
+    pixels: np.ndarray | Video
     calibration: Row | None
     moving: bool = False
     pose: tuple[float, ...] | None = None
@@ -236,8 +261,24 @@ class Capture:
     phone_orientation: tuple[np.ndarray | None, int | None] | None = None
 
     @property
+    def rgb(self) -> np.ndarray:
+        return self.pixels.rgb if isinstance(self.pixels, Video) else self.pixels
+
+    @cached_property
+    def sharp(self) -> float:
+        return self.pixels.sharp if isinstance(self.pixels, Video) else sharpness(self.pixels)
+
+    def is_sharp(self) -> bool:
+        return self.sharp >= 12
+
+    @property
     def size(self) -> int:
-        return self.rgb.nbytes + (0 if self.depth is None else self.depth.nbytes)
+        lens = self.phone_orientation[0] if self.phone_orientation else None
+        return (
+            self.pixels.nbytes
+            + (0 if self.depth is None else self.depth.nbytes)
+            + (0 if lens is None else lens.nbytes)
+        )
 
     def place(self, sensor: str) -> Frame | SkipReason:
         cal = self.calibration
@@ -293,6 +334,7 @@ class Capture:
 
 class Ring:
     def __init__(self, budget: int = 192 << 20, history_ms: int = HISTORY_MS):
+        self.changed = asyncio.Event()
         self.history_ms = history_ms
         self.frames: dict[str, dict[int, Capture]] = {}
         self.used = 0
@@ -330,6 +372,7 @@ class Ring:
         if frame.stamp in self.frames.get(sid, {}):
             self.remove(sid, frame.stamp)
         self.frames.setdefault(sid, {})[frame.stamp] = frame
+        self.changed.set()
         self.used += frame.size
         self.trim(now)
 
@@ -360,8 +403,13 @@ class Ring:
         if not near:
             return "stale"
         for t in near:
-            if sharpness(frames[t].rgb) >= 12:  # same cutoff as buildup.geometry.Selector
-                return frames[t].place(sid)
+            raw = frames[t]
+            # Test native pixels (before phone rotation). Reconvert only the winner.
+            if raw.is_sharp():
+                item = raw.place(sid)
+                if isinstance(item, Frame):
+                    return replace(item, capture_sharpness=raw.sharp)
+                return item
         return "blurry"
 
 
