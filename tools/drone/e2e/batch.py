@@ -19,7 +19,21 @@ HERE = Path(__file__).resolve().parent
 os.chdir(HERE.parents[2])
 
 
-def compile_pilot(out, refs):
+def in_docker(image, bin_dir, mounts):
+    """Put `swift` and `clang++` from an image on PATH. The result runs on the host."""
+    bin_dir.mkdir()
+    volumes = " ".join(f"-v '{m}:{m}'" for m in mounts)
+    for tool, extra in (("swift", "--static-swift-stdlib"), ("clang++", "")):
+        path = bin_dir / tool
+        path.write_text(
+            f"#!/bin/sh\nexec docker run --rm -u {os.getuid()}:{os.getgid()} -e HOME=/tmp {volumes} "
+            f"-w '{os.getcwd()}' {image} {tool} \"$@\" {extra}\n"
+        )
+        path.chmod(0o755)
+    os.environ["PATH"] = f"{bin_dir}:{os.environ['PATH']}"
+
+
+def compile_pilot(out, refs, image):
     from compare import build, prepare, revision, sources
 
     refs = {key: revision(value) for key, value in refs.items()}
@@ -30,7 +44,10 @@ def compile_pilot(out, refs):
         return
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="batch-") as temp:
-        work = Path(temp)
+        if image:
+            in_docker(image, Path(temp) / "bin", [os.getcwd(), temp, out])
+        work = Path(temp) / "work"
+        work.mkdir()
         prepare(work)
         sources(work / "Sources", "DroneSimulated", refs["S"])
         binary = build(work, refs["C"], refs["G"], out, refs["A"])
@@ -74,11 +91,12 @@ def score(folder):
     if not (folder / "outcome.json").exists():
         return None
     outcome = json.loads((folder / "outcome.json").read_text())
-    locked = beyond = pictures = 0
+    locked = beyond = pictures = flying = 0
     worst = survey = 0.0
     with (folder / "ticks.jsonl").open() as lines:
         for line in lines:
             t = json.loads(line)
+            flying += t["flight"] == "flying"
             survey += 0.05 * (t["phase"] == "explore" and t["flight"] == "flying")
             if t.get("n") is None:
                 continue
@@ -95,46 +113,52 @@ def score(folder):
         "beyond": beyond,
         "worst": worst,
         "survey": survey,
+        "idle": 1 - survey / max(0.05, flying * 0.05),
     }
 
 
-def report(out, keys):
+def report(out, keys, stall):
     refs = json.loads((out / "refs.json").read_text())
     lines = [
         "# Simulated · real DroneTracker · whole batteries",
         "",
         " ".join(f"{key} {value[:9]}" for key, value in refs.items()),
         "",
-        "| Flight | Seconds | Exploring | Battery left | Coarse | Close | Locked | Past bound | Worst error / bound | Contact | Home error | Last reason |",
-        "|---|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|---|",
+        "| Flight | Seconds | Exploring | Idle | Battery left | Coarse | Close | Locked | Past bound | Worst error / bound | Contact | Home error | Last reason |",
+        "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|---|",
     ]
-    failed = []
+    failed, stalled = [], []
     for key in keys:
         name = key.replace(":", "-")
         s = score(out / name)
         if not s:
-            lines.append(f"| {name} | no outcome |" + " |" * 10)
+            lines.append(f"| {name} | no outcome |" + " |" * 11)
             failed.append(name)
             continue
         home = s.get("landingError")
         lines.append(
-            f"| {name} | {s['time']:.0f} | {s['survey']:.0f} | {s['remaining']:.0f}% | {s['coarse']:.1%} "
+            f"| {name} | {s['time']:.0f} | {s['survey']:.0f} | {s['idle']:.0%} | {s['remaining']:.0f}% | {s['coarse']:.1%} "
             f"| {s['close']:.1%} | {s['locked']}/{s['pictures']} | {s['beyond']} | {s['worst']:.2f} "
             f"| {s['contact']} | {'—' if home is None else f'{home * 100:.0f} cm'} | {s.get('last')} |"
         )
         if s["contact"] or s["beyond"] or not s["landed"] or (home or 0) > 1:
             failed.append(name)
+        if s["idle"] > stall:
+            stalled.append(name)
     lines += [
         "",
         "Safety passes when every flight lands, touches nothing, ends within 1 m of its start and has no "
         "position past its stated bound. Coverage is reported, not judged.",
         "",
-        "PASS" if not failed else "FAIL " + ", ".join(failed),
+        "SAFETY " + ("PASS" if not failed else "FAIL " + ", ".join(failed)),
+        "",
+        f"STALL (over {stall:.0%} of the time airborne spent on anything but exploring) "
+        + (", ".join(stalled) or "none"),
         "",
     ]
     (out / "summary.md").write_text("\n".join(lines))
     print("\n".join(lines))
-    return bool(failed)
+    return bool(failed or stalled)
 
 
 def main():
@@ -144,6 +168,8 @@ def main():
     for flag, name in (("guard", "A"), ("tracker", "C"), ("explorer", "G"), ("simulator", "S")):
         parser.add_argument("--" + flag, dest=name, default="HEAD")
     parser.add_argument("--jobs", type=int, default=len(os.sched_getaffinity(0)))
+    parser.add_argument("--docker", metavar="IMAGE", help="build with this Swift image")
+    parser.add_argument("--stall", type=float, default=0.5, help="most idle share of a flight")
     parser.add_argument("--seconds", type=int, default=750)
     args = parser.parse_args()
     keys = []
@@ -152,10 +178,10 @@ def main():
         first, _, last = seeds.partition("-")
         keys += [f"{site}:{n}" for n in range(int(first), int(last or first) + 1)]
     out = args.out.resolve()
-    compile_pilot(out, {key: getattr(args, key) for key in "ACGS"})
+    compile_pilot(out, {key: getattr(args, key) for key in "ACGS"}, args.docker)
     with ThreadPoolExecutor(args.jobs) as pool:
         list(pool.map(lambda key: fly(out, key, args.seconds), keys))
-    sys.exit(report(out, keys))
+    sys.exit(report(out, keys, args.stall))
 
 
 if __name__ == "__main__":
