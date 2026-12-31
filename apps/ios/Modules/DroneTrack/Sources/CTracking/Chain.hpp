@@ -152,7 +152,8 @@ struct Chain {
     return std::sqrt(variance + dot(scaleDrift, scaleDrift) + unsupported * unsupported);
   }
 
-  void append(const Observation &view, const Matches &landmarks) {
+  void append(const Observation &view, const Matches &landmarks, double error = 0,
+              bool trusted = false) {
     if (!connected)
       return;
     if (!recent.empty() && view.time - recent.back().time > 0.26)
@@ -165,11 +166,14 @@ struct Chain {
     for (size_t i = 0; i < n; i++)
       retained.push_back(landmarks[i * landmarks.size() / n]);
     recent.push_back({view.image, view.pose, std::move(retained), view.time});
-    if (landmarks.size() < 18 || (!map.empty() && length - map.back().length < 0.24))
+    // A weak estimate may supply image correspondences, but it must
+    // never return later as an independent loop constraint. Carry the
+    // total pose uncertainty, including past registration disagreement.
+    if (!trusted || landmarks.size() < 18 || (!map.empty() && length - map.back().length < 0.24))
       return;
     if (map.size() >= 96)
       map.pop_front();
-    map.push_back({recent.back(), length, sigma() * sigma()});
+    map.push_back({recent.back(), length, error * error});
   }
 
   // Revisit a view only with geometric support from previously

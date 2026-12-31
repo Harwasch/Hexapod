@@ -171,6 +171,12 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
       // axis. Fuse a bounded fraction of the independent prediction
       // only when both measurements already agree.
       V offset = guess.camera.p - fixed.pose.p;
+      // A single narrow overlap through a doorway can shift a good
+      // track along the optical axis. Reject a correction outside both
+      // the calibrated motion and the local landmark constraints.
+      if (s.local.metric >= 15 && s.local.fit.cells >= 5 && norm(offset) > .07 &&
+          norm(fixed.pose.p - s.local.fit.pose.p) > .06 + 2 * s.chain.sigma())
+        return {};
       if (norm(offset) < 0.08)
         fixed.pose.p = fixed.pose.p + offset * 0.18;
     }
@@ -434,7 +440,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   if (s->chain.bridge(time) || s->mapped || s->drift == 0) {
     s->chain.lastVisual = time;
     if (!s->ephemeral && (s->mapped || s->drift == 0))
-      s->chain.append(*s->last, landmarks);
+      s->chain.append(*s->last, landmarks, error, confidence > .5);
     else
       s->chain.append(*s->last, {});
   }

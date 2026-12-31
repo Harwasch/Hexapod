@@ -77,6 +77,30 @@ struct Epipolar {
   }
 };
 
+// A roofline can correlate perfectly on two baselines while the centre
+// pixel sees sky. Require signal above read noise on every side of the
+// sampled pixel. A uniform or softly shaded quadrant vetoes this depth.
+inline bool surrounded(const Image &image, Pixel p) {
+  if (!image.k.inside(p, 7))
+    return false;
+  auto center = image.pixels.data() + int(p.y + .5) * image.k.w + int(p.x + .5);
+  for (int u : {-1, 1})
+    for (int v : {-image.k.w, image.k.w}) {
+      bool texture = false;
+      for (int j = 0; j < 6 && !texture; j++)
+        for (int i = 0; i < 6; i++) {
+          auto pixel = center + j * v + i * u;
+          if (std::abs(pixel[0] - pixel[u]) >= 12 || std::abs(pixel[0] - pixel[v]) >= 12) {
+            texture = true;
+            break;
+          }
+        }
+      if (!texture)
+        return false;
+    }
+  return true;
+}
+
 struct Window {
   std::deque<Observation> history;
   int nextPhase = 0;
@@ -194,34 +218,36 @@ struct Window {
     // Two poses carry spin-scale error. Shared calibration bias cannot
     // be divided by the number of successful patch matches.
     const double common = 0.045 + std::sqrt(2.) * spinSigma;
-    for (int y = 0; y < height; y++)
-      for (int x = (y + phase) % 2; x < width; x += 2) {
-        Pixel p = {(x + 0.5) * k.w / width - 0.5, (y + 0.5) * k.h / height - 0.5};
-        Patch patch(now.image, p);
-        if (patch.energy < 3200)
-          continue;
-        V r = k.ray(p);
-        Epipolar a(*far, now.pose, r), b(*near, now.pose, r);
-        double rho = a.search(patch);
-        if (rho == 0)
-          continue;
-        double sa = 0, sb = 0;
-        double u = a.triangulate(patch, rho, sa);
-        if (u == 0 || sa > 0.1)
-          continue;
-        double v = b.triangulate(patch, u, sb);
-        if (v == 0 || std::abs(v - u) > 0.1 * u)
-          continue;
-        double z = (sa * sa + sb * sb) / (u * sb * sb + v * sa * sa);
-        // A common pose component remains even on agreement. Pixel error
-        // projects into range in inverse proportion to parallax.
-        double var = common * common + sa * sa + 0.25 * (v - u) * (v - u) / (u * u);
-        variance += var;
-        out[y * width + x] = float(z);
-        if (count % 2 == 0)
-          now.points.push_back({now.pose.world(r * z), p});
-        count++;
-      }
+    // On a sparse first pass check the complementary sites too.
+    for (int pass = 0; pass < 2 && count < 16; pass++)
+      for (int y = 0; y < height; y++)
+        for (int x = (y + phase + pass) % 2; x < width; x += 2) {
+          Pixel p = {(x + 0.5) * k.w / width - 0.5, (y + 0.5) * k.h / height - 0.5};
+          Patch patch(now.image, p);
+          if (patch.energy < 3200 || !surrounded(now.image, p))
+            continue;
+          V r = k.ray(p);
+          Epipolar a(*far, now.pose, r), b(*near, now.pose, r);
+          double rho = a.search(patch);
+          if (rho == 0)
+            continue;
+          double sa = 0, sb = 0;
+          double u = a.triangulate(patch, rho, sa);
+          if (u == 0 || sa > 0.1)
+            continue;
+          double v = b.triangulate(patch, u, sb);
+          if (v == 0 || std::abs(v - u) > 0.1 * u)
+            continue;
+          double z = (sa * sa + sb * sb) / (u * sb * sb + v * sa * sa);
+          // A common pose component remains even on agreement. Pixel error
+          // projects into range in inverse proportion to parallax.
+          double var = common * common + sa * sa + 0.25 * (v - u) * (v - u) / (u * u);
+          variance += var;
+          out[y * width + x] = float(z);
+          if (count % 2 == 0)
+            now.points.push_back({now.pose.world(r * z), p});
+          count++;
+        }
     if (count < 16)
       return 0;
     lastDepth = now.time;

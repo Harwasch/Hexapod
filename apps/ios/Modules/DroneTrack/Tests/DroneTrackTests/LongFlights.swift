@@ -19,6 +19,16 @@ private func residentKB() -> Int {
   return 0
 }
 
+private func cpuTime() -> Double {
+  #if os(Linux)
+    var t = timespec()
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t)
+    return Double(t.tv_sec) * 1000 + Double(t.tv_nsec) / 1e6
+  #else
+    return .nan
+  #endif
+}
+
 private struct Sensor {
   var rng: UInt32 = 717
   var frozen: [UInt8]?
@@ -87,7 +97,7 @@ private func runHome(_ id: Int, _ path: String, _ limit: Int) async throws {
   try plan.write(toFile: base + "-floor.csv", atomically: true, encoding: .utf8)
   let file = base + ".csv"
   try
-    "flight,t,x,y,z,px,py,pz,confidence,error,ms,rss,returning,speed,state,delay,depth,usable,far,textured,keys,points,loops,rays,metric,anchor,path,sigma,gain,bx,bz\n"
+    "flight,t,x,y,z,px,py,pz,confidence,error,ms,rss,returning,speed,state,delay,depth,usable,far,textured,keys,points,loops,rays,metric,anchor,path,sigma,gain,bx,bz,cpuMS\n"
     .write(
       toFile: file, atomically: true, encoding: .utf8)
   let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: file))
@@ -118,10 +128,12 @@ private func runHome(_ id: Int, _ path: String, _ limit: Int) async throws {
       let telemetry = sensor.telemetry(s)
       let textured = hasTexture(picture)
       let far = id != 3 && s.video.body.position.z < (world.doorway?.z ?? -.infinity) - 0.12
+      let cpu = cpuTime()
       let start = DispatchTime.now().uptimeNanoseconds
       let result = await tracker.track(picture, telemetry: telemetry)
       let depth = await tracker.takeDepth()
       let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+      let cpuMS = cpuTime() - cpu
       let stats = await tracker.mapStats!
       if i % 50 == 0 { rss = residentKB() }
       let p = s.video.body.position
@@ -138,7 +150,7 @@ private func runHome(_ id: Int, _ path: String, _ limit: Int) async throws {
       if lost && elapsed >= 3.9 && result.usableLock { regained = true }
       lastError = e
       rows +=
-        "\(flight),\(s.time),\(p.x),\(p.y),\(p.z),\(q.x),\(q.y),\(q.z),\(result.confidence),\(result.error),\(ms),\(rss),\(s.returning ? 1:0),\(distance(s.video.velocity)),\(result.state.rawValue),\(s.time-offset-s.video.time),\(depth == nil ? 0:1),\(result.usableLock ? 1:0),\(far ? 1:0),\(textured ? 1:0),\(stats.keyframes),\(stats.landmarks),\(stats.loops),\(stats.bearings),\(stats.metric),\(stats.anchored),\(stats.path),\(stats.sigma),\(stats.speedScale),\(stats.bias.x),\(stats.bias.z)\n"
+        "\(flight),\(s.time),\(p.x),\(p.y),\(p.z),\(q.x),\(q.y),\(q.z),\(result.confidence),\(result.error),\(ms),\(rss),\(s.returning ? 1:0),\(distance(s.video.velocity)),\(result.state.rawValue),\(s.time-offset-s.video.time),\(depth == nil ? 0:1),\(result.usableLock ? 1:0),\(far ? 1:0),\(textured ? 1:0),\(stats.keyframes),\(stats.landmarks),\(stats.loops),\(stats.bearings),\(stats.metric),\(stats.anchored),\(stats.path),\(stats.sigma),\(stats.speedScale),\(stats.bias.x),\(stats.bias.z),\(cpuMS)\n"
       if i % 50 == 49 || i + 1 == min(limit, frames.count) {
         try handle.write(contentsOf: Data(rows.utf8))
         rows = ""
