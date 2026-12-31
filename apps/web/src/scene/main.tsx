@@ -50,7 +50,7 @@ function Route({ id, retry, requestId }: { id: string; retry: () => void; reques
     // Back from Google with a question still open, or no credential at all.
     ageNeeded() || linkOffered()
       ? "token"
-      : import.meta.env.PROD &&
+      : (import.meta.env.PROD || import.meta.env.VITE_ORGANIZATIONS === "true") &&
           !guest &&
           !useSettings.getState().writeToken.trim() &&
           !customerToken()

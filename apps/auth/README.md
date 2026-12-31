@@ -43,6 +43,8 @@ checks before accepting a renewed bearer. Never persist the bearer in the browse
 - `AUTH_SOCIAL` is a JSON object of Better Auth Google and Apple options.
   Register the site's `/auth/callback/google` and `/auth/callback/apple`.
   Keep the Apple client secret current.
+  List just the enabled provider names in the comma-separated public web setting
+  `VITE_AUTH_SOCIAL`. Never copy provider credentials into the web settings.
 - Enable `SSO` and `SCIM` independently with the literal `true`. Operators verify
   domain control and plan eligibility first. Bind one account's `signin_policy`
   to its `entitled_plan`, lowercase `verified_domain`, unique `provider` and
@@ -53,6 +55,9 @@ checks before accepting a renewed bearer. Never persist the bearer in the browse
   `mapping.emailVerified` attribute. OIDC needs PKCE and verified email.
   No implicit linking by address. Check existing account bindings before
   requiring company login.
+  If the company name is public, list its `id` (the provider ID), `name` and exact
+  HTTPS provider `origin` in the public `VITE_COMPANY_LOGINS` JSON array. The web
+  client uses this list only with `VITE_SSO` enabled.
 - `AUTH_DIRECTORY` is a JSON array of `id` and random bearer `token` pairs.
   Use `/auth/scim/v2/Users`. Provisioning alone grants no membership.
   Removal of the final Owner marks the team for staff. Reinstatement needs review of the
@@ -61,9 +66,9 @@ checks before accepting a renewed bearer. Never persist the bearer in the browse
   entries. Mark exactly one `hosted: true`. Its issuer and audience both equal
   the site origin, with keys at `/auth/.well-known/jwks.json`. Use the actual
   Neon values for the other entry. Set `ORGANIZATIONS` on the API, then
-  `AUTH_SELF_HOSTED=true` on service and API. Only public boolean mirrors
+  `AUTH_SELF_HOSTED=true` on service and API. The public boolean switches
   `VITE_ORGANIZATIONS`, `VITE_AUTH_SELF_HOSTED`, `VITE_SSO` and `VITE_SCIM`
-  belong in the client. Turn off mandatory company login before retiring
+  belong in the client alongside the public provider lists. Turn off mandatory company login before retiring
   its provider. Removing the provider does not relax an existing team policy.
 
 ## Local checks
@@ -90,3 +95,14 @@ Wrangler configuration enables `nodejs_compat` for pg and SAML. The regular
 workflow does not select this project. Coordinate the staged configuration,
 bindings and release procedure before switching. Return to the normal project
 for the off build.
+
+## Local browser journey
+
+Use a fresh disposable loopback database named with the `signin_test_` prefix.
+Apply the API migrations and the sign-in bootstrap and migrations as for the
+sign-in tests. Set `AUTH_TEST_DATABASE_URL` to the local owner connection
+without a password, `E2E_PORT` to the assigned port and `TMPDIR` to a private
+directory. From `apps/web`, run `node e2e/account.journey.mjs all` with Chromium
+and WebKit installed. The test starts both services locally and uses the
+console mail sender with an in-memory inbox. It simulates storage and the
+completion of a camera recording and checks the queued build in Postgres.
