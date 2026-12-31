@@ -51,7 +51,7 @@ final class Codec {
     try input.fileHandleForWriting.write(contentsOf: Data(rgb))
     let data = output.fileHandleForReading.readData(ofLength: 5 + 480 * 270)
     guard data.count == 5 + 480 * 270, data[4] == 1 else { throw DroneFailure.refused("Codec") }
-    bytes = data.prefix(4).reduce(0) { $0 * 256 + Int($1) }
+    bytes = data.prefix(4).reversed().reduce(0) { $0 * 256 + Int($1) }
     return CameraFrame(
       time: image.time, width: 480, height: 270, luma: Array(data.dropFirst(5)), lens: image.lens)
   }
