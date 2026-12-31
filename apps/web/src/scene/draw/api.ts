@@ -56,8 +56,10 @@ export function draws(
       signal.throwIfAborted();
       return get(id);
     },
-    start: async (request: Request) => {
-      const job = await save(base, "POST", request, signal);
+    start: async (request: Request, group?: string) => {
+      // Older servers ignore unknown query parameters but reject extra body fields.
+      const url = group ? base + "?sceneGroup=" + encodeURIComponent(group) : base;
+      const job = await save(url, "POST", request, signal);
       if (!signal.aborted && job.status === "queued") wake?.();
       return job;
     },

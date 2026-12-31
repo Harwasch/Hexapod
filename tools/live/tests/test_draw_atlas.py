@@ -315,9 +315,16 @@ async def test_wire_geometry_and_picture(server, caplog, monkeypatch) -> None:
 async def test_context_order(server):
     bundle = scene()
     photo = bundle.photos[0]
-    scan = replace(photo, source="scan", sensor_id="other", depth=photo.depth * 2)
+    from draw.worker import sent_photos
+
+    scan = replace(photo, source="scan", sensor_id="other", depth=photo.depth * 2, scan_revision=32)
     model = adapter()
-    await model.draw(replace(bundle, photos=[photo, scan]))
+    bundle = replace(bundle, photos=[photo, scan])
+    assert sent_photos(model, bundle) == [
+        {"source": "scan", "sensorId": "other", "revision": 32},
+        {"source": "live", "sensorId": photo.sensor_id, "offsetMs": 10},
+    ]
+    await model.draw(bundle)
     await model.retry_cleanup()
     first, second = json.loads(server.submits[0][1])["contextFrames"]
     assert first["depth"]["zMax"] == 2 * second["depth"]["zMax"]

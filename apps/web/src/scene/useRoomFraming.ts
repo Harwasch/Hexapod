@@ -97,6 +97,8 @@ export function useRoomFraming(
     const unsubscribe =
       mobile &&
       session.state.store.subscribe((next, prev) => {
+        // A first camera can reveal a different room with the very same rows.
+        if (next.preferPlace !== prev.preferPlace) return fit();
         if (manual.current || timer !== undefined || next.elements === prev.elements) return;
         timer = window.setTimeout(() => fit(true), 500);
       });

@@ -424,6 +424,16 @@ class RoomReads:
     def __init__(self) -> None:
         self.last: tuple[Settings, float, asyncio.Task[list[tuple[UUID, UUID]]]] | None = None
 
+    def recent(self, scene_id: UUID) -> set[UUID]:
+        """Reuse completed discovery for opening snapshots. Never start or wait on a read."""
+        last = self.last
+        if not last or monotonic() - last[1] >= ROOMS_S:
+            return set()
+        task = last[2]
+        if not task.done() or task.cancelled() or task.exception():
+            return set()
+        return {sensor for place, sensor in task.result() if place == scene_id}
+
     async def __call__(self, settings: SettingsDep) -> list[tuple[UUID, UUID]]:
         """Only sensor presence counts. Workers and viewers must never sustain a room."""
         now = monotonic()
@@ -1203,7 +1213,9 @@ def snapshot(
         result.capture_id = current.capture_id if current else None
         result.quality = current.quality if current else None
         result.build_job_id = current.build_job_id if current else None
+    present = set() if at or as_believed_at else room_sensors.recent(scene_id)
     return s.Snapshot(
+        present_sensor_ids=[r.id for r in rows if r.id in present],
         scans=ordered,
         scene=result,
         sensors=[sensor for sensor in roster if sensor.id not in moved_later],

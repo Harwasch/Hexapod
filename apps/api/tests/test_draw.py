@@ -187,6 +187,7 @@ def test_single_authorization_and_settlement(storage: S3Storage) -> None:
         draw.progress(db, settings, row, start.model_copy(update={"source_sensor_ids": []}), None)
     draw.progress(db, settings, row, start, None)
     assert row.source_sensor_ids == start.source_sensor_ids
+    assert draw.job(row).context is None  # older worker
     with pytest.raises(ConflictError):
         draw.progress(db, settings, row, start, None)
     finish = s.DrawFinish(
@@ -510,6 +511,7 @@ def test_heartbeat_and_cancellation_without_postgres() -> None:
     db.scalar.return_value = row
     claim = claim_draw(row.scene_id, db)
     assert claim and row.heartbeat and row.started_at
+    assert claim.model_dump(by_alias=True)["recordContext"] is True
     assert claim.job.instant == int(row.started_at.timestamp() * 1000) + 4000
     lease = s.DrawLease(lease=claim.lease)
     with pytest.raises(ConflictError):
@@ -666,6 +668,21 @@ def test_phone_placement_and_scan_purge(
         ).status_code
         == 409
     )
+    for sid in [phones[0], phones[-1]]:
+        visit = db.scalar(select(SceneScan).where(SceneScan.sensor_id == sid))
+        assert visit
+        for automatic in [False, True]:
+            response = locked.post(
+                ready,
+                params={"sceneGroup": str(visit.id)},
+                headers=OPERATOR,
+                json=payload(automatic=automatic),
+            )
+            if sid == phones[-1]:
+                assert response.status_code == 409 and response.json()["code"] == "unplaced"
+            else:
+                assert response.status_code == 202
+                locked.post(ready + "/jobs/" + response.json()["id"] + "/cancel", headers=OPERATOR)
     scan = db.scalar(select(SceneScan).where(SceneScan.sensor_id == phones[0]))
     assert scan
     previous = uuid4()
@@ -688,7 +705,14 @@ def test_phone_placement_and_scan_purge(
         row.status, row.stage = "collecting", "preparing"
         row.real_photo_offset_ms = 0
         start = s.DrawProgress(
-            lease=row.lease, stage="drawing", estimate_usd=0.1, source_sensor_ids=[sid]
+            lease=row.lease,
+            stage="drawing",
+            estimate_usd=0.1,
+            source_sensor_ids=[sid],
+            photos=[s.DrawScanPhoto(source="scan", sensor_id=sid, revision=5)]
+            if sid != phones[1]
+            else None,
+            skipped=[s.DrawSkipped(sensor_id=phones[0], reason="no_frame")],
         )
         draw.progress(db, get_settings(), row, start, db.get(Sensor, phones[1]))
         draw.finish(
@@ -710,7 +734,8 @@ def test_phone_placement_and_scan_purge(
     db.commit()
     db.expire_all()
     assert db.get(DrawView, rows[0]) is None
-    assert db.get(DrawView, rows[1]) is not None
+    remaining = db.get(DrawView, rows[1])
+    assert remaining and str(phones[0]) not in str(remaining.skipped)
     assert db.get(DrawView, rows[2]) is None
     assert {item.key for item in storage.list_objects(f"places/{place}/draw/").objects} == {
         f"places/{place}/draw/{rows[1]}/{kind}" for kind in ("picture", "real-photo")
@@ -1048,3 +1073,122 @@ def test_only_worker_reads_draw_snapshot(ready: str, locked: TestClient) -> None
     response = locked.get(ready + "/snapshot", headers=WORKER)
     assert response.status_code == 200
     assert response.json() == {"elements": [], "scans": []}
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_record_at_authorization_and_settlement(automatic: bool, storage: S3Storage) -> None:
+    db = MagicMock(spec=Session)
+    now = utcnow()
+    settings = Settings(draw_models=("atlas",), draw_request_cap_cents=50, draw_daily_cap_cents=100)
+    request = s.DrawRequest.model_validate(payload(automatic=automatic))
+    row = DrawView(
+        id=uuid4(),
+        scene_id=uuid4(),
+        lease=uuid4(),
+        request=request.model_dump(mode="json"),
+        camera=CAMERA,
+        status="collecting",
+        stage="preparing",
+        skipped=[],
+        reserved_micros=500_000,
+        created_at=now,
+        deadline=now + timedelta(minutes=5),
+    )
+    a, b = str(uuid4()), str(uuid4())
+    scan = dict(source="scan", sensorId=a, revision=27)
+    photos = [scan, scan, dict(source="live", sensorId=b, offsetMs=-42)]
+    start = s.DrawProgress.model_validate(
+        dict(
+            lease=row.lease,
+            stage="drawing",
+            estimateUsd=0.04,
+            sourceSensorIds=[a, b],
+            photos=photos,
+            skipped=[dict(sensorId=a, reason="no_frame")],
+            diagnostics=dict(step="authorize", stepSeconds={"capture": 2.5}),
+        )
+    )
+    draw.progress(db, settings, row, start, None)
+    wire = draw.job(row).model_dump(mode="json", by_alias=True)
+    assert wire["context"] == dict(photos=photos, scan=2, live=1, slots=128)
+    assert wire["stepSeconds"] == {"capture": 2.5}
+    draw.finish(
+        row,
+        s.DrawFinish(
+            lease=row.lease,
+            picture=encoded(),
+            seconds=1,
+            cost_usd=0.04,
+            model_version="test",
+            diagnostics=s.DrawDiagnostics(
+                step="finish", step_seconds={"capture": 2.5, "model": 1.25}
+            ),
+        ),
+        storage,
+    )
+    job = draw.job(row)
+    assert job.step_seconds == {"capture": 2.5, "model": 1.25}
+    assert job.context and job.context.model_dump(mode="json", by_alias=True) == wire["context"]
+    assert job.skipped[0].reason == "no_frame"
+    db.scalar.return_value = row
+    assert draw.reserve(db, settings, row.scene_id, request) is row
+    db.scalars.return_value = [row]
+    place_retention._drop_sensor(db, UUID(a))
+    assert draw.job(row).context is None and not row.skipped
+    assert row.source_sensor_ids == [UUID(b)]
+
+
+def test_bounded_draw_photos() -> None:
+    sid = str(uuid4())
+    live = dict(source="live", sensorId=sid, offsetMs=0)
+    scan = dict(source="scan", sensorId=sid, revision=1)
+    valid = dict(stage="drawing", lease=uuid4(), estimateUsd=0.04, sourceSensorIds=[sid])
+    for bad in [
+        [],
+        [live] * 129,
+        [live | {"offsetMs": 1001}],
+        [live | {"offsetMs": False}],
+        [scan | {"revision": 0}],
+        [scan | {"offsetMs": 1}],
+        [live | {"name": "camera"}],
+        [scan | {"sensorId": str(uuid4())}],
+        [live | {"pose": CAMERA["pose"]}],
+    ]:
+        with pytest.raises(ValidationError):
+            s.DrawProgress.model_validate(dict(**valid, photos=bad))
+    with pytest.raises(ValidationError):
+        s.DrawProgress.model_validate(dict(**valid, photos=[live], atlasFrames=2))
+    with pytest.raises(ValidationError):
+        s.DrawProgress.model_validate(dict(lease=uuid4(), stage="preparing", photos=[scan]))
+    with pytest.raises(ValidationError):
+        s.DrawFinish.model_validate(
+            dict(
+                lease=uuid4(),
+                seconds=1,
+                costUsd=0.04,
+                modelVersion="test",
+                picture="x",
+                diagnostics=dict(step="finish", stepSeconds=dict(model=3601)),
+            )
+        )
+
+
+@pytest.mark.parametrize(("group", "aligned"), [(True, False), (True, None), (False, False)])
+def test_refuse_unknown_or_approximate_group_before_reservation(
+    group: bool, aligned: bool | None
+) -> None:
+    db = MagicMock(spec=Session)
+    db.execute.return_value.one.return_value = (None, aligned)
+    db.scalar.return_value = None
+    with pytest.raises(ConflictError, match="Not lined up"):
+        draw.reserve(
+            db,
+            Settings(),
+            uuid4(),
+            s.DrawRequest.model_validate(payload(automatic=True)),
+            uuid4() if group else None,
+        )
+    db.add.assert_not_called()
+    # Reservation lock and frame check share one statement.
+    sql = str(db.execute.call_args_list[0].args[0])
+    assert "pg_advisory_xact_lock" in sql and "scene_scans" in sql

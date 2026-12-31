@@ -232,3 +232,40 @@ test("an old model stays visible through recording and decoding its replacement"
   unmount();
   expect(revoke).toHaveBeenCalledWith("blob:15");
 });
+
+test("gallery uses the placed camera in the existing snapshot without a second request", async () => {
+  const elements = [scan, { ...scan, id: "real:other" }];
+  const fetcher = vi.fn(() =>
+    Promise.resolve(
+      Response.json({
+        scene,
+        elements,
+        scans: ["scan", "other"].map((id, i) => ({
+          id,
+          sensorId: id,
+          placement: i ? "approximate" : "locked",
+          result: i ? "approximate" : "new",
+          startedAt: new Date(i * 1000).toISOString(),
+          stoppedAt: scene.createdAt,
+        })),
+        presentSensorIds: ["fixed"],
+        sensors: [
+          {
+            id: "fixed",
+            kind: "camera",
+            calibration: {
+              registration: "registered",
+              resolution: [640, 360],
+              intrinsics: [500, 500, 320, 180],
+            },
+          },
+        ],
+      }),
+    ),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  const draw = vi.fn(() => Promise.resolve({ blob: new Blob(["model"]) }));
+  await cardModel(scene.id, new AbortController().signal, draw);
+  expect(draw).toHaveBeenCalledWith({ kind: "scan", rows: [scan] });
+  expect(fetcher).toHaveBeenCalledOnce();
+});

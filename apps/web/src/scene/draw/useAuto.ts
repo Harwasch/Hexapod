@@ -23,16 +23,18 @@ export function useAuto(
   draw: ReturnType<typeof useDraw>,
   wake?: () => void,
   poll?: DrawPoll,
+  group?: string | null,
 ) {
   const { model, select, setJobs, setStatus, updateDeletion } = draw;
   const enabled = !!draw.status && !draw.sensor;
-  const [session, setSession] = useState(false);
+  // null is a group outside the place frame. An older snapshot may have no group id.
+  const [session, setSession] = useState<{ group?: string }>();
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [urls, setUrls] = useState<string[]>([]);
   const leave = useCallback(
     (message = "") => {
-      setSession(false);
+      setSession(undefined);
       setReason(message);
       setBusy(false);
       setUrls([]);
@@ -42,7 +44,10 @@ export function useAuto(
   );
 
   useLayoutEffect(() => {
-    if (!session || !enabled) return;
+    if (!session) return;
+    if (group === null || session.group !== group) return leave();
+    if (!enabled) return;
+    const cameraGroup = session.group;
     const controller = new AbortController();
     const { signal } = controller;
     const api = draws(place, signal, wake, poll);
@@ -161,7 +166,7 @@ export function useAuto(
         automatic: true,
         idempotencyKey: crypto.randomUUID(),
       };
-      let job = await api.start(body);
+      let job = await api.start(body, cameraGroup);
       while (job.status !== "done" && job.status !== "failed") {
         current = job;
         if (signal.aborted || version !== revision) cancel();
@@ -243,18 +248,19 @@ export function useAuto(
     updateDeletion,
     wake,
     poll,
+    group,
   ]);
 
   return {
-    on: session && !reason,
-    session,
+    on: !!session && !reason,
+    session: !!session,
     busy,
     urls,
     reason,
     leave,
     start() {
       setReason("");
-      setSession(true);
+      if (group !== null) setSession({ group });
     },
   };
 }

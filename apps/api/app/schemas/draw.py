@@ -110,7 +110,40 @@ DrawStep = Literal[
 StepSeconds = dict[DrawStep, Annotated[Number, Field(ge=0, le=3600)]]
 
 
+CONTEXT_SLOTS = 128
+
+
+class DrawLivePhoto(CamelModel):
+    source: Literal["live"]
+    sensor_id: UUID
+    offset_ms: Annotated[StrictInt, Field(ge=-1000, le=1000)]
+
+
+class DrawScanPhoto(CamelModel):
+    source: Literal["scan"]
+    sensor_id: UUID
+    revision: Annotated[StrictInt, Field(gt=0, le=2**53 - 1)]
+
+
+Photos = Annotated[
+    list[DrawLivePhoto | DrawScanPhoto], Field(min_length=1, max_length=CONTEXT_SLOTS)
+]
+
+
+class DrawContext(CamelModel):
+    slots: int
+    photos: Photos
+    live: int
+    scan: int
+
+
+class DrawDiagnostics(CamelModel):
+    step: DrawStep
+    step_seconds: StepSeconds
+
+
 class DrawJob(DrawScore):
+    context: DrawContext | None = None
     automatic: bool = False
     failed_stage: Literal["queued", "collecting", "preparing", "drawing", "saving"] | None = None
     step: DrawStep | None = None
@@ -144,6 +177,8 @@ class DrawClaimRequest(CamelModel):
 
 
 class DrawClaim(CamelModel):
+    # Workers omit the new fields altogether when an older API claims the job.
+    record_context: bool = True
     lease: UUID
     job: DrawJob
 
@@ -155,6 +190,8 @@ class DrawLease(CamelModel):
 
 
 class DrawProgress(CamelModel):
+    photos: Photos | None = None
+    diagnostics: DrawDiagnostics | None = None
     atlas_frames: Annotated[StrictInt, Field(ge=1, le=16)] | None = None
     lease: UUID
     stage: Literal["preparing", "drawing", "saving"]
@@ -170,6 +207,13 @@ class DrawProgress(CamelModel):
 
     @model_validator(mode="after")
     def stage_fields(self) -> Self:
+        if self.stage != "drawing" and (self.photos is not None or self.diagnostics is not None):
+            raise ValueError("Report context only at authorization")
+        if self.photos is not None:
+            if self.atlas_frames is not None and self.atlas_frames != len(self.photos):
+                raise ValueError("Incorrect frame count")
+            if not {p.sensor_id for p in self.photos}.issubset(self.source_sensor_ids):
+                raise ValueError("Missing photo source")
         if self.atlas_frames is not None and self.stage != "drawing":
             raise ValueError("Expected frame count only at authorization")
         if (self.stage == "drawing") != (self.estimate_usd is not None):
@@ -218,6 +262,7 @@ class DrawCleanup(CamelModel):
 
 
 class DrawFinish(CamelModel):
+    diagnostics: DrawDiagnostics | None = None
     unconfirmed_assets: Annotated[StrictInt, Field(ge=0)] = 0
     lease: UUID
     picture: EncodedImage
@@ -228,6 +273,7 @@ class DrawFinish(CamelModel):
 
 
 class DrawFail(CamelModel):
+    diagnostics: DrawDiagnostics | None = None
     lease: UUID
     error_code: DrawCode
     billed: StrictBool

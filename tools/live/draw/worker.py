@@ -234,12 +234,25 @@ async def recover(client: Client) -> None:
         await Deletion(client, record["jobId"], record["lease"], engine).run()
 
 
+def sent_photos(engine: Adapter, bundle: DrawBundle) -> list[Row]:
+    # WorldVerse numbers reference files in bundle order. Its nearest live
+    # anchor starts the camera path without moving a reference.
+    photos = engine._ordered(bundle) if isinstance(engine, Atlas) else bundle.photos
+    return [
+        {"source": p.source, "sensorId": p.sensor_id, "offsetMs": p.offset_ms}
+        if p.source == "live"
+        else {"source": p.source, "sensorId": p.sensor_id, "revision": p.scan_revision}
+        for p in photos
+    ]
+
+
 class Job:
     def __init__(self, client: Client, claim: Row, estimate: Estimate, simulate: bool = False):
         self.client, self.lease, self.job = client, claim["lease"], claim["job"]
         self.estimate, self.simulate = estimate, simulate
         self.steps = Steps(self.report)
         self.reporting = True
+        self.record_context = claim.get("recordContext", False)
         self.report_lock = asyncio.Lock()
         self.billed = False
         self.cost: float | None = None
@@ -247,9 +260,24 @@ class Job:
         self.resources = contextlib.ExitStack()
 
     async def send(self, path: str, **body: object) -> Row | None:
-        return await self.client.post(
-            f"/jobs/{self.job['id']}/" + path, dict(lease=self.lease, **body)
-        )
+        url = f"/jobs/{self.job['id']}/" + path
+        fields = dict(lease=self.lease, **body)
+        if self.record_context and (path in ("finish", "fail") or "photos" in body):
+            if self.job.get("automatic") and self.steps.current:
+                fields["diagnostics"] = {
+                    "step": self.steps.current,
+                    "stepSeconds": self.steps.seconds.copy(),
+                }
+            try:
+                return await self.client.post(url, fields)
+            except aiohttp.ClientResponseError as error:
+                # A rollout can switch servers after claim. Replay only this
+                # rejected write on the same lease, never the adapter call.
+                if error.status not in (400, 422):
+                    raise
+                self.record_context = False
+        fields = {k: v for k, v in fields.items() if k not in ("photos", "diagnostics")}
+        return await self.client.post(url, fields)
 
     async def wait_for_slot(self) -> None:
         # Each place has a separate process on the same supervisor. Wait before
@@ -267,7 +295,7 @@ class Job:
 
     async def report(self, name: str | None, seconds: dict[str, float]) -> None:
         if name and self.job.get("automatic"):
-            return  # Keep step timings local. Only the lease timer sends a heartbeat.
+            return  # Piggyback timings on authorization and settlement.
         # Serialize updates so the periodic heartbeat cannot overwrite a newer step.
         try:
             async with self.report_lock, asyncio.timeout(2):
@@ -418,6 +446,7 @@ class Job:
                 "progress",
                 stage="drawing",
                 estimateUsd=estimate,
+                photos=sent_photos(engine, bundle),
                 sourceSensorIds=sorted(sources),
                 skipped=[{"sensorId": s.sensor_id, "reason": s.reason} for s in bundle.skipped],
                 **extra,

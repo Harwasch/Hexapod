@@ -152,6 +152,31 @@ export function Wipe({
   );
 }
 
+/** One path per colour, even when every slot is filled. */
+export function ContextBar({ context }: { context: Job["context"] }) {
+  if (!context) return null;
+  const { photos, slots, live, scan } = context;
+  const paths = { live: "", scan: "", empty: "" };
+  for (let i = 0; i < slots; i++) {
+    const source = photos[i]?.source ?? "empty";
+    paths[source] += `M${i * 3} 0h2v8h-2Z`;
+  }
+  return (
+    <svg
+      className="draw-context"
+      role="img"
+      aria-label={`Context photos, ${live} live, ${scan} scan, ${slots - photos.length} empty of ${slots} slots`}
+      viewBox={`0 0 ${slots * 3} 8`}
+      preserveAspectRatio="none"
+      shapeRendering="crispEdges"
+    >
+      <path fill="#60e7bf" d={paths.live} />
+      <path fill="#ffbe57" d={paths.scan} />
+      <path fill="#485465" d={paths.empty} />
+    </svg>
+  );
+}
+
 export function Picture({ job, retry }: { job: Job; retry: () => void }) {
   const picture = usePicture(job.pictureUrl);
   const photo = usePicture(job.realPhotoUrl);
@@ -164,7 +189,10 @@ export function Picture({ job, retry }: { job: Job; retry: () => void }) {
           <button onClick={retry}>Retry</button>
         </div>
       ) : picture.src && (!job.realPhotoUrl || photo.src) ? (
-        <Wipe model={names[job.model]} picture={picture.src} photo={photo.src} />
+        <>
+          <Wipe model={names[job.model]} picture={picture.src} photo={photo.src} />
+          <ContextBar context={job.context} />
+        </>
       ) : (
         <div role="status" aria-label="Loading">
           <Spinner />

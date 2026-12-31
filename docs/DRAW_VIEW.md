@@ -9,6 +9,20 @@ camera-to-place [x, y, z, qx, qy, qz, qw]. In `tools/live/draw/contract.py`,
 Pixel centres start at (0.5, 0.5). Add 0.5 to OpenCV principal coordinates
 before scaling. Depth is planar Z in metres, zero unknown.
 
+Fixed cameras register against place-space keyframes. Phones contribute live
+poses only with measured registration or relocalization. When one is present,
+open the place frame unless the newest scan is still recording. Use the
+snapshot's recent room discovery when available, including for a gallery
+render. In the room, the first fresh placed camera can still select the place
+until the viewer interacts. Losing a stream leaves that choice alone.
+
+An approximate group, even when laid over the place for alignment, disables
+both submission modes. A group change ends Auto. The browser sends the shown
+group as the optional `sceneGroup` query parameter on submission. Old APIs
+ignore it. The reservation lock query also checks the supplied group against
+current scans. A pose alone from an older client cannot
+identify a group. In that case refuse only if all placed scans are approximate.
+
 After a queued response the browser sends `{}` on the reliable
 `draw-ready` topic in the existing place room. Viewer grants already
 allow data. A notice carries no job information or authority. The worker
@@ -267,9 +281,23 @@ Job reads check the loaded row first. Only an overdue active job triggers
 the expiry update, which checks the deadlines again in the database.
 Manual draws report `step` and elapsed `stepSeconds` on step changes and
 heartbeats. A refused report against an older API retries with just the
-lease. Auto keeps step timings in the worker log and sends only the lease
-on heartbeats. Failed jobs retain `failedStage` alongside the failed status
+lease. Auto sends only the lease on heartbeats and includes step timings
+in authorization and settlement. Failed jobs retain `failedStage` alongside the failed status
 and stage.
+
+## Picture context
+
+A claim with `recordContext` accepts up to 128 photo references at authorization.
+The existing job JSON holds the ordered references and counts. Each window gets
+a slot with its source kind, sensor ID and either a scan revision or a signed
+live offset in milliseconds. Atlas places scans before live photos. WorldVerse
+keeps reference file order even when the path starts at a later photo.
+The picture bar shows live in green and scan in amber. Older jobs have no bar.
+
+An older worker can omit the record. A worker with an older claim leaves out
+both the record and the new timings. If a rollout switches API versions and
+rejects these fields with 400 or 422, retry just the refused write on the same
+lease. A purge removes the record if the job survives deletion of a source.
 
 ## Atlas privacy
 

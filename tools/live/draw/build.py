@@ -570,6 +570,7 @@ async def build(
                         frame.stamp - instant,
                         kind,
                         scale,
+                        scan_revision=frame.scan_revision,
                     )
                 )
             return DrawBundle(

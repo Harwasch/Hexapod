@@ -10,7 +10,7 @@ main:has(> .draw-bar) > :not(.draw-bar) {
 .draw-bar,
 .draw-bar > div,
 .draw-history button span,
-.draw-layer > [role] {
+.draw-layer > div[role] {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -110,11 +110,20 @@ main:has(.stage canvas[inert]) .reset {
   place-items: center;
   overflow: hidden;
 }
-.draw-layer > [role] {
+.draw-layer > div[role] {
   background: #15181e;
   border-radius: 9px;
   padding: 6px 12px;
   pointer-events: auto;
+}
+/* In the gap above the stage controls. Never resize the canvas on Auto refresh. */
+.draw-context {
+  position: absolute;
+  top: 0;
+  width: min(100%, 384px);
+  height: 10px;
+  background: #10151c;
+  padding-block: 1px;
 }
 .draw-frame {
   position: relative;

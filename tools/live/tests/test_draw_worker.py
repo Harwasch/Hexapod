@@ -1578,3 +1578,68 @@ async def test_solved_scan_lens_scales_and_invalidates_cached_depth():
     point = build.surface(frame.camera, depth, frame.scan_lens)
     ids, _ = build.scan_projection(replace(frame, mesh_depth=None, depth=depth), point, None)
     assert ids.tolist() == [0]
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_context_and_auto_timings_use_existing_requests(monkeypatch, automatic):
+    task = job()
+    task.record_context = True
+    task.job.update(model="worldverse", automatic=automatic, hiddenSensorId=None)
+    task.client.prepared = {}
+    task.client.evidence.return_value = replace(task.client.evidence.return_value, held=None)
+    engine = worker.Simulated("worldverse")
+    engine.draw = AsyncMock(wraps=engine.draw)
+    monkeypatch.setattr(worker, "adapter", lambda *_: engine)
+    await task.run()
+    prepare, authorize, finish = [call.args[1] for call in task.client.post.await_args_list]
+    assert prepare["stage"] == "preparing" and "photos" not in prepare
+    bundle = engine.draw.await_args.args[0]
+    assert authorize["photos"] == [
+        {"source": "scan", "sensorId": "s", "revision": 1}
+        if p.source == "scan"
+        else {"source": "live", "sensorId": "other", "offsetMs": 0}
+        for p in bundle.photos
+    ]
+    assert {p["source"] for p in authorize["photos"]} == {"scan", "live"}
+    assert authorize["skipped"] and "photos" not in finish
+    if automatic:
+        task.client.heartbeat.assert_not_awaited()
+        assert authorize["diagnostics"]["step"] == "authorize"
+        assert "capture" in authorize["diagnostics"]["stepSeconds"]
+        assert finish["diagnostics"]["step"] == "finish"
+        assert "model" in finish["diagnostics"]["stepSeconds"]
+
+
+@pytest.mark.parametrize("rejected", [None, "drawing", "finish"])
+async def test_context_rolling_upgrade_never_repeats_generation(monkeypatch, rejected):
+    task = job()
+    task.record_context = rejected is not None
+    task.job.update(automatic=True, hiddenSensorId=None)
+    task.client.prepared = {}
+    task.client.evidence.return_value = replace(task.client.evidence.return_value, held=None)
+    engine = worker.Simulated("atlas")
+    engine.draw = AsyncMock(wraps=engine.draw)
+    monkeypatch.setattr(worker, "adapter", lambda *_: engine)
+    prepare, authorize, done = task.client.post.side_effect
+    responses = [prepare, authorize, done]
+    if rejected:
+        index = 1 if rejected == "drawing" else 2
+        responses.insert(
+            index, aiohttp.ClientResponseError(MagicMock(), (), status=400 if index == 1 else 422)
+        )
+    task.client.post.side_effect = responses
+    await task.run()
+    engine.draw.assert_awaited_once()
+    calls = [c.args for c in task.client.post.await_args_list]
+    assert calls[-1][0].endswith("/finish")
+    if rejected:
+        path, body = calls[index]
+        assert "diagnostics" in body
+        assert calls[index + 1] == (
+            path,
+            {k: v for k, v in body.items() if k not in ("photos", "diagnostics")},
+        )
+    else:
+        assert len(calls) == 3 and not any(
+            "photos" in body or "diagnostics" in body for _, body in calls
+        )

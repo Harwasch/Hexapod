@@ -2,10 +2,10 @@
 
 from collections.abc import Iterable
 from datetime import timedelta
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import aliased
 
@@ -150,9 +150,13 @@ def draw_status(scene_id: UUID, settings: SettingsDep, db: DbSession) -> s.DrawS
 
 @router.post("", dependencies=owner, status_code=202)
 def request_draw(
-    scene_id: UUID, value: s.DrawRequest, settings: SettingsDep, db: DbSession
+    scene_id: UUID,
+    value: s.DrawRequest,
+    settings: SettingsDep,
+    db: DbSession,
+    scene_group: Annotated[UUID | None, Query(alias="sceneGroup")] = None,
 ) -> s.DrawJob:
-    row = draw.reserve(db, settings, scene_id, value)
+    row = draw.reserve(db, settings, scene_id, value, scene_group)
     db.commit()
     if row.status == "queued":
         live_wake.WAKER.nudge(settings)

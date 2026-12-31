@@ -163,7 +163,13 @@ def test_live_guide_and_anchor_follow_moved_chair() -> None:
     now = baseline(boxes=world(1, [{"at": 1, "op": "move", "name": "chair", "delta": MOVE}]))
     target = room_camera(0.2)
     scan = render(before, target)
-    photos = [ContextPhoto(scan.rgb, target, scan.depth, "scan", "old", INSTANT, 0, "model3d")]
+    from draw.worker import sent_photos
+
+    photos = [
+        ContextPhoto(
+            scan.rgb, target, scan.depth, "scan", "old", INSTANT, 0, "model3d", scan_revision=12
+        )
+    ]
     for x in (-0.5, 0.3):
         c = room_camera(x)
         live = render(now, c)
@@ -171,6 +177,14 @@ def test_live_guide_and_anchor_follow_moved_chair() -> None:
     b = DrawBundle(target, photos, INSTANT, guide=scan, mesh=before, simulated=True)
     files = wv.package(b)
     assert json.loads(files["meta.json"])["first_frame"] == "reference/002.png"
+    assert sent_photos(adapter_for_job(), b) == [
+        {"source": "scan", "sensorId": "old", "revision": 12},
+        {"source": "live", "sensorId": "-0.5", "offsetMs": 0},
+        {"source": "live", "sensorId": "0.3", "offsetMs": 0},
+    ]
+    for i, p in enumerate(photos):
+        with Image.open(io.BytesIO(files[f"reference/{i:03}.png"])) as image:
+            np.testing.assert_array_equal(np.asarray(image), p.rgb)
     with np.load(io.BytesIO(files["cameras.npz"])) as cameras:
         np.testing.assert_array_equal(cameras["target_poses"][0], photos[2].camera.c2w.astype("f"))
     live_only = replace(b, photos=photos[1:], mesh=None, guide=None)
