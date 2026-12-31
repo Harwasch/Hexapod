@@ -472,8 +472,8 @@ The survey runs separately from guarded batteries. It uses the ranch spin,
 simulator renderer, camera effects, HEVC, packet model and real DroneTracker.
 A kinematic fixture flies for 720 seconds at 10 Hz regardless of tracking
 loss, battery warnings or what the explorer or guard would do. Neither is
-called. This tests the tracker only. The previous airframe can be held fixed
-with `--simulator b5ad0d072`. Seeds vary route shape, dimensions, wind and
+called. This tests the tracker only. Simulator references must include the shared
+receiver and pasture fixture. Seeds vary route shape, dimensions, wind and
 noise. Each of four circuits has four 36–59 m legs with six-second turns,
 a changing gimbal angle, and heights from 2 to 10 m over sloping ground.
 Residual wind and oscillations use the simulator’s velocities integrated
@@ -512,7 +512,7 @@ climb and four independent replays to a height followed by a two-second
 hold. An arrival hold cannot improve a later measurement. The row with
 target 0 contains the first 20 stationary pictures and 100 climb pictures.
 
-This is a direct real DroneTracker test matching C’s handheld comparison,
+This is a direct real DroneTracker test based on C’s handheld comparison,
 with no flight commands, link or codec. The model uses the same seeded
 phone frames and motion inputs for each paired treatment except for the
 support, the corresponding phone bend and the optional low turn. A box is
@@ -521,6 +521,10 @@ while bending. The extra phone turn takes 14.4 s plus 1 s to crouch.
 Position reliability requires six consecutive locked frames inside their
 capture bounds at 10 Hz. Drift is the distance at 45 cm/s until the first
 or sixth exposure, with no delivery delay. No result authorizes launch.
+
+For palm trials, point `python3 tools/drone/e2e/pads.py palm DIR` at the
+prepared pilot directory. It writes `palm.md` beside that directory. The
+phone ends at the held height before the simulated person enters the view.
 
 Whole batteries now use [batch.py](batch.py) in the coordinator’s container.
 The four-way direction run is historical. To score a stopped run use

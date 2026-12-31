@@ -259,7 +259,7 @@ def report(root):
         "",
         "The baseline follows C’s SpinComparison kind 0. The reference uses the previous 6 cm camera height. Floor uses A’s 3.2 cm centre height including installation tolerance. Box adds 70 cm to floor on an opaque 80 cm square oak support. The phone looks down once at the raised support during its knee bend. Its knee bend stops 34 cm above the camera start. Crouch adds one 14.4 s turn after 1 s to lower the phone, at 22.5–27.5 cm above the centre floor beside the aircraft, beginning and ending facing forward. Both adds that turn beside the box.",
         "",
-        "To isolate the view, this matches C’s direct-input model at bb4b29dc7, including seeded noise, 8 ms phone exposure, 13 ms readout, range dropout, spin drift and an 8 mm height bias. The optical centre coincides with the body centre. No radio or video codec, crosswind, real floor reflections or physical flight. Drift is a calculation, not injected motion. A spin check or a camera lock alone cannot establish safe take-off.",
+        "To isolate the view, this matches C’s direct-input model at bb4b29dc7, including seeded noise, 8 ms phone exposure, 13 ms readout, range dropout, spin drift and the shared controller readings. The optical centre coincides with the body centre. No radio or video codec, crosswind, real floor reflections or physical flight. Drift is a calculation, not injected motion. A spin check or a camera lock alone cannot establish safe take-off.",
         "",
     ]
     findings = root / "findings.md"

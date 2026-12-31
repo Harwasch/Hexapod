@@ -117,3 +117,21 @@ private func truth(_ time: Double) -> Telemetry {
   #expect(zip(d.metres, original.metres).contains { $0 > 0 && $0 != $1 })
   #expect(w.spinScan().keyframes.allSatisfy { ($0.depth.positionBound ?? 0) > 0 })
 }
+
+@Test func missingSpeedCannotReappearInSyntheticEstimates() async throws {
+  let drone = SimulatedDrone(readings: .missing)
+  _ = await drone.connect()
+  try await drone.takeOff()
+  let airborne = await drone.advance(by: 1.0)
+  #expect(airborne.truth.velocity.y > 0)
+  #expect(airborne.telemetry.velocity == nil)
+  #expect(airborne.estimate().velocity == nil && airborne.estimate(survey: true).velocity == nil)
+}
+
+@Test func slowNonzeroDriftCanReadAsStationary() {
+  var air = AircraftReadings(seed: 18, mode: .realistic)
+  var t = truth(1)
+  t.velocity = [0.005, 0, 0]
+  air.enqueue(t)
+  #expect(air.receive(at: 2).velocity == .zero)
+}
