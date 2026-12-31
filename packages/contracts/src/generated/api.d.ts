@@ -260,6 +260,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/billing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Plan */
+        get: operations["plan_api_v1_billing_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/billing/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Open Billing */
+        post: operations["open_billing_api_v1_billing_open_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/billing/webhook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Webhook */
+        post: operations["webhook_api_v1_billing_webhook_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/captures": {
         parameters: {
             query?: never;
@@ -7462,6 +7513,29 @@ export interface components {
             /** Workerid */
             workerId?: string | null;
         };
+        /** BillingRead */
+        BillingRead: {
+            /** Cancelat */
+            cancelAt?: string | null;
+            /** Graceends */
+            graceEnds?: string | null;
+            /** Invoices */
+            invoices: components["schemas"]["Reference"][];
+            /** Offers */
+            offers: components["schemas"]["OfferRead"][];
+            /** Portal */
+            portal: boolean;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "Trial" | "Active" | "Past due" | "Read only" | "Cancelled" | "Purchase order";
+            /** Trialends */
+            trialEnds?: string | null;
+            usage: components["schemas"]["Usage"];
+            /** Warnings */
+            warnings: string[];
+        };
         /** Binding */
         Binding: {
             /** Action */
@@ -9400,6 +9474,11 @@ export interface components {
              * Format: uuid
              */
             id: string;
+        };
+        /** Destination */
+        Destination: {
+            /** Url */
+            url: string;
         };
         /** DirectorRequest */
         DirectorRequest: {
@@ -14368,6 +14447,25 @@ export interface components {
              */
             type: "offer";
         };
+        /** OfferRead */
+        OfferRead: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Price */
+            price: string;
+        };
+        /** OpenBilling */
+        OpenBilling: {
+            /** Id */
+            id?: string | null;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "checkout" | "portal" | "invoice";
+        };
         /** OrganizationDeletion */
         OrganizationDeletion: {
             /**
@@ -15973,6 +16071,13 @@ export interface components {
              * Format: password
              */
             token: string;
+        };
+        /** Reference */
+        Reference: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
         };
         /** ReferenceGenerationRequest */
         ReferenceGenerationRequest: {
@@ -18987,6 +19092,19 @@ export interface components {
             /** Uploadid */
             uploadId: string;
         };
+        /** Usage */
+        Usage: {
+            /** Dailybuilds */
+            dailyBuilds: number;
+            /** Dailyscans */
+            dailyScans: number;
+            /** Places */
+            places: number;
+            /** Seats */
+            seats: number;
+            /** Storagebytes */
+            storageBytes: number;
+        };
         /** ValidationError */
         ValidationError: {
             /** Context */
@@ -19653,6 +19771,7 @@ export type SchemaAttribution = components['schemas']['Attribution'];
 export type SchemaBeatReply = components['schemas']['BeatReply'];
 export type SchemaBillingImport = components['schemas']['BillingImport'];
 export type SchemaBillingLine = components['schemas']['BillingLine'];
+export type SchemaBillingRead = components['schemas']['BillingRead'];
 export type SchemaBinding = components['schemas']['Binding'];
 export type SchemaBodyCreateReconstructionApiV1WorldsReconstructionsPost = components['schemas']['Body_create_reconstruction_api_v1_worlds_reconstructions_post'];
 export type SchemaBodyImportAreaApiV1LandImportPost = components['schemas']['Body_import_area_api_v1_land_import_post'];
@@ -19760,6 +19879,7 @@ export type SchemaDatumShift = components['schemas']['DatumShift'];
 export type SchemaDecision = components['schemas']['Decision'];
 export type SchemaDedupeRequest = components['schemas']['DedupeRequest'];
 export type SchemaDeletion = components['schemas']['Deletion'];
+export type SchemaDestination = components['schemas']['Destination'];
 export type SchemaDirectorRequest = components['schemas']['DirectorRequest'];
 export type SchemaDirectorResult = components['schemas']['DirectorResult'];
 export type SchemaDocumentLinkCreate = components['schemas']['DocumentLinkCreate'];
@@ -20008,6 +20128,8 @@ export type SchemaObjectPart = components['schemas']['ObjectPart'];
 export type SchemaObservation = components['schemas']['Observation'];
 export type SchemaObservedAtSource = components['schemas']['ObservedAtSource'];
 export type SchemaOffer = components['schemas']['Offer'];
+export type SchemaOfferRead = components['schemas']['OfferRead'];
+export type SchemaOpenBilling = components['schemas']['OpenBilling'];
 export type SchemaOrganizationDeletion = components['schemas']['OrganizationDeletion'];
 export type SchemaOrganizationInviteRead = components['schemas']['OrganizationInviteRead'];
 export type SchemaOrganizationMember = components['schemas']['OrganizationMember'];
@@ -20094,6 +20216,7 @@ export type SchemaRecipeStageRead = components['schemas']['RecipeStageRead'];
 export type SchemaReconstructionArtifact = components['schemas']['ReconstructionArtifact'];
 export type SchemaReconstructionJob = components['schemas']['ReconstructionJob'];
 export type SchemaRedeemToken = components['schemas']['RedeemToken'];
+export type SchemaReference = components['schemas']['Reference'];
 export type SchemaReferenceGenerationRequest = components['schemas']['ReferenceGenerationRequest'];
 export type SchemaReferencesRequest = components['schemas']['ReferencesRequest'];
 export type SchemaRenderConfig = components['schemas']['RenderConfig'];
@@ -20245,6 +20368,7 @@ export type SchemaTransfer = components['schemas']['Transfer'];
 export type SchemaUploadProgress = components['schemas']['UploadProgress'];
 export type SchemaUploadStatus = components['schemas']['UploadStatus'];
 export type SchemaUploadWindow = components['schemas']['UploadWindow'];
+export type SchemaUsage = components['schemas']['Usage'];
 export type SchemaValidationError = components['schemas']['ValidationError'];
 export type SchemaVector3 = components['schemas']['Vector3'];
 export type SchemaVegetationObservation = components['schemas']['VegetationObservation'];
@@ -21263,6 +21387,77 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Problem"];
                 };
+            };
+        };
+    };
+    plan_api_v1_billing_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingRead"];
+                };
+            };
+        };
+    };
+    open_billing_api_v1_billing_open_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenBilling"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Destination"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    webhook_api_v1_billing_webhook_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
