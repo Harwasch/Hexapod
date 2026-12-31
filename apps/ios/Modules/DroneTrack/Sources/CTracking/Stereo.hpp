@@ -238,7 +238,18 @@ struct Window {
     // Pick two independent baselines with overlapping fields of view.
     // Broad views have fewer frames with usable parallax. Spend the
     // dense search budget on each fresh exposure up to 10 Hz.
-    const bool publish = now.time - lastDepth >= (raw ? 0.10 : 0.30) - 1e-9;
+    // Do not spend the short moving interval waiting for the normal
+    // 300 ms augmentation cycle. A fresh metric baseline may disappear
+    // again on the next turn. Sampling more often never adds a landmark.
+    bool moving = false;
+    if (!raw) {
+      for (auto it = history.rbegin(); it != history.rend() && now.time - it->time <= .5; ++it)
+        if (norm(now.pose.p - it->pose.p) >= .03) {
+          moving = true;
+          break;
+        }
+    }
+    const bool publish = now.time - lastDepth >= (raw ? 0.10 : moving ? .15 : 0.30) - 1e-9;
     const bool augment = !raw && now.time - lastTracks >= 0.30 - 1e-9;
     reason = publish ? shortBaseline : cadence;
     if (!publish && !augment)

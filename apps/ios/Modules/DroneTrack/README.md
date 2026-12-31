@@ -319,3 +319,89 @@ produced 9 and 4 maps against the minimum of 10. Retrying on a second
 baseline recovered the short suite once. Repeatability remains open.
 All percentages above describe tracking or offline clearance. Earlier
 ScanSim surface coverage results used a stand-in tracker.
+
+## Simulated closed-door passages
+
+These are real DroneTracker camera estimates along a prescribed path.
+The renderer closes the door during the phone scan, then opens it for
+flight. Only the scorer receives reference poses. F’s VirtualCamera
+applies motion blur, rolling shutter, exposure adaptation and noise.
+No coverage or flight authorization follows from these replays. All
+earlier ScanSim surface coverage numbers used a stand-in tracker.
+
+The regression is seed 2. With the earlier speed model, picture 149
+overshot by 29.26 cm along the path, with 1.21 cm lateral error, −0.33 cm
+vertical error and 0.074° heading error. From the last fixed anchor at
+picture 79 the path was 7.84% too long. Calibration had assigned a
+1.0331 gain and 0.00735 m/s Z bias while accelerating. The 155 local
+metric matches at the end all inherited the same drift.
+
+The displacement fit now estimates timing with a fourth column, the change
+in velocity. This models the integral of speed over a shifted interval to
+first order. Reject solutions outside ±200 ms and terms beyond 6 cm per
+sample. On its own, this cut the final overshoot to 6.41 cm. The separate
+map correction carries a shared variance floor through the last accepted
+measurement and every retained point. Growth per metre includes the
+accumulated speed-scale error, which is correlated over the path, and
+independent triangulation variance. A local loop can correct coordinates
+without resetting the floor. A verified fixed anchor can reset it.
+
+| Seed 2 | Camera locks | Median error | Median bound | Bound / error | Beyond bound |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Before, new room | 53 / 53 | 18.75 cm | 18.23 cm | 0.97 | 28 |
+| Timing only, new room | 53 / 53 | 4.31 cm | 17.65 cm | 4.09 | 0 |
+| Both changes, new room | 53 / 53 | 4.31 cm | 20.25 cm | 4.70 | 0 |
+| Before, fixed anchors | 80 / 80 | 0.31 cm | 10.28 cm | 32.68 | 0 |
+| Both changes, fixed anchors | 80 / 80 | 0.31 cm | 10.22 cm | 32.56 | 0 |
+
+Seeds 101–120 were held out, four per path in repeating order. Straight,
+left, right and doorway-turn paths last 15 s each. The 30 s path adds a
+15 s dwell. The left and right variants move 36 cm laterally while turning
+0.36 rad. The doorway turn reaches 0.9 rad. All 3,580 locks in 3,600 pictures
+were within bound. In the unseen region 1,655 of 1,667 pictures locked.
+Median error was 6.05 cm against 21.51 cm median bound. This misses the
+5 cm median target. Outside that region 1,925 of 1,933 pictures locked,
+with medians of 0.41 cm and 11.05 cm. These results are conservative,
+especially in the scanned room. They do not establish a Gaussian error law.
+
+From the root, run through the shared compile wrapper.
+
+```bash
+p=apps/ios/Modules/DroneTrack/Benchmarks
+out=$HOME/.cache/drone-scan/out/c/r6
+c=$HOME/.cache/drone-scan/bin/compile
+"$c" timeout 270 bash "$p/passages.sh" "$out/doorway" 1 2
+"$c" timeout 270 bash "$p/passages.sh" "$out/accept" 20 101
+"$c" timeout 270 python3 "$p/passages.py" "$out/accept"
+```
+
+## Simulated motion and depth
+
+F’s 1,675-picture home recording at 10 Hz mostly pivots about one point.
+The real tracker produced the following first failures on decoded video.
+The baseline includes the pivot change. The revised version matches
+floor patches to fixed phone points during landing and checks stereo
+at 150 ms intervals when moving, separate from map augmentation.
+
+| Gate | Before | Revised |
+| --- | ---: | ---: |
+| Missing delivery | 31 | 31 |
+| No lock | 37 | 29 |
+| Skipped by cadence | 22 | 17 |
+| Short metric baseline | 1,567 | 1,571 |
+| Insufficient overlap | 7 | 8 |
+| No second view | 3 | 4 |
+| Failed match or uncertainty | 0 | 0 |
+| Measured | 8 | 15 |
+
+The scorer in `Benchmarks/depth.py` counts a moving picture when truth
+has moved at least 3 cm from any of the preceding five positions. Of
+55 such pictures, measured depth went from 7 to 14 (1.27 to 2.55 Hz).
+Raw video gave 13 (2.36 Hz). F’s subsequent 836-picture optics flight
+gave 46/164 moving decoded and 56/164 raw (2.80 and 3.41 Hz).
+These are averages. They count nonempty stereo results, without
+claiming that the map accepts every ray. A few centimetres of motion
+at long range or straight into the scene can still leave insufficient
+parallax. A stationary turn cannot prove new free space. A lateral
+baseline and overlapping textured views are needed. Transparent glass
+with visible texture behind it remains ambiguous with passive stereo.
