@@ -31,6 +31,9 @@ struct DTState {
   V candidateCorrection{};
   Chain chain;
   PlaceSearch place;
+  int columnIndex = 4;
+  double columnTime = -1e10;
+  Pose columnPose;
   std::optional<Registration> search;
   Local local;
   bool retry = false;
@@ -74,6 +77,7 @@ void dt_reset(DTState *s) {
   s->retry = false;
   s->chain = {};
   s->place = {};
+  s->columnTime = -1e10;
   s->search.reset();
   s->pair.reset();
   s->disagreement = 0;
@@ -345,6 +349,65 @@ Fit terrain(DTState &s, const Image &frame, Pose seed, Pose prediction, double &
   return f;
 }
 
+// When the pad was last seen from above or a return is in progress,
+// also test the surveyed launch column. The pressure sample supplies
+// a *search interval* around the quantized height. No correspondence
+// or metric coordinate comes from the pressure sensor.
+Fit launchColumn(DTState &s, const Image &frame, double now, double &error) {
+  const auto &p = s.guide.previous;
+  if (!s.trusted || s.last || !s.pad.ready || !std::isfinite(p.altitude) || !std::isfinite(p.yaw) ||
+      !std::isfinite(p.gimbal) || s.yawTime < 0)
+    return {};
+  auto launch = s.pad.launch.p;
+  auto from = s.trusted->p - launch;
+  if (!p.landing && (std::hypot(from.x, from.z) > .45 || now - s.yawTime > 10))
+    return {};
+  if (p.altitude + launch.y < .35 || p.altitude + launch.y > 4.5)
+    return {};
+  // Spend one hypothesis on each exposure. A promising match must
+  // repeat on a fresh picture before the pose can leave this function.
+  bool repeat = now > s.columnTime && now - s.columnTime <= .35;
+  constexpr double shifts[] = {0, .05, -.05, .10, -.10};
+  int slot = repeat ? s.columnIndex : (s.columnIndex + 1) % 5;
+  s.columnIndex = slot;
+  double yaw = p.yaw + s.yawZero;
+  Pose seed;
+  seed.q = Rotation{{0, std::sin(yaw / 2), 0}, std::cos(yaw / 2)} * tilt(p.gimbal);
+  seed.p = launch;
+  seed.p.y = -p.altitude + shifts[slot];
+  seed.p = seed.world(flip(p.offset));
+  double sigma = 0;
+  auto oldDrift = s.drift, oldSpin = s.spinError, oldRetention = s.retention;
+  auto match = terrain(s, frame, seed, seed, sigma);
+  if (!match.count())
+    return {};
+  V body = match.pose.p - match.pose.q * flip(p.offset);
+  if (match.count() < 32 || match.cells < 6 || std::abs(body.y + p.altitude) > .14 ||
+      norm(match.pose.p - seed.p) > .05) {
+    s.triangulatedSigma = 0;
+    s.drift = oldDrift;
+    s.spinError = oldSpin;
+    s.retention = oldRetention;
+    return {};
+  }
+  double dt = now - s.columnTime;
+  bool confirmed = repeat && norm(s.columnPose.p - match.pose.p) < .045 + dt * 1.5 &&
+                   norm((s.columnPose.q.inverse() * match.pose.q).v) < .025 + dt;
+  s.columnTime = now;
+  s.columnPose = match.pose;
+  if (!confirmed) {
+    s.triangulatedSigma = 0;
+    s.drift = oldDrift;
+    s.spinError = oldSpin;
+    s.retention = oldRetention;
+    return {};
+  }
+  s.columnTime = -1e10;
+  error = sigma;
+  s.control = true;
+  return match;
+}
+
 // Under quick yaw constant image velocity is a poor seed. Relative heading
 // and body speed predict the approximate flow. The same PnP consensus is
 // required whether or not the prediction is available.
@@ -408,8 +471,17 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
       }
       return match;
     }
+    if (!s.place.ambiguous && !match.count()) {
+      auto column = launchColumn(s, frame, time, error);
+      if (column.count()) {
+        s.guide.valid = false;
+        s.guide.calibration.active = false;
+        input.valid = false;
+        return column;
+      }
+    }
   } else {
-    s.place.stamp = -1e10;
+    s.columnTime = s.place.stamp = -1e10;
   }
   if (s.guide.previous.landing && guess.valid && (guess.camera.q * V{0, 0, 1}).y > .8) {
     auto fit = descent(s, frame, guess.camera, error);
@@ -775,7 +847,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
       (comparable && change * 4 < frame.pixels.size())) {
     loseTracks(s);
     s->pair.reset();
-    s->place.stamp = -1e10;
+    s->place.stamp = s->columnTime = -1e10;
     s->search.reset();
     return {};
   }

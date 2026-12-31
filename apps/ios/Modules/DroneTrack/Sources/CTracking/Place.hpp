@@ -20,7 +20,7 @@ struct PlaceSearch {
   Pose proposal{};
   double stamp = -1e10;
   unsigned cursor = 0;
-  bool surveyed = false;
+  bool surveyed = false, ambiguous = false;
   double inherited = 0, uncertainty = 0;
 
   static bool distinct(Pose a, Pose b) {
@@ -43,6 +43,7 @@ struct PlaceSearch {
     };
     warps = Thumbnail(frame).variants();
     rival = 0;
+    ambiguous = false;
     if (warps.empty())
       return {};
     for (const auto &key : spin)
@@ -66,11 +67,15 @@ struct PlaceSearch {
     double top = places.front().score;
     // Refuse another plausible place rather than choose by iteration
     // order. Consecutive keys at this place can have different scales.
-    if (rival > top - .04)
+    if (rival > top - .04) {
+      ambiguous = true;
       return {};
+    }
     for (const auto &other : places)
-      if (other.score >= top - .035 && distinct(places.front().key, other.key))
+      if (other.score >= top - .035 && distinct(places.front().key, other.key)) {
+        ambiguous = true;
         return {};
+      }
     int count = 0;
     for (const auto &p : places) {
       if (p.score < top - .09 || distinct(p.key, places.front().key))

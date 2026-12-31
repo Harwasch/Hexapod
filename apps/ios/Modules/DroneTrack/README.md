@@ -6,14 +6,12 @@ validate camera-only accuracy or flight with a real encoded sensor. In
 particular the ranch integral can follow an exact path while its stated
 radius grows to tens of metres. Treat those runs as historical diagnostics.
 
-See [the encoded-receiver results](READINGS.md) for the current short
+See [map handoff and return](Benchmarks/HANDOFF.md) for the full-flight gates,
+loss table and current limits. [Encoded-receiver results](READINGS.md) covers earlier short
 replays, speed errors, floor measurements and 5 m flight limit. The
 [consumer audit](LOCKS.md) lists the precision checks each reader needs.
-With simulated receiver effects the real tracker produced **146/150**
-camera positions at home, **103/150** on a straight doorway passage and
-**124/360** on the ranch prefix. None came from coasting or GPS alone.
-The ranch fails the 90% availability goal. These are position counts,
-not scan coverage. Previous ScanSim surface coverage used a stand-in
+The historical prefix measurements cannot score survey availability.
+Previous ScanSim surface coverage used a stand-in
 tracker.
 
 Use one `DroneTracker` actor per flight. Its only runtime dependency is DroneKit.

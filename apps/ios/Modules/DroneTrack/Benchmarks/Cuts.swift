@@ -76,8 +76,10 @@ extension Doorways {
     let size = 480 * 270
     guard size * samples.count == pixels.count else { throw DroneFailure.refused("Truncated clip") }
     var csv =
-      "i,ok,error,bound,anchor,confidence,path,common,metric,baseline,tried,paired,failed,parallax,disagree,made,kept,surviving,recent,keys,key,evicted,controls,control,local,search,compared,candidates,support,fresh,visible,fixed,light,dy,angle,ms,revised,place,verified,frontier\n"
+      "i,ok,error,bound,anchor,confidence,path,common,metric,baseline,tried,paired,failed,parallax,disagree,made,kept,surviving,recent,keys,key,evicted,controls,control,local,search,compared,candidates,support,fresh,visible,fixed,light,dy,angle,ms,revised,place,verified,frontier,chord,drift\n"
     var violations = 0
+    var control: (at: P, residual: P)?
+    var index = -1
     for (i, r) in samples.enumerated() where r.delivered {
       let f = CameraFrame(
         time: r.time, width: 480, height: 270, luma: Array(pixels[i * size..<(i + 1) * size]),
@@ -91,6 +93,19 @@ extension Doorways {
       let error = ((p.body?.position ?? P(repeating: .nan)) - r.truth.position).norm
       let limit = p.positionBound(age: 0)
       if p.usableLock && !(error <= limit) { violations += 1 }
+      if r.index - index > 2 { control = nil }
+      index = r.index
+      var chord = Double.nan
+      var drift = Double.nan
+      if p.usableLock, let body = p.body {
+        let residual = body.position - r.truth.position
+        if b.anchored != 0 {
+          control = (r.truth.position, residual)
+        } else if let origin = control {
+          chord = (r.truth.position - origin.at).norm
+          if chord > 0.5 { drift = (residual - origin.residual).norm / chord }
+        }
+      }
       // Only the scorer sees the true camera or receives visibility.
       let view = tracker.forecast(camera: r.truth, lens: f.lens)
       var dy = 0.0
@@ -114,7 +129,8 @@ extension Doorways {
         "\(a.recent),\(b.keyframes),\(a.archived),\(a.evicted),\(a.controls),\(a.controlSearch),\(a.localSearch),"
       csv +=
         "\(a.attempted),\(a.compared),\(a.candidates),\(a.support),\(a.fresh),\(view.landmarks.count),\(view.landmarks.filter{$0.fixed}.count),"
-      csv += "\(r.light),\(dy),\(angle),\(ms),\(a.revised),\(a.place),\(a.verified),\(a.frontier)\n"
+      csv +=
+        "\(r.light),\(dy),\(angle),\(ms),\(a.revised),\(a.place),\(a.verified),\(a.frontier),\(chord),\(drift)\n"
     }
     try csv.write(toFile: out + "/" + mode + ".csv", atomically: true, encoding: .utf8)
     if violations > 0 { throw DroneFailure.refused("Overruns \(violations)") }
