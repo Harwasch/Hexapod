@@ -541,6 +541,9 @@ def _solve(
 #: observations, this many times its pixel error, and be this much further (share of depth)
 #: from the LiDAR, before it is dropped. Measured: 0.96 of them, at 0.98 of the error.
 FEWER, BLURRIER, FURTHER = 0.85, 1.1, 0.01
+# A phone path this far off the LiDAR has the size of the room wrong. Beside it, a path this
+# near is kept with fewer matches: a family room turned on the spot had 0.54 and 0.59 of them.
+WRONG, RIGHT, FEWEST = 0.15, 0.05, 0.4
 
 
 def _photos_say(
@@ -558,7 +561,8 @@ def _photos_say(
     path right to a few centimetres has fewer matches than the phone's smooth one until then
     (0.74 of them on two scans whose phone path was 18% and 7% off in depth).
 
-    When refining the corrected path is refused it gets one more try with the phone's headings held.
+    When refining the corrected path is refused, or the phone's path it lost to has the wrong
+    size, it gets one more try with the phone's headings held.
     Refining it freely is not repeatable: of two runs that differed only in the random seed
     one was refused, and that room was built 22% too small on the phone's path. Held, eight
     runs out of eight were accepted, within half a point of each other."""
@@ -604,7 +608,9 @@ def _photos_say(
         for name, future in running.items():
             judge(name, future)
         chosen = "true" if _borne_out(said["true"], said["phone"]) else "phone"
-        if said["true"]["status"] == "fallback":
+        if said["true"]["status"] == "fallback" or (
+            chosen == "phone" and said["true"]["status"] == "accepted" and _far_off(said["phone"])
+        ):
             judge("held", pool.submit(solve, "held", tracked, True))
             if _borne_out(said["held"], said["phone"]):
                 chosen = "held"
@@ -625,11 +631,16 @@ def _borne_out(true: dict[str, Any], phone: dict[str, Any]) -> bool:
         return bool(true["status"] != "failed")
     if true["status"] not in ("accepted", "disabled"):
         return False
+    sized = true["off"] is not None and true["off"] <= RIGHT and _far_off(phone)
     return bool(
-        true["observations"] >= FEWER * phone["observations"]
+        true["observations"] >= (FEWEST if sized else FEWER) * phone["observations"]
         and true["error"] <= BLURRIER * phone["error"]
         and (true["off"] is None or phone["off"] is None or true["off"] <= phone["off"] + FURTHER)
     )
+
+
+def _far_off(path: dict[str, Any]) -> bool:
+    return path.get("off") is not None and path["off"] >= WRONG
 
 
 def _against_lidar(poses: Path, lidar: true_scale.Lidar) -> dict[str, Any]:
