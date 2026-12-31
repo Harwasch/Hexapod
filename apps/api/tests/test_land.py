@@ -243,6 +243,36 @@ def test_the_globe_and_home_sites_may_call_the_api_beside_the_app() -> None:
     assert allowed("https://other.world.example") is None
 
 
+def test_the_design_preview_may_read_and_write_and_a_similar_address_may_not() -> None:
+    preview = "https://new-design.world.example"
+    app = create_app(
+        Settings(api_cors_origins=["https://world.example"], design_site_origin=preview + "/")
+    )
+    with TestClient(app) as client:
+
+        def allowed(origin: str, method: str) -> str | None:
+            response = client.options(
+                "/api/v1/captures",
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": method,
+                    "Access-Control-Request-Headers": "authorization,content-type",
+                },
+            )
+            return response.headers.get("access-control-allow-origin")
+
+        for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+            assert allowed(preview, method) == preview
+        for similar in (
+            "http://new-design.world.example",
+            "https://new-design.world.example.evil.test",
+            "https://new-design-2.world.example",
+            "https://abc123.new-design.world.example",
+            "https://new-design.world.example:8443",
+        ):
+            assert allowed(similar, "GET") is None
+
+
 def test_split_preserves_holes_and_merges_kept_pieces(client: TestClient) -> None:
     outer = polygon()
     outer["coordinates"].append(
