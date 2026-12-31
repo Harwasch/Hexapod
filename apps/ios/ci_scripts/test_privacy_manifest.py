@@ -234,7 +234,8 @@ class ManifestTests(unittest.TestCase):
             "func pollFailure()", 1
         )[0]
         self.assertIn(
-            "RecordingDirectories.shared.reserve { LaunchMode.current.captureRoot }", start
+            "RecordingDirectories.shared.reserve { LaunchMode.current.captureRoot }",
+            start,
         )
         self.assertLess(start.index("shared.reserve"), start.index("starting = Task"))
         self.assertIn(
