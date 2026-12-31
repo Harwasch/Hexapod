@@ -232,6 +232,67 @@ private struct NoUDP: Neo2UDP {
   #expect(DroneEntry.readyTitle(testProfile, canLaunch: false) == "Locking on")
 }
 
+@Test func theLockedScreenNamesEveryMeasurementTheGuardStillWants() {
+  var real = testProfile
+  #expect(DroneEntry.missing(real).isEmpty)
+  real.simulated = false
+  #expect(DroneEntry.missing(real).count == FlightGuardCore.requiredProof.count)
+  #expect(DroneEntry.missing(real).contains("GPS") && DroneEntry.missing(real).contains("Link loss"))
+  real.proven = FlightGuardCore.requiredProof
+  #expect(DroneEntry.missing(real).isEmpty)
+  // A test the guard adds later needs nothing here.
+  let more = FlightGuardCore.requiredProof.union(["hold-time"])
+  #expect(DroneEntry.missing(real, of: more) == ["Hold time"])
+  // The bench test alone is not enough: the numbers have to be in the profile too.
+  real.lens.calibrated = false
+  real.fullStick = nil
+  #expect(DroneEntry.missing(real) == ["Lens", "Sticks"])
+}
+
+@Test func theLineBelowTheDroneComesOnceAndGoesWithItsReason() {
+  #expect(FlightNotice.below.rawValue == "Keep below clear")
+  var line = NoticeLine()
+  let lost = GuardStatus(notice: .below)
+  // One late picture says nothing.
+  line.hear(lost, now: 1)
+  line.hear(GuardStatus(), now: 1.1)
+  line.hear(lost, now: 1.4)
+  line.hear(lost, now: 1.8)
+  #expect(line.shown == nil)
+  line.hear(lost, now: 1.9)
+  #expect(line.shown == .below)
+  // Nor does one good picture take it away, and come back as a second line.
+  line.hear(GuardStatus(), now: 2)
+  line.hear(lost, now: 2.2)
+  line.hear(GuardStatus(), now: 2.6)
+  #expect(line.shown == .below)
+  line.hear(GuardStatus(), now: 3.1)
+  #expect(line.shown == nil)
+  // A landing is said at once, instead of the window, and ends with the guard's touchdown.
+  line.hear(GuardStatus(notice: .window), now: 4)
+  #expect(line.shown == .window)
+  line.hear(GuardStatus(notice: .below, landing: true), now: 4.1)
+  #expect(line.shown == .below)
+  line.hear(GuardStatus(landed: true), now: 4.2)
+  #expect(line.shown == nil)
+}
+
+@Test func oneLineAboutTheGroundIsEnough() {
+  var display = MissionDisplay(flow: .unresolved(leg: 0))
+  display.notice = .below
+  #expect(display.line == .below)
+  display.flow.link(.ready)
+  let now = 2.0
+  let sent = Telemetry(
+    receivedAt: now, flight: .landing, motorsOn: true, batteryPercent: 80, height: 1,
+    velocity: .zero)
+  let heard = display.flow.receive(sent, now: now)
+  #expect(heard)
+  for t in [2.0, 2.3, 2.5] { display.flow.heed(landing: true, help: .below, now: t) }
+  #expect(display.flow.title == "Not clear below")
+  #expect(display.line == nil && display.notice == .below)
+}
+
 @Test @MainActor func cameraDroneWorkRequiresOptInAndAnIdleTap() throws {
   let name = UUID().uuidString
   let defaults = try #require(UserDefaults(suiteName: name))

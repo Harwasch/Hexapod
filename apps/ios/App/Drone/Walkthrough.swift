@@ -13,6 +13,9 @@
       guard flow.stage.needsStop, flow.stage != .launch, flow.stage != .land else { return launch }
       return World(sin(coverage * 2 * Double.pi) * 1.1, 1.32, cos(coverage * 2 * Double.pi) * 1.4)
     }
+    var notice: FlightNotice? {
+      [.lost, .land, .stop].contains(flow.stage) ? .below : nil
+    }
     private var time = 0.0
     private var elapsed = 0.0
     var miss = false

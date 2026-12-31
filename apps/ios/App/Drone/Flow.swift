@@ -12,6 +12,22 @@ enum DroneEntry {
     if !FlightGuardCore.eligible(profile) { return "Flight locked" }
     return canLaunch ? DroneStage.ready.rawValue : "Locking on"
   }
+  /// What a real drone still has to be measured for, under "Flight locked". The guard's own list
+  /// decides, so a test it adds shows up here by its name.
+  static func missing(
+    _ profile: DroneProfile, of required: Set<String> = FlightGuardCore.requiredProof
+  ) -> [String] {
+    guard !profile.simulated else { return [] }
+    var keys = required.subtracting(profile.proven)
+    if !profile.lens.calibrated { keys.insert("lens") }
+    if profile.fullStick?.braking == nil || profile.fullStick?.takeOffExcursion == nil {
+      keys.insert("sticks")
+    }
+    return keys.sorted().map { key in
+      key == "gps"
+        ? "GPS" : key.prefix(1).uppercased() + key.dropFirst().replacingOccurrences(of: "-", with: " ")
+    }
+  }
   static func launch(_ arguments: [String] = ProcessInfo.processInfo.arguments) -> Bool {
     #if DEBUG
       arguments.contains("--drone")

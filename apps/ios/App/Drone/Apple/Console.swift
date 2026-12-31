@@ -100,6 +100,7 @@
     var simulated: Bool { services == nil || simulatedAircraft }
     var canSlide: Bool { services == nil || display.canLaunch }
     var isFixture: Bool { services == nil }
+    var unproven: [String] { mission.map { DroneEntry.missing($0.profile) } ?? [] }
     var title: String {
       if error && !stage.needsStop { return "Try again" }
       if let desk { return desk.step.rawValue }
@@ -151,6 +152,7 @@
     #if DEBUG
       private func reflect() {
         display.flow = demo.flow
+        display.notice = demo.notice
         display.progress.coverage = demo.coverage
         display.body = Pose(position: demo.body, rotation: SIMD4(0, 0, 0, 1))
         fraction = demo.fraction

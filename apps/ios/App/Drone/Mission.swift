@@ -18,9 +18,46 @@ protocol DronePreview: Sendable {
 /// One short line a person can act on, for the few reasons of the guard that have one.
 enum FlightNotice: String, Sendable {
   case window = "Close the window"
+  case below = "Keep below clear"
 
   /// The guard does not name too strong a push at a doorway yet. Its case goes here.
-  init?(_ reason: FlightGuardCore.Reason) { return nil }
+  init?(_ decision: FlightGuardCore.Decision) {
+    // Without a position (stale) or without pictures (silent) the drone hovers, and then comes down
+    // where it is, like in any landing.
+    guard !decision.landed,
+      decision.landing || decision.reason == .stale || decision.reason == .silent
+    else { return nil }
+    self = .below
+  }
+}
+
+/// When a line comes and goes. One episode is one line, however often the guard changes its mind.
+struct NoticeLine: Sendable {
+  private(set) var shown: FlightNotice?
+  private var seen = -Double.infinity
+  private var turned: Double?
+
+  mutating func hear(_ status: GuardStatus, now: Double) {
+    if status.landed {
+      self = Self()
+      return
+    }
+    // One late picture is not a lost position, and one good one is not a recovery. A landing is
+    // certain, so it is said at once.
+    if (status.notice == .below) != (shown == .below), !status.landing {
+      let since = turned ?? now
+      turned = since
+      if now - since < 0.5 { return }
+    }
+    turned = nil
+    if let notice = status.notice {
+      shown = notice
+      seen = now
+    } else if shown == .below || now - seen > 4 {
+      // Pushes at a doorway come and go many times a second, so that line stays to be read.
+      shown = nil
+    }
+  }
 }
 
 /// The guard's word on the flight. Nothing else may call a flight over.
@@ -63,7 +100,7 @@ extension FlightGuard: MissionGuard {
   func status() -> GuardStatus {
     guard let decision else { return GuardStatus() }
     return GuardStatus(
-      notice: FlightNotice(decision.reason), landing: decision.landing,
+      notice: FlightNotice(decision), landing: decision.landing,
       help: decision.helpReason.map(FlightHelp.init), landed: decision.landed)
   }
 }
@@ -84,7 +121,12 @@ struct MissionDisplay: Sendable {
   var missing = [String]()
   /// Names of ground it saw and could not get into.
   var closed = [String]()
+  /// Said and felt once, when it comes up.
   var notice: FlightNotice?
+  /// The same, unless the words over the flight already say it.
+  var line: FlightNotice? {
+    notice == .below && flow.title == FlightHelp.below.rawValue ? nil : notice
+  }
   var next: FlightPlan?
 }
 
@@ -119,7 +161,7 @@ actor DroneMission {
   private let watch: AreaWatch
   private var areas = [FoundArea]()
   private var closedOff = [FoundArea]()
-  private var noticed = -Double.infinity
+  private var notice = NoticeLine()
   private var talk: FlightTalk?
   /// The mission as the guard holds it, with every area it was asked to add.
   private var approved: Mission?
@@ -161,15 +203,14 @@ actor DroneMission {
     map: (@Sendable () async -> (any MissionMap & Sendable)?)? = nil,
     clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
     guardFactory: @Sendable (any Drone, MissionControls?) -> any MissionGuard = {
-      FlightGuard(drone: $0, controls: $1)
+      FlightGuard.app(drone: $0, controls: $1)
     }
   ) {
     self.aircraft = aircraft
     profile = aircraft.profile
     watch = AreaWatch(aircraft.profile)
-    // Without a measured room the guard can only land. The outline and the drone share the spin's
-    // own coordinates, so nothing is lost tying one to the other.
-    controls = ceiling.map { MissionControls(aircraftCeiling: $0, legalCeiling: $0, tieError: 0) }
+    // Without a measured room the guard can only land.
+    controls = ceiling.map(MissionControls.app)
     self.ceiling = ceiling ?? -.infinity
     safety = guardFactory(aircraft, controls)
     self.tracking = tracking
@@ -453,6 +494,7 @@ actor DroneMission {
       asked = nil
     }
     display.canLaunch = launchable(at: now)
+    display.notice = notice.shown
     output.yield(MissionSnapshot(display))
   }
 
@@ -470,7 +512,7 @@ actor DroneMission {
       display.picture = nil
       display.body = nil
       publish()
-    } else if display.flow.stage != previous || display.canLaunch {
+    } else if display.flow.stage != previous || display.notice != notice.shown || display.canLaunch {
       publish()
     }
   }
@@ -480,13 +522,7 @@ actor DroneMission {
     guard display.flow.stage.needsStop else { return }
     let status = await safety.status()
     let now = clock()
-    // Pushes come and go many times a second. A line has to stay long enough to read.
-    if let notice = status.notice {
-      display.notice = notice
-      noticed = now
-    } else if now - noticed > 4 || status.landed {
-      display.notice = nil
-    }
+    notice.hear(status, now: now)
     if status.landed && display.flow.landed(now: now) {
       await finish()
     } else {
@@ -496,6 +532,8 @@ actor DroneMission {
 
   private func finish() async {
     prepared = false
+    // A person may have said that the drone is down, not the guard.
+    notice = NoticeLine()
     display.log = log
     pending = nil
     settled()

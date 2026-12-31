@@ -176,10 +176,13 @@
           VStack(spacing: small ? 10 : 14) {
             if stage.needsStop {
               VStack(spacing: 0) {
-                if let offer = console.display.offer, console.desk == nil {
+                // Before a question: that one ends with the landing anyway.
+                if console.display.line == .below {
+                  KeepBelowClear(small: small)
+                } else if let offer = console.display.offer, console.desk == nil {
                   LiveQuestion(console: console, offer: offer, small: small).id(offer.question.id)
                     .transition(reduced ? .identity : .opacity.animation(.easeOut(duration: 0.24)))
-                } else if let notice = console.display.notice {
+                } else if let notice = console.display.line {
                   Text(notice.rawValue).font(.instrument(.label, strong: true)).lineLimit(1)
                     .minimumScaleFactor(0.7).padding(.horizontal, 18).frame(minHeight: 44)
                     .cameraGlass().accessibilityIdentifier("drone.notice")
@@ -226,6 +229,14 @@
         if UIAccessibility.isVoiceOverRunning {
           UIAccessibility.post(notification: .announcement, argument: title)
         }
+      }
+      .onChange(of: console.display.notice) { _, value in
+        guard let value, value == .below else { return }
+        impact(.heavy)
+        // The stage changes at the same moment, and its name must not cut this off.
+        var words = AttributedString(value.rawValue)
+        words.accessibilitySpeechAnnouncementPriority = .high
+        AccessibilityNotification.Announcement(words).post()
       }
       .onChange(of: console.tick) { _, _ in
         guard let previewStage else { return }
@@ -646,6 +657,13 @@
           }.accessibilityAddTraits(.isButton).accessibilityAction { console.action() }
         case .place: action("Place")
         case .ready:
+          if !console.unproven.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+              Text("Missing").foregroundStyle(HexStyle.mute)
+              Text(console.unproven.joined(separator: " · ")).lineLimit(4).minimumScaleFactor(0.7)
+            }.font(.instrument(.body)).frame(maxWidth: .infinity, alignment: .leading)
+              .accessibilityElement(children: .combine).accessibilityIdentifier("drone.unproven")
+          }
           if let limit = console.display.area?.draft.heightLimit {
             Text(
               "\(limit - (console.room?.floor ?? 0), format: .number.precision(.fractionLength(1))) m max"
@@ -724,6 +742,22 @@
           console.action(slide: fraction, shown: shown)
         }, activate: { console.action(shown: shown) }
       ).disabled(!console.canSlide || console.busy).opacity(console.canSlide ? 1 : 0.55)
+    }
+  }
+
+  /// For whoever stands near the drone, not only for the one holding the phone: big enough to read
+  /// from a few metres, and never in the way of a press.
+  struct KeepBelowClear: View {
+    let small: Bool
+    var body: some View {
+      Text(FlightNotice.below.rawValue)
+        .font(.custom("InstrumentSans-SemiBold", fixedSize: small ? 44 : 56))
+        .lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center)
+        .foregroundStyle(HexStyle.bg).padding(.horizontal, 18).padding(.vertical, small ? 8 : 12)
+        .frame(maxWidth: .infinity)
+        .background(HexStyle.ink, in: RoundedRectangle(cornerRadius: HexStyle.large))
+        .padding(.bottom, small ? 6 : 10)
+        .allowsHitTesting(false).accessibilityIdentifier("drone.notice")
     }
   }
 

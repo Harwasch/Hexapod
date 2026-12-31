@@ -98,7 +98,7 @@ actor CoreGuard: MissionGuard {
   func status() -> GuardStatus {
     guard let decision else { return GuardStatus() }
     return GuardStatus(
-      notice: notice, landing: decision.landing,
+      notice: notice ?? FlightNotice(decision), landing: decision.landing,
       help: lost ?? decision.helpReason.map(FlightHelp.init), landed: decision.landed)
   }
   private func decide(_ command: FlightGuardCore.OperatorCommand) -> FlightGuardCore.Decision {
@@ -144,6 +144,9 @@ actor Aircraft: Drone, DroneTracking, DroneExploring, DroneDecoder {
   func fly() { flight = .flying }
   func ground() { flight = .grounded }
   func cover() { clear = false }
+  private var blind = false
+  /// The tracker no longer knows where the drone is.
+  func blindfold(_ on: Bool) { blind = on }
   func route(_ value: ReturnBudget) { budget = value }
   func hold() { holdLaunch = true }
   func forgetMotion() { moved = false }
@@ -200,6 +203,10 @@ actor Aircraft: Drone, DroneTracking, DroneExploring, DroneDecoder {
   }
   func begin(scan: SpinScan, profile: DroneProfile) {}
   func track(_ frame: CameraFrame, telemetry: Telemetry?) -> PoseEstimate {
+    if blind {
+      camera = nil
+      return PoseEstimate(time: frame.time, state: .lost)
+    }
     var pose = testPose
     pose.position.y += telemetry?.height ?? 0
     camera = (frame.time, pose)
@@ -241,11 +248,14 @@ actor Screen {
   private(set) var stage = DroneStage.spin
   private(set) var seen = Set<DroneStage>()
   private(set) var last: MissionDisplay?
+  /// How often "Keep below clear" came up, which is how often it is spoken and felt.
+  private(set) var asked = 0
   init(_ mission: DroneMission) {
     let displays = mission.displays
     Task { for await value in displays { await self.show(value.display) } }
   }
   private func show(_ value: MissionDisplay) {
+    if value.notice == .below && last?.notice != .below { asked += 1 }
     last = value
     stage = value.flow.stage
     seen.insert(stage)
@@ -502,6 +512,46 @@ func flying(
   try await s.land()
 }
 
+@Test func aLostPositionAsksForClearGroundUntilItIsBack() async throws {
+  let s = try await flying()
+  #expect(await s.screen.last?.notice == nil)
+  await s.aircraft.blindfold(true)
+  try await s.pump { await s.screen.last?.notice == .below }
+  #expect(await s.aircraft.lands == 0)
+  await s.aircraft.blindfold(false)
+  try await s.pump { await s.screen.last?.notice == nil }
+  try await s.pump { await s.screen.stage == .explore }
+  #expect(await s.aircraft.lands == 0)
+  #expect(await s.screen.asked == 1)
+  s.mission.stop()
+  try await s.land()
+}
+
+@Test func aLandingAsksOnceUntilTouchdown() async throws {
+  let s = try await flying()
+  await s.aircraft.blindfold(true)
+  try await s.pump { await s.aircraft.lands > 0 }
+  try await s.pump(for: 1)
+  #expect(await s.screen.last?.notice == .below)
+  try await s.land()
+  #expect(await s.screen.last?.notice == nil)
+  #expect(await s.screen.asked == 1)
+}
+
+@Test func stopWorksUnderTheLine() async throws {
+  let s = try await flying()
+  await s.aircraft.blindfold(true)
+  try await s.pump { await s.screen.last?.notice == .below }
+  #expect(await s.aircraft.lands == 0)
+  await s.aircraft.blindfold(false)
+  s.mission.stop()
+  try await s.pump { await s.aircraft.lands > 0 }
+  #expect(await s.screen.last?.notice == .below)
+  #expect(await s.screen.asked == 1)
+  try await s.land()
+  #expect(await s.screen.last?.notice == nil)
+}
+
 @Test func onlyTheOutlineOnTheScreenCanFly() async throws {
   let s = try await ready()
   let shown = try #require(await s.screen.last?.area)
@@ -541,8 +591,8 @@ func flying(
 @Test(arguments: [ReturnBudget.seconds(0), .noKnownWayHome])
 func flightGuardAsksForAWayHome(home: ReturnBudget) async throws {
   let aircraft = Aircraft(TestClock())
-  let controls = MissionControls(aircraftCeiling: 3, legalCeiling: 3, tieError: 0)
-  let safety: any MissionGuard = FlightGuard(drone: aircraft, controls: controls)
+  let controls = MissionControls.app(ceiling: 3)
+  let safety: any MissionGuard = FlightGuard.app(drone: aircraft, controls: controls)
   let draft = FlightPlan(
     .room(try SpinRoom(mesh: testBox(), centre: World(0, 1.5, 0), frames: []))
   ).draft
