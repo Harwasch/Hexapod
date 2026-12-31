@@ -14,11 +14,14 @@ export function overview(
   if (!points.length || width < 1 || height < 1) return;
   const portrait = width < height;
   const top = Math.min(height * 0.21, compact ? 120 : 72);
-  const bottom = Math.min(height * 0.46, (compact ? 143 : 68) + (question ? 156 : 0));
+  const bottom = Math.min(
+    height * 0.46,
+    (compact ? 143 : 68) + (question ? 156 : portrait ? 84 : 0),
+  );
   const bounds = new Box3().setFromPoints(points);
   const centre = bounds.getCenter(new Vector3());
   const tilt = Math.max(0.64, Math.min(1.1, bounds.getSize(new Vector3()).length() / 65));
-  const yaw = portrait ? 0.14 : 0.36;
+  const yaw = portrait ? 0.09 : 0.24;
   const back = new Vector3(
     Math.sin(yaw) * Math.cos(tilt),
     Math.sin(tilt),
@@ -98,7 +101,8 @@ export function framing(host: HTMLElement, session: Session) {
   host.dataset.droneFit = "true";
   const observer = new ResizeObserver(fit);
   observer.observe(host);
-  const stop = () => {
+  const stop = (event: Event) => {
+    if (event.target !== host.querySelector("canvas")) return;
     manual = true;
   };
   const events = ["pointerdown", "wheel", "keydown"];

@@ -4,6 +4,7 @@ import { join as connect, type Sensor } from "../room";
 import { Flight, type Log } from "./flight";
 import { marker } from "./marker";
 import { framing } from "./framing";
+import { Mission } from "./Mission";
 import { Panel } from "./Panel";
 
 export type { Sensor };
@@ -101,12 +102,11 @@ export function join(...[host, initial, update, failed]: Parameters<typeof conne
   function draw() {
     if (closed || !last) return;
     const [name, sensors, status, scene] = last;
-    const compact = sensors.some((s) => s.fresh && s.track)
-      ? undefined
-      : [...following.values()]
-          .map(({ flight }) => flight)
-          .filter((f) => f.latest && !f.stopped)
-          .sort((a, b) => (b.latest?.version ?? 0) - (a.latest?.version ?? 0))[0];
+    const primary = [...following.values()]
+      .map(({ flight }) => flight)
+      .filter((f) => f.latest && !f.stopped)
+      .sort((a, b) => (b.latest?.version ?? 0) - (a.latest?.version ?? 0))[0];
+    const compact = sensors.some((s) => s.fresh && s.track) ? undefined : primary;
     const rows = sensors.map((s) => {
       const live = following.get(s.id);
       if (!live) return s;
@@ -120,13 +120,25 @@ export function join(...[host, initial, update, failed]: Parameters<typeof conne
         replayable: false,
         lastSeen: latest?.drone.capturedMs,
         drone: () => (
-          <Panel
-            compact={compact === flight}
-            sensor={s}
-            session={session}
-            frame={latest}
-            signal={signal}
-          />
+          <>
+            <Panel
+              compact={compact === flight}
+              sensor={s}
+              session={session}
+              frame={latest}
+              signal={signal}
+            />
+            {fit && flight === primary && (
+              <Mission
+                host={host}
+                scene={initial.scene.id}
+                session={session}
+                fit={fit}
+                flight={flight}
+                simulated={s.simulated}
+              />
+            )}
+          </>
         ),
       };
     });

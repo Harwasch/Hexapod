@@ -10,7 +10,7 @@ for (const [w, h] of [
     [7, 5.6, 3],
     [110, 66, 9],
     [90, 90, 12],
-  ] as const)("fits %i by %i m over the owner card at " + w, (x, z, y) => {
+  ] as const)("fits %i by %i m over the owner card at " + String(w), (x, z, y) => {
     const points = [0, x].flatMap((a) =>
       [0, z].flatMap((b) => [0, y].map((c) => new Vector3(249 + a, c, -612 + b))),
     );

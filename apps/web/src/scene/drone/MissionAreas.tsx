@@ -5,21 +5,27 @@ import { kinds, project, uncertainty, type place } from "./areas";
 import type { framing } from "./framing";
 
 type Placed = ReturnType<typeof place>;
-type Pixel = { x: number; y: number };
+interface Pixel {
+  x: number;
+  y: number;
+}
 type Label = Pixel & { half: number };
 
-// Put each badge on one of its own edges, longest first. Prefer dropping
+// Put each badge on one of its own edges, rear first. Prefer dropping
 // a badge over covering another area’s measurement while orbiting.
 function badge(points: Pixel[], width: number, height: number, half: number, taken: Label[]) {
-  const edges = points
-    .flatMap((p, i) => {
-      const q = points[(i + 1) % points.length];
-      if (!q) return [];
-      return [{ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, length: Math.hypot(p.x - q.x, p.y - q.y) }];
-    })
-    .sort((a, b) => b.length - a.length);
-  for (const { x, y } of edges) {
-    if (x < half + 4 || x > width - half - 4 || y < 18 || y > height - 18) continue;
+  const edges = points.flatMap((p, i) => {
+    const q = points[(i + 1) % points.length];
+    if (!q) return [];
+    return [{ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 }];
+  });
+  // Prefer the rear edge. The camera and its trail tend to sit along
+  // the near edge while approaching a discovery.
+  edges.sort((a, b) => a.y - b.y);
+  for (const { x: anchor, y } of edges) {
+    if (anchor < 8 || anchor > width - 8 || y < 18 || y > height - 18 || width < half * 2 + 12)
+      continue;
+    const x = Math.min(width - half - 6, Math.max(half + 6, anchor));
     if (taken.some((l) => Math.abs(l.x - x) < l.half + half + 4 && Math.abs(l.y - y) < 28))
       continue;
     taken.push({ x, y, half });
@@ -48,7 +54,7 @@ export function Areas({
     delete svg.dataset.active;
     const paths = svg.querySelectorAll("polygon");
     const labels = svg.querySelectorAll<SVGGElement>("[data-badge]");
-    const sizes = [...labels].map((l) => Math.ceil(l.getBBox().width / 2));
+    const sizes = Array.from(labels, (l) => Math.ceil(l.getBBox().width / 2));
     const last = new Matrix4();
     const current = new Matrix4();
     let size = "";
@@ -57,7 +63,7 @@ export function Areas({
       frame(head: number) {
         const visible =
           head === Infinity && surfaces().some((s) => s.visible) && !renderer.domElement.inert;
-        svg.dataset.active = String(visible);
+        if (svg.dataset.active !== String(visible)) svg.dataset.active = String(visible);
         if (!visible) {
           size = "";
           onView();
@@ -65,9 +71,13 @@ export function Areas({
         }
         const w = svg.clientWidth,
           h = svg.clientHeight;
+        const card = lit ? svg.parentElement?.querySelector(".mission-question") : null;
+        const bottom = card
+          ? card.getBoundingClientRect().top - svg.getBoundingClientRect().top
+          : h;
         current.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-        if (current.equals(last) && size === `${w}x${h}`) return;
-        size = `${w}x${h}`;
+        if (current.equals(last) && size === `${w}x${h}:${bottom}`) return;
+        size = `${w}x${h}:${bottom}`;
         last.copy(current);
         const taken: Label[] = [];
         // Reverse painting order so the proposed area always gets first choice.
@@ -78,16 +88,12 @@ export function Areas({
           const pixels = project(row.points, camera, w, h);
           paths[i]?.setAttribute("points", pixels.map((p) => `${p.x},${p.y}`).join(" "));
           if (lit && row.zone.kind === "found" && lit === row.zone.id) {
-            const card = svg.parentElement?.querySelector(".mission-question");
-            const bottom = card
-              ? card.getBoundingClientRect().top - svg.getBoundingClientRect().top
-              : h;
             const shown =
               pixels.length === row.points.length &&
               pixels.every((p) => p.x >= 0 && p.x <= w && p.y >= 0 && p.y <= bottom);
             onView(shown ? lit : undefined);
           }
-          const at = badge(pixels, w, h, sizes[i] ?? 60, taken);
+          const at = badge(pixels, w, bottom, sizes[i] ?? 60, taken);
           label.style.visibility = at ? "" : "hidden";
           if (at) label.setAttribute("transform", at);
         }
