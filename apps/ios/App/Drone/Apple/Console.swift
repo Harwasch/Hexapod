@@ -1,9 +1,11 @@
 #if os(iOS) && canImport(SwiftUI)
+  import AVFoundation
   import DroneKit
   import Foundation
   import Observation
   import SwiftUI
   import UIKit
+  import Voice
 
   private struct PhoneBackground: BackgroundTime {
     func begin(_ expired: @escaping @MainActor @Sendable () -> Void) -> Int? {
@@ -23,6 +25,10 @@
     let capture: @MainActor (@escaping @MainActor (Double) -> Void) async throws -> SpinRoom
     let phone: @MainActor () -> CGImage?
     let placement: @MainActor () -> (view: DepthView, heading: Double)?
+    /// Where the phone is, for walking around an area.
+    let spot: @MainActor () -> PlanPoint?
+    let plan: @MainActor (String, FlightSite) async -> PlanReply
+    let voice: (any VoiceInput)?
     let mission: @MainActor (DroneFlow, SpinRoom?) -> DroneMission
     let save:
       @MainActor (
@@ -31,7 +37,40 @@
       ) async throws -> Void
   }
 
+  /// Says one line and returns when it is out.
+  @MainActor private final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
+    private let synthesizer = AVSpeechSynthesizer()
+    private var waiter: CheckedContinuation<Void, Never>?
+    func say(_ text: String) async {
+      cancel()
+      synthesizer.delegate = self
+      await withCheckedContinuation {
+        waiter = $0
+        synthesizer.speak(AVSpeechUtterance(string: text))
+      }
+    }
+    func cancel() {
+      synthesizer.stopSpeaking(at: .immediate)
+      waiter?.resume()
+      waiter = nil
+    }
+    private func done() {
+      waiter?.resume()
+      waiter = nil
+    }
+    nonisolated func speechSynthesizer(
+      _ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance
+    ) { Task { @MainActor in done() } }
+  }
+
   @Observable @MainActor final class DroneConsole {
+    /// Planning, between the room and the drone. Nil while there is nothing to plan.
+    var desk: PlanDesk?
+    var receipt: String?
+    private var plan: FlightPlan?
+    private var hearing: Task<Void, Never>?
+    private let speaker = Speaker()
+    private var asking: String?
     var display = MissionDisplay(flow: DroneFlow())
     var points = [DronePoint]()
     var revision = 0
@@ -60,6 +99,7 @@
     var isFixture: Bool { services == nil }
     var title: String {
       if error && !stage.needsStop { return "Try again" }
+      if let desk { return desk.step.rawValue }
       if stage == .ready, let mission {
         if !FlightGuardCore.eligible(mission.profile) { return "Locked" }
         if !display.canLaunch { return "Locking on" }
@@ -96,6 +136,8 @@
           mission?.resume()
         }
         if stage.step == 1 || stage == .place { phone = services?.phone() }
+        if desk?.step == .walk, let spot = services?.spot() { desk?.pass(spot) }
+        attend()
         #if DEBUG
           if isFixture {
             demo.advance(0.05)
@@ -145,12 +187,114 @@
       stop(background: true)
       observation?.cancel()
       operation?.cancel()
+      quiet()
       generation = UUID()
       if let mission { Task { await mission.leave() } }
     }
 
+    // MARK: Planning
+
+    func submit() {
+      guard let services, let request = desk?.submit(), let site = desk?.plan.site else { return }
+      quiet()
+      Task {
+        let reply = await services.plan(request.words, site)
+        desk?.receive(reply, for: request.id)
+      }
+    }
+
+    func listen() {
+      guard let voice = services?.voice, desk?.step == .mission else { return }
+      desk?.listen()
+      hearing?.cancel()
+      hearing = Task {
+        do {
+          var heard = TranscriptAccumulator()
+          for try await part in try await voice.start() {
+            guard !Task.isCancelled, desk?.step == .listening else { return }
+            heard.receive(part)
+            desk?.words = heard.text
+          }
+        } catch {}
+        // The microphone is gone. What it heard still counts, nothing heard goes back to typing.
+        if !Task.isCancelled && desk?.step == .listening { submit() }
+      }
+    }
+
+    func heard() {
+      guard let voice = services?.voice else { return }
+      Task { await voice.stop() }
+    }
+
+    func planBack() {
+      quiet()
+      if desk?.back() == false { desk = nil }
+    }
+
+    /// Reviewed. The yes that counts comes later, with the slide under this same outline.
+    func confirmPlan() {
+      guard let services, let desk, desk.reviewing else { return }
+      plan = desk.plan
+      self.desk = nil
+      connect(services)
+    }
+
+    private func quiet() {
+      hearing?.cancel()
+      hearing = nil
+      speaker.cancel()
+      services?.voice?.cancel()
+    }
+
+    // MARK: The question in flight
+
+    /// `offer` is the one that was on the screen under the finger, or when the words were spoken.
+    func answer(_ choice: MissionAnswer.Choice, _ offer: FlightOffer) {
+      guard let mission else { return }
+      quiet()
+      Task {
+        guard
+          await mission.answer(
+            MissionAnswer(questionID: offer.question.id, choice: choice),
+            seen: offer.question.target.area)
+        else { return }
+        let text =
+          switch choice {
+          case .scan: offer.question.target.area.name + " added"
+          case .notNow: "Skipped"
+          case .dontAsk: "Questions off"
+          }
+        receipt = text
+        UIAccessibility.post(notification: .announcement, argument: text)
+        try? await Task.sleep(for: .milliseconds(1700))
+        if receipt == text { receipt = nil }
+      }
+    }
+
+    /// Ask each question once out loud, then listen until it is gone.
+    private func attend() {
+      let offer = display.offer
+      guard offer?.question.id != asking else { return }
+      quiet()
+      asking = offer?.question.id
+      guard let offer, let voice = services?.voice else { return }
+      hearing = Task {
+        await speaker.say(offer.question.text)
+        do {
+          guard !Task.isCancelled else { return }
+          for try await part in try await voice.start() where part.isFinal {
+            guard !Task.isCancelled, asking == offer.question.id else { return }
+            if let choice = spokenChoice(part.text) {
+              answer(choice, offer)
+              return
+            }
+          }
+        } catch {}
+      }
+    }
+
     /// Pass the `display.area` that is drawn on the Ready screen: no outline seen, no flight.
-    func action(slide: Double = 1, shown: MissionPreview? = nil, uv: PlanPoint? = nil) {
+    func action(slide: Double = 1, shown: ShownMission? = nil, uv: PlanPoint? = nil) {
       if stage.needsStop {
         stop()
         return
@@ -191,8 +335,11 @@
             self.error = true
           }
         }
-      case .space, .battery, .missing:
-        connect(services)
+      case .space:
+        if let room { desk = PlanDesk(.room(room)) }
+      case .battery:
+        if let next = display.next ?? plan { desk = PlanDesk(next: next) } else { connect(services) }
+      case .missing: connect(services)
       case .place:
         guard let mission, let room, let sample = services.placement(),
           DroneFlow.fresh(sample.view.time, at: ProcessInfo.processInfo.systemUptime)
@@ -216,7 +363,8 @@
           do {
             let scan = try await Task.detached { try room.scan(launch: pose) }.value
             try Task.checkCancellation()
-            try await mission.place(scan: scan, space: room.space)
+            try await mission.place(
+              scan: scan, space: room.space, plan: plan ?? FlightPlan(.room(room)))
           } catch { self.error = true }
         }
       case .ready:
@@ -232,6 +380,7 @@
         generation = UUID()
         observation?.cancel()
         display = MissionDisplay(flow: DroneFlow())
+        plan = nil
       case .swap, .retry: picking = true
       default: break
       }
@@ -306,6 +455,7 @@
       guard let saved = display.checkpoint, let mission else { return }
       samples += display.log
       display.flow.swap(saved)
+      display.offer = nil
       generation = UUID()
       observation?.cancel()
       operation = Task { await mission.leave() }

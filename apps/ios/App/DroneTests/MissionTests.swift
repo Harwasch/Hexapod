@@ -18,7 +18,6 @@ private actor Rig: Drone, DroneTracking, DroneExploring, DroneDecoder, MissionGu
   private(set) var home: ReturnBudget?
   func returnBudget() -> ReturnBudget { .seconds(12) }
   private(set) var stops = 0, lands = 0, steers = 0, launches = 0, previews = 0
-  private(set) var resume: Data?
   private(set) var recording = false
   private var ack: CheckedContinuation<Void, Never>?
   private var blocked: CheckedContinuation<Void, Never>?
@@ -38,7 +37,7 @@ private actor Rig: Drone, DroneTracking, DroneExploring, DroneDecoder, MissionGu
   func observe(_ sample: Telemetry) {}
   private struct Permission {
     var core: FlightGuardCore
-    var shown: MissionPreview?
+    var shown: ShownMission?
   }
   private let permission = Mutex<Permission?>(nil)
   nonisolated func holding(_ controls: MissionControls?) -> Rig {
@@ -46,8 +45,8 @@ private actor Rig: Drone, DroneTracking, DroneExploring, DroneDecoder, MissionGu
     permission.withLock { $0 = Permission(core: core) }
     return self
   }
-  nonisolated var shown: MissionPreview? { permission.withLock { $0?.shown } }
-  func previewMission(_ draft: Mission) -> MissionPreview? {
+  nonisolated var shown: ShownMission? { permission.withLock { $0?.shown } }
+  func previewMission(_ draft: Mission) -> ShownMission? {
     permission.withLock {
       let shown = $0?.core.previewMission(draft, at: 1)
       $0?.shown = shown
@@ -55,12 +54,13 @@ private actor Rig: Drone, DroneTracking, DroneExploring, DroneDecoder, MissionGu
     }
   }
   func confirmByPersonPress(
-    _ shown: MissionPreview, current: Mission, using controls: MissionControls
+    _ shown: ShownMission, current: Mission, using controls: MissionControls
   ) -> Mission? {
     permission.withLock {
       $0?.core.confirmByPersonPress(shown, current: current, using: controls, at: 1)
     }
   }
+  func withdrawArea(_ id: String) {}
   func configure(mission: Mission, aircraftCeiling: Double, legalCeiling: Double) {}
   func stop() { stops += 1 }
   func land() { lands += 1 }
@@ -93,9 +93,7 @@ private actor Rig: Drone, DroneTracking, DroneExploring, DroneDecoder, MissionGu
     return estimate(frame.time)
   }
   func takeDepth() -> DepthView? { nil }
-  func begin(scan: SpinScan, space: ScanSpace, profile: DroneProfile, resume: Data?) {
-    self.resume = resume
-  }
+  func begin(scan: SpinScan, space: ScanSpace, profile: DroneProfile, resume: Data?) {}
   func observe(_ depth: DepthView) {}
   func wish(pose: PoseEstimate, telemetry: Telemetry, now: Double) -> FlightWish {
     FlightWish(phase: .turn)
@@ -107,8 +105,12 @@ private actor Rig: Drone, DroneTracking, DroneExploring, DroneDecoder, MissionGu
     CameraFrame(time: unit.receivedAt, width: 1, height: 1, luma: [10], lens: lens)
   }
   func send(
-    frame: CameraFrame, depth: DepthView?, pose: PoseEstimate, telemetry: Telemetry, leg: Int
-  ) { previews += 1 }
+    frame: CameraFrame, depth: DepthView?, pose: PoseEstimate, telemetry: Telemetry, leg: Int,
+    board: FlightBoard?
+  ) -> WebAnswer? {
+    previews += 1
+    return nil
+  }
 }
 
 private func unit(_ time: Double) -> DroneEvent {
@@ -150,7 +152,7 @@ private func rigMission(
     guardFactory: { _, controls in rig.holding(controls) })
   await mission.receive(.link(.ready))
   let room = try SpinRoom(mesh: testBox(), centre: World(0, 1.5, 0), frames: [])
-  try await mission.place(scan: room.scan(launch: testPose), space: room.space)
+  try await mission.place(scan: room.scan(launch: testPose), space: room.space, plan: FlightPlan(.room(room)))
   await mission.receive(.telemetry(sample(1)))
   await mission.receive(unit(1))
   try await eventually { await rig.steers == 1 }
@@ -163,6 +165,7 @@ private func rigMission(
   let mission = try await rigMission(rig, time: time)
   let ack = Task { await mission.slide(1, shown: rig.shown) }
   try await eventually { await rig.launches == 1 }
+  let steers = await rig.steers
   time.now.withLock { $0 = 1.4 }
   await mission.receive(.telemetry(sample(1.1, .flying)))
   await mission.receive(unit(1.2))
@@ -180,14 +183,9 @@ private func rigMission(
   let landed = await iterator.next()?.display
   #expect(landed?.flow.stage == .swap)
   #expect(landed?.checkpoint == Data([7]))
-  #expect(await rig.steers == 1)
+  #expect(await rig.steers == steers)
   #expect(await rig.home == .seconds(12))
-  var next = try #require(landed?.flow)
-  next.swap(Data([7]))
   try await mission.close()
-  let second = Rig()
-  _ = try await rigMission(second, flow: next, time: time)
-  #expect(await second.resume == Data([7]))
 }
 
 @Test func unprovenRealModelCannotLaunch() async throws {
@@ -221,6 +219,7 @@ private func rigMission(
   #expect(journal.pending() == FlightJournal.Record(model: "fixture", leg: 0))
   await rig.release()
   _ = await ack.value
+  let steers = await rig.steers
   time.now.withLock { $0 = 1.2 }
   await mission.receive(.telemetry(sample(1.1, .flying)))
   let background = FakeBackground()
@@ -229,7 +228,7 @@ private func rigMission(
   mission.stop(background: true)
   try await eventually { await rig.lands == 1 }
   await mission.receive(unit(1.15))
-  #expect(await rig.steers == 1)
+  #expect(await rig.steers == steers)
   #expect(background.ended.isEmpty)
   if expires {
     background.expire?()

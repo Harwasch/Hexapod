@@ -9,7 +9,7 @@ import Testing
   let id = UUID()
   func request(_ token: String) throws -> Data {
     try PreviewHTTP.request(
-      base: url, scene: id, endpoint: "/versions", token: token, body: payload)
+      base: url, scene: id, path: "/drone/versions", token: token, body: payload)
   }
   #expect(
     try String(decoding: request("test"), as: UTF8.self).hasPrefix(

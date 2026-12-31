@@ -65,6 +65,7 @@
     @State private var previewCharge = 84.0
     @State private var boxOffset = 0.0
     @State private var previewStage: DroneStage?
+    @State private var selected = 0
     private var stage: DroneStage { previewStage ?? console.stage }
     private var title: String { preview?.rawValue ?? previewStage?.rawValue ?? console.title }
     private var moving: Double { reduced ? 0 : console.tick / 1.2 }
@@ -150,7 +151,19 @@
               ], center: .center, startRadius: 0, endRadius: size.height * 0.65)
           }
           scene(camera)
-          if stage == .space { outline(camera) }
+          if console.desk != nil {
+            PlanEditor(
+              console: console, selected: $selected, floor: console.room?.floor ?? 0,
+              camera: camera)
+          } else if stage == .space {
+            outline(camera)
+          }
+          if stage == .ready, let area = console.display.area?.draft {
+            AreaArtwork(
+              scan: area.scan.map(\.proposal), avoid: area.avoid.map(\.proposal),
+              mayFly: area.mayFly.map(\.proposal), floor: console.room?.floor ?? 0,
+              camera: camera, pins: false)
+          }
           if stage.step == 4 {
             flightFade
             if let aircraft {
@@ -174,7 +187,11 @@
               }
             }
           }
-          if stage.needsStop && stage != .launch && preview?.offline != true { feed(size, small) }
+          if stage.needsStop && stage != .launch && preview?.offline != true
+            && console.display.offer == nil
+          {
+            feed(size, small)
+          }
           VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
               Text("0\(stage.step)").font(.counter(.body)).foregroundStyle(HexStyle.mute)
@@ -195,7 +212,14 @@
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .allowsHitTesting(false)
           HStack {
-            if !stage.needsStop && stage != .copy && stage != .done
+            if console.desk != nil {
+              Button {
+                selected = 0
+                console.planBack()
+              } label: {
+                DroneStyle.RoundIcon(symbol: "chevron.left")
+              }.accessibilityLabel("Back")
+            } else if !stage.needsStop && stage != .copy && stage != .done
               && !(console.isFixture && stage.step == 5)
             {
               Button {
@@ -214,13 +238,26 @@
           }.frame(height: 44).padding(.horizontal, 20)
             .padding(.top, max(proxy.safeAreaInsets.top, size.height * (small ? 0.04 : 0.065)))
             .frame(maxHeight: .infinity, alignment: .top)
+          if let receipt = console.receipt {
+            Text(receipt).font(.instrument(.body)).padding(12).cameraGlass()
+              .position(x: size.width / 2, y: size.height * 0.3).allowsHitTesting(false)
+          }
           VStack(spacing: small ? 10 : 14) {
+            if let offer = console.display.offer, console.desk == nil {
+              LiveQuestion(console: console, offer: offer, small: small).id(offer.question.id)
+                .transition(reduced ? .identity : .opacity.combined(with: .offset(y: 12)))
+            }
             if (stage.needsStop && stage != .launch && preview?.offline != true)
               || [.scanning, .copy, .wifi, .swap].contains(stage)
             {
               metrics
             }
-            controls
+            if console.desk != nil {
+              PlanControls(
+                console: console, selected: $selected, floor: console.room?.floor ?? 0, small: small)
+            } else {
+              controls
+            }
           }.padding(.horizontal, 20).padding(
             .bottom, max(proxy.safeAreaInsets.bottom, size.height * (small ? 0.04 : 0.056))
           )
@@ -282,7 +319,7 @@
       ).allowsHitTesting(false)
     }
     private func viewpoint(_ size: CGSize) -> RoomViewpoint {
-      let map = stage == .space
+      let map = stage == .space || console.desk != nil
       let w = size.width
       let h = size.height
       let room = console.room
@@ -609,6 +646,23 @@
 
     @ViewBuilder private var controls: some View {
       if stage.needsStop {
+        if previewStage == nil && !console.isFixture {
+          if stage == .obstructed {
+            Button {
+              impact(.medium)
+              console.landHere()
+            } label: {
+              Text("Land here").modifier(ActionStyle(solid: false))
+            }.accessibilityIdentifier("drone.landHere")
+          } else if stage == .reconnecting || stage == .unresolved {
+            Button {
+              impact(.medium)
+              console.confirmGround()
+            } label: {
+              Text("It’s on the ground").modifier(ActionStyle(solid: false))
+            }.accessibilityIdentifier("drone.onGround")
+          }
+        }
         if preview == .blocked || preview == .unknown {
           Button {
             if preview == .unknown {
@@ -664,11 +718,26 @@
             console.action()
           }.accessibilityAddTraits(.isButton).accessibilityAction { console.action() }
         case .place: action("Place")
-        case .ready: slider
+        case .ready:
+          if let limit = console.display.area?.draft.heightLimit {
+            Text(
+              "\(limit - (console.room?.floor ?? 0), format: .number.precision(.fractionLength(1))) m max"
+            ).font(.counter(.body))
+          }
+          slider
+        case .swap where console.display.flow.recovered:
+          // Nothing of that flight is left on this phone to match files with.
+          action("Start scan")
         case .swap, .retry:
+          if stage == .swap && !console.display.missing.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+              Text("Missing").foregroundStyle(HexStyle.mute)
+              Text(console.display.missing.joined(separator: " · ")).font(.instrument(.title))
+            }.font(.instrument(.body)).frame(maxWidth: .infinity, alignment: .leading)
+          }
           if stage == .swap
             && ((console.isFixture && console.display.flow.leg == 0)
-              || console.display.checkpoint != nil)
+              || (console.display.checkpoint != nil && !console.display.missing.isEmpty))
           {
             Button {
               console.swap()
@@ -708,7 +777,9 @@
       UIImpactFeedbackGenerator(style: style).impactOccurred()
     }
     private var slider: some View {
-      GeometryReader { proxy in
+      // The outline of this very drawing goes with the slide, not whatever is newest by then.
+      let shown = console.display.area
+      return GeometryReader { proxy in
         let travel = max(1, proxy.size.width - 68)
         ZStack(alignment: .leading) {
           Text("Slide to take off").lineLimit(1).minimumScaleFactor(0.6)
@@ -723,7 +794,7 @@
                 let fraction = min(1, value.translation.width / travel)
                 if fraction >= 0.94 {
                   impact(.medium)
-                  console.action(slide: fraction)
+                  console.action(slide: fraction, shown: shown)
                 }
               })
         }.font(.instrument(.label, strong: true)).frame(height: 68).background(
@@ -736,7 +807,7 @@
       )
       .accessibilityElement(children: .ignore).accessibilityLabel("Take off")
       .accessibilityAddTraits(.isButton)
-      .accessibilityAction { console.action() }
+      .accessibilityAction { console.action(shown: shown) }
     }
 
     private struct ActionStyle: ViewModifier {

@@ -1,6 +1,8 @@
 #if os(iOS) && canImport(ARKit)
   import DroneKit
+  import DroneMission
   import Foundation
+  import Voice
 
   extension DroneServices {
     /// The camera host owns consent, the active ARSession, and the normal scan's start and
@@ -11,6 +13,11 @@
       spinID: UUID, scene: UUID, heading: @escaping @MainActor () -> Double,
       tracker: @escaping @MainActor () -> any DroneTracking,
       explorer: @escaping @MainActor () -> any DroneExploring,
+      map:
+        @escaping @MainActor (any DroneExploring) -> (
+          @Sendable () async -> (any MissionMap & Sendable)?
+        )? = { _ in nil },
+      voice: (any VoiceInput)? = SpeechVoice(),
       recordingLens: Lens, api: URL, root: URL,
       weak: @escaping @Sendable () -> Bool,
       credential: @escaping @Sendable () async throws -> String
@@ -26,6 +33,9 @@
       let cellular = CellularPreview(api: api, scene: scene, credential: credential)
       let preview = PreviewSender(
         start: start, transport: cellular, weak: weak, jpeg: CameraFrame.previewJPEG)
+      let service = MissionService(
+        start: start, ground: OpenWire(api: api, scene: scene, credential: credential),
+        flight: cellular, jpeg: CameraFrame.previewJPEG)
       let wifi = PhoneWiFi(base: api, credential: credential)
       return DroneServices(
         capture: { progress in
@@ -46,9 +56,13 @@
           let directory = try await finishRecording()
           return try await spin.finish(directory: directory)
         }, phone: spin.phoneImage, placement: { spin.placement(heading: heading()) },
+        spot: spin.spot, plan: { words, site in await service.plan(words, site: site) },
+        voice: voice,
         mission: { flow, room in
-          neoMission(
-            flow: flow, room: room, tracker: tracker(), explorer: explorer(), preview: preview)
+          let mapper = explorer()
+          return neoMission(
+            flow: flow, room: room, tracker: tracker(), explorer: mapper, preview: preview,
+            advisor: service, map: map(mapper))
         },
         save: { urls, log, progress, waiting in
           let logFile = root.appendingPathComponent(scan.uuidString + ".log")
