@@ -29,6 +29,7 @@ struct Site {
   ) throws {
     passage = Passage(rawValue: name)
     switch name {
+    case "straight": world = SimulatedWorld(pastureSeed: seed)
     case "glass": world = SimulatedWorld(home: 4, seed: seed)
     case "home", "doorway", "lowlight": world = SimulatedWorld(home: 1, seed: seed)
     case "factory-centre": world = SimulatedWorld(site: .factory, seed: seed)

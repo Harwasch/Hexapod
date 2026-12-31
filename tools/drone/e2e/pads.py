@@ -304,7 +304,7 @@ def palm_report(root):
     for site in SITES:
         data = [score(root / "palm" / f"{site}-{seed}.jsonl") for seed in SEEDS]
 
-        def locks(k):
+        def locks(k, data=data):
             holds = [r["locks"][k] for r in data if r["locks"][k] is not None]
             return f"{sum(holds)}/{len(holds) * 20}"
 

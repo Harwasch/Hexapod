@@ -585,3 +585,20 @@ models spatially correlated phone registration drift and sparse noisy depth.
 The local launch mark defines the origin. These are assumptions pending
 measurement, including the phone’s drift and range errors. None authorize
 flight or change the tracker’s limits.
+
+## Precision and repeated ground · real tracker
+
+Run `batch.py OUT straight:1` for C’s seed-exact pasture fixture. It climbs
+to 5 m, flies 100 m, turns in place and returns along the same strip in
+170 s. The only wall is at the pad. The four dirt patches use the stone
+grain with a soil tint. The rest uses the property’s turf.
+
+Every usable position must be inside its bound. At least 90% of pictures
+must have a usable pose and 90% of cruise pictures must have a bound below
+one fifth of true local centre clearance, capped at 30 cm indoors. A 5 m
+height in open air therefore calls for less than 1 m, and 1 m in a room
+calls for less than 20 cm. These scoring targets confer no authority to move.
+The survey also requires supported ground revisits as defined in the report.
+Guarded flights report real-tracker coverage whenever the independent scorer
+gains area. The no-gain stall check uses five flying seconds of history and
+the same share threshold as idle time.

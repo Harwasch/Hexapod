@@ -10,13 +10,14 @@ import json
 import math
 import os
 import re
-import precision
 import shutil
 import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import precision
 
 HERE = Path(__file__).resolve().parent
 os.chdir(HERE.parents[2])
@@ -63,7 +64,7 @@ def fly(out, key, seconds, readings="realistic"):
     site, seed = key.split(":")
     if not re.fullmatch(r"[a-z][a-z-]*", site) or not seed.isdecimal():
         raise ValueError("Invalid flight name")
-    survey = site in ("survey", "survey-camera", "survey-gps")
+    survey = site in ("survey", "survey-camera", "survey-gps", "straight")
     folder = out / f"{site}-{seed}"
     if (folder / "outcome.json").exists():
         old = json.loads((folder / "outcome.json").read_text())
@@ -89,7 +90,11 @@ def fly(out, key, seconds, readings="realistic"):
         OPENBLAS_NUM_THREADS="1",
     )
     env.pop("SORTIE_REPLAY", None)
-    command = ["survey", "ranch"] if survey else ["loss", site]
+    command = (
+        ["survey", "straight" if site == "straight" else "ranch"]
+        if survey
+        else ["loss", site]
+    )
     with (folder / "worker.log").open("wb") as log:
         code = subprocess.run(
             [out / "pilot", *command, folder, sys.executable, HERE / "codec.py"],
@@ -154,16 +159,16 @@ def score(folder):
                 continue
             pictures += 1
             rows.append(
-                dict(
-                    n=t["n"],
-                    cruise=t["pictureFlight"] == "flying",
-                    clearance=t["clearance"],
-                    moving=t["pictureSpeed"] > 0.1,
-                    lock=t.get("allowance") is not None,
-                    bound=t.get("allowance"),
-                    error=t.get("error"),
-                    camera=t["cameraLock"],
-                )
+                {
+                    "n": t["n"],
+                    "cruise": t["pictureFlight"] == "flying",
+                    "clearance": t["clearance"],
+                    "moving": t["pictureSpeed"] > 0.1,
+                    "lock": t.get("allowance") is not None,
+                    "bound": t.get("allowance"),
+                    "error": t.get("error"),
+                    "camera": t["cameraLock"],
+                }
             )
             if t.get("allowance") is not None and t.get("error") is not None:
                 locked += 1
@@ -190,7 +195,7 @@ def score(folder):
 
 def report(out, keys, stall):
     if all(
-        key.partition(":")[0] in ("survey", "survey-camera", "survey-gps")
+        key.partition(":")[0] in ("survey", "survey-camera", "survey-gps", "straight")
         for key in keys
     ):
         from survey_report import report as survey_report
@@ -325,6 +330,9 @@ def main():
         or any(not re.fullmatch(r"[a-z][a-z-]*:[0-9]+", k) for k in keys)
     ):
         parser.error("Expected distinct site:seed keys")
+    straight = keys[0].startswith("straight:")
+    if any(k.startswith("straight:") != straight for k in keys):
+        parser.error("Run straight paths separately")
     survey = keys[0].startswith("survey:")
     if any(key.startswith("survey:") != survey for key in keys):
         parser.error("Run tracker surveys separately from guarded batteries")
@@ -338,7 +346,7 @@ def main():
             for k in keys
             for cue in ("camera", "gps")
         ]
-    limit = 720 if survey else 750
+    limit = 170 if straight else 720 if survey else 750
     if args.seconds is None:
         args.seconds = limit
     if not 1 <= args.seconds <= limit or args.jobs < 1:

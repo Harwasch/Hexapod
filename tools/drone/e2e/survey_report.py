@@ -2,9 +2,10 @@
 
 import json
 import math
-import precision
 from itertools import groupby
 from statistics import fmean, median
+
+import precision
 
 HEADER = "Locks | Past | Worst | Error m | Along m | Side m | Up m | Heading ° | Scale % | Pairs | Moving <30 cm | Median bound m"
 
@@ -20,7 +21,7 @@ def yaw(q):
     return math.atan2(-2 * (x * z + y * w), 1 - 2 * (x * x + y * y))
 
 
-def error_rows(data):
+def error_rows(data, straight=False):
     distance = 0.0
     poses = []
     for n, t in enumerate(data):
@@ -44,7 +45,7 @@ def error_rows(data):
             "distance": distance,
             "leg": t["leg"],
             "lock": q is not None,
-            "cruise": 80 <= n < 6960,
+            "cruise": (120 <= n < 1580) if straight else (80 <= n < 6960),
             "clearance": t.get("clearance", 0),
             "camera": t.get("source") == "camera" and t.get("cameraLock", False),
         }
@@ -170,7 +171,10 @@ def score(folder, pairing=None):
         or not 0 < math.hypot(*outcome["wind"]) < math.inf
     ):
         raise ValueError("Missing survey, wind or tracker")
-    rows = list(error_rows(data))
+    straight = outcome["shape"] == "straight"
+    if straight != folder.name.startswith("straight-"):
+        raise ValueError("Wrong survey shape")
+    rows = list(error_rows(data, straight))
     measures = precision.precision(rows)
     revisits, supported = precision.recovery(data, rows)
     with (folder / "errors.jsonl").open("w") as file:
@@ -186,7 +190,7 @@ def score(folder, pairing=None):
     d = rows[-1]["distance"]
     past = total[1]
     complete = (
-        outcome["seconds"] == 720
+        outcome["seconds"] == (170 if straight else 720)
         and not outcome["replay"]
         and 0 <= outcome["landingError"] < 1e-6
         and math.dist(data[-1]["body"]["position"], data[0]["body"]["position"]) < 1e-6

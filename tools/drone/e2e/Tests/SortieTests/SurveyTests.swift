@@ -113,3 +113,24 @@ import Testing
     #expect(abs(h - h.rounded()) < 1e-8)
   }
 }
+
+@Test func straightFixtureRepeatsAnUnmarkedHundredMetreLeg() throws {
+  let scene = try Site("straight", seed: 8).world
+  let route = SurveyRoute(scene)
+  #expect(route.duration == 170 && route.shape == "straight")
+  #expect(scene.boxes == SimulatedWorld(pastureSeed: 8).boxes)
+  #expect(scene.boxes != SimulatedWorld(pastureSeed: 9).boxes)
+  #expect(scene.boxes.contains { $0.finish == .stone })
+  #expect(scene.boxes[0].finish == .turf)
+  #expect(abs(route.point(82).position.z - scene.launch.position.z + 100) < 1e-8)
+  #expect(route.point(170).position == scene.launch.position)
+  let p = route.point(43).camera
+  #expect(
+    scene.render(camera: p).picture == SimulatedWorld(pastureSeed: 8).render(camera: p).picture)
+  var peak = 0.0
+  for i in 1...1700 {
+    let t = Double(i) / 10
+    peak = max(peak, (route.point(t).position - route.point(t - 0.1).position).norm * 10)
+  }
+  #expect(peak < SimulatedWorld.profile.speedCap)
+}
