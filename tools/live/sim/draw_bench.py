@@ -11,9 +11,11 @@ per step includes concurrent work. For a shared CPU run inside a quota scope:
 import argparse
 import asyncio
 import json
+import math
 import resource
 import struct
 import time
+from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -222,10 +224,195 @@ async def main(args: argparse.Namespace) -> None:
             for r in rows
             if r["layer"] == "photo"
         }
+    if args.auto:
+        await automatic(args, rows, blobs, small)
+        return
     cache = SceneCache()
     cold = await measure(args, rows, blobs, small, cache, "cold")
     warm = await measure(args, rows, blobs, small, cache, "warm")
     assert cold == warm
+
+
+def auto_totals(times: dict[str, float], requests: Counter[str], wait: float) -> dict:
+    # Apply both delivery assumptions to exactly the same measured work.
+    finish = times["to_finish"] + wait
+    polls = math.ceil(finish / 1.5)
+    return {
+        "requested_to_claimed": wait,
+        "requested_to_bundle": round(times["to_bundle"] + wait, 3),
+        "requested_to_finish": round(finish, 3),
+        "browser_requests": {
+            "submit": 1,
+            "job": polls,
+            "status": 1,
+            "picture": 1,
+            "visible_thumbnail": 1,
+        },
+        "worker_requests": dict(requests),
+    }
+
+
+async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: dict) -> None:
+    """Run the real poll and job against a local room and in-memory HTTP replies."""
+    from draw.contract import DrawBundle, Picture
+    from draw.frames import Capture, Row
+
+    room = worker.Room()
+    client = worker.Client("simulation", MagicMock(), room)
+    target = look(np.array([W / 2, 1.5, 1.0]), np.array([W / 2, 0.9, D - 2]), *TARGET, 800)
+    lens = {k: getattr(target, k) for k in ("width", "height", "fx", "fy", "cx", "cy")}
+    roster, images = [], {}
+    for frame in cameras(3):
+        c = frame.camera
+        images[frame.sensor] = cv2.resize(frame.rgb, TARGET, interpolation=cv2.INTER_AREA)
+        cal = {
+            "resolution": c.size,
+            "pose": c.to_pose7(),
+            "version": 1,
+            "registration": "registered",
+            "createdAt": "1970-01-01T00:00:00Z",
+            "intrinsics": [c.fx, c.fy, c.cx - 0.5, c.cy - 0.5],
+        }
+        roster.append({"id": frame.sensor, "calibration": cal, "kind": "fixed", "simulated": True})
+
+    depth_delay, model_delay = 0.25, 5.0
+    estimates = photos = 0
+    image = worker.png(images["camera0"])
+    engine = worker.Simulated("atlas")
+    engine.max_photos = worker.Atlas.max_photos
+    deadline = (datetime.now(UTC) + timedelta(seconds=args.deadline)).isoformat()
+
+    async def preview(version: int) -> bytes:
+        requests["preview"] += 1
+        await asyncio.sleep(args.latency)
+        return blobs[version]
+
+    async def thumbnail(version: int) -> bytes:
+        requests["thumbnail"] += 1
+        await asyncio.sleep(args.latency)
+        return small[version]
+
+    async def get(path: str) -> object:
+        requests[path.strip("/")] += 1
+        if path == "/sensors":
+            return roster
+        assert path == "/snapshot"
+        return {"scans": [], "elements": rows}
+
+    async def post(path: str, body: Row) -> Row | None:
+        requests[path.split("/")[-1]] += 1
+        if path == "/claim":
+            if "to_finish" in times:
+                return None
+            warm = body.get("warm", False)
+            instant = worker.ms() + (-1000 if warm else 4000)
+            # Supply the same three sharp frames at each simulated capture.
+            for sensor, rgb in images.items():
+                room.ring.add(sensor, Capture(instant, rgb, None), instant)
+            return {
+                "lease": "simulation",
+                "job": {
+                    "id": "simulation",
+                    "instant": instant,
+                    "hiddenSensorId": None,
+                    "automatic": True,
+                    "model": "atlas",
+                    "reservedUsd": 1,
+                    "deadline": deadline,
+                },
+            }
+        if path.endswith("/progress"):
+            return {
+                "camera": {**lens, "pose": target.to_pose7()},
+                "stage": body["stage"],
+                "deadline": deadline,
+                "reservedUsd": 1,
+            }
+        if path.endswith("/fail"):
+            raise AssertionError(body)
+        if path.endswith("/finish"):
+            times["to_finish"] = elapsed()
+        return None
+
+    async def estimate(rgb: np.ndarray, camera: Camera) -> tuple[np.ndarray, float]:
+        nonlocal estimates
+        estimates += 1
+        await asyncio.sleep(depth_delay)
+        return np.full(rgb.shape[:2], 3, np.float32), 1.0
+
+    def elapsed() -> float:
+        return round(time.perf_counter() - start, 3)
+
+    async def send(bundle: DrawBundle) -> Picture:
+        nonlocal photos
+        times["to_bundle"] = elapsed()
+        photos = len(bundle.photos)
+        assert sum(p.source == "live" for p in bundle.photos) == 3
+        await asyncio.sleep(model_delay)
+        return Picture(image, *TARGET, model_delay, 0, "Simulated")
+
+    try:
+        with (
+            patch.object(client, "get", get),
+            patch.object(client, "post", post),
+            patch.object(client, "preview", preview),
+            patch.object(client, "thumbnail", thumbnail),
+            patch.object(worker, "adapter", return_value=engine),
+            patch.object(engine, "draw", send),
+        ):
+            for state in ("first", "repeat"):
+                estimates = photos = 0
+                times: dict[str, float] = {}
+                requests: Counter[str] = Counter()
+                start = time.perf_counter()
+                await worker.poll(client, estimate, False)
+                assert "to_finish" in times
+                # The original worker had neither a wake nor a completion check.
+                waits = {"poll": worker.CLAIM_EVERY_S / 2}
+                if hasattr(worker, "claims"):
+                    await worker.poll(client, estimate, False)
+                    waits["notice"] = 0.05
+                scenarios = {
+                    name: auto_totals(times, requests, delay) for name, delay in waits.items()
+                }
+                if state == "repeat":
+                    idle = 60 / worker.CLAIM_EVERY_S
+                    print(
+                        json.dumps({"idle_per_minute": {"browser": 0, "worker": idle, "added": 0}})
+                    )
+                    for scenario in scenarios.values():
+                        # The next request lands two seconds after finish, halfway
+                        # to the first fallback poll. No cancellations or retries.
+                        period = scenario["requested_to_finish"] + 2
+                        rate = 60 / period
+                        total = rate * requests.total()
+                        scenario["active_per_minute"] = {
+                            "draws": round(rate, 2),
+                            "browser": round(rate * sum(scenario["browser_requests"].values()), 1),
+                            "worker": round(total, 1),
+                            "worker_added": round(total - idle, 1),
+                        }
+                print(
+                    json.dumps(
+                        {
+                            "state": state,
+                            "seconds_from_claim": times,
+                            "from_request": scenarios,
+                            "photos": photos,
+                            "depth_calls": estimates,
+                            "depth_delay": depth_delay,
+                            "model_delay": model_delay,
+                            "preview_delay": args.latency,
+                            "live": "3 x 1280x720",
+                            "scans": args.scans,
+                            "triangles": 320_000,
+                        }
+                    ),
+                    flush=True,
+                )
+    finally:
+        if hasattr(client, "cool"):
+            await client.cool()
 
 
 async def measure(
@@ -337,6 +524,7 @@ async def measure(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--auto", action="store_true", help="first and repeated automatic draws")
     parser.add_argument("--worldverse", action="store_true", help="include offline path packaging")
     parser.add_argument("--live", type=int, default=0)
     parser.add_argument("--scans", type=int, default=400)

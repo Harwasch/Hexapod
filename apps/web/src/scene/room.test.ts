@@ -6,6 +6,7 @@ import type { Sensor } from "./room";
 import type { Context } from "./layers/layer";
 import type { Snapshot } from "./store";
 
+const publishData = vi.fn().mockResolvedValue(undefined);
 const refreshProjection = vi.fn();
 const previewMesh = vi.fn();
 const receive = vi.fn();
@@ -17,7 +18,7 @@ const remoteParticipants = new Map<string, { identity: string; sid: string }>();
 vi.mock("livekit-client", () => {
   class Room {
     remoteParticipants = remoteParticipants;
-    localParticipant = { publishData: () => Promise.resolve() };
+    localParticipant = { publishData };
     on(name: string, listener: (...args: unknown[]) => void) {
       listeners.set(name, listener);
       return this;
@@ -87,6 +88,27 @@ const reads = (request: ReturnType<typeof serve>, path: string) =>
 afterEach(() => {
   forgetPrefetched();
   vi.unstubAllGlobals();
+});
+
+test("draw wake uses only an empty room notice, with no HTTP request", async () => {
+  const request = serve(scene);
+  const status: string[] = [];
+  const session = join(
+    document.createElement("div"),
+    snapshot,
+    (_, __, value) => status.push(value),
+    vi.fn(),
+  );
+  await vi.waitFor(() => expect(status).toContain("Online"));
+  const before = request.mock.calls.length;
+  session.wakeDraw();
+  expect(publishData).toHaveBeenCalledWith(new TextEncoder().encode("{}"), {
+    topic: "draw-ready",
+    reliable: true,
+    destinationIdentities: undefined,
+  });
+  expect(request).toHaveBeenCalledTimes(before);
+  session.dispose();
 });
 
 test("joining does not read the snapshot the view opened with again", async () => {

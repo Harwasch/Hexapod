@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import aliased
 
 from app.api.deps import DbSession, RequireWriteToken, SettingsDep, Storage
 from app.api.gate import caller_of
@@ -112,6 +113,7 @@ def draw_status(scene_id: UUID, settings: SettingsDep, db: DbSession) -> s.DrawS
         daily_limit_usd=settings.draw_daily_cap_cents / 100,
         remaining_usd=balances[models[0]] if models else 0,
         remaining_by_model_usd=balances,
+        picture_usd={m: draw.picture_usd(db, settings, now, m) for m in models},
         resets_at=alert_spend.renews(now),
         sensors=[
             s.DrawSensor.model_validate(row)
@@ -136,6 +138,11 @@ def request_draw(
 def cancel_draw(scene_id: UUID, draw_id: UUID, db: DbSession) -> s.DrawJob:
     draw.expire(db, utcnow(), scene_id)
     row = find(db, scene_id, draw_id, lock=True)
+    # An automatic cancellation can race authorization. Let an authorized
+    # worker settle normally even when the viewer has already moved on.
+    if row.status == "drawing" and row.request.get("automatic"):
+        db.commit()
+        return draw.job(row)
     if row.status in draw.ACTIVE:
         row.cost_micros = row.reserved_micros if row.status == "drawing" else 0
         row.status = "failed"
@@ -209,15 +216,32 @@ def draw_phones(scene_id: UUID, db: DbSession) -> list[UUID]:
 
 
 @router.post("/claim", dependencies=worker)
-def claim_draw(scene_id: UUID, db: DbSession) -> s.DrawClaim | None:
+def claim_draw(
+    scene_id: UUID, db: DbSession, value: s.DrawClaimRequest | None = None
+) -> s.DrawClaim | None:
     now = utcnow()
     draw.expire(db, now, scene_id)
+    # The one queued row is locked by the winning claim. While it is in
+    # flight, another worker can only reclaim that same expired lease.
+    other = aliased(DrawView)
+    busy = (
+        select(other.id)
+        .where(
+            other.scene_id == scene_id,
+            other.status.in_(("collecting", "drawing")),
+            other.request["automatic"].astext == "true",
+        )
+        .exists()
+    )
     row = db.scalar(
         select(DrawView)
         .where(
             DrawView.scene_id == scene_id,
             or_(
-                DrawView.status == "queued",
+                and_(
+                    DrawView.status == "queued",
+                    or_(DrawView.request["automatic"].astext.is_distinct_from("true"), ~busy),
+                ),
                 and_(
                     DrawView.status == "collecting",
                     DrawView.heartbeat < now - timedelta(seconds=30),
@@ -233,6 +257,8 @@ def claim_draw(scene_id: UUID, db: DbSession) -> s.DrawClaim | None:
         return None
     if "diagnostics" in row.request:
         row.request = {k: v for k, v in row.request.items() if k != "diagnostics"}
+    lead = draw.WARM_LEAD_MS if value and value.warm else draw.CAPTURE_LEAD_MS
+    row.request = {**row.request, "lead_ms": lead}
     row.lease = uuid4()
     row.status = row.stage = "collecting"
     row.started_at = row.heartbeat = now

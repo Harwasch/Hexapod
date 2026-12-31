@@ -9333,6 +9333,14 @@ export interface components {
              */
             lease: string;
         };
+        /** DrawClaimRequest */
+        DrawClaimRequest: {
+            /**
+             * Warm
+             * @default false
+             */
+            warm?: boolean;
+        };
         /** DrawCleanup */
         DrawCleanup: {
             /**
@@ -9393,6 +9401,11 @@ export interface components {
         };
         /** DrawJob */
         DrawJob: {
+            /**
+             * Automatic
+             * @default false
+             */
+            automatic?: boolean;
             camera: components["schemas"]["DrawCamera"];
             /** Costusd */
             costUsd: number | null;
@@ -9507,6 +9520,11 @@ export interface components {
         };
         /** DrawRequest */
         DrawRequest: {
+            /**
+             * Automatic
+             * @default false
+             */
+            automatic?: boolean;
             camera: components["schemas"]["DrawCamera"];
             /** Hiddensensorid */
             hiddenSensorId?: string | null;
@@ -9559,6 +9577,10 @@ export interface components {
             enabled: boolean;
             /** Models */
             models: ("atlas" | "worldverse")[];
+            /** Pictureusd */
+            pictureUsd?: {
+                [key: string]: number | null;
+            };
             /** Remainingbymodelusd */
             remainingByModelUsd?: {
                 [key: string]: number;
@@ -19121,6 +19143,7 @@ export type SchemaDocumentSearchHit = components['schemas']['DocumentSearchHit']
 export type SchemaDoneEvent = components['schemas']['DoneEvent'];
 export type SchemaDrawCamera = components['schemas']['DrawCamera'];
 export type SchemaDrawClaim = components['schemas']['DrawClaim'];
+export type SchemaDrawClaimRequest = components['schemas']['DrawClaimRequest'];
 export type SchemaDrawCleanup = components['schemas']['DrawCleanup'];
 export type SchemaDrawFail = components['schemas']['DrawFail'];
 export type SchemaDrawFinish = components['schemas']['DrawFinish'];
@@ -36588,7 +36611,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DrawClaimRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

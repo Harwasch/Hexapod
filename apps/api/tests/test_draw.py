@@ -52,11 +52,13 @@ def encoded(fmt: str = "PNG", size: tuple[int, int] = (1280, 720)) -> str:
 
 
 def test_schema_and_placement() -> None:
-    body = payload()
+    body = payload(automatic=False)
     assert (
         s.DrawRequest.model_validate(body).model_dump(by_alias=True, mode="json", exclude_none=True)
         == body
     )
+    with pytest.raises(ValidationError):
+        s.DrawRequest.model_validate(payload(automatic=True, hiddenSensorId=str(uuid4())))
     for bad in (
         {"fx": 0},
         {"cy": float("nan")},
@@ -797,3 +799,83 @@ def test_preparation_backstop(ready: str, locked: TestClient, db: Session, state
     assert result["costUsd"] == 0
     if state == "collecting":
         assert result["step"] == "choose_photos" and result["stepSeconds"] == {"read_scan": 4.2}
+
+
+def test_old_request_retry_and_warm_instant() -> None:
+    from app.api.v1.draw import claim_draw
+
+    db = MagicMock(spec=Session)
+    now = utcnow()
+    value = s.DrawRequest.model_validate(payload())
+    row = DrawView(
+        id=uuid4(),
+        scene_id=uuid4(),
+        camera=CAMERA,
+        request=value.model_dump(mode="json", exclude={"automatic"}),
+        stage="collecting",
+        status="collecting",
+        skipped=[],
+        reserved_micros=500_000,
+        created_at=now,
+        started_at=now,
+        deadline=now + timedelta(minutes=5),
+    )
+    db.scalar.return_value = row
+    assert not draw.job(row).automatic
+    assert draw.instant(row) == int(now.timestamp() * 1000) + 4000
+    assert draw.reserve(db, Settings(), row.scene_id, value) is row
+    claim = claim_draw(row.scene_id, db, s.DrawClaimRequest(warm=True))
+    assert claim and row.started_at
+    assert claim.job.instant == int(row.started_at.timestamp() * 1000) - 1000
+    assert draw.reserve(db, Settings(), row.scene_id, value) is row
+    with pytest.raises(ConflictError):
+        draw.reserve(db, Settings(), row.scene_id, value.model_copy(update={"automatic": True}))
+
+
+def test_auto_replaces_only_waiter_and_settles_authorized_job(
+    ready: str, locked: TestClient
+) -> None:
+    def submit() -> str:
+        result = locked.post(ready, headers=OPERATOR, json=payload(automatic=True))
+        assert result.status_code == 202 and result.json()["automatic"]
+        return ready + "/jobs/" + str(result.json()["id"])
+
+    first = submit()
+    claim = locked.post(ready + "/claim", headers=WORKER, json={"warm": True}).json()
+    lease = {"lease": claim["lease"]}
+    assert claim["job"]["instant"] <= int(utcnow().timestamp() * 1000)
+    replaced = submit()
+    newest = submit()
+    old = locked.get(replaced, headers=OPERATOR).json()
+    assert old["costUsd"] == 0 and old["errorCode"] == "cancelled"
+    assert locked.post(ready + "/claim", headers=WORKER).json() is None
+    for body in (
+        dict(stage="preparing"),
+        dict(stage="drawing", estimateUsd=0.04, sourceSensorIds=[str(uuid4())]),
+    ):
+        assert locked.post(first + "/progress", headers=WORKER, json=lease | body).is_success
+    assert locked.post(first + "/cancel", headers=OPERATOR).json()["status"] == "drawing"
+    assert locked.post(ready + "/claim", headers=WORKER).json() is None
+    done = locked.post(
+        first + "/finish",
+        headers=WORKER,
+        json=lease | dict(costUsd=0.04, picture=encoded(), seconds=5, modelVersion="test"),
+    ).json()
+    assert done["costUsd"] == 0.04
+    assert (
+        locked.post(ready + "/claim", headers=WORKER).json()["job"]["id"] == newest.split("/")[-1]
+    )
+    assert locked.post(newest + "/cancel", headers=OPERATOR).json()["costUsd"] == 0
+    status = locked.get(ready + "/status", headers=OPERATOR).json()
+    assert status["pictureUsd"]["atlas"] == 0.04 and status["remainingByModelUsd"]["atlas"] == 0.96
+
+
+def test_picture_cost_fallback_and_average() -> None:
+    db = MagicMock(spec=Session)
+    settings = Settings(draw_request_cap_cents=70, draw_atlas_picture_cents=5)
+    now = utcnow()
+    assert draw.picture_usd(db, settings, now, "atlas") == 0.05
+    db.scalar.return_value = None
+    assert draw.picture_usd(db, settings, now, "worldverse") == 0.70
+    db.scalar.return_value = 23_000
+    assert draw.picture_usd(db, settings, now, "worldverse") == 0.023

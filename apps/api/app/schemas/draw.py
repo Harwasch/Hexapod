@@ -61,6 +61,13 @@ class DrawRequest(CamelModel):
     model: DrawModel
     hidden_sensor_id: UUID | None = None
     idempotency_key: UUID
+    automatic: StrictBool = False
+
+    @model_validator(mode="after")
+    def visible(self) -> Self:
+        if self.automatic and self.hidden_sensor_id is not None:
+            raise ValueError("Cannot hide a camera in Auto")
+        return self
 
 
 class DrawSensor(CamelModel):
@@ -76,6 +83,7 @@ class DrawStatus(CamelModel):
     daily_limit_usd: Amount
     remaining_usd: Amount = Field(description="Balance for the first enabled model")
     remaining_by_model_usd: dict[DrawModel, Amount] = Field(default_factory=dict)
+    picture_usd: dict[DrawModel, Amount | None] = Field(default_factory=dict)
     resets_at: AwareDatetime
     sensors: list[DrawSensor]
 
@@ -103,6 +111,7 @@ StepSeconds = dict[DrawStep, Annotated[Number, Field(ge=0, le=3600)]]
 
 
 class DrawJob(DrawScore):
+    automatic: bool = False
     failed_stage: Literal["queued", "collecting", "preparing", "drawing", "saving"] | None = None
     step: DrawStep | None = None
     step_seconds: StepSeconds | None = None
@@ -127,6 +136,10 @@ class DrawJob(DrawScore):
     real_photo_url: str | None
     real_photo_offset_ms: int | None
     unconfirmed_assets: Annotated[StrictInt, Field(ge=0)] = 0
+
+
+class DrawClaimRequest(CamelModel):
+    warm: StrictBool = False
 
 
 class DrawClaim(CamelModel):

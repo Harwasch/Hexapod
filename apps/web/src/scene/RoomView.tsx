@@ -161,7 +161,12 @@ export default function RoomView({
       <main className="room-stage">
         <div className="stage" ref={host} />
         {session && !history && on.includes("Photo") && (
-          <DrawView key={model.scene.id} place={model.scene.id} view={session.view.draw} />
+          <DrawView
+            key={model.scene.id}
+            place={model.scene.id}
+            view={session.view.draw}
+            wake={session.wakeDraw}
+          />
         )}
         <ScanStatus
           online={online}

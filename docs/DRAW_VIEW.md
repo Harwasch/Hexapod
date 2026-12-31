@@ -9,14 +9,34 @@ camera-to-place [x, y, z, qx, qy, qz, qw]. In `tools/live/draw/contract.py`,
 Pixel centres start at (0.5, 0.5). Add 0.5 to OpenCV principal coordinates
 before scaling. Depth is planar Z in metres, zero unknown.
 
-At claim the server sets `instant` to claim time plus four seconds for video
+After a queued response the browser sends `{}` on the reliable
+`draw-ready` topic in the existing place room. Viewer grants already
+allow data. A notice carries no job information or authority. The worker
+accepts only that exact payload from a viewer, coalesces notices and
+makes at most one extra claim per second. The ordinary API claim decides
+what can run. A disconnected browser or missed notice leaves the
+four-second poll in place, warm or cold. No claims run during a job.
+Finish, failure and cancellation each trigger one immediate check for
+waiting work. The browser reads an active job every 1.5 seconds.
+
+On a cold claim the server sets `instant` to claim time plus four seconds for video
 republish and the first key frame. It is null before claim. The worker requests
 six seconds of [Watch](live-protocol.md#dial) from each connected sensor,
 including the held one. The browser and Tapo publishers already default to
 Watch. Native iPhone ignores boost and keeps its current mode. A lower-resolution
 frame still works. The worker drains video continuously, converting to RGB only
 from claim through instant + 1 second. It releases the 192 MiB ring after
-collection. The ring picks the nearest sharp frame
+collection.
+
+The worker stays warm for 60 seconds after an automatic draw. It renews
+the six-second Watch boost every four seconds and keeps up to two seconds
+of frames in the same 192 MiB budget. A claim with `warm: true` puts the
+instant one second before claim, so the full matching window has elapsed.
+The API stores `lead_ms` in the request JSON. Missing fields on workers or
+rows mean +4000 ms. Cooling discards the ring and prepared live inputs
+and ends boost renewals.
+
+On either path the ring picks the nearest sharp frame
 within ±1 second, earlier on ties. It uses clock-corrected sender timestamps,
 capture-time calibration and, for moving cameras, the matching tracked pose.
 A phone uses that frame’s normalized lens, place-space pose and available depth.
@@ -69,13 +89,22 @@ live windows.
 Atlas takes at most 16 photos and respects any smaller adapter limit. With
 live cameras it first chooses up to eight live windows. Each scan must add
 at least 1% of all known target points beyond what is already covered and
-see at most 5% of the points covered by the selected live windows. Without
+see at most 5% of the points covered by the selected live windows. For
+these two tests alone, coverage includes points inside a chosen window
+up to 2 m behind the first known surface along planar Z. Someone can sit
+behind a couch back. A room farther behind a wall stays eligible. Live
+ranking, visibility and scan tie breaks still use ordinary occlusion. Without
 known surfaces it sends only live views in this case. Without live cameras
 all slots are available for scans. WorldVerse uses its own limit, splits
 slots evenly, gives live views the odd slot and passes unused slots across,
 with at most eight live windows. Only a sensor with no selected live window
 is `over_limit`. When all live windows fit their guaranteed share, depth
 can overlap reading after the privacy check covers all possible sources.
+
+The fixed prompt identifies the last _n_ photos as current and asks to
+keep each person once in the same place, pose and clothing. It mentions
+earlier photos only when scans are present. Scan-only draws keep their
+original prompt. Automatic draws use at most six photos on either path.
 
 ## Preparing the inputs
 
@@ -92,6 +121,36 @@ Apply a finite factor in [1/3, 3] uniformly and record the combined scale in
 infer changes, select photos or adjust individual pixels from this comparison.
 No content crops, object masks or room tuning. Only anonymous re-encoded
 model inputs leave the worker.
+
+While warm the worker retains the scan index and the last automatic
+draw’s fixed-camera windows. Identical pixels reuse rectification. New
+pixels replace the colour even when the depth still fits. Reuse an estimate
+only for the same calibration version, resolution and window when the
+whole-frame change from the original estimate stays below the threshold
+used by Auto. A different scan invalidates the scale fit. Moving cameras
+and measured depth bypass this cache. No GPU calls run between draws.
+Capture, scan reads and approved depth overlap. Winning originals can
+download during depth estimation.
+
+## Auto
+
+Auto starts off on every visit. Choosing a hidden camera hides it. After
+half a second at rest, request the current view. Orbit stays live. Show
+the decoded picture over the matching 3D view without a flight or wipe.
+Movement clears it, cancels pending preparation and discards a late result.
+Wait for settlement before requesting the latest resting view. A score
+belongs to the displayed picture. Opening history leaves Auto.
+
+While resting, sample the existing video elements at most once per second.
+Compare each 32×18 grey thumbnail with the same camera at the last request.
+Subtract each image’s mean, then average the absolute differences. Require
+at least six grey levels in two successive checks on the same camera.
+A new stream establishes a baseline. Keep the current picture until its
+replacement decodes, then fade over 300 ms unless motion is reduced.
+
+Auto stops at the limit, on Back, on hiding the tab, after two consecutive
+draw failures or after five minutes without view input. A lost response
+stops requests. The browser never buys a replacement for an unknown outcome.
 
 ## First pictures
 
@@ -120,9 +179,21 @@ or fail. In preparation the worker supplies the held `realPhotoCamera`,
 The API checks the calibration at capture or the phone’s place registration.
 Use the returned camera for the held PNG, generation and overlay.
 
+`automatic` defaults to false. A place can have one automatic draw in
+collection or drawing and one waiting. A new automatic request replaces
+the waiter under the reservation lock and releases its reservation. A
+retry with the same key reads the original job, including on old rows.
+The API rejects automatic requests with a hidden camera. Cancellation
+before authorization costs zero. An authorized automatic draw finishes
+and settles normally even if its viewer leaves.
+
 Enqueue reserves the request cap across all places for that model and UTC
 day. Atlas and WorldVerse each have $5 per day. Status reports balances in
-`remainingByModelUsd`, with `remainingUsd` for the first enabled model. Only
+`remainingByModelUsd`, with `remainingUsd` for the first enabled model. Divide the balance by
+`pictureUsd` for that model and round down for the displayed count.
+Atlas uses `DRAW_ATLAS_PICTURE_CENTS` (default 4). WorldVerse uses the mean
+of today’s completed draws or the request cap before the first. A null
+price omits the count. The server still needs a full reservation. Only
 the transition to drawing authorizes a call, on the reservation day and
 within the cap. A five-second heartbeat permits reclaim after 30 seconds
 of silence only before authorization. A new claim gets a new instant.
@@ -133,7 +204,7 @@ Both adapters take job ID and deadline. Never retry an ambiguous paid job.
 Settlement stays on the original day across midnight. Confirmed unbilled
 failure, early cancellation or expiry before authorization releases the
 reservation. Unknown Atlas billing, lost authorized jobs, paid WorldVerse
-timeouts or provider errors and cancellation after authorization retain it.
+timeouts or provider errors and manual cancellation after authorization retain it.
 A cancelled lease cannot finish.
 
 Preparation has a four-minute budget including depth startup. Reading has two minutes. Selection and
@@ -209,6 +280,63 @@ no thumbnails. Times overlap. The run stops before generation.
 heavy uv run python -m sim.draw_bench
 heavy systemd-run --user --scope -p CPUQuota=30% uv run python -m sim.draw_bench
 ```
+
+For automatic latency, run `heavy uv run python -m sim.draw_bench --auto`.
+The same script works on the prior worker. From the repository root,
+export just the old source into a temporary directory and use the current
+environment and benchmark script.
+
+```sh
+export TMPDIR="$HOME/.cache/draw-view/tmp"
+mkdir -p "$TMPDIR"
+before=$(mktemp -d)
+git archive 1be9dda4d tools/live tools/captures | tar -x -C "$before"
+cd tools/live
+PYTHONPATH="$before/tools/live" heavy uv run python -P sim/draw_bench.py --auto
+```
+
+The simulation measures claim through finish with three fixed 1280×720
+cameras, 400 scan photos, 320,000 triangles and 150 ms per preview.
+The depth stand-in waits 250 ms per call and the picture stand-in waits
+5 s. HTTP controls and settlement stay in memory. Step durations overlap.
+For request-to-claim time add either 50 ms for a simulated room notice
+or two seconds for arrival halfway between polls. Both totals use the
+same measured work. Neither includes browser rest, result polling or decode.
+
+One shared-host run, seconds from request. The first draw spent 27.43 s
+reading the scan. The repeat used the ring and made no depth calls.
+The pre-Auto comparison comes from an earlier run on this host.
+
+| Worker    | Draw   | Delivery | Claimed | Bundle ready | Finish | Photos | Depth calls |
+| --------- | ------ | -------- | ------: | -----------: | -----: | -----: | ----------: |
+| 1be9dda4d | First  | Poll     |    2.00 |        33.64 |  38.74 |      4 |           3 |
+| 1be9dda4d | Repeat | Poll     |    2.00 |        11.87 |  16.92 |      4 |           3 |
+| Auto      | First  | Poll     |    2.00 |        31.91 |  36.99 |      3 |           3 |
+| Auto      | First  | Notice   |    0.05 |        29.96 |  35.04 |      3 |           3 |
+| Auto      | Repeat | Poll     |    2.00 |         3.24 |   8.26 |      3 |           0 |
+| Auto      | Repeat | Notice   |    0.05 |         1.29 |   6.31 |      3 |           0 |
+
+Draw API traffic per minute, excluding opening the view, unrelated scene
+traffic, cancellations, retries and scores. For steady repeats the next
+request arrives two seconds after finish. The worker counts come from
+the simulated HTTP calls. The browser counts assume one visible new
+thumbnail and no scrolling.
+
+| State                    | Draws | Browser | Worker | Worker above idle |
+| ------------------------ | ----: | ------: | -----: | ----------------: |
+| Resting after settlement |     0 |       0 |     15 |                 0 |
+| Repeating, poll          |  5.85 |    58.5 |   99.4 |              84.4 |
+| Repeating, notice        |  7.22 |    65.0 |  122.7 |             107.7 |
+
+One warm repeat with a notice costs nine browser requests (submit, five
+job reads, status, picture and thumbnail) and 17 worker requests (two
+claims including the empty check, ten heartbeats including step reports,
+sensors, snapshot, two progress writes and finish). Faster completion
+allows more draws per minute. The cold draw alone also fetched 400 scan
+thumbnails and seven previews. Boosts, notices and video checks add no
+HTTP requests. A future completion hint could replace most job reads with
+one authenticated fetch and a slow fallback. Keep job details out of the
+room and rate-limit hints. This path still uses HTTP for status.
 
 Add `--live 3` to exercise the gap rule, `--worldverse --live 3` to include
 offline WorldVerse packaging, or `--no-mesh` to use 1,400 TSDF chunks.

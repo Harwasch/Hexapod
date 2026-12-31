@@ -163,6 +163,9 @@ Additive JSON controls. Binary framing remains v1. [Vectors](../packages/live/fi
 - Fixed sensor calibration adds `resolution` [width,height], OpenCV `distortion`,
   `inliers`, `residualPx` (RMS reprojection) and `registration` (registered, drift, lost).
   Use only registered poses for fusion. Preserve failed checks in calibration history.
+  A [manual placement](../tools/live/sim/placement.md#requesting-another-attempt)
+  survives automatic checks. Confirmed motion marks it `drift` while preserving
+  the manual pose and lens. Only a new manual save replaces those values.
 
 ## v1.4 · Live elements and beliefs (additive)
 

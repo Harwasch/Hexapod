@@ -139,7 +139,23 @@ initialization tick to continue a steady release interval. Never use
 
 ## Requesting another attempt
 
-The editor saves a manual pose. A manual placement remains protected.
+The editor saves a manual pose. Only another manual save can replace
+it. An automatic score cannot be compared with a hand placement, which
+normally has quality zero. The API checks the current version under the
+sensor lock and returns the saved calibration to automatic writers.
+A failed check, a retry, a forced lens change or a new video size cannot
+erase it. Equal-aspect frames use the scaled lens and the same analysis
+size. A different crop cannot project with that lens. Keep the anchor
+until the original shape returns.
+
+A coherent shift against the saved version’s reference frame or switching
+a fixed browser camera to moving sends a version-checked `T2/moving`
+observation. The API copies the manual calibration into a new version
+with registration `drift` and reason `Camera moved`. Its pose and lens
+remain readable in the editor. Projection, fusion and Draw skip the
+placement until the owner saves a new pose. The next frame then becomes
+the reference for that version.
+
 For a stuck Tapo, an owner can use the existing authenticated
 `PUT /api/v1/scenes/{scene}/sensors/{sensor}/calibration?expectedVersion={version}`
 with the current lost calibration's intrinsics and pose, quality 0,

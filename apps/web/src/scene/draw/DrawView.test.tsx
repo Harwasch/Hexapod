@@ -54,6 +54,8 @@ const job: Job = {
 };
 const active: Job = { ...job, status: "collecting", stage: "preparing", pictureUrl: null };
 const view = {
+  videos: new Map<string, HTMLVideoElement>(),
+  watch: vi.fn((_move: () => void, _touch: () => void) => vi.fn()),
   capture: () => frame,
   show: vi.fn((_camera: Job["camera"], _move?: () => void, paint?: () => void) => {
     paint?.();
@@ -107,10 +109,11 @@ async function click(name: string) {
   fireEvent.click(button(name));
   await advance();
 }
+const wake = vi.fn();
 async function mount(list: Job[] = [], info = status) {
   fetcher.mockResolvedValueOnce(Response.json(info));
   if (info.enabled) fetcher.mockResolvedValueOnce(Response.json(list));
-  render(<DrawView place={place} view={view} />);
+  render(<DrawView place={place} view={view} wake={wake} />);
   await advance();
 }
 
@@ -323,4 +326,271 @@ test("a disabled status refresh removes the picture and controls", async () => {
     .mockResolvedValueOnce(new Response(null, { status: 404 }));
   await advance(1500);
   expect(screen.queryByLabelText("Draw this view")).toBeNull();
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
+const priced = {
+  ...status,
+  remainingByModelUsd: { atlas: 2, worldverse: 3 },
+  pictureUsd: { atlas: 0.04, worldverse: 0.03 },
+};
+const autoJob = { ...job, automatic: true, costUsd: 0.04 };
+const submissions = () => fetcher.mock.calls.filter(([url]) => url === base);
+function move() {
+  act(() => view.watch.mock.calls.at(-1)![0]());
+}
+function complete(info = priced) {
+  fetcher
+    .mockResolvedValueOnce(Response.json(autoJob))
+    .mockResolvedValueOnce(Response.json(info))
+    .mockResolvedValueOnce(new Response("picture"));
+}
+
+test.each(["Auto", "Draw this view"])(
+  "%s wakes once on acceptance, never on a poll",
+  async (action) => {
+    await mount([], priced);
+    const queued = { ...active, status: "queued", stage: "queued" };
+    fetcher
+      .mockResolvedValueOnce(Response.json(queued))
+      .mockResolvedValueOnce(Response.json(queued));
+    await click(action);
+    if (action === "Auto") await advance(500);
+    expect(wake).toHaveBeenCalledTimes(1);
+    await advance(1499);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    await advance(1);
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(wake).toHaveBeenCalledTimes(1);
+  },
+);
+
+test("Auto is per visit, skips active automatic jobs and is unavailable with a hidden camera", async () => {
+  await mount([{ ...active, automatic: true }], priced);
+  expect(button("Auto")).toHaveAttribute("aria-pressed", "false");
+  expect(screen.getByText("50 left")).toBeVisible();
+  await click("WorldVerse");
+  expect(screen.getByText("100 left")).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Hidden camera"), { target: { value: sensor } });
+  expect(screen.queryByRole("button", { name: "Auto" })).toBeNull();
+  await advance(3000);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(view.show).not.toHaveBeenCalled();
+});
+
+test("Auto rests for half a second and never locks, flies, wipes, or redraws an unchanged view", async () => {
+  await mount([], priced);
+  await click("Auto");
+  await advance(300);
+  move();
+  await advance(499);
+  expect(submissions()).toHaveLength(0);
+  complete();
+  await advance(1);
+  expect(JSON.parse(submissions()[0]![1].body as string)).toMatchObject({
+    camera: frame,
+    automatic: true,
+  });
+  expect(screen.getByAltText("Atlas")).toBeVisible();
+  expect(screen.queryByRole("slider")).toBeNull();
+  expect(button("Atlas 1")).toBeEnabled();
+  fetcher.mockResolvedValueOnce(Response.json({ ...autoJob, score: "good" }));
+  await click("Good");
+  expect(button("Good")).toHaveAttribute("aria-pressed", "true");
+  await advance(60000);
+  expect(submissions()).toHaveLength(1);
+  move();
+  expect(screen.queryByAltText("Atlas")).toBeNull();
+  expect(view.show).not.toHaveBeenCalled();
+  await click("Back to 3D");
+  expect(button("Auto")).toHaveAttribute("aria-pressed", "false");
+  expect(screen.getByText("Auto off · Back")).toBeVisible();
+  await advance(3000);
+  expect(submissions()).toHaveLength(1);
+});
+
+test("Auto discards a stale paid draw and sends only the latest resting view after settlement", async () => {
+  await mount([], priced);
+  fetcher.mockResolvedValueOnce(
+    Response.json({ ...active, automatic: true, status: "drawing", stage: "drawing" }),
+  );
+  await click("Auto");
+  await advance(500);
+  move();
+  await advance(120);
+  move();
+  await advance(1379);
+  expect(submissions()).toHaveLength(1);
+  expect(view.show).not.toHaveBeenCalled();
+  const newest = { ...frame, fx: 999 };
+  vi.spyOn(view, "capture").mockReturnValue(newest);
+  fetcher
+    .mockResolvedValueOnce(Response.json(autoJob))
+    .mockResolvedValueOnce(Response.json(priced))
+    .mockResolvedValueOnce(Response.json({ ...active, automatic: true }));
+  await advance(1);
+  expect(submissions()).toHaveLength(2);
+  expect((JSON.parse(submissions()[1]![1].body as string) as Request).camera).toEqual(newest);
+  expect(screen.queryByAltText("Atlas")).toBeNull();
+  expect(fetcher.mock.calls.some(([url]) => url === job.pictureUrl)).toBe(false);
+  fetcher.mockResolvedValueOnce(Response.json({}));
+  await click("Auto");
+  expect(fetcher.mock.calls.at(-1)![0]).toBe(base + "/jobs/" + id + "/cancel");
+  expect(view.show).not.toHaveBeenCalled();
+});
+
+test("Auto cancels before authorization even if the POST returns after Back", async () => {
+  await mount([], priced);
+  const pending = deferred<Response>();
+  fetcher.mockReturnValueOnce(pending.promise);
+  await click("Auto");
+  await advance(500);
+  await click("Back to 3D");
+  fetcher.mockResolvedValueOnce(Response.json({}));
+  pending.resolve(Response.json({ ...active, automatic: true }));
+  await advance();
+  expect(fetcher.mock.calls.at(-1)![0]).toBe(base + "/jobs/" + id + "/cancel");
+  expect(view.show).not.toHaveBeenCalled();
+});
+
+test("Auto stops after two terminal failures", async () => {
+  await mount([], priced);
+  for (let i = 0; i < 2; i++)
+    fetcher
+      .mockResolvedValueOnce(Response.json({ ...autoJob, status: "failed", errorCode: "no_frame" }))
+      .mockResolvedValueOnce(Response.json(priced));
+  await click("Auto");
+  await advance(2000);
+  expect(submissions()).toHaveLength(2);
+  expect(screen.getByText("Auto off · Two failures")).toBeVisible();
+  expect(button("Auto")).toHaveAttribute("aria-pressed", "false");
+});
+
+test.each(["limit", "conflict", "hidden", "idle", "back"])("Auto stops on %s", async (how) => {
+  await mount([], priced);
+  if (how === "conflict")
+    fetcher.mockResolvedValueOnce(Response.json({ code: "over_limit" }, { status: 409 }));
+  else
+    complete(
+      how === "limit"
+        ? { ...priced, remainingByModelUsd: { ...priced.remainingByModelUsd, atlas: 0 } }
+        : priced,
+    );
+  await click("Auto");
+  await advance(500);
+  if (how === "hidden") {
+    vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+  }
+  if (how === "back") fireEvent(window, new PopStateEvent("popstate"));
+  if (how === "idle") {
+    await advance(240000);
+    act(() => view.watch.mock.calls.at(-1)![1]());
+    await advance(61000);
+    expect(button("Auto")).toHaveAttribute("aria-pressed", "true");
+    await advance(239000);
+  }
+  expect(button("Auto")).toHaveAttribute("aria-pressed", "false");
+  expect(
+    screen.getByText(
+      {
+        limit: "Daily limit reached",
+        conflict: "Daily limit reached",
+        hidden: "Auto off · Tab hidden",
+        idle: "Auto off · Inactive",
+        back: "Auto off · Back",
+      }[how]!,
+    ),
+  ).toBeVisible();
+  await advance(4000);
+  expect(submissions()).toHaveLength(1);
+});
+
+test("a changed live picture persists twice and keeps the old overlay through decode", async () => {
+  const video = document.createElement("video");
+  Object.defineProperties(video, { readyState: { value: 2 }, videoWidth: { value: 1280 } });
+  view.videos.set(sensor, video);
+  let delta = 0;
+  let exposure = 0;
+  const getImageData = vi.fn(() => {
+    const data = new Uint8ClampedArray(32 * 18 * 4);
+    for (let i = 0; i < data.length; i++)
+      data[i] = 70 + exposure + (i < data.length / 2 ? delta : 0) + (i % 5);
+    return { data };
+  });
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    getImageData,
+    drawImage: vi.fn(),
+  } as unknown as CanvasRenderingContext2D);
+  let n = 0;
+  vi.spyOn(URL, "createObjectURL").mockImplementation(() => "blob:" + String(++n));
+  try {
+    await mount([], priced);
+    complete();
+    await click("Auto");
+    await advance(500);
+    exposure = 40;
+    await advance(2500);
+    delta = 50;
+    await advance(1000);
+    delta = 2;
+    await advance(1000);
+    delta = 50;
+    await advance(1000);
+    expect(submissions()).toHaveLength(1);
+    const pending = deferred<undefined>();
+    vi.stubGlobal(
+      "Image",
+      class {
+        decode = () => pending.promise;
+      },
+    );
+    complete();
+    await advance(1000);
+    expect(submissions()).toHaveLength(2);
+    expect(getImageData.mock.calls.length).toBeLessThanOrEqual(8);
+    expect(screen.getByAltText("Atlas")).toHaveAttribute("src", "blob:1");
+    pending.resolve(undefined);
+    await advance();
+    expect(screen.getByAltText("Atlas")).toHaveAttribute("src", "blob:2");
+    await advance(5000);
+    expect(submissions()).toHaveLength(2);
+  } finally {
+    view.videos.clear();
+  }
+});
+
+test("movement cancels a collecting job once and waits for settlement", async () => {
+  await mount([], priced);
+  fetcher.mockResolvedValueOnce(Response.json({ ...active, automatic: true }));
+  await click("Auto");
+  await advance(500);
+  const failed = { ...autoJob, status: "failed", errorCode: "cancelled", costUsd: 0 };
+  fetcher.mockResolvedValueOnce(Response.json(failed));
+  move();
+  move();
+  await advance(1400);
+  expect(submissions()).toHaveLength(1);
+  expect(fetcher.mock.calls.filter(([url]) => url.endsWith("/cancel"))).toHaveLength(1);
+  fetcher.mockResolvedValueOnce(Response.json(failed)).mockResolvedValueOnce(Response.json(priced));
+  complete();
+  await advance(100);
+  expect(submissions()).toHaveLength(2);
+  expect(screen.getByAltText("Atlas")).toBeVisible();
+});
+
+test("a lost Auto response cannot spend a second time", async () => {
+  await mount([], priced);
+  fetcher.mockRejectedValueOnce(new TypeError());
+  await click("Auto");
+  await advance(500);
+  await advance(10000);
+  expect(submissions()).toHaveLength(1);
+  expect(button("Auto")).toHaveAttribute("aria-pressed", "false");
+  expect(screen.getByText("Auto off · Offline")).toBeVisible();
 });

@@ -42,6 +42,8 @@ export function drawCamera(
   invalidate: () => void,
 ) {
   const fov = camera.fov;
+  const videos = new Map<string, HTMLVideoElement>();
+  let observe: (() => void) | undefined;
   let frame: Camera | undefined;
   let flight = 0;
   let moved: (() => void) | undefined;
@@ -68,8 +70,26 @@ export function drawCamera(
 
   return {
     capture: () => capture(camera, host.clientWidth, host.clientHeight),
-    resize,
-    moved: () => moved?.(),
+    resize() {
+      const before = camera.aspect;
+      resize();
+      if (before !== camera.aspect) observe?.();
+    },
+    videos,
+    watch(change: () => void, touch: () => void) {
+      observe = change;
+      for (const event of ["pointerdown", "wheel", "keydown"])
+        canvas.addEventListener(event, touch);
+      return () => {
+        observe = undefined;
+        for (const event of ["pointerdown", "wheel", "keydown"])
+          canvas.removeEventListener(event, touch);
+      };
+    },
+    moved() {
+      moved?.();
+      observe?.();
+    },
     painted() {
       painted?.();
       painted = undefined;

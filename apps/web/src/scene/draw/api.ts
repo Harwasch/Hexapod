@@ -13,15 +13,20 @@ export class DailyLimit extends Error {}
 async function save(
   url: string,
   method: "POST" | "PUT",
-  body: Request | Schema["DrawScore"],
+  body: Request | Schema["DrawScore"] | null,
   signal: AbortSignal,
 ) {
   await accountReady();
+  signal.throwIfAborted();
+  // After dispatch an automatic POST must return its id so we can cancel
+  // the job even if the view has already closed.
+  const automatic = body && "automatic" in body && body.automatic;
   const response = await fetch(url, {
     method,
-    signal,
+    signal: automatic ? undefined : signal,
     headers: { ...sceneHeaders(), "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: body && JSON.stringify(body),
+    keepalive: body === null,
   });
   if (
     response.status === 409 &&
@@ -32,14 +37,21 @@ async function save(
   return (await response.json()) as Job;
 }
 
-export function draws(place: string, signal: AbortSignal) {
+export const JOB_POLL_MS = 1500;
+
+export function draws(place: string, signal: AbortSignal, wake?: () => void) {
   const base = sceneBase(place) + "/draw";
   const jobs = base + "/jobs";
   return {
     status: () => read<Status>(base + "/status", signal),
     list: () => read<Job[]>(jobs, signal),
     get: (id: string) => read<Job>(jobs + "/" + id, signal),
-    start: (request: Request) => save(base, "POST", request, signal),
+    start: async (request: Request) => {
+      const job = await save(base, "POST", request, signal);
+      if (!signal.aborted && job.status === "queued") wake?.();
+      return job;
+    },
+    cancel: (id: string) => save(jobs + "/" + id + "/cancel", "POST", null, signal),
     score: (id: string, score: Job["score"]) =>
       save(jobs + "/" + id + "/score", "PUT", { score }, signal),
   };

@@ -259,7 +259,8 @@ class Capture:
 
 
 class Ring:
-    def __init__(self, budget: int = 192 << 20):
+    def __init__(self, budget: int = 192 << 20, history_ms: int = HISTORY_MS):
+        self.history_ms = history_ms
         self.frames: dict[str, dict[int, Capture]] = {}
         self.used = 0
         self.budget = budget
@@ -276,7 +277,7 @@ class Ring:
     def trim(self, now: int) -> None:
         for sid, frames in list(self.frames.items()):
             for stamp in list(frames):
-                if stamp < now - HISTORY_MS:
+                if stamp < now - self.history_ms:
                     self.remove(sid, stamp)
         while self.used > self.budget:
             # Prefer thinning the densest histories to starving a slow camera.
@@ -288,7 +289,10 @@ class Ring:
             self.remove(sid, times[i])
 
     def add(self, sid: str, frame: Capture, now: int) -> None:
-        if not now - HISTORY_MS <= frame.stamp <= now + TOLERANCE_MS or frame.size > self.budget:
+        if (
+            not now - self.history_ms <= frame.stamp <= now + TOLERANCE_MS
+            or frame.size > self.budget
+        ):
             return
         if frame.stamp in self.frames.get(sid, {}):
             self.remove(sid, frame.stamp)

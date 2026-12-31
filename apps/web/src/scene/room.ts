@@ -825,6 +825,10 @@ export function join(
     state,
     stats,
     pin,
+    wakeDraw: () => {
+      // Best effort. The worker also checks the queue every four seconds.
+      if (!closed && status === "Online") void signal("draw-ready", {}).catch(() => undefined);
+    },
     async placeCamera(sensor: Sensor, pose: number[]) {
       const prior = sensor.calibration;
       const body: components["schemas"]["CalibrationCreate"] = {

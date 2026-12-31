@@ -675,7 +675,20 @@ async def test_interrupt_cancels_then_deletes_racing_output(server, monkeypatch,
         await asyncio.Event().wait()
 
     monkeypatch.setattr(atlas, "_backoff", blocked)
-    task = asyncio.create_task(adapter(10 if cancel else 0.25).draw(scene()))
+    # Expire the real draw timer only after submission. On a loaded host
+    # encoding and uploads alone can outlast a fixed 250 ms deadline.
+    model = adapter(10)
+    timers = []
+    original = asyncio.timeout
+
+    def timeout(seconds):
+        timer = original(seconds)
+        if asyncio.current_task() is task:
+            timers.append(timer)
+        return timer
+
+    task = asyncio.create_task(model.draw(scene()))
+    monkeypatch.setattr(asyncio, "timeout", timeout)
     async with asyncio.timeout(2):
         await polling.wait()
         if cancel:
@@ -683,6 +696,8 @@ async def test_interrupt_cancels_then_deletes_racing_output(server, monkeypatch,
             with pytest.raises(asyncio.CancelledError):
                 await task
         else:
+            model._deadline = datetime.now(UTC)
+            timers[0].reschedule(asyncio.get_running_loop().time())
             with pytest.raises(AtlasError, match="timeout") as exc:
                 await task
             assert exc.value.billing is None and exc.value.billed
@@ -891,3 +906,19 @@ async def test_stalled_delete_leaves_time_for_retry(server, monkeypatch):
         assert sorted(server.deleted) == [*server.created, "asset_result"]
     finally:
         server.release.set()
+
+
+@pytest.mark.parametrize("n", [0, 1, 2])
+@pytest.mark.parametrize("scans", [True, False])
+def test_prompt(n, scans):
+    text = atlas.prompt(n, scans)
+    if not n:
+        assert text == "A photographic scene with natural colors and realistic textures."
+        return
+    phrase = "1 reference photograph shows" if n == 1 else "2 reference photographs show"
+    assert f"The last {phrase} this moment: every person" in text
+    assert "room" not in text
+    assert ("The earlier reference photographs" in text) == scans
+    assert text.endswith(
+        "Natural light, sharp focus, real materials, small everyday imperfections."
+    )

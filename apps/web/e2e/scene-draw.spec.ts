@@ -63,6 +63,8 @@ for (const [width, height] of [
             sensors: [sensor],
             requestLimitUsd: 1,
             remainingUsd: 5,
+            remainingByModelUsd: { atlas: 5, worldverse: 5 },
+            pictureUsd: { atlas: 0.04, worldverse: 1 },
             dailyLimitUsd: 5,
             resetsAt: iso(now + 60000),
           },
@@ -74,6 +76,7 @@ for (const [width, height] of [
         const job: Job = {
           id: randomUUID(),
           model: body.model,
+          automatic: body.automatic,
           hiddenSensorId: body.hiddenSensorId ?? null,
           camera: body.hiddenSensorId
             ? { ...body.camera, pose: [1, 1, 2, 0, 0, 0, 1], cx: 612, fy: 830, fx: 850 }
@@ -188,6 +191,24 @@ for (const [width, height] of [
     expect(resized.height).toBeCloseTo(720 * scale, 0);
     expect(resized.x + resized.width / 2).toBeCloseTo(stage.x + stage.width / 2, 0);
     expect(resized.y + resized.height / 2).toBeCloseTo(stage.y + stage.height / 2, 0);
+    await button("Back to 3D").click();
+    await page.setViewportSize({ width, height });
+    await page.getByRole("combobox", { name: "Hidden camera" }).selectOption("");
+    await expect(page.getByText("125 left")).toBeVisible();
+    await button("Auto").click();
+    await expect(button("Auto")).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(() => requests.length).toBe(3);
+    expect(requests[2]?.automatic).toBe(true);
+    await expect(page.locator(".stage canvas")).not.toHaveAttribute("inert", "");
+    await expect(page.locator(".draw-auto img")).toBeVisible();
+    await expect(wipe).toHaveCount(0);
+    await shot("auto");
+    await page.locator(".stage canvas").press("ArrowRight");
+    await expect(page.locator(".draw-auto img")).toHaveCount(0);
+    await expect(page.locator(".draw-auto img")).toBeVisible();
+    await button("Back to 3D").click();
+    await expect(button("Auto")).toHaveAttribute("aria-pressed", "false");
+    expect(requests).toHaveLength(4);
     expect(errors).toEqual([]);
   });
 }

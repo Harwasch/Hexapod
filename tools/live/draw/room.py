@@ -19,6 +19,7 @@ from register.streams import FrameColors, follow_video
 class Room:
     def __init__(self) -> None:
         self.connection: rtc.Room | None = None
+        self.requested = asyncio.Event()
         self.ring = Ring()
         self.until = 0
         self.roster: dict[str, Row] = {}
@@ -39,7 +40,17 @@ class Room:
     def corrected(self, sid: str, stamp: int) -> int:
         return round(stamp - self.clocks.get(sid, (0, 0))[1])
 
+    async def wait_for_draw(self, timeout: float) -> None:
+        try:
+            await asyncio.wait_for(self.requested.wait(), timeout)
+        except TimeoutError:
+            pass
+
     def data(self, p: rtc.DataPacket) -> None:
+        if p.topic == "draw-ready":
+            if p.participant and p.participant.identity.startswith("viewer:") and p.data == b"{}":
+                self.requested.set()
+            return
         if not p.participant or not p.participant.identity.startswith("sensor:"):
             return
         sid = p.participant.identity[7:]

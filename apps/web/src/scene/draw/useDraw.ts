@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { SceneError } from "../api";
-import { DailyLimit, draws, type Job, type Request, type Status } from "./api";
+import { DailyLimit, draws, JOB_POLL_MS, type Job, type Request, type Status } from "./api";
 
 type Task =
   | { type: "load"; model?: Job["model"] }
@@ -13,7 +13,7 @@ const unavailable = (reason: unknown) =>
 
 const running = (job: Job) => job.status !== "done" && job.status !== "failed";
 
-export function useDraw(place: string) {
+export function useDraw(place: string, wake?: () => void) {
   const [status, setStatus] = useState<Status>();
   const [model, setModel] = useState<Job["model"]>("atlas");
   const [sensor, setSensor] = useState("");
@@ -27,7 +27,7 @@ export function useDraw(place: string) {
     if (!task || error) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const api = draws(place, signal);
+    const api = draws(place, signal, wake);
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function run(action: Task) {
       if (action.type === "load") {
@@ -42,7 +42,7 @@ export function useDraw(place: string) {
           throw reason;
         });
         if (signal.aborted) return;
-        const active = list.find(running);
+        const active = list.find((row) => !row.automatic && running(row));
         setStatus(info);
         setJobs(list);
         const preferred = action.model;
@@ -96,13 +96,13 @@ export function useDraw(place: string) {
         }
         setError(reason instanceof TypeError ? "Offline" : "Failed");
       });
-    if (task.type === "poll") timer = setTimeout(execute, 1500);
+    if (task.type === "poll") timer = setTimeout(execute, JOB_POLL_MS);
     else execute();
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [place, task, error]);
+  }, [place, task, error, wake]);
 
   // Refresh the reservation and sensor list once after settlement, never on an idle interval.
   useEffect(() => {
@@ -196,6 +196,10 @@ export function useDraw(place: string) {
   }, [error]);
   return {
     status,
+    setStatus,
+    setJobs,
+    select,
+    limited,
     model,
     sensor,
     setSensor,

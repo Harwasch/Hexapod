@@ -536,12 +536,22 @@ with psycopg.connect(os.environ["TEST_DATABASE_URL"].replace("+psycopg","")) as 
                 await asyncio.sleep(6)
                 assert (await calibration(desk))["method"] == "manual"
                 still = False
-                moving = await calibration(desk, saved["version"], "lost")
-                assert moving["reason"] == "Camera moving"
+                moving = await calibration(desk, saved["version"], "drift")
+                assert moving["reason"] == "Camera moved"
+                assert moving["method"] == "manual" and moving["pose"] == manual["pose"]
+                # A fresh automatic mount can still refit on a lens change.
+                publisher.cancel()
+                await asyncio.gather(publisher, return_exceptions=True)
+                await browser.room.disconnect()
+                browser = Publisher(path, "Watch", True, native_height=360)
+                browser.intrinsics = [420 / 640, 420 / 360, 0.5, 0.5]
+                await browser.connect("Simulated automatic desk", "browser")
+                desk = browser.sid
+                publisher = launch(feed())
                 truth = np.array(look((0.5, 2.22, 2.42)))
                 desk_image[:] = camera_view(scene, truth, 420, 0, False)
                 still = True
-                fixed = await calibration(desk, moving["version"])
+                fixed = await calibration(desk)
                 cm, deg = errors(np.array(fixed["pose"]), truth)
                 report.append(f"browser fixed flip {cm:.3f} cm {deg:.3f} deg")
                 assert cm <= 2 and deg <= 0.5

@@ -32,7 +32,6 @@ from .contract import TARGET, Camera, ContextPhoto, DrawBundle, DrawError, Error
 
 _API = "https://api.atlas.worldlabs.ai/api/v2"
 _SUBMIT = "/tasks:atlasGenerate?wait=true"
-# Atlas wants content only. Keeping this wording unchanged permits completion at submission.
 _PROMPT = "A photographic scene with natural colors and realistic textures."
 _INLINE_LIMIT = 10 * 1024**2  # Strictly smaller, measured before base64 encoding.
 _NEXT_MUTATION: WeakKeyDictionary[asyncio.AbstractEventLoop, float] = WeakKeyDictionary()
@@ -46,6 +45,25 @@ _RESPONSE_ERRORS = (
     OSError,
 )
 _LOG = logging.getLogger(__name__)
+
+
+def prompt(n: int, scans: bool) -> str:
+    if not n:
+        return _PROMPT
+    current = "photograph shows" if n == 1 else "photographs show"
+    earlier = (
+        "The earlier reference photographs show the same place at other times; "
+        "people or things seen only in them may have moved. "
+        if scans
+        else ""
+    )
+    return (
+        "An unedited photograph of this exact place at this moment. "
+        f"The last {n} reference {current} this moment: every person seen there is "
+        "in the place now, once, in that same place, pose and clothing, and is in this "
+        "photograph too wherever the view reaches them. "
+        f"{earlier}Natural light, sharp focus, real materials, small everyday imperfections."
+    )
 
 
 def _png(pixels: np.ndarray) -> bytes:
@@ -394,11 +412,12 @@ class Atlas:
 
     async def _generate(self, bundle: DrawBundle) -> bytes:
         frames = await self._frames(bundle)
+        live = sum(p.source == "live" for p in bundle.photos)
         body = {
             "contextFrames": frames,
             "targetCameras": [_camera(bundle.target)],
             "returnDepth": False,
-            "prompt": _PROMPT,
+            "prompt": prompt(live, live < len(bundle.photos)),
             "enhancePrompt": False,
         }
         if self._transient:

@@ -8318,6 +8318,18 @@
         "title": "DrawClaim",
         "type": "object"
       },
+      "DrawClaimRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "warm": {
+            "default": false,
+            "title": "Warm",
+            "type": "boolean"
+          }
+        },
+        "title": "DrawClaimRequest",
+        "type": "object"
+      },
       "DrawCleanup": {
         "additionalProperties": false,
         "properties": {
@@ -8462,6 +8474,11 @@
       "DrawJob": {
         "additionalProperties": false,
         "properties": {
+          "automatic": {
+            "default": false,
+            "title": "Automatic",
+            "type": "boolean"
+          },
           "camera": {
             "$ref": "#/components/schemas/DrawCamera"
           },
@@ -8924,6 +8941,11 @@
       "DrawRequest": {
         "additionalProperties": false,
         "properties": {
+          "automatic": {
+            "default": false,
+            "title": "Automatic",
+            "type": "boolean"
+          },
           "camera": {
             "$ref": "#/components/schemas/DrawCamera"
           },
@@ -9063,6 +9085,27 @@
             },
             "title": "Models",
             "type": "array"
+          },
+          "pictureUsd": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "propertyNames": {
+              "enum": [
+                "atlas",
+                "worldverse"
+              ]
+            },
+            "title": "Pictureusd",
+            "type": "object"
           },
           "remainingByModelUsd": {
             "additionalProperties": {
@@ -63193,6 +63236,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DrawClaimRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Value"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {

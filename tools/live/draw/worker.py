@@ -6,6 +6,7 @@ import contextlib
 import io
 from contextlib import suppress
 from datetime import datetime
+from time import monotonic
 from typing import Any
 
 import aiohttp
@@ -13,7 +14,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from draw.atlas import Atlas
-from draw.build import Estimate, build, live_inputs, windows
+from draw.build import Estimate, PreparedViews, build, live_inputs, windows
 from draw.contract import TARGET, Adapter, Camera, DrawBundle, DrawError, ErrorCode, Model, Picture
 from draw.depth import metric
 from draw.frames import TOLERANCE_MS, Evidence, Frame, Ring, Row, collect, millis
@@ -62,6 +63,8 @@ def adapter(name: Model, job_id: str, deadline: datetime) -> Adapter:
 #: Asking for work. Every place that is awake asks, and the API runs on a fraction of a core:
 #: once a second, with the roster each time, was two requests in five it answered (2026-12-30).
 CLAIM_EVERY_S = 4
+WARM_SECONDS = 60
+AUTO_PHOTOS = 6
 
 
 async def unknown(rgb: np.ndarray, camera: Camera) -> tuple[np.ndarray, float]:
@@ -72,6 +75,10 @@ class Client:
     def __init__(self, scene: str, http: aiohttp.ClientSession, room: Room):
         self.scene, self.http, self.room = scene, http, room
         self.scan_cache = SceneCache()
+        self.prepared: PreparedViews = {}
+        self.warm_until = 0
+        self.claim_ring: Ring | None = None
+        self.renewal: asyncio.Task[None] | None = None
         self.cleanups: set[asyncio.Future[None]] = set()
 
     async def post(self, path: str, body: Row) -> Row | None:
@@ -105,15 +112,59 @@ class Client:
         self.room.roster = {r["id"]: r for r in roster}
         return roster
 
+    async def renew(self) -> None:
+        try:
+            while ms() < self.warm_until:
+                self.room.ring.trim(ms())
+                with suppress(Exception):
+                    async with asyncio.timeout(1):
+                        await self.room.boost()
+                await asyncio.sleep(min(4, max(0, self.warm_until - ms()) / 1000))
+        finally:
+            self.reset()
+
+    def warm(self, through: int = 0) -> None:
+        # Cold startup can itself take over a minute. Keep the prepared
+        # windows through this job, then start the ordinary 60 s idle timer.
+        self.warm_until = max(through, ms() + WARM_SECONDS * 1000)
+        if self.renewal is None:
+            self.room.ring = Ring(history_ms=2 * TOLERANCE_MS)
+            self.renewal = asyncio.create_task(self.renew())
+        self.room.until = self.warm_until
+
+    async def cool(self) -> None:
+        if self.renewal:
+            self.renewal.cancel()
+            await asyncio.gather(self.renewal, return_exceptions=True)
+            self.reset()
+
+    def reset(self) -> None:
+        self.renewal = None
+        self.room.until = self.warm_until = 0
+        self.room.ring = Ring()
+        self.prepared.clear()
+
     async def evidence(self, instant: int, hidden: str | None) -> Evidence:
+        ring = self.claim_ring or self.room.ring
+        self.claim_ring = None
+        if self.renewal or ring is not self.room.ring:
+            # Freeze this window while reading calibration. Resume video as soon
+            # as the selected frames are bound to their capture-time versions.
+            self.room.until = 0
+            try:
+                return await self.match(ring, instant, hidden)
+            finally:
+                self.room.until = self.warm_until
         self.room.until = instant + TOLERANCE_MS
-        ring = self.room.ring
         try:
             await self.room.boost()
             await asyncio.sleep(max(0, (self.room.until - ms()) / 1000))
         finally:
             self.room.until = 0
             self.room.ring = Ring()
+        return await self.match(ring, instant, hidden)
+
+    async def match(self, ring: Ring, instant: int, hidden: str | None) -> Evidence:
         roster = await self.refresh()
         phones = [r for r in roster if r.get("kind") == "phone"]
         if phones:
@@ -209,6 +260,9 @@ class Job:
 
     async def prepare(self, engine: Adapter) -> tuple[DrawBundle, str | None, Row]:
         instant, hidden = self.job["instant"], self.job["hiddenSensorId"]
+        automatic = self.job.get("automatic", False)
+        limit = min(AUTO_PHOTOS, engine.max_photos) if automatic else engine.max_photos
+        cache = self.client.prepared if automatic else None
         metadata: asyncio.Future[list[Row]] = asyncio.get_running_loop().create_future()
 
         async def read() -> tuple[list[Frame], Mesh | None, set[str]]:
@@ -228,6 +282,8 @@ class Job:
                 scan = group.create_task(read())
                 async with step("capture"):
                     evidence, target, real = await self.capture(instant, hidden)
+                    if automatic:
+                        self.client.warm(millis(self.job["deadline"]))
                     views = windows(evidence.live)
 
                 def classify(selected: set[str]) -> bool:
@@ -237,7 +293,8 @@ class Job:
                     return simulated
 
                 early = None
-                if views and len(views) <= min(8, (engine.max_photos + 1) // 2):
+                guaranteed = limit if engine.name == "atlas" else (limit + 1) // 2
+                if views and len(views) <= min(8, guaranteed):
                     rows = await metadata
                     # Every live window will win. While previews are in flight,
                     # check a superset including even a possible TSDF fallback.
@@ -252,7 +309,7 @@ class Job:
                         classify(possible)
                         early = group.create_task(
                             live_inputs(
-                                [(i, f, c) for i, (f, c) in enumerate(views)], self.estimate
+                                [(i, f, c) for i, (f, c) in enumerate(views)], self.estimate, cache
                             )
                         )
 
@@ -271,10 +328,12 @@ class Job:
                     scans,
                     evidence.skipped,
                     mesh,
-                    engine.max_photos,
+                    limit,
                     self.estimate,
                     strict_scans=engine.name == "atlas",
                     early=early,
+                    cache=cache,
+                    geometry=self.client.scan_cache.key if self.client.scan_cache.value else None,
                     original=self.client.original,
                     classify=selected,
                 )
@@ -403,14 +462,47 @@ class Job:
 
 
 @scene_job
-async def poll(client: Client, estimate: Estimate, simulate: bool) -> None:
-    claim = await client.post("/claim", {})
-    if claim:
-        # Who is in the room now. The capture starts right after this.
+async def poll(client: Client, estimate: Estimate, simulate: bool) -> bool:
+    warm = client.warm_until > ms()
+    # A poll sent just before cooldown can return just after it.
+    client.claim_ring = client.room.ring if warm else None
+    claim = await client.post("/claim", {"warm": True} if warm else {})
+    if not claim:
+        client.claim_ring = None
+        return False
+    if not warm:
         with contextlib.suppress(aiohttp.ClientError, TimeoutError):
-            # The last roster will do. A lost claim would leave the owner waiting.
             await client.refresh()
-        await Job(client, claim, estimate, simulate).run()
+    await Job(client, claim, estimate, simulate).run()
+    client.claim_ring = None
+    if claim["job"].get("automatic"):
+        client.warm()
+    return True
+
+
+async def claims(
+    client: Client, estimate: Estimate, simulate: bool, listener: asyncio.Future[None]
+) -> None:
+    """One consumer owns both the claim and its job. Notices carry no authority."""
+    room = client.room
+    due = next_notice = 0.0
+    finished = False
+    while not listener.done():
+        now = monotonic()
+        regular = finished or now >= due
+        if not regular and not (room.requested.is_set() and now >= next_notice):
+            # Drop duplicates, including packets arriving during an empty claim.
+            room.requested.clear()
+            await room.wait_for_draw(due - now)
+            continue
+        room.requested.clear()
+        if regular:
+            due = now + CLAIM_EVERY_S
+        else:
+            next_notice = now + 1
+        # A finished or cancelled job consumes any pending notice with one
+        # immediate check. Never run an independent poll alongside a job.
+        finished = room.connection is not None and await poll(client, estimate, simulate)
 
 
 async def run(scene: str, simulate: bool = False) -> None:
@@ -423,14 +515,11 @@ async def run(scene: str, simulate: bool = False) -> None:
         listener = asyncio.create_task(room.listen(scene))
         estimate = unknown if simulate else metric(scene)
         try:
-            while True:
-                if room.connection:
-                    await poll(client, estimate, simulate)
-                if listener.done():
-                    listener.result()
-                    raise RuntimeError("Room disconnected")
-                await asyncio.sleep(CLAIM_EVERY_S)
+            await claims(client, estimate, simulate, listener)
+            listener.result()
+            raise RuntimeError("Room disconnected")
         finally:
+            await client.cool()
             listener.cancel()
             for task in client.cleanups:
                 task.cancel()

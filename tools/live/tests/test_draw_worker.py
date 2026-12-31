@@ -1158,7 +1158,7 @@ async def test_idle_asks_for_work_alone_and_a_claim_reads_who_is_there(monkeypat
             raise error
         return result
 
-    client = Mock()
+    client = Mock(warm_until=0)
     client.post = lambda path, body: step("claim", claims.pop(0))
     client.refresh = lambda: step("roster", error=aiohttp.ClientError() if broken else None)
     monkeypatch.setattr(worker, "Job", lambda *a: Mock(run=lambda: step("job")))
@@ -1167,3 +1167,199 @@ async def test_idle_asks_for_work_alone_and_a_claim_reads_who_is_there(monkeypat
         await worker.poll(client, AsyncMock(), False)
     assert calls == ["claim", "claim", "claim", "roster", "job"]
     assert worker.CLAIM_EVERY_S >= 4
+
+
+@pytest.mark.parametrize("model", ["atlas", "worldverse"])
+async def test_auto_photo_limit(model):
+    task = job()
+    task.client.prepared = {}
+    task.job.update(automatic=True, model=model, hiddenSensorId=None)
+    task.client.evidence.return_value = replace(
+        task.client.evidence.return_value, live=[placed(str(i)) for i in range(8)], held=None
+    )
+    bundle, _, _ = await task.prepare(worker.Simulated(model))
+    assert len(bundle.photos) == 6
+    assert task.estimate.await_count <= 6
+
+
+async def test_fixed_depth_reuses_only_unchanged_views_with_same_calibration():
+    cache = {}
+    estimate = AsyncMock(return_value=(np.ones((720, 1280), np.float32), 1.0))
+    frame = replace(placed(), rgb=RGB // 2)
+
+    async def prepare(f):
+        return (await build.live_inputs([(0, f, f.windows()[0])], estimate, cache))[0]
+
+    first = await prepare(frame)
+    same = await prepare(replace(frame, stamp=3100, rgb=frame.rgb + 20))
+    assert same[1] is first[1] and estimate.await_count == 1
+    assert (same[0] > first[0]).all()
+    identical = await prepare(replace(frame, stamp=3200, rgb=frame.rgb + 20))
+    assert identical[0] is same[0]
+    # Gradual change must accumulate against the original frame.
+    for offset in (8, 24):
+        rgb = frame.rgb.copy()
+        rgb[:, :80] += offset
+        await prepare(replace(frame, rgb=rgb))
+    assert estimate.await_count == 2
+    await prepare(replace(frame, rgb=rgb, version=2))
+    await prepare(replace(frame, rgb=rgb, version=2, moving=True))
+    assert estimate.await_count == 4 and not cache
+
+
+async def test_warm_claim_uses_ring_renews_and_cools(monkeypatch):
+    room = Room()
+    room.boost = AsyncMock()
+    client = worker.Client("", MagicMock(), room)
+    client.get = AsyncMock(return_value=[{"id": "a", "calibration": CAL}])
+    client.post = AsyncMock(side_effect=[{"job": {"automatic": True}}, None])
+    monkeypatch.setattr(worker, "Job", lambda *a: Mock(run=AsyncMock()))
+    monkeypatch.setattr(worker, "ms", lambda: 4000)
+    estimate = AsyncMock()
+    await worker.poll(client, estimate, False)
+    await asyncio.sleep(0)
+    assert room.until == 64000 and room.ring.budget == 192 << 20
+    assert room.boost.await_count == 1
+    for stamp in [1999, 3000, 4000]:
+        room.ring.add("a", replace(RAW, stamp=stamp), 4000)
+    assert list(room.ring.frames["a"]) == [3000, 4000]
+    await worker.poll(client, estimate, False)
+    client.post.assert_awaited_with("/claim", {"warm": True})
+    evidence = await client.evidence(3000, None)
+    assert evidence.live[0].stamp == 3000 and room.ring.used
+    estimate.assert_not_called()
+    await client.cool()
+    assert not room.until and not room.ring.used and client.renewal is None
+
+
+async def test_warm_timer_runs_from_completion_and_stops_renewing(monkeypatch):
+    now = 10_000
+    room = Room()
+    room.boost = AsyncMock()
+    client = worker.Client("", MagicMock(), room)
+    monkeypatch.setattr(worker, "ms", lambda: now)
+
+    async def tick(delay):
+        nonlocal now
+        now += round(delay * 1000)
+
+    monkeypatch.setattr(worker.asyncio, "sleep", tick)
+    client.warm(through=610_000)
+    assert room.until == 610_000
+    now += 90_000
+    client.warm()
+    assert room.until == 160_000
+    room.ring.add("a", replace(RAW, stamp=now), now)
+    await client.renewal
+    assert room.boost.await_count == 15
+    assert now == 160_000 and not room.until and not room.ring.used and not client.renewal
+
+
+async def test_claims_wake_once_and_keep_four_second_poll_when_warm(monkeypatch):
+    room = Room()
+    room.connection = Mock()
+    client = Mock(room=room, warm_until=10**15, renewal=Mock())
+    packet = Mock(topic="draw-ready", data=b"{}", participant=Mock(identity="viewer:test"))
+    for bad in (Mock(topic="unknown"), Mock(topic="draw-ready", data=b'{"job":1}')):
+        bad.participant = packet.participant
+        room.data(bad)
+    room.data(Mock(topic="draw-ready", data=b"{}", participant=Mock(identity="sensor:fake")))
+    assert not room.requested.is_set()
+
+    clock = 0.0
+    calls = []
+    monkeypatch.setattr(worker, "monotonic", lambda: clock)
+    listener = asyncio.Future()
+    waits = iter([0.25, 0.5, 4.0, 8.0])
+
+    async def wait(timeout):
+        nonlocal clock
+        target = next(waits)
+        assert clock + timeout == (4 if target <= 4 else 8)
+        clock = target
+        if target < 4:
+            for _ in range(20):
+                room.data(packet)
+        if target == 8:
+            listener.set_result(None)
+
+    async def claim(*_):
+        calls.append(clock)
+        return False
+
+    monkeypatch.setattr(worker, "poll", claim)
+    monkeypatch.setattr(room, "wait_for_draw", wait)
+    await worker.claims(client, AsyncMock(), False, listener)
+    # First poll, one extra claim for the burst, lost notice caught by fallback.
+    assert calls == [0, 0.25, 4]
+
+
+async def test_notices_during_job_wait_for_one_immediate_followup(monkeypatch):
+    room = Room()
+    room.connection = Mock()
+    listener = asyncio.Future()
+    release = asyncio.Event()
+    started = asyncio.Event()
+    calls = []
+
+    async def claim(*_):
+        calls.append(1)
+        if len(calls) == 1:
+            started.set()
+            await release.wait()
+            return True
+        assert not room.requested.is_set()
+        listener.set_result(None)
+        return False
+
+    monkeypatch.setattr(worker, "poll", claim)
+    task = asyncio.create_task(worker.claims(Mock(room=room), AsyncMock(), False, listener))
+    await started.wait()
+    for _ in range(20):
+        room.requested.set()
+        await asyncio.sleep(0)
+    assert len(calls) == 1
+    release.set()
+    await asyncio.wait_for(task, timeout=1)
+    assert len(calls) == 2
+
+
+async def test_lost_notice_runs_the_job_on_the_next_warm_poll(monkeypatch):
+    room = Room()
+    room.connection = Mock()
+    client = Mock(room=room, warm_until=10**15)
+    client.post = AsyncMock(side_effect=[None, {"job": {"automatic": True}}, None])
+    listener = asyncio.Future()
+    clock = 0.0
+    run_job = AsyncMock()
+    monkeypatch.setattr(worker, "Job", lambda *_: Mock(run=run_job))
+    monkeypatch.setattr(worker, "monotonic", lambda: clock)
+
+    async def wait(timeout):
+        nonlocal clock
+        assert timeout == 4 and not room.requested.is_set()
+        if clock:
+            listener.set_result(None)
+        clock += timeout
+
+    monkeypatch.setattr(room, "wait_for_draw", wait)
+    await worker.claims(client, AsyncMock(), False, listener)
+    run_job.assert_awaited_once()
+    assert client.post.await_count == 3
+    client.post.assert_awaited_with("/claim", {"warm": True})
+
+
+def test_automatic_bench_accounts_for_delivery_and_rounds_up_browser_reads():
+    from collections import Counter
+
+    from sim.draw_bench import auto_totals
+
+    times = {"to_bundle": 1, "to_finish": 6}
+    calls = Counter(claim=2, finish=1)
+    notice = auto_totals(times, calls, 0.05)
+    fallback = auto_totals(times, calls, 2)
+    assert notice["requested_to_bundle"] == 1.05
+    assert fallback["requested_to_finish"] == 8
+    assert notice["browser_requests"]["job"] == 5
+    assert fallback["browser_requests"]["job"] == 6
+    assert notice["worker_requests"] == fallback["worker_requests"] == calls

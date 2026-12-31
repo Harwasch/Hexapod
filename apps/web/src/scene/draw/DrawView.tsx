@@ -4,17 +4,27 @@ import { Spinner } from "../Status";
 import { names } from "./api";
 import type { DrawCamera } from "./camera";
 import { History, Picture } from "./Picture";
+import { left, useAuto } from "./useAuto";
 import { useDraw } from "./useDraw";
 import "./draw.css";
 
-export function DrawView({ place, view }: { place: string; view: DrawCamera }) {
-  const draw = useDraw(place);
+export function DrawView({
+  place,
+  view,
+  wake,
+}: {
+  place: string;
+  view: DrawCamera;
+  wake?: () => void;
+}) {
+  const draw = useDraw(place, wake);
+  const auto = useAuto(place, view, draw, wake);
   const { status, camera, result, progress, problem, model, back } = draw;
   const [painted, setPainted] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const start = useRef<HTMLButtonElement>(null);
   const id = result?.id;
-  const enabled = !!status;
+  const enabled = !!status && !auto.session;
   useLayoutEffect(() => {
     if (!enabled || !camera) return;
     if (!id) return view.show(camera);
@@ -26,25 +36,43 @@ export function DrawView({ place, view }: { place: string; view: DrawCamera }) {
   }, [view, camera, id, back, enabled]);
 
   if (!status) return null;
+  const remaining = left(status, model);
+  const close = () => {
+    if (auto.session) auto.leave("Auto off · Back");
+    back();
+    requestAnimationFrame(() => start.current?.focus());
+  };
   return (
     <>
-      {result && painted === id && (
+      {auto.urls.length > 0 && (
+        <div className="draw-layer">
+          <div className="draw-frame draw-auto">
+            {auto.urls.map((url, i) => (
+              <img key={url} src={url} alt={i === auto.urls.length - 1 ? names[model] : ""} />
+            ))}
+          </div>
+        </div>
+      )}
+      {enabled && result && painted === id && (
         <Picture
           key={result.id + ":" + String(attempt)}
           job={result}
           retry={() => setAttempt((n) => n + 1)}
         />
       )}
-      <section className="draw-bar" aria-label="Draw this view">
-        {!progress && !result && (!problem || problem === "Daily limit reached") && (
-          <div className="segments" role="group" aria-label="Model">
-            {status.models.map((key) => (
-              <button key={key} aria-pressed={key === model} onClick={() => draw.choose(key)}>
-                {names[key]}
-              </button>
-            ))}
-          </div>
-        )}
+      <section className="draw-bar" data-auto={auto.session} aria-label="Draw this view">
+        {!auto.session &&
+          !progress &&
+          !result &&
+          (!problem || problem === "Daily limit reached") && (
+            <div className="segments" role="group" aria-label="Model">
+              {status.models.map((key) => (
+                <button key={key} aria-pressed={key === model} onClick={() => draw.choose(key)}>
+                  {names[key]}
+                </button>
+              ))}
+            </div>
+          )}
         {!!result?.unconfirmedAssets && (
           <span role="alert">
             {result.unconfirmedAssets} {result.unconfirmedAssets === 1 ? "deletion" : "deletions"}{" "}
@@ -82,16 +110,14 @@ export function DrawView({ place, view }: { place: string; view: DrawCamera }) {
                 Bad
               </button>
             </div>
-            <button
-              className="primary"
-              onClick={() => {
-                back();
-                requestAnimationFrame(() => start.current?.focus());
-              }}
-            >
+            <button className="primary" onClick={close}>
               Back to 3D
             </button>
           </>
+        ) : auto.session ? (
+          <button className="primary" onClick={close}>
+            Back to 3D
+          </button>
         ) : (
           <>
             {status.sensors.length > 0 && (
@@ -116,17 +142,41 @@ export function DrawView({ place, view }: { place: string; view: DrawCamera }) {
               className="primary"
               ref={start}
               disabled={draw.saving}
-              onClick={() => draw.start(view.capture())}
+              onClick={() => {
+                auto.leave();
+                draw.start(view.capture());
+              }}
             >
               Draw this view
             </button>
           </>
         )}
+        {!draw.sensor && !progress && (auto.session || (!result && (!problem || draw.limited))) && (
+          <div className="draw-toggle">
+            <button
+              aria-pressed={auto.on}
+              disabled={!auto.on && (!!draw.limited || draw.saving)}
+              onClick={() => (auto.on ? auto.leave() : auto.start())}
+            >
+              Auto
+            </button>
+            {remaining !== undefined && <span>{remaining} left</span>}
+            {auto.busy && (
+              <span role="status" aria-label="Drawing">
+                <Spinner />
+              </span>
+            )}
+          </div>
+        )}
+        {auto.reason && !problem && <span role="status">{auto.reason}</span>}
         <History
           jobs={draw.history}
           current={id}
           disabled={!!progress || draw.saving}
-          open={(job) => draw.open(job)}
+          open={(job) => {
+            auto.leave();
+            draw.open(job);
+          }}
         />
       </section>
     </>
