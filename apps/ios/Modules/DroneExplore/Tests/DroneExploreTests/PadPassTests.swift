@@ -63,3 +63,26 @@ import Testing
   #expect(map.sampleLower(from: p, box: box, now: 2) == nil)
   #expect(map.landingShaft(at: p, halfExtents: box) != .clear(surfaceHeight: 0, seenAt: 1.9))
 }
+
+@Test func stalledReturnDoesNotHoldAboveAnUnverifiedShaftForever() async throws {
+  try await stall(DroneExplorer())
+}
+
+private func stall(_ explorer: isolated DroneExplorer) throws {
+  let world = SimulatedWorld()
+  try explorer.begin(
+    scan: world.spinScan(rgb: false, extended: true), space: world.space,
+    profile: SimulatedWorld.profile, resume: nil)
+  let body = SimulatedWorld.pose(at: Point(0.35, 1.232, 0), yaw: 0)
+  for i in 0...11 {
+    let t = Double(i)
+    let pose = PoseEstimate(time: t, state: .locked, body: body, error: 0.02, confidence: 0.9)
+    let telemetry = Telemetry(receivedAt: t, flight: .flying, motorsOn: true, batteryPercent: 24)
+    let wish = explorer.wish(pose: pose, telemetry: telemetry, now: t)
+    if i == 0 { #expect(wish.phase == .goHome) }
+    if i == 11 {
+      #expect(wish.phase == .land)
+      #expect(explorer.awaitingGuardLanding)
+    }
+  }
+}

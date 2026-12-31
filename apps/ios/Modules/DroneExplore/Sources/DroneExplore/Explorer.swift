@@ -17,6 +17,9 @@ private struct Closed: FreeSpace {
 /// A new station commits the battery to a round trip over the checked
 /// detour, including turns and gimbal sweeps. The reserve is separate.
 struct FlightBudget {
+  // The guard needs time for the inspection and the descent itself.
+  static let touchdown = 14.0 + 6
+
   static func travel(from start: Point, path: [Point]) -> Double {
     var last = start
     var seconds = 0.0
@@ -202,7 +205,7 @@ public actor DroneExplorer: DroneExploring {
     interval = 0.1
     rejectedAt = nil
     budget = nil
-    returnSeconds = 12
+    returnSeconds = FlightBudget.touchdown
     routeHome = [home]
     exhaustion = .infinity
     lastOrder = nil
@@ -554,7 +557,8 @@ public actor DroneExplorer: DroneExploring {
         // the route home. The landing proof is still independent.
         if pass != nil { pass?.returning = true } else { headHome() }
         regroup = false
-        path = []
+        // Retain progress on a return leg. Re-inserting the first
+        // waypoint on every failed start would reset the stall clock.
       }
     } else {
       drift = DriftControl()
@@ -694,7 +698,7 @@ public actor DroneExplorer: DroneExploring {
       {
         positioning = true
         routeHome = [home]
-        returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12
+        returnSeconds = FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown
         sinceProgress = now
         return request
       }
@@ -729,21 +733,23 @@ public actor DroneExplorer: DroneExploring {
       zip(routeHome, routeHome.dropFirst()).allSatisfy({ map.clear($0, $1, box) })
     {
       returnSeconds =
-        FlightBudget.travel(from: p, path: routeHome) + 12 + abs(
+        FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown + abs(
           (routeHome.last ?? home).y - home.y) / 0.18
     } else if let above = map.padApproach(from: p, home: home, box: box) {
       routeHome = [above]
-      returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12 + abs(p.y - home.y) / 0.18
+      returnSeconds =
+        FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown + abs(p.y - home.y)
+        / 0.18
     } else if map.clear(p, home, box) {
       routeHome = [home]
-      returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12
+      returnSeconds = FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown
     } else {
       routeHome =
         (p - home).length < 5
         ? Routes(map: map, box: box, from: p, home: home).path(to: home) : []
       if routeHome.isEmpty { routeHome = map.fineReturn(from: p, to: home, box: box) }
       if routeHome.isEmpty { return .init(phase: .hover, gimbalPitch: -1.48) }
-      returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12
+      returnSeconds = FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown
     }
     // Reserve half the usable confidence interval (0.5...1) for
     // re-localization and the checked return. Never translate on weak lock.
@@ -814,8 +820,14 @@ public actor DroneExplorer: DroneExploring {
     }
     if now - sinceProgress > 10 {
       if returning {
-        if case .clear = map.landingShaft(at: p, halfExtents: box) { return land() }
-        return .init(phase: .hover, gimbalPitch: profile.gimbalRange.lowerBound)
+        // No four-centimetre progress in ten seconds. At the pad,
+        // acquire new stereo. Elsewhere ask for guarded diversion.
+        if (Point(home.x, p.y, home.z) - p).length < 0.10 {
+          inspectingPad = true
+          return inspectPad(map, pose: pose, body: body, profile: profile, telemetry: t, now: now)
+        }
+        awaitingGuardLanding = true
+        return land()
       }
       headHome()
       sinceProgress = now
