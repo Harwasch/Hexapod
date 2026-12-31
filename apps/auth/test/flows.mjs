@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
 import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -14,8 +15,21 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
   function ensure(x, msg) {
     if (!x) throw Object.assign(Error("assertion failed"), { safe: msg });
   }
+  async function delivered(address) {
+    for (let i = 0; i < 150 && !mail.has(address); i++) await sleep(20);
+    const message = mail.get(address);
+    mail.delete(address);
+    ensure(message, "mail missing");
+    return message;
+  }
+  async function byCode(email, c = client()) {
+    await c.ok("/email-otp/send-verification-otp", { email, type: "sign-in" });
+    await c.ok("/sign-in/email-otp", { email, otp: await delivered(email) });
+    return c;
+  }
   async function test(name, f) {
     try {
+      await db.query("DELETE FROM auth.budget");
       await f();
       console.info("PASS", name);
       pass++;
@@ -62,6 +76,8 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
       let loc = new URL(r.headers.get("location") || "/", origin);
       return {
         data,
+        text,
+        cookies: r.headers.getSetCookie(),
         status: r.status,
         loc,
         jwt: r.headers.get("set-auth-jwt"),
@@ -105,7 +121,7 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
   });
   await test("email OTP and replay refusal", async () => {
     await codeUser.ok("/email-otp/send-verification-otp", { email: otpEmail, type: "sign-in" });
-    const otp = mail.get(otpEmail);
+    const otp = await delivered(otpEmail);
     ensure(otp, "mail missing");
     await codeUser.ok("/sign-in/email-otp", { email: otpEmail, otp });
     ensure(await codeUser.session(), "no session");
@@ -113,19 +129,25 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
       r = await c.hit("/sign-in/email-otp", { email: otpEmail, otp });
     ensure(r.status >= 400 && r.status < 500 && !(await c.session()), r.why);
   });
-  async function link(c, org = randomUUID()) {
+  async function link(c, org) {
     const user = (await c.ok("/get-session")).user;
     const principal = createHash("sha256")
         .update(origin + "\0" + user.id)
         .digest("hex"),
-      person = randomUUID();
+      person = randomUUID(),
+      home = randomUUID();
+    await db.query("INSERT INTO public.accounts(id,created_at,principal_id) VALUES($1,now(),$2)", [
+      home,
+      principal,
+    ]);
+    org ??= home;
     await db.query(
       "INSERT INTO public.accounts(id,created_at) VALUES($1,now()) ON CONFLICT DO NOTHING",
       [org],
     );
     await db.query(
-      "INSERT INTO public.people(id,principal_id,email,created_at,age_confirmed_at) VALUES($1,$2,$3,now(),now())",
-      [person, principal, user.email],
+      "INSERT INTO public.people(id,principal_id,email,created_at,age_confirmed_at,legacy_account_id) VALUES($1,$2,$3,now(),now(),$4)",
+      [person, principal, user.email, home],
     );
     await db.query("INSERT INTO public.signin_links VALUES($1,$2,$3,true,false)", [
       principal,
@@ -135,8 +157,12 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
     await db.query("INSERT INTO public.memberships VALUES($1,$2,$3,now())", [
       org,
       person,
-      user.email === "directory@example.com" ? "viewer" : "owner",
+      ["directory", "first", "saml", "enroll"].includes(user.email.split("@")[0])
+        ? "viewer"
+        : "owner",
     ]);
+    if (org !== home)
+      await db.query("INSERT INTO public.memberships VALUES($1,$2,'owner',now())", [home, person]);
     c.scope["x-organization"] = org;
     c.scope["x-person"] = person;
     return org;
@@ -188,7 +214,7 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
       "unverified password",
     );
     await a.ok("/email-otp/send-verification-otp", { email, type: "email-verification" });
-    await a.ok("/email-otp/verify-email", { email, otp: mail.get(email) });
+    await a.ok("/email-otp/verify-email", { email, otp: await delivered(email) });
     await sign(a);
     await link(a);
     ensure((await sign(b)).user.email === email && (await b.session()), "password session");
@@ -218,7 +244,7 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
   await test("email code cannot skip second factor", async () => {
     const c = client();
     await c.ok("/email-otp/send-verification-otp", { email, type: "sign-in" });
-    await c.hit("/sign-in/email-otp", { email, otp: mail.get(email) });
+    await c.hit("/sign-in/email-otp", { email, otp: await delivered(email) });
     ensure(!(await c.session()) && (await c.ok("/challenge")).required, "missing second factor");
   });
   await test("backup login + reuse refusal", async () => {
@@ -253,7 +279,7 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
     let x = await client().hit(path, person, { "content-type": cred["content-type"] });
     ensure(x.status === 401, x.why);
   });
-  await test("SCIM create and deactivate + single-source session ended", async () => {
+  await test("SCIM create and deactivate + personal access retained", async () => {
     let c = client(),
       r = await c.hit(path, person, cred);
     ensure(r.status === 201 && r.data.active, r.why);
@@ -265,7 +291,7 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
     });
     await signed.ok("/sign-in/email-otp", {
       email: person.userName,
-      otp: mail.get(person.userName),
+      otp: await delivered(person.userName),
     });
     ensure(await signed.session(), "SCIM session missing");
     await link(signed, org);
@@ -277,25 +303,8 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
       "INSERT INTO scenes(id,name,created_at,version,phone_owned,keep_improving,owner_id) VALUES($1,'Shared',now(),0,false,false,$2)",
       [place, org],
     );
-    await db.query(
-      "UPDATE memberships SET role=CASE WHEN person_id=$1 THEN 'owner' ELSE 'viewer' END WHERE account_id=$2",
-      [who, org],
-    );
-    const deactivate = {
-      schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
-      Operations: [{ op: "replace", path: "active", value: false }],
-    };
-    const blocked = await c.hit(p, deactivate, cred, "PATCH");
-    ensure(
-      blocked.status >= 400 &&
-        (await c.ok(p, null, cred)).active === true &&
-        (await signed.session()),
-      "last owner",
-    );
-    await db.query(
-      "UPDATE memberships SET role=CASE WHEN person_id=$1 THEN 'viewer' ELSE 'owner' END WHERE account_id=$2",
-      [who, org],
-    );
+    const home = (await db.query("SELECT legacy_account_id FROM people WHERE id=$1", [who])).rows[0]
+      .legacy_account_id;
     await c.ok(
       p,
       {
@@ -306,8 +315,9 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
       "PATCH",
     );
     ensure((await c.ok(p, null, cred)).active === false, "active");
-    ensure(!(await signed.session()), "active session after SCIM removal");
-    await api(jwt, org, 401);
+    ensure(await signed.session(), "personal session lost");
+    await api(jwt, org, 404);
+    await api(jwt, home, 200);
     ensure(
       (await db.query("SELECT FROM scenes WHERE id=$1 AND owner_id=$2", [place, org])).rowCount ===
         1,
@@ -320,9 +330,9 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
     });
     await inactive.hit("/sign-in/email-otp", {
       email: person.userName,
-      otp: mail.get(person.userName),
+      otp: await delivered(person.userName),
     });
-    ensure(!(await inactive.session()), "inactive directory");
+    ensure(await inactive.session(), "personal sign-in unavailable");
     ensure(
       !(
         await db.query("select from memberships where account_id=$1 and person_id=$2", [
@@ -357,7 +367,12 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
       const c = client(),
         url = await start(c, "oidc"),
         r = await fetch(url, { redirect: "manual" });
-      await c.hit(r.headers.get("location").slice(base.length));
+      const callback = await c.hit(r.headers.get("location").slice(base.length));
+      if ((await c.ok("/challenge")).required)
+        ensure(
+          callback.status === 303 && callback.loc.pathname === "/scene.html",
+          "second step redirect",
+        );
       return c;
     }
     const c = await login();
@@ -464,6 +479,286 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
       "winners",
     );
   });
+  await test("directory address scope on create, replace and patch", async () => {
+    const c = client();
+    const entry = { ...person, userName: "Team@EXAMPLE.COM", externalId: randomUUID() };
+    const created = await c.hit(path, entry, cred);
+    ensure(created.status === 201, created.why);
+    const url = path + "/" + created.data.id;
+    const addresses = ["sub.example.com", "example.com.invalid", "examplecom", "exаmple.com"];
+    for (const domain of addresses) {
+      const address = "team@" + domain;
+      const emails = [{ value: entry.userName, primary: true }, { value: address }];
+      for (const [target, method, body] of [
+        [path, "POST", { ...entry, externalId: randomUUID(), userName: address }],
+        [
+          path,
+          "POST",
+          { ...entry, userName: "second@example.com", externalId: randomUUID(), emails },
+        ],
+        [url, "PUT", { ...entry, emails }],
+        [url, "PATCH", { Operations: [{ op: "replace", path: "emails", value: emails }] }],
+      ]) {
+        const r = await c.hit(target, body, cred, method);
+        ensure([400, 403].includes(r.status), method + " domain " + r.status);
+      }
+    }
+    const updated = await c.hit(
+      url,
+      { ...entry, userName: "team@example.com", displayName: "Team" },
+      cred,
+      "PUT",
+    );
+    ensure(updated.status === 200, updated.why);
+  });
+  await test("directory profile cannot change a login or its personal authority", async () => {
+    const address = "fixed@example.com",
+      c = client(),
+      entry = { ...person, userName: address, externalId: randomUUID() };
+    const created = await c.ok(path, entry, cred);
+    const login = await byCode(address);
+    const home = await link(login);
+    const uid = (await login.ok("/get-session")).user.id;
+    for (const other of ["other@example.com", "other@sub.example.com"]) {
+      for (const [method, body] of [
+        ["PUT", { ...entry, userName: other, emails: [{ value: other }] }],
+        [
+          "PATCH",
+          {
+            schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            Operations: [{ op: "replace", path: "emails", value: [{ value: other }] }],
+          },
+        ],
+      ]) {
+        const r = await c.hit(path + "/" + created.id, body, cred, method);
+        ensure([400, 403, 409].includes(r.status), "immutable " + method + " " + r.status);
+        ensure((await login.ok("/get-session")).user.email === address, "address changed");
+      }
+      const separate = await byCode(other);
+      ensure((await separate.ok("/get-session")).user.id !== uid, "distinct identities");
+      ensure((await link(separate)) !== home, "distinct homes");
+    }
+  });
+  await test("directory attaches only a verified current member and removes while frozen", async () => {
+    const c = client(),
+      address = "joined@example.com",
+      entry = { ...person, userName: address, externalId: randomUUID() };
+    const member = await byCode(address),
+      home = await link(member),
+      who = member.scope["x-person"];
+    ensure((await c.hit(path, entry, cred)).status === 409, "nonmember attached");
+    await db.query("INSERT INTO memberships VALUES($1,$2,'viewer',now())", [org, who]);
+    const created = await c.hit(path, entry, cred);
+    ensure(created.status === 201, created.why);
+    try {
+      await db.query("UPDATE accounts SET suspended_at=now(),plan='lapsed' WHERE id=$1", [org]);
+      ensure(
+        (await c.hit(path, { ...entry, externalId: randomUUID() }, cred)).status === 403,
+        "lapsed creates",
+      );
+      const r = await c.hit(path + "/" + created.data.id, null, cred, "DELETE");
+      ensure(r.status === 204, r.why);
+      ensure(
+        !(
+          await db.query("SELECT FROM memberships WHERE account_id=$1 AND person_id=$2", [org, who])
+        ).rowCount,
+        "membership",
+      );
+      ensure(
+        (
+          await db.query("SELECT FROM memberships WHERE account_id=$1 AND person_id=$2", [
+            home,
+            who,
+          ])
+        ).rowCount === 1 && (await member.session()),
+        "personal access",
+      );
+    } finally {
+      await db.query("UPDATE accounts SET suspended_at=NULL,plan='default' WHERE id=$1", [org]);
+    }
+  });
+  await test("directory first company login has a single identity", async () => {
+    const address = "first@example.com",
+      c = client();
+    const entry = await c.ok(
+      path,
+      { ...person, userName: address, externalId: randomUUID() },
+      cred,
+    );
+    const uid = (await db.query('select id from auth."user" where email=$1', [address])).rows[0].id;
+    const url = await start(c, "saml");
+    const callback = await c.hit(acs, samlResponse(url, "first", base + acs));
+    ensure(
+      callback.loc.pathname === "/success" && (await c.ok("/get-session")).user.id === uid,
+      callback.why,
+    );
+    await link(c, org);
+    const jwt = (await c.hit("/get-session")).jwt;
+    await db.query("UPDATE accounts SET plan='lapsed' WHERE id=$1", [org]);
+    try {
+      const r = await client().hit(
+        path + "/" + entry.id,
+        {
+          schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+          Operations: [{ op: "replace", path: "active", value: false }],
+        },
+        cred,
+        "PATCH",
+      );
+      ensure(r.status === 200, r.why);
+      ensure(!(await c.session()), "company session");
+      await api(jwt, org, 401);
+    } finally {
+      await db.query("UPDATE accounts SET plan='default' WHERE id=$1", [org]);
+    }
+  });
+  await test("SAML completion requires the initiating browser", async () => {
+    const { c, form } = await fixture("valid");
+    await reject(client(), form);
+    const other = await fixture("valid");
+    await reject(other.c, form);
+    ensure((await c.hit(acs, form)).loc.pathname === "/success", "original browser");
+  });
+  await test("require two step still allows enrolment only", async () => {
+    const c = await byCode("enroll@example.com");
+    await link(c, org);
+    try {
+      await db.query("UPDATE signin_policy SET require_two=true WHERE account_id=$1", [org]);
+      ensure((await c.ok("/security")).missing === "two_step_required", "missing step");
+      ensure(
+        (await c.hit("/security", { type: "removePasskey", id: "missing" })).data?.code ===
+          "two_step_required",
+        "restricted",
+      );
+      const challenge = await c.ok("/security/two-step/enroll", {});
+      ensure(challenge.secret, "enrolment");
+    } finally {
+      await db.query("UPDATE signin_policy SET require_two=false WHERE account_id=$1", [org]);
+      await db.query("DELETE FROM memberships WHERE account_id=$1 AND person_id=$2", [
+        org,
+        c.scope["x-person"],
+      ]);
+    }
+  });
+  await test("Google and company proof require explicit fresh linking", async () => {
+    for (const provider of ["google", "saml"]) {
+      const c = await byCode(provider + "@example.com");
+      await link(c, provider === "saml" ? org : undefined);
+      const uid = (await c.ok("/get-session")).user.id;
+      const action = (type) => c.hit("/security", { type, provider });
+      try {
+        const unlinked = await action("unlink");
+        ensure(unlinked.status === 204, unlinked.why);
+        async function finish(browser, url) {
+          if (provider === "saml") return browser.hit(acs, samlResponse(url, "valid", base + acs));
+          const params = new URLSearchParams({
+            state: url.searchParams.get("state"),
+            code: randomUUID(),
+          });
+          return browser.hit("/callback/google?" + params);
+        }
+        const another = client();
+        const url =
+          provider === "saml"
+            ? await start(another, provider)
+            : new URL(
+                (
+                  await another.ok("/sign-in/social", {
+                    provider,
+                    callbackURL: origin + "/success",
+                  })
+                ).url,
+              );
+        const collision = await finish(another, url);
+        ensure(
+          !(await another.session()) && collision.loc.searchParams.get("connect") === provider,
+          collision.why,
+        );
+        if (provider === "saml") {
+          await db.query("UPDATE signin_policy SET require_company=true WHERE account_id=$1", [
+            org,
+          ]);
+          ensure((await c.ok("/security")).missing === "company_login_required", "missing link");
+          ensure((await c.hit("/security/two-step/enroll", {})).status === 403, "only link");
+        }
+        const attempt = await action("link");
+        ensure(attempt.status === 200, attempt.why);
+        const callback = await finish(c, new URL(attempt.data.url));
+        ensure(callback.loc.pathname === "/scene.html", callback.why);
+        ensure(
+          (
+            await db.query('SELECT FROM auth.account WHERE "userId"=$1 AND "providerId"=$2', [
+              uid,
+              provider,
+            ])
+          ).rowCount === 1,
+          "linked identity",
+        );
+        if (provider === "google") {
+          await db.query(
+            "UPDATE signin_sessions SET login_at=now()-interval '6 minutes' WHERE subject=$1",
+            [uid],
+          );
+          for (const verb of ["link", "unlink"])
+            ensure((await action(verb)).status === 401, "stale " + verb);
+        }
+      } finally {
+        await db.query("UPDATE signin_policy SET require_company=false WHERE account_id=$1", [org]);
+        await db.query("DELETE FROM memberships WHERE account_id=$1 AND person_id=$2", [
+          org,
+          c.scope["x-person"],
+        ]);
+      }
+    }
+  });
+  await test("mail and wrong code budgets survive minute and hour rollover", async () => {
+    const c = client();
+    for (const [route, body, hour, day] of [
+      ["/email-otp/send-verification-otp", { email, type: "sign-in" }, 6, 20],
+      ["/sign-in/email-otp", { email, otp: "invalid" }, 10, 30],
+    ]) {
+      await db.query("DELETE FROM auth.budget");
+      for (let n = 0; n < day; n++) {
+        const res = await c.hit(route, body);
+        ensure(res.status !== 429 && res.status < 500, "early budget " + n);
+        await db.query("UPDATE auth.budget SET starts=starts-interval '1 minute'");
+        if (n + 1 === hour) {
+          ensure((await c.hit(route, body)).status === 429, "hourly limit");
+          ensure((await sign(client())).twoFactorRedirect, "password blocked");
+        }
+        if ((n + 1) % hour === 0 && n + 1 < day)
+          await db.query("UPDATE auth.budget SET starts=starts-interval '1 hour'");
+      }
+      await db.query("UPDATE auth.budget SET starts=starts-interval '1 hour'");
+      ensure((await c.hit(route, body)).status === 429, "daily limit");
+      await db.query("UPDATE auth.budget SET starts=starts-interval '1 day'");
+      ensure((await c.hit(route, body)).status !== 429, "expiry");
+    }
+    await db.query("DELETE FROM auth.budget");
+  });
+  await test("reset and verification reply independently of mail delivery", async () => {
+    for (const route of ["/email-otp/request-password-reset", "/email-otp/send-verification-otp"]) {
+      const unknown = { email: "absent@example.com", type: "email-verification" };
+      const baseline = await client().hit(route, unknown);
+      let release;
+      mail.hold = new Promise((resolve) => {
+        release = resolve;
+      });
+      mail.delete(email);
+      try {
+        const reply = await client().hit(route, { ...unknown, email });
+        ensure(
+          reply.status === baseline.status && reply.text === baseline.text,
+          "identical replies",
+        );
+        if (route.includes("reset")) await delivered(email);
+      } finally {
+        release();
+        delete mail.hold;
+      }
+    }
+  });
+
   await test("Chromium CDP passkey registration + login", async () => {
     const browser = await chromium.launch({ args: ["--disable-background-networking"] });
     try {
@@ -538,25 +833,46 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
     }
   });
   await test("email change both inboxes", async () => {
+    const other = await byCode(otpEmail);
     let next = "new@example.com",
       get = async () => (await codeUser.ok("/get-session")).user;
     mail.clear();
     await codeUser.ok("/security", { type: "email", email: next });
-    ensure(mail.has(otpEmail) && !mail.has(next) && (await get()).email === otpEmail, "first mail");
-    const first = mail.get(otpEmail).slice(base.length);
-    await codeUser.hit(first);
-    ensure((await codeUser.hit(first)).status === 401, "reused confirmation");
-    ensure(mail.has(next) && (await get()).email === otpEmail, "second mail");
-    await codeUser.hit(mail.get(next).slice(base.length));
+    const lifetime = (
+      await db.query(
+        "SELECT extract(epoch FROM expires_at-now()) AS seconds FROM auth.email_change ORDER BY expires_at DESC LIMIT 1",
+      )
+    ).rows[0].seconds;
+    ensure(lifetime > 0 && lifetime <= 300, "confirmation lifetime");
+    const first = (await delivered(otpEmail)).slice(base.length);
+    ensure(!mail.has(next) && (await get()).email === otpEmail, "first mail");
+    const preview = await client().hit(first);
+    ensure(
+      preview.status === 200 && /method="post"/i.test(preview.text) && !mail.has(next),
+      "confirmation page",
+    );
+    ensure((await codeUser.hit(first, new URLSearchParams())).status < 400, "first confirmation");
+    ensure(
+      (await codeUser.hit(first, new URLSearchParams())).status === 401,
+      "reused confirmation",
+    );
+    const second = (await delivered(next)).slice(base.length);
+    await client().hit(second);
+    ensure((await get()).email === otpEmail && (await other.session()), "second mail");
+    await codeUser.hit(second, new URLSearchParams());
+    ensure(!(await other.session()), "other session retained");
     ensure((await get()).email === next && (await get()).emailVerified, "address change");
   });
   await test("an expired change cannot be completed by mail", async () => {
     const current = "new@example.com",
       dest = "expired@example.com";
     await codeUser.ok("/security", { type: "email", email: dest });
-    const first = mail.get(current).slice(base.length);
+    const first = (await delivered(current)).slice(base.length);
     await db.query("UPDATE auth.email_change SET expires_at=now()-interval '1 minute'");
-    ensure((await codeUser.hit(first)).status === 401 && !mail.has(dest), "expired confirmation");
+    ensure(
+      (await codeUser.hit(first, new URLSearchParams())).status === 401 && !mail.has(dest),
+      "expired confirmation",
+    );
   });
   await test("Owner recovery policy and last passkey", async () => {
     let info = await codeUser.ok("/security");
@@ -567,7 +883,16 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
       "last key",
     );
     await codeUser.ok("/security", { type: "requireCompany", enabled: true });
-    ensure((await codeUser.hit("/security")).status === 403, "policy not enforced");
+    ensure(info.policy.unlinkedMembers === 1, "unlinked count");
+    ensure(
+      (await codeUser.hit("/security")).data?.missing === "company_login_required",
+      "policy not reported",
+    );
+    ensure(
+      (await codeUser.hit("/security", { type: "email", email: "denied@example.com" })).status ===
+        403,
+      "policy not enforced",
+    );
   });
   await test("stale login cannot change account, even with a refreshed JWT", async () => {
     const { user } = await a.ok("/get-session");
@@ -625,6 +950,26 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
     for (let i = 0; i < 19; i++) ensure((await attempt()).status === 400, "rate setup");
     const attempts = await Promise.all([attempt(), attempt()]);
     ensure(attempts.filter((r) => r.status === 429).length === 1, "rate race");
+  });
+  await test("erasure clears the address from every text column", async () => {
+    const address = "purge@example.com",
+      c = await byCode(address);
+    await link(c);
+    await c.ok("/email-otp/send-verification-otp", { email: address, type: "sign-in" });
+    await delivered(address);
+    const who = c.scope["x-person"];
+    await db.query("UPDATE people SET deleted_at=now()-interval '8 days' WHERE id=$1", [who]);
+    await db.query("SELECT auth.erase_user($1)", [who]);
+    const columns = await db.query(
+      "SELECT format('%I.%I',table_schema,table_name) AS relation,quote_ident(column_name) AS field FROM information_schema.columns WHERE table_schema='auth' AND data_type IN ('text','character varying','json','jsonb')",
+    );
+    for (const { relation, field } of columns.rows) {
+      const left = await db.query(
+        "SELECT FROM " + relation + " WHERE strpos(lower(" + field + "::text),$1)>0",
+        [address],
+      );
+      ensure(!left.rowCount, "retained in " + relation + "." + field);
+    }
   });
   await test("IP budget covers different addresses in parallel", async () => {
     await db.query("DELETE FROM auth.budget");

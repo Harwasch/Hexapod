@@ -194,3 +194,23 @@ test("the importer must be switched on explicitly before accessing its input", a
   );
   assert.equal(reads, 1);
 });
+test("an earlier issuer link survives import and rollback", async () => {
+  const db = fixture({ aliases: [links[0]], history: [] });
+  await move(db, data, "apply");
+  assert.equal(
+    db.statements.filter(([q]) => q.startsWith("INSERT INTO public.signin_links")).length,
+    1,
+  );
+  assert.deepEqual(db.statements.find(([q]) => q.startsWith("INSERT INTO auth.imported"))[1], [
+    user.id,
+    snapshot,
+    true,
+  ]);
+  const back = fixture({ history: [{ snapshot, old_link: true }] });
+  await move(back, data, "rollback");
+  const [sql, args] = back.statements.find(([q]) =>
+    q.startsWith("DELETE FROM public.signin_links"),
+  );
+  assert.match(sql, /principal_id=\$2 AND NOT \$3/);
+  assert.deepEqual(args, [b, a, true]);
+});

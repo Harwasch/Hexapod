@@ -109,6 +109,7 @@ export async function database(url) {
     0,
   );
   await app.end();
+  await admin.query("DELETE FROM public.people WHERE id=$1", [person]);
   console.info("PASS delayed erasure and tombstones");
   return { admin, connectionString: role("signin_runtime") };
 }

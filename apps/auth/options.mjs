@@ -1,3 +1,4 @@
+import { directoryIdentity } from "./directory.mjs";
 import { emailOTP, twoFactor, jwt, haveIBeenPwned } from "better-auth/plugins";
 import { passkey } from "@better-auth/passkey";
 import { sso } from "@better-auth/sso";
@@ -79,6 +80,8 @@ export function options(env, database, send, providers, path, previous) {
             parts[1] !== p.domain.toLowerCase()
           )
             return { action: "reject", code: "UNVERIFIED_DOMAIN" };
+          if (previous.resolve)
+            return previous.resolve(providerId, providerUser.email.toLowerCase());
           return { action: "continue" };
         },
         saml: {
@@ -95,6 +98,7 @@ export function options(env, database, send, providers, path, previous) {
     const directories = JSON.parse(env.AUTH_DIRECTORY ?? "[]");
     plugins.push(
       scim({
+        identity: { resolveUser: (input) => directoryIdentity(database, input) },
         connections: directories.map(({ id, token }) => ({
           id,
           credentials: [
@@ -128,7 +132,24 @@ export function options(env, database, send, providers, path, previous) {
       },
     },
     databaseHooks: {
+      user: {
+        update: {
+          before: async (data) => {
+            if (previous.confirming && data.email) {
+              await database.query(
+                `DELETE FROM "session" other USING "session" current_session_row,"user" u
+            WHERE current_session_row.id=$1 AND current_session_row."userId"=u.id
+              AND other."userId"=u.id AND other.id<>$1 AND lower(u.email)<>lower($2)`,
+                [previous.confirming, data.email],
+              );
+            }
+            return { data };
+          },
+        },
+      },
       session: {
+        // The directory trigger already ends this company's sessions atomically.
+        ...(path.startsWith("/scim/") ? { delete: { before: async () => false } } : {}),
         create: {
           before: async (session) => {
             const prior = previous.current;
@@ -139,6 +160,7 @@ export function options(env, database, send, providers, path, previous) {
               if (path === "/two-factor/verify-totp") method = "totp";
               if (path === "/two-factor/verify-backup-code") method = "backup";
               if (path === "/passkey/verify-authentication") method = "passkey";
+              if (path.startsWith("/callback/")) method = "social:" + path.split("/").pop();
               if (path.startsWith("/sso/")) method = "sso:" + path.split("/").pop();
               if (previous.challenge && (method === "totp" || method === "backup")) {
                 const {
@@ -163,7 +185,10 @@ export function options(env, database, send, providers, path, previous) {
     },
     emailVerification: { sendOnSignUp: false, sendVerificationEmail: mail("verify") },
     user: { changeEmail: { enabled: true, sendChangeEmailConfirmation: mail("confirm") } },
-    account: { accountLinking: { enabled: false }, encryptOAuthTokens: true },
+    account: {
+      accountLinking: { enabled: previous.google === true, disableImplicitLinking: true },
+      encryptOAuthTokens: true,
+    },
     socialProviders,
     plugins,
   };

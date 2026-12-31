@@ -88,6 +88,22 @@ def upgrade() -> None:
     REVOKE ALL ON FUNCTION signin_directory(text) FROM PUBLIC
     """)
     op.execute("""
+    CREATE FUNCTION signin_directory_scope(connection text,uid text) RETURNS jsonb
+    LANGUAGE sql SECURITY DEFINER STABLE SET search_path=pg_catalog AS $$
+      SELECT jsonb_build_object('domain',policy.verified_domain,'provider',policy.provider,
+        'member',EXISTS(SELECT FROM public.signin_links l JOIN public.people p ON l.person_id=p.id
+           JOIN public.memberships m ON m.person_id=p.id WHERE m.account_id=policy.account_id
+             AND l.hosted AND l.subject=uid AND NOT l.revoked AND p.deleted_at IS NULL))
+      FROM public.signin_policy policy WHERE directory=connection
+    $$;
+    REVOKE ALL ON FUNCTION signin_directory_scope(text,text) FROM PUBLIC;
+    CREATE FUNCTION signin_members(org uuid) RETURNS SETOF text
+    LANGUAGE sql SECURITY DEFINER STABLE SET search_path=pg_catalog AS $$
+      SELECT l.subject FROM public.memberships m LEFT JOIN public.signin_links l
+        ON l.person_id=m.person_id AND l.hosted AND NOT l.revoked
+        WHERE m.account_id=org
+    $$;
+    REVOKE ALL ON FUNCTION signin_members(uuid) FROM PUBLIC;
     CREATE FUNCTION signin_remove(connection text, uid text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
     DECLARE org uuid; person uuid; address text; principal text;
@@ -138,7 +154,13 @@ def upgrade() -> None:
         WHERE s.sid=session_id AND s.expires_at>now() AND NOT l.revoked AND p.deleted_at IS NULL
           AND a.deleted_at IS NULL AND a.id=org AND p.age_confirmed_at IS NOT NULL;
       IF person IS NULL THEN RETURN NULL; END IF;
-      IF NOT public.signin_allowed(org,member_role,login_method,address) THEN RETURN '{"denied": true}'; END IF;
+      SELECT * INTO policy FROM public.signin_policy WHERE account_id=org;
+      IF NOT public.signin_allowed(org,member_role,login_method,address) THEN
+        IF change IS NOT NULL THEN RETURN '{"denied": true}'; END IF;
+        RETURN jsonb_build_object('person',person,'org',org,'owner',false,'suspended',frozen,
+          'provider',CASE WHEN policy.entitled_plan=current_plan THEN policy.provider END,
+          'missing',public.signin_requirement(org,member_role,login_method,address));
+      END IF;
       IF change='lock' THEN change:=NULL; END IF;
       IF change IS NOT NULL THEN
         IF frozen OR member_role<>'owner' OR change NOT IN ('requireTwoStep','requireCompany')
@@ -156,6 +178,7 @@ def upgrade() -> None:
       SELECT * INTO policy FROM public.signin_policy WHERE account_id=org;
       RETURN jsonb_strip_nulls(jsonb_build_object(
         'person',person,'org',org,'suspended',frozen,'owner',member_role='owner',
+        'provider',CASE WHEN policy.entitled_plan=current_plan THEN policy.provider END,
         'policy',CASE WHEN member_role='owner' THEN jsonb_build_object(
           'requireTwoStep',coalesce(policy.require_two,false),
           'requireCompany',coalesce(policy.require_company,false),
@@ -194,6 +217,8 @@ def downgrade() -> None:
         "signin_subject",
         "signin_owners",
         "signin_context",
+        "signin_members",
+        "signin_directory_scope",
         "signin_remove",
         "signin_provider",
         "signin_directory",

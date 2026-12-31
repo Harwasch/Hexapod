@@ -28,8 +28,10 @@ export function fixture(config) {
     }
     throw Error("No outbound requests in tests");
   };
-  return (request) =>
+  return (request, ip, defer) =>
     dispatch(request, config, {
+      ip,
+      defer,
       send: async (message) => {
         const r = await network(idp + "/mail", {
           method: "POST",

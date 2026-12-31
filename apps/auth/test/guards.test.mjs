@@ -156,7 +156,7 @@ test("provider and challenge restrictions run before the library", async (t) => 
     ["scim/v2/Users", null, {}, 401],
     ["scim/v2/Users", null, { authorization: "Bearer " + key }, 403],
     ["verify-email", null, {}, 400],
-    ["verify-email?token=fixture", null, {}, 401],
+    ["verify-email?token=fixture", {}, {}, 401],
     ["verify-email?token=a&token=b", null, {}, 400],
   ])
     assert.equal((await request(route, body, headers)).status, status, route);
@@ -454,7 +454,7 @@ test("the library sees only the cookies and inputs for its operation", async () 
       { status: 401 },
     );
   await assert.rejects(run("/get-session", null, Response.json({ session: {} })), { status: 401 });
-  await assert.rejects(run("/verify-email", null, null, "?token=sample"), {
+  await assert.rejects(run("/verify-email", {}, null, "?token=sample"), {
     status: 401,
     code: "FRESH_SIGN_IN",
   });
@@ -620,4 +620,92 @@ test("organization headers must be canonical UUIDs", async () => {
       { status: 404 },
     );
   }
+});
+
+test("independent provider switches and exact method and resource allowlists", async () => {
+  const cfg = { AUTH_SELF_HOSTED: "true", AUTH_ORIGIN: site };
+  const run = (path, method, extra) =>
+    dispatch(new Request(site + "/auth/" + path, { method }), { ...cfg, ...extra });
+  for (const [path, method] of [
+    ["sign-in/sso", "POST"],
+    ["sso/saml2/sp/acs/work", "POST"],
+    ["sso/callback/work", "GET"],
+    ["scim/v2/Users", "GET"],
+    ["scim/v2/Users/user", "PATCH"],
+  ])
+    assert.equal((await run(path, method)).status, 404);
+  for (const [path, method] of [
+    ["callback/google", "POST"],
+    ["scim/v2/Groups", "GET"],
+    ["scim/v2/Users/id/more", "GET"],
+    ["scim/v2/Users", "DELETE"],
+    ["scim/v2/Users/id", "POST"],
+  ])
+    assert.equal((await run(path, method, { SSO: "true", SCIM: "true" })).status, 404);
+});
+test("a routed IPv6 prefix has a single minute allowance", async () => {
+  const groups = [];
+  const db = {
+    query: async (_, args) => {
+      groups.push(args[0]);
+      return { rowCount: 1 };
+    },
+  };
+  for (const ip of ["2001:db8::1", "2001:0db8:0:0:1::3", "2001:db8:0:1::1"]) await limits(db, ip);
+  assert.equal(groups[0], groups[1]);
+  assert.notEqual(groups[0], groups[2]);
+});
+test("only local fixtures trust the mock issuer and signup sends no link", () => {
+  for (const origin of [site, "http://localhost:5000"]) {
+    const issuer = "https://identity.example.com";
+    const config = options(
+      { AUTH_ORIGIN: origin, SSO: "true" },
+      {},
+      null,
+      [{ oidcConfig: { issuer } }],
+      "/sign-up/email",
+      {},
+    );
+    assert.equal(config.trustedOrigins.includes(issuer), origin.includes("localhost"));
+    assert.equal(config.emailVerification.sendOnSignUp, false);
+  }
+});
+test("Node defaults to loopback and limits by its socket peer", async (t) => {
+  const { start } = await import("../node.mjs");
+  const { once } = await import("node:events");
+  process.env.PORT = "0";
+  t.after(() => {
+    delete process.env.PORT;
+  });
+  let peer;
+  const server = start({ AUTH_ORIGIN: site }, async (_, ip) => {
+    peer = ip;
+    return new Response("ok");
+  });
+  try {
+    await once(server, "listening");
+    const { address, port } = server.address();
+    assert.equal(address, "127.0.0.1");
+    await fetch("http://127.0.0.1:" + port, { headers: { "cf-connecting-ip": "192.0.2.1" } });
+    assert.equal(peer, "127.0.0.1");
+  } finally {
+    server.close();
+  }
+});
+test("directory credentials have only user read and write scopes", () => {
+  const config = options(
+    {
+      AUTH_ORIGIN: site,
+      SCIM: "true",
+      AUTH_DIRECTORY: JSON.stringify([{ id: "company", token: crypto.randomUUID() }]),
+    },
+    {},
+    null,
+    [],
+    "/scim/v2/Users",
+    {},
+  );
+  const [{ credentials }] = config.plugins.find((p) => p.id === "scim").options.connections;
+  assert.equal(credentials.length, 1);
+  assert.deepEqual(credentials[0].scopes, ["scim.users.read", "scim.users.write"]);
 });

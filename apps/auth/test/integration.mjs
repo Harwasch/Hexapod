@@ -78,7 +78,7 @@ writeFileSync(
     entry +
     ";" +
     setup +
-    "export function onRequest({request}){return serve(request)}",
+    "export function onRequest({request,waitUntil}){return serve(request,null,task=>waitUntil(new Promise(resolve=>setTimeout(resolve,0)).then(task)))}",
   { mode: 0o600 },
 );
 writeFileSync(
