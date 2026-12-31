@@ -1,11 +1,12 @@
 """Organization lifecycle and request budgets exercised against the real API."""
 
+from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 
 from app.models.account import (
@@ -15,11 +16,13 @@ from app.models.account import (
     AuditEvent,
     Membership,
     OrganizationInvite,
+    Person,
     PlaceKey,
     PlaceShare,
 )
-from app.models.scene import Scene
-from app.services import place_keys
+from app.models.base import utcnow
+from app.models.scene import Scene, SceneScan
+from app.services import full_delete, place_keys, place_retention
 from tests.test_organizations import Headers, V, accept, issue, login, profile, team
 from tests.test_organizations import api as api
 from tests.test_organizations import sent as sent
@@ -150,6 +153,47 @@ def test_sync_preflight(api: TestClient, db: Session) -> None:
     assert organizations.sync(db, settings, write=True) == 0
     organizations.check_sync(db, settings)
     assert profile(api, h)["organization"]["id"] == str(home)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_final_erase(api: TestClient, db: Session, enabled: bool, sent: list[str]) -> None:
+    name = uuid4().hex
+    email = f"{name}@example.com"
+    a = login(api, name)
+    b = login(api, "other")
+    p = place(db, profile(api, b)["organization"]["id"])
+    user = db.get_one(Person, UUID(profile(api, a)["id"]))
+    user.name = name
+    user.photo_key = name + ".jpg"
+    principal = user.principal_id
+    home = user.last_account_id
+    assert home
+    db.commit()
+    issue(api, b, name)
+    assert api.post(
+        V + f"/places/{p.id}/shares", headers=b, json={"email": email, "role": "viewer"}
+    ).is_success
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    settings.organizations = enabled
+    assert api.delete(V + "/me", headers=a).is_success
+    db.expire_all()
+    full_delete.finish_accounts(db, utcnow() + timedelta(days=8))
+    db.commit()
+    # to_jsonb(row) searches every column, including JSON and array values.
+    for table in db.scalars(text("SELECT tablename FROM pg_tables WHERE schemaname='public'")):
+        ident = db.get_bind().dialect.identifier_preparer.quote(table)
+        assert not db.scalar(
+            text(
+                f"SELECT EXISTS(SELECT FROM public.{ident} AS t "
+                "WHERE strpos(lower(to_jsonb(t)::text),:name)>0 OR strpos(to_jsonb(t)::text,:principal)>0)"
+            ),
+            {"name": name, "principal": principal},
+        ), table
+    assert api.get(V + "/me", headers=a).status_code == 200
+    settings.organizations = True
+    assert not api.get(V + "/me", headers=a).json()["ageConfirmed"]
+    assert api.post(V + "/me/age", headers=a, json={"confirmed": True}).is_success
+    assert profile(api, a)["organization"]["id"] != str(home)
 
 
 @pytest.mark.parametrize("remove", [False, True])
@@ -334,6 +378,37 @@ def test_first_login_serialized(api: TestClient, engine: Engine) -> None:
         event.remove(engine, "after_cursor_execute", meet)
 
 
+def test_staff_and_final_actions(
+    api: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "organizations", True)
+    h = login(api, "a")
+    p = place(db, profile(api, h)["organization"]["id"])
+    org = p.owner_id
+    assert api.post(V + f"/places/{p.id}/support", headers=h, json={"reason": "Test"}).is_success
+    operator = bearer(api.app.state.settings.api_write_token)  # type: ignore[attr-defined]
+    assert api.get(V + f"/scenes/{p.id}", headers=operator).is_success
+    assert (
+        db.scalar(
+            select(AuditEvent.actor_kind).where(
+                AuditEvent.account_id == org, AuditEvent.action == "support.visit"
+            )
+        )
+        == "staff"
+    )
+    db.add(SceneScan(scene_id=p.id, stopped_at=utcnow(), deleted_at=utcnow() - timedelta(days=8)))
+    db.commit()
+    place_retention.purge(db, write=True)
+    db.commit()
+    assert "scan.purged" in actions(db, org)
+    assert api.delete(V + "/me", headers=h).is_success
+    place_retention.purge(db, utcnow() + timedelta(days=8), write=True)
+    db.commit()
+    assert {"account.purged", "place.purged"} <= actions(db, org)
+
+
 def test_plan_applies_to_budget(api: TestClient, db: Session) -> None:
     settings = api.app.state.settings  # type: ignore[attr-defined]
     settings.organization_plans = {"test": {"dailyBuilds": 0, "places": 0}}
@@ -424,6 +499,45 @@ def test_team_key_revocation_atomic(api: TestClient, db: Session, sent: list[str
         event.remove(AuditEvent, "before_insert", fail)
     assert profile(api, b)["organization"]["id"] == str(p.owner_id)
     assert api.get(V + f"/scenes/{p.id}", headers=bearer(key["key"])).is_success
+
+
+def test_audit_lifecycle(api: TestClient, db: Session, sent: list[str]) -> None:
+    subject = uuid4().hex
+    a = login(api, "a", subject=subject)
+    home = UUID(profile(api, a)["organization"]["id"])
+    renamed = signed("renamed", subject)
+    assert api.patch(V + "/people/me", headers=renamed, json={"name": "Test"}).is_success
+    assert {"person.created", "person.age", "person.updated", "person.email"} <= actions(db, home)
+    t = team(api, renamed)
+    p = place(db, t["X-Organization"])
+    assert api.patch(V + "/organization", headers=t, json={"name": "Second"}).is_success
+    scan = SceneScan(scene_id=p.id, stopped_at=utcnow())
+    db.add(scan)
+    db.commit()
+    path = V + f"/places/{p.id}"
+    b = login(api, "b")
+    grant = api.post(
+        path + "/shares", headers=t, json={"role": "viewer", "email": "b@example.com"}
+    ).json()
+    assert api.get(V + f"/scenes/{p.id}", headers=b).is_success
+    assert api.delete(path + "/shares/" + grant["id"], headers=t).is_success
+    for target in (path + f"/scans/{scan.id}", path):
+        assert api.delete(target, headers=t).is_success
+        assert api.post(target + "/restore", headers=t).is_success
+    assert api.get(V + "/activity.csv", headers=t).is_success
+    assert {
+        "organization.created",
+        "membership.joined",
+        "organization.updated",
+        "share.granted",
+        "share.claimed",
+        "share.revoked",
+        "scan.deleted",
+        "scan.restored",
+        "place.deleted",
+        "place.restored",
+        "activity.exported",
+    } <= actions(db, p.owner_id)
 
 
 def test_team_ownership_limit(api: TestClient) -> None:

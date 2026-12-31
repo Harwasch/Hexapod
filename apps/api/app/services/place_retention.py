@@ -202,6 +202,8 @@ def purge(
             )
             for name in ("objects", "objectsRemaining"):
                 counts[name] = counts.get(name, 0) + receipt.counts.get(name, 0)
+        if audit.enabled(db):
+            audit.record(db, db.get_one(Scene, scan.scene_id).owner_id, "scan.purged", scan.id)
         full_delete.forget_moves(db, scan)
         db.delete(scan)
         db.flush()
@@ -209,11 +211,13 @@ def purge(
             _drop_sensor(db, trace.sensor_id)
     if write:
         for place in places:
+            audit.record(db, place.owner_id, "place.purged", place.id)
             agent_runs.cancel_place(db, place.id)
         going = {place.id for place in places}
         elsewhere: dict[UUID, set[str]] = {}
         for place in places:
             for scan in full_delete.place_scans(db, place.id):
+                audit.record(db, place.owner_id, "scan.purged", scan.id)
                 # Moved here from a place that stays: its old versions are still there.
                 for trace in full_delete.traces(db, scan):
                     if trace.scene_id in going:
