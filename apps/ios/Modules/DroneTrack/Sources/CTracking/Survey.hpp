@@ -138,11 +138,12 @@ struct Survey {
             Patch patch(a.image, u, a.image.k.fx / c.image.k.fx);
             if (!patch.find(c.image, measured, 3, .82) || pixel.squared(measured) > 4)
               continue;
-            best = p;
+            // Compare the actual ray intersections. The longest
+            // camera chord may be almost parallel to this feature.
+            if (!best || (p->range && (!best->range || p->relative < best->relative)))
+              best = p;
             break;
           }
-          if (best && best->range > 0)
-            break;
         }
         if (best)
           a.points.push_back(*best);
@@ -159,7 +160,7 @@ struct Survey {
       auto &k = keys[i];
       double angle = norm((k.pose.q.inverse() * seed.q).v);
       if (angle < .35 && k.points.size() >= 12)
-        order.emplace_back(angle + .03 * norm(k.pose.p - seed.p), i);
+        order.emplace_back(angle + .12 * norm(k.pose.p - seed.p), i);
     }
     std::sort(order.begin(), order.end());
     // Direction-only observations may centre the search. They never
@@ -187,13 +188,25 @@ struct Survey {
     if (rays >= 18 && norm(correction) / rays < .012)
       seed.q = seed.q * Rotation{correction * (.5 / rays), 1};
     Matches all;
-    std::array<bool, 60 * 34> used{};
+    // One correspondence per live image bin. Prefer a short transfer
+    // from a well triangulated phone view when there is a choice.
+    // Repeated captures are alternatives, never independent evidence.
+    struct Transfer {
+      Match match;
+      size_t source;
+      double variance;
+    };
+    std::array<int, 60 * 34> used{};
+    std::vector<Transfer> choices;
     std::vector<std::pair<V, int>> ends;
     double variance = 0;
     for (size_t i = 0; i < std::min<size_t>(8, order.size()); i++) {
       auto &k = keys[order[i].second];
-      int tried = 0;
-      for (auto &m : k.points) {
+      // Sites are in raster order. Truncation here can leave a pose
+      // supported only across the top strip of a richly textured wall.
+      auto n = std::min<size_t>(k.points.size(), 140);
+      for (size_t j = 0; j < n; j++) {
+        auto &m = k.points[j * k.points.size() / n];
         if (!m.range)
           continue;
         V point = k.pose.p + m.ray * m.range;
@@ -206,22 +219,29 @@ struct Survey {
         double scale = k.image.k.fx * v.z / (frame.k.fx * k.pose.local(point).z);
         if (!(scale > .5 && scale < 2))
           continue;
-        if (++tried > 100)
-          break;
         Patch patch(k.image, m.pixel, scale);
         if (!patch.find(frame, u, 6, .82))
           continue;
         auto &bin = used[int(u.x * 60 / frame.k.w) + 60 * int(u.y * 34 / frame.k.h)];
-        if (bin)
-          continue;
-        bin = true;
-        all.push_back({point, u});
-        // Depth error displaces the live ray in proportion to the
-        // transverse separation, not to the absolute range.
         double transverse = norm(cross(m.ray, seed.p - k.pose.p));
-        variance += std::pow(transverse * m.relative, 2) + std::pow(k.bound / 3, 2);
+        double var = std::pow(transverse * m.relative, 2) + std::pow(k.bound / 3, 2);
+        Transfer transfer{{point, u}, i, var};
+        if (!bin) {
+          choices.push_back(transfer);
+          bin = int(choices.size());
+        } else if (choices[bin - 1].variance > var) {
+          choices[bin - 1] = transfer;
+        }
       }
-      ends.emplace_back(k.pose.p, int(all.size()));
+    }
+    for (size_t i = 0; i < std::min<size_t>(8, order.size()); i++) {
+      for (auto &choice : choices) {
+        if (choice.source != i)
+          continue;
+        all.push_back(choice.match);
+        variance += choice.variance;
+      }
+      ends.emplace_back(keys[order[i].second].pose.p, int(all.size()));
     }
     auto fit = consensus(frame.k, all, seed, false);
     if (fit.count() < 24 || fit.cells < 5 || fit.count() * 2 < int(all.size()) || fit.rms > 1.48 ||
