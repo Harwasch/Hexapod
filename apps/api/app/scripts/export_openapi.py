@@ -14,7 +14,12 @@ def main(argv: list[str]) -> int:
     target = Path(argv[1]) if len(argv) > 1 else Path("openapi.json")
     document = create_app(
         get_settings().model_copy(
-            update={"billing": "test", "organizations": True, "staff_login": True, "auth_self_hosted": True}
+            update={
+                "billing": "test",
+                "organizations": True,
+                "staff_login": True,
+                "auth_self_hosted": True,
+            }
         )
     ).openapi()
     target.parent.mkdir(parents=True, exist_ok=True)

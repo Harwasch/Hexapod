@@ -96,6 +96,14 @@ def sweep(
     from app.services.stripe import StripeClient
 
     settings = get_settings()
+    if settings.organizations:
+        from app.services import invite_mail
+
+        try:
+            invite_mail.retry_ownership(db, settings, invite_mail.configured(settings))
+        except Exception:
+            db.rollback()
+            log.warning("Ownership notice pending")
     full_delete.drain_storage(db, buckets)
     if settings.billing != "off":
         db.info["billing"] = settings

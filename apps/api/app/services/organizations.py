@@ -93,9 +93,14 @@ def reconcile(
             # A release that predates people already completed this erase.
             from app.services import full_delete
 
-            full_delete.erase_identity(
-                db, person, {person.email.lower()} if person.email else set()
-            )
+            binding = db.info.pop("bind_only", None)
+            try:
+                full_delete.erase_identity(
+                    db, person, {person.email.lower()} if person.email else set()
+                )
+            finally:
+                if binding is not None:
+                    db.info["bind_only"] = binding
             audit.record(db, previous_home.id, "person.purged", person.id)
             db.flush()
             if not home:
