@@ -278,6 +278,10 @@
   opacity: 0.5;
   cursor: default;
 }
+/* The timeline's drag handle reaches 44 px into the stage and would take taps meant for the last answer. */
+body:has(.mission-question) .line:not([data-open="true"]) .line-grip {
+  pointer-events: none;
+}
 .mission-note {
   text-align: center;
   color: var(--live);

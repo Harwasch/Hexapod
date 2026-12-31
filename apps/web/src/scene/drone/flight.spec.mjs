@@ -243,6 +243,15 @@ for (const phone of [false, true]) {
             await page.context().setOffline(false);
             await expect(pick).toBeEnabled();
           }
+          // The whole button takes the tap, not only the part clear of the timeline.
+          expect(
+            await pick.evaluate((el) => {
+              const { left, top, width, height } = el.getBoundingClientRect();
+              return [0.1, 0.5, 0.9].every((y) =>
+                el.contains(document.elementFromPoint(left + width / 2, top + height * y)),
+              );
+            }),
+          ).toBe(true);
           const tap = page.waitForRequest("**/answer");
           await pick.click();
           await expect(page.locator(".mission-receipt")).toHaveText("Sent · " + choice);
