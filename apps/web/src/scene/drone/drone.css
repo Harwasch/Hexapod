@@ -57,10 +57,7 @@
   overflow-wrap: anywhere;
 }
 @media (max-width: 480px) {
-  .add-visit .segments:has(button:nth-child(3)) svg {
-    display: none;
-  }
-  .add-visit .segments:has(button:nth-child(3)) button {
+  .add-visit .device-head .segments:has(button:nth-child(3)) button {
     padding-inline: 7px;
     font-size: var(--type-small);
   }
@@ -301,5 +298,8 @@
 @media (max-width: 1000px) {
   .flight-progress {
     top: calc(var(--top) + 52px);
+  }
+  .room-stage:has(.flight-progress) .centre {
+    top: calc(var(--top) + 100px);
   }
 }

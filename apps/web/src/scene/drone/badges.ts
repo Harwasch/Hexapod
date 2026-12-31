@@ -23,7 +23,9 @@ export function badge(
   });
   const perimeter = kind === "mayFly";
   edges.sort((a, b) => (perimeter ? b.y - a.y : a.y - b.y));
-  for (const edge of edges) {
+  // Adjacent patches can have close midpoints on a phone. Try corners
+  // before omitting the label, keeping its anchor on the measured ring.
+  for (const edge of [...edges, ...points]) {
     if (edge.x < 8 || edge.x > width - 8 || edge.y < 0 || edge.y > height || width < half * 2 + 12)
       continue;
     const x = Math.round(Math.min(width - half - 6, Math.max(half + 6, edge.x)));

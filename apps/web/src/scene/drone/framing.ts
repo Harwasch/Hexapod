@@ -14,10 +14,8 @@ export function overview(
   if (!points.length || width < 1 || height < 1) return;
   const portrait = width < height;
   const top = Math.min(height * 0.21, compact ? 120 : 72);
-  const bottom = Math.min(
-    height * 0.46,
-    (compact ? 143 : 68) + (question ? 156 : portrait ? 84 : 0),
-  );
+  // The redesigned stage already ends above the camera tray and timeline.
+  const bottom = question ? Math.min(height * 0.46, (compact ? 143 : 68) + 156) : top;
   const bounds = new Box3().setFromPoints(points);
   const centre = bounds.getCenter(new Vector3());
   const tilt = Math.max(0.64, Math.min(1.1, bounds.getSize(new Vector3()).length() / 65));
@@ -105,7 +103,7 @@ export function framing(host: HTMLElement, session: Session) {
     camera.far = view.far;
     session.view.orbitLimits.maxDistance = Math.max(limit, view.far / 3);
     camera.updateProjectionMatrix();
-    session.view.look(view.eye.toArray(), view.target.toArray());
+    session.view.look(view.eye.toArray(), view.target.toArray(), true);
   }
   // Keep the live view itself. Other scene tools update its methods in place.
   const resetStage = session.view.reset.bind(session.view);

@@ -171,6 +171,7 @@ for (const phone of [false, true]) {
         await flight(page, ["--frames", "28", "--site", site, "--question"], async () => {
           const pick = button(page, choice);
           await expect(pick).toBeEnabled();
+          await expect(page.locator(".centre")).toHaveCount(0);
           await expect(card(page).locator("small")).toHaveText("Simulated");
           await expect(card(page).locator("img")).toBeVisible();
           await expect(page.locator("[data-lit]")).toBeVisible();

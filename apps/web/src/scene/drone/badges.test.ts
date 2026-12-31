@@ -34,3 +34,11 @@ it("drops a label instead of drawing across the card or over a tiny marker", () 
     badge(rectangle(80, 60, 20, 20), 200, 200, 50, [{ x: 90, y: 70, half: 30, rise: 38 }], "found"),
   ).toBeUndefined();
 });
+
+it("keeps the scan label between the aircraft and its neighbour in portrait", () => {
+  const taken: Label[] = [
+    { x: 228, y: 315, half: 30, rise: 26 },
+    { x: 135, y: 254, half: 46, rise: 12 },
+  ];
+  expect(badge(rectangle(175, 269, 70, 71), 390, 708, 57, taken, "scan")).toBeDefined();
+});
