@@ -153,10 +153,13 @@ def test_two_cameras(scoped: TestClient, db: Session) -> None:
         assert response.status_code == 201
 
 
-def test_retire(engine: Engine, protected: None) -> None:
-    from app.scripts.tenant_security import uninstall
+def test_retire(engine: Engine) -> None:
+    from app.scripts.tenant_security import install, uninstall
 
+    # A failed removal must roll back role creation as well as database grants.
     with engine.connect() as c:
+        c.execute(text("CREATE ROLE teloverse_tenant NOLOGIN"))
+        install(c)
         uninstall(c)
         assert not c.scalar(
             text("""SELECT count(*) FROM pg_class
