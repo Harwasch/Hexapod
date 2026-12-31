@@ -69,10 +69,17 @@ def add_alert(
 
 @router.patch("/{alert_id}", dependencies=viewer)
 def change_alert(
-    scene_id: UUID, alert_id: UUID, value: s.AlertUpdate, db: DbSession
+    request: Request,
+    scene_id: UUID,
+    alert_id: UUID,
+    value: s.AlertUpdate,
+    db: DbSession,
+    settings: SettingsDep,
 ) -> s.AlertRead:
-    scene(db, scene_id)
+    scene(db, scene_id, lock=settings.rights)
     row = find(db, scene_id, alert_id)
+    if settings.rights and value.text is not None:
+        consents.bind(db, settings, caller_of(request).person_id, scene_id, purpose="alerts")
     for name, new in value.model_dump(exclude_none=True).items():
         setattr(row, name, new)
     db.commit()

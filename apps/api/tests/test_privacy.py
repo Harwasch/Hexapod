@@ -502,10 +502,14 @@ def test_alert_permission(rights: TestClient, db: Session, settings: Settings) -
     assert check_alerts(place.id, check, db, settings, None) == []
     assert rights.post(P, headers=h, json={"type": "provider", "enabled": True}).is_success
     assert rights.get(path, headers=h).json()["available"]
-    assert rights.post(path, headers=h, json=value).status_code == 201
+    made = rights.post(path, headers=h, json=value)
+    assert made.status_code == 201
+    update = path + "/" + made.json()["id"]
+    assert rights.patch(update, headers=h, json={"text": "Window opened"}).is_success
     assert not consents.permitted(db, settings, place.id)
     assert consents.permitted(db, settings, place.id, purpose="alerts")
     settings.provider_version = "new"
+    assert rights.patch(update, headers=h, json=value).status_code == 403
     assert check_alerts(place.id, check, db, settings, None) == []
     settings.provider_version = "2"
     assert rights.post(P, headers=h, json={"type": "provider", "enabled": False}).is_success

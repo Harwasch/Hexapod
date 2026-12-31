@@ -474,3 +474,50 @@ def test_build_outputs(
     ) as z:
         assert z.read(key) == b"finished model"
         assert b"internal" not in b"".join(z.read(name) for name in z.namelist())
+
+
+def test_changed_home_cleanup(
+    rights: TestClient, db: Session, settings: Settings, storage: S3Storage
+) -> None:
+    import pytest
+
+    from app.models.account import Account
+    from app.services import data_export
+    from app.services.errors import NotFoundError
+
+    h = login(rights, "former")
+    org = home(rights, h)
+    assert rights.post(P, headers=h, json={"type": "export"}).is_success
+    assert data_export.work(db, settings, [storage])
+    job = db.scalars(select(DataExport)).one()
+    requester, part = job.person_id, job.parts[0]
+    # A founder link can replace an otherwise empty personal organization.
+    db.delete(db.get_one(Account, org))
+    db.commit()
+    db.expire_all()
+    assert data_export.status(db, requester) is None
+    with pytest.raises(NotFoundError):
+        data_export.download(db, requester, part)
+    queued = db.scalars(select(DataExport)).one()
+    queued.expires_at = utcnow()
+    db.commit()
+    assert data_export.work(db, settings, [storage])
+    assert not storage.list_objects("exports/").objects
+
+
+def test_single_worker(
+    rights: TestClient, db: Session, settings: Settings, storage: S3Storage
+) -> None:
+    from sqlalchemy import text
+
+    from app.services import data_export
+
+    h = login(rights, "working")
+    assert rights.post(P, headers=h, json={"type": "export"}).is_success
+    with Session(db.get_bind()) as competitor:
+        db.scalars(select(DataExport).with_for_update()).one()
+        competitor.execute(text("SET LOCAL lock_timeout='1s'"))
+        assert not data_export.work(competitor, settings, [storage])
+        assert not storage.list_objects("exports/").objects
+    db.rollback()
+    assert data_export.work(db, settings, [storage])

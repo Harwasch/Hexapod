@@ -171,10 +171,14 @@ def request(db: Session, person: Person) -> None:
         select(DataExport).where(DataExport.person_id == person.id).with_for_update()
     )
     if previous:
-        if previous.state == "Preparing" or (
-            previous.state == "Ready" and previous.expires_at and previous.expires_at > utcnow()
+        if previous.account_id == org.id and (
+            previous.state == "Preparing"
+            or (
+                previous.state == "Ready" and previous.expires_at and previous.expires_at > utcnow()
+            )
         ):
             return
+        previous.account_id = org.id
         previous.state = "Preparing"
         previous.parts = []
         previous.created_at = utcnow()
@@ -188,7 +192,11 @@ def request(db: Session, person: Person) -> None:
 
 
 def status(db: Session, person: UUID) -> dict[str, Any] | None:
-    row = db.scalar(select(DataExport).where(DataExport.person_id == person))
+    row = db.scalar(
+        select(DataExport)
+        .join(Account, Account.id == DataExport.account_id)
+        .where(DataExport.person_id == person)
+    )
     if not row or (row.expires_at and row.expires_at <= utcnow()):
         return None
     return {

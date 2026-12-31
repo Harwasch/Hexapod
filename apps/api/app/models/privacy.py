@@ -37,7 +37,8 @@ class DataExport(UUIDPrimaryKeyMixin, Base):
     person_id: Mapped[UUID] = mapped_column(
         ForeignKey("people.id", ondelete="CASCADE"), unique=True
     )
-    account_id: Mapped[UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"))
+    # A founder link can remove the home before private files have been swept.
+    account_id: Mapped[UUID]
     state: Mapped[str] = mapped_column(String(16), default="Preparing")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

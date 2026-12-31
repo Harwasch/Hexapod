@@ -34,7 +34,7 @@ def upgrade() -> None:
     op.execute("""
         CREATE TABLE data_exports (
           id uuid PRIMARY KEY, person_id uuid UNIQUE NOT NULL REFERENCES people ON DELETE CASCADE,
-          account_id uuid NOT NULL REFERENCES accounts ON DELETE CASCADE,
+          account_id uuid NOT NULL,
           state varchar(16) NOT NULL, created_at timestamptz NOT NULL,
           expires_at timestamptz, parts uuid[] NOT NULL
         )
