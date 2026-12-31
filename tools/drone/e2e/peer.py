@@ -23,11 +23,11 @@ def decode():
     codec = av.CodecContext.create("hevc", "r")
     codec.thread_count = 1
     while header := sys.stdin.buffer.read(4):
-        n, = struct.unpack("<I", header)
+        (n,) = struct.unpack("<I", header)
         if not 0 < n <= 4 << 20:
             raise ValueError("Bad unit size")
         data = sys.stdin.buffer.read(n)
-        image, = codec.decode(av.Packet(data))
+        (image,) = codec.decode(av.Packet(data))
         if image.is_corrupt or (image.width, image.height) != (480, 270):
             raise ValueError("Bad picture")
         sys.stdout.buffer.write(hashlib.sha256(data).hexdigest().encode())
@@ -37,16 +37,26 @@ def decode():
 
 class WorldPeer(Aircraft):
     def __init__(self, world, directory, fault):
-        super().__init__(SimpleNamespace(
-            seed=2, loss=0, delay=0, reorder=0, ignore_land=False, confirm=False,
-            protected=False, video=HERE.parent / "fake_neo2/chart.hevc"))
+        super().__init__(
+            SimpleNamespace(
+                seed=2,
+                loss=0,
+                delay=0,
+                reorder=0,
+                ignore_land=False,
+                confirm=False,
+                protected=False,
+                video=HERE.parent / "fake_neo2/chart.hevc",
+            )
+        )
         self.world, self.directory, self.fault = world, directory, fault
         self.codec = av.CodecContext.create("libx265", "w")
         self.codec.width, self.codec.height = 480, 270
         self.codec.pix_fmt = "yuv420p"
         self.codec.time_base = Fraction(1, 1000000)
         self.codec.options = {
-            "preset": "ultrafast", "tune": "zerolatency",
+            "preset": "ultrafast",
+            "tune": "zerolatency",
             "x265-params": "keyint=1:repeat-headers=1:aud=1:pools=none:frame-threads=1:log-level=error:crf=21",
         }
         self.started = self.fault_time = None
@@ -73,20 +83,33 @@ class WorldPeer(Aircraft):
             if self.fault == "suspend":
                 self.directory.joinpath("suspend").touch()
         fault = self.fault if self.fault_time else ""
-        right, forward, up, turn = self.axes if now - self.last_stick < 0.25 else (0,) * 4
-        image = now >= self.next_video and not self.dropped and not (fault == "suspend" and now-self.fault_time < 3.6)
-        command = dict(dt=min(now-self.last, 0.25), pitch=math.radians(self.pitch/10),
-                       sticks=dict(right=right, forward=forward, up=up, turn=turn),
-                       launch=self.takeoff, land=self.land, image=image,
-                       vehicle=self.land and fault == "vehicle", loss=self.dropped)
+        right, forward, up, turn = (
+            self.axes if now - self.last_stick < 0.25 else (0,) * 4
+        )
+        image = (
+            now >= self.next_video
+            and not self.dropped
+            and not (fault == "suspend" and now - self.fault_time < 3.6)
+        )
+        command = dict(
+            dt=min(now - self.last, 0.25),
+            pitch=math.radians(self.pitch / 10),
+            sticks=dict(right=right, forward=forward, up=up, turn=turn),
+            launch=self.takeoff,
+            land=self.land,
+            image=image,
+            vehicle=self.land and fault == "vehicle",
+            loss=self.dropped,
+        )
         self.takeoff = self.land = False
         self.last = now
         self.world.stdin.write(json.dumps(command).encode() + b"\n")
         self.world.stdin.flush()
         state = json.loads(self.world.stdout.readline())
         old = self.flight
-        self.flight = dict(grounded="ground", takingOff="takeoff",
-                           flying="flying", landing="landing")[state["flight"]]
+        self.flight = dict(
+            grounded="ground", takingOff="takeoff", flying="flying", landing="landing"
+        )[state["flight"]]
         self.returned = old != "ground" and self.flight == "ground"
         if self.returned:
             self.record = False
@@ -97,17 +120,22 @@ class WorldPeer(Aircraft):
             rgb = np.frombuffer(data, np.uint8).reshape(270, 480, 3)
             picture = av.VideoFrame.from_ndarray(rgb, format="rgb24")
             picture.pts = round(state["time"] * 1e6)
-            packet, = self.codec.encode(picture)
+            (packet,) = self.codec.encode(picture)
             unit = bytes(packet)
             # SEI user data carries a distinct counter even in a motionless hover.
-            marker = b"\x00\x00\x00\x01\x4e\x01\x05\x18" + b"Simulated camera" + f"{self.index:08d}".encode() + b"\x80"
+            marker = (
+                b"\x00\x00\x00\x01\x4e\x01\x05\x18"
+                + b"Simulated camera"
+                + f"{self.index:08d}".encode()
+                + b"\x80"
+            )
             unit = marker + unit
             state["id"] = hashlib.sha256(unit).hexdigest()
             state["index"] = self.index
             self.directory.joinpath(f"{self.index:05d}.hevc").write_bytes(unit)
             self.index += 1
             for i in range(0, len(unit), 1250):
-                self.stream(2, unit[i:i+1250])
+                self.stream(2, unit[i : i + 1250])
         with self.directory.joinpath("truth.jsonl").open("a") as log:
             print(json.dumps(state), file=log)
         if self.dropped:
@@ -122,16 +150,24 @@ class WorldPeer(Aircraft):
         yaw = t.get("attitude", [0, 0, 0])[1]
         v = state["velocity"]
         motion = bytearray(85)
-        struct.pack_into("<4h", motion, 16, *(round(x*10) for x in
-                         [t.get("height",0), -v[2], v[0], -v[1]]))
-        struct.pack_into("<h", motion, 28, round(math.degrees(math.remainder(yaw, math.tau))*10))
+        struct.pack_into(
+            "<4h",
+            motion,
+            16,
+            *(round(x * 10) for x in [t.get("height", 0), -v[2], v[0], -v[1]]),
+        )
+        struct.pack_into(
+            "<h", motion, 28, round(math.degrees(math.remainder(yaw, math.tau)) * 10)
+        )
         motion[30] = 12 if self.flight == "landing" else 6
         motion[32] = dict(ground=0, takeoff=8, flying=12, landing=12)[self.flight]
         camera = bytes([128 if self.record else 0, 0, 0, 0, self.mode]) + bytes(55)
-        pitch = round(math.degrees(t.get("gimbalPitch",0))*10)
+        pitch = round(math.degrees(t.get("gimbalPitch", 0)) * 10)
         payload = frame(3, 2, self.number(), 0, 3, 85, power)
         payload += self.forward(frame(1, 2, self.number(), 0, 2, 128, camera))
-        payload += self.forward(frame(4, 2, self.number(), 0, 4, 5, pack("h48x", pitch)))
+        payload += self.forward(
+            frame(4, 2, self.number(), 0, 4, 5, pack("h48x", pitch))
+        )
         self.stream(3, payload + frame(3, 14, self.number(), 0, 3, 67, motion))
 
 
@@ -140,7 +176,8 @@ if __name__ == "__main__":
         decode()
     else:
         _, binary, site, path, fault = sys.argv
-        with subprocess.Popen([binary, "world", site], stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE) as world:
+        with subprocess.Popen(
+            [binary, "world", site], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        ) as world:
             signal.signal(signal.SIGTERM, lambda *_: sys.exit())
             WorldPeer(world, Path(path), fault).run()

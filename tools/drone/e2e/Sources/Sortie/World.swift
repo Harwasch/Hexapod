@@ -4,6 +4,9 @@ import Foundation
 
 struct Site {
   let world: SimulatedWorld
+  // The spin frame has no geodetic reference. The simulated compass puts the
+  // east-west boundary of the south pasture through the west barn approach.
+  var north: SIMD2<Double> { world.home == 9 ? SIMD2(1, -5) / sqrt(26.0) : [0, -1] }
   let lot: AreaProposal
   let avoid: [AreaProposal]
 
@@ -15,13 +18,17 @@ struct Site {
       world = try SimulatedWorld(site: .property, seed: 2).launching(at: [-20, -4])
     default: throw DroneFailure.refused("Unknown site")
     }
-    lot = AreaProposal(id: "lot", name: name.capitalized, source: .parcel,
+    lot = AreaProposal(
+      id: "lot", name: name.capitalized, source: .parcel,
       outline: world.space.outline, error: 0.1)
     avoid = world.boxes.filter { $0.finish == .wire }.map { wire in
-      let x = wire.low.x - 2, z = wire.low.z - 2
-      let u = wire.high.x + 2, v = wire.high.z + 2
-      return AreaProposal(id: "wire", name: "Wire", source: .drawn,
-        outline: [[x,z],[u,z],[u,v],[x,v]], error: 0.2)
+      let x = wire.low.x - 2
+      let z = wire.low.z - 2
+      let u = wire.high.x + 2
+      let v = wire.high.z + 2
+      return AreaProposal(
+        id: "wire", name: "Wire", source: .drawn,
+        outline: [[x, z], [u, z], [u, v], [x, v]], error: 0.2)
     }
   }
 
@@ -39,7 +46,7 @@ struct Site {
         let x = (Double(j % 96) + 0.5) / 96 - 0.5
         let y = (Double(j / 96) + 0.5) / 54 - 0.5
         let r = hypot(x / depth.lens.fx, y / depth.lens.fy)
-        if Double(depth.metres[j]) * hypot(1,r) > 5 { depth.metres[j] = 0 }
+        if Double(depth.metres[j]) * hypot(1, r) > 5 { depth.metres[j] = 0 }
       }
       depth.relativeError = 0.008
       depth.positionBound = 0
@@ -78,7 +85,7 @@ func simulate(_ world: SimulatedWorld) async throws {
   let air = SimulatedDrone(world: world)
   _ = await air.connect()
   var plan = Footprint(world)
-  var walls = Surface(world)
+  var walls = world.home < 8 ? Surface(world) : nil
   let origin = world.launch.position
   var lastSeen = -1.0
   var sensor = Sensor()
@@ -101,16 +108,19 @@ func simulate(_ world: SimulatedWorld) async throws {
     let p = e.body.position
     if command.image, state.flight == .flying, e.time - lastSeen >= 0.25 {
       plan.observe(e)
-      walls.observe(e)
+      walls?.observe(e)
       lastSeen = e.time
     }
-    try emit(Measurement(time: e.time, body: e.body, camera: e.camera, velocity: e.velocity,
-      telemetry: state.telemetry, contact: state.contact, flight: state.flight,
-      landingError: hypot(p.x-origin.x,p.z-origin.z), coarse: plan.coarse, close: plan.close,
-      surface: walls.coverage))
+    try emit(
+      Measurement(
+        time: e.time, body: e.body, camera: e.camera, velocity: e.velocity,
+        telemetry: state.telemetry, contact: state.contact, flight: state.flight,
+        landingError: hypot(p.x - origin.x, p.z - origin.z), coarse: plan.coarse, close: plan.close,
+        surface: walls?.coverage ?? 0))
     if command.image {
       let picture = e.picture().picture
-      try FileHandle.standardOutput.write(contentsOf: Data(sensor.expose(picture.rgb!, channels: 3)))
+      try FileHandle.standardOutput.write(
+        contentsOf: Data(sensor.expose(picture.rgb!, channels: 3)))
     }
   }
 }
@@ -124,8 +134,10 @@ struct SpinImage: Encodable {
 
 func exportSpin(_ site: Site) throws {
   for key in site.spin().keyframes {
-    try emit(SpinImage(camera: key.depth.camera, width: key.depth.width,
-      height: key.depth.height, depth: key.depth.metres, rgb: Data(key.picture.rgb!)))
+    try emit(
+      SpinImage(
+        camera: key.depth.camera, width: key.depth.width,
+        height: key.depth.height, depth: key.depth.metres, rgb: Data(key.picture.rgb!)))
   }
 }
 

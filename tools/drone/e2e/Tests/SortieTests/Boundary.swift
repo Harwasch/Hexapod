@@ -1,4 +1,10 @@
+import DroneKit
+import DroneMission
+import DroneSimulated
+import DroneTrack
+import Foundation
 import Testing
+
 @testable import Sortie
 
 @Test func loopbackOnly() async {
@@ -6,13 +12,10 @@ import Testing
   await #expect(throws: (any Error).self) { try await socket.open(host: "localhost", port: 9003) }
 }
 
-import DroneKit
-import DroneMission
-import Foundation
-
 private func parcel(_ x: Double = 0) -> AreaProposal {
-  AreaProposal(id: "a", name: "Porch", source: .found,
-    outline: [[x,0],[x+1,0],[x+1,1],[x,1]], error: 0.05, floor: 0.5, ceiling: 2)
+  AreaProposal(
+    id: "a", name: "Porch", source: .found,
+    outline: [[x, 0], [x + 1, 0], [x + 1, 1], [x, 1]], error: 0.05, floor: 0.5, ceiling: 2)
 }
 
 @Test func answerBoundToExactPictureQuestionAndBattery() {
@@ -32,14 +35,15 @@ private func parcel(_ x: Double = 0) -> AreaProposal {
 @Test func hostileAndLateAnswersNeverExtendPermission() throws {
   let lot = try Site("home").lot
   let controls = MissionControls(aircraftCeiling: 12, legalCeiling: 10, tieError: 0)
-  var guardrail = FlightGuardCore(profile: DroneSimulated.SimulatedWorld.profile, controls: controls)
+  var guardrail = FlightGuardCore(
+    profile: DroneSimulated.SimulatedWorld.profile, controls: controls)
   let draft = Mission(scan: [Area(lot)], mayFly: [Area(lot)], heightLimit: 3)
   let preview = guardrail.previewMission(draft, at: 1)
   let shown = try #require(preview)
   let confirmed = guardrail.confirmByPersonPress(shown, current: draft, using: controls, at: 2)
   let mission = try #require(confirmed)
   for x in [0.0, 500] {
-    var guide = MissionGuide(mission: mission, halfExtents: [0.14,0.06,0.14])
+    var guide = MissionGuide(mission: mission, halfExtents: [0.14, 0.06, 0.14])
     let target = FoundArea(area: parcel(x), kind: .room, coverage: 0, batteryPercent: 3)
     guide.update(phase: .flying, areas: [target], batteryPercent: 50, now: 3)
     guide.observe(.adjacent("a"), now: 4, online: false)
@@ -55,10 +59,6 @@ private func parcel(_ x: Double = 0) -> AreaProposal {
   }
 }
 
-import DroneSimulated
-
-import DroneTrack
-
 @Test(arguments: ["home", "ranch"])
 func groundPictureHasAnIndependentVisualLock(name: String) async throws {
   let site = try Site(name)
@@ -70,13 +70,28 @@ func groundPictureHasAnIndependentVisualLock(name: String) async throws {
     let time = Double(i) / 10 + 30
     var image = site.world.render(camera: site.world.launch, time: time).picture
     image.luma = sensor.expose(image.luma, channels: 1)
-    let t = Telemetry(receivedAt: time, flight: .grounded, motorsOn: false, height: 0,
+    let t = Telemetry(
+      receivedAt: time, flight: .grounded, motorsOn: false, height: 0,
       velocity: .zero, attitude: .zero, gimbalPitch: 0)
-    let pose = await tracker.track(image,telemetry:t)
+    let pose = await tracker.track(image, telemetry: t)
     if pose.usableLock, let body = pose.body {
       #expect((body.position - site.world.launch.position).norm <= pose.positionBound(age: 0))
       usable += 1
     }
   }
   #expect(usable >= 3)
+}
+
+@Test func measuredNeighboursKeepUnknownCellsOutAndReturnCostsIn() throws {
+  let cells = [-2, -1, 0, 1].map { x in
+    MissionCell(x: x, z: 0, lower: 1, upper: 2, roof: true, coverage: 0, batteryPercent: 7)
+  }
+  let map = Neighbour(step: 0.5, cells: cells)
+  let a = try #require(Neighbour.nearby(map, launch: .zero, leg: 0).first)
+  let b = try #require(Neighbour.nearby(map, launch: .zero, leg: 1).first)
+  #expect(a.batteryPercent == 14 && b.batteryPercent == 14)
+  #expect(a.id != b.id)
+  #expect(a.area.outline.allSatisfy { $0.x <= 0 && $0.y <= 0.5 })
+  #expect(b.area.outline.allSatisfy { $0.x >= 0 && $0.y <= 0.5 })
+  #expect(Neighbour.nearby(Neighbour(step: .nan, cells: cells), launch: .zero, leg: 0).isEmpty)
 }
