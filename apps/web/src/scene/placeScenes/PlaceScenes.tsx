@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type PointerEvent,
 } from "react";
@@ -12,6 +13,7 @@ import { placeOverlay, type Handles, type PlaceOverlay } from "./overlay";
 import { placeScene, readScenes, undoPlacement } from "./api";
 import { dragged, movesOf, poseBody, turned, type Ground, type PlaceScene } from "./pose";
 import { placedSince } from "./events";
+import { clock, day } from "../timeline/times";
 import "./placeScenes.css";
 
 type Session = ReturnType<typeof join>;
@@ -19,10 +21,22 @@ const STEP_M = 0.1;
 const STEP_RAD = (5 * Math.PI) / 180;
 
 /**
- * The place's other scenes: each one's ring and faintness on the stage, a smooth slide
- * when the server places one, and a hand nudge (drag, turn, Done, Undo) for the operator.
+ * The place's other scenes. One that is not lined up yet is only ever drawn by itself, one
+ * tap from the rest; its "Line up" lays it over the place, faint and in its ring, to be
+ * placed by hand (drag, turn, Done, Undo). The server's own moves slide.
  */
-export function PlaceScenes({ session, place }: { session: Session; place: string }) {
+export function PlaceScenes({
+  session,
+  place,
+  at,
+}: {
+  session: Session;
+  place: string;
+  /** The instant on the timeline, or null at now. */
+  at: number | null;
+}) {
+  const { state } = session;
+  const shown = useSyncExternalStore(state.store.subscribe, () => state.scenes(at ?? Infinity));
   const overlay = useRef<PlaceOverlay | null>(null);
   const [scenes, setScenes] = useState<PlaceScene[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -45,7 +59,6 @@ export function PlaceScenes({ session, place }: { session: Session; place: strin
         // An older API has no scene listing: draw nothing extra.
         const list = Array.isArray(data.scenes) ? data.scenes : [];
         setScenes(list);
-        overlay.current?.scenes(list);
       })
       .catch(() => undefined);
   }, [place]);
@@ -90,7 +103,33 @@ export function PlaceScenes({ session, place }: { session: Session; place: strin
     overlay.current?.select(selected);
   }, [selected, scenes]);
 
-  const others = scenes.filter((s) => !s.main);
+  const loose = new Set(shown.choices.filter((c) => !c.aligned).map((c) => c.key));
+  const apart = loose.has(shown.current ?? "");
+  // A scene that joined the place stays where it is, and can still be moved by hand.
+  const others = apart ? [] : scenes.filter((s) => !s.main && !loose.has(s.sceneGroup));
+  const lining = selected !== null && selected === shown.current;
+  // Rings and faintness belong to what is laid over the place, not to a scene by itself.
+  useEffect(() => {
+    overlay.current?.scenes(
+      scenes.filter((s) =>
+        loose.has(s.sceneGroup) ? s.sceneGroup === selected : !apart || lining,
+      ),
+    );
+  });
+  const look = (key: string) => {
+    if (selected && target) overlay.current?.preview(selected, null);
+    setTarget(null);
+    setFailed(false);
+    setSelected(null);
+    state.choose(key);
+  };
+  /** Lay the scene on screen over the place, or take it off again. */
+  const lineUp = () => {
+    if (!shown.current) return;
+    if (lining) return look(shown.current);
+    state.choose(shown.current, true);
+    setSelected(shown.current);
+  };
   const choose = (group: string) => {
     if (selected && target) overlay.current?.preview(selected, null);
     setTarget(null);
@@ -158,22 +197,42 @@ export function PlaceScenes({ session, place }: { session: Session; place: strin
     }
   }
 
-  if (!others.length && !batch) return null;
+  const history = at !== null;
+  if (!shown.choices.length && (history || (!others.length && !batch))) return null;
   return (
     <>
       <div className="place-scenes" role="toolbar" aria-label="Scenes">
-        {others.map((s, i) => (
-          <button
-            key={s.sceneGroup}
-            aria-label={"Scene " + String(i + 2)}
-            aria-pressed={selected === s.sceneGroup}
-            data-placement={s.placement}
-            onClick={() => choose(s.sceneGroup)}
-          >
-            <Box aria-hidden />
+        {shown.choices.length > 1 && (
+          <div className="place-choices" role="group" aria-label="Scans">
+            {shown.choices.map((c) => (
+              <button
+                key={c.key}
+                aria-pressed={c.key === shown.current}
+                onClick={() => look(c.key)}
+              >
+                {day(c.newest)}, {clock(c.newest)}
+              </button>
+            ))}
+          </div>
+        )}
+        {apart && !history && (
+          <button aria-label="Line up" title="Line up" aria-pressed={lining} onClick={lineUp}>
+            <Move aria-hidden />
           </button>
-        ))}
-        {selected && target && (
+        )}
+        {!history &&
+          others.map((s, i) => (
+            <button
+              key={s.sceneGroup}
+              aria-label={"Scene " + String(i + 2)}
+              aria-pressed={selected === s.sceneGroup}
+              data-placement={s.placement}
+              onClick={() => choose(s.sceneGroup)}
+            >
+              <Box aria-hidden />
+            </button>
+          ))}
+        {!history && selected && target && (
           <button
             aria-label="Done"
             className="place-done"
@@ -183,7 +242,7 @@ export function PlaceScenes({ session, place }: { session: Session; place: strin
             <Check aria-hidden />
           </button>
         )}
-        {batch && !target && (
+        {!history && batch && !target && (
           <button
             aria-label="Undo"
             disabled={busy}
@@ -199,7 +258,7 @@ export function PlaceScenes({ session, place }: { session: Session; place: strin
         )}
       </div>
       <div className="place-handles">
-        {selected && (
+        {!history && selected && (
           <>
             <button
               ref={center}

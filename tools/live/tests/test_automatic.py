@@ -76,7 +76,7 @@ async def test_mount_lifecycle():
 
     receiver = Receiver()
     place = receiver.placement
-    writer = MagicMock(request=AsyncMock(return_value=[]))
+    writer = MagicMock(request=AsyncMock(return_value=[]), elements=AsyncMock(return_value=[]))
     roster = [{"kind": "browser", "id": "desk"}] + [
         {"id": s, "kind": s} for s in ("camera", "onvif", "rtsp", "tapo")
     ]
@@ -103,8 +103,9 @@ async def test_mount_lifecycle():
     roster[0]["calibration"] = manual
     for _ in range(2):
         place.offer("desk", image, ms())
+        writer.request.reset_mock()
         await place.tick(writer, roster)
-        assert writer.request.call_args.args == ("/elements",)
+        writer.request.assert_not_called()
     send("frame", b'{"ms":124,"k":[0.9,1.6,0.5,0.5]}')
     place.offer("desk", image, ms())
     await place.tick(writer, roster)
@@ -213,7 +214,7 @@ async def test_full_window_refines_early_pose_only_once(monkeypatch):
     monkeypatch.setattr(worker, "locate", lambda *_: placed.copy())
     place = worker.Placement()
     roster = [{"kind": "rtsp", "id": "desk"}]
-    writer = MagicMock(request=AsyncMock(return_value=[]))
+    writer = MagicMock(request=AsyncMock(return_value=[]), elements=AsyncMock(return_value=[]))
     await place.tick(writer, roster)
     image = np.zeros((360, 640, 3), np.uint8)
     start = ms() - 3000
@@ -221,10 +222,11 @@ async def test_full_window_refines_early_pose_only_once(monkeypatch):
         place.offer("desk", image, start + i * 100)
         if i not in (0, 29, 30):
             continue
+        writer.request.reset_mock()
         await place.tick(writer, roster)
-        args = writer.request.call_args.args
         if i == 30:
-            assert args == ("/elements",)
+            writer.request.assert_not_called()
         else:
+            args = writer.request.call_args.args
             assert args[1]["method"].endswith("/fused") == (i == 29)
             roster[0]["calibration"] = dict(args[1], version=i + 1)

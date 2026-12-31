@@ -101,13 +101,13 @@ def answer(headers, body):
 async def test_a_roster_that_cannot_be_read_stops_the_stills():
     a = Alerts()
     writer = MagicMock(scene="http://api/scenes/x")
-    writer.http.get.return_value = answer({"X-Live-Alerts": "on"}, roster(a="tapo"))
+    writer.sensors = AsyncMock(return_value=(roster(a="tapo"), {"X-Live-Alerts": "on"}))
     await a.refresh(writer)
     assert a.wants("a", None)
-    writer.http.get.return_value = answer({}, roster(a="tapo"))  # An older API.
+    writer.sensors.return_value = (roster(a="tapo"), {})  # An older API.
     await a.refresh(writer)
     assert not a.wants("a", None)
-    writer.http.get.side_effect = aiohttp.ClientConnectionError
+    writer.sensors.side_effect = aiohttp.ClientConnectionError
     a.calibrate(roster(a="tapo"), True)
     with pytest.raises(aiohttp.ClientError):
         await a.refresh(writer)

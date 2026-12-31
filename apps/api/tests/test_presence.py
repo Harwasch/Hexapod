@@ -1,10 +1,12 @@
 """When each camera was on (app/services/presence.py), read back by /activity."""
 
+import asyncio
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import Mock
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,6 +15,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.api.v1 import scenes
+from app.config import Settings
 from app.models.scene import Scene, Sensor, SensorPresence
 from app.services import presence
 from app.services.presence import Cameras, sensors
@@ -123,3 +126,33 @@ def test_the_roster_poll_is_what_activity_reads_back(
     assert client.get("/api/v1/scenes/active").json() == [str(head.id)]
     [row] = client.get(f"/api/v1/scenes/{head.id}/activity").json()["sensors"]
     assert row["id"] == str(camera.id) and len(row["spans"]) == 1
+
+
+def test_callers_that_ask_together_share_one_room_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    config, other = Settings(), Settings()
+    reads: list[Settings] = []
+    clock = [100.0]
+
+    async def read(settings: Settings) -> list[tuple[UUID, UUID]]:
+        reads.append(settings)
+        await asyncio.sleep(0)
+        return [(uuid4(), uuid4())]
+
+    monkeypatch.setattr(scenes, "read_rooms", read)
+    monkeypatch.setattr(scenes, "monotonic", lambda: clock[0])
+    rooms = scenes.RoomReads()
+
+    async def check() -> None:
+        gone = asyncio.create_task(rooms(config))
+        await asyncio.sleep(0)
+        gone.cancel()
+        first, second = await asyncio.gather(rooms(config), rooms(config))
+        assert first == second and len(reads) == 1
+        await rooms(other)
+        assert reads == [config, other]
+        await rooms(other)
+        clock[0] += scenes.ROOMS_S
+        await rooms(other)
+        assert len(reads) == 3
+
+    asyncio.run(check())

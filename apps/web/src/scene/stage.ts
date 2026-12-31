@@ -21,6 +21,7 @@ import type { Rotation } from "./orientation";
 import { waking } from "./layers/waking";
 import { cutaway as cutawayShader, fit, hidden, type Room, type Surface } from "./cutaway";
 import { orbit, type Navigation } from "./orbit";
+import { drawCamera } from "./draw/camera";
 import { frameBudget } from "./frameBudget";
 import { gpuBytes, gpuCap } from "./gpuMemory";
 
@@ -109,7 +110,11 @@ export function stage(
     const reach = 2 * camera.position.distanceTo(controls.target);
     return ground && ground.distanceTo(camera.position) < reach ? ground : null;
   }
-  const controls = orbit(camera, renderer.domElement, pick, invalidate);
+  const controls = orbit(camera, renderer.domElement, pick, () => {
+    draw.moved();
+    invalidate();
+  });
+  const draw = drawCamera(camera, controls, host, renderer.domElement, invalidate);
   controls.target.set(0, 0.9, 0);
   camera.position.set(6.1, 6.3, 8.2);
   controls.update();
@@ -154,7 +159,11 @@ export function stage(
   function projectLive(refreshOnly: boolean) {
     const { Live, Photo, Mesh } = layersByName;
     const scan = Photo.group.visible ? Photo.group : Mesh.group;
-    const visible = at === null && Live.group.visible && scan.visible && !host.dataset.contextLost;
+    // Cameras stand in the place's own frame, so they say nothing about a scene apart from it.
+    const { choices, current } = state.at(Infinity).shown;
+    const own = choices.find((c) => c.key === current)?.aligned ?? true;
+    const visible =
+      own && at === null && Live.group.visible && scan.visible && !host.dataset.contextLost;
     Live.project?.(visible ? scan : undefined, refreshOnly);
   }
   function invalidate() {
@@ -199,12 +208,14 @@ export function stage(
       if (cut) bounds();
       cutaway.update(cut, camera.position, room);
       surfaces.group.visible = at === null && active.Photo.group.visible;
+      surfaces.hide(state.at(head).shown.hidden);
       const saved = layersByName.Photo;
       if (surfaces.group.visible && saved.shows) surfaces.settle(saved.shows, saved.shown?.());
       // Resolve the final scan transforms after place overlays. Current video
       // belongs only to the live head, never to replay or the simulator.
       projectLive(false);
       renderer.render(scene, camera);
+      draw.painted();
       // Pending scans have no world position. Show their measured triangles
       // through the latest local camera in an isolated depth buffer region.
       const holding = surfaces.group.visible ? surfaces.holding() : undefined;
@@ -395,8 +406,7 @@ export function stage(
   }
   layers.forEach((l) => scene.add(l.group));
   const resize = new ResizeObserver(() => {
-    camera.aspect = host.clientWidth / Math.max(1, host.clientHeight);
-    camera.updateProjectionMatrix();
+    draw.resize();
     renderer.setSize(host.clientWidth, host.clientHeight);
     invalidate();
   });
@@ -404,6 +414,7 @@ export function stage(
   const unsubscribe = state.store.subscribe(invalidate);
   return {
     samples,
+    draw,
     refreshProjection: () => projectLive(true),
     surfaces,
     scale: () => scale,
@@ -420,6 +431,7 @@ export function stage(
       };
     },
     reset() {
+      if (renderer.domElement.inert) return;
       controls.reset();
       invalidate();
     },

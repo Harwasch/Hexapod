@@ -78,8 +78,9 @@ public enum BundlePlacementSource: Sendable {
         return try BundlePlacement(
           latitude: fix.lat, longitude: fix.lon, uncertaintyM: fix.horizontalAccuracyM)
       }
-      // An existing site supplies its frame when GPS is unavailable.
-      guard siteID != nil else { throw UploadError.missingLocation }
+      // A repair has no place picker. Upload under the original scan id without
+      // inventing a location when both GPS and the site record were lost.
+      guard siteID != nil || manifest.recovered != nil else { throw UploadError.missingLocation }
       return nil
     }
   }
@@ -120,6 +121,12 @@ public struct CompletedPart: Codable, Equatable, Sendable {
 public struct UploadState: Codable, Equatable, Sendable {
   public var version = 1
   var virtualArchive: Bool?
+  // A repaired archive keeps its live scan id but must never adopt the daemon's
+  // outstanding parts or callbacks for an earlier archive under that id.
+  var recoverySession: UUID?
+  public var sessionIdentifier: String {
+    "hex.bundle." + bundleID.uuidString.lowercased() + (recoverySession.map { "." + $0.uuidString } ?? "")
+  }
   var meter: UploadMeter?
   public var bytesPerSecond: Double? { meter?.rate(now: Date()) }
   public var bundleID: UUID
@@ -240,6 +247,7 @@ public struct UploadState: Codable, Equatable, Sendable {
     let values = try decoder.container(keyedBy: CodingKeys.self)
     meter = try values.decodeIfPresent(UploadMeter.self, forKey: .meter)
     virtualArchive = try values.decodeIfPresent(Bool.self, forKey: .virtualArchive)
+    recoverySession = try values.decodeIfPresent(UUID.self, forKey: .recoverySession)
     version = try values.decode(Int.self, forKey: .version)
     bundleID = try values.decode(UUID.self, forKey: .bundleID)
     name = try values.decode(String.self, forKey: .name)

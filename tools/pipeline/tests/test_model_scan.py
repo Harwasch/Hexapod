@@ -157,6 +157,7 @@ def test_the_surface_is_built_in_areas_or_whole_when_an_area_fails(
     import subprocess
 
     import numpy as np
+    from test_surface_areas import cloud
 
     import lidar_surface
     import surface_areas
@@ -164,7 +165,7 @@ def test_the_surface_is_built_in_areas_or_whole_when_an_area_fails(
     square = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], np.float32)
     points = np.random.default_rng(1).uniform(size=(4000, 3)) * [1, 1, 0.01]
     monkeypatch.setattr(surface_areas, "sample", lambda _: points)
-    (tmp_path / "dense.ply").write_bytes(b"points")
+    cloud(tmp_path / "dense.ply", points, 2 + np.arange(len(points)) % 3)
     steps: list[list[str]] = []
     lines: list[str] = []
     params: dict[str, Any] = {"areas": 4, "surface_triangles": 1000, "refine": False, "threads": 8}
@@ -190,6 +191,8 @@ def test_the_surface_is_built_in_areas_or_whole_when_an_area_fails(
             if argv[0] != "ReconstructMesh":
                 return
             target = (tmp_path / argv[3]).with_suffix(".ply")
+            if "-p" in argv:
+                assert (tmp_path / argv[argv.index("-p") + 1]).stat().st_size > 1000
             if fails and target.name == "area2.ply":
                 raise subprocess.CalledProcessError(1, argv)
             lidar_surface.write_ply(target, square, np.array([[0, 1, 2], [0, 2, 3]], np.int32))
@@ -198,7 +201,7 @@ def test_the_surface_is_built_in_areas_or_whole_when_an_area_fails(
     surfaces = [step for step in steps if step[0] == "ReconstructMesh"]
     given = [int(step[step.index("--target-face-num") + 1]) for step in surfaces]
     assert 990 < sum(given[:4]) <= 1000
-    parts = [step for step in surfaces if "--integrate-only-roi" in step]
+    parts = [step for step in surfaces if "-p" in step]
     assert sorted(step[3] for step in parts) == [f"area{n}.mvs" for n in range(4)]
     for step in parts:
         assert step[step.index("--max-threads") + 1] == "2"
@@ -208,18 +211,22 @@ def test_the_surface_is_built_in_areas_or_whole_when_an_area_fails(
     assert steps[-1][0] == "TextureMesh"
     assert (tmp_path / "high.ply").exists()
 
-    # Nor when every area would read a cloud that fills the machine.
-    monkeypatch.setattr(surface_areas, "MEMORY_BYTES", 6)
-    steps.clear()
-    model_scan.openmvs(cast(StageContext, Stub()))
-    assert not [step for step in steps if "--integrate-only-roi" in step]
+    assert not list(tmp_path.glob("cloud*.ply"))
+
+    # On a machine that holds one area at a time each gets all of it.
+    if not fails:
+        monkeypatch.setattr(surface_areas, "MEMORY_BYTES", 6)
+        steps.clear()
+        model_scan.openmvs(cast(StageContext, Stub()))
+        parts = [step for step in steps if "-p" in step]
+        assert [step[step.index("--max-threads") + 1] for step in parts] == ["8"] * 4
     monkeypatch.undo()
 
     # RefineMesh wants the whole surface.
     params["refine"] = True
     steps.clear()
     model_scan.openmvs(cast(StageContext, Stub()))
-    assert not [step for step in steps if "--integrate-only-roi" in step]
+    assert not [step for step in steps if "-p" in step]
 
 
 def test_a_joined_surface_the_texture_step_refuses_is_built_whole(tmp_path: Path) -> None:

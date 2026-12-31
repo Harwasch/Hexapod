@@ -62,7 +62,7 @@ async def test_worker_day_anchor_lifecycle(monkeypatch):
 
     monkeypatch.setattr(worker, "locate", solve)
     place = worker.Placement()
-    writer = MagicMock(request=AsyncMock(return_value=[]))
+    writer = MagicMock(request=AsyncMock(return_value=[]), elements=AsyncMock(return_value=[]))
     roster = [{"kind": "rtsp", "id": "one"}]
     await place.tick(writer, roster)
     image = np.random.default_rng(847).integers(10, 205, (360, 640), np.uint8)

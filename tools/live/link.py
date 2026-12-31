@@ -145,7 +145,7 @@ class Publisher:
         )
 
     def control(self, p: rtc.DataPacket) -> None:
-        if not p.participant or p.topic not in ("ping", "pin"):
+        if not p.participant or p.topic not in ("ping", "pin", "boost"):
             return
         sender = p.participant.identity
         if not sender.startswith(("viewer:", "worker:")):
@@ -154,6 +154,12 @@ class Publisher:
             data = json.loads(p.data)
             if not isinstance(data, dict):
                 return
+            if (
+                p.topic == "boost"
+                and sender.startswith("worker:")
+                and data.get("sensorId") == self.sid
+            ):
+                self.dial.boost(ms(), data["ms"])
             if p.topic == "ping" and isinstance(data.get("sent"), int):
                 asyncio.create_task(
                     self.room.local_participant.publish_data(
@@ -222,9 +228,7 @@ class Publisher:
             simulcast=False,
             video_codec=rtc.VideoCodec.VP8,
             video_encoding=video,
-            frame_metadata_features=[rtc.FrameMetadataFeature.FMF_USER_TIMESTAMP]
-            if self.intrinsics
-            else [],
+            frame_metadata_features=[rtc.FrameMetadataFeature.FMF_USER_TIMESTAMP],
         )
         await self.room.local_participant.publish_track(self.track, opts)
 
@@ -237,7 +241,7 @@ class Publisher:
             rgb = cv2.resize(rgb, (w, h))
         self.source.capture_frame(
             rtc.VideoFrame(w, h, rtc.VideoBufferType.RGB24, rgb.tobytes()),
-            metadata=rtc.FrameMetadata(user_timestamp=stamp) if self.intrinsics else None,
+            metadata=rtc.FrameMetadata(user_timestamp=stamp),
         )
         if self.intrinsics:
             await self.signal("frame", ms=stamp, k=self.intrinsics)

@@ -9,14 +9,17 @@ import io
 import math
 import struct
 from functools import partial
-from uuid import UUID
+from typing import cast
+from uuid import UUID, uuid4
 
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy.orm import Session
 
 from app.api.v1.places import baseline
+from app.models.scene import Sensor
 from app.services import keyframes
 from app.services.keyframes import READ_FIX_MARK, SENSOR_MARK, inverted, sensor_keyframe, upright
 from app.services.place_lod import small_keyframe
@@ -155,11 +158,52 @@ def test_preview_endpoint_serves_sensor_pixels(client: TestClient, db: Session) 
     assert [view.patch for view in views] == [full]
     assert image(full).shape == (360, 640, 3)
     cover = client.get(f"{path}/thumbnail/{version}")
-    assert Image.open(io.BytesIO(cover.content)).size == (480, 270)
+    # Held upright, the sensor's picture lies on its side: the cover stands it up.
+    shown = Image.open(io.BytesIO(cover.content)).convert("RGB")
+    assert shown.size == (270, 480)
+    # The sensor's top left red patch is at the top right once the phone is upright.
+    red, green, _ = cast(tuple[int, int, int], shown.getpixel((230, 40)))
+    assert red > green + 60
     small = client.get(f"{path}/previews/{version}", params={"max": 320}).content
     assert image(small).shape == (180, 320, 3) and READ_FIX_MARK in small[9624 : 9624 + 64]
     assert client.get(f"{path}/previews/{version}", params={"max": 160}).content != small
     assert client.get(f"{path}/previews/{version}").content == full
+
+
+@pytest.mark.parametrize(
+    ("angle", "degrees"), [(0, 0), (-math.pi / 2, 90), (math.pi, 180), (math.pi / 2, 270)]
+)
+def test_a_photo_stands_up_from_any_way_of_holding_the_phone(angle: float, degrees: int) -> None:
+    # Tilted 50 degrees down as well: people scan looking at the floor.
+    roll, tilt = angle / 2, math.radians(-50) / 2
+    pose = [
+        *(0, 0, 0),
+        math.sin(tilt) * math.cos(roll),
+        -math.sin(tilt) * math.sin(roll),
+        math.cos(tilt) * math.sin(roll),
+        math.cos(tilt) * math.cos(roll),
+    ]
+    assert keyframes.turn_upright(pose) == degrees
+
+
+def test_a_browser_photo_is_shown_as_it_was_seen(client: TestClient, db: Session) -> None:
+    keyframes._cache.clear()
+    root = "/api/v1/scenes"
+    path = root + "/" + client.post(root, json={"name": "Office"}).json()["id"]
+    sensor = Sensor(
+        id=uuid4(),
+        scene_id=UUID(path.rsplit("/", 1)[1]),
+        name="Web",
+        kind="browser",
+        simulated=False,
+    )
+    db.add(sensor)
+    db.commit()
+    revision = video_revision()
+    cast(dict[str, object], revision["element"])["id"] = f"kf:{sensor.id}:start0"
+    version = client.post(path + "/versions", json=revision).json()["version"]
+    cover = client.get(f"{path}/thumbnail/{version}")
+    assert Image.open(io.BytesIO(cover.content)).size == (480, 270)
 
 
 def test_thumbnail_cache_separates_revisions_and_marks() -> None:

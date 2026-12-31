@@ -28,7 +28,7 @@ from sqlalchemy import select
 from app.api.deps import DbSession, SettingsDep
 from app.api.gate import Caller, caller_of, creator
 from app.api.v1.account import own_place
-from app.api.v1.scenes import deleted_sensors, mint, operator, scene
+from app.api.v1.scenes import mint, operator, scene
 from app.config import Settings
 from app.models.account import FOUNDER_ACCOUNT_ID, GUEST_ACCOUNT_ID
 from app.models.scene import Scene, Sensor
@@ -45,6 +45,7 @@ from app.services import (
     place_pairing,
 )
 from app.services.errors import ForbiddenError, NotFoundError
+from app.services.scene_history import deleted_sensors
 
 router = APIRouter(tags=["places"])
 KIND = "browser"

@@ -6,6 +6,7 @@ import { depthPatch } from "./patch";
 import { occupancy, seesPast, trim, type Keys, type Occupancy } from "./occupancy";
 import { reaches, viewOf } from "./projector";
 import { LOD_FALLBACK_MS, meshBundle, type Chunk } from "../lod";
+import { NONE } from "../placeScenes/shown";
 
 function triangles(p: Chunk) {
   if (!p.values.every(Number.isFinite)) throw Error("Invalid mesh");
@@ -34,6 +35,17 @@ const GRACE_MS = 60000;
 const REPLACES = 0.5;
 /** Pieces of replaced surface kept where nothing newer stands yet. */
 const REMAINS = 800;
+/**
+ * The server's own surface, fused from all depth so far, comes in fixed blocks of space
+ * (tools/live/buildup/shape.py). Their anchors are places and start here; a phone counts its
+ * batches from 1. A block is whole: a newer one replaces all of it, a removed one is gone.
+ */
+export const FUSED = 1 << 21;
+const fusedKey = (key: string) => Number(key.slice(key.lastIndexOf(":") + 1)) >= FUSED;
+/** What a phone sent before the fused surface came goes after this long at most. */
+const BEFORE_MS = 3000;
+/** A block that keeps changing waits this long for its last change to be drawn. */
+const PATIENCE_MS = 1500;
 const PAD = 0.02;
 
 function covers(held: T.Box3, next: T.Box3) {
@@ -195,7 +207,12 @@ export function meshWith(
     /** The box of `previous`. */
     was?: T.Box3;
     rough: boolean;
+    since: number;
   }
+  /** Sensors whose surface is fused. */
+  const fused = new Set<string>();
+  /** Fused blocks found empty, until the stored copy has gone too. */
+  const emptied = new Set<string>();
   const anchors = new Map<string, Anchor>();
   const finished = new Set<string>();
   const filled = occupancy();
@@ -220,6 +237,8 @@ export function meshWith(
     const scan = state.store.getState().scans.find((s) => s.sensorId === sensor);
     return scan && JSON.stringify([scan.id, scan.pose]);
   };
+  /** Whether this is a phone's own batch where a fused surface has taken over. */
+  const early = (key: string) => fused.has(sensorOf(key)) && !fusedKey(key);
   const recording = (sensor: string) =>
     state.store.getState().scans.some((s) => s.sensorId === sensor && !s.stoppedAt);
   function letGo(remain: Remain) {
@@ -230,7 +249,7 @@ export function meshWith(
   function retire(part: Part, key: string, box: T.Box3) {
     const sensor = sensorOf(key);
     const place = placeOf(sensor);
-    if (!recording(sensor) || !place || !trim(part.node, filled.covers)) {
+    if (fused.has(sensor) || !recording(sensor) || !place || !trim(part.node, filled.covers)) {
       part.dispose();
       return;
     }
@@ -278,9 +297,11 @@ export function meshWith(
       keys: old?.keys,
       was: previous && (old?.was ?? old?.box),
       rough: geometry.hasAttribute("uv"),
+      since: Date.now(),
     };
     if (previous) anchor.reveal = stageReplacement(part.node);
     anchors.set(key, anchor);
+    if (key.startsWith("\0live:")) conceal(key, anchor);
     afterDraw(part.node, () => {
       if (anchors.get(key) !== anchor) return;
       anchor.drawn = true;
@@ -343,7 +364,7 @@ export function meshWith(
     if (head === undefined) return;
     raw.delete(key);
     // Wake the frame that ends the grace of a copy with no stored row.
-    const grace = setTimeout(invalidate, GRACE_MS);
+    const grace = setTimeout(invalidate, early(key) ? BEFORE_MS : GRACE_MS);
     held.set(key, {
       head,
       stopped,
@@ -395,7 +416,8 @@ export function meshWith(
     const ordered = [...manifest.mesh].sort((a, b) => a.level - b.level);
     if (!ordered.length) return;
     covered = manifest.version;
-    for (const e of state.at(Infinity).elements)
+    // The bundle holds the hidden scenes too: with one hidden, its chunks draw one by one.
+    for (const e of state.at(Infinity).all)
       if (e.layer === "mesh" && e.class === "chunk" && e.version <= covered)
         coveredVersions.add(e.version);
     invalidate();
@@ -457,6 +479,13 @@ export function meshWith(
     if (closed || !packet.indices.length) return;
     const stored = "mesh:" + id + ":" + String(packet.anchor);
     const key = "\0live:" + id + ":" + String(packet.anchor);
+    if (packet.anchor >= FUSED) {
+      emptied.delete(stored);
+      if (!fused.has(id)) {
+        fused.add(id);
+        for (const remain of remains) if (remain.sensor === id) letGo(remain);
+      }
+    }
     if (preview && (raw.has(key) || held.has(key) || saved.has(stored))) return;
     held.get(key)?.cancel();
     held.delete(key);
@@ -469,6 +498,9 @@ export function meshWith(
   function flush() {
     let count = 0;
     for (const [key, { packet, stored }] of incoming) {
+      const now = anchors.get(key);
+      // Never starve a block of its picture by replacing it before it is on screen.
+      if (now?.previous && fusedKey(key) && Date.now() - now.since < PATIENCE_MS) continue;
       incoming.delete(key);
       saved.get(stored)?.abort.abort();
       saved.delete(stored);
@@ -478,6 +510,12 @@ export function meshWith(
     if (incoming.size) invalidate();
   }
 
+  let hiding: ReadonlySet<string> = NONE;
+  function conceal(key: string, anchor: Anchor) {
+    const visible = !hiding.has(sensorOf(key));
+    anchor.part.node.visible = visible;
+    if (anchor.previous) anchor.previous.node.visible = visible;
+  }
   const where = new T.Vector3();
   return {
     group,
@@ -505,6 +543,13 @@ export function meshWith(
           )
             letGo(remain);
       flush();
+      // What a scan streamed here stays loaded while its scene is not the one shown.
+      const { hidden } = state.at(ms).shown;
+      if (hidden !== hiding) {
+        hiding = hidden;
+        for (const [key, anchor] of anchors) if (key.startsWith("\0live:")) conceal(key, anchor);
+        for (const { part, sensor } of remains) part.node.visible = !hidden.has(sensor);
+      }
       if (!ready) return group.children.length > 0 || incoming.size > 0;
       const rows = build?.live ?? state.at(ms).elements;
       // Bundles mix sensors. Keep the stale level behind the surviving
@@ -527,6 +572,7 @@ export function meshWith(
           e.layer === "mesh" &&
           e.class === "chunk" &&
           (!covered || e.version > covered) &&
+          !(ms === Infinity && emptied.has(e.id)) &&
           (!raw.has(liveKey(e.id) ?? "") || transient.has(liveKey(e.id) ?? "")),
       );
       const persisted = rows.some((e) => e.layer === "mesh" && e.class === "chunk");
@@ -542,6 +588,10 @@ export function meshWith(
             : photos;
       const wanted = new Map([...chunks, ...grids].map((e) => [e.id, e]));
       const now = Date.now();
+      if (emptied.size && ms === Infinity) {
+        const ids = new Set(rows.map((e) => e.id));
+        for (const id of emptied) if (!ids.has(id)) emptied.delete(id);
+      }
       const stored = held.size
         ? new Map(rows.filter((e) => e.layer === "mesh").map((e) => [e.id, e]))
         : undefined;
@@ -555,7 +605,8 @@ export function meshWith(
         // chunk. A disconnect alone still gets the full grace period.
         const through = build?.builtThrough(key) ?? 0;
         const built = head < through || (!row && stopped && through > 0);
-        if (drawn || built || (!row && now - since >= GRACE_MS)) release(key, !built);
+        const over = now - since >= (early(key) ? BEFORE_MS : GRACE_MS);
+        if (drawn || built || (over && (!row || early(key)))) release(key, !built);
       }
       for (const [id, job] of saved)
         if (wanted.get(id)?.version !== job.version) {
@@ -636,6 +687,19 @@ export function meshWith(
     packet(id, p) {
       if (!("anchor" in p)) return;
       const key = "\0live:" + id + ":" + String(p.anchor);
+      if (p.kind === "remove" && p.anchor >= FUSED) {
+        const stored = "mesh:" + id + ":" + String(p.anchor);
+        emptied.add(stored);
+        held.get(key)?.cancel();
+        held.delete(key);
+        raw.delete(key);
+        saved.get(stored)?.abort.abort();
+        saved.delete(stored);
+        drop(key);
+        drop(stored);
+        if (!closed) invalidate();
+        return;
+      }
       if (p.kind === "remove") {
         hold(key);
         if (!closed) invalidate();

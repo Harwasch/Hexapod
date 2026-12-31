@@ -100,6 +100,8 @@ class WorkerConfig:
     #: and two training runs never share the machine. `loop.Worker` works out which
     #: recipes qualify, from the recipes themselves, when it starts.
     cpu_only_slots: int = 0
+    #: Slots beside those that only claim a scan's build (`loop.SCAN_RECIPES`).
+    scan_slots: int = 0
     #: The recipes this configuration's slot may claim; None is any. Set per slot by
     #: `for_slot`, never from the environment: it is derived, not configured.
     recipes: frozenset[str] | None = None
@@ -146,6 +148,7 @@ class WorkerConfig:
             retry_backoff_s=resolved.worker_retry_backoff_s,
             concurrency=resolved.worker_concurrency,
             cpu_only_slots=resolved.worker_cpu_only_slots,
+            scan_slots=resolved.worker_scan_slots,
             idle_backoff_after_s=resolved.worker_idle_backoff_after_s,
             idle_max_s=resolved.worker_idle_max_s,
             idle_exit_s=resolved.worker_idle_exit_s,
@@ -159,8 +162,8 @@ class WorkerConfig:
 
     @property
     def total_slots(self) -> int:
-        """Every slot the worker runs: the general ones and the CPU-only ones."""
-        return max(1, self.concurrency) + max(0, self.cpu_only_slots)
+        """Every slot the worker runs: the general, the CPU-only and the scan ones."""
+        return max(1, self.concurrency) + max(0, self.cpu_only_slots) + max(0, self.scan_slots)
 
     def for_slot(self, slot: int, *, recipes: frozenset[str] | None = None) -> WorkerConfig:
         """The configuration one slot of a concurrent worker supervises its job with.
@@ -172,9 +175,9 @@ class WorkerConfig:
         behave exactly as separate workers do, which is what `SKIP LOCKED` is built for.
         A single-slot worker keeps the plain id it always had.
 
-        `recipes` is what a CPU-only slot is restricted to; the general slots pass None.
-        Numbering runs on across both kinds (`/0` general, `/1` CPU-only, for one of
-        each), so an id in `claimed_by` names exactly one slot.
+        `recipes` is what a CPU-only or scan slot is restricted to; the general slots pass
+        None. Numbering runs on across the kinds (`/0` general, `/1` CPU-only, `/2` scan,
+        for one of each), so an id in `claimed_by` names exactly one slot.
         """
         if self.total_slots <= 1:
             return self

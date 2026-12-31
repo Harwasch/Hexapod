@@ -9,6 +9,7 @@ import struct
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from time import monotonic
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
@@ -36,9 +37,11 @@ from app.config import Settings
 from app.models import Capture
 from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import utcnow
+from app.models.draw import DrawView
 from app.models.scene import (
     Calibration,
     Element,
+    PlacementAttempts,
     Revision,
     Scene,
     SceneEvent,
@@ -53,6 +56,7 @@ from app.services import (
     blob_store,
     browser_pairing,
     browser_scan,
+    draw,
     held_split,
     keyframes,
     live_builders,
@@ -76,6 +80,8 @@ from app.services.phone_device import check_scan, device_id
 from app.services.scene_history import (
     MODEL_PREFIX,
     agent_layer,
+    deleted_scans,
+    deleted_sensors,
     element_history,
     hidden_publishers,
     publisher,
@@ -97,15 +103,6 @@ def snapshot_reader(db: DbSession) -> Iterator[Session]:
 
 
 SnapshotReader = Annotated[Session, Depends(snapshot_reader)]
-
-
-def deleted_sensors(scene_id: UUID) -> Any:
-    """Sensors of soft-deleted visits. Their evidence is hidden, not removed."""
-    return select(SceneScan.sensor_id).where(
-        SceneScan.scene_id == scene_id,
-        SceneScan.sensor_id.is_not(None),
-        SceneScan.deleted_at.is_not(None),
-    )
 
 
 def scene(db: DbSession, scene_id: UUID, *, lock: bool = False, deleted: bool = False) -> Scene:
@@ -371,8 +368,11 @@ def scenes(
                 func.split_part(Element.id, ":", 2).not_in(
                     select(cast(SceneScan.sensor_id, String)).where(
                         SceneScan.sensor_id.is_not(None),
-                        (SceneScan.deleted_at.is_not(None)) | (SceneScan.result == "unregistered"),
+                        SceneScan.result == "unregistered",
                     )
+                ),
+                func.split_part(Element.id, ":", 2).not_in(
+                    select(cast(deleted_sensors().subquery().c[0], String))
                 ),
             )
             .group_by(Element.scene_id)
@@ -415,8 +415,25 @@ def scenes(
     return rows
 
 
-async def room_sensors(settings: SettingsDep) -> list[tuple[UUID, UUID]]:
-    """Only sensor presence counts. Workers and viewers must never sustain a room."""
+#: Every page and live service asks who is in the rooms, and each answer costs new
+#: connections to the room server. Whoever asks within this many seconds shares one.
+ROOMS_S = 1.5
+
+
+class RoomReads:
+    def __init__(self) -> None:
+        self.last: tuple[Settings, float, asyncio.Task[list[tuple[UUID, UUID]]]] | None = None
+
+    async def __call__(self, settings: SettingsDep) -> list[tuple[UUID, UUID]]:
+        """Only sensor presence counts. Workers and viewers must never sustain a room."""
+        now = monotonic()
+        if self.last is None or self.last[0] is not settings or now - self.last[1] >= ROOMS_S:
+            self.last = (settings, now, asyncio.create_task(read_rooms(settings)))
+        # One caller going away must not cancel the read for the others.
+        return await asyncio.shield(self.last[2])
+
+
+async def read_rooms(settings: Settings) -> list[tuple[UUID, UUID]]:
     if not settings.livekit_url or not settings.livekit_api_key or not settings.livekit_api_secret:
         raise HTTPException(503, "Room unavailable")
     # An idle-stopped room has no sensors. Asking it would start it (live_wake).
@@ -450,6 +467,9 @@ async def room_sensors(settings: SettingsDep) -> list[tuple[UUID, UUID]]:
     except (TimeoutError, aiohttp.ClientError, api.TwirpError):
         raise HTTPException(503, "Room discovery unavailable") from None
     return present
+
+
+room_sensors = RoomReads()
 
 
 @router.get("/starts")
@@ -527,9 +547,11 @@ def active_scenes(
     settings: SettingsDep,
     builder: Annotated[LiveBuilder | None, Depends(live_builder)],
 ) -> list[UUID]:
-    if not present:
+    draws = settings.draw_view == "owner" and gate.caller_of(request).service == "live"
+    if not present and not draws:
         return assigned(builder, [], response, settings)
-    presence.CAMERAS.saw(db, [sensor for _, sensor in present])
+    if present:
+        presence.CAMERAS.saw(db, [sensor for _, sensor in present])
     # stopped_at ends recording only. A parked phone or fixed camera may still observe.
     stmt = (
         select(Sensor.scene_id)
@@ -547,7 +569,35 @@ def active_scenes(
     stmt = owned(stmt, request, db)
     if device:
         stmt = stmt.where(Scene.id.in_(browser_pairing.places(device)))
-    return assigned(builder, list(db.scalars(stmt)), response, settings)
+    rooms = list(db.scalars(stmt)) if present else []
+    if not draws:
+        return assigned(builder, rooms, response, settings)
+    # Only the room service needs these flags. A queued scan-only draw has no presence.
+    pending = list(
+        db.scalars(
+            select(DrawView.scene_id)
+            .join(Scene)
+            .where(
+                Scene.owner_id == FOUNDER_ACCOUNT_ID,
+                Scene.deleted_at.is_(None),
+                DrawView.status.in_(("queued", "collecting", "drawing")),
+                DrawView.deadline > utcnow(),
+            )
+            .distinct()
+            .order_by(DrawView.scene_id)
+        )
+    )
+    mine = assigned(builder, list(dict.fromkeys([*rooms, *pending])), response, settings)
+    enabled = set(pending)
+    if draw.models(settings):
+        enabled.update(
+            db.scalars(
+                select(Scene.id).where(Scene.id.in_(mine), Scene.owner_id == FOUNDER_ACCOUNT_ID)
+            )
+        )
+    response.headers["X-Live-Draw"] = ",".join(str(i) for i in mine if i in enabled)
+    response.headers["X-Live-Draw-Only"] = ",".join(str(i) for i in mine if i not in rooms)
+    return mine
 
 
 def assigned(
@@ -669,6 +719,37 @@ def calibrate(
     db.add(cal)
     db.commit()
     return calibration_read(cal)
+
+
+@router.post("/{scene_id}/sensors/{sensor_id}/placement-attempts", dependencies=operator)
+def record_attempt(
+    request: Request, scene_id: UUID, sensor_id: UUID, value: s.PlacementAttempt, db: DbSession
+) -> bool:
+    caller = gate.caller_of(request)
+    if caller.kind != "operator" and not (caller.kind == "service" and caller.service == "live"):
+        raise ForbiddenError("Worker only")
+    # Serialize concurrent writers, including the first insert. Never bump calibration.
+    sensor(db, scene_id, sensor_id, lock=True)
+    row = db.get(PlacementAttempts, sensor_id)
+    if row is None:
+        row = PlacementAttempts(sensor_id=sensor_id, attempts=[])
+        db.add(row)
+    row.attempts = [*row.attempts[-3:], value.model_dump()]
+    db.commit()
+    return True
+
+
+@router.get("/{scene_id}/sensors/{sensor_id}/placement-attempts", dependencies=operator)
+def placement_attempts(
+    request: Request, scene_id: UUID, sensor_id: UUID, db: DbSession, response: Response
+) -> list[s.PlacementAttempt]:
+    # Also deny anonymous requests on development servers with the token unset.
+    if gate.caller_of(request).kind not in ("operator", "customer"):
+        raise ForbiddenError("Owner only")
+    sensor(db, scene_id, sensor_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    row = db.get(PlacementAttempts, sensor_id)
+    return [s.PlacementAttempt.model_validate(v) for v in row.attempts] if row else []
 
 
 @router.get("/{scene_id}/sensors/{sensor_id}/calibration", dependencies=viewer)
@@ -1078,13 +1159,15 @@ def snapshot(
             )
             .order_by(SceneEvent.version.desc())
         )
-        for event in db.scalars(corrections):
+        changes = db.scalars(corrections).all()
+        gone = deleted_scans(db, changes)
+        for event in changes:
             prior = s.ScanRead.model_validate(event.payload["scan"])
             if event.kind == "arrived":
                 if prior.sensor_id:
                     moved_later.add(prior.sensor_id)
                 records.pop(prior.id, None)
-            elif prior.started_at <= cutoff:
+            elif prior.started_at <= cutoff and prior.id not in gone:
                 records[prior.id] = prior
     for record in records.values():
         if record.stopped_at and record.stopped_at > cutoff:
@@ -1347,7 +1430,11 @@ def chunks(
 
 @router.post("/phone/{scan_id}/stop", dependencies=[RequireWriteOrPhoneKey])
 def stop_scan(
-    scan_id: UUID, request: Request, db: DbSession, background: BackgroundTasks
+    scan_id: UUID,
+    request: Request,
+    db: DbSession,
+    background: BackgroundTasks,
+    value: s.ScanStop | None = None,
 ) -> s.SceneRead:
     # Match and transfer take the scan advisory lock, then the place, then
     # the visit. Serialize the founding decision across visits in that order.
@@ -1362,7 +1449,11 @@ def stop_scan(
         raise NotFoundError("scan", scan_id)
     scan_build.authorize(head, phone=request.state.api_credential == "phone")
     if not scan.stopped_at:
-        scan.stopped_at = utcnow()
+        now = utcnow()
+        # A repaired phone recording may have ended days before its first Stop.
+        scan.stopped_at = (
+            min(now, max(scan.started_at, value.stopped_at)) if value and value.stopped_at else now
+        )
         if scan.result == "pending":
             # A named place without a fit never became registered, unless it
             # is the place's first visit (a new paired place): that one sets

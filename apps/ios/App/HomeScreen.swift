@@ -12,7 +12,7 @@ import Upload
 @MainActor struct HomeScreen: View {
   @State private var registry = PieceRegistry()
   var body: some View {
-    NavigationStack { CameraHost(registry: registry) }
+    CameraHost(registry: registry)
       .tint(HexStyle.amber)
       .preferredColorScheme(.dark)
   }
@@ -271,7 +271,9 @@ enum HexStyle {
     Button(action: open) {
       Rectangle().fill(HexStyle.panel).frame(height: hero ? 230 : 200)
         .overlay {
-          if let latest, !latest.local.quarantined { CaptureThumbnail(video: latest.video) }
+          if let latest, !latest.local.quarantined || latest.saving {
+            CaptureThumbnail(video: latest.video, cache: !latest.saving)
+          }
           else if latest == nil { Image(systemName: "icloud").foregroundStyle(HexStyle.muted) }
         }
         .overlay {
@@ -283,7 +285,9 @@ enum HexStyle {
           if live { LiveBadge(compact: true).padding(14) }
         }
         .overlay(alignment: .topTrailing) {
-          if let building {
+          if latest?.saving == true {
+            StatusWord(text: "Saving", tint: HexStyle.amber).padding(12)
+          } else if let building {
             StatusWord(text: "Building", tint: HexStyle.amber).padding(12)
               .accessibilityValue(String(Int(building * 100)) + "%")
           } else if latest?.local.interrupted == true { interruptedIcon.padding(14) }
@@ -447,7 +451,8 @@ private struct ScanShares: View {
 
   @ViewBuilder private func localViewer(_ capture: CaptureRow) -> some View {
     let row = showMesh ? capture : (splat ?? capture)
-    if row.local.quarantined { interruptedIcon }
+    if row.saving { CaptureThumbnail(video: row.video, cache: false) }
+    else if row.local.quarantined { interruptedIcon }
     else if ModelQueue.shared.active != nil { CaptureThumbnail(video: row.video) }
     else {
       let remote = row.id == capture.id ? source : ViewerSource(capture: row.local,
@@ -481,7 +486,8 @@ private struct ScanShares: View {
         Circle().fill(latest ? HexStyle.teal : .white.opacity(0.3)).frame(width: 10, height: 10)
         HexStyle.panel.frame(width: 64, height: 48)
           .overlay {
-            if row.local.quarantined { interruptedIcon }
+            if row.saving { CaptureThumbnail(video: row.video, cache: false) }
+            else if row.local.quarantined { interruptedIcon }
             else { CaptureThumbnail(video: row.video) }
           }
           .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -492,6 +498,7 @@ private struct ScanShares: View {
         }
         Spacer(minLength: 0)
         switch BuildState(capture: row, job: ModelQueue.shared.jobs[row.id]) {
+        case .saving: Text("Saving").font(.counter(12)).foregroundStyle(HexStyle.amber)
         case .running(let value):
           Text("Building").font(.counter(12)).foregroundStyle(HexStyle.amber)
             .accessibilityValue(String(Int(value * 100)) + "%")
@@ -563,7 +570,9 @@ private struct CaptureQualityBadge: View {
   var body: some View {
     ScrollView {
       VStack(spacing: 20) {
-        if capture.local.quarantined {
+        if capture.saving {
+          CaptureThumbnail(video: capture.video, cache: false).frame(height: 300).clipped()
+        } else if capture.local.quarantined {
           interruptedIcon.font(.largeTitle).frame(height: 180)
         } else if capture.isModel {
           CaptureThumbnail(video: capture.video)
@@ -672,7 +681,8 @@ private struct CaptureQualityBadge: View {
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
         HStack(spacing: 4) {
-          if capture.local.interrupted { interruptedIcon }
+          if capture.saving { Text("Saving") }
+          else if capture.local.interrupted { interruptedIcon }
           else { UploadIndicator(upload: upload).accessibilityIdentifier("capture.status") }
           if upload.canRetry && !capture.local.interrupted {
             if APICredentials.token.isEmpty {
@@ -741,6 +751,7 @@ private struct CaptureQualityBadge: View {
           try ScanSidecars(capture: capture.local.directory).remove()
           let results = PhoneSplatRecord.directory(for: capture.local)
           if FileManager.default.fileExists(atPath: results.path) { try FileManager.default.removeItem(at: results) }
+          try VideoRecovery(directory: capture.local.directory).removeEvidence()
           try FileManager.default.removeItem(at: capture.local.directory)
           deleted = true
         } catch { deleteFailed = true }
@@ -835,6 +846,7 @@ private struct CaptureQualityBadge: View {
 
 @MainActor struct CaptureThumbnail: View {
   let video: URL
+  var cache = true
   @State private var thumbnail: UIImage?
   var body: some View {
     ZStack {
@@ -847,7 +859,7 @@ private struct CaptureQualityBadge: View {
     }.clipped().accessibilityHidden(true)
       .task(id: video) {
         thumbnail = nil
-        thumbnail = await CapturePreview.image(directory: video.deletingLastPathComponent())
+        thumbnail = await CapturePreview.image(directory: video.deletingLastPathComponent(), cache: cache)
       }
   }
 }

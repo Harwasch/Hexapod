@@ -13,7 +13,7 @@ test.use({
   trace: "off",
 });
 
-test("Device shows a code, the phone redeems it and streams into that place", async ({
+test("a new place shows a code, the phone redeems it and streams into that place", async ({
   page,
   request,
 }) => {
@@ -47,9 +47,7 @@ test("Device shows a code, the phone redeems it and streams into that place", as
     await dialog.getByRole("button", { name: "Create" }).click();
     await expect(page.getByRole("heading", { name: "Kitchen" })).toBeVisible();
     place = decodeURIComponent(new URL(page.url()).hash.slice(1));
-    await expect(page.getByTestId("pair-code")).toHaveCount(0);
-    await page.getByRole("button", { name: "Device" }).click();
-    await page.getByRole("button", { name: "Phone" }).click();
+    // Nothing to press: a new place shows its code in the Sensors panel.
     const code = page.getByTestId("pair-code");
     await expect(code).toHaveText(/^[0-9A-Z]{4}-[0-9A-Z]{4}$/);
     const qr = page.getByTestId("pair-qr");
@@ -71,7 +69,6 @@ test("Device shows a code, the phone redeems it and streams into that place", as
       headers: instance,
     });
     expect(again.status()).toBe(404);
-    await page.getByRole("button", { name: "Close" }).click();
     const [baseline] = JSON.parse(
       execFileSync(
         ".venv/bin/python",
@@ -108,6 +105,7 @@ print(json.dumps([evidence(walk(baseline(),None,83)[0])]))
     );
     await page.reload();
     await expect(page.locator("article[data-level] .preview video")).toHaveCount(1);
+    await expect(page.getByTestId("pair-code")).toHaveCount(0);
     await expect(page.locator(".stage")).toHaveAttribute("data-keyframes", /^[1-9]/);
     await expect(page.locator(".scene-status")).toHaveCount(0);
     await expect(page.getByText("Simulated").first()).toBeVisible();

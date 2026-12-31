@@ -186,7 +186,8 @@ without them.
 - **the worker stops itself when idle.** `WORKER_IDLE_EXIT_S=300`: with nothing running
   or queued for five minutes it exits 0 and its machine stays stopped; queueing a job starts
   it again. See [waking the worker](#waking-the-worker-and-letting-neon-sleep).
-- **two worker slots**: `WORKER_CONCURRENCY=1` general slot and `WORKER_CPU_ONLY_SLOTS=1`,
+- **three worker slots**: `WORKER_SCAN_SLOTS=1`, which claims only the build of a scan, so two
+  scans are built side by side; the `WORKER_CONCURRENCY=1` general slot; and `WORKER_CPU_ONLY_SLOTS=1`,
   which claims only recipes with no `gpu:` stage, so a one-minute `splat-ingest` is not
   queued behind a two-hour training run and two training runs never share the machine.
 - **a liveness check** on `GET /healthz`, returning status and API version
@@ -478,7 +479,7 @@ on `/worlds-data`; deploys, host migrations and failures still require a cold bo
 Deploy with the existing single-replica/`--ha=false` policy so separate machines do
 not acquire independent Worlds ledgers.
 
-**Cost:** one `shared-cpu-1x`, 2 GB API machine is always on and billed for the full
+**Cost:** one `shared-cpu-2x`, 2 GB API machine is always on and billed for the full
 month, plus its storage. The previous estimate based on only a few awake hours per
 day no longer applies. Worker and research machines still exit after five idle
 minutes (`WORKER_IDLE_EXIT_S=300`, `RESEARCH_IDLE_EXIT_S=300`) and wake when work is
@@ -635,7 +636,7 @@ Independent archived captures and their R2 objects survive scene deletion.
   **Deploy the API before the services, and roll the services back before the
   API**: a builder refuses an API that does not assign scans and logs
   `discovery_failed` with `NotAssigned`.
-  The supervisor polls `GET /api/v1/scenes/active` every two seconds. Only
+  The supervisor polls `GET /api/v1/scenes/active` every two seconds (four while it builds a scan). Only
   connected, non-retired sensors count. Stop ends recording while observation
   may continue. Empty scenes retain a slot for 30 seconds. `MAX_SCENES` defaults
   to 2. Check JSON `scene_start`, `worker_start`, `worker_exit`, `scene_stop`
@@ -706,8 +707,8 @@ apps to stop naturally, wakes them once as the app does, starts the scan at once
 ### Cost and rollback
 
 For planning, allow approximately $2/month for one dedicated IPv4, $10–15/month
-for the `shared-cpu-2x` room with 2 GB and $20–30/month for the
-`shared-cpu-4x` supervisor with 4 GB if they ran around the clock; with idle
+for the `shared-cpu-2x` room with 2 GB and about $54/month for each
+`performance-1x` builder with 4 GB if they ran around the clock; with idle
 stop they bill only while scanning, observing or within the idle windows above
 (not yet measured). These are budget assumptions.
 Confirm current regional prices before dispatch. Add inter-region media
@@ -1945,6 +1946,10 @@ place's models that need it.
 `realign-scan` (`ids`: scans) lines a finished scan up with its place's other scans again,
 for one whose build ran out of time to. The dry run prints how each comparison came out; with
 `apply` it moves the scan and prints the batch that undoes it.
+
+`fill-photos` (`ids`: scans) adds the photos a scan lost while it was recorded, from its upload,
+then lines it up again. Builds do this by themselves since 2026-12-30; this is for older scans.
+CPU only. `python -m app.scripts.fullres_photo --undo` takes the photos out again.
 
 `offload-previews` (`ids`: places) moves those places' finished models from the database to
 object storage (see "Finished models in R2" above; `PREVIEW_OFFLOAD` must be on). Each file is

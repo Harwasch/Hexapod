@@ -9,10 +9,18 @@ export type Level = keyof typeof presets;
 export class Dial {
   pin: Level | null = null;
   private until = 0;
+  private boostUntil = 0;
+  boost(now: number, ms: number) {
+    if (Number.isInteger(ms) && ms > 0) {
+      this.boostUntil = Math.max(this.boostUntil, now + Math.min(ms, 15000));
+    }
+  }
   constructor(public base: Level) {}
   step(ms: number, difference: number): Level {
     if (difference >= 12) this.until = ms + 8000;
-    return this.pin ?? (ms < this.until && this.base !== "Scan" ? "Live" : this.base);
+    if (this.pin || this.base === "Scan") return this.pin ?? this.base;
+    if (ms < this.until) return "Live";
+    return this.base === "Idle" && ms < this.boostUntil ? "Watch" : this.base;
   }
 }
 export function offset(sent: number, remote: number, received: number) {

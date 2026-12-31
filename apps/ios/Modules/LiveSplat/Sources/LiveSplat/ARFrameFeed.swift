@@ -14,7 +14,7 @@
     var enabled = true
     var splat = false
     var coverage = true
-    var coverageGeneration: UInt64 = 0
+    var cleared: ScanCellBuffer?
     var generation: UInt64 = 0
     var orientation: UIInterfaceOrientation = .portrait
     var viewport = CGSize(width: 1, height: 1)

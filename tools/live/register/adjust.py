@@ -3,6 +3,8 @@
 import cv2
 import numpy as np
 
+from register.diagnostics import record
+
 
 def camera_matrix(seed: np.ndarray, p: np.ndarray) -> np.ndarray:
     # Preserve pixel aspect ratio. Optimise log focal scale, two radial
@@ -36,6 +38,8 @@ def bundle(
     k: np.ndarray,
     initial: np.ndarray,
     centre_sigma: float,
+    *,
+    strict: bool = False,
 ) -> np.ndarray | None:
     """Robust Gauss-Newton with small nuisance corrections per phone view.
 
@@ -80,8 +84,10 @@ def bundle(
         try:
             params -= np.linalg.solve(normal, gradient)
         except np.linalg.LinAlgError:
+            record("bundleSingular")
             return None
         if not np.isfinite(params).all() or np.any(abs(params[6:11]) >= [0.4, 0.45, 0.2, 64, 64]):
+            record("bundleLens", clipped=1)
             return None
 
     # Propagate the local normal matrix to the camera centre -R.T @ t.
@@ -90,8 +96,17 @@ def bundle(
     centre_j = np.column_stack((-(params[3:6] @ dr.reshape(3, 3, 3)).T, -r.T))
     try:
         cov = centre_j @ np.linalg.inv(normal)[:6, :6] @ centre_j.T
-        if np.linalg.eigvalsh(cov)[-1] > 0.02**2:
+        # For wide mounts reserve three local standard deviations within 2 cm.
+        limit = 0.02 / 3 if strict else 0.02
+        variance = np.linalg.eigvalsh(cov)[-1]
+        record(
+            "bundleSpread",
+            sigmaM=float(np.sqrt(max(0, variance))),
+            success=int(variance <= limit**2),
+        )
+        if variance > limit**2:
             return None
     except np.linalg.LinAlgError:
+        record("bundleSingular")
         return None
     return params[:11]

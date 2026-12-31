@@ -42,7 +42,7 @@ import Testing
     let worker = try await ScanRecordingWorker.create(
       directory: root, device: "synthetic-codec-test")
     let image = try buffer(kCVPixelFormatType_32BGRA)
-    let depth = try ScanDepth(
+    let depth = try RecordedDepth(
       map: buffer(kCVPixelFormatType_DepthFloat32),
       confidence: buffer(kCVPixelFormatType_OneComponent8))
     let camera = CameraPhoto(image: image, frame: CaptureFrame(
@@ -160,12 +160,12 @@ import Testing
     defer { try? FileManager.default.removeItem(at: root) }
     let worker = try await ScanRecordingWorker.create(directory: root, device: "bad-depth-test")
     let image = try buffer(kCVPixelFormatType_32BGRA)
-    let good = try ScanDepth(
+    let good = try RecordedDepth(
       map: buffer(kCVPixelFormatType_DepthFloat32), confidence: buffer(kCVPixelFormatType_OneComponent8))
     // A confidence map the codec refuses (wrong format), and one of another size.
     let bad = [
-      try ScanDepth(map: buffer(kCVPixelFormatType_DepthFloat32), confidence: buffer(kCVPixelFormatType_32BGRA)),
-      try ScanDepth(
+      try RecordedDepth(map: buffer(kCVPixelFormatType_DepthFloat32), confidence: buffer(kCVPixelFormatType_32BGRA)),
+      try RecordedDepth(
         map: buffer(kCVPixelFormatType_DepthFloat32), confidence: buffer(kCVPixelFormatType_OneComponent8, size: 16)),
     ]
     var cadence = CaptureCadence()
@@ -258,8 +258,17 @@ import Testing
       }
       if copies.count >= 16 { break }
     }
+    // A killed recording has only the fragments already on disk. Probe a
+    // snapshot before finishing, so the writer cannot patch its header.
+    let partial = directory.appendingPathComponent("unfinished.mov")
+    try FileManager.default.copyItem(at: url, to: partial)
     input.markAsFinished()
     await writer.finishWriting()
+    let times = try await MovieReader().times(in: partial).sorted()
+    #expect(!times.isEmpty)
+    for (index, time) in times.enumerated() {
+      #expect(abs(time - Double(index) / 15) <= 0.001)
+    }
     guard writer.status == .completed else { throw writer.error ?? CaptureError.recordingFailed }
     try #require(copies.count > 2, "Too few flushed pieces observed while writing")
     let movie = try FileHandle(forReadingFrom: url)

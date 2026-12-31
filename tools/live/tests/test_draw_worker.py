@@ -1,0 +1,1169 @@
+import asyncio
+import base64
+import io
+import json
+import struct
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
+
+import aiohttp
+import cv2
+import numpy as np
+import pytest
+from PIL import Image
+
+from draw import build, depth, frames, worker
+from draw.contract import Camera, DrawBundle, DrawError, render
+from draw.frames import Capture, Frame, Ring, collect
+from draw.room import Room
+from draw.scene import SceneCache, original_jpeg, read_scene
+from protocol import Packet
+from register.mesh import Mesh
+from sim.tapo import DIST
+from supervisor import __main__ as supervisor
+
+POSE = [0, 0, 0, 0, 0, 0, 1]
+CAL = {
+    "pose": POSE,
+    "resolution": [640, 360],
+    "intrinsics": [400, 410, 319, 178],
+    "registration": "registered",
+    "version": 1,
+    "createdAt": "1970-01-01T00:00:01Z",
+}
+RGB = np.random.default_rng(0).integers(256, size=(90, 160, 3), dtype=np.uint8)
+RAW = Capture(3000, RGB, CAL)
+TARGET_CAMERA = Camera.from_pose7(POSE, width=1280, height=720, fx=800, fy=820, cx=639, cy=357)
+WIRE = {"pose": POSE, "width": 1280, "height": 720, "fx": 800, "fy": 820, "cx": 639, "cy": 357}
+
+
+def placed(sid="a", raw=RAW):
+    result = raw.place(sid)
+    assert isinstance(result, Frame)
+    return result
+
+
+def test_nearest_sharp_not_arrival_order_and_bounded_by_time_and_bytes():
+    ring = Ring(4 * RGB.nbytes)
+    for t in [3050, 2980, 3000, 2000, 1000]:
+        ring.add("a", Capture(t, RGB if t != 3000 else RGB * 0, CAL), 3100)
+    assert ring.pick("a", 3000).stamp == 2980
+    assert ring.used == 4 * RGB.nbytes
+    ring.add("b", replace(RAW, stamp=3100), 3100)
+    assert ring.used == 4 * RGB.nbytes and ring.pick("b", 3000).stamp == 3100
+    ring.add("a", replace(RAW, stamp=20000), 3100)
+    ring.add("a", replace(RAW, stamp=1), 6000)
+    assert ring.pick("a", 6000) == "stale"
+    ring.trim(9000)
+    assert ring.used == 0 and ring.pick("a", 3000) == "no_frame"
+    ring.add("b", replace(RAW, rgb=RGB * 0), 3000)
+    assert ring.pick("b", 3000) == "blurry"
+
+
+def test_history_and_departure_freeze_at_collection():
+    ring = Ring()
+    newer = CAL | {"version": 2, "createdAt": "1970-01-01T00:00:03.001Z", "pose": [9, *POSE[1:]]}
+    ring.add("a", replace(RAW, calibration=newer), 3050)
+    ring.add("a", replace(RAW, stamp=3002), 3050)
+    ring.calibrate("a", [CAL, newer])
+    roster = [{"id": "a", "calibration": newer}]
+    snapshot = collect(ring, roster, 3000, None)
+    assert ring.pick("a", 3002).version == 2
+    ring.leave("a")
+    assert collect(ring, roster, 3000, None).skipped[0].reason == "no_frame"
+    assert snapshot.live[0].version == 1 and snapshot.live[0].camera.to_pose7() == POSE
+
+
+def test_registered_real_lens_scaled_centres_depth_steps_and_aspect():
+    rgb = cv2.resize(RGB, (1280, 720))
+    d = np.array([[1, 5], [1, 5]], np.float32)
+    lens = CAL | {"distortion": DIST.tolist()}
+    frame = placed(raw=Capture(3000, rgb, lens, depth=d))
+    assert (frame.camera.fx, frame.camera.fy, frame.camera.cx, frame.camera.cy) == (
+        800,
+        820,
+        639,
+        357,
+    )
+    out, z = frame.rectify(frame.camera)
+    k = np.array([[800.0, 0, 638.5], [0, 820, 356.5], [0, 0, 1]])
+    maps = cv2.initUndistortRectifyMap(k, DIST, None, k, frame.camera.size, cv2.CV_32FC1)
+    np.testing.assert_array_equal(out, cv2.remap(rgb, *maps, cv2.INTER_LINEAR))
+    assert set(np.unique(z)) == {1, 5}
+    assert replace(RAW, rgb=rgb[:640]).place("a") == "aspect_mismatch"
+    for state in (None, "drift", "lost"):
+        assert replace(RAW, calibration=CAL | {"registration": state}).place("a") == "unplaced"
+
+
+def test_pong_exact_moving_pose_and_late_phone_depth(monkeypatch):
+    room = Room()
+    monkeypatch.setattr("draw.room.ms", lambda: 3100)
+    person = MagicMock(identity="sensor:a")
+
+    def send(topic, data):
+        room.data(MagicMock(participant=person, topic=topic, data=data))
+
+    send("pong", b'{"sent":3080,"remote":4090}')
+    send("pong", b'{"sent":3000,"remote":3000}')
+    assert room.corrected("a", 4000) == 3000
+    room.ring.add("a", replace(RAW, moving=True), 3100)
+    send("pose", Packet("pose", 4010, (9, *POSE[1:])).encode())
+    assert room.ring.pick("a", 3000) == "no_pose"
+    send("pose", Packet("pose", 4000, (2, *POSE[1:])).encode())
+    send("depth", Packet("depth", 4000, width=1, height=1, indices=(1250,)).encode())
+    send("pose", Packet("pose", 4020, (12, *POSE[1:])).encode())
+    result = room.ring.pick("a", 3000)
+    assert result.camera.to_pose7()[0] == 2
+    assert result.depth.item() == 1.25
+    room.leave(person)
+    assert not room.ring.used and not room.clocks
+
+
+def wall():
+    return Mesh(np.array([[[-5.0, -5, -2], [5, -5, -2], [0, 5, -2]]]), np.zeros((1, 3, 2)), RGB)
+
+
+async def test_coverage_occlusion_fair_split_and_live_depth_never_scores():
+    good = placed(raw=replace(RAW, depth=np.full((3, 4), 9, np.float32)))
+    away = replace(good, sensor="away", camera=replace(good.camera, c2w=np.eye(4)))
+    pts = np.array([[0.0, 0, -2], [0, 0, -4], [0, 0, 2]])
+    assert build.visibility(good, good.windows()[0], pts, wall(), []).tolist() == [
+        True,
+        False,
+        False,
+    ]
+    scans = [replace(good, version=None, sensor=str(i), depth=None, stamp=10) for i in range(4)]
+    for live in ([away, good], [good, away]):
+        bundle = await build.build(
+            TARGET_CAMERA, 3001, live, scans, [], wall(), 2, AsyncMock(side_effect=AssertionError)
+        )
+        history, current = bundle.photos
+        assert [history.source, current.source] == ["scan", "live"]
+        assert current.sensor_id == "a" and current.offset_ms == -1
+        assert current.depth.min() == 9 and current.depth_source == "sensor"
+        assert history.depth_source == "model3d" and history.depth.max() == 2
+        assert bundle.skipped[0].sensor_id == "away" and bundle.skipped[0].reason == "over_limit"
+    assert bundle.guide.opacity.max() == 1
+    np.testing.assert_array_equal(bundle.render(TARGET_CAMERA).depth, bundle.guide.depth)
+
+
+async def test_estimated_depth_recovers_scale_without_moving_the_chair():
+    # A chair in front of a two-metre wall has moved since the scan.
+    metres = np.full((720, 1280), 2, np.float32)
+    metres[300:600, 700:950] = 1
+    estimate = AsyncMock(return_value=(metres * 0.55, 0.4))
+    bundle = await build.build(TARGET_CAMERA, 3000, [placed()], [], [], wall(), 1, estimate)
+    photo = bundle.photos[0]
+    assert photo.depth_scale == pytest.approx(0.4 / 0.55)
+    np.testing.assert_allclose(photo.depth, metres)
+    assert photo.depth[400, 800] / photo.depth[400, 500] == 0.5
+
+
+def test_scan_scale_requires_overlap_and_a_plausible_factor():
+    camera = placed().camera
+    depth = np.full((90, 160), 1.1, np.float32)
+    z = np.zeros_like(depth)
+    scan = replace(placed(), version=None, depth=z)
+    assert build.depth_factor(camera, depth, None, []) == 1
+    z[:8] = 2
+    assert build.depth_factor(camera, depth, None, [scan]) == 1
+    z[8] = 2
+    assert build.depth_factor(camera, depth, None, [scan]) == pytest.approx(1 / 0.55)
+    outside = wall()
+    outside.triangles[:, :, 2] = 2
+    assert build.depth_factor(camera, depth, outside, [scan]) == pytest.approx(1 / 0.55)
+    depth[0] = 0
+    assert build.depth_factor(camera, depth, None, [scan]) == 1
+    for estimate in (0.5, 7):
+        depth.fill(estimate)
+        assert build.depth_factor(camera, depth, None, [scan]) == 1
+
+
+async def test_sensor_depth_keeps_its_own_metres():
+    sensor = placed(raw=replace(RAW, depth=np.full((3, 4), 1.1, np.float32)))
+    estimate = AsyncMock(side_effect=AssertionError)
+    bundle = await build.build(TARGET_CAMERA, 3000, [sensor], [], [], wall(), 1, estimate)
+    photo = bundle.photos[0]
+    assert photo.depth_scale == 1 and photo.depth_source == "sensor"
+    np.testing.assert_array_equal(photo.depth, np.float32(1.1))
+
+
+async def test_eight_plus_sharp_scan_and_budgeted_metric(monkeypatch):
+    data = io.BytesIO()
+    np.savez(data, metric_raw=np.full((1, 180, 320), 3, np.float32))
+    remote = AsyncMock(return_value=data.getvalue())
+    factory = MagicMock(return_value=AsyncMock(return_value=remote))
+    monkeypatch.setattr(depth, "modal_remote", factory)
+    live = [placed(str(i)) for i in range(9)]
+    scan = replace(placed("scan"), depth=np.ones((4, 4), np.float32), version=None)
+    blurry = replace(scan, rgb=RGB * 0, sensor="blur")
+    result = await build.build(
+        TARGET_CAMERA, 3000, live, [blurry, scan], [], None, 11, depth.metric("local")
+    )
+    factory.assert_called_once_with("local", dense=True)
+    assert remote.await_count == 8
+    p = result.photos[-1]
+    # The estimator scales the two axes independently before averaging.
+    assert p.depth_scale == (p.camera.fx * 320 / 1280 + p.camera.fy * 180 / 720) / 600
+    assert p.depth.shape == (720, 1280)
+    np.testing.assert_allclose(p.depth, 3 * p.depth_scale)
+    assert result.photos[0].sensor_id == "scan"
+    assert all(p.exposure_gain == 1 for p in result.photos)
+    remote.side_effect = RuntimeError
+    with pytest.raises(DrawError, match="unavailable"):
+        await depth.metric("local")(p.rgb, p.camera)
+
+
+def patch_data():
+    data = io.BytesIO()
+    Image.fromarray(RGB).save(data, "JPEG")
+    return struct.pack("<4sHH4f2H", b"T2KF", 2, 1, 0.75, 0.9, 0.4, 0.6, 1250, 0) + data.getvalue()
+
+
+def element(sensor, version=1, layer="photo", kind="keyframe"):
+    return {
+        "id": "item",
+        "pose": POSE,
+        "version": version,
+        "layer": layer,
+        "class": kind,
+        "evidenceRefs": [sensor],
+        "deviceMs": 1000,
+    }
+
+
+def snapshot(*rows, scans=()):
+    return {"scans": list(scans), "elements": list(rows)}
+
+
+@pytest.mark.parametrize("placement", ["locked", "relocalized", "hand", "approximate"])
+async def test_scan_without_a_measured_place_is_never_read(placement):
+    task = job()
+    task.simulate = True
+    task.client.get.return_value = snapshot(
+        element("s"),
+        element("scan:loose", 7),
+        element("loose", 8, "real", "mesh-lod"),
+        element("loose", 9, "mesh", "chunk"),
+        scans=[
+            {"sensorId": "s", "placement": "locked"},
+            {"sensorId": None, "placement": "approximate"},
+            {"sensorId": "loose", "placement": placement},
+        ],
+    )
+    rows = worker.placed_rows(task.client.get.return_value)
+    assert [e["version"] for e in rows] == ([1] if placement == "approximate" else [1, 7, 8, 9])
+    if placement == "approximate":
+        await task.run()
+        assert [c.args for c in task.client.thumbnail.await_args_list] == [(1,)]
+        assert {c.args[0] for c in task.client.preview.await_args_list} <= {1}
+        assert task.client.post.await_args.args[0].endswith("/finish")
+
+
+async def test_keyframes_fused_surface_and_hidden_filtered_before_reads():
+    packet = Packet("add", 0, (-3, -3, -2, 3, -3, -2, 0, 3, -2), indices=(0, 1, 2), color=0x123456)
+    read = AsyncMock(side_effect={1: patch_data(), 2: packet.encode()}.__getitem__)
+    rows = [
+        element("a"),
+        element("a", 2, "mesh", "chunk"),
+        element("hidden", 3),
+        element("hidden", 4, "real", "mesh-lod"),
+    ]
+    scans, mesh, sources = await read_scene(rows, read, "hidden")
+    assert sources == {"a"}
+    assert len(scans) == 1 and read.await_count == 2
+    assert scans[0].depth.tolist() == [[1.25, 0]] and scans[0].camera.fx == 120
+    assert render(mesh, scans[0].camera).rgb[54, 64].tolist() == [18, 52, 86]
+
+
+async def test_glb_before_fused_texture_and_pose():
+    image = worker.png(np.full((3, 3, 3), 153, np.uint8))
+    blob = struct.pack("<9f6f", -3, -3, 0, 3, -3, 0, 0, 3, 0, *([0.5] * 6)) + image
+    doc = {
+        "bufferViews": [
+            {"byteLength": 36},
+            {"byteOffset": 36, "byteLength": 24},
+            {"byteOffset": 60, "byteLength": len(image)},
+        ],
+        "accessors": [
+            {"componentType": 5126, "type": t, "count": 3, "bufferView": i}
+            for i, t in enumerate(["VEC3", "VEC2"])
+        ],
+        "nodes": [{"mesh": 0, "translation": [0, 0, -1]}],
+        "meshes": [
+            {"primitives": [{"material": 0, "attributes": {"POSITION": 0, "TEXCOORD_0": 1}}]}
+        ],
+        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+        "textures": [{"source": 0}],
+        "images": [{"bufferView": 2}],
+    }
+    head = json.dumps(doc).encode()
+    data = (
+        struct.pack("<4sIII4s", b"glTF", 2, 28 + len(head) + len(blob), len(head), b"JSON")
+        + head
+        + struct.pack("<I4s", len(blob), b"BIN\0")
+        + blob
+    )
+    read = AsyncMock(return_value=data)
+    rows = [
+        element("a", 1, "mesh", "chunk"),
+        element("b", 2, "real", "mesh-lod") | {"pose": [0, 0, -1, *POSE[3:]]},
+    ]
+    _, mesh, sources = await read_scene(rows, read, None)
+    assert sources == {"b"}
+    read.assert_awaited_once_with(2)
+    result = render(mesh, placed().camera)
+    assert result.depth.max() == 2 and result.rgb.max() == 153
+
+
+def job(simulated=()):
+    client = MagicMock(spec=worker.Client)
+    deadline = (datetime.now(UTC) + timedelta(seconds=30)).isoformat()
+    claim = {
+        "lease": "lease",
+        "job": {
+            "id": "job",
+            "instant": 3000,
+            "hiddenSensorId": "held",
+            "model": "atlas",
+            "reservedUsd": 1,
+            "deadline": deadline,
+        },
+    }
+    client.get.return_value = snapshot(element("held", 2), element("s"))
+    client.scan_cache = SceneCache()
+    client.thumbnail.return_value = patch_data()
+    client.original.return_value = original_jpeg(patch_data())
+    held = placed().windows(single=True)[0]
+    client.post.side_effect = [
+        {"camera": WIRE | {"cx": held.cx, "cy": held.cy, "fx": held.fx, "fy": held.fy}},
+        {"stage": "drawing", "reservedUsd": 1, "deadline": deadline},
+        {},
+    ]
+    ring = Ring()
+    ring.add(
+        "held",
+        Capture(3000, 255 - RGB, CAL, True, tuple(POSE), np.full((4, 4), 99, np.float32)),
+        3000,
+    )
+    ring.add("other", RAW, 3000)
+    roster = [{"id": sid, "simulated": sid in simulated} for sid in ("held", "other", "s", "s2")]
+    client.evidence.return_value = collect(ring, roster, 3000, "held")
+    return worker.Job(
+        client, claim, AsyncMock(return_value=(np.ones((720, 1280), np.float32), 1.0))
+    )
+
+
+@pytest.mark.parametrize("real", [None, "held", "other", "s2", "mesh"])
+async def test_atlas_checks_live_scan_and_geometry_before_remote_depth(monkeypatch, real):
+    monkeypatch.setenv("WORLDLABS_API_KEY", "test")
+    monkeypatch.setenv("ATLAS_USD_PER_PICTURE", "0.04")
+    monkeypatch.delenv("ATLAS_REAL_PHOTOS", raising=False)
+    task = job({"held", "other", "s", "s2"} - {real})
+    task.client.get.return_value = snapshot(element("s"), element("s2", 2))
+    if real == "mesh":
+        # A missing sensor in the roster must fail closed even for geometry alone.
+        task.client.get.return_value["elements"].append(element("unknown", 3, "mesh", "chunk"))
+        packet = Packet("add", 0, (-3, -3, -2, 3, -3, -2, 0, 3, -2), indices=(0, 1, 2))
+        task.client.preview.side_effect = lambda v: packet.encode() if v == 3 else patch_data()
+    draw = AsyncMock(side_effect=DrawError("provider_error", billed=False))
+    monkeypatch.setattr(worker.Atlas, "draw", draw)
+    await task.run()
+    if real is None:
+        assert draw.await_args.args[0].simulated is True
+        task.estimate.assert_awaited()
+    else:
+        draw.assert_not_awaited()
+        task.estimate.assert_not_awaited()
+        path, body = task.client.post.await_args.args
+        assert path.endswith("/fail") and body["errorCode"] == "unavailable"
+        assert not body["billed"] and task.client.post.await_count == 2
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure", "cancel"])
+async def test_atlas_cleanup_outlives_draw_and_reports_on_same_lease(monkeypatch, outcome):
+    task = job({"held", "other", "s"})
+    task.client.cleanups = set()
+    prepare, authorize, success = task.client.post.side_effect
+    task.client.post.side_effect = [prepare, authorize, success, {}]
+    engine = worker.Atlas("job", datetime.fromisoformat(task.job["deadline"]))
+    monkeypatch.setattr(worker, "adapter", lambda *_: engine)
+    monkeypatch.setattr(engine, "estimate_usd", lambda bundle: 0.04)
+    release = asyncio.Event()
+
+    async def draw(bundle):
+        engine._assets.extend(["a", "b"])
+        if outcome == "failure":
+            raise DrawError("provider_error", billed=False)
+        if outcome == "cancel":
+            raise asyncio.CancelledError
+        return await worker.Simulated("atlas").draw(bundle)
+
+    async def retry():
+        await release.wait()
+        engine._assets.clear()
+
+    monkeypatch.setattr(engine, "draw", draw)
+    monkeypatch.setattr(engine, "retry_cleanup", retry)
+    async with asyncio.timeout(5):
+        if outcome == "cancel":
+            with pytest.raises(asyncio.CancelledError):
+                await task.run()
+        else:
+            await task.run()
+        path, body = task.client.post.await_args.args
+        if outcome == "success":
+            assert path.endswith("/finish") and body["unconfirmedAssets"] == 2
+        else:
+            assert path.endswith("/fail")
+        assert len(task.client.cleanups) == 1
+        release.set()
+        await asyncio.gather(*task.client.cleanups)
+    task.client.post.assert_awaited_with(
+        "/jobs/job/progress", {"lease": "lease", "stage": "cleanup", "unconfirmedAssets": 0}
+    )
+    assert not task.client.cleanups
+
+
+@pytest.mark.parametrize("model", ["atlas", "worldverse"])
+async def test_hidden_never_enters_ranking_depth_bundle_or_adapter(monkeypatch, model):
+    task = job()
+    task.job["model"] = model
+    fake = worker.Simulated(model)
+    fake.draw = AsyncMock(wraps=fake.draw)
+    fake.estimate_usd = MagicMock(return_value=0)
+    monkeypatch.setattr(worker, "adapter", lambda *_: fake)
+    with (
+        patch.object(build, "visibility", wraps=build.visibility) as score,
+        patch.object(build, "scan_projection", wraps=build.scan_projection) as project,
+    ):
+        await task.run()
+    # With full live coverage Atlas needs no scan ranking. Geometry still counts as a source.
+    ranked = {c.args[0].sensor for c in score.call_args_list + project.call_args_list}
+    assert ranked == ({"other"} if model == "atlas" else {"other", "s"})
+    task.client.thumbnail.assert_awaited_once_with(1)
+    task.client.preview.assert_not_awaited()
+    assert all(c.args[0] == 1 for c in task.client.original.await_args_list)
+    assert task.estimate.await_count == 2
+    np.testing.assert_array_equal(
+        task.estimate.await_args.args[0], placed().rectify(task.estimate.await_args.args[1])[0]
+    )
+    bundle = fake.draw.await_args.args[0]
+    assert isinstance(bundle, DrawBundle) and fake.estimate_usd.call_args.args[0] is bundle
+    assert "held" not in repr(bundle) and all(p.depth.max() < 99 for p in bundle.photos)
+    first, authorization, finish = task.client.post.await_args_list
+    assert (
+        first.args[1]["realPhotoCamera"]["pose"] == POSE
+        and first.args[1]["calibrationVersion"] == 1
+    )
+    assert authorization.args[1]["stage"] == "drawing"
+    assert set(authorization.args[1]["sourceSensorIds"]) == {"other", "s", "held"}
+    assert finish.args[0].endswith("/finish") and finish.args[1]["modelVersion"] == "Simulated"
+    real = Image.open(io.BytesIO(base64.b64decode(finish.args[1]["realPhoto"])))
+    np.testing.assert_array_equal(
+        real, placed(raw=replace(RAW, rgb=255 - RGB)).rectify(placed().windows(single=True)[0])[0]
+    )
+
+
+async def test_deadline_rejection_cancellation_and_ambiguous_paid_error(monkeypatch):
+    fake = worker.Simulated("atlas")
+    fake.draw = AsyncMock(side_effect=RuntimeError("private"))
+    monkeypatch.setattr(worker, "adapter", lambda *_: fake)
+    expired = job()
+    expired.job["deadline"] = "1970-01-01T00:00:00Z"
+    await expired.run()
+    assert expired.client.post.await_args.args[1]["errorCode"] == "timeout"
+    rejected = job()
+    rejected.client.post.side_effect = [{"camera": WIRE}, None, {}]
+    await rejected.run()
+    assert rejected.client.post.await_args.args[1]["billed"] is False
+    fake.draw.assert_not_awaited()
+    task = job()
+    await task.run()
+    fake.draw.assert_awaited_once()
+    assert task.client.post.await_args.args[1] == {
+        "lease": "lease",
+        "errorCode": "internal",
+        "billed": True,
+        "costUsd": None,
+    }
+    task = job()
+    began = asyncio.Event()
+
+    async def slow():
+        began.set()
+        await asyncio.Future()
+
+    task.work = slow
+    runner = asyncio.create_task(task.run())
+    await began.wait()
+    runner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await runner
+    assert task.client.post.await_args.args[1]["errorCode"] == "cancelled"
+
+
+def test_conditional_supervisor(tmp_path):
+    active = supervisor.Active(["a", "b"])
+    active.draw_only = active.draw = frozenset(["a"])
+    start = MagicMock(side_effect=lambda *_: MagicMock(pid=1, poll=MagicMock(return_value=None)))
+    sup = supervisor.Supervisor("local", tmp_path, poll=lambda _: active, start=start)
+    sup.tick(0)
+    assert set(sup.groups["a"].children) == {"draw"}
+    assert "draw" not in sup.groups["b"].children
+    active.draw_only = frozenset()
+    sup.tick(1)
+    assert "vision" in sup.groups["a"].children
+    active.draw = frozenset()
+    sup.tick(2)
+    assert "draw" not in sup.groups["a"].children
+
+
+def test_pressure_preserves_a_window_on_fast_streams():
+    ring = Ring(10 * RGB.nbytes)
+    for t in range(1000, 6000, 33):
+        ring.add("a", replace(RAW, stamp=t), t)
+    assert isinstance(ring.pick("a", 4000), Frame)
+
+
+async def test_bridge_publishes_sender_stamp_without_intrinsics():
+    from link import Publisher
+
+    sender = MagicMock(level="Idle", native_height=None, intrinsics=None, signal=AsyncMock())
+    await Publisher.frame(sender, RGB, 3000)
+    assert sender.source.capture_frame.call_args.kwargs["metadata"].user_timestamp == 3000
+
+
+def test_clock_revision_between_frame_and_depth(monkeypatch):
+    room = Room()
+    monkeypatch.setattr("draw.room.ms", lambda: 3100)
+    person = MagicMock(identity="sensor:a")
+    room.ring.add("a", replace(RAW, stamp=3100, sender_ms=3100), 3100)
+    room.data(MagicMock(participant=person, topic="pong", data=b'{"sent":3080,"remote":3190}'))
+    data = Packet("depth", 3100, width=1, height=1, indices=(2500,)).encode()
+    room.data(MagicMock(participant=person, topic="depth", data=data))
+    f = room.ring.pick("a", 3000)
+    assert f.stamp == 3000 and f.depth.item() == 2.5
+
+
+def test_scan_prefers_missing_surface_over_duplicate():
+    # Narrow views of opposite ends of the same wall.
+    live = placed()
+    left = replace(live, camera=replace(live.camera, cx=live.camera.width))
+    right = replace(live, camera=replace(live.camera, cx=0))
+    z = np.full((90, 160), 2, np.float32)
+    duplicate = replace(left, version=None, sensor="duplicate", depth=z)
+    new = replace(right, version=None, sensor="new", depth=z)
+    points = np.array([[-0.5, 0.0, -2], [0.5, 0.0, -2]])
+    chosen, _ = build.choose(TARGET_CAMERA, [left], [duplicate, new], wall(), points, 2)
+    assert [f.frame.sensor for f in chosen] == ["new", "a"]
+
+
+def test_atlas_only_adds_unseen_scan_surfaces():
+    left = replace(TARGET_CAMERA, fy=800, cx=1280)
+    right = replace(left, cx=0)
+    live = replace(placed(), camera=left)
+    stale = replace(live, sensor="old", version=None)
+    corner = replace(stale, sensor="corner", camera=right, rgb=RGB * 0)
+    # This scan adds the unseen corner too, but also sees the old position.
+    wide = replace(stale, sensor="wide", camera=replace(left, cx=640))
+    points = np.array([[-0.5, 0.0, -2], [0.5, 0.0, -2]])
+    scans = [wide, stale, corner]
+    args = TARGET_CAMERA, [live], scans, wall()
+    with patch("draw.frames.sharpness", wraps=frames.sharpness) as sharp:
+        chosen, skipped = build.choose(*args, points, 16, strict_scans=True)
+    assert [id(c.args[0]) for c in sharp.call_args_list] == [id(live.rgb), id(corner.rgb)]
+    assert [c.frame.sensor for c in chosen] == ["corner", "a"]
+    assert not skipped
+    unknown, _ = build.choose(*args, points[:0], 16, strict_scans=True)
+    assert [c.frame.sensor for c in unknown] == ["a"]
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_atlas_scan_only_preserves_ranking_and_limit(known):
+    scans = [replace(placed(str(i)), version=None, stamp=i) for i in range(18)]
+    points = np.array([[0.0, 0.0, -2]]) if known else np.empty((0, 3))
+    args = TARGET_CAMERA, [], scans, wall(), points, 16
+    original, _ = build.choose(*args)
+    selected, skipped = build.choose(*args, strict_scans=True)
+    assert len(selected) == (1 if known else 16) and not skipped
+    assert [p.frame.sensor for p in selected] == [p.frame.sensor for p in original]
+
+
+def test_atlas_caps_live_windows_and_skips_only_unused_sensors():
+    live = [placed(str(i)) for i in range(10)]
+    assert len(live[0].windows()) == 2
+    args = TARGET_CAMERA, live, [], wall(), np.array([[0.0, 0.0, -2]]), 16
+    original, _ = build.choose(*args)
+    selected, skipped = build.choose(*args, strict_scans=True)
+    assert len(selected) == 8
+    assert [(c.frame.sensor, c.window.cx, c.window.cy) for c in selected] == [
+        (c.frame.sensor, c.window.cx, c.window.cy) for c in original[:8]
+    ]
+    used = {c.frame.sensor for c in selected}
+    assert [(s.sensor_id, s.reason) for s in skipped] == [
+        (f.sensor, "over_limit") for f in live if f.sensor not in used
+    ]
+
+
+@pytest.mark.parametrize("model", ["atlas", "worldverse"])
+async def test_worker_scan_mix_and_full_depth_reference(monkeypatch, model):
+    task = job()
+    task.job["model"] = model
+    fake = worker.Simulated(model)
+    fake.draw = AsyncMock(wraps=fake.draw)
+    monkeypatch.setattr(worker, "adapter", lambda *_: fake)
+    scans = [replace(placed(f"s{i}"), version=None) for i in range(2)]
+    mesh = wall()
+    monkeypatch.setattr(worker, "read_scene", AsyncMock(return_value=(scans, mesh, {"s0", "s1"})))
+    with patch.object(build, "depth_factor", wraps=build.depth_factor) as factor:
+        await task.work()
+    bundle = fake.draw.await_args.args[0]
+    assert factor.call_count == 2
+    for call in factor.call_args_list:
+        assert call.args[2] is mesh and call.args[3] is scans
+    assert [p.depth_scale for p in bundle.photos if p.source == "live"] == [2, 2]
+    ids = [p.sensor_id for p in bundle.photos]
+    if model == "atlas":
+        assert ids == ["other", "other"]
+    else:
+        assert ids == ["s0", "other", "other"]
+        assert bundle.photos[0].depth_source == "model3d"
+
+
+async def test_no_scan_or_live_is_unbilled_and_small_face_occludes_large():
+    with pytest.raises(DrawError, match="no_context") as exc:
+        await build.build(TARGET_CAMERA, 0, [], [], [], None, 1, AsyncMock())
+    assert not exc.value.billed
+    mesh = wall()
+    mesh.triangles = np.concatenate(
+        [mesh.triangles, [[[-0.02, -0.02, -1], [0.02, -0.02, -1], [0, 0.02, -1]]]]
+    )
+    mesh.uv = np.zeros((2, 3, 2))
+    view = render(mesh, placed().camera)
+    assert view.depth[44, 79] == 1 and view.depth[44, 90] == 2
+
+
+async def test_scan_only_job_and_hidden_missing_fail_closed():
+    task = job()
+    task.simulate = True
+    task.client.evidence.return_value = collect(Ring(), [], 3000, "held")
+    await task.run()
+    assert task.client.post.await_args.args[1]["errorCode"] == "no_frame"
+    task.client.get.assert_not_called()
+    task = job()
+    task.simulate = True
+    task.job["hiddenSensorId"] = None
+    task.client.evidence.return_value = collect(Ring(), [], 3000, None)
+    await task.run()
+    url, body = task.client.post.await_args.args
+    assert url.endswith("/finish") and body["realPhoto"] is None
+    task.estimate.assert_not_called()
+
+
+async def test_fused_uses_scan_color_only():
+    from draw.scene import fused
+
+    packet = Packet("add", 0, (-1, -1, -2, 1, -1, -2, 0, 1, -2), indices=(0, 1, 2))
+    scan = replace(
+        placed(), version=None, rgb=np.full_like(RGB, 77), depth=np.array([[2]], np.float32)
+    )
+    mesh = fused([(element("s"), packet.encode())], [scan])
+    assert render(mesh, scan.camera).rgb[45, 80].tolist() == [77, 77, 77]
+
+
+async def test_simulated_chair_and_replay(tmp_path):
+    from sim.draw import scenario
+
+    report = await scenario(1, tmp_path)
+    assert report["simulated"] and report["hidden_excluded"]
+    assert report["live"]["photos"] == 3
+    for source in ("live", "scan"):
+        assert report[source]["chair_pixels_exact"] and sum(report[source]["chair_pixels"])
+        assert report[source]["reprojection_px"]["max"] < 0.5
+    replay = DrawBundle.load(tmp_path)
+    assert replay.simulated is True and replay.photos[-1].depth_source == "estimated"
+    for photo in replay.photos:
+        if photo.source == "live":
+            assert photo.depth_scale == pytest.approx(1 / 0.55, rel=0.03)
+
+
+def test_portrait_phone_waits_for_its_own_orientation():
+    raw = replace(
+        RAW,
+        calibration=None,
+        rgb=np.rot90(RGB, -1),
+        moving=True,
+        phone_orientation=(np.array([0.6, 1.0, 0.5, 0.5]), 90),
+    )
+    assert raw.place("phone") == "no_pose"
+    frame = placed("phone", replace(raw, pose=tuple(POSE)))
+    np.testing.assert_array_equal(frame.rgb, RGB)
+    assert (frame.camera.fx, frame.camera.fy, frame.camera.cx, frame.camera.cy) == (96, 90, 80, 45)
+    assert frame.live and frame.version is None
+
+
+async def test_worker_cancels_pending_work_on_lease_loss():
+    import aiohttp
+
+    task = job()
+    event = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def drawing():
+        event.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    async def lost():
+        await event.wait()
+        raise aiohttp.ClientError
+
+    task.work = drawing
+    task.watch = lost
+    await task.run()
+    assert cancelled.is_set() and task.client.post.await_args.args[0].endswith("/fail")
+
+
+def test_upright_full_live_view_and_sliding_scan():
+    pose = np.eye(4)
+    pose[:3, :3] = [[0, 1, 0], [1, 0, 0], [0, 0, -1]]
+    c = Camera(640, 480, 400, 400, 300, 211, pose)
+    z = np.arange(480 * 640, dtype="f").reshape(480, 640)
+    rgb = np.full((480, 640, 3), 163, np.uint8)
+    frame = Frame("a", 3000, rgb, c, z, version=1).upright()
+    np.testing.assert_array_equal(frame.depth, np.rot90(z))
+    assert frame.camera.c2w[1, 1] == -1
+    windows = frame.windows()
+    assert len(windows) == 3
+    assert all(w.fx == w.fy and w.size == (1280, 720) for w in windows)
+    assert windows[1].cy == pytest.approx((windows[0].cy + windows[-1].cy) / 2)
+    scans = replace(frame, version=None).windows()
+    assert len(scans) == 5
+    assert scans[2].cy == pytest.approx(windows[1].cy)
+    for w in windows:
+        image, d = frame.rectify(w)
+        assert image.min() == 163 and d is not None
+    assert frame.rectify(windows[0])[1][0, 0] == z[0, -1]
+    assert frame.rectify(windows[-1])[1][-1, -1] == z[-1, 0]
+
+
+def test_only_unused_live_sensors_skipped_and_unseen_scans_do_not_take_slots():
+    good = placed()
+    away = replace(good, sensor="away", camera=replace(good.camera, c2w=np.eye(4)))
+    scan = replace(away, version=None, sensor="back")
+    pts = np.array([[0.0, 0.0, -2.0]])
+    chosen, skipped = build.choose(TARGET_CAMERA, [good], [scan], wall(), pts, 2)
+    assert len(chosen) == 2 and not skipped
+    assert all(f.frame.sensor == "a" for f in chosen)
+    chosen, skipped = build.choose(TARGET_CAMERA, [good, away], [scan], wall(), pts, 1)
+    assert [s.sensor_id for s in skipped] == ["away"]
+    assert build.choose(TARGET_CAMERA, [], [scan], wall(), pts[:0], 1)[0]
+    assert not build.choose(TARGET_CAMERA, [], [scan], wall(), pts, 1)[0]
+    chosen, skipped = build.choose(TARGET_CAMERA, [away], [scan], wall(), pts, 1)
+    assert chosen[0].frame.sensor == "away" and not skipped
+
+
+@pytest.mark.parametrize("missing", ["WORLDLABS_API_KEY", "ATLAS_USD_PER_PICTURE"])
+async def test_unconfigured_before_any_upload(monkeypatch, missing):
+    monkeypatch.setenv("WORLDLABS_API_KEY", "test")
+    monkeypatch.setenv("ATLAS_USD_PER_PICTURE", "0.1")
+    monkeypatch.delenv(missing)
+    task = job()
+    await task.run()
+    task.client.evidence.assert_not_awaited()
+    task.estimate.assert_not_called()
+    assert task.client.post.await_args.args[1] == {
+        "lease": "lease",
+        "errorCode": "unavailable",
+        "billed": False,
+        "costUsd": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "code"),
+    [("atlas", "provider_error"), ("worldverse", "timeout"), ("worldverse", "provider_error")],
+)
+async def test_registry_ambiguous_billing_through_fail(monkeypatch, name, code):
+    from draw import worldverse
+    from draw.atlas import Atlas, AtlasError
+
+    monkeypatch.setenv("WORLDLABS_API_KEY", "test")
+    monkeypatch.setenv("ATLAS_USD_PER_PICTURE", "0.1")
+    monkeypatch.setenv("ATLAS_REAL_PHOTOS", "on")
+    task = job()
+    task.job["model"] = name
+    monkeypatch.setattr(worker, "read_scene", AsyncMock(return_value=([], wall(), set())))
+    if name == "atlas":
+        transport = AsyncMock(side_effect=AtlasError(code, None, "transport"))
+        monkeypatch.setattr(Atlas, "_request", transport)
+    else:
+        transport = AsyncMock(side_effect=DrawError(code, billed=True))
+        monkeypatch.setattr(worldverse, "_request", transport)
+    await task.run()
+    transport.assert_awaited()
+    path, body = task.client.post.await_args.args
+    assert path.endswith("/fail")
+    assert body == {
+        "lease": "lease",
+        "errorCode": code,
+        "billed": True,
+        "costUsd": None if name == "atlas" else 1,
+    }
+
+
+async def test_boost_and_resolution_change_in_one_job():
+    room = Room()
+    send = AsyncMock()
+    room.connection = MagicMock(remote_participants={"sensor:a": 1, "sensor:b": 2, "viewer:v": 3})
+    room.connection.local_participant.publish_data = send
+    client = worker.Client("", MagicMock(), room)
+    client.get = AsyncMock(return_value=[{"id": i, "calibration": CAL} for i in ("a", "b")])
+    for sid in ("a", "b"):
+        room.ring.add(sid, replace(RAW, rgb=cv2.resize(RGB, (640, 360)), stamp=2900), 3000)
+    room.ring.add("a", replace(RAW, rgb=cv2.resize(RGB, (1280, 720)), stamp=3020), 3050)
+    task = job()
+    snapshot = await client.evidence(3000, None)
+    assert [frame.camera.size for frame in snapshot.live] == [(1280, 720), (640, 360)]
+    task.client.evidence.return_value = snapshot
+    task.job["hiddenSensorId"] = None
+    task.simulate = True
+    await task.run()
+    assert task.client.post.await_args.args[0].endswith("/finish")
+    assert [json.loads(c.args[0]) for c in send.await_args_list] == [
+        {"sensorId": i, "ms": 6000} for i in ("a", "b")
+    ]
+    assert all(c.kwargs["topic"] == "boost" for c in send.await_args_list)
+    assert not room.until and not room.ring.frames and room.ring.used == 0
+
+
+async def test_only_selected_scan_decodes_original():
+    image = io.BytesIO()
+    Image.new("RGB", (1920, 1080), color="white").save(image, "JPEG")
+    data = patch_data()[:28] + image.getvalue()
+    frames, _, _ = await read_scene(
+        [element(str(i), i) for i in range(128)], AsyncMock(return_value=data), None
+    )
+    assert all("thumbnail" not in vars(f) for f in frames)
+    # These tied views all need a thumbnail. Only one full JPEG may be decoded.
+    sizes = []
+    convert = Image.Image.convert
+
+    def converted(image, *args, **kwargs):
+        sizes.append(image.size)
+        return convert(image, *args, **kwargs)
+
+    with patch.object(Image.Image, "convert", converted):
+        bundle = await build.build(TARGET_CAMERA, 3000, [], frames, [], wall(), 1, AsyncMock())
+    assert sizes.count((1920, 1080)) == 1
+    assert all(max(f.thumbnail.shape) <= 320 for f in frames)
+    assert bundle.photos[0].rgb.shape == (720, 1280, 3)
+
+
+@pytest.mark.parametrize(
+    ("w", "h", "count"),
+    [(640, 360, 1), (1920, 1080, 1), (640, 480, 2), (480, 640, 3), (1920, 360, 3)],
+)
+def test_windows_cover_both_ends_without_padding(w, h, count):
+    camera = Camera(w, h, 300, 300, w / 2, h / 2, TARGET_CAMERA.c2w)
+    raw = Frame("a", 3000, np.full((h, w, 3), 125, np.uint8), camera, version=1)
+    windows = raw.windows()
+    assert len(windows) == count
+    for window in windows:
+        assert raw.rectify(window)[0].min() == 125
+    for y, x in [(0.5, 0.5), (h - 0.5, w - 0.5)]:
+        point = camera.unproject(np.array([x, y, 2]))
+        assert any(
+            (win.project(point)[:2] >= 0).all() and (win.project(point)[:2] < win.size).all()
+            for win in windows
+        )
+
+
+@pytest.mark.parametrize("radial", [(-0.08, 0.02), (-0.25, 0), (0.15, -0.01)])
+def test_distorted_off_center_all_samples_are_valid(radial):
+    raw = placed(raw=replace(RAW, rgb=np.full_like(RGB, 255)))
+    raw = replace(raw, radial=radial)
+    for win in raw.windows():
+        assert raw.rectify(win)[0].min() == 255
+
+
+async def test_no_live_chair_observations(tmp_path):
+    from sim.draw import scenario
+
+    report = await scenario(0, tmp_path)
+    assert report["live"]["chair_pixels_exact"] is None
+    assert report["scan"]["chair_pixels_exact"] is True
+
+
+@pytest.mark.parametrize("status", [404, 409])
+async def test_watch_only_stops_for_lost_lease(monkeypatch, status):
+    import aiohttp
+
+    task = job()
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    task.send = AsyncMock(
+        side_effect=[
+            aiohttp.ServerDisconnectedError(),
+            TimeoutError(),
+            aiohttp.ClientResponseError(MagicMock(), (), status=503),
+            None,
+            aiohttp.ClientResponseError(MagicMock(), (), status=status),
+        ]
+    )
+    with pytest.raises(aiohttp.ClientResponseError) as lost:
+        await task.watch()
+    assert lost.value.status == status and task.send.await_count == 5
+
+
+async def test_finish_retries_the_same_result_without_another_draw(monkeypatch):
+    import aiohttp
+
+    task = job()
+    task.watch = asyncio.Event().wait
+    task.simulate = True
+    prepare, authorize, success = task.client.post.side_effect
+    task.client.post.side_effect = [
+        prepare,
+        authorize,
+        TimeoutError(),
+        aiohttp.ServerDisconnectedError(),
+        aiohttp.ClientResponseError(MagicMock(), (), status=502),
+        success,
+    ]
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    await task.run()
+    attempts = task.client.post.await_args_list[2:]
+    assert len(attempts) == 4 and attempts[0].args[0].endswith("/finish")
+    assert attempts == [attempts[0]] * 4
+    assert [c.args[0] for c in asyncio.sleep.await_args_list] == [1, 2, 4]
+
+
+async def test_idle_stream_drains_and_phone_needs_its_own_notice(monkeypatch):
+    room = Room()
+    room.roster["a"] = {"id": "a", "kind": "phone", "calibration": None}
+    person = MagicMock(identity="sensor:a")
+    monkeypatch.setattr("draw.room.ms", lambda: 3000)
+    convert = MagicMock(return_value=RGB)
+    monkeypatch.setattr("draw.room.full_range_rgb", convert)
+    monkeypatch.setattr("draw.room.yuv_planes", lambda _: (1, 2, 3))
+
+    def notice(topic, data):
+        room.data(MagicMock(participant=person, topic=topic, data=data))
+
+    async def events():
+        notice("frame", b'{"ms":2999,"k":[1,1,0.5,0.5]}')
+        notice("pose", Packet("pose", 3000, tuple(POSE)).encode())
+        for end in (0, 4000, 2999):
+            room.until = end
+            event = MagicMock(rotation=0)
+            event.metadata.user_timestamp = 3000
+            yield event
+
+    stream = MagicMock(aclose=AsyncMock())
+    stream.__aiter__.side_effect = events
+    monkeypatch.setattr("draw.room.rtc.VideoStream", lambda *a, **k: stream)
+    await room.video("a", MagicMock())
+    convert.assert_called_once()
+    assert room.ring.pick("a", 3000) == "no_pose"
+    notice("frame", b'{"ms":3000,"k":[0.6,1,0.5,0.5]}')
+    notice("depth", Packet("depth", 3000, width=1, height=1, indices=(1250,)).encode())
+    sensor = room.roster["a"]
+    assert collect(room.ring, [sensor], 3000, None).skipped[0].reason == "unplaced"
+    frame = collect(room.ring, [sensor | {"placed": True}], 3000, None).live[0]
+    assert frame.camera.fx == 96 and frame.depth.item() == 1.25
+    http = MagicMock()
+    http.get.return_value.__aenter__.return_value = MagicMock(json=AsyncMock(return_value=["a"]))
+    client = worker.Client("local", http, room)
+    client.get = AsyncMock(return_value=[sensor])
+    held = (await client.evidence(3000, "a")).held
+    http.get.assert_called_once_with("local/draw/phones")
+    assert held.camera.fx == 96 and held.depth is None
+
+
+async def test_sigterm_cancels_worker_and_reports_failure(monkeypatch):
+    import signal
+
+    from draw import __main__ as entry
+
+    task = job()
+    began = asyncio.Event()
+
+    async def drawing():
+        began.set()
+        await asyncio.Future()
+
+    task.work = drawing
+    monkeypatch.setattr(entry, "run", lambda *_: task.run())
+    register = MagicMock()
+    monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", register)
+    runner = asyncio.create_task(entry.main("local", True))
+    await began.wait()
+    sig, cancel = register.call_args.args
+    assert sig == signal.SIGTERM
+    cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await runner
+    assert task.client.post.await_args.args[1]["errorCode"] == "cancelled"
+
+
+def test_oldest_of_150_scans_wins_on_coverage():
+    scan = replace(placed(), version=None)
+    narrow = replace(scan, camera=replace(scan.camera, fx=800, fy=800))
+    scans = [scan] + [replace(narrow, stamp=i) for i in range(149)]
+    points = np.array([[0.0, 0, -2], [0.5, 0, -2]])
+    chosen, _ = build.choose(TARGET_CAMERA, [], scans, wall(), points, 1)
+    assert chosen[0].frame.stamp == scan.stamp
+
+
+async def test_parallel_read_capture_and_approved_depth(monkeypatch):
+    task = job({"held", "other", "s"})
+    engine = worker.Atlas("test", datetime.fromisoformat(task.job["deadline"]))
+    monkeypatch.setattr(worker, "adapter", lambda *_: engine)
+    monkeypatch.setattr(engine, "estimate_usd", lambda _: 0)
+    monkeypatch.setattr(engine, "draw", worker.Simulated("atlas").draw)
+    check = MagicMock(wraps=engine.check_inputs)
+    monkeypatch.setattr(engine, "check_inputs", check)
+    reading = asyncio.Event()
+    estimated = asyncio.Event()
+
+    async def read(version):
+        reading.set()
+        await estimated.wait()
+        return patch_data()
+
+    async def capture(*args):
+        await reading.wait()
+        return task.client.evidence.return_value
+
+    async def estimate(*args):
+        check.assert_called_with(True)
+        estimated.set()
+        return task.estimate.return_value
+
+    task.client.thumbnail.side_effect = read
+    task.client.evidence.side_effect = capture
+    task.estimate.side_effect = estimate
+    async with asyncio.timeout(5):
+        await task.run()
+    assert task.client.post.await_args.args[0].endswith("/finish")
+    assert task.estimate.await_count == 2
+    assert set(task.steps.seconds) == {
+        "capture",
+        "read_scan",
+        "choose_photos",
+        "live_depth",
+        "scan_photos",
+        "authorize",
+        "model",
+        "finish",
+    }
+
+
+async def test_read_failure_drains_downloads_and_capture():
+    task = job()
+    task.simulate = True
+    task.client.get.return_value = snapshot(*(element("s", i) for i in range(40)))
+    active = 0
+    full = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def capture(*args):
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    async def preview(i):
+        nonlocal active
+        active += 1
+        if active == 4:
+            full.set()
+        try:
+            await full.wait()
+            if i == 0:
+                raise ValueError
+            await asyncio.Future()
+        finally:
+            active -= 1
+
+    task.client.evidence.side_effect = capture
+    task.client.thumbnail.side_effect = preview
+    async with asyncio.timeout(3):
+        await task.run()
+    assert cancelled.is_set() and not active and task.client.thumbnail.await_count == 4
+    assert task.client.heartbeat.await_args.kwargs["step"] == "read_scan"
+    assert task.client.post.await_args.args[1]["errorCode"] == "invalid_bundle"
+
+
+async def test_step_timeout_reports_timings_and_stops_thread(monkeypatch, capsys):
+    import threading
+
+    from draw.steps import BUDGET
+    from register.mesh import checkpoint
+
+    task = job()
+    task.simulate = True
+    stopped = threading.Event()
+
+    def slow(*args, **kwargs):
+        try:
+            while True:
+                checkpoint()
+        finally:
+            stopped.set()
+
+    monkeypatch.setitem(BUDGET, "choose_photos", 0.2)
+    monkeypatch.setattr(build, "choose", slow)
+    await task.run()
+    assert stopped.wait(1)
+    assert task.client.post.await_args.args[1]["errorCode"] == "timeout"
+    fields = task.client.heartbeat.await_args.kwargs
+    assert fields["step"] == "choose_photos"
+    assert fields["stepSeconds"].keys() >= {"read_scan", "capture", "choose_photos"}
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert all(set(e) == {"event", "worker", "scene", "step", "ms", "ok"} for e in events)
+    assert any(e["step"] == "choose_photos" and not e["ok"] for e in events)
+
+
+async def test_legacy_api_rejects_diagnostics_only():
+    import aiohttp
+
+    task = job()
+    task.simulate = True
+    task.client.heartbeat.side_effect = aiohttp.ClientResponseError(MagicMock(), (), status=422)
+    responses = task.client.post.side_effect
+    task.client.post.side_effect = lambda path, body: (
+        None if path.endswith("/heartbeat") else next(responses)
+    )
+    await task.run()
+    task.client.heartbeat.assert_awaited_once()
+    assert task.client.post.await_args.args[0].endswith("/finish")
+    assert any(
+        c.args[0].endswith("/heartbeat") and c.args[1] == {"lease": "lease"}
+        for c in task.client.post.await_args_list
+    )
+
+
+@pytest.mark.parametrize("broken", [False, True])
+async def test_idle_asks_for_work_alone_and_a_claim_reads_who_is_there(monkeypatch, broken):
+    calls = []
+
+    async def step(name, result=None, error=None):
+        calls.append(name)
+        if error:
+            raise error
+        return result
+
+    client = Mock()
+    client.post = lambda path, body: step("claim", claims.pop(0))
+    client.refresh = lambda: step("roster", error=aiohttp.ClientError() if broken else None)
+    monkeypatch.setattr(worker, "Job", lambda *a: Mock(run=lambda: step("job")))
+    claims = [None, None, {"lease": "l", "job": {}}]
+    for _ in range(3):
+        await worker.poll(client, AsyncMock(), False)
+    assert calls == ["claim", "claim", "claim", "roster", "job"]
+    assert worker.CLAIM_EVERY_S >= 4

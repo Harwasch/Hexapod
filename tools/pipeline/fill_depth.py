@@ -169,6 +169,31 @@ def _between(rows: list[dict[str, Any]], names: list[str], log: list[dict[str, A
         yield row, kept[anchor["depth"]["file"]], move
 
 
+def _planes(
+    directory: Path, reference: dict[str, Any]
+) -> tuple[npt.NDArray[np.float16], npt.NDArray[np.uint8]]:
+    """A frame's depth (m, 0 where there is none) and confidence, from the unpacked bundle."""
+    width, height = int(reference["width"]), int(reference["height"])
+    depth = phone_depth.metres(directory / reference["file"], width, height)
+    raw = phone_depth.plane(directory / reference["confidence"], width, height, confidence=True)
+    return (
+        np.nan_to_num(depth, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float16),
+        np.frombuffer(raw, np.uint8).reshape(height, width),
+    )
+
+
+def kept_lidar(
+    directory: Path, rows: list[dict[str, Any]], names: list[str]
+) -> dict[str, npt.NDArray[Any]]:
+    """What `save_lidar` writes for the kept frames alone."""
+    planes: dict[str, npt.NDArray[Any]] = {}
+    for name, row in zip(names, rows, strict=True):
+        if isinstance(row.get("depth"), dict):
+            stem = Path(name).stem
+            planes[f"{stem}.depth"], planes[f"{stem}.confidence"] = _planes(directory, row["depth"])
+    return planes
+
+
 def save_lidar(
     directory: Path,
     rows: list[dict[str, Any]],
@@ -192,13 +217,7 @@ def save_lidar(
         if not isinstance(reference, dict):
             continue
         count += not stem.startswith("~")
-        width, height = int(reference["width"]), int(reference["height"])
-        depth = phone_depth.metres(directory / reference["file"], width, height)
-        raw = phone_depth.plane(directory / reference["confidence"], width, height, confidence=True)
-        planes[f"{stem}.depth"] = np.nan_to_num(depth, nan=0.0, posinf=0.0, neginf=0.0).astype(
-            np.float16
-        )
-        planes[f"{stem}.confidence"] = np.frombuffer(raw, np.uint8).reshape(height, width)
+        planes[f"{stem}.depth"], planes[f"{stem}.confidence"] = _planes(directory, reference)
     with out.open("wb") as handle:
         np.savez_compressed(handle, **planes)  # type: ignore[arg-type]
     return count

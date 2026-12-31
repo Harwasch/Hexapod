@@ -361,3 +361,11 @@ class SceneNudge(UUIDPrimaryKeyMixin, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PlacementAttempts(Base):
+    __tablename__ = "placement_attempts"
+    sensor_id: Mapped[UUID] = mapped_column(
+        ForeignKey("scene_sensors.id", ondelete="CASCADE"), primary_key=True
+    )
+    attempts: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)

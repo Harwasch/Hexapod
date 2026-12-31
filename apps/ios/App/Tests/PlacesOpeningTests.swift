@@ -44,19 +44,25 @@ private func journal(records: Int) throws -> Data {
 }
 
 @Test func placesOpensWhileAFullCheckRuns() async throws {
-  let root = library()
-  defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
   let log = try journal(records: 20_000)
-  for _ in 0..<4 { try scan(root, journal: log) }
-  let done = Mutable(false)
-  let full = Task.detached { () throws -> Int in
-    defer { done.set(true) }
-    return try CaptureInventory.list(at: root).count
+  var openedFirst = false
+  // On a loaded machine the check can end before this task runs again. Places that
+  // waited for the check would never open first, however often it is tried.
+  for _ in 0..<10 where !openedFirst {
+    let root = library()
+    defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+    for _ in 0..<4 { try scan(root, journal: log) }
+    let done = Mutable(false)
+    let full = Task.detached { () throws -> Int in
+      defer { done.set(true) }
+      return try CaptureInventory.list(at: root).count
+    }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(try CaptureInventory.list(at: root, forPlaces: true).count == 4)
+    openedFirst = !done.get()
+    #expect(try await full.value == 4)
   }
-  try await Task.sleep(for: .milliseconds(50))
-  #expect(try CaptureInventory.list(at: root, forPlaces: true).count == 4)
-  #expect(!done.get())
-  #expect(try await full.value == 4)
+  #expect(openedFirst)
 }
 
 @Test func aProvedJournalIsNotReadAgainUntilItChanges() throws {

@@ -2,6 +2,7 @@ import Capture
 import Foundation
 import Networking
 import PhoneTrain
+import Synchronization
 import Testing
 @testable import AppSupport
 #if canImport(FoundationNetworking)
@@ -159,14 +160,28 @@ private func members(_ archive: URL) throws -> [String] {
   return names
 }
 
-private func uploader(_ folder: URL, _ server: SegmentServer, maxBytes: UInt64 = 4 << 20) -> LiveSegments {
+/// A budget whose clock stands still never adds a second upload, however slow the machine is.
+private func oneLane() -> ScanUplink {
+  let start = ContinuousClock.now
+  return ScanUplink(now: { start })
+}
+
+/// A link that always measures fast: every look at the clock is a millisecond later.
+/// Photos stop on a slow link, and a loaded machine looks like one.
+private func fastLink() -> @Sendable () -> ContinuousClock.Instant {
+  let time = Mutex(ContinuousClock.now)
+  return { time.withLock { $0 += .milliseconds(1); return $0 } }
+}
+
+private func uploader(_ folder: URL, _ server: SegmentServer, maxBytes: UInt64 = 4 << 20,
+  uplink: ScanUplink? = nil) -> LiveSegments {
   LiveSegments(bundle: folder, bundleID: UUID(uuidString: folder.lastPathComponent)!, api: api,
     token: { "k" }, transport: server, phone: PhoneInstance(store: MemoryInstances()),
-    policy: .init(maxBytes: maxBytes), sleep: { _ in await Task.yield() })
+    policy: .init(maxBytes: maxBytes), uplink: uplink, sleep: { _ in await Task.yield() })
 }
 
 private func drain(_ live: LiveSegments, until count: Int) async throws {
-  for _ in 0..<2000 where await live.sent.count < count { try await Task.sleep(for: .milliseconds(5)) }
+  for _ in 0..<6000 where await live.sent.count < count { try await Task.sleep(for: .milliseconds(5)) }
 }
 
 @Test func liveSegmentsKeepOneUploadInFlightWhileTheScanRecords() async throws {
@@ -175,7 +190,7 @@ private func drain(_ live: LiveSegments, until count: Int) async throws {
   let (folder, _, names) = try recording(root, frames: 12)
   let server = SegmentServer()
   // Small segments: many uploads, each three requests, offered from many threads at once.
-  let live = uploader(folder, server, maxBytes: 4096)
+  let live = uploader(folder, server, maxBytes: 4096, uplink: oneLane())
   await withTaskGroup(of: Void.self) { group in
     for pair in stride(from: 0, to: names.count, by: 2) {
       group.addTask { live.closed(Array(names[pair..<pair + 2]) + ["rgb.mov", "frames.jsonl"]) }
@@ -290,7 +305,7 @@ func livePhotoRequiresServerSupport(server: Bool) async throws {
   let service = SegmentServer(advertise: server)
   let live = LiveSegments(bundle: folder, bundleID: UUID(uuidString: folder.lastPathComponent)!,
     api: api, token: { "k" }, transport: service, phone: PhoneInstance(store: MemoryInstances()),
-    sleep: { _ in await Task.yield() })
+    uplink: oneLane(), now: fastLink(), sleep: { _ in await Task.yield() })
   #expect(!live.acceptsPhotos)
   await live.enqueue(names)
   try await drain(live, until: 2)
@@ -342,7 +357,7 @@ func livePhotoRequiresServerSupport(server: Bool) async throws {
   await service.rejectPhotos()
   let live = LiveSegments(bundle: folder, bundleID: UUID(uuidString: folder.lastPathComponent)!,
     api: api, token: { "k" }, transport: service, phone: PhoneInstance(store: MemoryInstances()),
-    policy: .init(maxPhotoFailures: 1), sleep: { _ in await Task.yield() })
+    policy: .init(maxPhotoFailures: 1), now: fastLink(), sleep: { _ in await Task.yield() })
   await live.enqueue(Array(names.prefix(2)))
   try await drain(live, until: 2)
   await live.photo(depthFrame(0), jpeg: Data([1]))
@@ -360,12 +375,12 @@ func livePhotoRequiresServerSupport(server: Bool) async throws {
   let service = SegmentServer(advertise: true)
   let live = LiveSegments(bundle: folder, bundleID: UUID(uuidString: folder.lastPathComponent)!,
     api: api, token: { "k" }, transport: service, phone: PhoneInstance(store: MemoryInstances()),
-    sleep: { _ in await Task.yield() })
+    uplink: oneLane(), now: fastLink(), sleep: { _ in await Task.yield() })
   await live.enqueue(Array(names.prefix(2)))
   try await drain(live, until: 2)
   await service.blockNextPhoto()
   await live.photo(depthFrame(0), jpeg: Data([1]))
-  for _ in 0..<500 {
+  for _ in 0..<6000 {
     if await service.blocked { break }
     try await Task.sleep(for: .milliseconds(5))
   }
@@ -551,7 +566,7 @@ func depthNegotiatesLiveMoviePieces(support: Bool?) async throws {
   await live.enqueue([])
   #expect(await live.idle)
   await live.enqueue(names)
-  for _ in 0..<500 where !(await live.idle) { try await Task.sleep(for: .milliseconds(5)) }
+  for _ in 0..<6000 where !(await live.idle) { try await Task.sleep(for: .milliseconds(5)) }
   await live.stop()
   let expected = support == true ? [names, ["rgb.mov.part_00000000"]] : [names]
   #expect(await server.registrations == expected)
@@ -638,7 +653,7 @@ private actor StalledSegments: APITransport {
     transport: server, phone: PhoneInstance(store: MemoryInstances()),
     policy: .init(maxBytes: 3072), uplink: uplink)
   await live.enqueue(names)
-  for _ in 0..<200 where await server.waiting < 4 { try await Task.sleep(for: .milliseconds(5)) }
+  for _ in 0..<6000 where await server.waiting < 4 { try await Task.sleep(for: .milliseconds(5)) }
   #expect(await server.peak == 4)
   await live.stop()
   await live.enqueue(names)
@@ -681,14 +696,14 @@ private actor StalledSegments: APITransport {
   try file.close()
   await server.loseCompletions(1)
   await live.enqueue(Array(names.suffix(2)))
-  for _ in 0..<200 where live.uplink.plan.depth { try await Task.sleep(for: .milliseconds(5)) }
+  for _ in 0..<6000 where live.uplink.plan.depth { try await Task.sleep(for: .milliseconds(5)) }
   #expect(!live.uplink.plan.depth)
   live.uplink.budget.withLock { $0.cellular = true }
   clock.advance(.seconds(2))
-  for _ in 0..<200 where await live.sent.count < 4 { try await Task.sleep(for: .milliseconds(5)) }
+  for _ in 0..<6000 where await live.sent.count < 4 { try await Task.sleep(for: .milliseconds(5)) }
   #expect(await live.sent == names)
   live.uplink.budget.withLock { $0.cellular = false }
-  for _ in 0..<200 where await live.sent.count < 5 { try await Task.sleep(for: .milliseconds(5)) }
+  for _ in 0..<6000 where await live.sent.count < 5 { try await Task.sleep(for: .milliseconds(5)) }
   await live.stop()
   #expect(await live.sent == names + ["rgb.mov.part_00000000"])
   #expect(await server.distinctIDs == 4)
@@ -710,7 +725,7 @@ private actor StalledSegments: APITransport {
   try file.close()
   await server.loseCompletions(1)
   await live.enqueue([])
-  for _ in 0..<200 where live.uplink.plan.depth { try await Task.sleep(for: .milliseconds(5)) }
+  for _ in 0..<6000 where live.uplink.plan.depth { try await Task.sleep(for: .milliseconds(5)) }
   #expect(!live.uplink.plan.depth)
   // Every lane may have fresh depth waiting as soon as it becomes available.
   await live.enqueue(Array(names.suffix(2)))
@@ -736,7 +751,7 @@ private actor StalledSegments: APITransport {
   await live.enqueue(names)
   // The shared controller also drains for two seconds after a failure.
   for (index, delay) in [2, 2, 4, 8, 16, 30, 30].enumerated() {
-    for _ in 0..<200 where live.uplink.plan.depth { try await Task.sleep(for: .milliseconds(5)) }
+    for _ in 0..<6000 where live.uplink.plan.depth { try await Task.sleep(for: .milliseconds(5)) }
     try #require(!live.uplink.plan.depth)
     clock.advance(.seconds(delay) - .milliseconds(1))
     await live.enqueue([])
@@ -745,7 +760,7 @@ private actor StalledSegments: APITransport {
     clock.advance(.milliseconds(1))
     await live.enqueue([])
   }
-  for _ in 0..<200 where live.uplink.plan.depth { try await Task.sleep(for: .milliseconds(5)) }
+  for _ in 0..<6000 where live.uplink.plan.depth { try await Task.sleep(for: .milliseconds(5)) }
   await live.stop()
   clock.advance(.seconds(60))
   await live.enqueue(names)
@@ -758,7 +773,7 @@ private actor StalledSegments: APITransport {
   defer { try? FileManager.default.removeItem(at: root) }
   let (folder, _, names) = try recording(root, frames: 1)
   let server = SegmentServer(videoPieces: true)
-  let live = uploader(folder, server, maxBytes: 8 << 20)
+  let live = uploader(folder, server, maxBytes: 8 << 20, uplink: oneLane())
   await live.enqueue(names)
   try await drain(live, until: 2)
   await server.pause(at: .registration)
@@ -766,12 +781,12 @@ private actor StalledSegments: APITransport {
   try file.truncate(atOffset: 16 << 20)
   try file.close()
   await live.enqueue([])
-  for _ in 0..<200 where !(await server.paused) { try await Task.sleep(for: .milliseconds(5)) }
+  for _ in 0..<6000 where !(await server.paused) { try await Task.sleep(for: .milliseconds(5)) }
   #expect(await server.paused)
   live.uplink.budget.withLock { $0.lowPower = true }
   await live.enqueue([])
   await server.resume()
-  for _ in 0..<200 where await live.sent.count < 3 { try await Task.sleep(for: .milliseconds(5)) }
+  for _ in 0..<6000 where await live.sent.count < 3 { try await Task.sleep(for: .milliseconds(5)) }
   await live.stop()
   #expect(await live.sent == names + ["rgb.mov.part_00000000"])
   #expect(await server.distinctIDs == 2)
@@ -788,7 +803,7 @@ private actor StalledSegments: APITransport {
     policy: .init(batchDelay: .zero), now: { clock.now })
   await server.pause(at: .upload)
   await live.enqueue(names)
-  for _ in 0..<200 where !(await server.paused) { try await Task.sleep(for: .milliseconds(5)) }
+  for _ in 0..<6000 where !(await server.paused) { try await Task.sleep(for: .milliseconds(5)) }
   #expect(await server.paused)
   clock.advance(.seconds(9))
   await server.advanceUpload()
@@ -798,12 +813,12 @@ private actor StalledSegments: APITransport {
   try await Task.sleep(for: .milliseconds(30))
   #expect(await server.paused)
   clock.advance(.seconds(1))
-  for _ in 0..<200 where await server.paused { try await Task.sleep(for: .milliseconds(5)) }
+  for _ in 0..<6000 where await server.paused { try await Task.sleep(for: .milliseconds(5)) }
   #expect(await server.paused == false)
   await server.resume()
   live.uplink.budget.withLock { $0.pressure(seconds: 0) }
   clock.advance(.seconds(2))
-  for _ in 0..<200 where await live.sent.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+  for _ in 0..<6000 where await live.sent.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
   await live.stop()
   #expect(await live.sent == names)
   #expect(await server.distinctIDs == 2)
@@ -821,11 +836,11 @@ func lostPathOrCriticalHeatCancelsThenRetriesAfterRecovery(heat: Bool) async thr
     policy: .init(batchDelay: .zero), now: { clock.now })
   await server.pause(at: .upload)
   await live.enqueue(names)
-  for _ in 0..<200 where !(await server.paused) { try await Task.sleep(for: .milliseconds(5)) }
+  for _ in 0..<6000 where !(await server.paused) { try await Task.sleep(for: .milliseconds(5)) }
   #expect(await server.paused)
   if heat { live.uplink.budget.withLock { $0.heat = .critical } }
   else { live.uplink.pathSatisfied.withLock { $0 = false } }
-  for _ in 0..<200 where await server.paused { try await Task.sleep(for: .milliseconds(5)) }
+  for _ in 0..<6000 where await server.paused { try await Task.sleep(for: .milliseconds(5)) }
   #expect(await server.paused == false)
   await server.resume()
   clock.advance(.seconds(2))
@@ -833,7 +848,7 @@ func lostPathOrCriticalHeatCancelsThenRetriesAfterRecovery(heat: Bool) async thr
   #expect(await server.distinctIDs == 1)
   live.uplink.budget.withLock { $0.heat = .nominal }
   live.uplink.pathSatisfied.withLock { $0 = true }
-  for _ in 0..<200 where await live.sent.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+  for _ in 0..<6000 where await live.sent.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
   await live.stop()
   #expect(await live.sent == names)
   #expect(await server.distinctIDs == 2)

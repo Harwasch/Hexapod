@@ -54,6 +54,7 @@ Unknown topics are ignored. The following keys define v1.
 | ping   | viewer / worker | sent                                                           |
 | pong   | sensor          | sent (echo), remote (local ms at reply), directed to requester |
 | pin    | viewer          | sensorId, level (preset string or null for auto)               |
+| boost  | worker          | sensorId, ms (positive integer)                                |
 | budget | sensor          | level, pin (preset or null), simulated (boolean)               |
 | change | sensor          | ms, difference (mean absolute 8-bit luma change)               |
 | state  | worker          | version (increasing scene revision), ms, op and payload below  |
@@ -79,6 +80,13 @@ Scan. A viewer pin overrides preview until cleared. Pins never start, stop or
 downgrade a local recording. Fixed RGB cameras lack depth, mesh and raw.
 [Golden vectors](../packages/live/fixtures/v1.json) use table column order.
 Steps are time, difference, pin (empty for auto), expected level.
+`boostSteps` replaces difference with boost duration in ms (zero means no request).
+
+Accept `boost` only from an authenticated `worker:` for this sensor. For at most
+15 seconds from receipt, raise automatic Idle to Watch. Keep the later expiry
+on overlap. Pins take precedence. Motion, Scan and local recording are unchanged.
+Expiry is local and needs no restore message. Older publishers, including native
+iPhone, ignore the topic and continue at their current quality.
 
 Control vectors use sorted object keys with no whitespace. Receivers accept
 any JSON key order. Calibration intrinsics are [fx, fy, cx, cy] in pixels at
@@ -557,6 +565,26 @@ New viewers coalesce by sensor and anchor, build at most four live chunks per
 layer per frame and keep the last drawn surface until its replacement draws.
 A preview cannot overwrite a full part. Real keeps depth behind overlapping
 mesh and promotes projected thumbnails to full images per cell.
+
+**Fused surface.** Topic `shape.v1`, reliable, from a `worker:` participant to viewers only: one
+byte with the length of the sensor id, the id in UTF-8, then one v1 mesh packet (`add`, `update`
+or `remove`). The live builder fuses all of a recording phone's depth into one surface and sends
+what changed as whole blocks of space. The anchor is the block's place: 11 bits x, 10 bits y,
+11 bits z, each counted from the middle of its range. It is never below 2^21, so it never meets
+a phone's own batch numbers. A newer block replaces all of the older one, and a remove means the
+block is empty now. The same bytes are stored as `mesh:<sensor>:<anchor>`. While these come, a
+viewer ignores that sensor's `mesh` and `mesh.preview.v1`, and goes back to them after 20 s
+without one.
+
+**Finer depth.** Topic `depth.fine.v1`, reliable, five a second while a scan records, from the
+phone for the fused surface: `<BQHH11f` (version 1, exposure ms, width, height, pose, lens as
+fractions of the picture), then a raw deflate stream. It holds two planes, all low bytes and then
+all high bytes, of one 16-bit code per depth. 0 is unknown. Otherwise code - 1 is the signed step
+in units of 2 mm from the last known depth in the row, folded (0, -1, 1, -2, 2 ...); a row starts
+from the first known depth of the last row that had one. After the planes comes one bit per depth,
+lowest bit first: 1 where the confidence is high. Send medium ones with 0 and leave low ones out.
+Use 128 x 96, or the largest smaller size that keeps the message below 15 KiB. The pose is in place coordinates.
+While these come the builder does not fuse the 80 x 60 `depth`, which stays for the pictures.
 
 **Estimated geometry.** Topic `geometry.v1` carries one UTF-8 JSON object
 below 15 KiB. For example, a producer can construct the envelope with

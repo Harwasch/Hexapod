@@ -42,9 +42,9 @@
   }
 
   @MainActor enum CapturePreview {
-    static func image(directory: URL) async -> UIImage? {
+    static func image(directory: URL, cache: Bool = true) async -> UIImage? {
       let thumbnail = ScanSidecars(capture: directory).directory.appendingPathComponent("poster.jpg")
-      let data = await PosterWriter.shared.poster(directory: directory, thumbnail: thumbnail)
+      let data = cache ? await PosterWriter.shared.poster(directory: directory, thumbnail: thumbnail) : nil
       guard !Task.isCancelled else { return nil }
       if let data { return UIImage(data: data) }
       let video = directory.appendingPathComponent("rgb.mov")
@@ -55,7 +55,7 @@
         generator.maximumSize = CGSize(width: 640, height: 640)
         let result = try await generator.image(at: .zero)
         let image = UIImage(cgImage: result.image)
-        if let bytes = image.jpegData(compressionQuality: 0.84) {
+        if cache, let bytes = image.jpegData(compressionQuality: 0.84) {
           try? await Task.detached(priority: .utility) {
             try bytes.write(to: thumbnail, options: .atomic)
           }.value

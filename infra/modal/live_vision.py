@@ -9,6 +9,7 @@ track and every write; this function sees only JPEG frames and returns arrays.
 from __future__ import annotations
 
 import io
+import os
 
 import modal
 
@@ -17,7 +18,9 @@ MULTI = "depth-anything/DA3-BASE"
 METRIC = "depth-anything/DA3METRIC-LARGE"
 KEEP = 4
 
-app = modal.App("worldops-live-vision")
+LIVE = "worldops-live-vision"
+NAME = os.getenv("LIVE_VISION_APP", LIVE)
+app = modal.App(NAME)
 
 
 def download() -> None:
@@ -42,10 +45,18 @@ image = (
 # run at once (MAX_CALLS, apps/api/app/services/live_gpu.py); the room worker meters it against the shared daily live GPU budget
 # (tools/live/buildup/budget.py), with the same billed idle as SCALEDOWN_S.
 @app.cls(
-    image=image, gpu="L4", cpu=2, memory=16384, max_containers=4, timeout=60, scaledown_window=30
+    image=image,
+    gpu="L4",
+    cpu=2,
+    memory=16384,
+    max_containers=4 if NAME == LIVE else 1,
+    timeout=60,
+    scaledown_window=30,
+    enable_memory_snapshot=True,
+    experimental_options={"enable_gpu_snapshot": True},
 )
 class Vision:
-    @modal.enter()
+    @modal.enter(snap=True)
     def load(self) -> None:
         import numpy as np
         import torch
@@ -61,13 +72,16 @@ class Vision:
             self.metric.inference(blank)
 
     @modal.method()
-    def window(self, jpegs: list[bytes], metric: bool, ray: bool = False) -> bytes:
+    def window(
+        self, jpegs: list[bytes], metric: bool, ray: bool = False, dense: bool = False
+    ) -> bytes:
         """npz: depth [N,h,w], extrinsics [N,3,4] OpenCV w2c, intrinsics [N,3,3] at that
         resolution, and with `metric` every frame's metres [N,h',w'] and the metric
         model's unscaled output (`metric_raw`, metres x 300 / focal). Depth is every
         KEEP-th pixel in f16: the worker's grid is 80 x 60, and full maps made each reply
         about 24 MB. `seconds` is [decode, cameras and depth, metric]. No frames only starts
-        the GPU, and gets nothing back."""
+        the GPU, and gets nothing back. With dense=True, return just metric_raw at the
+        native metric resolution for a placed camera."""
         if not jpegs:
             return b""
         import time
@@ -79,6 +93,12 @@ class Vision:
         frames = [np.asarray(Image.open(io.BytesIO(b)).convert("RGB")) for b in jpegs]
         clock.append(time.monotonic())
         with self.torch.inference_mode():
+            if dense:
+                # Draw has a placed lens. Keep native metric samples, skip pose inference.
+                raw = self.metric.inference(frames).depth
+                data = io.BytesIO()
+                np.savez(data, metric_raw=np.asarray(raw, np.float32))
+                return data.getvalue()
             # Cameras from the camera decoder. The README calls the ray head (`ray`) more
             # accurate, but on a real 5.9 m office walk at live speed it was worse (12-14 cm
             # of position error, against 10-12 cm, three runs each) and slower.

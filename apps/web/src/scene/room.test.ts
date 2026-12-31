@@ -10,6 +10,8 @@ const refreshProjection = vi.fn();
 const previewMesh = vi.fn();
 const receive = vi.fn();
 const reset = vi.fn();
+const fuse = vi.fn();
+const packets = vi.fn();
 const listeners = new Map<string, (...args: unknown[]) => void>();
 const remoteParticipants = new Map<string, { identity: string; sid: string }>();
 vi.mock("livekit-client", () => {
@@ -36,10 +38,10 @@ vi.mock("livekit-client", () => {
 vi.mock("./stage", () => ({
   stage: (_host: unknown, _state: unknown, _preview: unknown, _api: unknown, options: Context) => ({
     cameraSource: options.cameraSource,
-    surfaces: { receive, reset, disconnected: vi.fn(), place: vi.fn() },
+    surfaces: { receive, reset, disconnected: vi.fn(), place: vi.fn(), fuse },
     previewMesh,
     refreshProjection,
-    packet: () => undefined,
+    packet: packets,
     leave: () => undefined,
     join: () => undefined,
     cancelWake: () => undefined,
@@ -53,6 +55,7 @@ const { join } = await import("./room");
 const { forgetPrefetched, prefetchLod } = await import("./prefetch");
 
 const scene = { id: "one", name: "Studio", createdAt: "2026-12-19T13:00:00Z", version: 7 };
+const recording = { ...scene, scanId: "scan" };
 const snapshot = { scene, sensors: [], elements: [], events: [] } as unknown as Snapshot;
 
 function serve(
@@ -233,6 +236,73 @@ test("only the connected sensor may supply bundled preview geometry", async () =
   }
 });
 
+test("the server's fused surface takes over from the phone's own batches", async () => {
+  const { encode } = await import("@twin/live");
+  const phone = { id: "p1", name: "iPhone", kind: "phone", simulated: false, calibration: null };
+  serve(scene, [phone]);
+  const names: number[] = [];
+  const session = join(
+    document.createElement("div"),
+    snapshot,
+    (_name, sensors) => names.push(sensors.length),
+    vi.fn(),
+  );
+  await vi.waitFor(() => expect(names.at(-1)).toBe(1));
+  vi.useFakeTimers();
+  try {
+    packets.mockClear();
+    previewMesh.mockClear();
+    const person = { identity: "sensor:p1", sid: "fresh" };
+    remoteParticipants.set(person.identity, person);
+    const data = listeners.get("DataReceived")!;
+    const face = (anchor: number) =>
+      encode({
+        kind: "add",
+        ms: 1,
+        anchor,
+        color: 0,
+        values: [0, 0, 0, 0, 1, 0, 1, 0, 0],
+        indices: [0, 1, 2],
+      });
+    const shape = (id: string, anchor: number) => {
+      const name = new TextEncoder().encode(id);
+      return new Uint8Array([name.length, ...name, ...face(anchor)]);
+    };
+    const seen = () =>
+      packets.mock.calls.map((call): unknown[] => {
+        const [id, p] = call as [string, { kind: string; anchor: number }];
+        return [id, p.kind, p.anchor];
+      });
+    const block = 2 ** 31;
+    data(face(7), person, null, "mesh");
+    expect(seen()).toEqual([["p1", "add", 7]]);
+    // From a worker only, for a phone of this place, and never with a phone's own number.
+    data(shape("p1", block), person, null, "shape.v1");
+    data(shape("other", block), { identity: "worker:buildup" }, null, "shape.v1");
+    data(shape("p1", 7), { identity: "worker:buildup" }, null, "shape.v1");
+    expect(seen()).toHaveLength(1);
+    data(shape("p1", block), { identity: "worker:buildup" }, null, "shape.v1");
+    expect(seen().slice(1)).toEqual([
+      ["p1", "add", block],
+      ["p1", "remove", 7],
+    ]);
+    expect(fuse).toHaveBeenLastCalledWith("p1", true);
+    data(face(8), person, null, "mesh");
+    data(face(9), person, null, "mesh.preview.v1");
+    expect(seen()).toHaveLength(3);
+    expect(previewMesh).not.toHaveBeenCalled();
+    // The server's surface stopped coming: the phone's own is better than nothing.
+    vi.setSystemTime(Date.now() + 21_000);
+    data(face(8), person, null, "mesh");
+    expect(seen()).toHaveLength(4);
+    expect(fuse).toHaveBeenLastCalledWith("p1", false);
+  } finally {
+    vi.useRealTimers();
+    remoteParticipants.clear();
+    session.dispose();
+  }
+});
+
 const browser = {
   id: "b",
   name: "Simulated",
@@ -285,6 +355,48 @@ test("browser thumbnails replay independently of projection access and only brid
   }
 });
 
+test("a hidden page stops reading the place, and catches up when it shows", async () => {
+  vi.useFakeTimers();
+  const request = serve(scene, [browser]);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  const session = join(document.createElement("div"), snapshot, vi.fn(), vi.fn());
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    const before = reads(request, "/sensors");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reads(request, "/sensors")).toBe(before);
+    hidden.mockReturnValue(false);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(reads(request, "/sensors")).toBe(before + 1);
+  } finally {
+    session.dispose();
+    hidden.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+test.each([
+  ["at rest", {}, 5],
+  ["recording", { scanId: "scan" }, 15],
+  ["just stopped", { scanId: "scan", stoppedAt: "2026-12-29T12:00:00Z" }, 15],
+  ["stopped yesterday", { scanId: "scan", stoppedAt: "2026-12-28T12:00:00Z" }, 5],
+])("a place %s is read as often as it needs", async (_, state, times) => {
+  vi.useFakeTimers({ now: Date.parse("2026-12-29T12:01:00Z") });
+  const now = { ...scene, ...state };
+  const request = serve(now, [browser]);
+  const start = { ...snapshot, scene: now };
+  const session = join(document.createElement("div"), start, vi.fn(), vi.fn());
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    const before = reads(request, "/sensors");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reads(request, "/sensors") - before).toBe(times);
+  } finally {
+    session.dispose();
+    vi.useRealTimers();
+  }
+});
+
 test("browser access is checked once per minute across roster polls, including denials and errors", async () => {
   vi.useFakeTimers();
   const offer = vi
@@ -292,8 +404,13 @@ test("browser access is checked once per minute across roster polls, including d
     .mockResolvedValueOnce(Response.json({ test: false }))
     .mockResolvedValueOnce(new Response(null, { status: 404 }))
     .mockRejectedValueOnce(new Error("offline"));
-  const request = serve(scene, [browser], offer);
-  const session = join(document.createElement("div"), snapshot, vi.fn(), vi.fn());
+  const request = serve(recording, [browser], offer);
+  const session = join(
+    document.createElement("div"),
+    { ...snapshot, scene: recording },
+    vi.fn(),
+    vi.fn(),
+  );
   try {
     await vi.advanceTimersByTimeAsync(0);
     const source = (session.view as unknown as Context).cameraSource!;
@@ -324,13 +441,18 @@ test("browser membership changes supersede pending checks, and closing cancels t
   vi.useFakeTimers();
   const sensors = [browser, { ...browser, id: "c" }];
   const signals: (AbortSignal | null | undefined)[] = [];
-  serve(scene, sensors, (signal) => {
+  serve(recording, sensors, (signal) => {
     signals.push(signal);
     return new Promise<Response>((_, reject) => {
       signal?.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
     });
   });
-  const session = join(document.createElement("div"), snapshot, vi.fn(), vi.fn());
+  const session = join(
+    document.createElement("div"),
+    { ...snapshot, scene: recording },
+    vi.fn(),
+    vi.fn(),
+  );
   try {
     await vi.advanceTimersByTimeAsync(0);
     sensors.reverse();

@@ -33,7 +33,7 @@ enum ModelStillEncoding {
     case location(CaptureLocation)
   }
 
-  struct ScanDepth: @unchecked Sendable {
+  struct RecordedDepth: @unchecked Sendable {
     let map: CVPixelBuffer
     let confidence: CVPixelBuffer?
     init(_ depth: ARDepthData) {
@@ -48,7 +48,7 @@ enum ModelStillEncoding {
   /// Test seam uses the same codec/conversion/manifest path as ARFrame packets.
   struct ScanSample: @unchecked Sendable {
     let image: CVPixelBuffer
-    let raw: ScanDepth?
+    let raw: RecordedDepth?
     let timestamp: Double
     let transform: [Double], intrinsics: [Double]
     let tracking: String
@@ -65,7 +65,7 @@ enum ModelStillEncoding {
         model: exif[kCGImagePropertyTIFFModel as String] as? String,
         orientation: (exif[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue)
       image = frame.capturedImage
-      raw = frame.sceneDepth.map(ScanDepth.init)
+      raw = frame.sceneDepth.map(RecordedDepth.init)
       timestamp = frame.timestamp
       transform = (0..<4).flatMap { row in (0..<4).map { Double(frame.camera.transform[$0][row]) } }
       intrinsics = (0..<3).flatMap { row in (0..<3).map { Double(frame.camera.intrinsics[$0][row]) }
@@ -77,7 +77,7 @@ enum ModelStillEncoding {
       @unknown default: tracking = "notAvailable"
       }
     }
-    init(image: CVPixelBuffer, depth: ScanDepth?, timestamp: Double) {
+    init(image: CVPixelBuffer, depth: RecordedDepth?, timestamp: Double) {
       self.image = image
       raw = depth
       self.timestamp = timestamp
@@ -201,13 +201,14 @@ enum ModelStillEncoding {
   }
 
   /// All codec, conversion and disk work is serialized here, away from MainActor.
-  /// Any partial I/O/codec failure prevents manifest publication. Backpressure drops before work.
+  /// Backpressure drops before work. Recovery sees only drained, closed streams.
   actor ScanRecordingWorker {
     nonisolated let journal: SessionJournal
     private let bundle: CaptureBundleWriter
     private var stillError: (any Error)?
     private let directory: URL
     private var video: AVAssetWriter?
+    private var finalizedTimes: [Double]?
     private var input: AVAssetWriterInput?
     private var pixels: AVAssetWriterInputPixelBufferAdaptor?
     private var origin: Double?
@@ -410,7 +411,7 @@ enum ModelStillEncoding {
       NSLog("Scan depth skipped %@", code)
       journal.record(.error(stage: "depth", code: code))
     }
-    private func depth(_ depth: ScanDepth?, prefix: String, files: inout [RecordedFile]) throws
+    private func depth(_ depth: RecordedDepth?, prefix: String, files: inout [RecordedFile]) throws
       -> DepthReference?
     {
       guard let depth else { return nil }
@@ -467,28 +468,29 @@ enum ModelStillEncoding {
         video.finishWriting { c.resume() }
       }
       guard video.status == .completed else { throw video.error ?? ModelDiagnostics.VideoFailure.finishWriting }
-      // Count finalized samples without decoding/copying pixels. A codec-side drop must
-      // never publish a bundle that normalize would reject. The simulator test also decodes.
-      let asset = AVURLAsset(url: directory.appendingPathComponent("rgb.mov"))
-      guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-        throw CaptureError.incomplete
-      }
-      let reader = try AVAssetReader(asset: asset)
-      let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-      output.alwaysCopiesSampleData = false
-      guard reader.canAdd(output) else { throw reader.error ?? ModelDiagnostics.VideoFailure.addOutput }
-      reader.add(output)
-      guard reader.startReading() else { throw reader.error ?? ModelDiagnostics.VideoFailure.startReading }
-      var samples = 0
-      while let count = autoreleasepool(invoking: {
-        output.copyNextSampleBuffer().map { CMSampleBufferGetNumSamples($0) }
-      }) {
-        samples += count
-      }
-      guard reader.status == .completed, samples == index else {
-        throw reader.error ?? ModelDiagnostics.VideoFailure.sampleCount
-      }
+      let times = try await MovieReader.read(directory.appendingPathComponent("rgb.mov"))
+      finalizedTimes = times
+      guard times.count == index else { throw ModelDiagnostics.VideoFailure.sampleCount }
     }
+
+    private struct Finalized: MovieSamples {
+      let samples: [Double]
+      func times(in movie: URL) async throws -> [Double] { samples }
+    }
+
+    func recover(details: CaptureDetails?) async -> ScanRepair.Outcome {
+      await preservePartialVideo()
+      guard recordVideo, !model else { return .failed }
+      if let details, !FileManager.default.fileExists(atPath: directory.appendingPathComponent("capture-info.json").path) {
+        journal.saveDetails(details, bundle: bundle)
+      }
+      try? journal.seal()
+      if let finalizedTimes {
+        return await ScanRepair.shared.stopped(directory, reader: Finalized(samples: finalizedTimes))
+      }
+      return await ScanRepair.shared.stopped(directory, reader: MovieReader())
+    }
+
     func preservePartialVideo() async {
       // cancelWriting can remove the output file. Keep any finalized fragments.
       if video?.status == .writing { try? await finishVideo() }

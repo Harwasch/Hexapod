@@ -3,13 +3,14 @@ import contextlib
 import json
 import struct
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
 import pytest
 
-from buildup.geometry import Frame, Selector, fit, splat_tiles
-from buildup.worker import Camera, Tile
+from buildup.geometry import Frame, Selector, fit, splat_tiles, supported_depth
+from buildup.worker import WAITING_FRAMES, Camera, Tile, VideoPairing
 from protocol import Packet
 from sim.room import BASE, path, render, scan_still
 
@@ -532,3 +533,68 @@ async def test_room_uses_roster_and_only_full_mesh_reaches_archive(
 
     monkeypatch.setattr(worker, "serve", inspect)
     await worker.run("scene")
+
+
+def phone_camera(f: Frame, stamps: list[int]) -> Camera:
+    """A walking phone whose video and poses are here and whose depth is not."""
+    camera = Camera(k=f.k, scanning=True)
+    for i, stamp in enumerate(stamps):
+        pose = f.pose + np.array([0.3 * i, 0, 0, 0, 0, 0, 0])
+        camera.poses.append(Packet("pose", stamp, values=tuple(pose)))
+    return camera
+
+
+def late_depth(f: Frame, stamp: int) -> Packet:
+    h, w = f.depth.shape
+    return Packet("depth", stamp, width=w, height=h, indices=tuple(f.depth.ravel().tolist()))
+
+
+def held(camera: Camera, f: Frame, stamp: int) -> bool:
+    found = camera.early(stamp)
+    if found:
+        none = np.zeros((0, 0), np.uint16)
+        camera.wait(Frame("phone", stamp, found[0], f.k, none, f.rgb, 0, found[1]))
+    return found is not None
+
+
+def test_a_phone_frame_waits_for_depth_that_comes_seconds_late() -> None:
+    f, stamps = example(), [1000, 2000, 3000, 4000]
+    camera = phone_camera(f, stamps)
+    assert all(held(camera, f, s) for s in stamps)
+    # The third depth never came. The others are seconds behind the video.
+    done = [camera.complete(late_depth(f, s)) for s in (1000, 2000, 4000)]
+    assert [d.ms for d in done if d] == [1000, 2000, 4000]
+    assert [round(float(d.pose[0] - f.pose[0]), 1) for d in done if d] == [0, 0.3, 0.9]
+    assert all(d and np.array_equal(d.depth, supported_depth(f.depth)) for d in done)
+    assert not camera.waiting
+
+
+def test_a_phone_frame_whose_depth_was_lost_is_not_held() -> None:
+    f = example()
+    camera = phone_camera(f, [1000, 2000])
+    camera.depths.append(late_depth(f, 1500))
+    assert not held(camera, f, 1000)
+    assert held(camera, f, 2000)
+
+
+def test_waiting_phone_frames_keep_the_spacing_and_stay_bounded() -> None:
+    f = example()
+    camera = phone_camera(f, [1000])
+    assert held(camera, f, 1000)
+    camera.poses.append(Packet("pose", 2000, values=tuple(f.pose)))
+    assert not held(camera, f, 2000)  # the same view again
+    assert camera.waiting.maxlen == WAITING_FRAMES
+    camera.update("budget", b'{"level": "Watch"}')
+    camera.update("budget", b'{"level": "Scan"}')
+    assert not camera.waiting
+
+
+def test_only_a_frames_own_stamp_may_wait() -> None:
+    pairing = VideoPairing("phone")
+    event = SimpleNamespace(metadata=None, timestamp_us=7)
+    assert not pairing.exact(event, 1000)  # guessed from its arrival
+    pairing.anchor = (7, 1000)
+    assert pairing.exact(event, 1000)
+    assert not pairing.exact(SimpleNamespace(metadata=None, timestamp_us=8), 1000)
+    named = SimpleNamespace(metadata=SimpleNamespace(user_timestamp=5), timestamp_us=9)
+    assert pairing.exact(named, 5)

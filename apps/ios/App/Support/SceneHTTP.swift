@@ -66,12 +66,13 @@ extension SceneHTTP {
   /// closing the post-scan screen never loses the build. True once a build is chosen.
   @discardableResult
   static func finishRoom(_ directory: URL, configuration: ServiceConfiguration, build: Bool = false,
+    stoppedAt: Date? = nil,
     transport: any APITransport = URLSessionAPITransport(),
     sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async -> Bool {
     let client = APIClient(transport: transport, sleep: sleep)
     for attempt in 0...6 {
       do {
-        let decision = try await stop(directory.lastPathComponent, configuration: configuration, client: client)
+        let decision = try await stop(directory.lastPathComponent, configuration: configuration, stoppedAt: stoppedAt, client: client)
         guard FileManager.default.fileExists(atPath: directory.appendingPathComponent("manifest.json").path) else { return false }
         let name = decision.name == "iPhone scan" ? nil : decision.name
         do { try ScanVisit(sceneID: decision.id, name: name, quality: decision.quality).save(directory) }
@@ -101,11 +102,16 @@ extension SceneHTTP {
     return false
   }
 
-  static func stop(_ scanID: String, configuration: ServiceConfiguration,
+  static func stop(_ scanID: String, configuration: ServiceConfiguration, stoppedAt: Date? = nil,
     client: APIClient = APIClient()) async throws -> SceneDecision {
     guard let root = configuration.sceneRoot else { throw URLError(.badURL) }
     var post = request(root.appendingPathComponent("phone/" + scanID + "/stop"), token: configuration.writeToken)
     post.setValue(PhoneHistory.instance(for: root), forHTTPHeaderField: PhoneHistory.header)
+    if let stoppedAt {
+      let formatter = ISO8601DateFormatter()
+      formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+      post.httpBody = try JSONEncoder().encode(["stoppedAt": formatter.string(from: stoppedAt)])
+    }
     let data = try await client.data(for: post)
     return try JSONDecoder().decode(SceneDecision.self, from: data)
   }

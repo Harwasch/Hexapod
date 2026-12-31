@@ -1,6 +1,7 @@
 #if canImport(LiveKit) && canImport(ARKit) && os(iOS)
   @preconcurrency import ARKit
   import Accelerate
+  import Compression
   import CoreVideo
   import Foundation
   import LiveLink
@@ -20,6 +21,8 @@
     let timing: PreviewTiming
     let image: PreviewImage?
     let depth: Packet?
+    /// The same depth for the live surface, largest size first: the first that fits is sent.
+    let fine: [FineDepth]
     let mesh: (coarse: Bool, packets: [Packet])?
   }
 
@@ -37,6 +40,7 @@
     private var alignment = matrix_identity_float4x4
     private let pipe = AsyncStream<RoomFrame>.makeStream(bufferingPolicy: .bufferingOldest(1))
     private var pool: CVPixelBufferPool?
+    private var nextFine = 0.0
     private var anchors = AnchorPreview()
 
     // Registration owns the main pipe. A parallel, lossy tap can show the
@@ -99,11 +103,14 @@
       let timing = PreviewTiming(
         ms: ms, fx: k.columns.0.x, fy: k.columns.1.y, cx: k.columns.2.x, cy: k.columns.2.y,
         width: Float(size.width), height: Float(size.height))
+      let wantsFine = plan?.depth == true && recording && limits.depth && frame.timestamp >= nextFine
+      if wantsFine { nextFine = frame.timestamp + 1 / Double(FineDepth.hz) }
       let copy = RoomFrame(
         timestamp: frame.timestamp, recording: recording,
         transform: alignment * frame.camera.transform, timing: timing,
         image: holding != nil || plan?.video == true ? copyImage(frame.capturedImage, width: limits.width) : nil,
         depth: holding != nil || plan?.depth == true ? frame.sceneDepth.flatMap { depth($0.depthMap, ms: ms) } : nil,
+        fine: wantsFine ? fine(frame) : [],
         mesh: plan?.mesh == true ? anchors.next(frame, alignment: alignment, scanning: recording) : nil)
       if plan != nil { pipe.continuation.yield(copy) }
       holding?.yield(copy)
@@ -151,6 +158,41 @@
         vImageScale_CbCr8(&uv, &outUV, nil, flags) == kvImageNoError else { return nil }
       return PreviewImage(buffer)
     }
+    /// Nothing the LiDAR has low confidence in: that is what floated around in the live 3D.
+    private func fine(_ frame: ARFrame) -> [FineDepth] {
+      guard case .normal = frame.camera.trackingState,
+        let scene = frame.sceneDepth, let trust = scene.confidenceMap else { return [] }
+      let image = scene.depthMap
+      let w = CVPixelBufferGetWidth(image), h = CVPixelBufferGetHeight(image)
+      guard CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_DepthFloat32,
+        CVPixelBufferGetWidth(trust) == w, CVPixelBufferGetHeight(trust) == h,
+        CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess else { return [] }
+      defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+      guard CVPixelBufferLockBaseAddress(trust, .readOnly) == kCVReturnSuccess else { return [] }
+      defer { CVPixelBufferUnlockBaseAddress(trust, .readOnly) }
+      guard let depths = CVPixelBufferGetBaseAddress(image),
+        let levels = CVPixelBufferGetBaseAddress(trust) else { return [] }
+      let depthRow = CVPixelBufferGetBytesPerRow(image), levelRow = CVPixelBufferGetBytesPerRow(trust)
+      let high = UInt8(ARConfidenceLevel.high.rawValue), medium = UInt8(ARConfidenceLevel.medium.rawValue)
+      return FineDepth.sizes.map { size in
+        var grid = [UInt16]()
+        var sure = [Bool]()
+        grid.reserveCapacity(size.w * size.h)
+        sure.reserveCapacity(size.w * size.h)
+        for y in 0..<size.h {
+          let v = (2 * y + 1) * h / (2 * size.h)
+          for x in 0..<size.w {
+            let u = (2 * x + 1) * w / (2 * size.w)
+            let z = depths.load(fromByteOffset: v * depthRow + u * 4, as: Float.self)
+            let level = levels.load(fromByteOffset: v * levelRow + u, as: UInt8.self)
+            grid.append(level >= medium && z > 0 && z < 65.535 ? UInt16(z * 1000) : 0)
+            sure.append(level >= high)
+          }
+        }
+        return FineDepth(width: size.w, height: size.h, depth: grid, sure: sure)
+      }
+    }
+
     private func depth(_ image: CVPixelBuffer, ms: UInt64) -> Packet? {
       guard CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_DepthFloat32,
         CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess
@@ -173,6 +215,20 @@
       }
       return result
     }
+  }
+
+  /// A raw deflate stream: Apple's "zlib" is one without its header.
+  func deflated(_ data: Data) -> Data? {
+    var out = Data(count: FineDepth.most)
+    let size = out.withUnsafeMutableBytes { to in
+      data.withUnsafeBytes { from -> Int in
+        guard let target = to.bindMemory(to: UInt8.self).baseAddress,
+          let source = from.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+        return compression_encode_buffer(target, to.count, source, from.count, nil, COMPRESSION_ZLIB)
+      }
+    }
+    // 0: it did not fit.
+    return size > 0 ? out.prefix(size) : nil
   }
 
   // Refresh one bounded section each tick, including unchanged geometry for late subscribers.

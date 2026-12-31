@@ -39,7 +39,7 @@ def scans(db: Session, scene_id: uuid.UUID, scan_id: uuid.UUID | None) -> list[S
     stmt = select(SceneScan).where(
         SceneScan.scene_id == scene_id,
         SceneScan.deleted_at.is_(None),
-        SceneScan.quality == "fast",
+        SceneScan.quality.in_(("fast", "auto")),
         SceneScan.stopped_at.is_not(None),
         SceneScan.capture_id.is_not(None),
         SceneScan.sensor_id.is_not(None),
@@ -48,7 +48,7 @@ def scans(db: Session, scene_id: uuid.UUID, scan_id: uuid.UUID | None) -> list[S
         stmt = stmt.where(SceneScan.id == scan_id)
     found = list(db.scalars(stmt.order_by(SceneScan.started_at)))
     if not found:
-        raise NotFoundError("stopped Fast scan with an uploaded capture", scan_id or scene_id)
+        raise NotFoundError("stopped scan with an uploaded capture", scan_id or scene_id)
     return found
 
 

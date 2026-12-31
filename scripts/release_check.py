@@ -31,7 +31,17 @@ from collections import Counter
 
 PLACE_READS = ("", "/snapshot", "/lod", "/sensors", "/activity", "/versions")
 WEB = "https://twin-web-f57.pages.dev"
-PAGES = ("/", "/scene", "/scan", "/camera", "/report", "/privacy", "/terms", "/signed-in", "/globe-embed")
+PAGES = (
+    "/",
+    "/scene",
+    "/scan",
+    "/camera",
+    "/report",
+    "/privacy",
+    "/terms",
+    "/signed-in",
+    "/globe-embed",
+)
 # The earlier globe app's own address and pages (apps/web/src/sites.ts).
 GLOBE = "https://globe.twin-web-f57.pages.dev"
 MOVED = ("/view", "/upload", "/admin", "/worlds", "/landing", "/finder")
@@ -242,6 +252,24 @@ class Release:
         seen["still converting"] += len(waiting)
         self.say(seen["200 ready"] > 0, f"robot physics of {len(places)} places: {dict(+seen)}")
 
+    def draw(self):
+        """Who is offered Draw this view, and the money left today. Starts nothing."""
+        _, places = self.rows("/scenes", "operator")
+        seen, shut = Counter(), Counter()
+        for place in places:
+            path = f"/scenes/{place['id']}/draw/status"
+            status, data = self.get(path, "operator")
+            data = data if status == 200 and isinstance(data, dict) else {}
+            left = data.get("remainingByModelUsd") or {}
+            offer = " ".join(f"{m} ${left.get(m, 0):.2f}" for m in data.get("models", []))
+            seen[f"{status} {offer}".strip()] += 1
+            for who in ("none", "phone"):
+                shut[who, self.get(path, who)[0]] += 1
+        offered = bool(seen) and all(key.startswith("200 w") for key in seen)
+        self.say(offered, f"owner is offered drawing: {dict(seen)}")
+        for (who, code), count in sorted(shut.items()):
+            self.say(code in (401, 403, 404), f"{who} key, drawing: {code} x{count}")
+
     def model(self, path):
         """(status, bytes) of one whole file."""
         request = urllib.request.Request(self.base + path)
@@ -322,7 +350,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--api", required=True)
     parser.add_argument(
-        "--check", choices=("before", "access", "web", "sim", "models"), required=True
+        "--check", choices=("before", "access", "web", "sim", "models", "draw"), required=True
     )
     parser.add_argument("--web", default=WEB)
     parser.add_argument("--globe", default=GLOBE)
@@ -340,6 +368,9 @@ def main(argv=None):
         return int(release.failed)
     if args.check == "sim":
         release.sim()
+        return int(release.failed)
+    if args.check == "draw":
+        release.draw()
         return int(release.failed)
     if args.check == "models":
         release.models()

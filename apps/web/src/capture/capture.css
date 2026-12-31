@@ -109,7 +109,8 @@ body,
   background: #e5332a;
   font-variant-numeric: tabular-nums;
 }
-.cap-record {
+/* The page after Stop loads during the scan, with its own look for plain buttons and icons. */
+.cap .cap-record {
   position: absolute;
   bottom: calc(env(safe-area-inset-bottom) + 28px);
   left: 50%;
@@ -191,32 +192,7 @@ body,
   display: inline-block;
   padding: 2px 0;
 }
-.cap-guide {
-  position: absolute;
-  bottom: calc(env(safe-area-inset-bottom) + 160px);
-  left: 50%;
-  margin-left: -28px;
-  animation: cap-sweep 2.4s ease-in-out infinite;
-  pointer-events: none;
-}
-.cap-guide svg {
-  width: 56px;
-  height: 56px;
-  filter: drop-shadow(0 2px 8px #000);
-}
-@keyframes cap-sweep {
-  0%,
-  100% {
-    transform: translateX(-90px) rotate(-12deg);
-  }
-  50% {
-    transform: translateX(90px) rotate(12deg);
-  }
-}
 @media (prefers-reduced-motion: reduce) {
-  .cap-guide {
-    animation-duration: 8s;
-  }
   .cap-record span {
     transition: none;
   }
@@ -226,22 +202,27 @@ body,
 }
 .cap-sending {
   border: 0;
-  padding: 0;
+  padding: 0 16px 0 10px;
   position: absolute;
   bottom: calc(env(safe-area-inset-bottom) + 118px);
   left: 50%;
-  display: grid;
-  place-items: center;
-  width: 56px;
-  height: 56px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
   transform: translateX(-50%);
-  border-radius: 28px;
-  background: rgb(0 0 0 / 45%);
-  font-size: 13px;
+  border-radius: 22px;
+  background: rgb(0 0 0 / 60%);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+button.cap-sending {
+  padding: 0 16px;
 }
 div.cap-sending svg {
-  position: absolute;
-  inset: 4px;
+  width: 26px;
+  height: 26px;
   transform: rotate(-90deg);
 }
 .cap-sending circle {

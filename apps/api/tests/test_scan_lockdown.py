@@ -1038,3 +1038,57 @@ def test_a_request_holds_one_database_connection(
             assert locked.get(path, headers=headers).status_code == 200, path
     finally:
         single.dispose()
+
+
+def test_placement_attempts_are_private_bounded_and_separate_from_calibration(
+    locked: TestClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+    import secrets
+
+    live = secrets.token_urlsafe(32)
+    monkeypatch.setattr(
+        get_settings(), "api_service_keys", "live=" + hashlib.sha256(live.encode()).hexdigest()
+    )
+    path = f"{ROOT}/{world.place}"
+    roster = locked.get(path + "/sensors", headers=world.alice).json()
+    sensor = path + "/sensors/" + roster[0]["id"]
+    url = sensor + "/placement-attempts"
+    owner = world.alice
+    viewer = bearer(
+        locked.post(
+            f"/api/v1/places/{world.place}/keys",
+            headers=owner,
+            json={"label": "Observer", "scopes": ["place:read", "place:view"], "ttlS": 3600},
+        ).json()["key"]
+    )
+    assert locked.get(path + "/snapshot", headers=viewer).is_success
+    assert locked.get(url, headers=owner).json() == []
+    body: dict[str, Any] = {
+        "decision": "geometry",
+        "steps": [{"gate": "ratio", "values": {"ratio": 0.3}}],
+    }
+    for i in range(6):
+        body["frames"] = i + 1
+        assert locked.post(url, headers=bearer(live), json=body).is_success
+    response = locked.get(url, headers=owner)
+    assert "no-store" in response.headers["cache-control"]
+    assert [r["frames"] for r in response.json()] == [3, 4, 5, 6]
+    assert response.json()[-1] == body
+    for headers in ({}, world.bob, viewer, bearer(live), OPERATOR):
+        assert locked.get(url, headers=headers).status_code in (401, 403, 404)
+    for headers in (owner, viewer, world.bob, {}):
+        assert locked.post(url, headers=headers, json=body).status_code in (401, 403, 404)
+    for suffix in ("", "/calibration"):
+        assert "steps" not in locked.get(sensor + suffix, headers=owner).text
+    assert locked.get(path + "/sensors", headers=owner).json() == roster
+    for bad in (
+        {"decision": "unknown text"},
+        {"steps": [{"gate": "ratio", "values": {"ratio": "text"}}]},
+        {"steps": [{"gate": "ratio", "values": {"unknown": 1}}]},
+        {"steps": [{"gate": "ratio", "values": {}}] * 129},
+    ):
+        assert locked.post(url, headers=bearer(live), json=body | bad).status_code == 422
+    own = f"{ROOT}/{world.founder_place}/sensors"
+    sid = locked.get(own, headers=OPERATOR).json()[0]["id"]
+    assert locked.get(f"{own}/{sid}/placement-attempts", headers=OPERATOR).is_success

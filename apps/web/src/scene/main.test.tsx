@@ -181,6 +181,8 @@ test("loading and empty states are icons, never blank", async () => {
   render(<App />);
   await screen.findByRole("heading", { name: scene.name });
   expect(screen.getByRole("status", { name: "Connecting" })).toBeVisible();
+  // The room is joined in an effect, which can run after the heading shows.
+  await waitFor(() => expect(join).toHaveBeenCalled());
   const update = vi.mocked(join).mock.calls.at(-1)![2];
   act(() => update(scene.name, [], "Offline", scene));
   expect(screen.getByLabelText("Offline")).toBeVisible();
@@ -390,7 +392,7 @@ test("a folded visit stays accessible under the surviving place", async () => {
   expect(list.querySelector('a[href="scene.html#old"]')).toHaveTextContent("December");
 });
 
-test("the Add entry shows a pairing code for a phone place", async () => {
+test("a new place shows its pairing code in the Sensors panel, until a sensor joins", async () => {
   const request = setup("#one");
   const pairing = {
     placeId: "one",
@@ -408,13 +410,19 @@ test("the Add entry shows a pairing code for a phone place", async () => {
         : json(url.endsWith("/snapshot") ? snapshot : []),
   );
   render(<App />);
-  fireEvent.click(await screen.findByText("Device"));
+  await screen.findByRole("heading", { name: scene.name });
+  const update = await joined();
+  // Not while connecting: a place full of sensors would flash a code.
+  expect(screen.queryByTestId("pair-code")).toBeNull();
+  const fresh = { ...scene, version: 0 };
+  act(() => update(scene.name, [], "Online", fresh));
   await waitFor(() => expect(screen.getByTestId("pair-code")).toHaveTextContent("ABCD-EFGH"));
   const image = screen.getByTestId("pair-qr");
   const svg = decodeURIComponent(image.getAttribute("src") ?? "");
   expect(svg).toContain('xmlns="http://www.w3.org/2000/svg"');
   expect(svg).toContain("qr-code");
-  expect(screen.queryByLabelText("Observations")).toBeNull();
+  act(() => update(scene.name, [], "Online", { ...scene, version: 3 }));
+  expect(screen.queryByTestId("pair-code")).toBeNull();
 });
 
 test("an operator place keeps its plain empty state", async () => {
@@ -682,6 +690,8 @@ test("after Stop the step bar follows the build, then Higher quality starts one 
   const posts: { url: string; body: unknown }[] = [];
   request.mockImplementation((url: string, init?: RequestInit) => {
     if (url.endsWith("/scans/a/progress")) return json(progress);
+    if (/browser-camera|pairing/.test(url))
+      return Promise.resolve(new Response(null, { status: 404 }));
     if (url.endsWith("/scans/a/improve-options"))
       return json({
         options: [

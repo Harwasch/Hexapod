@@ -29,6 +29,7 @@ import numpy.typing as npt
 
 import fill_depth
 import sfm
+import true_path
 
 F64 = npt.NDArray[np.float64]
 Lidar = Mapping[str, npt.NDArray[Any]]
@@ -50,14 +51,9 @@ REACH = (0.3, 0.2, 0.12, 0.08, 0.06, 0.06, 0.06)
 
 
 @dataclass(frozen=True)
-class View:
+class View(true_path.Look):
     """One frame's LiDAR as camera-space points and unit normals, and its camera."""
 
-    points: F64
-    normals: F64
-    good: npt.NDArray[np.bool_]
-    focal: F64
-    middle: F64
     rotation: F64
     shift: F64
 
@@ -68,28 +64,14 @@ class View:
 
 def _view(image: sfm.Image, camera: sfm.Camera, lidar: Lidar) -> View:
     stem = Path(image.name).stem
-    depth = lidar[f"{stem}.depth"].astype(np.float32)
-    good = fill_depth.trusted(depth, lidar[f"{stem}.confidence"])
-    height, width = depth.shape
+    depth = lidar[f"{stem}.depth"]
     p = dict(zip(camera.param_names, camera.params, strict=True))
-    size = np.array([width / camera.width, height / camera.height])
+    size = np.array([depth.shape[1] / camera.width, depth.shape[0] / camera.height])
     focal = np.array([p.get("fx", p.get("f", 0.0)), p.get("fy", p.get("f", 0.0))]) * size
-    middle = np.array([p["cx"], p["cy"]]) * size
-    # The lens's curve is left out: it moves a LiDAR pixel by less than its own size.
-    x, y = np.meshgrid(np.arange(width) + 0.5, np.arange(height) + 0.5)
-    points = np.dstack(
-        [(x - middle[0]) / focal[0] * depth, (y - middle[1]) / focal[1] * depth, depth]
-    ).astype(np.float64)
-    normals = np.cross(
-        np.roll(points, -2, 1) - np.roll(points, 2, 1),
-        np.roll(points, -2, 0) - np.roll(points, 2, 0),
+    seen = true_path.look(
+        depth, lidar[f"{stem}.confidence"], focal, np.array([p["cx"], p["cy"]]) * size
     )
-    length = np.linalg.norm(normals, axis=2)
-    good[:2] = good[-2:] = False
-    good[:, :2] = good[:, -2:] = False
-    good &= length > 0
-    normals /= np.maximum(length, 1e-12)[..., None]
-    return View(points, normals, good, focal, middle, image.rotation, np.asarray(image.tvec))
+    return View(**vars(seen), rotation=image.rotation, shift=np.asarray(image.tvec))
 
 
 def path_factor(views: list[View]) -> tuple[float, int] | None:
@@ -172,17 +154,32 @@ def observed(
 
 
 def measure(poses: Path, lidar: Lidar) -> dict[str, Any]:
-    """`factor` to grow the mesh by about `centre`, and the evidence for it."""
+    """`factor` to grow the mesh by about `centre`, and the evidence for it.
+
+    `surfaces`: how well the frames' LiDAR lies on each other once grown by it."""
     model = sfm.read_model(poses)
     images = list(model.images)
     cameras = {c.id: c for c in model.cameras}
-    centre = np.median(model.centres(), axis=0) if images else np.zeros(3)
-    report: dict[str, Any] = {"factor": 1.0, "centre": centre.tolist(), "reason": None}
     views = [
         _view(i, cameras[i.camera_id], lidar)
         for i in images
         if f"{Path(i.name).stem}.depth" in lidar
     ]
+    report = _measure(poses, model, views, lidar)
+    if len(views) > 1:
+        report["surfaces"] = true_path.surfaces(
+            views,
+            np.array([v.rotation for v in views]),
+            report["factor"] * np.array([v.centre for v in views]),
+        )
+    return report
+
+
+def _measure(poses: Path, model: sfm.Model, views: list[View], lidar: Lidar) -> dict[str, Any]:
+    images = list(model.images)
+    cameras = {c.id: c for c in model.cameras}
+    centre = np.median(model.centres(), axis=0) if images else np.zeros(3)
+    report: dict[str, Any] = {"factor": 1.0, "centre": centre.tolist(), "reason": None}
     path = path_factor(views)
     if path is not None and path[1] >= MIN_PAIRS:
         report["path"], report["pairs"] = round(path[0], 4), path[1]
@@ -230,6 +227,62 @@ def for_lidar_surface(report: dict[str, Any]) -> dict[str, Any]:
     if path is None or abs(path - 1) > MAX_CORRECTION:
         return report
     return {**report, "factor": path, "reason": None}
+
+
+#: A LiDAR reading is covered with the surface this close; samples of it lie `CELL_M` apart.
+CELL_M = 0.05
+#: LiDAR readings and surface samples that are looked at.
+READINGS, SAMPLES = 200_000, 4_000_000
+
+
+def covered(
+    poses: Path,
+    lidar: Lidar,
+    vertices: npt.NDArray[Any],
+    faces: npt.NDArray[Any],
+    size: dict[str, Any] | None,
+) -> float | None:
+    """The share of the LiDAR's sure readings, seen from `poses`, that have surface within
+    5 to 10 cm. A missing wall, a room of the wrong size and a room built twice all lower it.
+
+    `vertices` are in the units of `poses`; both grow by the `factor` of `size`."""
+    model = sfm.read_model(poses)
+    cameras = {camera.id: camera for camera in model.cameras}
+    factor, middle = (size["factor"], np.array(size["centre"])) if size else (1.0, np.zeros(3))
+    seen = []
+    for image in model.images:
+        if f"{Path(image.name).stem}.depth" not in lidar:
+            continue
+        view = _view(image, cameras[image.camera_id], lidar)
+        centre = middle + factor * (view.centre - middle)
+        seen.append(view.points[view.good] @ view.rotation + centre)
+    readings = np.concatenate(seen) if seen else np.zeros((0, 3))
+    if len(readings) < 1000 or not len(faces):
+        return None
+    readings = readings[:: len(readings) // READINGS + 1]
+    corners = (middle + factor * (np.asarray(vertices, np.float64) - middle))[faces]
+    edges = corners[:, 1:] - corners[:, :1]
+    area = np.linalg.norm(np.cross(edges[:, 0], edges[:, 1]), axis=1) / 2
+    # Two samples a cell, or as many as fit; every face has at least one.
+    wanted = 2 * area / CELL_M**2
+    counts = np.ceil(wanted * min(1.0, SAMPLES / max(float(wanted.sum()), 1.0))).astype(np.int64)
+    which = np.repeat(np.arange(len(faces)), np.maximum(counts, 1))
+    u, v = np.random.default_rng(0).random((2, len(which)))
+    u, v = np.where(u + v > 1, 1 - u, u), np.where(u + v > 1, 1 - v, v)
+    samples = corners[which, 0] + u[:, None] * edges[which, 0] + v[:, None] * edges[which, 1]
+    low = np.minimum(samples.min(0), readings.min(0)) - 2 * CELL_M
+    span = np.ceil((np.maximum(samples.max(0), readings.max(0)) - low) / CELL_M).astype(int) + 3
+
+    def cells(points: npt.NDArray[np.int64]) -> npt.NDArray[np.int64]:
+        return np.asarray((points[:, 0] * span[1] + points[:, 1]) * span[2] + points[:, 2])
+
+    filled = np.unique(cells(((samples - low) / CELL_M).astype(np.int64)))
+    at = ((readings - low) / CELL_M).astype(np.int64)
+    found = np.zeros(len(at), bool)
+    for step in np.ndindex(3, 3, 3):
+        key = cells(at + np.array(step) - 1)
+        found |= filled[np.minimum(np.searchsorted(filled, key), len(filled) - 1)] == key
+    return round(float(found.mean()), 4)
 
 
 def scale_obj(obj: Path, factor: float, centre: list[float]) -> None:

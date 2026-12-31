@@ -53,6 +53,8 @@ const BEHIND = 0.12;
 export const OVERLAP = 0.08;
 /** Fewer new triangles than this are not worth a surface. */
 const FEW = 60;
+/** Rough surface from before the fused one goes after this long at most, ms. */
+const BEFORE_MS = 3000;
 /** Least time between two checks of what can go, ms. */
 const CHECK_MS = 60;
 
@@ -112,7 +114,14 @@ export function roomSurfaces(
   const drawn = new Map<T.Mesh, () => void>();
   let scans: readonly Scan[] = [];
   let decoding = 0;
+  /** Sensors whose surface the server fuses: only their pictures are of use here. */
+  const fused = new Set<string>();
+  const timers = new Set<ReturnType<typeof setTimeout>>();
 
+  /** Scenes of the place that are not the one on screen. */
+  function hide(hidden: ReadonlySet<string>) {
+    for (const session of sessions.values()) session.group.visible = !hidden.has(session.sensor);
+  }
   function drop(identity: string) {
     const session = sessions.get(identity);
     if (!session) return;
@@ -261,6 +270,11 @@ export function roomSurfaces(
             })
             .catch(() => undefined);
         }
+        if (fused.has(sensor)) {
+          bitmap.close();
+          geometry.dispose();
+          return;
+        }
         // Only what nothing shows yet. Two rough surfaces of one wall would fight each other.
         const probe = new T.Mesh(geometry);
         probe.applyMatrix4(world);
@@ -374,10 +388,25 @@ export function roomSurfaces(
   }
   return {
     group,
+    hide,
     receive,
     place,
     settle,
     holding,
+    /** Whether the server fuses this sensor's surface now. */
+    fuse(sensor: string, on: boolean) {
+      if (!on) fused.delete(sensor);
+      if (!on || fused.has(sensor)) return;
+      fused.add(sensor);
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        if (!fused.has(sensor)) return;
+        for (const [mesh, dispose] of drawn)
+          if (mesh.userData.sensor === sensor && mesh.parent?.parent === group) dispose();
+        invalidate();
+      }, BEFORE_MS);
+      timers.add(timer);
+    },
     disconnected(identity: string, sid: string) {
       const session = sessions.get(identity);
       if (session?.sid === sid && session.local) drop(identity);
@@ -387,6 +416,9 @@ export function roomSurfaces(
       drop("preview:" + sensor);
     },
     reset() {
+      timers.forEach(clearTimeout);
+      timers.clear();
+      fused.clear();
       for (const identity of sessions.keys()) drop(identity);
     },
   };

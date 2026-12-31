@@ -30,11 +30,20 @@ class Dial:
     base: str
     pin: str | None = None
     until: int = 0
+    boost_until: int = 0
+
+    def boost(self, now: int, duration: int) -> None:
+        if type(duration) is int and duration > 0:
+            self.boost_until = max(self.boost_until, now + min(duration, 15000))
 
     def step(self, ms: int, difference: float) -> str:
         if difference >= 12:
             self.until = ms + 8000
-        return self.pin or ("Live" if ms < self.until and self.base != "Scan" else self.base)
+        if self.pin or self.base == "Scan":
+            return self.pin or self.base
+        if ms < self.until:
+            return "Live"
+        return "Watch" if self.base == "Idle" and ms < self.boost_until else self.base
 
 
 def offset(sent: int, remote: int, received: int) -> float:

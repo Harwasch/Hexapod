@@ -37,6 +37,7 @@ import numpy as np
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models.base import utcnow
 from app.models.scene import (
     PlaceLink,
@@ -46,12 +47,13 @@ from app.models.scene import (
     ScenePlacement,
     ScenePreview,
     SceneScan,
+    Sensor,
 )
 from app.schemas import scene as s
 from app.services import blob_store, keyframes
 from app.services.errors import ConflictError, NotFoundError
 from app.services.place_transfer import append_rebased, belongs, rebase
-from app.services.relocalize import Array, Fit, View, agree, matrix, pose_of, solve
+from app.services.relocalize import Array, Fit, PhotoPair, View, agree, matrix, pose_of, solve
 from app.services.scene_history import publisher, visible_elements
 
 log = logging.getLogger(__name__)
@@ -248,7 +250,9 @@ def remember_location(scan: SceneScan, location: s.CoarseLocation | None) -> Non
 
 def vision_sigma(fit: Fit) -> tuple[float, float]:
     """A fit's 1-sigma, conservatively from its residual; the sim errors sit inside it."""
-    rms = fit.stats["rmsM"]
+    # A path of the wrong size leaves more: in the simulation the scan's middle ends up
+    # within 1.12 times that for 95 of 100 (`path_size`).
+    rms = max(fit.stats["rmsM"], fit.stats.get("offM", 0.0) / 2)
     return max(0.01, 2 * rms), max(0.25, math.degrees(2 * rms / max(fit.stats["spreadM"], 0.25)))
 
 
@@ -706,33 +710,203 @@ def plan(db: Session, place: UUID, scans: list[SceneScan]) -> Plan:
 # --- writing moves ---------------------------------------------------------------------
 
 
-def move_elements(db: Session, head: Scene, scan: SceneScan, delta: Array, now: datetime) -> int:
-    """Rigidly move a scan's own elements by `delta` (place frame), as new revisions.
+def _same_pose(a: Array, b: Array) -> bool:
+    # Match the identity precision of worker/photo.py. This is only for floating
+    # point round trips, far below the 2 mm threshold for a visible move.
+    return bool(np.allclose(a, b, rtol=0, atol=1e-9))
 
-    History keeps the old ones: a viewer at an earlier time sees the earlier placement.
-    A fused place tile with this scan's evidence cannot be split, so it is withdrawn for
-    build-up to re-fit, as a move between places does.
+
+def _fused_tile(
+    db: Session,
+    head: Scene,
+    sensor: UUID,
+    now: datetime,
+    rows: list[s.ElementRead],
+    changed: dict[int, tuple[int, list[float]]],
+    history: dict[str, Any],
+) -> None:
+    """Withdraw mixed splats. Follow every input revision until all cameras return.
+
+    A replacement tile, missing input or edit breaks the chain. Only placement
+    writes advance the expected versions. Several scans can move in one batch.
     """
     from app.api.v1.scenes import append
+    from app.models.scene import Element
+
+    key = "tile:place"
+    current = {r.id: r for r in rows if r.id.startswith("kf:")}
+    tile = next((r for r in rows if r.id == key), None)
+    if tile is not None:
+        refs = [ref for ref in tile.evidence_refs if ref.startswith("kf:")]
+        if not any(ref.startswith(f"kf:{sensor}:") for ref in refs):
+            return
+        removed = append(db, head, s.RevisionCreate(op="remove", id=key), now)
+        if any(ref not in current for ref in refs):
+            return
+        version = tile.version
+        withdrawn = removed.version
+        inputs = {ref: (current[ref].version, current[ref].pose) for ref in refs}
+    else:
+        latest = db.scalar(
+            select(Revision)
+            .where(
+                Revision.scene_id == head.id,
+                Revision.element_id == key,
+                Revision.effective_at <= now,
+            )
+            .order_by(Revision.effective_at.desc(), Revision.version.desc())
+            .limit(1)
+        )
+        if latest is None or latest.op != "remove":
+            return
+        field = ScenePlacement.before["_fused"]
+        saved = db.scalar(
+            select(field)
+            .where(
+                ScenePlacement.scene_id == head.id,
+                field["withdrawn"].as_integer() == latest.version,
+            )
+            .order_by(field["through"].as_integer().desc())
+            .limit(1)
+        )
+        if not saved:
+            return
+        version, withdrawn, inputs = saved["version"], latest.version, saved["inputs"]
+        if any(k not in current or current[k].version != v for k, (v, _) in inputs.items()):
+            return
+    if not any(v in changed for v, _ in inputs.values()):
+        return
+    pending = False
+    for k, (v, original) in inputs.items():
+        new, pose = changed.get(v, (v, current[k].pose))
+        inputs[k] = (new, original)
+        if not _same_pose(matrix(pose), matrix(original)):
+            pending = True
+    if pending:
+        history["_fused"] = {
+            "version": version,
+            "withdrawn": withdrawn,
+            "inputs": inputs,
+            "through": head.version,
+        }
+        return
+    source = db.get(Element, (head.id, key, version))
+    preview = db.get(ScenePreview, (head.id, version))
+    if source and preview:
+        item = s.ElementCreate.model_validate(source.data)
+        revision = append(
+            db, head, s.RevisionCreate(op="upsert", element=item, expected_version=0), now
+        )
+        blob_store.copy_preview(db, preview, head.id, revision.version)
+
+
+def move_elements(
+    db: Session,
+    head: Scene,
+    scan: SceneScan,
+    delta: Array,
+    now: datetime,
+    *,
+    history: dict[str, Any] | None = None,
+) -> int:
+    """Build each revision from its last independent edit and the total motion since."""
+    from app.api.v1.scenes import Prefetched, publishers_of, refused_publishers
+    from app.models.scene import Element
+    from app.services.place_transfer import mesh_level
 
     assert scan.sensor_id is not None
     sensor = scan.sensor_id
-    count = 0
-    for row in visible_elements(db, head.id, now, now, include_unregistered=True):
-        if row.id == "tile:place" and any(
-            ref.startswith(f"kf:{sensor}:") for ref in row.evidence_refs
-        ):
-            append(db, head, s.RevisionCreate(op="remove", id=row.id), now)
-            continue
-        if not belongs(row, sensor):
-            continue
-        write = rebase(db, head.id, head.id, sensor, sensor, delta, row, [])
+    rows = visible_elements(db, head.id, now, now, include_unregistered=True)
+    mine = [r for r in rows if r.id != "tile:place" and belongs(r, sensor)]
+    # The latest geometric move includes undos. Metadata-only batches don't
+    # break the chain. An intervening edit or a pre-fix version has no pointer.
+    field = ScenePlacement.before["_origins"]
+    roots = (
+        db.scalar(
+            select(field)
+            .where(
+                ScenePlacement.scene_id == head.id,
+                ScenePlacement.scan_id == scan.id,
+                field.is_not(None),
+            )
+            .order_by(ScenePlacement.before["_through"].as_integer().desc())
+            .limit(1)
+        )
+        or {}
+    )
+    versions = [roots[str(r.version)][0] for r in mine if str(r.version) in roots]
+    originals = (
+        {
+            e.version: e
+            for e in db.scalars(
+                select(Element).where(Element.scene_id == head.id, Element.version.in_(versions))
+            )
+        }
+        if versions
+        else {}
+    )
+    # These versions are already current under the place lock. Check publisher
+    # eligibility once for the batch, just as the scene batch endpoint does.
+    publishers = {key for r in mine for key in publishers_of(r.id, r)}
+    known = Prefetched(
+        {r.id: (r.version, "upsert") for r in mine}, refused_publishers(db, head.id, publishers)
+    )
+    # Library and part tiles can also carry optional previews.
+    optional = [
+        roots.get(str(r.version), (r.version,))[0]
+        for r in mine
+        if r.layer not in ("photo", "mesh") and not mesh_level(r)
+    ]
+    extra = (
+        set(
+            db.scalars(
+                select(ScenePreview.version).where(
+                    ScenePreview.scene_id == head.id, ScenePreview.version.in_(optional)
+                )
+            )
+        )
+        if optional
+        else set()
+    )
+    target = delta @ matrix(scan.pose)
+    saved = history if history is not None else {}
+    origins: dict[str, Any] = {}
+    changed = {}
+    transforms: dict[tuple[float, ...], Array | None] = {}
+    for row in mine:
+        source = row
+        total: Array | None = delta
+        version, pose = roots.get(str(row.version), (row.version, scan.pose))
+        e = originals.get(version)
+        if e is None or e.id != row.id:
+            # Its own original, or the original is gone. Never block a move for that.
+            version, pose = row.version, scan.pose
+        else:
+            source = s.ElementRead(
+                **e.data, version=version, created_at=e.created_at, superseded_at=None
+            )
+            key = tuple(pose)
+            if key not in transforms:
+                origin = matrix(pose)
+                transforms[key] = (
+                    None if _same_pose(target, origin) else target @ np.linalg.inv(origin)
+                )
+            total = transforms[key]
+        write = rebase(db, head.id, head.id, sensor, sensor, total, source, [])
         write.effective_at = now
-        if write.preview_base64 is not None:
-            write.expected_version = row.version
-        append_rebased(db, head.id, head, write, row, now)
-        count += 1
-    return count
+        write.expected_version = row.version
+        revision = append_rebased(db, head.id, head, write, source, now, known=known)
+        if version in extra:
+            preview = db.get(ScenePreview, (head.id, version))
+            if preview:
+                blob_store.copy_preview(db, preview, head.id, revision.version)
+        origins[str(revision.version)] = (version, pose)
+        if row.class_name == "keyframe" and write.element:
+            changed[row.version] = (revision.version, write.element.pose)
+    saved["_origins"] = origins
+    saved["_through"] = head.version
+    _fused_tile(db, head, sensor, now, rows, changed, saved)
+    return len(mine)
 
 
 def commit(
@@ -761,9 +935,20 @@ def commit(
             # A recording phone multiplies its grant into every pose it streams.
             raise ConflictError("Scan still recording")
         count = 0
+        history = before.json()
+        pose = list(scan.pose) if _same_pose(before.pose, target.pose) else pose_of(target.pose)
         if shifted:
-            count = move_elements(db, head, scan, target.pose @ np.linalg.inv(before.pose), now)
-        scan.pose = pose_of(target.pose)
+            count = move_elements(
+                db, head, scan, target.pose @ np.linalg.inv(before.pose), now, history=history
+            )
+            # Copy the original scan pose too. Even the sign of a quaternion
+            # can change on a round trip through a rotation matrix.
+            origins = dict.fromkeys(tuple(p) for _, p in history["_origins"].values())
+            for original in origins:
+                if _same_pose(target.pose, matrix(list(original))):
+                    pose = list(original)
+                    break
+        scan.pose = pose
         scan.scene_group = target.group
         scan.placement = target.placement  # type: ignore[assignment]
         scan.uncertainty_m = target.uncertainty_m
@@ -775,7 +960,7 @@ def commit(
                 batch_id=batch,
                 scan_id=key,
                 reason=reason,
-                before=before.json(),
+                before=history,
                 after=target.json(),
                 created_at=now,
             )
@@ -855,6 +1040,10 @@ def _ms(row: s.ElementRead) -> int | None:
     return int(tail) if tail.isdigit() else None
 
 
+class ObservedView(View):
+    """A re-alignment view whose stored element reports observed range."""
+
+
 def scan_views(
     db: Session, place: UUID, scans: list[SceneScan], now: datetime
 ) -> dict[UUID, list[View]]:
@@ -863,6 +1052,7 @@ def scan_views(
     A relocalized scan's views from before ARKit found the saved map are in another
     tracking frame, so they are left out.
     """
+    check = get_settings().place_check
     by_sensor = {str(x.sensor_id): x for x in scans}
     rows: dict[UUID, list[s.ElementRead]] = defaultdict(list)
     for row in visible_elements(db, place, now, now, layer="photo", class_name="keyframe"):
@@ -889,7 +1079,14 @@ def scan_views(
                 patch = keyframes.cached(
                     (str(place), row.version), blob_store.read(preview), row.id, row.pose
                 )
-                views.append(View.read(row.pose, patch))
+                reader = View
+                if (
+                    check
+                    and row.provenance == "observed"
+                    and "estimated:true" not in row.evidence_refs
+                ):
+                    reader = ObservedView
+                views.append(reader.read(row.pose, patch))
             except (OSError, ValueError):
                 continue
         out[key] = views
@@ -976,6 +1173,7 @@ class Comparison:
     sensors: dict[UUID, str] = field(default_factory=dict)
     candidates: list[Candidate] = field(default_factory=list)
     tried: list[dict[str, Any]] = field(default_factory=list)
+    contradictions: dict[UUID, list[list[int]]] = field(default_factory=dict)
 
 
 def _refused_and_existing(
@@ -1087,8 +1285,11 @@ def compare(
             # An equal share of what is left, so one scan can't use up the others' time.
             now_s = time.monotonic()
             share = now_s + (deadline - now_s) / (len(shortlist) - turn)
-            agreed = agree(mine, others[other], share)
+            pairs: list[PhotoPair] = []
+            agreed = agree(mine, others[other], share, pairs)
             fit = agreed if agreed and agreed.automatic else fit
+            if not fit or not fit.automatic:
+                fit = _wrong_size(mine, others[other], pairs, deadline) or fit
         plan.tried.append(
             {
                 "scanId": str(other),
@@ -1105,7 +1306,91 @@ def compare(
             np.linalg.inv(matrix(plan.poses[other])) @ fit.transform @ matrix(plan.poses[scan.id])
         )
         plan.candidates.append(Candidate(other, relative, vision_sigma(fit), dict(fit.stats)))
+    # Spend only what live left. A late failure discards the entire review.
+    if plan.candidates and get_settings().place_check:
+        try:
+            plan.contradictions = _check_pictures(db, plan, chosen, views, deadline)
+        except Exception:
+            log.warning("Picture check unavailable, keeping live comparison")
     return plan
+
+
+def _wrong_size(
+    mine: list[View], refs: list[View], pairs: list[PhotoPair], deadline: float
+) -> Fit | None:
+    """A scan whose path is the wrong size, only when the pictures confirm the position."""
+    from app.services import path_size, place_check
+
+    found = path_size.fit(mine, refs, pairs) if get_settings().place_check else None
+    if not found or not found[0].automatic:
+        return None
+    fit, ours, theirs = found
+    # `replace` keeps each view's class, so estimated depth stays out here as well.
+    a, b = ([v for v in views if isinstance(v, ObservedView)] for views in (ours, theirs))
+    # It ends the search for this scan, so it may run a little past the deadline.
+    until = max(deadline, time.monotonic() + 0.5)
+    try:
+        ok = place_check.confirms(a, b, fit.transform, until)
+    except (TimeoutError, MemoryError, ValueError, OSError):
+        ok = False
+    log.info("Wrong path size: %s, pictures %s", fit.stats, "agree" if ok else "do not agree")
+    return fit if ok else None
+
+
+def _automatic(a: SceneScan, b: SceneScan) -> bool:
+    return (a.scene_group or a.id) != (b.scene_group or b.id) and all(
+        x.placement != "hand" and x.result not in ("confirmed", "moved") for x in (a, b)
+    )
+
+
+def _check_pictures(
+    db: Session,
+    plan: Comparison,
+    chosen: list[SceneScan],
+    views: dict[UUID, list[View]],
+    deadline: float,
+) -> dict[UUID, list[list[int]]]:
+    from app.services import place_check
+
+    until = min(deadline, time.monotonic() + place_check.BUDGET_S)
+    scan = chosen[0]
+    eligible = {x.id: x for x in chosen[1:] if _automatic(scan, x)}
+    # A scan of the wrong size was checked with its photos where they really were; as stored
+    # they are too far off to compare (`_wrong_size`).
+    unseen = [c for c in plan.candidates if "offM" not in c.stats]
+    if not any(c.other in eligible for c in unseen):
+        return {}
+    if time.monotonic() >= until:
+        raise TimeoutError
+    # A failed optional read must not poison the live transaction.
+    with db.begin_nested():
+        phones = set(
+            db.scalars(
+                select(Sensor.id).where(Sensor.scene_id == plan.place_id, Sensor.kind == "phone")
+            )
+        )
+
+    def observed(x: SceneScan) -> list[View]:
+        return (
+            [v for v in views[x.id] if isinstance(v, ObservedView)] if x.sensor_id in phones else []
+        )
+
+    mine = observed(scan)
+    held = {}
+    for c in unseen:
+        other = eligible.get(c.other)
+        if other is None or not mine:
+            continue
+        fit = matrix(other.pose) @ c.relative @ np.linalg.inv(matrix(scan.pose))
+        refs = observed(other)
+        if not refs:
+            continue
+        counts = place_check.check(mine, refs, fit, until)
+        if counts:
+            held[c.other] = counts
+    if time.monotonic() >= until:
+        raise TimeoutError
+    return held
 
 
 def changed_since(db: Session, place: UUID, plan: Comparison) -> set[UUID]:
@@ -1126,6 +1411,31 @@ def changed_since(db: Session, place: UUID, plan: Comparison) -> set[UUID]:
     return {owner[sensor] for sensor in found if sensor in owner}
 
 
+def _record_hold(
+    db: Session, scan: SceneScan, other: SceneScan, counts: list[list[int]], now: datetime
+) -> None:
+    # Under the place lock. One inactive row per unordered pair, even on retries
+    # from the other endpoint. It never participates in undo or graph edges.
+    reason = "picture-contradiction"
+    pair = (scan.id, other.id)
+    row = db.scalar(
+        select(PlaceLink).where(
+            PlaceLink.scene_id == scan.scene_id,
+            PlaceLink.removed_reason == reason,
+            PlaceLink.a_scan_id.in_(pair),
+            PlaceLink.b_scan_id.in_(pair),
+        )
+    )
+    if row is None:
+        row = PlaceLink(id=uuid4(), scene_id=scan.scene_id, kind="vision", removed_reason=reason)
+        db.add(row)
+    row.a_scan_id, row.b_scan_id = pair
+    row.created_at = row.removed_at = now
+    row.transform = pose_of(np.linalg.inv(matrix(other.pose)) @ matrix(scan.pose))
+    row.sigma_m, row.sigma_deg = scan.uncertainty_m or 0.0, scan.uncertainty_deg or 0.0
+    row.stats = {"reason": reason, "regions": counts}
+
+
 def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
     """The cheap half: lock the place, re-check what `compare` read, write the links that
     still hold and settle the place. The caller commits."""
@@ -1144,6 +1454,7 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
     refresh_relocalized(db, scan, plan.mine)
     refused, existing = _refused_and_existing(db, head.id, scan.id, scans)
     changed = changed_since(db, head.id, plan)
+    held: list[tuple[Candidate, SceneScan]] = []
     for candidate in plan.candidates:
         other = by_id.get(candidate.other)
         pair = frozenset((scan.id, candidate.other))
@@ -1154,6 +1465,14 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
             continue
         if list(other.pose) != plan.poses[other.id] or list(scan.pose) != plan.poses[scan.id]:
             # Moved between the read and the lock: its views may be torn; next re-align.
+            continue
+        if other.id in plan.contradictions and _automatic(scan, other):
+            if (
+                str(scan.sensor_id) != plan.sensors[scan.id]
+                or str(other.sensor_id) != plan.sensors[other.id]
+            ):
+                continue
+            held.append((candidate, other))
             continue
         link(
             db,
@@ -1168,7 +1487,30 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
             now,
         )
     scan.realigned_at = now
-    summary = settle(db, head, "realign", now, batch)
+    if held:
+        try:
+            with db.begin_nested():
+                summary = settle(db, head, "realign", now, batch)
+                for _, other in held:
+                    _record_hold(db, scan, other, plan.contradictions[other.id], now)
+        except Exception:
+            log.warning("Picture check audit unavailable, keeping live comparison")
+            for candidate, other in held:
+                link(
+                    db,
+                    head.id,
+                    scan,
+                    other,
+                    "vision",
+                    candidate.relative,
+                    candidate.sigma,
+                    candidate.stats,
+                    batch,
+                    now,
+                )
+            summary = settle(db, head, "realign", now, batch)
+    else:
+        summary = settle(db, head, "realign", now, batch)
     summary["compared"] = plan.tried
     return summary
 

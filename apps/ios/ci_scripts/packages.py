@@ -19,7 +19,9 @@ SHARDS = {
     2: ('Capture', 'Cloud', 'EntitySchema', 'Networking', 'Router', 'Voice', 'App'),
 }
 
-PORTABLE = {'Foundation', 'FoundationNetworking', 'Testing', 'XCTest', 'AppSupport', 'PhoneTrainPrep'}
+PORTABLE = {'Foundation', 'FoundationNetworking', 'Testing', 'XCTest', 'AppSupport', 'PhoneTrainPrep',
+            # Part of the Swift toolchain, on Linux too.
+            'Synchronization'}
 
 
 def simulator_tests(path, portable):

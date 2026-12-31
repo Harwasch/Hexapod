@@ -21,7 +21,7 @@ interface Mark {
   mesh: number;
 }
 
-test("a joining phone wakes the view before its first mesh, then settles", async ({ page }) => {
+test("a joining phone wakes the view, then settles", async ({ page }) => {
   const state = resolve(tmpdir(), "room-" + randomUUID());
   const env = { ...process.env, LIVE_STATE: state };
   const errors: string[] = [];
@@ -93,7 +93,10 @@ test("a joining phone wakes the view before its first mesh, then settles", async
     const woke = first((m) => m.waking !== null);
     expect(woke).not.toBeNull();
     expect(timings.mesh).not.toBeNull();
-    expect(woke ?? Infinity).toBeLessThan(timings.mesh ?? -Infinity);
+    // The surface comes so soon now that it can be there first. Then there is little to
+    // wake: the marker must not stay long over it.
+    if ((woke ?? 0) >= (timings.mesh ?? 0))
+      expect((timings.settled ?? Infinity) - (woke ?? 0)).toBeLessThan(5000);
     // The marker stands on a pose. Whether the preview colour (coarse) shows
     // first is a race here: the synthetic phone's first photo can land before
     // its video decodes, and then the finer layer rightly wins. Unit tests

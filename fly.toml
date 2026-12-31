@@ -92,6 +92,12 @@ kill_timeout = "30s"
   # The most all alert checks together may cost in a UTC day. At the limit the timeline says
   # until when alerts are paused.
   ALERTS_DAILY_CAP_CENTS = "500"
+  # Draw this view (docs/DRAW_VIEW.md): off or owner (the founder's places only). Harrison
+  # chose $5 a day per model. A picture reserves up to 69 cents until its real cost is known.
+  DRAW_MODELS = "worldverse"
+  DRAW_REQUEST_CAP_CENTS = "69"
+  DRAW_DAILY_CAP_CENTS = "500"
+  DRAW_VIEW = "owner"
   # The most all runs together may cost us in 24 h: $25 while the first real builds are tested.
   AGENT_DAILY_CAP_CENTS = "2500"
   # Where a hosted agent machine reaches this API.
@@ -168,6 +174,10 @@ kill_timeout = "30s"
   # put the worst overlap -- Lane 2's ffmpeg (~0.45 GB) beside Lane 1's out-of-core
   # `package` of an 8M splat (~0.38 GB) -- near 1.1 GB with the supervisor, on 2 GB.
   WORKER_CPU_ONLY_SLOTS = "1"
+  # One more that claims only scans' builds, so two scans are built side by side (Harrison,
+  # 2026-12-30). Two of them hold ~1 GB together at worst, both cutting frames here
+  # (README, "Several jobs at once"); a training run still never has another beside it.
+  WORKER_SCAN_SLOTS = "1"
   # Exit 0 after 5 minutes with nothing running or queued (the empty queue is polled
   # every 2 s for a minute, then backs off to every 30 s). The machine stays stopped --
   # Fly restarts the group only on a failure -- and Neon, with nobody polling, scales to
@@ -225,7 +235,10 @@ kill_timeout = "30s"
 
 [[vm]]
   processes = ["app"]
-  size = "shared-cpu-1x"
+  # Two shared cores, because each only lets it use 6.25% of a core for good. On one, three
+  # live cameras and an open page took 7.1%, the saved-up time ran out twice on 2026-12-30,
+  # and answers took 5 to 14 s. A deploy starts a new machine with little saved up.
+  size = "shared-cpu-2x"
   # 2 GB for the text encoder (TEXT_ENCODER_ENABLED above): loading it takes the API
   # process from ~360 MB to a 1.03 GB peak (PR #43, measured locally), which a 1 GB machine
   # would be OOM-killed for. This shared-cpu machine is now billed continuously.
