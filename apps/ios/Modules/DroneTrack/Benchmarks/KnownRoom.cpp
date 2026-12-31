@@ -11,6 +11,15 @@ static bool circuit(bool surveyed, bool occluded = false) {
   for (auto &v : texture)
     v = generator() % 256;
   Image wall({480, 270, .625, 300. / 270, .5, .5}, texture.data());
+  // Two-pixel coarse search needs optically band-limited texture.
+  for (int y = 1; y < 269; ++y)
+    for (int x = 1; x < 479; ++x) {
+      int sum = 0;
+      for (int j = -1; j <= 1; j++)
+        for (int i = -1; i <= 1; i++)
+          sum += texture[(y + j) * 480 + x + i];
+      wall.pixels[y * 480 + x] = sum / 9;
+    }
   Matches points;
   for (int y = 26; y < 250; y += 26)
     for (int x = 24; x < 460; x += 35) {

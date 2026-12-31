@@ -11,11 +11,11 @@ private struct Level {
   let world: SimulatedWorld
 
   func state(_ t: Double) -> (p: P, yaw: Double, pitch: Double) {
+    let a = min(t, 104 - t)
     func smooth(_ start: Double, _ duration: Double) -> Double {
-      let u = min(1, max(0, (t - start) / duration))
+      let u = min(1, max(0, (a - start) / duration))
       return u * u * (3 - 2 * u)
     }
-    let a = min(t, 104 - t)
     let launch = world.launch.position
     let x = launch.x - 24 * smooth(15, 36)
     let h = SimulatedWorld.profile.halfExtents.y
