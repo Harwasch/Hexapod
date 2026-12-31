@@ -83,3 +83,37 @@ class ActivityTests(unittest.TestCase):
             code = (target / "Direction.swift").read_text()
             self.assertLess(code.index("let request: String"), code.index("let visited, routeCount"))
             self.assertLess(code.index("request: Refusal.request"), code.index("visited: (view."))
+
+class LandingPairTests(unittest.TestCase):
+    def test_only_matched_pilot_and_guard_can_be_compared(self):
+        from paired import matched
+
+        refs = dict(A="83fac3619", C="70fe4e803", S="70fe4e803", G="control", F="e9220f748")
+        self.assertTrue(matched(refs, dict(refs, G="trial")))
+        for key in "ACSF":
+            self.assertFalse(matched(refs, dict(refs, **{key: "other"})))
+
+    def test_native_harness_rejects_swapped_seeds_and_incomplete_ticks(self):
+        import tempfile
+        from pathlib import Path
+        from paired import load
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            refs = dict(A="83fac3619", C="70fe4e803", S="70fe4e803", G="control", F="e9220f748")
+            (root / "refs.json").write_text(json.dumps(refs))
+            for seed in range(1, 9):
+                folder = root / f"home-{seed}"
+                folder.mkdir()
+                flight = dict(seed=seed, delivery="phone", requestedSeconds=750, truncated=False,
+                              tracker="DroneTracker", readings="realistic", time=1, contact=False,
+                              landed=True, landingError=0.05, coarse=0.1)
+                tick = dict(time=1, i=0, request="hover", error=0.01, allowance=0.1)
+                (folder / "outcome.json").write_text(json.dumps(flight))
+                (folder / "ticks.jsonl").write_text(json.dumps(tick))
+            self.assertEqual(load(root)[1], [(10, True)] * 8)
+            for key, value in [("seed", 6), ("readings", "perfect-readings"),
+                               ("time", 2), ("requestedSeconds", 60)]:
+                (folder / "outcome.json").write_text(json.dumps(dict(flight, **{key: value})))
+                with self.assertRaises(ValueError):
+                    load(root)
