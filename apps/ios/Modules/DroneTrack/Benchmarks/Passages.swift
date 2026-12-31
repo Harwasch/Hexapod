@@ -113,6 +113,10 @@ enum Doorways {
 
   static func main() async throws {
     let path = CommandLine.arguments[1]
+    if path == "--readings" {
+      try await sensorComparison(CommandLine.arguments[2])
+      return
+    }
     if path == "--timing" {
       try await timingReplay()
       return

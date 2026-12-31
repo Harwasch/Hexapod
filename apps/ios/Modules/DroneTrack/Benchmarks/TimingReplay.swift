@@ -31,7 +31,8 @@ private struct Capture {
 
 // F's one-picture HEVC settings. Consume the response immediately to
 // keep memory independent of the duration of the recording.
-private final class Codec {
+final class Codec {
+  private(set) var bytes = 0
   let task = Process()
   let input = Pipe(), output = Pipe()
   init() throws {
@@ -50,6 +51,7 @@ private final class Codec {
     try input.fileHandleForWriting.write(contentsOf: Data(rgb))
     let data = output.fileHandleForReading.readData(ofLength: 5 + 480 * 270)
     guard data.count == 5 + 480 * 270, data[4] == 1 else { throw DroneFailure.refused("Codec") }
+    bytes = data.prefix(4).reduce(0) { $0 * 256 + Int($1) }
     return CameraFrame(
       time: image.time, width: 480, height: 270, luma: Array(data.dropFirst(5)), lens: image.lens)
   }

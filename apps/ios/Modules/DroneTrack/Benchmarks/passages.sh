@@ -19,7 +19,10 @@ sed -n '/^struct LinkBudget:/,/^}/p' "$f/Sortie/Loss.swift" >>"$work/Path.swift"
 sed '/^private func replayPad/,$d; /import Testing/d' "$p/Tests/DroneTrackTests/Pad.swift" >"$work/Spin.swift"
 r="$scratch/release"
 swiftc -module-cache-path "$work/cache" -O -j 2 -parse-as-library -I "$work" -I "$r/Modules" -I "$r/CTracking.build" \
-    "$work"/{Path,Spin}.swift "$f/Sortie/Optics.swift" "$p/Benchmarks/Passages.swift" "$p/Benchmarks/TimingReplay.swift" \
+    "$work"/{Path,Spin}.swift "$f/Sortie/Optics.swift" "$p/Benchmarks/Passages.swift" "$p/Benchmarks/TimingReplay.swift" "$p/Benchmarks/Readings.swift" \
     "$r"/{CTracking,DroneKit,DroneTrack,DroneSimulated}.build/*.o "$work/optics.o" \
     -Xlinker -lstdc++ -o "$work/passages"
+if [[ $1 == --readings ]]; then
+    for name in optics ranch; do gzip -cd "$p/Benchmarks/Inputs/$name.jsonl.gz" >"$2/$name.jsonl"; done
+fi
 "$work/passages" "$@"
