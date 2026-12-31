@@ -189,6 +189,26 @@ def test_two_methods_and_company_policy(api: TestClient, db: Session) -> None:
     db.execute(text("UPDATE accounts SET plan='different' WHERE id=:org"), dict(org=org))
     db.commit()
     assert api.get("/api/v1/entitlements", headers=h).json()["sso"] is False
+    db.execute(text("UPDATE accounts SET plan='default' WHERE id=:org"), dict(org=org))
+    db.execute(
+        text("UPDATE signin_policy SET require_company=false WHERE account_id=:org"), dict(org=org)
+    )
+    for domain, provider in [(None, "office"), ("example.com", None)]:
+        db.execute(
+            text("UPDATE signin_policy SET provider=:p,verified_domain=:d WHERE account_id=:org"),
+            dict(org=org, p=provider, d=domain),
+        )
+        db.commit()
+        assert api.get("/api/v1/entitlements", headers=h).json()["sso"] is False
+    other = uuid4()
+    db.execute(text("INSERT INTO accounts(id,created_at) VALUES (:id,now())"), dict(id=other))
+    db.execute(
+        text("""INSERT INTO signin_policy(account_id,verified_domain,provider,entitled_plan)
+                       VALUES(:id,'example.com','office','default')"""),
+        dict(id=other),
+    )
+    db.commit()
+    assert api.get("/api/v1/entitlements", headers=h).json()["sso"] is False
 
 
 def test_moved_person_has_one_current_address(api: TestClient, db: Session) -> None:
@@ -414,6 +434,8 @@ def test_trust_configuration_and_claim_types(monkeypatch: pytest.MonkeyPatch) ->
         for url in [
             "http://example.com",
             "https://name@example.com",
+            "https://:fixture@example.com",
+            "https://",
             "https://example.com/#x",
             "https://example.com/?x",
         ]:
@@ -591,8 +613,9 @@ def test_team_recovery_and_directory_boundaries(api: TestClient, db: Session) ->
     assert api.delete("/api/v1/organization", headers=b).status_code == 202
 
 
-def test_shared_place_applies_source_policy(api: TestClient, db: Session) -> None:
+def test_shared_place_applies_source_policy(api: TestClient, db: Session, engine: Engine) -> None:
     from tests.test_organization_rules import place
+    from tests.test_query_counts import counting
 
     a = bearer(token(uuid4().hex, email="owner@example.com"))
     b = bearer(token(uuid4().hex, email="other@example.com"))
@@ -607,8 +630,39 @@ def test_shared_place_applies_source_policy(api: TestClient, db: Session) -> Non
     ).is_success
     path = f"/api/v1/scenes/{p.id}"
     assert api.get(path, headers=b).status_code == 200
+    with counting(engine) as sql:
+        assert api.get(path, headers=b).status_code == 200
+    assert len(sql) <= 6
+    assert sum("place_shares" in stmt and "signin_allowed" in stmt for stmt in sql) == 1
     db.execute(
         text("INSERT INTO signin_policy(account_id,require_two) VALUES(:org,true)"), dict(org=org)
     )
     db.commit()
     assert api.get(path, headers=b).status_code == 403
+
+
+def test_first_use_respects_a_competing_identity_binding(db: Session) -> None:
+    from app.services import signin
+
+    person, principal = uuid4(), uuid4().hex
+    claims: dict[str, object] = {"sub": "subject", "sid": "session"}
+    signin.bind(db, principal, person, claims)
+    signin.bind(db, principal, person, claims)
+    with pytest.raises(UnauthorizedError):
+        signin.bind(db, principal, uuid4(), claims)
+    for other in [{"sub": "other", "sid": "session"}, {"sub": "subject"}]:
+        with pytest.raises(UnauthorizedError):
+            signin.bind(db, principal, person, dict(other))
+    db.execute(
+        text("UPDATE signin_links SET revoked=true WHERE principal_id=:key"), dict(key=principal)
+    )
+    with pytest.raises(UnauthorizedError):
+        signin.bind(db, principal, person, claims)
+
+
+def test_company_entitlement_needs_both_switches() -> None:
+    from app.services.entitlements import limits
+
+    for hosted, sso in [(False, True), (True, False), (False, False)]:
+        settings = config(hosted).model_copy(update={"sso": sso})
+        assert not limits(settings, company_configured=True).sso

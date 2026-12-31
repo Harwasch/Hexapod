@@ -32,7 +32,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, Request
 from fastapi.security.utils import get_authorization_scheme_param
-from sqlalchemy import select
+from sqlalchemy import func, literal, select
 from sqlalchemy.orm import Session
 from starlette.routing import compile_path
 
@@ -58,7 +58,6 @@ from app.services import (
     organizations,
     phone_key,
     place_keys,
-    signin,
     usage,
 )
 from app.services.errors import ForbiddenError, NotFoundError, UnauthorizedError
@@ -794,7 +793,13 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
             if not share_role or not caller.email or "x-organization" in request.headers:
                 raise NotFoundError("place", place)
             match = db.execute(
-                select(PlaceShare, Account)
+                select(
+                    PlaceShare,
+                    Account,
+                    func.signin_allowed(Account.id, "viewer", caller.signin_method, caller.email)
+                    if caller.signin_session is not None
+                    else literal(True),
+                )
                 .join(Account, Account.id == PlaceShare.account_id)
                 .join(Scene, Scene.id == PlaceShare.scene_id)
                 .where(
@@ -807,7 +812,7 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
             ).first()
             if not match:
                 raise NotFoundError("place", place)
-            grant, org = match
+            grant, org, allowed = match
             if (
                 grant.person_id not in (None, caller.person_id)
                 or RANK[grant.role] < RANK[share_role]
@@ -815,8 +820,8 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
                 raise NotFoundError("place", place)
             if org.deleted_at or (org.suspended_at and operation[0] != "GET"):
                 raise NotFoundError("place", place)
-            if caller.signin_session is not None:
-                signin.allowed(db, owner, "viewer", caller.signin_method, caller.email)
+            if not allowed:
+                raise ForbiddenError("Use your organization's sign-in method.")
             if grant.person_id is None:
                 grant.person_id = caller.person_id
                 audit.context(db, request)

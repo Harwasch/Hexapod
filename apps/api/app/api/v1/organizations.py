@@ -29,6 +29,7 @@ from app.models.account import (
 )
 from app.models.base import utcnow
 from app.models.scene import Scene
+from app.models.signin import SigninPolicy
 from app.schemas import organizations as schema
 from app.services import (
     account_deletion,
@@ -694,15 +695,19 @@ def activity_csv(
 
 @router.get("/entitlements")
 def entitlements(caller: SignedIn, db: DbSession, settings: SettingsDep) -> schema.Entitlements:
-    org = db.get_one(Account, caller.owner_id)
-    enabled = False
-    if settings.auth_self_hosted and settings.sso:
-        enabled = bool(
-            db.scalar(
-                text("""SELECT true FROM signin_policy
-          WHERE account_id=:org AND provider IS NOT NULL AND verified_domain IS NOT NULL
-          AND entitled_plan=:plan"""),
-                dict(org=org.id, plan=org.plan),
-            )
+    if not (settings.auth_self_hosted and settings.sso):
+        return limits(settings, db.get_one(Account, caller.owner_id).plan)
+    configured = (
+        select(SigninPolicy.account_id)
+        .where(
+            SigninPolicy.account_id == Account.id,
+            SigninPolicy.provider.is_not(None),
+            SigninPolicy.verified_domain.is_not(None),
+            SigninPolicy.entitled_plan == Account.plan,
         )
-    return limits(settings, org.plan, company_configured=enabled)
+        .exists()
+    )
+    plan, enabled = db.execute(
+        select(Account.plan, configured).where(Account.id == caller.owner_id)
+    ).one()
+    return limits(settings, plan, company_configured=enabled)

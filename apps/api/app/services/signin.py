@@ -24,14 +24,6 @@ def fresh(
         raise UnauthorizedError("Sign in again.", code="fresh_sign_in")
 
 
-def allowed(db: Session, org: UUID, role: str, login: str, email: str | None) -> None:
-    if not db.scalar(
-        text("SELECT signin_allowed(:org,:role,:login,:email)"),
-        dict(org=org, role=role, login=login, email=email),
-    ):
-        raise ForbiddenError("Use your organization's sign-in method.")
-
-
 def alias(db: Session, principal: str, claims: dict[str, object]) -> UUID | None:
     row = db.execute(
         text("""SELECT person_id,revoked,subject,hosted FROM signin_links
