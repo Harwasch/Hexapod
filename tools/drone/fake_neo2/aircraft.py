@@ -71,6 +71,8 @@ class Aircraft:
         self.session = self.client = self.own = None
         self.prepared = self.complete = self.committed = False
         self.returned = False
+        self.touchdown = None
+        self.last_client = 0.0
         self.seq = self.counter = self.serial = 0
         self.sent = {}
         self.queue = []
@@ -261,6 +263,7 @@ class Aircraft:
                     self.sent.pop((kind, self.low[kind]), None)
         if len(data) < offset + 10 or word(data, offset + 8) != len(data) - offset - 10:
             return
+        self.last_client = time.monotonic()
         payload = data[offset + 10:]
         if payload:
             src, dst, _, _, group, code, body = parse(payload)
@@ -382,9 +385,16 @@ class Aircraft:
             if len(self.sent) > 400:
                 raise RuntimeError("Receive window stalled")
             if self.returned:
+                self.touchdown = now
                 print(f"Simulated touchdown, LAND requests {self.lands}, "
                       f"lost {self.loss}, reordered {self.inversions}", flush=True)
                 self.returned = False
+            # The test runner can outlive its disconnected client. End this single
+            # sortie only after physical touchdown and two seconds of radio silence.
+            if (self.touchdown is not None and self.flight == "ground"
+                    and now - max(self.last_client, self.touchdown) >= 2):
+                print("Ground session closed", flush=True)
+                return
 
 
 if __name__ == "__main__":
