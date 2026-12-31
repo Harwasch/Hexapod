@@ -65,6 +65,7 @@ import Testing
   var f = Fixture()
   f.prime()
   f.showPad = false
+  _ = f.step(-0.25)
   f.telemetry.height = 1.3
   f.pose.body?.position.y = 0.3
   f.wish.phase = .land
@@ -221,4 +222,60 @@ import Testing
   #expect(f.step(0).action == .none)
   #expect(f.step(2).action == .none)
   #expect(f.step(7).action == .none)
+}
+
+@Test func padLimitFlickerCannotAuthorizeAMissedFrame() {
+  for age in [0.149, 0.151] {
+    var f = Fixture()
+    f.prime()
+    f.showPad = false
+    f.view = PadImage(time: 1).match()
+    #expect((f.step(age, .stop, picture: 0, at: 0).action == .land) == (age < 0.15))
+  }
+  for h in [1.19, 1.2, 1.5, 1.51] {
+    var f = Fixture()
+    f.prime()
+    f.showPad = false
+    _ = f.step(0)
+    f.pose.body?.position.y = h - 1
+    f.telemetry.height = h
+    f.wish.phase = .land
+    #expect((f.step(0.5).gimbalPitch == -1) == (1.2...1.5).contains(h))
+  }
+}
+
+@Test func repeatedLossCannotResetOnAStaleOrImpossibleFix() {
+  var f = Fixture()
+  f.prime()
+  f.space.halfWidth = 0.6
+  f.showPad = false
+  _ = f.step(0)
+  f.pose.state = .lost
+  _ = f.step(0.1)
+  f.pose.state = .locked
+  _ = f.step(0.2)
+  #expect(f.step(0.6, picture: 0.2, at: 0.2).landing)
+  #expect(f.step(0.75).landing) // gap between fixes exceeds 0.5
+  f.telemetry.attitude?.y = 0.5
+  #expect(f.step(0.95).landing)
+  f.telemetry.attitude?.y = 0
+  #expect(f.step(1).landing)
+  #expect(f.step(1.21).sticks.forward > 0)
+  f.pose.state = .lost
+  f.space.distance = 0
+  #expect(f.step(1.22).landing)
+}
+
+@Test func lossIncludesPriorCommandVisualSpeedAndCeiling() {
+  for i in 0...3 {
+    var f = Fixture()
+    f.prime()
+    f.wish.phase = i == 0 ? .explore : .hover
+    f.space.halfWidth = 0.99
+    if i == 1 { f.pose.velocity = [0.25,0,0] }
+    if i == 2 { f.space.ceiling = 0.88 }
+    _ = f.step(0)
+    f.pose.state = .lost
+    #expect(f.step(1).landing == (i != 3), "case \(i)")
+  }
 }
