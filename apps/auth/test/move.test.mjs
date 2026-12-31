@@ -1,0 +1,162 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import pg from "pg";
+import { move } from "../move.mjs";
+import { migrate } from "../migrate.mjs";
+
+const old = "https://old.example.com",
+  next = "https://new.example.com";
+const user = {
+  id: "subject",
+  email: "person@example.com",
+  emailVerified: true,
+  google: "google-subject",
+};
+const person = "person";
+const hash = (s) => createHash("sha256").update(s).digest("hex");
+const a = hash(old + "\0" + user.id),
+  b = hash(next + "\0" + user.id);
+const source = { id: person, principal_id: a };
+const links = [a, b].map((principal_id) => ({
+  principal_id,
+  subject: user.id,
+  person_id: person,
+  hosted: principal_id === b,
+  revoked: false,
+}));
+const snapshot = hash(JSON.stringify([a, b, person, user.email, true, user.google]));
+const existing = { ...user, untouched: true };
+function fixture({
+  people = [source],
+  aliases = links,
+  history = [{ snapshot }],
+  accounts = [existing],
+  googleCount = 1,
+  active = "",
+  otherBindings = 0,
+} = {}) {
+  const statements = [];
+  const query = async (sql, args) => {
+    statements.push([sql, args]);
+    if (sql.includes("FROM public.people")) return { rows: people };
+    if (sql.startsWith("SELECT * FROM public.signin_links")) return { rows: aliases };
+    if (sql.startsWith("SELECT * FROM auth.imported")) return { rows: history };
+    if (sql.startsWith("SELECT email,")) return { rows: accounts };
+    if (sql.includes("FROM auth.account"))
+      return { rowCount: sql.includes("providerId") ? googleCount : 1 + otherBindings };
+    if (active && sql.startsWith('SELECT FROM auth."' + active + '"')) return { rowCount: 1 };
+    return { rows: [], rowCount: 0 };
+  };
+  return { query, statements };
+}
+const data = { old, next, users: [user] };
+test("moves require explicit modes, secure independent issuers and unambiguous rows", async () => {
+  const reject = async (input, mode = "dry-run") => {
+    const db = fixture({ history: [], aliases: [] });
+    await assert.rejects(move(db, input, mode));
+    assert(!db.statements.some(([s]) => s === "COMMIT"));
+  };
+  await reject(data, "write");
+  for (const changes of [
+    { next: old },
+    { old: "https://old.example.com/path" },
+    { next: "http://new.example.com" },
+    { users: [] },
+    {
+      users: {
+        length: 1,
+        *[Symbol.iterator]() {
+          yield user;
+        },
+      },
+    },
+    { users: [user, user] },
+  ])
+    await reject({ ...data, ...changes });
+  for (const changes of [
+    { id: "" },
+    { id: "a\0b" },
+    { id: ["first"] },
+    { id: "a".repeat(513) },
+    { google: "" },
+    { emailVerified: 1 },
+    { email: "invalid" },
+    { email: "A@example.com" },
+    { email: "a".repeat(320) + "@example.com" },
+  ])
+    await reject({ ...data, users: [{ ...user, ...changes }] });
+});
+test("moves preserve issuer, subject and person, refusing changes or an unsafe rollback", async () => {
+  for (const overrides of [
+    { people: [source, source] },
+    { people: [{ ...source, principal_id: b }] },
+    { people: [{ ...source, deleted_at: new Date() }] },
+    ...[{ person_id: "other" }, { hosted: true }, { subject: "other" }, { revoked: true }].map(
+      (row) => ({ aliases: [{ ...links[0], ...row }, links[1]] }),
+    ),
+    { aliases: links.slice(0, 1) },
+    { history: [{ snapshot: "other" }] },
+    { accounts: [{ ...existing, email: "other@example.com" }] },
+    { accounts: [{ ...existing, emailVerified: false }] },
+    { accounts: [{ ...existing, untouched: false }] },
+    { googleCount: 0 },
+    { otherBindings: 1 },
+    ...["session", "passkey", "twoFactor", "scimUser"].map((active) => ({ active })),
+  ]) {
+    const db = fixture(overrides);
+    await assert.rejects(move(db, data, "rollback"));
+    assert.equal(db.statements.at(-1)[0], "ROLLBACK");
+    assert(!db.statements.some(([s]) => s.startsWith("DELETE")));
+  }
+  for (const [mode, aliases] of [
+    ["apply", [links[1]]],
+    ["check", []],
+    ["rollback", []],
+  ])
+    await assert.rejects(move(fixture({ history: [], aliases }), data, mode));
+  for (const mode of ["dry-run", "check", "rollback", "apply"]) {
+    const db = fixture();
+    assert.equal(await move(db, data, mode), 1);
+    assert.equal(db.statements[0][0], "BEGIN ISOLATION LEVEL SERIALIZABLE");
+    assert.match(db.statements[1][0], /pg_advisory_xact_lock/);
+    assert.equal(
+      db.statements.at(-1)[0],
+      ["apply", "rollback"].includes(mode) ? "COMMIT" : "ROLLBACK",
+    );
+    assert.equal(
+      db.statements.some(([s]) => s.includes('DELETE FROM auth."user"')),
+      mode === "rollback",
+    );
+  }
+});
+test("schema changes require the migration role, the auth schema and matching history", async (t) => {
+  let who = { name: "signin_migrator", schema: "auth" },
+    history = [];
+  t.mock.method(pg.Client.prototype, "connect", async () => {});
+  t.mock.method(pg.Client.prototype, "end", async () => {});
+  let saved = [];
+  t.mock.method(pg.Client.prototype, "query", async (sql, args) => {
+    if (sql.includes("current_user")) return { rows: [who] };
+    if (sql.startsWith("SELECT *")) return { rows: history };
+    if (sql.startsWith("INSERT INTO auth.migrations"))
+      saved.push({ name: args[0], checksum: args[1] });
+    return { rows: [] };
+  });
+  const run = () => migrate("postgresql://invalid.example.com/unused");
+  await assert.rejects(migrate(""));
+  await run();
+  assert(saved.length >= 5);
+  const original = who;
+  for (const changes of [{ name: "signin_runtime" }, { schema: "public" }]) {
+    who = { ...original, ...changes };
+    await assert.rejects(run(), /Wrong migration/);
+  }
+  who = original;
+  for (const change of [{ name: "other" }, { checksum: "other" }]) {
+    history = [{ ...saved[0], ...change }];
+    await assert.rejects(run(), /history changed/);
+  }
+  history = [...saved, saved[0]];
+  await assert.rejects(run(), /Missing migration/);
+});

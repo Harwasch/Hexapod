@@ -13,7 +13,7 @@ function attempt(
   input,
   { path = "/security", headers = scoped, override = {}, user = {}, fresh = false, env = {} } = {},
 ) {
-  const info = { org, person, owner: true, ...override };
+  const info = override === null ? null : { org, person, owner: true, ...override };
   const db = {
     query: async (q, params) => {
       if (q.includes("security_info")) return { rows: [{ info }] };
@@ -37,6 +37,7 @@ function attempt(
 test("the security adapter rejects wrong scope, suspension and denied policy", async () => {
   for (const [opts, status] of [
     [{ headers: {} }, 404],
+    [{ override: null }, 404],
     [{ headers: { ...scoped, "x-organization": "wrong" } }, 404],
     [{ override: { org: crypto.randomUUID() } }, 403],
     [{ override: { person: crypto.randomUUID() } }, 403],
@@ -105,7 +106,10 @@ test("policy changes are Owner-only and configuration follows the switches", asy
   });
 });
 test("provider and challenge restrictions run before the library", async (t) => {
-  t.mock.method(pg.Pool.prototype, "query", async () => ({ rowCount: 1, rows: [{ ok: false }] }));
+  t.mock.method(pg.Pool.prototype, "query", async (q) => ({
+    rowCount: 1,
+    rows: q.includes("RETURNING sid") ? [] : [{ ok: false }],
+  }));
   t.mock.method(pg.Pool.prototype, "connect", async () => {
     throw Error("No database");
   });
@@ -136,6 +140,9 @@ test("provider and challenge restrictions run before the library", async (t) => 
     ["callback/apple", {}, {}, 403],
     ["sign-in/email", {}, { "content-type": "text/plain" }, 415],
     ["sign-in/email", [], {}, 400],
+    ["sign-in/email", false, {}, 400],
+    ["sign-in/email", 1, {}, 400],
+    ["sign-in/email", { callbackURL: 3 }, {}, 403],
     ["sign-in/email", { name: "x".repeat(350000) }, {}, 413],
     ["sign-in/social", { provider: "unknown" }, {}, 400],
     ["sign-in/social", { provider: "google", idToken: {} }, {}, 400],
@@ -149,6 +156,7 @@ test("provider and challenge restrictions run before the library", async (t) => 
     ["scim/v2/Users", null, {}, 401],
     ["scim/v2/Users", null, { authorization: "Bearer " + key }, 403],
     ["verify-email", null, {}, 400],
+    ["verify-email?token=fixture", null, {}, 401],
     ["verify-email?token=a&token=b", null, {}, 400],
   ])
     assert.equal((await request(route, body, headers)).status, status, route);
@@ -160,9 +168,12 @@ test("provider and challenge restrictions run before the library", async (t) => 
   for (const [settings, status] of [
     [{ AUTH_ORIGIN: "https://other.example.com" }, 403],
     [{ AUTH_SECRET: "short" }, 503],
+    [{ AUTH_SECRET: undefined }, 503],
     [{ AUTH_DATABASE_URL: "" }, 503],
   ])
     assert.equal((await request("challenge", null, {}, { ...env, ...settings })).status, status);
+  const wrongPath = await dispatch(new Request(site + "/away/challenge"), env);
+  assert.equal(wrongPath.status, 404);
   const result = await request("challenge", null);
   assert.equal(result.status, 200);
   assert.equal(result.headers.get("cache-control"), "no-store");
@@ -270,6 +281,7 @@ test("providers, passkeys, evidence and delivery defaults", async () => {
   for (const [url, secret] of [
     ["https://mail.example.com", ""],
     ["https://name@mail.example.com", "sample"],
+    ["https://:fixture@mail.example.com", "sample"],
   ])
     assert.throws(() => makeSender({ AUTH_MAIL_URL: url, AUTH_MAIL_SECRET: secret }));
 });
@@ -288,6 +300,31 @@ test("SAML structural validation precedes cryptographic verification", () => {
       RelayState: "fixture",
     });
   assert(singleAssertion(form(envelope)));
+  assert(
+    !singleAssertion(
+      form(envelope.replaceAll("Response", "Other").replace("</Other>", "<Response/></Other>")),
+    ),
+  );
+  assert(!singleAssertion(form(envelope.replace('ID="a"', "").replace("#a", "#"))));
+  assert(
+    !singleAssertion(
+      form(
+        envelope.replace(
+          "</Response>",
+          '<Other ID="z">' + signature.replace("#a", "#z") + "</Other></Response>",
+        ),
+      ),
+    ),
+  );
+  assert(
+    !singleAssertion(
+      form(
+        envelope
+          .replace("<Signature ", '<Signature xmlns:x="http://www.w3.org/2000/09/xmldsig#" ')
+          .replace('www.w3.org/2000/09/xmldsig#"><Reference', 'example.com"><x:Reference'),
+      ),
+    ),
+  );
   for (const [before, after] of [
     ["urn:oasis:names:tc:SAML:2.0:protocol", "other"],
     ["urn:oasis:names:tc:SAML:2.0:assertion", "other"],
@@ -422,6 +459,10 @@ test("the library sees only the cookies and inputs for its operation", async () 
     Response.json({ code: "private detail" }, { status: 400 }),
   );
   assert.deepEqual(await bad.json(), { code: "REFUSED" });
+  assert.match(
+    calls.find(([q]) => q.includes("RETURNING sid"))[0],
+    /DELETE FROM email_change WHERE digest=\$1 AND expires_at>now\(\)/,
+  );
   const queries = [];
   await limits(
     {
@@ -500,4 +541,56 @@ test("company proof is consumed once, before its expiry and only with the second
   assert.equal(hits, 0);
   assert.equal((await create("/two-factor/verify-backup-code")).data.method, "backup:sso:office");
   assert.equal((await create("/two-factor/verify-backup-code")).data.method, "backup");
+});
+
+test("policy writes carry the actual person, org, action and boolean into the database", async () => {
+  const calls = [];
+  const db = {
+    query: async (q, params) => {
+      calls.push([q, params]);
+      return { rows: [{ ok: true, info: { org, person, owner: true } }] };
+    },
+  };
+  await security(
+    db,
+    new Request(site, { method: "POST", headers: scoped }),
+    {},
+    "/security",
+    { type: "requireTwoStep", enabled: true },
+    { session: { id: "mine" }, user: {} },
+    null,
+  );
+  assert.deepEqual(
+    calls.map(([, p]) => p),
+    [
+      ["mine", org, null, null],
+      ["transfer", "mine"],
+      ["mine", org, "requireTwoStep", true],
+    ],
+  );
+});
+test("email changes require a session before delivery", async () => {
+  const request = new Request(site + "/auth/sign-in/email", {
+    method: "POST",
+    headers: { origin: site, "content-type": "application/json" },
+    body: "{}",
+  });
+  const run = () =>
+    handle(
+      request,
+      { AUTH_ORIGIN: site },
+      { query: async () => ({ rowCount: 1 }) },
+      "/sign-in/email",
+      { send: async () => {} },
+      (settings) => ({
+        handler: async () => {
+          await settings.user.changeEmail.sendChangeEmailConfirmation({
+            user: { email: "person@example.com" },
+            url: site + "/auth/verify-email?token=fixture",
+          });
+          return Response.json({});
+        },
+      }),
+    );
+  await assert.rejects(run(), { status: 403 });
 });
