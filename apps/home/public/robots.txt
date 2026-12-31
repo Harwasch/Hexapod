@@ -1,0 +1,3 @@
+# Search engines are kept out by the pages' own noindex, which they can only see if they may read them.
+User-agent: *
+Allow: /

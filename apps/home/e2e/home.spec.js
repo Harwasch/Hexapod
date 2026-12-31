@@ -537,3 +537,21 @@ test("the first scan is a drone's and a person's together, with nothing to choos
   });
   expect(both).toEqual({ calls: ["drone", "hand"], part: 0.4, over: 0 });
 });
+
+test("a shared link has its picture, and an unknown address its own page", async ({ page }) => {
+  await page.goto("/");
+  const picture = await page.locator('meta[property="og:image"]').getAttribute("content");
+  const got = await page.request.get(new URL(picture).pathname);
+  expect(got.headers()["content-type"]).toBe("image/jpeg");
+  const said = (side) => page.locator(`meta[property="og:image:${side}"]`).getAttribute("content");
+  const size = [await said("width"), await said("height")];
+  await page.goto(new URL(picture).pathname);
+  expect(
+    await page.locator("img").evaluate((i) => [`${i.naturalWidth}`, `${i.naturalHeight}`]),
+  ).toEqual(size);
+  await page.goto("/404");
+  await expect(page.locator("h1")).toHaveText("Page not found");
+  await page.getByRole("link", { name: "Home" }).click();
+  await expect(page.locator("#c-hero")).toBeVisible();
+  expect(await (await page.request.get("/robots.txt")).text()).toContain("Allow: /");
+});
