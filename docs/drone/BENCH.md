@@ -148,6 +148,50 @@ bounds for the entire operating range. Nominal mass or a wind-resistance rating 
 cannot establish them.
 
 For `link-loss`, start the clock at the last accepted input and exercise all send phases,
-delay, loss, reordering and suspension. Confirm whether the 250 ms sender timeout plus
+delay, loss, reordering and suspension. Verify the historical 250 ms sender timeout plus
 100 ms assumed delivery budget actually bounds time to neutral at the aircraft, including
 tick alignment. A stopped sender may never deliver a neutral packet. Fail on any overrun.
+
+## Required evidence for `draught`
+
+Leave this key absent. The [doorway calculation](../../apps/ios/Modules/DroneKit/Draught.md)
+cannot demonstrate a stop against a sustained crossflow at the assumed upper drag.
+The hardware residual floor stays at 0.45 m/s. No autonomous test or free flight
+through a jet is authorised by this procedure.
+
+Use a protected instrumented rig with a soft mock doorway, independent restraint
+and a fan across the opening. Map air velocity on both sides and at the centre
+plane with calibrated probes. Synchronise measured air speed, vehicle velocity,
+acceleration, attitude, control effort, body position and packet timing. Bound
+instrument error, restraint load and rotor interference with matched still-air
+runs. Use the actual mass, rotor area, guards, payload, low battery and firmware.
+
+- Hover on each side in line with the opening. Compare the guard's decision
+  against the probes with ordinary air, steady 2 m/s flow, blocked probes,
+  noisy, delayed and frozen motion readings, and stabilisation that conceals
+  wind from both velocity sensors. Require a strong-draught refusal before
+  departure for excessive flow. If compensation masks the push, leave the key
+  absent until there is independent evidence. Check the assumed metre of
+  influence around the whole stop, including wide openings and roof vents.
+- Step through 0 to 0.45 m/s from either side. Reverse from −0.45 to +0.45 m/s
+  while the old compensation persists. Measure incremental lateral acceleration
+  versus relative air velocity at each instant. Bound k including uncertainty
+  and transient peaks across yaw, load, tilt, proximity and wash. Reject any
+  unmodelled force or upper bound above 3/s. Measure the minimum available
+  braking and holding acceleration separately under joint forward and lateral
+  demand. Require strictly positive net authority through rest, including
+  reversal, or a separately reviewed bound on gust duration and recovery.
+- Change onset from before exposure through the middle of the doorway and
+  every point of braking. Include loss of camera, control and radio. Repeat
+  2 m/s pulses lasting 650 ms and sustained 2 m/s steps on the rig only.
+  A simulated sustained jet at k = 1/s gives contact in a 146 cm opening even
+  with full lateral braking. This is an operating limit. Require exclusion
+  of that exposure before entry. Every allowed trajectory and remaining stop
+  must retain the full 8 cm stand-off and respect the mission and ceiling.
+- For Neo motion the current sender expires moving input at 150 ms. Verify
+  actual neutral within another 100 ms including tick alignment, delay and
+  queued packets. Test the last-moving-command faults above against this
+  stricter 250 ms total. No sender deadline proves a receiver-side timeout.
+
+Do not award the key from a drag fit alone. Any failed trial, unknown bound
+or missing independent check keeps autonomy locked.

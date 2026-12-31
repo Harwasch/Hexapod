@@ -1,4 +1,7 @@
-# Simulated deliberate doorway passage
+# Simulated deliberate doorway passage before the force model
+
+These are historical residual-speed checks. The [current draught proof](Draught.md)
+adds a brake-authority requirement and shortens the Neo sender deadline.
 
 At 0.10 m/s, a 146 cm door misses by 13 cm with the current 24 cm/s velocity
 allowance and median doorway inputs. A validated 10 cm/s allowance would fit by

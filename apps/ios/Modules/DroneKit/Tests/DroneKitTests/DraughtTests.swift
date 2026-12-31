@@ -305,3 +305,35 @@ private struct ForcedPassage {
     #expect(finite > count / 5 && violations == 0)
   }
 }
+
+@Test func deliberateDoorUnderDraughtUsesBothAgePercentilesAndEveryRate() {
+  // Even in a passage wide enough to pass the old geometry, the change
+  // in air needs a stop of its own. No planner speed or smaller sigma
+  // can make the continuing push disappear.
+  let base = forceFixture()
+  for (age, capture) in [(0.074, 0.1604), (0.091, 0.1604), (0.091, 0.2079)] {
+    for speed in [0.10, 0.15, 0.20, 0.30] {
+      for rate in [0.24, 0.10, 0.05, 0.03] {
+        var f = base
+        f.pose.time = 2.5 - age
+        f.pose.error = capture / 3
+        f.pose.velocityError = rate / 3
+        f.pose.velocity = [0, 0, -speed]
+        f.wish.velocity = [0, 0, -speed]
+        f.telemetry.velocity = f.pose.velocity
+        f.telemetry.receivedAt = 2.5
+        let result = f.core.step(now: 2.5, wish: f.wish, pose: f.pose, telemetry: f.telemetry,
+          pictureAt: f.pose.time, space: WideOpening(), appAt: 2.5, returnSeconds: 1)
+        #expect(result.sticks == .neutral && result.reason == .noDraughtStop)
+        let reaction = age + Draught.reaction
+        for change in [Draught.airSpeed, Draught.reversal] {
+          let travel = Draught.change(speed: 0, wind: change, k: 3, control: 0, dt: reaction)
+          let ramp = 0.5 * 3 * change * reaction * reaction
+          #expect(travel.distance > 0 && travel.distance < ramp)
+          #expect(Draught.reserve(drift: 0, error: rate, reaction: reaction, brake: 0.9,
+            windChange: change).isInfinite)
+        }
+      }
+    }
+  }
+}
