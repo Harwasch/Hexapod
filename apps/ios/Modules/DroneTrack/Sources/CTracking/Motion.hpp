@@ -130,9 +130,51 @@ struct SpeedCalibration {
   }
 };
 
+// The heading zero is arbitrary, and can wander over long flights.
+// Fit only its slow linear component on stationary-angle, spin-anchored
+// samples. Subtract the unknown zero before unwrapping. A compass step
+// or a noisy fit invalidates the correction, never a visual lock.
+struct HeadingDrift {
+  double start = 0, last = -1e10, zero = 0, rate = 0, meanTime = 0, meanAngle = 0;
+  double tt = 0, ta = 0, aa = 0;
+  int count = 0;
+  void observe(double time, double yaw, Rotation body) {
+    V f = body * V{0, 0, 1};
+    if (!std::isfinite(yaw) || std::abs(f.y) > .2 || time - last < .5)
+      return;
+    double offset = yaw - std::atan2(f.x, f.z);
+    double angle = std::remainder(offset - zero, 2 * std::acos(-1.));
+    if (!count || time - start > 240 || std::abs(angle) > .35 ||
+        (count > 8 && std::abs(angle - meanAngle - rate * (time - start - meanTime)) > .12)) {
+      *this = {};
+      zero = offset;
+      start = time;
+      angle = 0;
+    }
+    last = time;
+    double t = time - start;
+    double x = t - meanTime, y = angle - meanAngle;
+    ++count;
+    meanTime += x / count;
+    meanAngle += y / count;
+    tt += x * (t - meanTime);
+    ta += x * (angle - meanAngle);
+    aa += y * (angle - meanAngle);
+    rate = 0;
+    if (count < 32 || t < 60 || tt < 1)
+      return;
+    double slope = ta / tt;
+    double var = std::max(0., (aa - slope * ta) / (count - 2));
+    if (std::abs(slope) < .002 && var < .0004 && slope * slope * tt > 16 * var)
+      rate = slope;
+  }
+};
+
 // Keep a bounded search prior through visual dropouts. It can veto an
 // implausible alias but is never a pose measurement in its own right.
 struct Guide {
+  HeadingDrift heading;
+  bool steady = false;
   double time = -1e10, travel = 0, age = 0;
   DTPrior raw{}, previous{};
   Pose centre;
@@ -162,7 +204,13 @@ struct Guide {
     packet = p;
     packet.velocity = (p.velocity - zero) * scale;
     packet.altitude -= heightBias;
-    auto step = predict(centre, previous, packet, dt);
+    steady = valid &&
+             std::abs(std::remainder(packet.yaw - previous.yaw, 2 * std::acos(-1.))) < .15 * dt &&
+             std::abs(packet.gimbal - previous.gimbal) < .15 * dt;
+    DTPrior corrected = packet;
+    if (time - heading.last < 120 && dt > 0 && dt < .25)
+      corrected.yaw -= heading.rate * dt;
+    auto step = predict(centre, previous, corrected, dt);
     speedRejected = false;
     if (valid && !step.valid && norm(packet.velocity) < 2.3 && norm(previous.velocity) < 2.3) {
       // A bad speed sample must not reset the heading constraint. Test
@@ -207,6 +255,8 @@ struct Guide {
   // speed gain from long chords between independent spin registrations.
   void observe(Pose camera) {
     auto &p = previous;
+    if (steady)
+      heading.observe(time, p.yaw, camera.q * tilt(-p.gimbal));
     V arm = flip(p.offset);
     V body = camera.p - camera.q * arm;
     if (norm(p.velocity) < 0.04 && (!valid || norm(centre.p - camera.p) < 0.025)) {
