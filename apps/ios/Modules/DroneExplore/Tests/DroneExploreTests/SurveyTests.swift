@@ -1,0 +1,59 @@
+import DroneKit
+import DroneSimulated
+import Testing
+
+@testable import DroneExplore
+
+private func observation(_ x: Double, _ time: Double, _ error: Double?) -> DepthView {
+  var depth = DepthView(
+    time: time, width: 1, height: 1, metres: [0],
+    lens: SimulatedWorld.lens, camera: SimulatedWorld.pose(at: .init(x, 1.4, 0), yaw: 0),
+    relativeError: 0)
+  depth.positionBound = error
+  depth.clearRanges = ClearRanges(metres: [4], confidence: [0.95])
+  return depth
+}
+
+@Test func surveyEvidenceNeedsTwoDifferentOriginsAndCaptureError() {
+  let world = SimulatedWorld(site: .factory)
+  let p = Point(0.25, 1.4, -3)
+  for bound: Double? in [0.04, nil, .nan, 1.1] {
+    var map = Survey(volume: Volume(space: world.space, launch: world.launch.position))
+    map.volume.atlas = SurveyGrid(world.space)
+    map.observe(observation(-0.25, 0, bound))
+    var empty = observation(1, 1, bound)
+    empty.clearRanges?.metres[0] = .nan
+    map.observe(empty)
+    map.observe(observation(-0.25, 2, bound))
+    map.observe(observation(0.25, 1, bound))
+    #expect(map.volume.atlas?.covers(p, p) == false)
+    map.observe(observation(0.25, 3, bound))
+    #expect(map.volume.atlas?.covers(p, p) == (bound == 0.04))
+    var hit = observation(0.25, 4, 0)
+    hit.clearRanges = nil
+    hit.metres = [3]
+    map.observe(hit)
+    #expect(map.volume.atlas?.covers(p, p) == false)
+  }
+}
+
+@Test func gpsNeedsEarlierEvidenceAndContinuousClearance() {
+  let w = SimulatedWorld(site: .factory)
+  var grid = SurveyGrid(w.space)
+  for x in -12...24 {
+    for z in -12...12 {
+      grid.columns[SurveyGrid.id(x, z)] = SurveyGrid.Column(open: 0xffff)
+    }
+  }
+  grid.time = 3
+  var map = Volume(space: w.space, launch: w.launch.position)
+  map.atlas = grid
+  let p = Point(0, 2, 0)
+  let q = Point(2, 2, 0)
+  let h = Point(repeating: 1.7)
+  #expect(!map.preservesClearance(from: p, to: q, halfExtents: h, provedBy: 2))
+  #expect(map.preservesClearance(from: p, to: q, halfExtents: h, provedBy: 3))
+  #expect(!map.preservesClearance(from: p, to: q - Point(0, 0.1, 0), halfExtents: h, provedBy: 3))
+  map.atlas?.columns[SurveyGrid.id(10, 0)]?.blocked = 1 << 6
+  #expect(!map.preservesClearance(from: p, to: q, halfExtents: h, provedBy: 3))
+}

@@ -250,8 +250,9 @@ extension SimulatedWorld {
     }
     let picture = CameraFrame(
       time: time, width: w, height: h, luma: luma, rgb: rgb ? pixels : nil, lens: lens)
-    let depth = DepthView(
+    var depth = DepthView(
       time: time, width: w, height: h, metres: z, lens: lens, camera: pose, relativeError: 0)
+    depth.positionBound = 0
     return (.init(picture: picture, depth: depth), faces)
   }
 }

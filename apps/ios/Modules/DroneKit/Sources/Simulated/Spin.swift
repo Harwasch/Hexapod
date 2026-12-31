@@ -60,6 +60,7 @@ extension SimulatedWorld {
         var depth = DepthView(
           time: time, width: w, height: h, metres: values, lens: lens,
           camera: pose, relativeError: 0.008)
+        depth.positionBound = 0
         if extended {
           depth.clearRanges = ClearRanges(
             metres: ranges, confidence: .init(repeating: 0.9, count: ranges.count))

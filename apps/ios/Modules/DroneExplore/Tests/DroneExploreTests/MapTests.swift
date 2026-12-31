@@ -27,7 +27,7 @@ import Testing
   let camera = SimulatedWorld.pose(at: Point(0, 1, 0), yaw: 0)
   func see(_ time: Double, _ z: Float) {
     s.observe(
-      .init(
+      measured(
         time: time, width: 1, height: 1, metres: [z], lens: SimulatedWorld.lens,
         camera: camera, relativeError: 0.1))
   }
@@ -82,12 +82,12 @@ import Testing
   // A genuine overhead beam remains closed even when the noisy ceiling does not.
   let camera = SimulatedWorld.pose(at: Point(0, 1, 0), yaw: 0, pitch: .pi / 2)
   s.observe(
-    .init(
+    measured(
       time: 1, width: 1, height: 1, metres: [Float(w.space.ceiling - 1.09)],
       lens: SimulatedWorld.lens, camera: camera, relativeError: 0.06))
   #expect(s.volume.lintels.isEmpty)
   s.observe(
-    .init(
+    measured(
       time: 2, width: 1, height: 1, metres: [1.1],
       lens: SimulatedWorld.lens, camera: camera, relativeError: 0.02))
   #expect(!s.volume.lintels.isEmpty)
@@ -122,4 +122,15 @@ import Testing
   let above = Point(0, 1.5, 0)
   #expect(!map.clear(a, above, h))
   #expect(map.clear(above, b, h))
+}
+
+private func measured(
+  time: Double, width: Int, height: Int, metres: [Float], lens: Lens, camera: Pose,
+  relativeError: Double
+) -> DepthView {
+  var d = DepthView(
+    time: time, width: width, height: height, metres: metres, lens: lens, camera: camera,
+    relativeError: relativeError)
+  d.positionBound = 0
+  return d
 }

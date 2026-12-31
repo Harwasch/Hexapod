@@ -8,6 +8,8 @@ struct Volume: FreeSpace {
   let launch: Point
   // Negative = solid. Three distinct observations through it to re-open.
   var evidence = Tiles()
+  var atlas: SurveyGrid?
+  var speedCap = 1.5
   var mission: Mission?
   var parcel: Mission?
   var limit = Double.infinity
@@ -195,10 +197,27 @@ struct Volume: FreeSpace {
   /// Sweep the entire box, including corners. Each subdivision tests its
   /// enclosing prism, hence can stop early but can never skip a touched voxel.
   func freeTravel(from p: Point, along v: Point, halfExtents h: Point, limit: Double) -> Double {
-    guard p.sane, abs(v.length - 1) < 1e-5, h.sane, h.min() >= 0, h.max() <= 2,
+    guard p.sane, abs(v.length - 1) < 1e-5, h.sane, h.min() >= 0, h.max() <= 10,
       limit > 0, limit <= 100
     else { return 0 }
     let lift = ground && (p - launch).length < 0.04 && v.y > 0.999999
+    if !lift, let atlas {
+      guard p.y - h.y > space.floor,
+        max(p.y, p.y + v.y * limit) + h.y < min(space.ceiling, self.limit),
+        permitted(p, p + v * limit, h)
+      else { return 0 }
+      var progress = 0.0
+      while progress < limit {
+        let n = min(limit, progress + 0.48)
+        let a = p + v * progress
+        let b = p + v * n
+        let low = Point(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z)) - h
+        let high = Point(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z)) + h
+        guard atlas.covers(low, high) else { return progress }
+        progress = n
+      }
+      return limit
+    }
     var d = 0.0
     var previous: (Key, Key)?
     let within = permitted(p, p + v * limit, h)
@@ -294,6 +313,7 @@ struct Survey: Sendable {
       (0...0.25).contains(view.relativeError), view.time.isFinite,
       spin || (view.time > last && view.time >= 0)
     else { return }
+    guard let bound = view.positionBound, (0...2).contains(bound) else { return }
     if !spin { last = view.time }
     let p = view.camera.position
     if let quality = view.texture, (0...1).contains(quality) {
@@ -321,6 +341,10 @@ struct Survey: Sendable {
         volume.poles.append(pole)
       }
     }
+    if volume.atlas != nil {
+      volume.atlas?.observe(view, spin: spin)
+      if !spin && (p - volume.launch).length > 2.5 { return }
+    }
     var supports = [Key: Support]()
     let ranges = view.clearRanges
     let hasRanges = ranges?.metres.count == w * h && ranges?.confidence.count == w * h
@@ -340,7 +364,7 @@ struct Survey: Sendable {
           let d = Double(ranges.metres[y * w + x])
           if d.isFinite && d > 0 {
             let length = direction.length
-            let far = min(6, d * length * (1 - 2 * view.relativeError))
+            let far = min(6, d * length * (1 - 2 * view.relativeError) - bound)
             var r = 0.0
             while r + Key.size < far {
               candidates.insert(Key(p + direction * (r / length)))
@@ -353,7 +377,7 @@ struct Survey: Sendable {
         let distance = ray.length
         guard distance <= 12 else { continue }
         let unit = ray / distance
-        let edge = distance * (1 - 2 * view.relativeError)
+        let edge = max(0, distance * (1 - 2 * view.relativeError) - bound)
         let end = p + ray
         let hit = Key(end)
         if unit.y < -0.55 {
@@ -393,7 +417,7 @@ struct Survey: Sendable {
         }
         blocked.insert(hit)
         s = edge
-        while s <= distance * (1 + 2 * view.relativeError) {
+        while s <= distance * (1 + 2 * view.relativeError) + bound {
           blocked.insert(Key(p + unit * s))
           s += Key.size * 0.5
         }

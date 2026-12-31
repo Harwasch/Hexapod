@@ -33,6 +33,7 @@ import Testing
   var d = DepthView(
     time: 1, width: 1, height: 1, metres: [0], lens: SimulatedWorld.lens,
     camera: .init(position: p, rotation: .init(0, 0, 0, 1)), relativeError: 0.02)
+  d.positionBound = 0
   var s = Survey(volume: Volume(space: w.space, launch: .zero))
   let k = Key(Point(0, 1, -1))
   s.observe(d)

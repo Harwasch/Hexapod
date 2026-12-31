@@ -21,6 +21,7 @@ extension Volume {
 
   func speedLimit(at p: Point, along v: Point) -> Double {
     guard p.sane, abs(v.length - 1) < 1e-5 else { return 0 }
+    if atlas != nil { return speedCap }
     if v.y > 0.99 { return 0.5 }
     let h = Point(repeating: 0.55)
     let clear = freeTravel(from: p, along: v, halfExtents: h, limit: 4)
