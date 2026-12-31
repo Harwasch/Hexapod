@@ -253,6 +253,59 @@ Fit descent(const DTState &s, const Image &frame, Pose seed, double &error) {
   return fit;
 }
 
+// When a climb leaves only the lower strip of a spin camera in view,
+// a second spin camera often sees the same ground nearly head-on.
+// Gather both foreshortened ground and ordinary patches across bearings.
+// Deduplicate in the live image so one patch never votes twice.
+Fit terrain(DTState &s, const Image &frame, Pose seed, double &error) {
+  bool used[60 * 34] = {};
+  Matches m;
+  int budget = 640;
+  double common = 0, scaleError = 0;
+  for (const auto &r : s.spin) {
+    if (norm((r.pose.q.inverse() * seed.q).v) > .60)
+      continue;
+    for (const auto &f : r.points) {
+      V q = seed.local(f.point);
+      if (q.z < .25)
+        continue;
+      auto u = frame.k.project(q);
+      if (!frame.k.inside(u, 12))
+        continue;
+      if (--budget < 0)
+        break;
+      double scale = r.image.k.fx * q.z / (frame.k.fx * r.pose.local(f.point).z);
+      bool ok = scale > .4 && scale < 2.5 &&
+                Patch(r.image, f.pixel, scale).find(frame, u, 4, .80);
+      if (!ok && f.point.y - seed.p.y > .5)
+        ok = planePatch(r, f.point, seed, frame.k, u).find(frame, u, 4, .80);
+      if (!ok)
+        continue;
+      auto &seen = used[int(u.y * 34 / frame.k.h) * 60 + int(u.x * 60 / frame.k.w)];
+      if (seen)
+        continue;
+      seen = true;
+      m.push_back({f.point, u});
+      common = std::max(common, r.bound / 3);
+      scaleError = std::max(scaleError, r.uncertainty);
+    }
+    if (budget < 0)
+      break;
+  }
+  auto f = consensus(frame.k, m, seed, false);
+  if (f.count() < 24 || f.cells < 5 || f.count() * 4 < 3 * int(m.size()) ||
+      f.rms > 1.25 || norm(f.pose.p - seed.p) > .07 ||
+      norm((f.pose.q.inverse() * seed.q).v) > .035)
+    return {};
+  // Retention against the fixed map when the last frame has rotated
+  // away. Retain the complete shared survey pose uncertainty.
+  s.retention = std::max(s.retention, f.count() / double(m.size()));
+  s.triangulatedSigma = common;
+  s.spinError = error = scaleError;
+  s.drift = 0;
+  return f;
+}
+
 // Under quick yaw constant image velocity is a poor seed. Relative heading
 // and body speed predict the approximate flow. The same PnP consensus is
 // required whether or not the prediction is available.
@@ -438,6 +491,12 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
       return fixed;
   }
   if (guess.valid && s.chain.connected) {
+    if (s.local.metric < 35 && s.pad.launch.p.y - guess.camera.p.y > 1.35 &&
+        norm(s.pad.launch.p - guess.camera.p) < 6) {
+      auto fixed = terrain(s, frame, guess.camera, error);
+      if (fixed.count())
+        return fixed;
+    }
     // The coarse pose can supply a search centre, never a correspondence.
     // Keep all the regular PnP, spread and motion-consistency gates.
     if (s.guide.previous.hasHint && s.guide.age > 1 && !s.last) {

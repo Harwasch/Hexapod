@@ -59,3 +59,42 @@ Low changes the height to 2.5 m. Slow lengthens the climb from 10 s to
 16 s. Overlap lengthens the planned traverse from 36 s to 54 s. Prefixes
 stop at the same nominal displacement. These three counterfactuals need
 new renders because the original recording contains no such viewpoints.
+
+## Before changing the tracker
+
+Seed 1, real tracker at 06ac8645b with F's b98cff1a4 simulator and encoded
+readings. Counts are pictures, including lost packets. All six prefixes
+had zero usable camera positions outside the radius. Last west is the x
+displacement of the last usable picture. It is not a continuous leg limit.
+
+| Simulated prefix      |  Usable | Last west, m | Link | Limit | Weak | Range | Association | Geometry | Resection |
+| --------------------- | ------: | -----------: | ---: | ----: | ---: | ----: | ----------: | -------: | --------: |
+| Survey                | 124/360 |        −0.02 |    8 |    26 |   17 |   111 |          69 |        0 |         5 |
+| Same path, early tilt | 234/360 |         6.52 |    8 |    62 |    0 |    52 |           0 |        0 |         4 |
+| 5 m                   | 121/300 |         2.82 |    6 |     3 |    3 |    52 |          36 |       22 |        57 |
+| 2.5 m                 | 265/300 |         6.58 |    4 |    24 |    2 |     0 |           0 |        0 |         5 |
+| Slower climb          | 181/360 |         2.89 |    7 |     2 |    6 |    52 |          67 |       21 |        24 |
+| More overlap          | 135/375 |         2.76 |   11 |     2 |    8 |    79 |          44 |       39 |        57 |
+
+No failure had fewer than 24 corners. On the original survey's first 140
+pictures the 16 delivered losses had median 438 features, 86 adjacent
+pairs and 281 projected spin points, yet zero median local metric inliers.
+On the outbound leg the median number of visible surveyed points was zero.
+At the controlled 5 m climb the first delivered gap was already at 1.92 m
+height. The earlier 3.7 m figure is not a safe planning radius.
+
+| Offline support on delivered losses | Spin | Half | Plane | Long | Climb | Combined | Potential bearings |
+| ----------------------------------- | ---: | ---: | ----: | ---: | ----: | -------: | -----------------: |
+| Survey climb and pivot, 16          |    4 |    1 |     0 |    0 |     0 |       15 |                 16 |
+| Survey outbound, 212                |    0 |    0 |     4 |    0 |     0 |       31 |                 58 |
+| 5 m climb and pivot, 98             |   13 |   17 |    39 |    0 |    51 |       54 |                 71 |
+| 5 m outbound, 75                    |    0 |    0 |     6 |    0 |     0 |        6 |                  2 |
+
+A delayed downward turn costs more than a slower traverse can recover.
+A distant bearing can constrain rotation while leaving translation
+unobserved. No experiment here proves an open leg over unsurveyed ground.
+
+Adding an online joint fit only when the ordinary anchors failed and
+local support thinned gave 170/360 on Survey with the same exposures,
+170 inside the radius. Last west was 1.14 m. The other three replays
+were unchanged (234/360 early tilt, 121/300 level, 265/300 low).
