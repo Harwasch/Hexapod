@@ -273,7 +273,8 @@ public actor DroneTracker: DroneTracking {
     var prior = DTPrior(
       velocity: DTVec(x: .nan, y: .nan, z: .nan),
       offset: DTVec(x: cameraOffset.x, y: cameraOffset.y, z: cameraOffset.z), altitude: .nan,
-      pitch: .nan, gimbal: .nan, yaw: .nan, lag: clock.offset, hint: DTPose(), hasHint: 0,
+      pitch: .nan, gimbal: .nan, yaw: .nan, lag: clock.offset, sampleTime: .nan, hint: DTPose(),
+      hasHint: 0,
       grounded: telemetry?.flight == .grounded ? 1 : 0,
       landing: telemetry?.flight == .landing ? 1 : 0)
     if let hint = navigation.camera(offset: cameraOffset)?.checked {
@@ -282,6 +283,7 @@ public actor DroneTracker: DroneTracking {
     }
     if let info = telemetry, (0...0.15).contains(t - info.receivedAt) {
       prior.lag -= t - info.receivedAt
+      prior.sampleTime = info.receivedAt
       if let v = info.velocity, (v * v).sum() <= 9 {
         prior.velocity = DTVec(x: v.x, y: v.y, z: v.z)
       }

@@ -1,5 +1,7 @@
 #include "Chain.hpp"
 #include "Field.hpp"
+#include "Flow.hpp"
+#include "Integral.hpp"
 #include "Pad.hpp"
 #include "Pivot.hpp"
 #include "Search.hpp"
@@ -21,6 +23,10 @@ struct DTState {
   V velocity{}, cameraVelocity{};
   Rotation turn{};
   Guide guide;
+  Integral integral;
+  double candidateTime = -1e10;
+  V candidateCorrection{};
+  Flow flow;
   Chain chain;
   std::optional<Registration> search;
   Local local;
@@ -56,6 +62,9 @@ static void loseTracks(DTState *s) {
 // the independent telemetry prediction available for subsequent search.
 void dt_reset(DTState *s) {
   s->guide = {};
+  s->integral = {};
+  s->candidateTime = -1e10;
+  s->flow = {};
   s->field = {};
   s->retry = false;
   s->chain = {};
@@ -282,6 +291,20 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
       return fit;
     }
   }
+  // The downward spin can supply a loop on the way home, even
+  // with no GPS hint. The plane is only a search warp. Registration
+  // uses the original metric points and a second view confirms below.
+  if (guess.valid && s.chain.commonVariance >= .01 && norm(guess.camera.p - s.pad.launch.p) < 5 &&
+      time - s.lastAnchor > .2) {
+    s.lastAnchor = time;
+    auto fixed = returningView(s.spin, frame, guess.camera, error);
+    if (fixed.count() >= 32 && fixed.cells >= 6 && fixed.rms <= 1.25 &&
+        !incompatible(fixed.pose, guess.camera)) {
+      s.drift = 0;
+      s.spinError = error;
+      return fixed;
+    }
+  }
   auto pivot = guess.valid ? pivotSeed(s.spin, frame, s.guide) : std::nullopt;
   if (pivot) {
     auto fixed = anchor(s, frame, *pivot, error, 4);
@@ -506,7 +529,22 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   auto travel = s->guide.travel;
   auto armOffset = flip(prior.offset);
   auto oldCentre = s->guide.centre.p - s->guide.centre.q * armOffset;
+  auto oldExposure = s->integral.exposure;
+  double rate = time - s->guide.heading.last < 120 ? s->guide.heading.rate : 0;
+  const auto chord = s->integral.advance(prior, rate);
   auto guess = s->guide.advance(prior, time);
+  if (chord.valid && !s->guide.speedRejected) {
+    // Keep the independent heading and position on their own clock.
+    // Registration offsets, especially along the optical axis, must
+    // not integrate into the speed gain or rotate all future motion.
+    guess = chord;
+    oldCentre = oldExposure.p - oldExposure.q * armOffset;
+    s->guide.centre = chord.camera;
+    s->guide.valid = true;
+
+    prior.gimbal = s->guide.raw.gimbal;
+    prior.velocity = s->guide.raw.velocity;
+  }
   // Integrate the body path once. Comparing the predicted camera centre
   // with a prior exposure double-counts lever motion and decoder jitter.
   if (guess.valid && s->chain.connected)
@@ -536,6 +574,43 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   s->usablePicture = true;
   double error = 0;
   auto fit = update(*s, frame, time, error, guess);
+  // On a wide loop a single resection cannot reset the gauge.
+  // Verify its correction on a subsequent independent picture.
+  // A large or inconsistent correction remains an unconfirmed guess.
+  if (s->chain.commonVariance >= .01 && !s->mapped && s->drift == 0 && !prior.grounded &&
+      fit.support()) {
+    V correction = fit.pose.p - guess.camera.p;
+    if (!guess.valid || fit.cells < 6 || fit.count() < 32 || fit.rms > 1.25 ||
+        incompatible(fit.pose, guess.camera)) {
+      fit = {};
+      s->candidateTime = -1e10;
+    } else {
+      bool repeated =
+          time - s->candidateTime <= .35 && norm(correction - s->candidateCorrection) < .035;
+      s->candidateTime = time;
+      s->candidateCorrection = correction;
+      if (!repeated) {
+        s->mapped = true;
+        s->drift = std::sqrt(s->chain.commonVariance);
+      }
+    }
+  }
+  if (chord.valid && s->chain.connected && !prior.grounded && !prior.landing) {
+    // A later pair can restore local motion even after the last
+    // keyframe has left the image. It can never close a global loop.
+    Fit rays = s->flow.check(frame, chord.camera, time);
+    if (rays.support() && (s->mapped || s->ephemeral || !fit.support() || s->drift > 0)) {
+      if (!s->mapped || fit.support() < rays.support()) {
+        fit = std::move(rays);
+        s->mapped = true;
+        s->ephemeral = false;
+        s->retention = std::min(1., fit.support() / 100.);
+      }
+    }
+    if (s->mapped || s->drift > 0) {
+      s->drift = std::max({s->drift, s->chain.sigma(), s->integral.sigma()});
+    }
+  }
   if (guess.valid)
     s->pair = Observation{frame, guess.camera, {}, time};
   else
@@ -673,9 +748,13 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     }
   } else
     s->consecutive = 0;
-  if (!s->mapped && s->drift == 0 && !(error < .10)) {
-    // A loose absolute hypothesis cannot retire a shared error term.
-    confidence = std::min(confidence, .5);
+  if (!s->mapped && s->drift == 0 && error >= .10) {
+    // A loose absolute hypothesis may constrain relative motion, but
+    // cannot initialize a registration or retire a shared error term.
+    if (s->chain.connected)
+      s->mapped = true;
+    else
+      confidence = 0;
   }
   if (!s->mapped && s->drift == 0 && confidence > .5) {
     s->chain.close(guess.valid ? guess.camera : fit.pose, fit.pose, s->chain.root, 0);
@@ -706,6 +785,18 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   auto &landmarks = s->local.landmarks;
   if (!s->mapped && s->drift == 0)
     landmarks = s->last->points;
+  else if (s->mapped) {
+    // The local fit and the independent bearing fit can differ.
+    // Keep only landmarks consistent with the chosen camera.
+    auto &view = *s->last;
+    landmarks.erase(std::remove_if(landmarks.begin(), landmarks.end(),
+                                   [&](const Match &m) {
+                                     V q = view.pose.local(m.point);
+                                     return q.z < .2 ||
+                                            view.image.k.project(q).squared(m.pixel) > 9;
+                                   }),
+                    landmarks.end());
+  }
   // A verified pair keeps the recent image sequence contiguous. Reserve
   // map insertion for metric fits. Losing this image would turn a single
   // weak frame during a turn into a permanent break in the chain.
@@ -764,17 +855,38 @@ double dt_floor(const DTState *s) {
   double sigma = std::sqrt(s->chain.commonVariance);
   for (auto &m : s->last->points)
     sigma = std::max(sigma, m.poseSigma);
+  for (auto &m : s->local.landmarks)
+    sigma = std::max(sigma, m.poseSigma);
   return sigma;
 }
 void dt_commit(DTState *s, double time, double sigma, int trusted) {
   auto &c = s->chain;
   if (!trusted) {
+    // Keep a picture pair for motion search but no metric features
+    // from a failed capture.
+    if (!c.recent.empty() && c.recent.back().time == time)
+      c.recent.back().points.clear();
     s->consecutive = 0;
     if (!c.map.empty() && c.map.back().view.time == time)
       c.map.pop_back();
     return;
   }
-  c.commit(time, sigma, s->last && s->drift == 0 && !s->mapped && !s->ephemeral);
+  bool fixed = s->last && s->drift == 0 && !s->mapped && !s->ephemeral;
+  if (fixed && s->integral.active && c.commonVariance >= .01 && sigma < .1) {
+    // Rebase the relative integral only on confirmed return. The
+    // global correction never retroactively improves old landmarks.
+    auto &m = s->integral;
+    V correction = s->last->pose.p - m.exposure.p;
+    if (norm(correction) < .15) {
+      m.position = m.position + correction;
+      m.exposure = s->last->pose;
+      m.datum = m.position;
+      m.elapsed = m.distance = m.missedVariance = 0;
+    }
+  }
+  c.commit(time, sigma, fixed);
+  if (fixed && sigma < .1 && s->guide.raw.grounded)
+    s->integral.start(s->pad.launch, s->last->pose, s->guide.raw);
 }
 double dt_projected_bound(const DTState *s, double base, double distance) {
   return 3 * std::sqrt(std::max(base * base / 9, s->chain.commonVariance) +
