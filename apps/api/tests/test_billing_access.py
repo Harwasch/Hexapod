@@ -214,3 +214,149 @@ def test_camera_and_restore(api: TestClient, db: Session) -> None:
         ).status_code
         == 429
     )
+
+
+def test_other_uploads(api: TestClient, db: Session) -> None:
+    from app.models.scene import SceneScan
+    from app.schemas.scene import SegmentCreate, SegmentMember
+    from app.services import bundle_segments, capture_bundles
+    from app.storage import get_storage
+    from tests.test_request_organizations import URL, VIDEO
+    from tests.test_request_videos import FORM
+
+    store = storage()
+    api.app.dependency_overrides[get_storage] = lambda: store  # type: ignore[attr-defined]
+    s = enable(api)
+    h = login(api, "owner")
+    org = db.get_one(Account, UUID(profile(api, h)["organization"]["id"]))
+    rights.purchase_order(db, s, org.id, "team", staff=uuid4())
+    db.commit()
+    link = {"token": api.post(URL, headers=h, json=FORM).json()["video"]}
+    assert api.post(VIDEO, json=link | {"size": 11}).status_code == 429
+    assert api.post(VIDEO, json=link | {"size": 5}).is_success
+    assert api.post(VIDEO, json=link | {"size": 6}).is_success
+    assert usage.stored_bytes(db, org.id) == 6
+    db.info["billing"] = s
+    p = place(db, org.id)
+    visit = SceneScan(scene_id=p.id)
+    c = Capture(owner_id=org.id, slug=uuid4().hex, name="test", kind=CaptureKind.VIDEO)
+    db.add_all([visit, c])
+    db.commit()
+    payload = SegmentCreate(bytes=2048, members=[SegmentMember(path="a", bytes=2)])
+    with pytest.raises(RateLimited):
+        bundle_segments.register(db, store, visit.id, uuid4(), payload, None, phone=False)
+    s.billing_plans["team"].storage_bytes = 2058
+    bundle_segments.register(db, store, visit.id, uuid4(), payload, None, phone=False)
+    registered = captures.register_file(db, store, c.id, CaptureFileCreate(filename="x", bytes=4))
+    file = db.get_one(CaptureFile, registered.file.id)
+    assert usage.stored_bytes(db, org.id) == 2058
+    with pytest.raises(RateLimited):
+        capture_bundles.restart(db, store, c, file, CaptureFileCreate(filename="x", bytes=5))
+    capture_bundles.restart(db, store, c, file, CaptureFileCreate(filename="x", bytes=4))
+    rights.save_state(s, org, {"status": "Read only"})
+    db.commit()
+    assert api.post(VIDEO + "/finish", json=link | {"parts": ["a"]}).status_code == 403
+    assert api.post(VIDEO, json=link | {"size": 1}).status_code == 403
+
+
+def test_claim(api: TestClient, db: Session) -> None:
+    from app.models.account import GUEST_ACCOUNT_ID
+    from app.services import guest_scans
+
+    s = enable(api)
+    h = login(api, "owner")
+    org = db.get_one(Account, UUID(profile(api, h)["organization"]["id"]))
+    rights.purchase_order(db, s, org.id, "team", staff=uuid4())
+    p = place(db, GUEST_ACCOUNT_ID)
+    c = Capture(
+        owner_id=p.owner_id,
+        slug=uuid4().hex,
+        name="test",
+        kind=CaptureKind.VIDEO,
+        metadata_={"origin": "browser-camera", "sceneId": str(p.id)},
+    )
+    db.add(c)
+    db.commit()
+    captures.register_file(
+        db, storage(), c.id, CaptureFileCreate(filename="recording.mp4", bytes=11)
+    )
+    db.info["billing"] = s
+    with pytest.raises(RateLimited):
+        guest_scans.claim(db, s, p, org.id)
+    db.rollback()
+    assert p.owner_id == GUEST_ACCOUNT_ID
+    s.billing_plans["team"].storage_bytes = 11
+    s.billing_plans["team"].daily_scans = 0
+    with pytest.raises(RateLimited):
+        guest_scans.claim(db, s, p, org.id)
+
+
+def test_query_count(api: TestClient, db: Session, engine: Engine) -> None:
+    from tests.test_organization_rules import test_request_costs
+
+    enable(api)
+    test_request_costs(api, db, engine)
+
+
+def test_locked_checks(db: Session, engine: Engine) -> None:
+    from app.models.account import Person
+    from app.services.errors import ForbiddenError
+
+    s = options()
+    db.info["billing"] = s
+    who = Person(principal_id=uuid4().hex)
+    org = Account(principal_id=who.principal_id)
+    db.add_all([org, who])
+    db.commit()
+    rights.purchase_order(db, s, org.id, "team", staff=uuid4())
+    db.commit()
+    assert usage.personal_plan(db, who.id, s) == "team"
+    for check in ("build", "scan", "storage", "place"):
+        with counting(engine) as queries:
+            if check == "storage":
+                usage.admit_storage(db, org.id, 10)
+            elif check == "place":
+                usage.admit_new_place(db, s, org.id)
+            elif check == "build":
+                usage.spend(db, s, org.id, "build")
+            else:
+                usage.spend(db, s, org.id, "scan")
+        assert any("accounts" in q and "FOR UPDATE" in q for q in queries)
+    rights.save_state(s, org, {"status": "Read only"})
+    db.commit()
+    with pytest.raises(ForbiddenError):
+        usage.spend(db, s, org.id, "scan")
+    rights.save_state(s, org, {})
+    org.deleted_at = utcnow()
+    db.commit()
+    with pytest.raises(ForbiddenError):
+        usage.admit_storage(db, org.id, 1)
+
+
+def test_off_with_legacy_seat_limit(api: TestClient, sent: list[str]) -> None:
+    s = api.app.state.settings  # type: ignore[attr-defined]
+    s.organization_plans = {"default": {"seats": 1}}
+    a = team(api, login(api, "a"))
+    issue(api, a, "b")
+    assert accept(api, login(api, "b"), sent[-1]).is_success
+
+
+def test_delete_and_leave(api: TestClient, db: Session) -> None:
+    from tests.test_organization_rules import signed
+
+    s = enable(api)
+    h = signed("a", auth_time=int(time.time()), emailVerified=True)
+    assert api.post(V + "/me/age", headers=h, json={"confirmed": True}).is_success
+    home = UUID(profile(api, h)["organization"]["id"])
+    a = team(api, h)
+    org = db.get_one(Account, UUID(a["X-Organization"]))
+    org.suspended_at = utcnow()
+    db.commit()
+    assert api.delete(V + "/organization", headers=a).status_code == 202
+    other = login(api, "personal")
+    account = db.get_one(Account, UUID(profile(api, other)["organization"]["id"]))
+    assert account.id != home
+    rights.save_state(s, account, {"status": "Cancelled"})
+    account.suspended_at = utcnow()
+    db.commit()
+    assert api.delete(V + "/me", headers=other).status_code == 202

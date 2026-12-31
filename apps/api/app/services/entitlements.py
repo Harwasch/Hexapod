@@ -79,8 +79,18 @@ def purchase_order(
 
 
 def erase(db: Session, org: Account) -> None:
-    """Forget both modes on final erasure. Provider records have separate retention."""
+    """Final purge only. Keep the customer binding until the provider acknowledges it."""
     if org.billing_state:
+        from app.config import get_settings
+        from app.services.stripe import ProviderError, StripeClient
+
+        settings = get_settings()
+        if customer := state(settings, org).get("customer"):
+            if not org.deleted_at:
+                raise ConflictError("Organization still active.")
+            StripeClient(settings).erase(customer)
+        elif settings.billing != "off" and org.billing_state.get("live", {}).get("customer"):
+            raise ProviderError
         org.billing_state = {}
         db.add(
             AuditEvent(

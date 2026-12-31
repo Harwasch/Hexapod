@@ -33,6 +33,7 @@ class ProviderError(Exception):
 
 class Client(Protocol):
     def customer(self, account: UUID) -> str: ...
+    def erase(self, customer: str) -> None: ...
     def checkout(
         self, customer: str, offer: Offer, attempt: str, trial: bool
     ) -> tuple[str, int]: ...
@@ -96,6 +97,7 @@ class StripeClient:
         form: Data | None = None,
         params: Data | None = None,
         key: str | None = None,
+        delete: bool = False,
     ) -> Data:
         secret = self.settings.stripe_secret_key
         if not secret or self.settings.billing == "off":
@@ -111,12 +113,18 @@ class StripeClient:
                 transport=self.transport, trust_env=False, follow_redirects=False, timeout=8
             ) as client:
                 response = client.request(
-                    "POST" if form is not None else "GET",
+                    "DELETE" if delete else "POST" if form is not None else "GET",
                     "https://api.stripe.com/v1/" + path,
                     headers=headers,
                     data=form,
                     params=params,
                 )
+                if (
+                    delete
+                    and response.status_code == 404
+                    and response.json().get("error", {}).get("code") == "resource_missing"
+                ):
+                    return {"deleted": True, "id": path.split("/")[-1]}
                 if not response.is_success:
                     raise ProviderError
                 data = response.json()
@@ -138,6 +146,13 @@ class StripeClient:
         if not re.fullmatch("cus_[A-Za-z0-9]{1,120}", data["id"]):
             raise ProviderError
         return str(data["id"])
+
+    def erase(self, customer: str) -> None:
+        if not re.fullmatch("cus_[A-Za-z0-9]{1,120}", customer):
+            raise ProviderError
+        data = self._request("customers/" + customer, delete=True)
+        if data.get("id") != customer or data.get("deleted") is not True:
+            raise ProviderError
 
     def checkout(self, customer: str, offer: Offer, attempt: str, trial: bool) -> tuple[str, int]:
         form = {

@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.main import create_app
 from app.models.account import Account, AuditEvent, Membership, UsageEvent
+from app.models.base import utcnow
 from app.services import entitlements as rights
 from tests.test_billing_limits import PLANS
 from tests.test_organizations import V, login, profile, team
@@ -37,6 +38,7 @@ class Stripe:
         self.secret = uuid4().hex
         self.customer = "cus_" + uuid4().hex
         self.calls: list[str] = []
+        self.attempts: list[str] = []
         self.status = "active"
         self.start = int(time.time())
         self.cancel = False
@@ -62,6 +64,7 @@ class Stripe:
             assert r.headers["Idempotency-Key"]
             data.update(id=c)
         elif path == "/v1/checkout/sessions":
+            self.attempts.append(r.headers["Idempotency-Key"])
             assert form["customer"] == [self.customer]
             assert form["mode"] == ["subscription"]
             assert form["automatic_tax[enabled]"] == ["true"]
@@ -411,3 +414,279 @@ def test_lifecycle(paid: TestClient, db: Session, stripe: Stripe) -> None:
     db.commit()
     assert stripe.send(paid, stripe.event()) == 204
     assert read()["status"] == "Purchase order" and not read()["offers"]
+
+
+def test_plan_selected(paid: TestClient, db: Session, stripe: Stripe) -> None:
+    h, org = customer(paid, db, stripe)
+    assert stripe.send(paid, stripe.event()) == 204
+    assert profile(paid, h)["organization"]["plan"] == "team"
+    assert any(
+        item["id"] == str(org.id) and item["plan"] == "team"
+        for item in paid.get(V + "/organizations", headers=h).json()
+    )
+
+
+def test_surface(paid: TestClient, api: TestClient, db: Session, stripe: Stripe) -> None:
+    from app.models.account import PlaceShare
+    from app.services import place_keys
+    from tests.test_organization_rules import place
+    from tests.test_scan_lockdown import routes
+
+    baseline = {(m, p) for m, p, _ in routes(api)}
+    enabled = {(m, p) for m, p, _ in routes(paid)}
+    assert len(enabled) == 498
+    assert enabled - baseline == {
+        ("GET", PATH),
+        ("POST", PATH + "/open"),
+        ("POST", PATH + "/webhook"),
+    }
+    h, org = customer(paid, db, stripe)
+    p = place(db, org.id)
+    _, key = place_keys.issue(
+        db, owner_id=org.id, scene_id=p.id, label="Viewer", scopes=["place:view"]
+    )
+    db.add(PlaceShare(account_id=org.id, scene_id=p.id, email="other@example.com", role="editor"))
+    db.commit()
+    other = login(paid, "other") | {"X-Organization": str(org.id)}
+    for credentials in [other, bearer(key)]:
+        for method, path in enabled - baseline:
+            assert paid.request(
+                method, path, headers=credentials, json={"type": "portal"}
+            ).status_code in (403, 404)
+    settings = paid.app.state.settings  # type: ignore[attr-defined]
+    settings.billing_plans = {}
+    assert paid.get(PATH, headers=h).json()["offers"] == []
+    settings.stripe_secret_key = None
+    assert not paid.get(PATH, headers=h).json()["portal"]
+    assert paid.post(PATH + "/open", headers=h, json={"type": "portal"}).status_code == 404
+
+
+def test_boundaries(paid: TestClient, db: Session, stripe: Stripe) -> None:
+    from app.services.stripe import ProviderError, destination, verify
+
+    h, org = customer(paid, db, stripe)
+    s = paid.app.state.settings  # type: ignore[attr-defined]
+    for kind in ("invoice", "checkout", "portal"):
+        for bad in (
+            "https://example.com/a",
+            "https://checkout.stripe.com/\n",
+            "https://invoice.stripe.com/\t",
+            "https://billing.stripe.com/\\",
+        ):
+            with pytest.raises(ProviderError):
+                destination(kind, bad)
+    for settings in (
+        s.model_copy(update={"stripe_webhook_secret": None}),
+        s.model_copy(update={"billing": "off"}),
+    ):
+        with pytest.raises(ProviderError):
+            verify(settings, b"", "")
+    assert stripe.send(paid, stripe.event(type="customer.created")) == 204
+    assert stripe.send(paid, stripe.event(data={"object": {"customer": "unbound"}})) == 400
+    assert not stripe.calls
+    stripe.status = "past_due"
+    before = stripe.start
+    assert stripe.send(paid, stripe.event()) == 204
+    stripe.start += 100
+    assert stripe.send(paid, stripe.event()) == 204
+    db.refresh(org)
+    assert rights.state(s, org)["grace_end"] == before + 7 * 86400
+    org.suspended_at = utcnow()
+    db.commit()
+    assert paid.get(PATH, headers=h).is_success
+    stripe.bad_url = "https://example.com"
+    assert paid.post(PATH + "/open", headers=h, json={"type": "portal"}).status_code == 503
+    stripe.bad_url = ""
+    assert paid.post(PATH + "/open", headers=h, json={"type": "portal"}).is_success
+
+
+def test_adapter_checks(stripe: Stripe) -> None:
+    from app.services.stripe import ProviderError, StripeClient
+
+    s = Settings.model_validate(
+        {
+            "organizations": True,
+            "billing": "test",
+            "billing_plans": {"team": dict(PLANS["team"], offer=OFFER)},
+            "stripe_secret_key": "sk_test_" + uuid4().hex,
+            "stripe_webhook_secret": stripe.secret,
+            "billing_return_url": RETURN,
+        }
+    )
+    mutations: dict[str, Any] = {}
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/customers/" + stripe.customer:
+            assert request.method == "DELETE"
+            data = {"id": stripe.customer, "deleted": True}
+        else:
+            data = stripe.respond(request).json()
+        if request.url.path == "/v1/invoices":
+            return httpx.Response(200, json=data)
+        for path, value in mutations.items():
+            target = data
+            parts = path.split("/")
+            if parts[0] not in data:
+                continue
+            for name in parts[:-1]:
+                target = target[int(name) if name.isdigit() else name]
+            target[parts[-1]] = value
+        return httpx.Response(200, json=data)
+
+    client = StripeClient(s, transport=httpx.MockTransport(provider))
+    for path, value in [
+        ("data/0/active", False),
+        ("data/0/features/subscription_cancel/enabled", False),
+        ("data/0/features/subscription_update/enabled", True),
+    ]:
+        mutations = {path: value}
+        with pytest.raises(ProviderError):
+            client.portal(stripe.customer)
+    for path, value in [
+        ("has_more", True),
+        ("data/0/items/data", []),
+        ("data/0/items/has_more", True),
+        ("data/0/latest_invoice/customer", "cus_other"),
+    ]:
+        stripe.status = "past_due"
+        mutations = {path: value}
+        with pytest.raises(ProviderError):
+            client.snapshot(stripe.customer)
+    mutations = {"id": "invalid"}
+    with pytest.raises(ProviderError):
+        client.customer(uuid4())
+    with pytest.raises(ProviderError):
+        client.invoice(stripe.customer, "in_sample")
+    with pytest.raises(ProviderError):
+        client.invoice(stripe.customer, "../other")
+    with pytest.raises(ProviderError):
+        client.erase(stripe.customer)
+    mutations = {"deleted": False}
+    with pytest.raises(ProviderError):
+        client.erase(stripe.customer)
+    mutations = {}
+    client.erase(stripe.customer)
+    stripe.status = "paused"
+    assert client.snapshot(stripe.customer)["status"] == "Read only"
+    stripe.status = "unpaid"
+    assert client.snapshot(stripe.customer)["status"] == "Past due"
+    s.billing = "off"
+    with pytest.raises(ProviderError):
+        client.customer(uuid4())
+
+
+def test_checkout_race(paid: TestClient, db: Session, stripe: Stripe, engine: Engine) -> None:
+    h = login(paid, "a")
+    org = db.get_one(Account, UUID(profile(paid, h)["organization"]["id"]))
+    barrier = Barrier(2)
+
+    def start(i: int) -> int:
+        barrier.wait()
+        return paid.post(
+            PATH + "/open", headers=h, json={"type": "checkout", "id": "team"}
+        ).status_code
+
+    with ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(start, range(2))) == [200, 200]
+    assert stripe.calls.count("/v1/customers") == 1
+    assert len(set(stripe.attempts)) == 1
+    db.refresh(org)
+    s = paid.app.state.settings  # type: ignore[attr-defined]
+    value = rights.state(s, org)
+    value["pending_until"] = 1
+    rights.save_state(s, org, value)
+    db.commit()
+    assert (
+        paid.post(PATH + "/open", headers=h, json={"type": "checkout", "id": "team"}).status_code
+        == 404
+    )
+    with counting(engine) as queries:
+        assert stripe.send(paid, stripe.event()) == 204
+    assert any("FOR UPDATE" in q and "accounts" in q for q in queries)
+
+
+def test_allowlist_and_replay(paid: TestClient, db: Session, stripe: Stripe) -> None:
+    from app.services.billing import reconcile
+
+    h, org = customer(paid, db, stripe)
+    state = paid.app.state  # type: ignore[attr-defined]
+    event = stripe.event()
+    assert stripe.send(paid, event) == 204
+    assert (
+        paid.post(PATH + "/open", headers=h, json={"type": "portal", "id": "cus_other"}).status_code
+        == 404
+    )
+    assert (
+        paid.post(
+            PATH + "/open", headers=h, json={"type": "invoice", "id": "in_sample"}
+        ).status_code
+        == 404
+    )
+    assert not any(path.startswith("/v1/invoices/") for path in stripe.calls)
+    stripe.status = "trialing"
+    for unknown in ("evt_unused",):
+        assert (
+            list(reconcile(db, state.settings, state.billing_client, apply=True, event=unknown))
+            == []
+        )
+    assert list(
+        reconcile(db, state.settings, state.billing_client, apply=True, event=event["id"])
+    ) == [org.id]
+    assert db.scalar(
+        select(AuditEvent.id).filter_by(account_id=org.id, action="billing.reconciled")
+    )
+    assert not list(
+        reconcile(db, state.settings.model_copy(update={"billing": "off"}), state.billing_client)
+    )
+    assert paid.get(PATH, headers=h).json()["status"] == "Trial"
+
+
+def test_provider_refusals(stripe: Stripe) -> None:
+    from unittest.mock import Mock
+
+    from app.services.billing import refreshed
+    from app.services.stripe import ProviderError, StripeClient
+
+    s = Settings.model_validate(
+        {
+            "organizations": True,
+            "billing": "test",
+            "billing_plans": {"team": dict(PLANS["team"], offer=OFFER)},
+            "stripe_secret_key": "sk_test_" + uuid4().hex,
+            "stripe_webhook_secret": stripe.secret,
+            "billing_return_url": RETURN,
+        }
+    )
+    client = Mock()
+    client.snapshot.return_value = {"customer": "cus_other"}
+    with pytest.raises(ProviderError):
+        refreshed(client, {"customer": stripe.customer})
+    for response in (
+        httpx.Response(200, json=[]),
+        httpx.Response(302, headers={"location": "https://example.com"}),
+        httpx.Response(500, json={"id": "cus_example", "livemode": False}),
+    ):
+
+        def reply(r: httpx.Request, response: httpx.Response = response) -> httpx.Response:
+            assert r.url.host == "api.stripe.com"
+            return response
+
+        with pytest.raises(ProviderError):
+            StripeClient(s, transport=httpx.MockTransport(reply)).customer(uuid4())
+
+    def many(r: httpx.Request) -> httpx.Response:
+        data = stripe.respond(r).json()
+        data["data"] *= 2
+        return httpx.Response(200, json=data)
+
+    with pytest.raises(ProviderError):
+        StripeClient(s, transport=httpx.MockTransport(many)).snapshot(stripe.customer)
+
+    def removed(r: httpx.Request) -> httpx.Response:
+        assert r.method == "DELETE"
+        return httpx.Response(404, json={"error": {"code": "resource_missing"}})
+
+    adapter = StripeClient(s, transport=httpx.MockTransport(removed))
+    adapter.erase(stripe.customer)
+    with pytest.raises(ProviderError):
+        adapter.erase("../untrusted")

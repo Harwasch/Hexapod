@@ -151,3 +151,153 @@ def test_additive_billing(engine: Engine) -> None:
             assert db.execute(
                 text("SELECT plan,billing_state FROM accounts WHERE id=:id"), {"id": key}
             ).one() == ("old", {})
+
+
+def test_off_caps_and_guards() -> None:
+    s = options(sso=True)
+    s.billing = "off"
+    assert rights.limits(s, "team").daily_builds == s.customer_daily_builds
+    assert rights.limits(s, "team").storage_bytes is None
+    with pytest.raises(ConflictError):
+        rights.save_state(s, Account(billing_state={}), {})
+    for fields in [
+        dict(stripe_secret_key="sk_test_" + uuid4().hex),
+        dict(billing_return_url="http://example.com"),
+        dict(
+            billing_plans={
+                n: {"offer": {"name": "Plan", "price": "Configured", "priceId": "price_same"}}
+                for n in ("a", "b")
+            }
+        ),
+    ]:
+        with pytest.raises(ValidationError):
+            Settings.model_validate({"billing": "test", "organizations": True, **fields})
+    now = utcnow()
+    org = Account(billing_state={}, suspended_at=now)
+    assert rights.read_only(options(), org)
+    org.suspended_at = None
+    for status in ("Read only", "Cancelled"):
+        org.billing_state = {"test": {"status": status}}
+        assert rights.read_only(options(), org)
+
+
+def test_staff_conflicts(db: Session) -> None:
+    org = Account()
+    db.add(org)
+    db.commit()
+    s = options()
+    for value in (
+        {"subscription": "sub_example"},
+        {"pending_until": utcnow().timestamp() + 300},
+        {"status": "Cancelled"},
+    ):
+        if value.get("status"):
+            org.deleted_at = utcnow()
+        rights.save_state(s, org, value)
+        db.commit()
+        with pytest.raises(ConflictError):
+            rights.purchase_order(db, s, org.id, "team", staff=uuid4())
+    org.deleted_at = None
+    db.commit()
+    rights.purchase_order(db, s, org.id, "team", staff=uuid4())
+    db.commit()
+    assert rights.state(s, org) == {"status": "Purchase order", "plan": "team"}
+    rights.purchase_order(db, s, org.id, None, staff=uuid4())
+    assert rights.state(s, org) == {}
+
+
+def test_redact() -> None:
+    from app.observability import Redactor
+
+    key = "sk_test_" + uuid4().hex
+    secret = uuid4().hex
+    s = options(
+        stripe_secret_key=key,
+        stripe_webhook_secret=secret,
+        billing_return_url="https://example.com",
+    )
+    redact = Redactor.for_settings(s)
+    for sensitive in [key, secret]:
+        assert sensitive not in redact(sensitive)
+        assert sensitive not in repr(s)
+
+
+def test_lock_and_erase(db: Session, engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.models.account import Membership, Person
+    from app.services import full_delete
+    from tests.test_query_counts import counting
+
+    account = Account(kind="team")
+    p = Person(principal_id=uuid4().hex)
+    db.add_all([account, p])
+    db.flush()
+    db.add(Membership(account_id=account.id, person_id=p.id, role="owner"))
+    db.commit()
+    s = options()
+    with counting(engine) as queries:
+        rights.purchase_order(db, s, account.id, "team", staff=uuid4())
+    assert any("FOR UPDATE" in q for q in queries)
+    db.rollback()
+    db.refresh(account)
+    assert not account.billing_state
+    rights.save_state(s, account, {"customer": "cus_example"})
+    account.deleted_at = utcnow() - timedelta(days=8)
+    db.commit()
+    from app import config
+    from app.services.stripe import ProviderError, StripeClient
+
+    monkeypatch.setattr(config, "get_settings", lambda: s)
+    calls = []
+
+    def end(self: StripeClient, customer: str) -> None:
+        calls.append(customer)
+        if len(calls) == 1:
+            raise ProviderError
+
+    monkeypatch.setattr(StripeClient, "erase", end)
+    with pytest.raises(ProviderError):
+        full_delete.finish_accounts(db)
+    db.rollback()
+    assert rights.state(s, account)["customer"] == "cus_example"
+    assert full_delete.finish_accounts(db) == 1
+    assert calls == ["cus_example"] * 2
+    assert not account.billing_state
+    assert db.scalar(
+        select(AuditEvent.id).filter_by(account_id=account.id, action="billing.erased")
+    )
+
+
+def test_erase_guard(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app import config
+    from app.services.stripe import ProviderError
+
+    s = options()
+    monkeypatch.setattr(config, "get_settings", lambda: s)
+    org = Account(billing_state={"test": {"customer": "cus_example"}})
+    with pytest.raises(ConflictError):
+        rights.erase(db, org)
+    org.billing_state = {"live": {"customer": "cus_unavailable"}}
+    org.deleted_at = utcnow()
+    with pytest.raises(ProviderError):
+        rights.erase(db, org)
+    assert org.billing_state
+
+
+def test_unique_customer(engine: Engine) -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    for mode in ("test", "live"):
+        with Session(engine) as db:
+            db.add_all(Account(billing_state={mode: {"customer": "cus_same"}}) for _ in range(2))
+            with pytest.raises(IntegrityError):
+                db.flush()
+    with Session(engine) as db:
+        key = uuid4()
+        db.add_all(
+            AuditEvent(
+                account_id=uuid4(), actor_kind="system", action="billing.webhook", target_id=key
+            )
+            for _ in range(2)
+        )
+        with pytest.raises(IntegrityError):
+            db.flush()

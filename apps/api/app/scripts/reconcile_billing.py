@@ -14,6 +14,7 @@ def main() -> int:
     parser.add_argument(
         "--apply", action="store_true", help="Apply and audit the current provider state."
     )
+    parser.add_argument("--event", help="Replay a receipt by refreshing only its customer.")
     args = parser.parse_args()
     settings = get_settings()
     if settings.billing == "off" or not settings.stripe_secret_key:
@@ -21,7 +22,9 @@ def main() -> int:
     found = False
     with get_session_factory()() as db:
         try:
-            for org in reconcile(db, settings, StripeClient(settings), apply=args.apply):
+            for org in reconcile(
+                db, settings, StripeClient(settings), apply=args.apply, event=args.event
+            ):
                 sys.stdout.write(("Updated " if args.apply else "Difference ") + str(org) + "\n")
                 found = True
         except (

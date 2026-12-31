@@ -151,6 +151,10 @@ def refreshed(client: Client, current: Data) -> Data:
     return value
 
 
+def receipt_id(s: Settings, event: str) -> UUID:
+    return uuid5(NAMESPACE_URL, f"stripe/{s.billing}/{event}")
+
+
 def receive(db: Session, s: Settings, client: Client, event: str, customer: str) -> None:
     # One current snapshot per new event, fetched *after* the lock. Rollback loses
     # both the receipt and the update so a provider retry can finish the work.
@@ -162,7 +166,7 @@ def receive(db: Session, s: Settings, client: Client, event: str, customer: str)
     )
     if not org:
         return
-    receipt = uuid5(NAMESPACE_URL, f"stripe/{s.billing}/{event}")
+    receipt = receipt_id(s, event)
     if db.scalar(select(AuditEvent.id).filter_by(action="billing.webhook", target_id=receipt)):
         return
     rights.save_state(s, org, refreshed(client, rights.state(s, org)))
@@ -174,17 +178,23 @@ def receive(db: Session, s: Settings, client: Client, event: str, customer: str)
     db.commit()
 
 
-def reconcile(db: Session, s: Settings, client: Client, *, apply: bool = False) -> Iterator[UUID]:
+def reconcile(
+    db: Session, s: Settings, client: Client, *, apply: bool = False, event: str | None = None
+) -> Iterator[UUID]:
     """Compare one locked account at a time. Report only local IDs, never payloads."""
     if s.billing == "off":
         return
-    keys = list(
-        db.scalars(
-            select(Account.id).where(
-                Account.billing_state[s.billing]["customer"].astext.is_not(None)
-            )
-        )
+    query = select(Account.id).where(
+        Account.billing_state[s.billing]["customer"].astext.is_not(None)
     )
+    if event:
+        query = query.where(
+            Account.id
+            == select(AuditEvent.account_id)
+            .filter_by(action="billing.webhook", target_id=receipt_id(s, event))
+            .scalar_subquery()
+        )
+    keys = list(db.scalars(query))
     for key in keys:
         org = db.get(Account, key, with_for_update=True, populate_existing=True)
         if org and (current := rights.state(s, org)).get("customer"):

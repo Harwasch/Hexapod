@@ -39,7 +39,7 @@ from app.services.ratelimit import client_key, limits_of
 router = APIRouter(tags=["organizations"])
 
 
-def describe(org: Account, role: str) -> schema.OrganizationRead:
+def describe(org: Account, role: str, settings: SettingsDep) -> schema.OrganizationRead:
     return schema.OrganizationRead.model_validate(
         dict(
             id=org.id,
@@ -50,18 +50,18 @@ def describe(org: Account, role: str) -> schema.OrganizationRead:
             max_link_days=org.settings.get("maxLinkDays", 90),
             purge_after=org.deleted_at + place_retention.RETENTION if org.deleted_at else None,
             suspended=org.suspended_at is not None,
-            plan=org.plan,
+            plan=plan_for(settings, org),
         )
     )
 
 
 @router.get("/people/me")
-def profile(caller: SignedIn, db: DbSession) -> schema.MyProfile:
+def profile(caller: SignedIn, db: DbSession, settings: SettingsDep) -> schema.MyProfile:
     person = db.get_one(Person, caller.person_id)
     org = db.get_one(Account, caller.owner_id)
     return schema.MyProfile(
         **schema.PersonRead.model_validate(person).model_dump(),
-        organization=describe(org, caller.role),
+        organization=describe(org, caller.role, settings),
     )
 
 
@@ -76,7 +76,9 @@ def edit_profile(caller: SignedIn, value: schema.NameInput, db: DbSession) -> sc
 
 
 @router.get("/organizations")
-def organizations(caller: SignedIn, db: DbSession) -> list[schema.OrganizationRead]:
+def organizations(
+    caller: SignedIn, db: DbSession, settings: SettingsDep
+) -> list[schema.OrganizationRead]:
     rows = db.execute(
         select(Account, Membership.role)
         .join(Membership)
@@ -89,7 +91,7 @@ def organizations(caller: SignedIn, db: DbSession) -> list[schema.OrganizationRe
         )
         .order_by(Membership.joined_at)
     )
-    return [describe(org, role) for org, role in rows]
+    return [describe(org, role, settings) for org, role in rows]
 
 
 @router.post("/organizations")
@@ -111,7 +113,7 @@ def create_team(
     teams.add_owner(db, org, person)
     audit.record(db, org.id, "organization.created", org.id)
     db.commit()
-    return describe(org, "owner")
+    return describe(org, "owner", settings)
 
 
 def require_fresh_sign_in(caller: SignedIn) -> None:
@@ -140,7 +142,7 @@ def transfer(
     audit.record(db, org.id, "membership.role", caller.person_id, role="admin")
     audit.record(db, org.id, "organization.transferred", value.person_id)
     db.commit()
-    return describe(org, "admin")
+    return describe(org, "admin", settings)
 
 
 @router.delete("/organization", status_code=202, dependencies=[Depends(require_fresh_sign_in)])
@@ -154,7 +156,9 @@ def delete_organization(caller: SignedIn, db: DbSession) -> schema.OrganizationD
 
 
 @router.post("/organization/cancel-deletion")
-def cancel_deletion(caller: SignedIn, db: DbSession) -> schema.OrganizationRead:
+def cancel_deletion(
+    caller: SignedIn, db: DbSession, settings: SettingsDep
+) -> schema.OrganizationRead:
     org = db.get_one(Account, caller.owner_id, with_for_update=True)
     member = db.get(Membership, (org.id, caller.person_id))
     if org.kind != "team" or not member or member.role != "owner" or org.suspended_at:
@@ -170,12 +174,12 @@ def cancel_deletion(caller: SignedIn, db: DbSession) -> schema.OrganizationRead:
     org.deleted_at = None
     audit.record(db, org.id, "organization.restored", org.id)
     db.commit()
-    return describe(org, "owner")
+    return describe(org, "owner", settings)
 
 
 @router.patch("/organization")
 def edit_organization(
-    caller: SignedIn, value: schema.OrganizationUpdate, db: DbSession
+    caller: SignedIn, value: schema.OrganizationUpdate, db: DbSession, settings: SettingsDep
 ) -> schema.OrganizationRead:
     org = lock_member(db, caller)
     if value.name is not None:
@@ -210,7 +214,7 @@ def edit_organization(
                 audit.record(db, org.id, "share.revoked", key)
     audit.record(db, org.id, "organization.updated", org.id)
     db.commit()
-    return describe(org, caller.role)
+    return describe(org, caller.role, settings)
 
 
 def member_read(person: Person, row: Membership) -> schema.OrganizationMember:
@@ -451,7 +455,7 @@ def accept_invite(
     audit.record(db, org.id, "invite.accepted", row.id)
     audit.record(db, org.id, "membership.joined", person.id, role=row.role)
     db.commit()
-    return describe(org, row.role)
+    return describe(org, row.role, settings)
 
 
 @router.get("/places/{scene_id}/shares")
