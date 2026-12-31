@@ -272,15 +272,42 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     config.hook.pytest_deselected(items=database)
 
 
+def local_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only loopback services and Unix sockets may be reached in tests."""
+    import socket
+    from typing import Any
+
+    connect, connect_ex, lookup = (
+        socket.socket.connect,
+        socket.socket.connect_ex,
+        socket.getaddrinfo,
+    )
+
+    def check(host: object) -> None:
+        if host not in ("localhost", "127.0.0.1", "::1", b"localhost", b"127.0.0.1", b"::1"):
+            raise PermissionError("External network disabled in tests")
+
+    def check_socket(sock: socket.socket, address: Any) -> None:
+        if sock.family != socket.AF_UNIX:
+            check(address[0])
+
+    def local_connect(sock: socket.socket, address: Any) -> None:
+        check_socket(sock, address)
+        connect(sock, address)
+
+    def local_connect_ex(sock: socket.socket, address: Any) -> int:
+        check_socket(sock, address)
+        return connect_ex(sock, address)
+
+    def local_lookup(host: Any, *args: Any, **kwargs: Any) -> Any:
+        check(host)
+        return lookup(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket.socket, "connect", local_connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", local_connect_ex)
+    monkeypatch.setattr(socket, "getaddrinfo", local_lookup)
+
+
 @pytest.fixture(autouse=True)
-def block_provider_network(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Provider tests must use an injected transport, even for error paths."""
-    if request.path.name.startswith(("test_billing", "test_staff", "test_join")):
-        import socket
-
-        def blocked(*args: object, **kwargs: object) -> None:
-            pytest.fail("Provider test attempted a socket connection")
-
-        monkeypatch.setattr(socket.socket, "connect", blocked)
-        monkeypatch.setattr(socket.socket, "connect_ex", blocked)
-        monkeypatch.setattr(socket, "getaddrinfo", blocked)
+def block_provider_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    local_network(monkeypatch)
