@@ -9,13 +9,19 @@ public struct FlightGuardCore: Sendable {
     case stopped, operatorLand, aircraft, silent, stale, blocked, battery, locked
     case grounded, takingOff, takeOffTimeout, explorer, landed, recovering
   }
+  /// Why the pilot needs help now, independent of what initiated the landing.
+  public enum HelpReason: Sendable, Equatable {
+    case landingSiteUnverified, noSafeDiversion, reentryBlocked
+    case landingUnacknowledged, descentStalled, confirmationRequested
+  }
   public struct Decision: Sendable, Equatable {
     public let reason: Reason
     public fileprivate(set) var sticks: Sticks = .neutral
     public fileprivate(set) var action: Action = .none
     public fileprivate(set) var gimbalPitch: Double?
     public fileprivate(set) var landing = false
-    public fileprivate(set) var needsHelp = false
+    public fileprivate(set) var helpReason: HelpReason?
+    public var needsHelp: Bool { helpReason != nil }
     public var landed: Bool { reason == .landed && !landing }
   }
 
@@ -77,10 +83,34 @@ public struct FlightGuardCore: Sendable {
     boundary = MissionGuard(controls)
   }
 
+  fileprivate mutating func resumeRecovery() {
+    airborne = true
+    landing = .aircraft
+  }
+
   public var mission: Mission? { boundary.mission }
 
+  // A press can arrive between a radio report and the next picture. Use the
+  // actor’s ordered motion immediately, without advancing visual lock evidence.
+  fileprivate mutating func observePreflight(_ sample: Telemetry) {
+    if start == nil && !airborne { lastMotion = sample }
+  }
+
+  private func mayApproveOnGround(at now: Double) -> Bool {
+    guard start == nil, !airborne else { return false }
+    // A first outline can be shown before the phone connects. Renewal, however,
+    // needs a fresh grounded observation both at presentation and on the press.
+    if mission == nil && lastMotion == nil { return true }
+    guard let t = lastMotion else { return false }
+    return t.flight == .grounded && t.motorsOn == false && !t.landingDemanded
+      && !t.batteryCritical && t.confirmationRequestedAt == nil && t.landingReason == nil
+      && t.receivedAt >= 0 && (0...0.5).contains(now - t.receivedAt) && abs(t.height ?? .infinity) <= 0.1
+      && (t.velocity?.length ?? .infinity) <= 0.1
+  }
+
   public mutating func previewMission(_ draft: Mission, at now: Double) -> MissionPreview? {
-    guard now >= lastTime, landing == nil, seeking == nil else { return nil }
+    guard now >= lastTime, landing == nil, seeking == nil,
+      mayApproveOnGround(at: now) || (start != nil && airborne) else { return nil }
     return boundary.preview(draft, at: now, flying: start != nil && airborne)
   }
 
@@ -88,7 +118,7 @@ public struct FlightGuardCore: Sendable {
     using controls: MissionControls, at now: Double) -> Mission?
   {
     let eligible = now >= lastTime && landing == nil && seeking == nil
-      && (start == nil || (airborne && lastMotion?.flight == .flying && unsafeSince == nil
+      && (mayApproveOnGround(at: now) || (start != nil && airborne && lastMotion?.flight == .flying && unsafeSince == nil
         && outsideAt == nil && now - (lastMotion?.receivedAt ?? -.infinity) <= 0.5))
     // Consume even a rejected answer. A later lock must not resuscitate an old press.
     let result = boundary.confirm(shown, current: current, using: controls, at: eligible ? now : .nan)
@@ -200,7 +230,7 @@ public struct FlightGuardCore: Sendable {
       } else if let start, !airborne && time - start >= 8 { landing = .takeOffTimeout }
     }
     if landing == .stopped && !down && !mandatory && !depleted && !clear && tracked && !lastLand.isFinite {
-      return Decision(reason: .stopped, landing: true, needsHelp: true)
+      return Decision(reason: .stopped, landing: true, helpReason: .landingSiteUnverified)
     }
     if landing == nil && seeking != nil && (!tracked || !motion || !flying) { landing = seeking }
     if landing != nil {
@@ -405,7 +435,7 @@ public struct FlightGuardCore: Sendable {
         }
       }
       reentering = false
-      guard settled, clear else { return Decision(reason: .recovering, needsHelp: true) }
+      guard settled, clear else { return Decision(reason: .recovering, helpReason: .reentryBlocked) }
       landing = .recovering
       return descend(time, t, down: false, canPush: flying, clear: true)
     }
@@ -417,7 +447,7 @@ public struct FlightGuardCore: Sendable {
     if let seeking {
       guard let diversion, !blocked, seconds > reserve + diversion / returnSpeed + 3,
         travel(direction, diversion) >= diversion else {
-        return Decision(reason: seeking, landing: true, needsHelp: true)
+        return Decision(reason: seeking, landing: true, helpReason: .noSafeDiversion)
       }
     }
     if blocked { return Decision(reason: .blocked) }
@@ -498,7 +528,11 @@ public struct FlightGuardCore: Sendable {
     let stalled = t.receivedAt - (stalledSince ?? t.receivedAt) >= 3
     let waiting = t.confirmationRequestedAt != nil
     let unattended = now - (firstLand ?? now) >= 3 && now - (progress ?? firstLand ?? now) >= 3
-    decision.needsHelp = !clear || waiting || unattended
+    if waiting { decision.helpReason = .confirmationRequested }
+    else if !clear { decision.helpReason = .landingSiteUnverified }
+    else if unattended {
+      decision.helpReason = accepted == nil ? .landingUnacknowledged : .descentStalled
+    }
     if let request = t.confirmationRequestedAt, (0...0.5).contains(now - request),
       canPush, t.flight == .landing, accepted != nil, (clear || person),
       (person || now - lastLand >= 1) {
@@ -669,11 +703,16 @@ private extension SIMD4 where Scalar == Double {
 final class LandingPermit: @unchecked Sendable {
   private let lock = NSLock()
   private var valid = true
-  private let until = ProcessInfo.processInfo.systemUptime + 0.05
+  private let clock: @Sendable () -> Double
+  private let until: Double
+  init(clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }) {
+    self.clock = clock
+    until = clock() + 0.05
+  }
   func revoke() { lock.withLock { valid = false } }
   func use(_ enqueue: () throws -> Void) throws {
     try lock.withLock {
-      guard valid, ProcessInfo.processInfo.systemUptime < until else { throw DroneFailure.timedOut }
+      guard valid, clock() < until else { throw DroneFailure.timedOut }
       valid = false
       try enqueue()
     }
@@ -688,6 +727,9 @@ protocol ProtectedDescent: Sendable {
 /// the watchdog. Keep the connection alive until decision.landed. Use a new guard for a new sortie.
 public actor FlightGuard {
   private let drone: any Drone
+  private let clock: @Sendable () -> Double
+  private let manual: Bool
+  private var pending: FlightGuardCore.Decision?
   private var core: FlightGuardCore
   private var telemetry = Telemetry(receivedAt: -.infinity, flight: .unknown)
   private var wish = FlightWish(phase: .hover)
@@ -697,6 +739,8 @@ public actor FlightGuard {
   private var space: any FreeSpace = Closed()
   private var returnBudget = ReturnBudget.noKnownWayHome
   private var running = false
+  private var recovery: UnresolvedFlight?
+  private var released = false
   private var permit: LandingPermit?
   private var lastPitch: Double?
   public private(set) var decision: FlightGuardCore.Decision?
@@ -707,22 +751,55 @@ public actor FlightGuard {
       limit: Double) -> Double { 0 }
   }
 
-  public init(drone: any Drone, controls: MissionControls? = nil) {
+  /// A simulated test rig can supply monotonic seconds and drive tick() explicitly.
+  /// Hardware always keeps the independent watchdog on system uptime.
+  public init(drone: any Drone, controls: MissionControls? = nil,
+    clock: (@Sendable () -> Double)? = nil)
+  {
+    manual = drone.profile.simulated && clock != nil
+    let uptime: @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }
+    self.clock = manual ? (clock ?? uptime) : uptime
     self.drone = drone
     core = FlightGuardCore(profile: drone.profile, controls: controls)
+  }
+
+  /// Call on a fresh guard before connect(). Nil means there is no saved Neo 2
+  /// flight. Throws on a corrupt journal or competing radio owner.
+  public func claimUnresolvedFlight() async throws -> UnresolvedFlight? {
+    guard !running, !released, recovery == nil else { throw DroneFailure.refused("Busy") }
+    guard let aircraft = drone as? Neo2Drone,
+      let receipt = try await aircraft.claimUnresolvedFlight() else { return nil }
+    recovery = receipt
+    core.resumeRecovery()
+    return receipt
+  }
+
+  /// Only for a person who has physically verified touchdown while disconnected.
+  /// Ends supervision without inventing grounded telemetry. Retire this guard.
+  public func confirmGroundByPersonPress(_ receipt: UnresolvedFlight) async throws {
+    guard receipt === recovery, let aircraft = drone as? Neo2Drone else {
+      throw DroneFailure.refused("Wrong flight")
+    }
+    try await aircraft.confirmGroundByPersonPress(receipt)
+    permit?.revoke()
+    recovery = nil
+    released = true
+    running = false
+    pending = nil
+    decision = nil
   }
 
   public var mission: Mission? { core.mission }
 
   public func previewMission(_ draft: Mission) -> MissionPreview? {
-    core.previewMission(draft, at: ProcessInfo.processInfo.systemUptime)
+    core.previewMission(draft, at: clock())
   }
 
   public func confirmByPersonPress(_ shown: MissionPreview, current: Mission,
     using controls: MissionControls) -> Mission?
   {
     core.confirmByPersonPress(shown, current: current, using: controls,
-      at: ProcessInfo.processInfo.systemUptime)
+      at: clock())
   }
 
   public func withdrawArea(_ id: String) async {
@@ -736,11 +813,12 @@ public actor FlightGuard {
   }
 
   public func observe(_ sample: Telemetry) {
+    guard !released else { return }
     permit?.revoke()
     let critical = sample.batteryCritical || telemetry.batteryCritical
     let demanded = telemetry.landingDemanded || sample.landingDemanded || sample.flight == .landing
       || sample.landingReason != nil
-    if sample.receivedAt.isFinite, sample.receivedAt <= ProcessInfo.processInfo.systemUptime {
+    if sample.receivedAt.isFinite, sample.receivedAt <= clock() {
       if sample.newer(than: telemetry) { telemetry = sample }
       else if sample.sourceOrder == telemetry.sourceOrder && sample.receivedAt == telemetry.receivedAt {
         telemetry.batteryPercent = sample.batteryPercent
@@ -749,30 +827,33 @@ public actor FlightGuard {
     }
     telemetry.batteryCritical = critical
     telemetry.landingDemanded = demanded
-    if !running && (sample.motorsOn == true || sample.flight == .flying || sample.flight == .landing
+    if !running { core.observePreflight(telemetry) }
+    if !running && (sample.motorsOn == true || sample.flight == .takingOff
+      || sample.flight == .flying || sample.flight == .landing
       || (sample.landingDemanded && decision?.landed != true)) {
       let result = decide(.none)
       supervise()
-      Task { await apply(result) }
+      schedule(result)
     }
   }
 
   public func update(wish: FlightWish, pose: PoseEstimate, pictureAt: Double, space: any FreeSpace,
     returnSeconds: Double? = nil, returnBudget: ReturnBudget = .noKnownWayHome)
   {
+    guard !released else { return }
     permit?.revoke()
     // A queued mission update on resume must not erase a missed watchdog interval.
-    if running && ProcessInfo.processInfo.systemUptime - appAt >= 3 && decision?.landing != true {
+    if running && clock() - appAt >= 3 && decision?.landing != true {
       (drone as? any MotionRevoking)?.revokeMotion()
       let overdue = decide(.none)
-      Task { await apply(overdue) }
+      schedule(overdue)
     }
     self.wish = wish
     self.pose = pose
     self.pictureAt = pictureAt
     self.space = space
     self.returnBudget = returnSeconds.map(ReturnBudget.seconds) ?? returnBudget
-    appAt = ProcessInfo.processInfo.systemUptime
+    appAt = clock()
     if !running && telemetry.flight == .grounded && decision?.landed != true {
       _ = decide(.none)
     }
@@ -781,16 +862,16 @@ public actor FlightGuard {
   /// For enabling the launch control. Inspect a copy so polling cannot build lock evidence,
   /// consume a press or arm the watchdog. The actual command always rechecks live inputs.
   public var readyForTakeOff: Bool {
-    guard !running else { return false }
+    guard !released, !running, recovery == nil else { return false }
     var probe = core
-    return probe.step(now: ProcessInfo.processInfo.systemUptime, wish: wish, pose: pose,
+    return probe.step(now: clock(), wish: wish, pose: pose,
       telemetry: telemetry, pictureAt: pictureAt, space: space, appAt: appAt, command: .takeOff,
       returnBudget: returnBudget).action == .takeOff
   }
 
   @discardableResult
   public func takeOff() async throws -> FlightGuardCore.Decision {
-    guard !running else { throw DroneFailure.refused("Already supervising") }
+    guard !released, !running, recovery == nil else { throw DroneFailure.refused("Already supervising") }
     let result = decide(.takeOff)
     if result.landing { supervise() }
     guard result.action == .takeOff else {
@@ -814,13 +895,14 @@ public actor FlightGuard {
   public func setRecording(_ on: Bool) async throws {
     if on {
       guard running, decision?.landing == false, telemetry.flight == .flying,
-        telemetry.motorsOn == true, ProcessInfo.processInfo.systemUptime - telemetry.receivedAt <= 0.5
+        telemetry.motorsOn == true, clock() - telemetry.receivedAt <= 0.5
       else { throw DroneFailure.refused("Not airborne") }
     }
     try await drone.setRecording(on)
   }
 
   private func interrupt(_ command: FlightGuardCore.OperatorCommand) async {
+    guard !released else { return }
     if command == .stop || command == .landHere { (drone as? any MotionRevoking)?.revokeMotion() }
     let result = decide(command)
     if !result.landed { supervise() }
@@ -829,16 +911,30 @@ public actor FlightGuard {
 
   private func decide(_ command: FlightGuardCore.OperatorCommand) -> FlightGuardCore.Decision {
     permit?.revoke()
-    let value = core.step(now: ProcessInfo.processInfo.systemUptime, wish: wish, pose: pose,
+    let value = core.step(now: clock(), wish: wish, pose: pose,
       telemetry: telemetry, pictureAt: pictureAt, space: space, appAt: appAt, command: command,
       returnBudget: returnBudget)
     decision = value
     return value
   }
 
+  private func schedule(_ value: FlightGuardCore.Decision) {
+    if manual { pending = value }
+    else { Task { await apply(value) } }
+  }
+
+  /// Finish one virtual watchdog step, including actuator calls. No timer races.
+  public func tick() async {
+    guard manual, running else { return }
+    let result = pending ?? decide(.none)
+    pending = nil
+    await apply(result)
+  }
+
   private func supervise() {
     guard !running else { return }
     running = true
+    guard !manual else { return }
     // Retain the watchdog through app silence. A suspended ACK must never hold up the next tick.
     Task {
       let clock = ContinuousClock()
@@ -854,11 +950,12 @@ public actor FlightGuard {
   }
 
   private func apply(_ result: FlightGuardCore.Decision) async {
+    guard !released else { return }
     if result.landed { running = false }
     if result.action == .land || result.action == .forceLand || result.action == .confirmLanding {
-      let authorization = LandingPermit()
+      let authorization = LandingPermit(clock: clock)
       permit = authorization
-      Task {
+      let submission = Task {
         do {
           if result.action != .land, let adapter = drone as? any ProtectedDescent {
             try await adapter.descend(confirm: result.action == .confirmLanding, permit: authorization)
@@ -866,17 +963,19 @@ public actor FlightGuard {
           else if result.action == .forceLand { try await drone.forceLand() }
           else {
             try await drone.land()
-            core.landAccepted(at: ProcessInfo.processInfo.systemUptime)
+            core.landAccepted(at: clock())
           }
         } catch { failure = error as? DroneFailure ?? .notConnected }
       }
+      if manual { await submission.value }
     }
     if let pitch = result.gimbalPitch, pitch != lastPitch {
       lastPitch = pitch
-      Task {
+      let submission = Task {
         do { try await drone.setGimbal(pitch: pitch) }
         catch { failure = error as? DroneFailure ?? .notConnected }
       }
+      if manual { await submission.value }
     }
     await drone.setSticks(result.sticks)
   }
