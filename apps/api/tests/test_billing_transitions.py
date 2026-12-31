@@ -1,6 +1,7 @@
 """Subscription transitions, account isolation and read-only access."""
 
 import time
+from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -217,3 +218,74 @@ def test_service_completion() -> None:
         assert not gate._blocked(op, c)
     assert gate._blocked(("POST", V + "/scenes/{scene_id}/draw/claim"), c)
     assert gate._blocked(("DELETE", V + "/scenes/{scene_id}/scans/{scan_id}"), c)
+
+
+def test_exact_grace() -> None:
+    now = utcnow().replace(microsecond=0)
+    value = {"status": "Past due", "grace_end": now.timestamp()}
+    assert rights.status_at(value, now) == "Read only"
+
+
+@pytest.mark.parametrize("meter", ["seats", "storage"])
+def test_free_capacity(db: Session, meter: str) -> None:
+    from app.config import BillingPlan
+    from app.models.account import Membership
+    from app.models.scan_request import ScanRequest
+
+    s = options()
+    s.billing_plans["default"] = BillingPlan(seats=0, storageBytes=0)
+    org = Account(billing_state={"test": {"plan": "team", "status": "Cancelled"}})
+    p = Person(principal_id=uuid4().hex)
+    db.add_all([org, p])
+    db.flush()
+    if meter == "seats":
+        db.add(Membership(account_id=org.id, person_id=p.id, role="owner"))
+    else:
+        db.add(
+            ScanRequest(
+                owner_id=org.id,
+                name="a",
+                email="a@example.com",
+                video_received_at=utcnow(),
+                video_bytes=1,
+                created_at=utcnow() - timedelta(days=100),
+            )
+        )
+    db.flush()
+    with pytest.raises(RateLimited):
+        usage.spend(db, s, org.id, "build")
+
+
+def test_higher_home(db: Session) -> None:
+    s = options()
+    org = Account(plan="team")
+    home = Account(principal_id=uuid4().hex)
+    db.add_all([org, home])
+    db.flush()
+    p = Person(principal_id=home.principal_id)
+    db.add(p)
+    db.flush()
+    usage.spend(db, s, home.id, "build", person_id=p.id)
+    usage.spend(db, s, org.id, "build", person_id=p.id)
+    with pytest.raises(RateLimited):
+        usage.spend(db, s, org.id, "build", person_id=p.id)
+
+
+def test_link_and_support_cleanup(api: TestClient, db: Session) -> None:
+    from tests.test_scan_lockdown import bearer
+
+    s = enable(api)
+    h = team(api, login(api, "owner"))
+    org = db.get_one(Account, UUID(h["X-Organization"]))
+    p = place(db, org.id)
+    path = V + f"/places/{p.id}"
+    link = api.post(path + "/links", headers=h, json={"days": 7}).json()
+    visit = bearer(api.post(V + "/shares/open", json={"token": link["token"]}).json()["bearer"])
+    support = api.post(path + "/support", headers=h, json={"reason": "test"}).json()
+    rights.save_state(s, org, {"status": "Read only"})
+    db.commit()
+    read = V + f"/scenes/{p.id}"
+    assert api.get(read, headers=visit).is_success
+    assert api.delete(path + "/shares/" + link["id"], headers=h).is_success
+    assert api.get(read, headers=visit).status_code in (401, 404)
+    assert api.delete(path + "/support/" + support["id"], headers=h).is_success

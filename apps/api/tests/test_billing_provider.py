@@ -269,3 +269,106 @@ def test_unprocessed_event(paid: TestClient, db: Session, stripe: Stripe) -> Non
     before = len(stripe.calls)
     assert stripe.send(paid, event) == 204
     assert len(stripe.calls) == before
+
+
+def test_expiration_recovery(paid: TestClient, stripe: Stripe) -> None:
+    client = paid.app.state.billing_client  # type: ignore[attr-defined]
+    session = "cs_test_old"
+    for status, key in [
+        ("expired", session),
+        ("open", session),
+        ("complete", session),
+        ("expired", "cs_test_other"),
+    ]:
+
+        def provider(r: httpx.Request, key: str = key, status: str = status) -> httpx.Response:
+            if r.method == "POST":
+                return httpx.Response(400)
+            assert r.url.path == "/v1/checkout/sessions/" + session
+            return httpx.Response(
+                200, json=dict(livemode=False, id=key, customer=stripe.customer, status=status)
+            )
+
+        client.transport = httpx.MockTransport(provider)
+        if key == session and status == "expired":
+            client.expire(stripe.customer, session)
+        else:
+            with pytest.raises(st.ProviderError):
+                client.expire(stripe.customer, session)
+    with pytest.raises(st.ProviderError):
+        client.expire(stripe.customer, "invalid")
+
+
+def test_authority_after_provider(paid: TestClient, stripe: Stripe, db: Session) -> None:
+    from sqlalchemy import update
+
+    from app.models.account import Membership
+
+    h, org = customer(paid, db, stripe)
+
+    def provider(r: httpx.Request) -> httpx.Response:
+        if r.url.path.endswith("/sessions"):
+            db.execute(
+                update(Membership).where(Membership.account_id == org.id).values(role="editor")
+            )
+            db.commit()
+        return stripe.respond(r)
+
+    paid.app.state.billing_client.transport = httpx.MockTransport(provider)  # type: ignore[attr-defined]
+    assert paid.post(PATH + "/open", headers=h, json={"type": "portal"}).status_code == 404
+
+
+def test_changed_binding(paid: TestClient, stripe: Stripe, db: Session) -> None:
+    h, org = customer(paid, db, stripe)
+
+    def provider(r: httpx.Request) -> httpx.Response:
+        if r.url.path in ("/v1/subscriptions", "/v1/billing_portal/sessions"):
+            org.billing_state = {"test": {"customer": "cus_updated"}}
+            db.commit()
+        return stripe.respond(r)
+
+    paid.app.state.billing_client.transport = httpx.MockTransport(provider)  # type: ignore[attr-defined]
+    assert paid.post(PATH + "/open", headers=h, json={"type": "portal"}).status_code == 503
+    org.billing_state = {"test": {"customer": stripe.customer}}
+    db.commit()
+    assert stripe.send(paid, stripe.event()) == 503
+    db.refresh(org)
+    assert org.billing_state["test"] == {"customer": "cus_updated"}
+
+
+def test_purchase_order_preflight(db: Session) -> None:
+    from unittest.mock import Mock
+
+    from app.models.base import utcnow
+    from app.services.errors import ConflictError
+
+    s = options()
+    org = Account()
+    db.add(org)
+    db.flush()
+    client = Mock()
+    client.snapshot.return_value = {}
+    for deleted in (True, False):
+        org.deleted_at = utcnow() if deleted else None
+        rights.save_state(
+            s, org, {"pending_until": 1 if deleted else time.time() + 100, "customer": "cus_sample"}
+        )
+        db.commit()
+        with pytest.raises(ConflictError):
+            rights.purchase_order(db, s, org.id, "team", staff=uuid4(), client=client)
+        client.snapshot.assert_not_called()
+        db.rollback()
+    rights.save_state(s, org, {"pending_until": 1, "customer": "cus_sample"})
+    db.commit()
+
+    def change(customer: str) -> dict[str, str]:
+        with Session(db.get_bind()) as other:
+            row = other.get_one(Account, org.id, with_for_update={"nowait": True})
+            rights.save_state(s, row, {"subscription": "sub_current"})
+            other.commit()
+        return {}
+
+    client.snapshot.side_effect = change
+    with pytest.raises(ConflictError):
+        rights.purchase_order(db, s, org.id, "team", staff=uuid4(), client=client)
+    client.snapshot.assert_called_once_with("cus_sample")

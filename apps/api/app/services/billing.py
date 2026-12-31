@@ -222,6 +222,17 @@ def receipt_row(key: UUID, receipt: UUID) -> AuditEvent:
     )
 
 
+def _apply(db: Session, s: Settings, client: Client, org: Account, expected: Data) -> None:
+    rights.save_state(s, org, expected)
+    # A Checkout can settle late, or the portal can reactivate renewal.
+    stop = org.deleted_at and expected.get("subscription") and not expected.get("cancel_at")
+    if stop:
+        queue_renewal(db, org, settings=s)
+    db.commit()
+    if stop:
+        retry_renewals(db, s, client, db.info.pop("renewals", set()))
+
+
 def receive(db: Session, s: Settings, client: Client, event: str, customer: str) -> None:
     key = db.scalar(_account(s, customer))
     if not key:
@@ -234,9 +245,8 @@ def receive(db: Session, s: Settings, client: Client, event: str, customer: str)
     if result is None:
         return
     org, _, expected = result
-    rights.save_state(s, org, expected)
     db.add(receipt_row(key, receipt))
-    db.commit()
+    _apply(db, s, client, org, expected)
 
 
 def reconcile(
@@ -278,7 +288,6 @@ def reconcile(
                             )
                         ):
                             db.add(receipt_row(key, recovery))
-                        rights.save_state(s, org, expected)
                         db.add(
                             AuditEvent(
                                 account_id=key,
@@ -287,7 +296,7 @@ def reconcile(
                                 target_id=key,
                             )
                         )
-                        db.commit()
+                        _apply(db, s, client, org, expected)
                     else:
                         db.rollback()
                     yield key
@@ -300,13 +309,13 @@ def reconcile(
         raise ProviderError
 
 
-def queue_renewal(db: Session, org: Account) -> None:
+def queue_renewal(db: Session, org: Account, *, settings: Settings | None = None) -> None:
     """Record the desired stop in the same commit as deletion, including team exits."""
     from app.config import get_settings
 
     if not org.billing_state:
         return
-    s = db.info.get("billing") or get_settings()
+    s = settings or db.info.get("billing") or get_settings()
     stop = org.deleted_at is not None
     previous = org.billing_state.get("renewal", {})
     mode = previous.get("mode", s.billing)
@@ -323,7 +332,7 @@ def queue_renewal(db: Session, org: Account) -> None:
     audit.record(db, org.id, "billing.renewal_requested", org.id)
 
 
-def _renew(db: Session, s: Settings, client: Client, key: UUID) -> None:
+def _renew(db: Session, s: Settings, client: Client, key: UUID, *, marked: bool = False) -> None:
     rights.serialize(db, key)
     org = db.get_one(Account, key, populate_existing=True)
     intent = org.billing_state.get("renewal")
@@ -345,7 +354,19 @@ def _renew(db: Session, s: Settings, client: Client, key: UUID) -> None:
         for field in PENDING:
             live.pop(field, None)
     if stop and sub and not live.get("cancel_at"):
-        managed = sub
+        if managed != sub:
+            # Save the exact subscription before changing it. If acknowledgement
+            # is lost, restoration can still distinguish our stop from a prior one.
+            db.refresh(org, with_for_update=True)
+            if (
+                marked
+                or org.billing_state.get("renewal") != intent
+                or rights.state(s, org) != before
+            ):
+                raise ProviderError
+            org.billing_state = {**org.billing_state, "renewal": dict(intent, managed=sub)}
+            db.commit()
+            return _renew(db, s, client, key, marked=True)
         client.renewal(customer, sub, True)
         live = refreshed(client, live)
     elif not stop and sub and sub == managed and live.get("cancel_at"):
@@ -354,11 +375,6 @@ def _renew(db: Session, s: Settings, client: Client, key: UUID) -> None:
     org = db.get_one(Account, key, with_for_update=True, populate_existing=True)
     updated = org.billing_state.get("renewal")
     if updated != intent or rights.state(s, org) != before:
-        # Restoration can commit during the call. Preserve the identity of the stop
-        # to undo without touching any independently cancelled subscription.
-        if updated and stop and managed and not updated["stop"]:
-            org.billing_state = {**org.billing_state, "renewal": dict(updated, managed=managed)}
-            db.commit()
         raise ProviderError
     rights.save_state(s, org, live)
     state = org.billing_state.copy()

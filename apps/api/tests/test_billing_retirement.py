@@ -285,3 +285,40 @@ def test_deferred_round(db: Session) -> None:
     assert full_delete.purge_rounds(db, [store]) == 1
     db.rollback()
     store.delete_object.assert_not_called()
+
+
+def test_uncertain_stop(paid: TestClient, db: Session, stripe: Stripe) -> None:
+    """The stop reached the provider but the response was lost."""
+    h, org = customer(paid, db, stripe)
+    assert stripe.send(paid, stripe.event()) == 204
+    client = paid.app.state.billing_client  # type: ignore[attr-defined]
+
+    def interrupt(r: httpx.Request) -> httpx.Response:
+        response = stripe.respond(r)
+        if r.method == "POST" and r.url.path.startswith("/v1/subscriptions/"):
+            raise httpx.ReadTimeout("response lost")
+        return response
+
+    client.transport = httpx.MockTransport(interrupt)
+    assert paid.delete(V + "/organization", headers=h).is_success
+    assert stripe.cancel
+    db.refresh(org)
+    assert org.billing_state["renewal"]["pending"]
+    client.transport = httpx.MockTransport(stripe.respond)
+    assert paid.post(V + "/organization/cancel-deletion", headers=h).is_success
+    assert not stripe.cancel
+
+
+def test_late_subscription(paid: TestClient, db: Session, stripe: Stripe) -> None:
+    h, org = customer(paid, db, stripe)
+    assert paid.post(PATH + "/open", headers=h, json={"type": "checkout", "id": "team"}).is_success
+    stripe.status = ""
+    assert paid.delete(V + "/organization", headers=h).is_success
+    assert "/v1/checkout/sessions/cs_test_session/expire" in stripe.calls
+    stripe.status = "active"
+    assert stripe.send(paid, stripe.event()) == 204
+    assert stripe.cancel
+    db.refresh(org)
+    assert org.billing_state["test"]["cancel_at"]
+    assert paid.post(V + "/organization/cancel-deletion", headers=h).is_success
+    assert not stripe.cancel

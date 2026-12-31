@@ -185,7 +185,11 @@ class StripeClient:
     def expire(self, customer: str, session: str) -> None:
         if not re.fullmatch("cs_[A-Za-z0-9_]+", session):
             raise ProviderError
-        data = self._request(f"checkout/sessions/{session}/expire", form={})
+        try:
+            data = self._request(f"checkout/sessions/{session}/expire", form={})
+        except ProviderError:
+            # A previous attempt may have expired it before losing the response.
+            data = self._request(f"checkout/sessions/{session}")
         self._check(data, customer)
         if data["id"] != session or data["status"] != "expired":
             raise ProviderError
