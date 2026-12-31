@@ -45,7 +45,12 @@ struct SpeedCalibration {
   V origin{}, displacement{}, right{}, forward{}, raw{};
   double duration = 0;
   bool active = false;
-  double normal[3][4] = {};
+  // A clock offset contributes lag * (end speed - start speed)
+  // to a displacement. Without this column a ramp from hover looks
+  // exactly like gain error or a persistent body-axis bias.
+  double normal[4][5] = {};
+  V change{};
+  double lead = 0;
   int observations = 0;
   double calibratedDistance = 0;
 
@@ -54,6 +59,7 @@ struct SpeedCalibration {
       V x = {1, 0, 0}, z = {0, 0, 1};
       right = right + (before * x + after * x) * (dt / 2);
       forward = forward + (before * z + after * z) * (dt / 2);
+      change = change + after * v - before * raw;
       displacement = displacement + (before * raw + after * v) * (dt / 2);
       duration += dt;
     }
@@ -64,7 +70,7 @@ struct SpeedCalibration {
     auto reset = [&] {
       origin = point;
       active = true;
-      displacement = right = forward = {};
+      change = displacement = right = forward = {};
       duration = 0;
     };
     if (!active) {
@@ -74,56 +80,101 @@ struct SpeedCalibration {
     if (duration < 1.6)
       return;
     V truth = point - origin;
-    truth.y = displacement.y = right.y = forward.y = 0;
+    truth.y = change.y = displacement.y = right.y = forward.y = 0;
     V error = truth - displacement;
     if (duration > 12 || norm(error) > 0.06 * duration + .04) {
       reset();
       return;
     }
-    V columns[] = {displacement, right, forward};
+    V columns[] = {displacement, right, forward, change};
     // Large residuals (for example, a foreground occlusion at an
     // endpoint) should make a smaller contribution than short chords.
-    V innovation = truth - (displacement - right * bias.x + forward * bias.z) * scale;
+    V innovation =
+        truth - (displacement - right * bias.x + forward * bias.z) * scale - change * lead;
     double w = 1 / (1 + dot(innovation, innovation) / .0036);
-    double a[3][4] = {};
-    for (int i = 0; i < 3; i++) {
-      for (int j = 0; j < 4; j++) {
-        double y = dot(columns[i], j == 3 ? error : columns[j]);
+    double a[4][5] = {};
+    for (int i = 0; i < 4; i++) {
+      for (int j = 0; j < 5; j++) {
+        double y = dot(columns[i], j == 4 ? error : columns[j]);
         normal[i][j] = .98 * normal[i][j] + w * y;
         a[i][j] = normal[i][j];
       }
-      a[i][i] += i == 0 ? .3 : 2.;
+      a[i][i] += i == 0 ? .3 : i == 3 ? .015625 : 2.;
     }
-    a[1][3] -= 2 * bias.x;
-    a[2][3] += 2 * bias.z;
+    a[1][4] -= 2 * bias.x;
+    a[2][4] += 2 * bias.z;
     reset();
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
       if (!(a[i][i] > 1e-8))
         return;
-      for (int j = 0; j < 3; j++)
+      for (int j = 0; j < 4; j++)
         if (i != j) {
           double f = a[j][i] / a[i][i];
-          for (int k = 0; k < 4; k++)
+          for (int k = 0; k < 5; k++)
             a[j][k] -= f * a[i][k];
         }
     }
     // A vertical climb or hover carries almost no information about
     // horizontal speed gain. Keep the factory scale until translation
     // exceeds the noise in the anchor poses by an order of magnitude.
-    double gain = normal[0][0] > .3 ? 1 + a[0][3] / a[0][0] : 1;
-    V proposed = {-a[1][3] / a[1][1] / gain, bias.y, a[2][3] / a[2][2] / gain};
-    if (std::abs(gain - 1) < .085 && norm(proposed) < .05) {
+    double gain = normal[0][0] > .3 ? 1 + a[0][4] / a[0][0] : 1;
+    V proposed = {-a[1][4] / a[1][1] / gain, bias.y, a[2][4] / a[2][2] / gain};
+    double lag = a[3][4] / a[3][3];
+    if (std::abs(lag) < .20 && std::abs(gain - 1) < .085 && norm(proposed) < .05) {
       bias = proposed;
       scale = gain;
+      lead = lag;
       observations++;
       calibratedDistance = std::min(12., calibratedDistance + norm(truth));
     }
   }
 };
 
+// The heading zero is arbitrary, and can wander over long flights.
+// Fit only its slow linear component on stationary-angle, spin-anchored
+// samples. Subtract the unknown zero before unwrapping. A compass step
+// or a noisy fit invalidates the correction, never a visual lock.
+struct HeadingDrift {
+  double start = 0, last = -1e10, zero = 0, rate = 0, meanTime = 0, meanAngle = 0;
+  double tt = 0, ta = 0, aa = 0;
+  int count = 0;
+  void observe(double time, double yaw, Rotation body) {
+    V f = body * V{0, 0, 1};
+    if (!std::isfinite(yaw) || std::abs(f.y) > .2 || time - last < .5)
+      return;
+    double offset = yaw - std::atan2(f.x, f.z);
+    double angle = std::remainder(offset - zero, 2 * std::acos(-1.));
+    if (!count || time - start > 240 || std::abs(angle) > .35 ||
+        (count > 8 && std::abs(angle - meanAngle - rate * (time - start - meanTime)) > .12)) {
+      *this = {};
+      zero = offset;
+      start = time;
+      angle = 0;
+    }
+    last = time;
+    double t = time - start;
+    double x = t - meanTime, y = angle - meanAngle;
+    ++count;
+    meanTime += x / count;
+    meanAngle += y / count;
+    tt += x * (t - meanTime);
+    ta += x * (angle - meanAngle);
+    aa += y * (angle - meanAngle);
+    rate = 0;
+    if (count < 32 || t < 60 || tt < 1)
+      return;
+    double slope = ta / tt;
+    double var = std::max(0., (aa - slope * ta) / (count - 2));
+    if (std::abs(slope) < .002 && var < .0004 && slope * slope * tt > 16 * var)
+      rate = slope;
+  }
+};
+
 // Keep a bounded search prior through visual dropouts. It can veto an
 // implausible alias but is never a pose measurement in its own right.
 struct Guide {
+  HeadingDrift heading;
+  bool steady = false;
   double time = -1e10, travel = 0, age = 0;
   DTPrior raw{}, previous{};
   Pose centre;
@@ -153,7 +204,13 @@ struct Guide {
     packet = p;
     packet.velocity = (p.velocity - zero) * scale;
     packet.altitude -= heightBias;
-    auto step = predict(centre, previous, packet, dt);
+    steady = valid &&
+             std::abs(std::remainder(packet.yaw - previous.yaw, 2 * std::acos(-1.))) < .15 * dt &&
+             std::abs(packet.gimbal - previous.gimbal) < .15 * dt;
+    DTPrior corrected = packet;
+    if (time - heading.last < 120 && dt > 0 && dt < .25)
+      corrected.yaw -= heading.rate * dt;
+    auto step = predict(centre, previous, corrected, dt);
     speedRejected = false;
     if (valid && !step.valid && norm(packet.velocity) < 2.3 && norm(previous.velocity) < 2.3) {
       // A bad speed sample must not reset the heading constraint. Test
@@ -164,10 +221,17 @@ struct Guide {
       speedRejected = step.valid;
       calibration.active = false;
     }
-    if (valid && step.valid)
+    if (valid && step.valid && !speedRejected) {
+      // Integrate timing only along the horizontal motion channels.
+      // Pressure and the independent climb model own the vertical axis.
+      Rotation a = centre.q * tilt(-previous.gimbal), b = step.camera.q * tilt(-packet.gimbal);
+      V delta = (b * flip(packet.velocity) - a * flip(previous.velocity)) * calibration.lead;
+      delta.y = 0;
+      if (norm(delta) < .06)
+        step.camera.p = step.camera.p + delta;
       calibration.add(centre.q * tilt(-previous.gimbal), step.camera.q * tilt(-packet.gimbal),
                       flip(p.velocity), dt);
-    else
+    } else
       calibration.raw = flip(p.velocity);
     previous = packet;
     if (!valid || !step.valid) {
@@ -191,6 +255,8 @@ struct Guide {
   // speed gain from long chords between independent spin registrations.
   void observe(Pose camera) {
     auto &p = previous;
+    if (steady)
+      heading.observe(time, p.yaw, camera.q * tilt(-p.gimbal));
     V arm = flip(p.offset);
     V body = camera.p - camera.q * arm;
     if (norm(p.velocity) < 0.04 && (!valid || norm(centre.p - camera.p) < 0.025)) {

@@ -4,12 +4,15 @@ import Foundation
 import Testing
 
 @Test func registration() async throws {
-  let tracker: any DroneTracking = DroneTracker()
+  try await checkRegistration(DroneTracker())
+}
+
+private func checkRegistration(_ tracker: isolated DroneTracker) throws {
   let key = Room.view(Room.pose(), 0)
-  try await tracker.begin(scan: Room.scan([key]), profile: Room.profile)
+  try tracker.begin(scan: Room.scan([key]), profile: Room.profile)
   let truth = Room.pose(0.12, -0.04, yaw: 0.04)
   let live = Room.view(truth, 1)
-  let result = await tracker.track(live.picture, telemetry: nil)
+  let result = tracker.track(live.picture, telemetry: nil)
   let camera = try #require(result.camera)
   let delta = camera.position - truth.position
   #expect((delta * delta).sum() < 0.05 * 0.05)

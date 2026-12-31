@@ -139,6 +139,7 @@ struct Reference {
   Features points;
   double uncertainty;
   Image image;
+  double bound = 0;
 };
 
 inline Features lift(const Features &features, Camera k, Camera dk, const float *depth, Pose pose) {

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+python=$PWD/apps/api/.venv/bin/python
+if ! "$python" -c 'import av,numpy,PIL; assert av.__version__ == "16.0.1"' 2>/dev/null; then
+  uv sync --project apps/api --frozen --inexact
+  uv pip install --python "$python" av==16.0.1
+fi
+exec "$python" tools/drone/e2e/compare.py "$@"

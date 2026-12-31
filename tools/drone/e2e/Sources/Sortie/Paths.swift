@@ -1,0 +1,155 @@
+import DroneKit
+import DroneSimulated
+import DroneTrack
+import Foundation
+
+// Replay-only photographic experiments. These paths issue no flight commands.
+// Never use a reference pose to seed a registration.
+enum Passage: String, CaseIterable {
+  case doorway, glass, lowlight
+
+  var site: Site { get throws { try Site(rawValue) } }
+
+  func view(_ world: SimulatedWorld, at seconds: Double) -> Pose {
+    func ramp(_ start: Double, _ duration: Double) -> Double {
+      let a = max(0, min(1, (seconds - start) / duration))
+      return a * a * (3 - 2 * a)
+    }
+    let y = 0.06 + 1.19 * ramp(1, 2)
+    let travel = ramp(4, 10)
+    switch self {
+    case .doorway:
+      let goal = world.doorway!.z - 2.4
+      return SimulatedWorld.pose(at: P(0, y, goal * travel), yaw: 0)
+    case .glass:
+      let p = P(0.85 * ramp(3, 3), y, 1.2 * ramp(3, 3) - 2.6 * ramp(6, 8))
+      return SimulatedWorld.pose(at: p, yaw: .pi / 2 * ramp(3, 3))
+    case .lowlight:
+      return SimulatedWorld.pose(at: P(0, y, -1.7 * travel), yaw: 0.55 * ramp(4, 6))
+    }
+  }
+
+  func sample(_ world: SimulatedWorld, n: Int) -> PathSample {
+    let t = Double(n) * 0.1
+    let pose = view(world, at: t)
+    // Onboard motion channels sampled 40 ms before the camera, at the
+    // simulator's packet latency. Only relative height and rates are sent.
+    let motion = view(world, at: t - 0.04)
+    let speed = (motion.position - view(world, at: t - 0.09).position) / 0.05
+    let yaw = -2 * atan2(motion.rotation.y, motion.rotation.w)
+    let v = P(
+      speed.x * cos(yaw) + speed.z * sin(yaw), speed.y, -speed.x * sin(yaw) + speed.z * cos(yaw))
+    let info = Telemetry(
+      receivedAt: t + 0.25, flight: t < 1 ? .grounded : t < 3 ? .takingOff : .flying,
+      motorsOn: t >= 1, batteryPercent: 100 - t / 7.2,
+      height: motion.position.y - world.launch.position.y,
+      velocity: v, attitude: [0, yaw, 0], gimbalPitch: 0, sourceOrder: UInt64(n + 1))
+    return PathSample(n: n, time: t + 0.25, body: pose, camera: pose, rawTelemetry: info)
+  }
+
+  func region(_ world: SimulatedWorld, _ r: PathSample, _ frame: SpinScan.Keyframe) -> Bool {
+    switch self {
+    case .doorway: return r.body.position.z < world.doorway!.z - 0.12
+    case .glass:
+      // Verify a hit on the rendered side wall, not just proximity.
+      let d = frame.depth
+      let ray = r.camera.rotate([0, 0, -1])
+      let hit = r.camera.position + ray * Double(d.metres[d.width * (d.height / 2) + d.width / 2])
+      return world.boxes.contains {
+        $0.finish == .glass && abs(hit.x - $0.low.x) < 0.01
+          && ($0.low.y...$0.high.y).contains(hit.y) && ($0.low.z...$0.high.z).contains(hit.z)
+      }
+    case .lowlight: return (4..<12).contains(r.time - 0.25)
+    }
+  }
+}
+
+struct DeliveryTime: Codable { let time: Double }
+
+struct PathSample: Codable {
+  let n: Int
+  let time: Double
+  let body, camera: Pose
+  let rawTelemetry: Telemetry
+  var telemetry: Telemetry?
+  var fix: DeliveryTime?
+}
+
+private struct Control: Encodable {
+  let n: Int
+  let time: Double
+  let sensor: SensorReading
+  let state: PoseEstimate.State
+  let lock: Bool
+  let error, bound: Double?
+  let submitted: Bool
+  let region: Bool
+  let distance: Double
+}
+
+func control(
+  _ site: Site, scenario: Passage?, input: String, without: String,
+  tracker: isolated DroneTracker = DroneTracker()
+) throws {
+  let world = site.world
+  let samples: [PathSample]
+  if let scenario {
+    samples = (0..<150).map { scenario.sample(world, n: $0) }
+  } else {
+    let source = try String(contentsOfFile: input, encoding: .utf8)
+    samples = try source.split(separator: "\n").map {
+      try JSONDecoder().decode(PathSample.self, from: Data($0.utf8))
+    }
+  }
+  guard !samples.isEmpty else { throw DroneFailure.refused("Empty flight") }
+  var sensor = try VirtualCamera(seed: world.seed, without: without)
+  try tracker.begin(scan: site.spin().padSpin, profile: SimulatedWorld.profile)
+  let encoder = JSONEncoder()
+  encoder.outputFormatting = .sortedKeys
+  // Re-encode every IDR, but preserve the original delivery mask, timing
+  // and telemetry even when a different noise level changes packet count.
+  let args = CommandLine.arguments
+  let codec = args.count >= 7 ? try Codec("-", args[5], args[6]) : nil
+  var exercised = 0
+  for (n, r) in samples.enumerated() {
+    guard n == r.n, abs(r.time - (Double(n) * 0.1 + 0.25)) < 1e-7 else {
+      throw DroneFailure.refused("Reordered exposure")
+    }
+    let image = world.render(camera: r.camera, time: r.time)
+    let region = scenario?.region(world, r, image) ?? false
+    if region { exercised += 1 }
+    let (frame, reading) = try sensor.expose(
+      image, outdoor: world.wind != .zero, dim: scenario == .lowlight && region)
+    let pose: PoseEstimate
+    let submitted: Bool
+    if let codec {
+      guard var picture = try codec.roundtrip(frame).1 else { throw DroneFailure.notConnected }
+      if let stamp = r.fix {
+        picture.time = stamp.time
+        pose = tracker.track(picture, telemetry: r.telemetry)
+        _ = tracker.takeDepth()
+        submitted = true
+      } else {
+        pose = PoseEstimate(time: r.time, state: .lost)
+        submitted = false
+      }
+    } else {
+      pose = tracker.track(frame, telemetry: r.rawTelemetry)
+      _ = tracker.takeDepth()
+      submitted = true
+    }
+    let distance = world.clearance(
+      at: r.body.position, halfExtents: SimulatedWorld.profile.halfExtents)
+    if scenario != nil, n >= 30, distance <= 0 { throw DroneFailure.refused("Reference collision") }
+    let row = Control(
+      n: n, time: r.time, sensor: reading, state: pose.state, lock: pose.usableLock,
+      error: pose.body.map { ($0.position - r.body.position).norm },
+      bound: pose.usableLock ? pose.positionBound(age: 0) : nil, submitted: submitted,
+      region: region, distance: distance)
+    var data = try encoder.encode(row)
+    data.append(10)
+    try FileHandle.standardOutput.write(contentsOf: data)
+  }
+  try codec?.finish()
+  if scenario != nil && exercised == 0 { throw DroneFailure.refused("No exposure in region") }
+}

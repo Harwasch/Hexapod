@@ -12,6 +12,7 @@ import Testing
   let args = ["ScanSim", "--summary", "outdoor", "1", "1", folder.path, "2"]
   func record(_ battery: Int, score: Double, contact: Bool = false, home: Double = 0) -> Result {
     Result(
+      tracker: "fit 1", planner: "landmarks",
       home: 8, seed: 1, fault: "none", contact: contact, minimumClearance: 0.8,
       coverage: score, reachableM2: 7260, landed: true, duration: 300, landingError: home,
       coarse: score, close: 0, planM2: 7260, facesAtFiveMetres: 0,
@@ -27,6 +28,11 @@ import Testing
   let first = record(1, score: 0.30)
   let last = record(2, score: 0.90)
   #expect(try audit([first, last]))
+  for source in ["fit 2", "stand-in", "provisional 1", ""] {
+    var bad = first
+    bad.tracker = source
+    #expect(try !audit([bad, last]))
+  }
   #expect(try !audit([first]))
   #expect(try !audit([first, first, last]))
   #expect(try !audit([record(1, score: 0.29999), last]))
