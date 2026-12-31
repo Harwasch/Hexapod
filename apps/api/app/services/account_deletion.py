@@ -427,6 +427,8 @@ def impact(db: Session, person: Person) -> dict[str, object] | None:
     ]
     for model, label in ((Scene, "places"), (Capture, "uploads"), (Site, "sites")):
         count = db.scalar(select(func.count()).where(model.owner_id == org.id))
+        if count == 1:
+            label = label.removesuffix("s")
         items.append(f"{count} personal {label}")
     return {"items": items, "eraseAt": utcnow() + place_retention.RETENTION}
 

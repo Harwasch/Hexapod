@@ -196,3 +196,86 @@ def test_recheck_before_erasure(
         )
     db.rollback()
     assert storage.head_object(key) and db.get(Capture, outside.id)
+
+
+def test_source_visibility(
+    rights: TestClient, db: Session, storage: S3Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Even if a queued export already listed the place, recheck just before each read."""
+    from pathlib import Path
+
+    from app.services import scene_history
+
+    org = home(rights, login(rights, "artist"))
+    other = home(rights, login(rights, "other"))
+    place, scan, capture, job = source(db, org)
+    assert scan.sensor_id
+    view = picture(db, storage, place, scan.sensor_id, b"visible ")
+    db.add(camera(job, capture, scan, 1))
+    db.commit()
+    names: list[str] = []
+
+    def collect(key: UUID, path: Path) -> None:
+        with ZipFile(path) as archive:
+            names.extend(n for n in archive.namelist() if n != "manifest.json")
+
+    def read(owner: UUID) -> list[str]:
+        names.clear()
+        with data_export.Parts(4096, {}, collect) as writer:
+            data_export.drawings(db, storage, writer, owner, place.id)
+            data_export.cameras(db, writer, owner, capture.id)
+        return names
+
+    assert len(read(org)) == 4
+    assert not read(other)
+    place.deleted_at = utcnow()
+    db.flush()
+    assert not read(org)
+    place.deleted_at = None
+    scan.result = "unregistered"
+    db.flush()
+    assert not read(org)
+    scan.result = "new"
+    scan.deleted_at = utcnow()
+    db.flush()
+    with monkeypatch.context() as patch:
+        patch.setattr(scene_history, "hidden_publishers", lambda *args, **kw: set())
+        assert not read(org)
+    scan.deleted_at = None
+    view.source_sensor_ids = []
+    db.flush()
+    assert all("/draw/" not in path for path in read(org))
+    view.source_sensor_ids = [scan.sensor_id]
+    view.status = "failed"
+    db.flush()
+    assert not any(name.endswith(("picture", "real-photo")) for name in read(org))
+    view.status = "done"
+    view.real_photo_offset_ms = None
+    db.flush()
+    assert not any(name.endswith("real-photo") for name in read(org))
+
+
+def test_unlinked_pose_erasure(
+    rights: TestClient, settings: Settings, db: Session, storage: S3Storage
+) -> None:
+    from app.services import full_delete
+
+    h = login(rights, "artist")
+    org = home(rights, h)
+    other = home(rights, login(rights, "different"))
+    _, scan, capture, _ = source(db, other)
+    local = Capture(owner_id=org, slug=uuid4().hex, name="Unlinked", kind=capture.kind)
+    db.add(local)
+    db.flush()
+    job = Job(capture_id=local.id, recipe="example", recipe_version="1")
+    db.add(job)
+    db.flush()
+    db.add(camera(job, capture, scan, 5))
+    db.commit()
+    assert rights.post(P, headers=h, json={"type": "delete"}).is_success
+    with pytest.raises(ConflictError):
+        full_delete.finish_accounts(
+            db, utcnow() + timedelta(days=8), stores=[storage], settings=settings, eraser=Fake()
+        )
+    db.rollback()
+    assert db.scalar(select(PhotoPose)) and db.get(Capture, capture.id)

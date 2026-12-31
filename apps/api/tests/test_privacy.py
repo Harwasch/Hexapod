@@ -643,6 +643,9 @@ def test_switched_off(rights: TestClient, settings: Settings, db: Session) -> No
         V + f"/places/{place.id}/support", headers=h, json={"reason": "Help", "hours": 48}
     ).is_success
     assert rights.delete(V + "/me", headers=h).status_code == 202
+    from app.models.privacy import AccountErasure
+
+    assert not db.get(AccountErasure, org)
 
 
 def test_guest_refresh(rights: TestClient, settings: Settings, db: Session) -> None:

@@ -262,3 +262,35 @@ def test_records_closed_without_operator(
         ).status_code
         == 403
     )
+
+
+def test_upload_listing(storage: S3Storage, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from botocore.exceptions import ClientError
+
+    prefix = f"scan-requests/{uuid4()}/"
+    calls = Mock(return_value={})
+    monkeypatch.setattr(storage._client, "list_multipart_uploads", calls)
+    for invalid in ("", prefix.rstrip("/")):
+        with pytest.raises(ValueError):
+            storage.abort_under(invalid)
+    calls.assert_not_called()
+    calls.return_value = {"IsTruncated": True}
+    assert not storage.abort_under(prefix)
+    abort = Mock()
+    monkeypatch.setattr(storage, "abort_multipart", abort)
+    calls.side_effect = [{"Uploads": [{"Key": "other/object", "UploadId": "part"}]}, {}]
+    assert not storage.abort_under(prefix)
+    abort.assert_not_called()
+    upload = {"Uploads": [{"Key": prefix + "clip", "UploadId": "part"}]}
+    calls.side_effect = [upload, upload, {}]
+    assert not storage.abort_under(prefix)
+    abort.assert_called_once_with(prefix + "clip", "part")
+    calls.side_effect = [upload, {}]
+    abort.side_effect = ClientError({"Error": {"Code": "NoSuchUpload"}}, "AbortMultipartUpload")
+    assert storage.abort_under(prefix)
+    calls.side_effect = [upload, {}]
+    abort.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "AbortMultipartUpload")
+    with pytest.raises(ClientError):
+        storage.abort_under(prefix)

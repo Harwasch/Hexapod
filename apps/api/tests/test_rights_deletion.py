@@ -331,6 +331,13 @@ def test_last_owner(rights: TestClient, db: Session) -> None:
     db.add(Membership(person_id=two, account_id=team_id, role="owner"))
     db.commit()
     assert rights.post(P, headers=other, json={"type": "delete"}).status_code == 204
+    db.expire_all()
+    pending = db.get_one(Membership, (team_id, two))
+    assert pending.role == "viewer"
+    # Older writers can leave the role in place through the recovery window.
+    pending.role = "owner"
+    db.commit()
+    assert "deletion" not in rights.get(P, headers=primary).json()
     assert rights.post(P, headers=primary, json={"type": "delete"}).status_code == 409
     assert rights.delete(V + f"/memberships/{one}", headers=org).status_code == 409
     assert (
@@ -571,7 +578,76 @@ def test_handover_and_erasure(rights: TestClient, db: Session) -> None:
     assert db.get_one(Account, empty).deleted_at
     assert rights.post(P + "/cancel", headers=h, json={}).is_success
     db.expire_all()
+    assert rights.get(V + "/me", headers=h).is_success
+    assert db.get_one(Person, former).deleted_at is None
     assert db.get_one(Membership, (company, successor)).role == "owner"
     assert db.get_one(Membership, (company, former)).role == "viewer"
     assert not db.get(AccountErasure, org)
     assert list(db.scalars(select(Notice.event).order_by(Notice.id))) == ["requested", "cancelled"]
+
+
+def test_exact_deadline(rights: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services import account_deletion
+
+    h = fresh(rights)
+    org = home(rights, h)
+    assert rights.post(P, headers=h, json={"type": "delete"}).is_success
+    ticket = db.get_one(AccountErasure, org)
+    deadline = ticket.requested_at + timedelta(days=7)
+    monkeypatch.setattr(account_deletion, "utcnow", lambda: deadline)
+    assert rights.post(P + "/cancel", headers=h, json={}).status_code == 410
+    assert db.get(AccountErasure, org) is not None
+
+
+@pytest.mark.parametrize("field", ["account", "person", "home"])
+def test_changed_ticket(rights: TestClient, db: Session, field: str) -> None:
+    h = fresh(rights)
+    org = home(rights, h)
+    assert rights.post(P, headers=h, json={"type": "delete"}).is_success
+    ticket = db.get_one(AccountErasure, org)
+    person = db.get_one(Person, ticket.person_id)
+    if field == "home":
+        person.legacy_account_id = None
+    elif field == "account":
+        db.get_one(Account, org).deleted_at = ticket.requested_at + timedelta(seconds=1)
+    else:
+        person.deleted_at = ticket.requested_at + timedelta(seconds=1)
+    db.commit()
+    assert rights.post(P + "/cancel", headers=h, json={}).status_code == 410
+    assert db.get(AccountErasure, org)
+
+
+def test_impact_and_lock(rights: TestClient, db: Session, sessions: sessionmaker[Session]) -> None:
+    from datetime import datetime
+
+    from sqlalchemy.exc import OperationalError
+
+    h = fresh(rights)
+    org = home(rights, h)
+    other = home(rights, fresh(rights, "other"))
+    db.add_all([Scene(name="First", owner_id=org), Scene(name="Other", owner_id=other)])
+    db.commit()
+    before = utcnow()
+    impact = rights.get(P, headers=h).json()["deletion"]
+    assert (
+        before + timedelta(days=7)
+        <= datetime.fromisoformat(impact["eraseAt"])
+        <= utcnow() + timedelta(days=7)
+    )
+    assert {
+        "1 personal place",
+        "0 personal uploads",
+        "0 personal sites",
+        "Team memberships",
+        "Sessions and linked logins",
+    } <= set(impact["items"])
+    assert rights.post(P, headers=h, json={"type": "delete"}).is_success
+    full_delete.lock_erasures(db)
+    with sessions() as rival, pytest.raises(OperationalError) as exc:
+        rival.scalar(
+            select(AccountErasure)
+            .where(AccountErasure.account_id == org)
+            .with_for_update(nowait=True)
+        )
+    assert getattr(exc.value.orig, "sqlstate", None) == "55P03"
+    db.rollback()
