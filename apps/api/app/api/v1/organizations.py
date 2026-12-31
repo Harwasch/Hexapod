@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep
 from app.api.gate import LINK_PREFIX, RANK, lock_member
-from app.api.v1.account import SignedIn, own_place
+from app.api.v1.account import SignedIn, own_place, require_fresh_sign_in
 from app.models.account import (
     FOUNDER_ACCOUNT_ID,
     Account,
@@ -114,12 +114,6 @@ def create_team(
     audit.record(db, org.id, "organization.created", org.id)
     db.commit()
     return describe(org, "owner")
-
-
-def require_fresh_sign_in(caller: SignedIn) -> None:
-    """Use the verified authentication time. Refreshing a token does not refresh sign-in."""
-    if caller.auth_time is None or not -10 <= utcnow().timestamp() - caller.auth_time <= 300:
-        raise ForbiddenError("Sign in again. A recent sign-in must be verified.")
 
 
 @router.post("/organization/transfer", dependencies=[Depends(require_fresh_sign_in)])
@@ -262,24 +256,34 @@ def change(
             )
         )
     ):
-        raise ConflictError("Keep at least one Owner.")
+        if (
+            org.suspended_at
+            and not role
+            and person_id == caller.person_id
+            and org.id != FOUNDER_ACCOUNT_ID
+        ):
+            account_deletion.mark_for_staff(db, org)
+        else:
+            raise ConflictError("Keep at least one Owner.")
     person = db.get_one(Person, person_id, with_for_update=True)
+    if person.deleted_at:
+        raise NotFoundError("member", person_id)
     if role == "owner" and row.role != "owner":
         usage.admit_owner(db, settings, person_id)
     if not role or RANK[role] < RANK[row.role]:
         teams.revoke_issued(db, org.id, person_id)
+    # Disconnect the legacy sign-in mapping too, including during a rollback.
+    if role != "owner" and org.principal_id == person.principal_id:
+        org.principal_id = org.email = None
+        org.kind = "team"
+        audit.record(db, org.id, "organization.converted", org.id)
+        db.flush()
+        teams.new_home(db, person)
     if role:
         row.role = role
         audit.record(db, org.id, "membership.role", person_id, role=role)
     else:
         db.delete(row)
-        # Disconnect the legacy sign-in mapping too, including during a rollback.
-        if org.principal_id == person.principal_id:
-            org.principal_id = org.email = None
-            org.kind = "team"
-            audit.record(db, org.id, "organization.converted", org.id)
-            db.flush()
-            teams.new_home(db, person)
         if org.id == FOUNDER_ACCOUNT_ID:
             person.founder_granted = False
             if person.legacy_account_id is None:
@@ -349,18 +353,7 @@ def send(request: Request, db: Session, row: OrganizationInvite) -> schema.Organ
     with db.no_autoflush:
         usage.reserve_delivery(db, settings, row.account_id, actor, place_keys.digest(row.email))
     row.invited_by = actor
-    sender: invite_mail.Sender | None = getattr(request.app.state, "invite_sender", None)
-    if sender is None and settings.invite_smtp_host and settings.invite_from:
-        sender = invite_mail.SMTP(
-            settings.invite_smtp_host,
-            settings.invite_smtp_port,
-            settings.invite_from,
-            settings.public_web_base,
-        )
-    if sender is None:
-        if request.app.state.settings.is_production:
-            raise ConflictError("Invite delivery unavailable.")
-        sender = invite_mail.ConsoleSender()
+    sender = invite_mail.delivery(request)
     secret = secrets.token_urlsafe(32)
     row.token_hash = place_keys.digest(secret)
     row.expires_at = utcnow() + timedelta(days=7)

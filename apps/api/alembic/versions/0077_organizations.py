@@ -16,6 +16,7 @@ def upgrade() -> None:
           ADD settings jsonb NOT NULL DEFAULT '{}',
           ADD suspended_at timestamptz,
           ADD suspension_reason text,
+          ADD owner_required boolean NOT NULL DEFAULT false,
           ADD plan varchar(64) NOT NULL DEFAULT 'default'
     """)
     op.execute("""
@@ -165,5 +166,13 @@ def downgrade() -> None:
         "people",
     ):
         op.drop_table(table)
-    for column in ("name", "kind", "settings", "suspended_at", "suspension_reason", "plan"):
+    for column in (
+        "name",
+        "kind",
+        "settings",
+        "suspended_at",
+        "suspension_reason",
+        "owner_required",
+        "plan",
+    ):
         op.drop_column("accounts", column)
