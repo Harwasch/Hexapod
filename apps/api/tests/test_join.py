@@ -118,3 +118,34 @@ def test_activity_labels(api: TestClient, db: Session) -> None:
         if row["action"] == "invite.sent"
     )
     assert "recipient@example.com" not in str(rows) and "invited@example.com" not in str(rows)
+
+
+def test_activity_rechecks_role(api: TestClient, db: Session) -> None:
+    from app.api.gate import Caller
+    from app.api.v1.organizations import activity_rows, events
+    from app.models.account import AuditEvent
+    from app.services.errors import NotFoundError
+    from tests.test_organizations import V
+
+    h = login(api, "reader")
+    who = profile(api, h)
+    home, person = UUID(who["homeOrganizationId"]), UUID(who["id"])
+    db.add(
+        AuditEvent(
+            account_id=home,
+            actor_id=person,
+            actor_kind="person",
+            action="person.updated",
+            target_id=person,
+        )
+    )
+    db.get_one(Account, home).suspended_at = utcnow()
+    db.commit()
+    assert "reader@example.com" in api.get(V + "/activity?labels=true", headers=h).text
+    assert "reader@example.com" in api.get(V + "/activity.csv?labels=true", headers=h).text
+    caller = Caller("customer", home, person_id=person, role="owner")
+    stmt = events(caller, None, None, None, None, None)
+    db.get_one(Membership, (home, person)).role = "viewer"
+    db.commit()
+    with pytest.raises(NotFoundError):
+        list(activity_rows(db, caller, stmt, True))

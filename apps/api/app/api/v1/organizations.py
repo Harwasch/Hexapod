@@ -5,6 +5,7 @@ import io
 import json
 import secrets
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import timedelta
 from uuid import UUID
 
@@ -652,7 +653,7 @@ def activity_rows(
             yield from rows
             continue
         # Resolve only live, visible records. No names or addresses in the audit trail.
-        lock_member(db, caller, for_update=False)
+        lock_member(db, replace(caller, allow_suspended=True), for_update=False)
         ids = {key for r in rows for key in (r.actor_id, r.target_id) if key}
         members = {
             p.id: p.name or p.email
