@@ -332,13 +332,17 @@ public struct FlightGuardCore: Sendable {
     let requested = launching ? SIMD3(0, 1, 0) : direction
     let local = space.speedLimit(at: position, along: requested)
     let cap = local.isFinite && local > 0 ? min(cruise, local) : 0
-    let limit = launching ? rise : speed > 0 ? stop(cap) : 0.001
+    // Simulated translation cannot exceed the wish. Prove that stop first
+    // instead of paying for a faster hypothetical command. Keep the local
+    // cap for confidence scaling, and both independent momentum proofs.
+    let probe = profile.simulated && seeking == nil && !coarse ? min(speed, cap) : cap
+    let limit = launching ? rise : speed > 0 ? stop(probe) : 0.001
 
     // Grow the proof with the candidate speed, not the cruise speed. A narrow
     // corridor can still allow slow travel if every side of the smaller sweep fits.
     func proofRadius(_ distance: Double) -> Double {
       if launching { return uncertainty(0) }
-      return uncertainty(distance == stop(cap) ? cap : speedForStop(distance))
+      return uncertainty(distance == stop(probe) ? probe : speedForStop(distance))
     }
     func travel(_ unit: SIMD3<Double>, _ limit: Double) -> Double {
       guard limit.isFinite, limit > 0, envelope.valid else { return 0 }
@@ -365,7 +369,7 @@ public struct FlightGuardCore: Sendable {
       }
       if fits(limit) { return limit }
       // Only translation may be shortened. Never truncate a launch, braking path or diversion.
-      guard !launching, speed > 0, unit == direction, limit == stop(cap) else { return 0 }
+      guard !launching, speed > 0, unit == direction, limit == stop(probe) else { return 0 }
       var lo = 0.0, hi = limit
       for _ in 0..<14 {
         let mid = (lo + hi) / 2

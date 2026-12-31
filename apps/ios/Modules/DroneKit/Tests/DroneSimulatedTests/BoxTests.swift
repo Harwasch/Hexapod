@@ -418,3 +418,68 @@ private func contact(k: Double, delay: Double, authority: Double, corner: Bool,
     }
   }
 }
+
+@Test func boxProbePricesTheRequestedStop() throws {
+  for speed in speeds.dropFirst() {
+    var f = try Flight()
+    f.settle()
+    f.cruise(speed)
+    f.room.speed = 1.5
+    let result = f.tick()
+    let proof = try #require(f.room.queries.first)
+    #expect(abs(proof.half.x - expectedHalf(speed)) < 1e-12)
+    #expect(abs(proof.length - speed * (0.423 + speed / 2.4)) < 1e-12)
+    #expect(abs(result.sticks.forward * 3 - speed) < 1e-12)
+    // The larger of the two speed readings still dominates the radius,
+    // and its own ray must fit even when it exceeds the request.
+    f.measured.z = -0.6
+    f.room.walls.z = 1.4
+    #expect(f.tick().reason == .blocked)
+    #expect(try #require(f.room.queries.first).half.x >= 1.05)
+  }
+}
+
+@Test func boxProbeStillShortensTranslation() throws {
+  var f = try Flight()
+  f.settle()
+  f.room.speed = 1.5
+  f.wish = FlightWish(phase: .explore, velocity: [0, 0, -0.6])
+  f.room.walls.z = 1
+  let d = f.tick()
+  let issued = d.sticks.forward * 3
+  #expect(issued > 0 && issued < 0.6)
+  let length = issued * (0.423 + issued / 2.4)
+  #expect(f.room.queries.contains { $0.length >= length && $0.half.z + $0.length < 1 })
+}
+
+@Test func boxRealProbeUsesUnchangedCap() throws {
+  var profile = SimulatedWorld.profile
+  profile.simulated = false
+  profile.proven = FlightGuardCore.requiredProof
+  var f = try Flight(profile: profile)
+  f.settle()
+  f.cruise(0.1)
+  f.room.speed = 0.5
+  f.tick()
+  let proof = try #require(f.room.queries.first)
+  #expect(abs(proof.length - 0.5 * (0.423 + 0.5 / 2.4)) < 1e-12)
+}
+
+// F, home 1 at 3.45 s, replayed level. The recorded attitude is unavailable.
+// Residual climb still enters the braking horizon on a vertical hover probe.
+@Test func boxPadWind() throws {
+  var f = try Flight()
+  f.age = 0.139
+  f.capture = 0.11885958820650071
+  f.rateError = 3 * 0.0837686888658856
+  f.measured = [0.001109043796344107, 0.52471367309653, 0.0009506210378593099]
+  f.radio = [0.000002903820048888286, 0.2999941424734572, 0.0018746928236064988]
+  f.tick()
+  let h = try #require(f.room.queries.first).half.x
+  let c = hypot(0.000002903820048888286, 0.0018746928236064988)
+  let time = 0.35 + 2 * f.age + sqrt((f.measured * f.measured).sum()) / 1.2
+  let other = hypot(0.14, 0.14) + 0.08 + f.capture + c * (0.35 + f.age + c / 2.4)
+  let wind = h - other - f.rateError * time
+  #expect(abs(wind - 0.45 * time) < 1e-12)
+  print("Pad wind", wind, "level half-width", h)
+}

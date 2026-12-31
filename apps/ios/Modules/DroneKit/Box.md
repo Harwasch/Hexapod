@@ -135,3 +135,96 @@ change to either tracker or multiplier.
 | 0.1 |  153.13 | 131.00 | 136.79 | 148.38 | 142.59 | 159.98 | 194.75 |
 | 0.3 |  180.64 | 152.15 | 159.61 | 174.54 | 167.07 | 189.46 | 234.22 |
 | 0.6 |  224.33 | 186.30 | 196.26 | 216.18 | 206.22 | 236.10 | 295.86 |
+
+## Before and after
+
+The one guard change prices the requested simulated camera translation
+first, limited by the local cap. The former first probe used the entire
+cap even for a smaller wish. On rejection it tried up to 14 shorter
+translations. Both versions enforce the stopping proof, both measured
+momentum rays, confidence and the speed cap. A request to go slowly
+cannot reduce the radius for existing momentum. Launch, diversion, GPS
+transit, hardware and the bench keys keep their original rules.
+
+Full horizontal widths in cm at a 1.5 m/s local cap, with the matched
+inputs above. The last column includes the independent measured ray and
+rounds up to the first passing whole centimetre. A wall touching the
+box fails.
+
+| m/s   | First query before | First query after | Required for this speed before and after |
+| ----- | -----------------: | ----------------: | ---------------------------------------: |
+| Hover |             140.72 |            140.72 |                                      142 |
+| 0.1   |             372.61 |            153.13 |                                      154 |
+| 0.3   |             372.61 |            180.64 |                                      182 |
+| 0.6   |             372.61 |            224.33 |                                      226 |
+
+At a 0.5 m/s local cap the former first width for 0.1 or 0.3 was
+209.44 cm. This saves failed probes. It does **not** make the physical
+minimum smaller. At hover and while turning, the measured drift still
+has its own stop ray. Its endpoint adds c(R + m/(2b)) and its heading
+spread uses D(m).
+
+In a fully mapped empty room at flight height with 2.50 m of vertical
+space, the matched hover and in-place turn fit a 1.42 m square. A
+centred **one-metre traverse** at 0.1 m/s with full stopping distance
+at the far end and a 90° turn needs a 2.63 m square in the scripted
+test. A 2.62 m square fails full speed. The traverse length is a test
+choice. There is no unique minimum room without a travel distance.
+
+For the prescribed door trace use the metre audit's door medians
+a = 74 ms, P = 16.04 cm and u = 24.17 cm/s. With a square centred
+approach, no transverse speed and ample lintel clearance, the first
+passing widths are **170, 198 and 242 cm** at 0.1, 0.3 and 0.6 m/s.
+No 80 or 146 cm door. This is a guard geometry threshold, without
+map erosion or a flight through a door. **No finite door** guarantees
+survival of an unlimited draught after loss of hold.
+
+## Reach and attacks
+
+For each speed and seeds 1–10,000 across eight homes, take off with
+`SimulatedDrone`, establish forward motion for 750 ms, measure from
+the last observation, let the final command arrive 173 ms later and
+allow the sender to expire. Sample truth at 50 ms intervals for two
+seconds following that delivery. Check the actual level hull against
+all six faces of the swept prism, preserving 8 cm. The simulator checks
+physical contacts internally on each integration segment. The reach
+is the largest sampled Euclidean centre displacement, including axial
+travel. These trials isolate plant response with a fixed proof at each
+speed. They do not run image tracking.
+
+| m/s   | Worst reach cm | Seed | Least surface gap to proof edge cm |
+| ----- | -------------: | ---: | ---------------------------------: |
+| Hover |           1.85 | 7614 |                              48.90 |
+| 0.1   |           7.01 | 1471 |                              54.21 |
+| 0.3   |          19.68 | 1471 |                              65.71 |
+| 0.6   |          38.74 | 1471 |                              82.98 |
+
+Zero contacts in 40,000 ordinary trials. The joined `.gust` fault
+adds a controller target for 650 ms. In 84 separate trials with a
+150 ms picture age and gust edges every 50 ms from capture to +1 s
+the peak lateral reach was 21.33 cm at the earliest edge, with zero
+contacts. That pulse does not model the sustained flow.
+
+The initial reaction-only test failed with 11 contacts in 12 cases.
+It used the 350 ms quadratic term, 5 cm/s × 500 ms for velocity
+uncertainty and A = 1.5, 0.6 or 0 m/s². The regression also exercises
+A = 1.2. It places the walls 0.1 mm beyond the actual joined hover proof
+with 150 ms age, P = 3 cm and u = 5 cm/s. Wind accounts for 29.32 cm
+in that **different** hover. A passing regression requires reproducing
+the unsafe counterexamples and retaining at least the original allowance.
+
+| k per second |          A m/s² | Wall contact s | Diagonal corner contact s |
+| ------------ | --------------: | -------------: | ------------------------: |
+| 1            | 1.5, 1.2 or 0.6 |          clear |                     clear |
+| 1            |               0 |          1.615 |                     2.050 |
+| 3            |             1.5 |          clear |                     clear |
+| 3            |             1.2 |          1.585 |                     4.685 |
+| 3            |             0.6 |          1.275 |                     1.895 |
+| 3            |               0 |          1.190 |                     1.570 |
+
+Run from the DroneKit directory on the shared machine. Without
+`BOX_FULL=1` the ordinary reach smoke test uses eight seeds per speed.
+
+```sh
+HEAVY_CPUS=4 ~/.cache/drone-scan/bin/compile env BOX_FULL=1 swift test -c release -j 4 -Xswiftc -num-threads -Xswiftc 4 --disable-sandbox --no-parallel --filter box
+```
