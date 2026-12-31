@@ -264,6 +264,16 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotIn("secrets.ASC_", json.dumps(self.workflow["jobs"][job]))
             self.assertNotIn("secrets.APPLE_TEAM_ID", json.dumps(self.workflow["jobs"][job]))
 
+    def test_people_see_the_product_name(self):
+        """The icon's name, which iOS also puts first in every permission question."""
+        app = yaml.safe_load((IOS / "project.yml").read_text())["targets"]["Hex"]
+        info = app["info"]["properties"]
+        self.assertEqual(info["CFBundleDisplayName"], "Teloverse")
+        reasons = {k: v for k, v in info.items() if k.endswith("UsageDescription")}
+        self.assertEqual(len(reasons), 5)
+        for key, text in reasons.items():
+            self.assertNotIn("Hex", text, key)
+
     def test_app_target_is_iphone_only_with_an_icon(self):
         # Run 44597285483: App Store validation wanted iPad icons and orientations because the
         # target-level device family came from XcodeGen's preset, and no app icon existed.
