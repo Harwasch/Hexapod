@@ -801,11 +801,29 @@ def _exit_or_payment(operation: tuple[str, str]) -> bool:
         ("POST", V1 + "/billing/open"),
         ("DELETE", V1 + "/me"),
         ("DELETE", V1 + "/organization"),
+        ("DELETE", V1 + "/memberships/{person_id}"),
+        ("DELETE", V1 + "/invites/{invite_id}"),
+        ("DELETE", _PLACE + "/shares/{share_id}"),
+        ("DELETE", _PLACE + "/keys/{key_id}"),
+        ("DELETE", _PLACE + "/support/{grant_id}"),
+        ("POST", V1 + "/invites/accept"),
+        ("POST", V1 + "/organization/cancel-deletion"),
     }
 
 
 def _blocked(operation: tuple[str, str], caller: Caller) -> bool:
     method, path = operation
+    if caller.kind == "service":
+        # Completion handlers independently require the accepted job and its lease.
+        return method != "GET" and operation not in {
+            *(
+                ("POST", _SCENE + "/draw/jobs/{draw_id}/" + action)
+                for action in ("progress", "heartbeat", "finish", "fail")
+            ),
+            ("POST", _RUN + "/state"),
+            ("POST", _RUN + "/charges"),
+            ("PATCH", _RUN + "/charges/{charge_id}"),
+        }
     if method == "GET" or _exit_or_payment(operation):
         return False
     if method == "DELETE" and path in {_PLACE, _SCENE, _SCAN, _PLACE + "/scans/{scan_id}"}:
@@ -1005,6 +1023,16 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
     if caller.kind == "service":
         if not _matches(SERVICE_SCOPES[caller.service or ""], method, path):
             raise ForbiddenError("Outside this service's scope.")
+        if settings.billing != "off" and _blocked(operation, caller):
+            scene = _uuid(request.path_params.get("scene_id", request.path_params.get("place_id")))
+            if scene:
+                target = lazy().scalar(
+                    select(Account)
+                    .join(Scene, Scene.owner_id == Account.id)
+                    .where(Scene.id == scene)
+                )
+                if target and (target.deleted_at or entitlements.read_only(settings, target)):
+                    raise ForbiddenError("Organization is read only.")
         return
     params = dict(request.path_params)
     # _authorize already checked this scene, including direct grants. Keep

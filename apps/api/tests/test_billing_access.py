@@ -381,7 +381,7 @@ def test_inactive_upload_context(db: Session, engine: Engine) -> None:
 def test_ordinary_route_matrix(
     api: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Repeat core's 495-route walk with billing enabled at the gate."""
+    """Repeat core's 497-route walk with billing enabled at the gate."""
     from tests.test_organizations import test_every_operation_by_role_and_place
 
     enable(api)

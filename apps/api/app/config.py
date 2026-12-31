@@ -257,6 +257,13 @@ class Settings(BaseSettings):
     stripe_secret_key: SecretStr | None = Field(default=None, repr=False)
     stripe_webhook_secret: SecretStr | None = Field(default=None, repr=False)
 
+    @field_validator("stripe_secret_key", "stripe_webhook_secret", mode="before")
+    @classmethod
+    def billing_secret(cls, value: object, info: ValidationInfo) -> object:
+        if info.data.get("billing") == "off" or (isinstance(value, str) and not value.strip()):
+            return None
+        return value
+
     @model_validator(mode="after")
     def validate_billing(self) -> Settings:
         if self.billing != "off" and not self.organizations:
@@ -265,9 +272,7 @@ class Settings(BaseSettings):
             raise ValueError("Live billing requires BILLING_LIVE")
         if self.stripe_secret_key is not None:
             key = self.stripe_secret_key.get_secret_value()
-            if self.billing == "off" or not key.startswith(
-                (f"sk_{self.billing}_", f"rk_{self.billing}_")
-            ):
+            if not key.startswith((f"sk_{self.billing}_", f"rk_{self.billing}_")):
                 raise ValueError("Stripe key does not match billing mode")
             if not self.stripe_webhook_secret or not self.billing_return_url:
                 raise ValueError("Configure webhook verification and a return URL")

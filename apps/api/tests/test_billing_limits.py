@@ -52,6 +52,12 @@ def options(**kwargs: object) -> Settings:
 )
 def test_mixed_modes(mode: str, live: bool, key: str) -> None:
     value = f"sk_{key}_{uuid4().hex}"
+    if mode == "off":
+        assert (
+            Settings.model_validate(dict(billing=mode, stripe_secret_key=value)).stripe_secret_key
+            is None
+        )
+        return
     with pytest.raises(ValidationError) as err:
         Settings.model_validate(
             dict(
@@ -143,7 +149,11 @@ def test_state_deadlines() -> None:
             "test": {"status": status, field: int(now.timestamp()), "plan": "team"}
         }
         assert not rights.read_only(s, org, now - timedelta(seconds=1))
-        assert rights.read_only(s, org, now)
+        assert rights.read_only(s, org, now) == (status == "Past due")
+        assert (
+            rights.status_at(rights.state(s, org), now)
+            == {"Trial": "Trial", "Active": "Cancelled", "Past due": "Read only"}[status]
+        )
         assert not rights.read_only(Settings(_env_file=None), org, now)
     org.suspended_at = now
     assert rights.read_only(s, org, now)
@@ -188,7 +198,7 @@ def test_off_caps_and_guards() -> None:
     org.suspended_at = None
     for status in ("Read only", "Cancelled"):
         org.billing_state = {"test": {"status": status}}
-        assert rights.read_only(options(), org)
+        assert rights.read_only(options(), org) == (status == "Read only")
 
 
 def test_staff_conflicts(db: Session) -> None:

@@ -26,24 +26,25 @@ def save_state(settings: Settings, org: Account, value: dict[str, Any]) -> None:
 
 
 def plan_for(settings: Settings, org: Account) -> str:
-    return str(state(settings, org).get("plan", org.plan))
+    value = state(settings, org)
+    if status_at(value, utcnow()) == "Cancelled":
+        return "default"
+    return str(value.get("plan", org.plan))
 
 
 def status_at(value: dict[str, Any], now: datetime) -> str:
     status = str(value.get("status", "Active"))
     if value.get("cancel_at") and now.timestamp() >= value["cancel_at"]:
         return "Cancelled"
-    deadline = {"Trial": "trial_end", "Past due": "grace_end"}.get(status)
-    if deadline and now.timestamp() >= (value.get(deadline) or 0):
+    if status == "Trial" and now.timestamp() >= (value.get("trial_end") or 0) + 3 * 3600:
+        return "Cancelled"
+    if status == "Past due" and now.timestamp() >= (value.get("grace_end") or 0):
         return "Read only"
     return status
 
 
 def read_only(settings: Settings, org: Account, now: datetime | None = None) -> bool:
-    return bool(org.suspended_at) or status_at(state(settings, org), now or utcnow()) in (
-        "Read only",
-        "Cancelled",
-    )
+    return bool(org.suspended_at) or status_at(state(settings, org), now or utcnow()) == "Read only"
 
 
 def purchase_order(

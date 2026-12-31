@@ -26,7 +26,7 @@ from app.models.base import utcnow
 from app.models.enums import UploadStatus
 from app.models.scan_request import ScanRequest
 from app.models.scene import Scene, SceneScan
-from app.services.entitlements import daily_signups, limits, plan_for, read_only
+from app.services.entitlements import daily_signups, limits, plan_for, read_only, state, status_at
 from app.services.errors import ForbiddenError, InvalidInputError
 from app.services.ratelimit import RateLimited
 
@@ -75,6 +75,8 @@ def spend(
         plan = plan_for(settings, account)
         if settings.billing != "off" and read_only(settings, account):
             raise ForbiddenError("Organization is read only.")
+        if status_at(state(settings, account), utcnow()) == "Cancelled":
+            check_free_capacity(db, account.id, settings)
         if kind == "build" and person_id:
             db.get_one(Person, person_id, with_for_update=True)
             total = db.scalar(
@@ -84,7 +86,10 @@ def spend(
                     UsageEvent.at > utcnow() - DAY,
                 )
             )
-            if (total or 0) >= limit_of(settings, kind, personal_plan(db, person_id, settings)):
+            personal = limit_of(settings, kind, personal_plan(db, person_id, settings))
+            if settings.billing != "off":
+                personal = max(personal, limit_of(settings, kind, plan))
+            if (total or 0) >= personal:
                 raise RateLimited(86400)
     used = db.scalar(
         select(func.count()).where(
@@ -247,4 +252,21 @@ def admit_storage(
     if size is None:
         raise InvalidInputError("File size required.")
     if stored_bytes(db, owner) + size - (replacing or 0) > cap:
+        raise RateLimited(86400)
+
+
+def check_free_capacity(db: Session, owner: uuid.UUID, settings: Settings) -> None:
+    """Once a paid term ends, preserve existing resources while the owner reduces usage."""
+    cap = limits(settings)
+    if cap.storage_bytes is not None and stored_bytes(db, owner) > cap.storage_bytes:
+        raise RateLimited(86400)
+    if (
+        cap.seats is not None
+        and (db.scalar(select(func.count()).where(Membership.account_id == owner)) or 0) > cap.seats
+    ):
+        raise RateLimited(86400)
+    if (
+        db.scalar(select(func.count()).where(Scene.owner_id == owner, Scene.deleted_at.is_(None)))
+        or 0
+    ) > cap.places:
         raise RateLimited(86400)
