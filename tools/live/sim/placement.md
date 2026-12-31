@@ -162,6 +162,9 @@ with the current lost calibration's intrinsics and pose, quality 0,
 registration `lost` and method `T2/retry`. Use the current version to avoid
 overwriting a concurrent edit. The next available sample bypasses backoff,
 and the worker replaces the request with its normal calibration result.
+The same request hands a hand-placed camera back to the automatic search. It
+needs the current version and is ignored from a service token. The hand
+placement stays in the history.
 There is no new web control. Forced mount and lens changes, new scan
 revisions and measured changes to the stationary view also wake the worker.
 The one-minute diagnostics delivery limit remains independent.

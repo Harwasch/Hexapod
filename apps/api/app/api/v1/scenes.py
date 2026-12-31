@@ -717,7 +717,15 @@ def calibrate(
     data = value.model_dump()
     if row.calibration_version and value.method != "manual":
         prior = db.get(Calibration, (row.id, row.calibration_version))
-        if prior and prior.data.get("method") == "manual":
+        # The owner can hand a camera back to the automatic search. The hand
+        # placement stays in the history. A worker can never ask for this.
+        released = (
+            gate.caller_of(request).kind != "service"
+            and expected_version is not None
+            and value.method == "T2/retry"
+            and value.registration == "lost"
+        )
+        if prior and prior.data.get("method") == "manual" and not released:
             # Manual saves have no solve score. Only a movement observation
             # against this exact version can invalidate the placement.
             if not (
