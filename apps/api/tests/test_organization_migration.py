@@ -145,3 +145,122 @@ def test_upgrade_from_video_release(alembic_config: Config, engine: Engine) -> N
         db.execute(
             text("DELETE FROM people WHERE principal_id=:principal"), {"principal": principal}
         )
+
+
+def test_online_upgrade_can_resume(alembic_config: Config, engine: Engine) -> None:
+    """A committed schema step survives an index error and is safe to retry."""
+    from sqlalchemy import event
+    from sqlalchemy.exc import IntegrityError
+
+    from alembic import command
+
+    observed: list[str] = []
+    principal = uuid4().hex * 2
+    command.downgrade(alembic_config, "0091_photo_poses")
+
+    def interrupt(conn: object, cursor: object, sql: str, *args: object) -> None:
+        observed.append(sql)
+        if "CREATE INDEX CONCURRENTLY" in sql and "usage_person" in sql:
+            raise RuntimeError("Index interrupted")
+
+    try:
+        with engine.begin() as db:
+            db.execute(
+                text(
+                    "INSERT INTO accounts(id,principal_id,created_at) VALUES(gen_random_uuid(),:pid,now())"
+                ),
+                {"pid": principal},
+            )
+        event.listen(Engine, "before_cursor_execute", interrupt)
+        try:
+            with pytest.raises(RuntimeError, match="Index interrupted"):
+                command.upgrade(alembic_config, "head")
+        finally:
+            event.remove(Engine, "before_cursor_execute", interrupt)
+        assert any("NOT VALID" in sql and "usage_events" in sql for sql in observed)
+        with engine.begin() as db:
+            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0091_photo_poses"
+            assert (
+                db.scalar(
+                    text("SELECT count(*) FROM people WHERE principal_id=:pid"), {"pid": principal}
+                )
+                == 1
+            )
+            db.execute(
+                text(
+                    "INSERT INTO accounts(id,principal_id,created_at) VALUES(gen_random_uuid(),:pid,now())"
+                ),
+                {"pid": principal[::-1]},
+            )
+            db.execute(
+                text("""INSERT INTO usage_events(owner_id,kind,at)
+                         SELECT id,'scan',now() FROM accounts
+                         WHERE principal_id IN (:a,:b)"""),
+                {"a": principal, "b": principal[::-1]},
+            )
+        # PostgreSQL leaves an invalid index behind after a failed concurrent build.
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as autocommit:
+            with pytest.raises(IntegrityError):
+                autocommit.execute(
+                    text("CREATE UNIQUE INDEX CONCURRENTLY usage_person ON usage_events ((1))")
+                )
+            assert autocommit.scalar(
+                text(
+                    "SELECT NOT indisvalid FROM pg_index WHERE indexrelid='usage_person'::regclass"
+                )
+            )
+    finally:
+        command.upgrade(alembic_config, "head")
+    with engine.begin() as db:
+        assert (
+            db.scalar(
+                text(
+                    "SELECT count(*) FROM people p JOIN memberships m ON m.person_id=p.id "
+                    "WHERE principal_id IN (:a,:b) AND role='owner'"
+                ),
+                {"a": principal, "b": principal[::-1]},
+            )
+            == 2
+        )
+        assert db.scalar(
+            text("SELECT indisvalid FROM pg_index WHERE indexrelid='usage_person'::regclass")
+        )
+        db.execute(
+            text("""DELETE FROM usage_events WHERE owner_id IN
+                    (SELECT id FROM accounts WHERE principal_id IN (:a,:b))"""),
+            {"a": principal, "b": principal[::-1]},
+        )
+        db.execute(
+            text("DELETE FROM people WHERE principal_id IN (:a,:b)"),
+            {"a": principal, "b": principal[::-1]},
+        )
+        db.execute(
+            text("DELETE FROM accounts WHERE principal_id IN (:a,:b)"),
+            {"a": principal, "b": principal[::-1]},
+        )
+
+
+def test_backup_pauses_before_changes(alembic_config: Config, engine: Engine) -> None:
+    from alembic.util import CommandError
+
+    from alembic import command
+
+    command.downgrade(alembic_config, "0091_photo_poses")
+    try:
+        with engine.connect() as reader:
+            reader.execute(text("SET LOCAL idle_in_transaction_session_timeout='8s'"))
+            reader.execute(text("SELECT id FROM captures LIMIT 1"))
+            with pytest.raises(CommandError, match=r"Account upgrade paused.*backup"):
+                command.upgrade(alembic_config, "head")
+            assert (
+                reader.scalar(text("SELECT version_num FROM alembic_version")) == "0091_photo_poses"
+            )
+            assert reader.scalar(text("SELECT to_regclass('public.people')")) is None
+            assert not reader.scalar(
+                text(
+                    "SELECT EXISTS (SELECT FROM information_schema.columns "
+                    "WHERE table_name='accounts' AND column_name='kind')"
+                )
+            )
+    finally:
+        command.upgrade(alembic_config, "head")

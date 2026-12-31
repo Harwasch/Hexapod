@@ -276,3 +276,9 @@ and checks the original tests before changing one rule at a time.
 
 [Source tests](legal/sources.test.mjs) check the mapping of every paragraph,
 sentence counts and the presence of the referenced files and symbols.
+
+Stop before changing the release schema if a reader holds the required tables. J23 uses `test_organization_migration::test_backup_pauses_before_changes`.
+
+Build indexes on existing tables concurrently. J24 uses `test_organization_migration::test_online_upgrade_can_resume`.
+
+Repair an incomplete concurrent build when retrying the upgrade. J25 uses `test_organization_migration::test_online_upgrade_can_resume`.

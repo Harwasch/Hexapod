@@ -1,6 +1,7 @@
 """Keep choices, pending erasures and private download jobs separate from legacy writers."""
 
 from alembic import op
+from app import account_migration as online
 
 revision = "0079_data_rights"
 down_revision = "0078_signin"
@@ -9,6 +10,16 @@ depends_on = None
 
 
 def upgrade() -> None:
+    online.boundary()
+    online.step(
+        _schema,
+        "scenes, agent_runs IN SHARE ROW EXCLUSIVE",
+        "captures, accounts IN ACCESS EXCLUSIVE",
+        "people IN SHARE ROW EXCLUSIVE",
+    )
+
+
+def _schema() -> None:
     op.execute("ALTER TABLE accounts ADD COLUMN sweep_requested boolean NOT NULL DEFAULT false")
     op.execute("ALTER TABLE captures ADD COLUMN recording_expired_at timestamptz")
     op.execute("""
