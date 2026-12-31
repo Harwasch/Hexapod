@@ -27,6 +27,7 @@ private struct PassageBudget {
   var roomAir = 0.45
 
   // Independent of the guard helpers. All values are SI, per side.
+  var windTime: Double { elapsed + 0.085 }
   var elapsed: Double { age + 0.10 + 0.25 + speed / 0.9 }
   var stop: Double { speed * (age + 0.10 + 0.25) + speed * speed / 1.8 }
   var body: Double {
@@ -36,7 +37,7 @@ private struct PassageBudget {
   }
   var spread: Double { stop * sin(0.15 + 0.1 * (age + 0.35)) }
   var half: Double {
-    body + spread + 0.08 + max(capture, 0.03) + (roomAir + 0.12 + rateError) * elapsed
+    body + spread + 0.08 + max(capture, 0.03) + (roomAir + 0.12) * windTime + rateError * elapsed
   }
 
   func moving(halfWidth: Double) -> Bool {
@@ -62,7 +63,7 @@ private struct PassageBudget {
 
   // Solve the behavioural threshold without using any model formula.
   func measuredHalf() -> Double {
-    var lo = 0.0, hi = 1.1
+    var lo = 0.0, hi = 1.3
     for _ in 0..<36 {
       let mid = (lo + hi) / 2
       if moving(halfWidth: mid) { hi = mid } else { lo = mid }
@@ -74,7 +75,7 @@ private struct PassageBudget {
 @Test func bufferIsOneFixedStandOff() {
   let p = PassageBudget()
   let residual = p.measuredHalf() - p.body - p.spread - p.capture
-    - (p.roomAir + 0.12 + p.rateError) * p.elapsed
+    - (p.roomAir + 0.12) * p.windTime - p.rateError * p.elapsed
   #expect(abs(residual - 0.08) < 1e-9)
 }
 
@@ -82,7 +83,7 @@ private struct PassageBudget {
   for capture in [0.0, 0.02, 0.03, 0.075, 0.1604] {
     let p = PassageBudget(capture: capture)
     let measured = p.measuredHalf() - p.body - p.spread - 0.08
-      - (p.roomAir + 0.12 + p.rateError) * p.elapsed
+      - (p.roomAir + 0.12) * p.windTime - p.rateError * p.elapsed
     #expect(abs(measured - max(capture, 0.03)) < 1e-9)
   }
 }
@@ -91,15 +92,15 @@ private struct PassageBudget {
   let calm = PassageBudget(roomAir: 0)
   let draft = PassageBudget()
   let difference = draft.measuredHalf() - calm.measuredHalf()
-  #expect(abs(difference - 0.45 * draft.elapsed) < 1e-9)
+  #expect(abs(difference - 0.45 * draft.windTime) < 1e-9)
 }
 
 @Test func surfaceWashRemainsSeparateEvenWithoutRoomAir() {
   for wind in [0.0, 0.45] {
     let p = PassageBudget(roomAir: wind)
     let measured = p.measuredHalf() - p.body - p.spread - 0.08 - p.capture
-      - (wind + p.rateError) * p.elapsed
-    #expect(abs(measured - 0.12 * p.elapsed) < 1e-9)
+      - wind * p.windTime - p.rateError * p.elapsed
+    #expect(abs(measured - 0.12 * p.windTime) < 1e-9)
   }
 }
 
@@ -112,7 +113,7 @@ private struct PassageBudget {
   // the sender does not establish that the aircraft has received neutral.
   for age in [0.0, 0.074, 0.091] {
     let p = PassageBudget(age: age)
-    let total = (p.measuredHalf() - p.body - p.spread - 0.08 - p.capture)
+    let total = (p.measuredHalf() - p.body - p.spread - 0.08 - p.capture - (p.roomAir + 0.12) * 0.085)
       / (p.roomAir + 0.12 + p.rateError)
     #expect(abs(total - age - p.speed / 0.9 - 0.25 - 0.10) < 1e-9)
   }

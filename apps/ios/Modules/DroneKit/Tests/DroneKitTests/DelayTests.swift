@@ -11,7 +11,7 @@ import Testing
       let speed = 0.24, brake = 1.2
       // Arrival -> decision -> delivery -> neutral -> zero speed.
       let elapsed = age + 0.10 + 0.25 + speed / brake
-      let radius = 0.075 + (wind + 3 * sigma) * elapsed
+      let radius = 0.075 + wind * 0.085 + (wind + 3 * sigma) * elapsed
       let actual = pose.sweepBound(age: age, speed: speed, braking: brake, wind: wind)
       #expect(abs(actual - radius) < 1e-12)
       let v = pose.motionLimit(age: age, clearance: radius, travel: 10, braking: brake, cap: 1, wind: wind)

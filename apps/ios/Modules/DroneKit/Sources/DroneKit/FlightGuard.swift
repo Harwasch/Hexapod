@@ -411,7 +411,7 @@ public struct FlightGuardCore: Sendable {
       // the total speed, so the brake is spent once across all axes.
       // Use capture at age zero as the rate error already spans the age.
       let radius = Draught.reserve(drift: max(momentum, cap), error: 3 * max(0.01, proofPose.velocityError) + maxWash,
-        reaction: age + Draught.reaction, brake: min(0.9, brake))
+        reaction: PoseEstimate.captureLag + age + Draught.reaction, brake: min(0.9, brake))
       let fixed = sweptBody + SIMD3(0, discrepancy, 0)
         + SIMD3(repeating: 0.08 + proofPose.positionBound(age: 0))
       guard radius.isFinite, (sweep - fixed).min() > radius else {
