@@ -18,7 +18,10 @@ struct DoorTransit {
   var straight: Bool { stage == .crossing || stage == .retreat }
   var heading: Double { atan2(door.forward.x, -door.forward.z) }
 
-  init(_ door: Passage, at now: Double) {
+  private let overlap: TrackerOverlap?
+  private var sample = 0
+  init(_ door: Passage, at now: Double, overlap: TrackerOverlap? = nil) {
+    self.overlap = overlap
     self.door = door
     deadline = now + 16
   }
@@ -95,7 +98,7 @@ struct DoorTransit {
 
   mutating func request(
     map: Volume, pose: PoseEstimate, telemetry t: Telemetry,
-    profile: DroneProfile, now: Double, measured: Bool
+    profile: DroneProfile, now: Double, measured: Bool, field: LandmarkField? = nil
   ) -> FlightWish {
     let hold = FlightWish(phase: .hover)
     guard now.isFinite, now >= last, pose.usableLock, pose.source == .camera,
@@ -113,6 +116,28 @@ struct DoorTransit {
     let offset = p - near
     let lateral = offset - door.forward * (offset * door.forward).sum()
     if stage == .approach {
+      // Translate before measuring the draught. The deadline is still
+      // the original approach deadline and cannot be extended by motion.
+      if let overlap, sample < 3, sample > 0 || (offset.length <= 0.04 && abs(angle) <= 0.04) {
+        guard let camera = pose.camera, camera.sane, abs(angle) <= 0.06,
+          let field, let brake = profile.fullStick?.braking
+        else { refuse(at: now); return hold }
+        let side = Point(-door.forward.z, 0, door.forward.x)
+        let view = TrackedView(camera)
+        let age = now - min(t.receivedAt, pose.time)
+        let radius = pose.sweepBound(age: age, speed: 0.12, braking: brake, wind: profile.wind)
+        let box = Point(repeating: profile.halfExtents.length + 0.08 + radius)
+        while sample < 3 {
+          let target = near + side * [0.12, -0.12, 0][sample]
+          let d = target - p
+          if d.length < 0.025 { sample += 1; continue }
+          let next = TrackedView(position: camera.position + d, yaw: view.yaw, pitch: view.pitch)
+          guard box.sane, map.clear(p, target, box), map.clear(target, near, box),
+            overlap.keeps(view, next, field: field, lens: profile.lens, fromRoom: door)
+          else { refuse(at: now); return hold }
+          return .init(phase: .explore, velocity: d * min(1, 0.12 / d.length))
+        }
+      }
       if offset.length > 0.04 {
         let box = Point(
           repeating: profile.halfExtents.length + 0.08 + pose.positionBound(age: now - pose.time))

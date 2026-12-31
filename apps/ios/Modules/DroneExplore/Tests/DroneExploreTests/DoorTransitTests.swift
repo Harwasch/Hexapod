@@ -98,3 +98,27 @@ private func ask(
   #expect(!DoorTransit.refused(.explorer, requestedMove: true))
   #expect(!DoorTransit.refused(.stale, requestedMove: true))
 }
+
+@Test func optionalDoorSamplingReturnsToAxisBeforeMeasuringAndNeedsKnownRoom() throws {
+  let policy = try #require(TrackerOverlap(minimumShare: 0.6))
+  var run = DoorTransit(door, at: 0, overlap: policy)
+  let start = run.near
+  let map = opening()
+  let field = trackingFixture(at: start)
+  func step(_ x: Double, _ time: Double, _ samples: LandmarkField) -> FlightWish {
+    let body = SimulatedWorld.pose(at: start + Point(x, 0, 0), yaw: 0)
+    let pose = PoseEstimate(time: time, state: .locked, body: body, camera: body, velocity: .zero,
+      error: 0.01, confidence: 0.97)
+    let t = Telemetry(receivedAt: time, flight: .flying, motorsOn: true, velocity: .zero)
+    return run.request(map: map, pose: pose, telemetry: t, profile: SimulatedWorld.profile,
+      now: time, measured: false, field: samples)
+  }
+  #expect(step(0, 0, field).velocity.x > 0)
+  #expect(step(0.12, 1, field).velocity.x < 0)
+  #expect(step(-0.12, 3, field).velocity.x > 0)
+  #expect(step(0, 4, field).phase == .hover)
+  #expect(run.stage == .measuring)
+  run = DoorTransit(door, at: 0, overlap: policy)
+  #expect(step(0, 0, LandmarkField()).velocity == .zero)
+  #expect(run.stage == .refused)
+}
