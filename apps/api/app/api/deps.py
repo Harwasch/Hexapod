@@ -51,6 +51,10 @@ def _outliner() -> Outliner | None:
 
 
 def request_session(request: Request, db: Annotated[Session, Depends(_db)]) -> Session:
+    if request.app.state.settings.tenant_rls:
+        from app.services.tenant_scope import protect
+
+        protect(request, db)
     if request.app.state.settings.organizations:
         from app.services import audit
 
