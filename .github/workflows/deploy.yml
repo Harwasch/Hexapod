@@ -456,6 +456,24 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile --filter @twin/home
       - run: pnpm --filter @twin/home build
+      # The page asks the API itself, from the visitor's browser, so each visitor has their own limit.
+      # Checked before publishing: without it, every request from the page would fail.
+      - name: The API takes scan requests from this page
+        run: |
+          site=https://home.twin-web-f57.pages.dev
+          api=https://twin-api.fly.dev/api/v1/scan-requests
+          curl -sf -o /dev/null -D - -X OPTIONS "$api" -H "Origin: $site" \
+            -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: content-type' |
+            tr -d '\r' | grep -ix "access-control-allow-origin: $site"
+          # Fills in the field only bots see, so the API answers as usual and keeps nothing.
+          curl -sf "$api" -H "Origin: $site" \
+            --json '{"name":"check","email":"check@example.com","notes":"check","website":"check"}' |
+            jq -e '.status == "received"'
+          # A link nobody has: the API must be the one to say so.
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$api/video/status" -H "Origin: $site" \
+            --json '{"token":"nobody-has-this-link-000"}')
+          echo "$code"
+          [ "$code" = 404 ]
       # A phone sends a video of the space straight to the private bucket (/video).
       - name: The bucket answers the home page too
         env:
@@ -510,23 +528,6 @@ jobs:
           got=$(curl -sf https://home.twin-web-f57.pages.dev/deposit)
           echo "$got" # the public key, or null
           echo "$got" | jq -e --arg want "$WANT" '.key == (if $want == "" then null else $want end)'
-      # The page asks the API itself, from the visitor's browser, so each visitor has their own limit.
-      - name: The API takes scan requests from this page
-        run: |
-          site=https://home.twin-web-f57.pages.dev
-          api=https://twin-api.fly.dev/api/v1/scan-requests
-          curl -sf -o /dev/null -D - -X OPTIONS "$api" -H "Origin: $site" \
-            -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: content-type' |
-            tr -d '\r' | grep -ix "access-control-allow-origin: $site"
-          # Fills in the field only bots see, so the API answers as usual and keeps nothing.
-          curl -sf "$api" -H "Origin: $site" \
-            --json '{"name":"check","email":"check@example.com","notes":"check","website":"check"}' |
-            jq -e '.status == "received"'
-          # A link nobody has: the API must be the one to say so.
-          code=$(curl -s -o /dev/null -w '%{http_code}' "$api/video/status" -H "Origin: $site" \
-            --json '{"token":"nobody-has-this-link-000"}')
-          echo "$code"
-          [ "$code" = 404 ]
 
   # Two websites from apps/web (apps/web/src/sites.ts). `web` and `everything` ship the app to the
   # project's own address. `globe` ships the earlier globe app to the Pages branch `globe`
