@@ -85,3 +85,13 @@ var neoProfile: DroneProfile {
     }
   }
 }
+
+@Test func largerSimulatedVehicleKeepsItsOwnYawAndTiltGeometry() {
+  let p = transitionProfile
+  let r = hypot(0.14, 0.14)
+  for tilt in [0.0, 0.3, 0.6] {
+    let h = p.sweptBody(heading: 0, age: 0.1, rate: 0.5, tilt: tilt)
+    #expect(h.x == r + 0.06 * sin(tilt) && h.z == h.x)
+    #expect(h.y == 0.06 + r * sin(tilt))
+  }
+}

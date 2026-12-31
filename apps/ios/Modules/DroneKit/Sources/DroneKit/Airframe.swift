@@ -25,7 +25,14 @@ public extension DroneProfile {
     let radius = hypot(h.x, h.z)
     let corner = hypot(radius, h.y)
     let sphere = SIMD3<Double>(repeating: corner)
-    // No validated roll/pitch or yaw response for hardware or other vehicles.
+    // Other simulated hulls keep their original full-yaw envelope at
+    // measured tilt. They do not share the Neo 2 installation or dynamics.
+    if simulated, h != Self.neo2HalfExtents, tilt.isFinite {
+      let sine = abs(sin(tilt))
+      let width = radius + h.y * sine
+      return [width, h.y + radius * sine, width]
+    }
+    // Hardware keeps the entire 3D corner until its attitude is bounded.
     guard simulated, model == "Simulated", h == Self.neo2HalfExtents,
       tilt.isFinite, tilt >= 0, tilt < .pi / 2, rate >= 0, age >= 0 else { return sphere }
     // Assumed 0.15 rad heading bound. Charge receipt lag, decision age, delivery

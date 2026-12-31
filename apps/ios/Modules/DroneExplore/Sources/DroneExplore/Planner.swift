@@ -85,7 +85,8 @@ struct Routes {
   /// surfaces earn gain only for a fresh angle at a usable distance.
   func best(
     survey: Survey, visited: [Point], returnPath: [Point], seconds: Double = .infinity,
-    infill: Bool = false, lens: Lens? = nil, currentBound: Double = 0
+    infill: Bool = false, lens: Lens? = nil, currentBound: Double = 0,
+    deferred: DeferredDoors = DeferredDoors(), now: Double = 0
   )
     -> Viewpoint?
   {
@@ -141,7 +142,9 @@ struct Routes {
       // support layer from a low obstacle. Budget three sigma of scatter
       // plus the two-sigma exclusion band that must stay closed.
       guard map.stationError(at: p, currentBound: currentBound) <= 2 * Key.size else { continue }
-      guard shortlist.contains(Key(p).tile) else { continue }
+      guard !deferred.blocks(from: start, to: p, at: now), shortlist.contains(Key(p).tile) else {
+        continue
+      }
       // Where a full station baseline does not fit, require explicit
       // parallax on a measured, unfinished surface in the view search.
       var measuredParallax = false

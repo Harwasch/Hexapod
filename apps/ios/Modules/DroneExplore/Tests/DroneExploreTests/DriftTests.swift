@@ -205,3 +205,39 @@ func measuredVelocitiesNeverProduceAnIllegalBend() throws {
   }
   #expect(wish.velocity == .zero && wish.turn < 0 && abs(wish.turn) < 0.1)
 }
+
+@Test func transitionOnlyAsksAfterSettlingAndAdaptsToTheActualRefusal() {
+  var response = GuardResponse()
+  func request(at t: Double, wait: Double = 0.6, proof: Double = 0.12) -> FlightWish? {
+    response.transition(
+      .init(phase: .explore, velocity: east, turn: 0.5),
+      waited: wait, visual: Point(0, 0, 0.04), controller: Point(0, 0, 0.05), sigma: 0.01,
+      now: t
+    ) { _, _ in proof }
+  }
+  #expect(request(at: 1) == nil)
+  response.observe(.explorer, at: 1)
+  #expect(request(at: 1.01, wait: 0.2) == nil)
+  #expect(request(at: 1.02, proof: 0) == nil)
+  #expect(request(at: 1.16) == nil)
+  response.observe(.explorer, at: 2)
+  let ask = request(at: 2.1)
+  #expect(ask?.velocity == east * 0.12 && ask?.turn == 0)
+  #expect(request(at: 2.11) == nil)
+  response.observe(.explorer, at: 2.11)
+  #expect(request(at: 2.2) != nil)
+  response.observe(.blocked, at: 2.21)
+  response.observe(.explorer, at: 3)
+  #expect(request(at: 3.1) == nil)
+}
+
+@Test func conflictRequiresFreshSettlingWithoutExtendingTheClock() {
+  var d = DriftControl()
+  _ = step(&d, time: 0)
+  d.brake()
+  #expect(step(&d, time: 0.1).velocity == .zero)
+  d.brake()
+  #expect(d.waited(at: 1.5) == 1.5)
+  #expect(step(&d, time: 2.1).velocity == .zero)
+  #expect(d.expired)
+}
