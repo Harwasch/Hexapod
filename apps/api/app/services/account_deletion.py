@@ -240,7 +240,7 @@ def plan_exit(
     home_id: uuid.UUID,
     person_id: uuid.UUID,
     value: schema.DeletePerson,
-) -> schema.DecisionsRequired | tuple[Account, list[tuple[str, uuid.UUID]]]:
+) -> schema.DecisionsRequired | tuple[Account, list[uuid.UUID]]:
     person, orgs, members = lock_exit(db, person_id, value)
     home = orgs.get(home_id)
     if not home or home.deleted_at or members[home_id].role != "owner":
@@ -288,7 +288,9 @@ def plan_exit(
             recipient = promote(db, settings, org, choice.person_id)
             if not recipient.email:
                 raise ConflictError("Choose a member with a verified email.")
-            mail.append((recipient.email, org.id))
+            notice = uuid.uuid4()
+            db.get_one(Membership, (org.id, recipient.id)).ownership_notice_id = notice
+            mail.append(notice)
             audit.record(db, org.id, "organization.transferred", recipient.id)
         if row.role == "owner":
             row.role = "viewer"

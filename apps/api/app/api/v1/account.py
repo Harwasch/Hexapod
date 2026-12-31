@@ -263,7 +263,7 @@ def delete_me(
         raise ForbiddenError("The founder account can't be deleted from here.")
     assert caller.owner_id
     account_id = caller.owner_id
-    mail: list[tuple[str, UUID]] = []
+    mail: list[UUID] = []
     if caller.person_id:
         require_fresh_sign_in(caller)
         plan = account_deletion.plan_exit(
@@ -274,10 +274,9 @@ def delete_me(
         home, mail = plan
         account_id = home.id
     when = account_deletion.request(db, account_id)
-    db.flush()
-    for email, team_id in mail:
-        invite_mail.delivery(request).ownership(email, team_id)
     db.commit()
+    if mail:
+        invite_mail.notify_owners(db, settings, request, mail)
     return {"purgeAfter": when.isoformat()}
 
 

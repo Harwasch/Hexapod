@@ -178,3 +178,20 @@ def test_binding_only_sync(api: TestClient, db: Session) -> None:
     assert api.get(V + f"/scenes/{p.id}", headers=bearer(key)).is_success
     s.organizations = True
     assert api.get(V + f"/scenes/{p.id}", headers=bearer(key)).status_code == 401
+
+
+def test_addressless_refresh(api: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = state(api).settings
+    s.founder_emails = "a@example.com"
+    subject = uuid4().hex
+    who = UUID(profile(api, login(api, "a", subject=subject))["id"])
+    person = db.get_one(Person, who)
+    organizations.reconcile(db, s, person.principal_id, None, None)
+    db.commit()
+    assert person.founder_granted
+
+    def unexpected(*args: object) -> None:
+        pytest.fail("Unverified address triggered a configuration change")
+
+    monkeypatch.setattr(organizations, "reconcile", unexpected)
+    login(api, "a", subject=subject, verified=False)
