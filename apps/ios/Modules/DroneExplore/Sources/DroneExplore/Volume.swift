@@ -28,6 +28,8 @@ struct Volume: FreeSpace {
   var padPeaks = [Key: Double]()
   var lintels: Set<Key> = []
   var allowed: [Key: Bool] = [:]
+  /// Confirmed ground past the space the drone started in, through a doorway a person said yes to.
+  private(set) var opened: [ScanSpace] = []
   var ground = true
   var padHeight: Double { measuredPad ?? space.floor }
   var measuredPad: Double?
@@ -40,9 +42,26 @@ struct Volume: FreeSpace {
     return n > 0 ? .free : .solid
   }
 
+  /// Only the fence of the first space gives way here. The mission still bounds every movement, and
+  /// every voxel still has to be seen free.
+  mutating func open(_ mission: Mission?) {
+    let next = (mission?.mayFly ?? []).filter { area in
+      area.source == .found && area.outline.contains { !space.allows($0, margin: 0) }
+    }.map { ScanSpace(outline: $0.outline, floor: 0, ceiling: 0, throughDoorways: true) }
+    guard next != opened else { return }
+    opened = next
+    for key in allowed.keys where allowed[key] == false { allowed[key] = within(key.centre.flat) }
+    lintels = lintels.filter { key in !opened.contains { $0.allows(key.centre.flat, margin: 0) } }
+  }
+
+  private func within(_ p: Flat) -> Bool {
+    let margin = Key.size / sqrt(2)
+    return space.allows(p, margin: margin) || opened.contains { $0.allows(p, margin: margin) }
+  }
+
   mutating func mark(_ key: Key, solid: Bool) {
     if !solid, allowed[key.column] == nil {
-      allowed[key.column] = space.allows(key.centre.flat, margin: Key.size / sqrt(2))
+      allowed[key.column] = within(key.centre.flat)
     }
     evidence.vote(key, solid: solid)
     if solid {
@@ -86,7 +105,8 @@ struct Volume: FreeSpace {
   // A lintel needs a measured surface below the ceiling. Projecting the
   // uncertainty band itself downwards would seal the floor under noisy ceilings.
   mutating func overhead(_ p: Point, uncertainty: Double) {
-    if !space.throughDoorways && p.y > space.floor + 1.8 && p.y < space.ceiling - 0.18 - uncertainty
+    if !space.throughDoorways && p.y > space.floor + 1.8 && p.y < space.ceiling - 0.18 - uncertainty,
+      !opened.contains(where: { $0.allows(p.flat, margin: 0) })
     {
       lintels.insert(Key(p).column)
     }

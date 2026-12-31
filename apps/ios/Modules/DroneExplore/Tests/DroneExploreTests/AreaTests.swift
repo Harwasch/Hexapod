@@ -1,0 +1,249 @@
+import DroneKit
+import DroneMission
+import DroneSimulated
+import Foundation
+import Testing
+
+@testable import DroneExplore
+
+private let profile = SimulatedWorld.profile
+
+/// Still air. Every real drone's profile allows for gusts of at least 0.45 m/s, and with those the
+/// planner has no stop that fits in a doorway of 1.46 m.
+private let indoors = DroneProfile(
+  model: profile.model, simulated: true, halfExtents: profile.halfExtents, lens: profile.lens,
+  gimbalRange: profile.gimbalRange, fullStick: profile.fullStick,
+  flightSeconds: profile.flightSeconds, speedCap: profile.speedCap, wind: 0)
+
+/// Everything a drone sees from a ring of spots in one room.
+private func looked(_ home: Int) throws -> (SimulatedWorld, [FoundArea]) {
+  let w = SimulatedWorld(home: home)
+  let spin = w.spinScan(rgb: false, extended: true)
+  var s = Survey(volume: Volume(space: w.space, launch: spin.launch.position))
+  for frame in spin.keyframes { s.observe(frame.depth, spin: true) }
+  try s.volume.mesh(spin)
+  var time = 1.0
+  for x in [-1.0, 0, 1] {
+    for z in [-0.8, 0, 0.8] {
+      for turn in 0..<8 {
+        let pose = SimulatedWorld.pose(at: Point(x, 1.3, z), yaw: Double(turn) * .pi / 4)
+        s.observe(w.depth(camera: pose, width: 192, height: 108, time: time))
+        time += 1
+      }
+    }
+  }
+  var cutter = AreaDiscovery()
+  return (w, cutter.discover(s.topView(profile: profile)))
+}
+
+/// Measured: these two rooms take 350–430 s from take-off to touchdown in the simulator.
+@Test(arguments: [0, 4]) func aRoomCostsAboutWhatItsFlightTakes(home: Int) throws {
+  let (_, areas) = try looked(home)
+  let total = areas.map(\.batteryPercent).reduce(0, +)
+  #expect(total > 25 && total < 65)
+}
+
+/// A map of the factory seen from above. `half` is the part in metres around `middle`.
+private func hall(_ middle: Flat, _ half: Flat, detail: Mission.Detail) throws -> FoundArea {
+  let w = SimulatedWorld(site: .factory)
+  var volume = Volume(space: w.space, launch: w.launch.position)
+  let site = AreaProposal(
+    id: "site", name: "Site", source: .plan, outline: w.space.outline, error: 0.1)
+  let area = try #require(site.confirmedByPersonPress(shown: site, at: 0))
+  volume.mission = Mission(scan: [area], mayFly: [area], detail: detail, heightLimit: 5)
+  var grid = SurveyGrid(w.space)
+  let low = middle - half
+  let high = middle + half
+  for x in SurveyGrid.bin(low.x)...SurveyGrid.bin(high.x) {
+    for z in SurveyGrid.bin(low.y)...SurveyGrid.bin(high.y) {
+      grid.columns[SurveyGrid.id(x, z)] = SurveyGrid.Column(open: 0x1ff)
+    }
+  }
+  var cutter = AreaDiscovery()
+  let found = cutter.discover(grid.topView(volume: volume, profile: profile, detail: Detail()))
+  return try #require(found.first)
+}
+
+@Test func aFactoryBayFitsInABatteryAndTheWholeHallDoesNot() throws {
+  let near = try hall([15, 0], [10, 7.5], detail: .overview)
+  let far = try hall([40, 0], [10, 7.5], detail: .overview)
+  let close = try hall([15, 0], [10, 7.5], detail: .standard)
+  let whole = try hall([0, 0], [55, 33], detail: .overview)
+  // 300 m² at the 3.5 m² a second the simulated flights managed, and the way there and back.
+  #expect(near.batteryPercent > 10 && near.batteryPercent < 20)
+  // Farther away it is the way that costs more: 25 m twice, once for the area.
+  #expect(abs(far.batteryPercent - near.batteryPercent - 100 * 2 * 25 / 0.5 / 720) < 0.5)
+  #expect(close.batteryPercent > 1.5 * near.batteryPercent && close.batteryPercent < 60)
+  // It took more than three batteries there.
+  #expect(whole.batteryPercent == 100)
+}
+
+/// The real guard, explorer, map and guide in a home with a second room behind an open doorway.
+/// Only the front room is confirmed before take-off.
+private final class Visit {
+  let world: SimulatedWorld
+  let front: ScanSpace
+  let controls = MissionControls(aircraftCeiling: 15, legalCeiling: 12, tieError: 0)
+  var core: FlightGuardCore
+  var guide: MissionGuide
+  var events = MissionEvents()
+  var cutter = AreaDiscovery()
+  let says: MissionAnswer.Choice
+  var asked: MissionQuestion?
+  var farthest = Double.infinity
+  var strayed = 0
+  var gap = Double.infinity
+
+  init(_ home: Int, says: MissionAnswer.Choice) throws {
+    self.says = says
+    world = SimulatedWorld(home: home, seed: 2)
+    let door = try #require(world.doorway)
+    let b = world.space.outline[2]
+    front = ScanSpace(
+      outline: [.init(-b.x, door.z), .init(b.x, door.z), b, .init(-b.x, b.y)], floor: 0,
+      ceiling: world.space.ceiling, throughDoorways: false)
+    core = FlightGuardCore(profile: indoors, controls: controls)
+    let room = AreaProposal(
+      id: "room", name: "Room", source: .spin, outline: front.outline, error: 0.05)
+    let draft = Mission(
+      scan: [Area(room)], mayFly: [Area(room)], launches: [world.launch.position],
+      heightLimit: world.space.ceiling)
+    let ticket = core.previewMission(draft, at: 0)
+    let shown = try #require(ticket)
+    let confirmed = core.confirmByPersonPress(shown, current: draft, using: controls, at: 0.1)
+    guide = MissionGuide(mission: try #require(confirmed), halfExtents: profile.halfExtents)
+  }
+
+  var through: Bool { farthest < world.doorway!.z - 1.2 }
+  var outcome: Outcome {
+    Outcome(
+      door: world.doorway!.z, farthest: farthest, gap: gap, strayed: strayed,
+      outlines: guide.mission.mayFly.count, question: asked)
+  }
+
+  func begin(_ explorer: isolated DroneExplorer) throws {
+    try explorer.begin(
+      scan: world.spinScan(rgb: false, extended: true), space: front, profile: indoors, resume: nil)
+  }
+
+  func step(_ tick: Int, _ state: SimulationState, _ explorer: isolated DroneExplorer)
+    -> FlightGuardCore.Decision
+  {
+    let pose = state.estimate()
+    if tick % 5 == 0, state.flight == .flying || state.flight == .landing,
+      pose.time >= state.now - 0.3, let video = state.video, let camera = pose.camera
+    {
+      var d = video.world.depth(camera: video.camera, width: 48, height: 27, time: video.time)
+      d.camera = camera
+      d.relativeError = 0.025
+      d.positionBound = pose.positionBound(age: 0)
+      explorer.observe(d)
+    }
+    let body = state.truth.body.position
+    if state.flight == .flying {
+      farthest = min(farthest, body.z)
+      gap = min(gap, world.clearance(at: body, halfExtents: profile.halfExtents))
+      if !guide.mission.allows(body, halfExtents: profile.halfExtents) { strayed += 1 }
+    }
+    return core.step(
+      now: state.now, wish: explorer.wish(pose: pose, telemetry: state.telemetry, now: state.now),
+      pose: pose, telemetry: state.telemetry, pictureAt: state.video?.time ?? -.infinity,
+      space: explorer.freeSpace(), appAt: state.now, command: tick == 8 ? .takeOff : .none,
+      returnBudget: explorer.currentReturnBudget)
+  }
+
+  /// What the app sends once the first room is finished: the same permission, the new area to scan.
+  func only(_ mission: Mission) -> Mission {
+    Mission(
+      scan: [mission.scan.last!], mayFly: mission.mayFly, avoid: mission.avoid,
+      launches: mission.launches, detail: mission.detail, heightLimit: mission.heightLimit)
+  }
+
+  /// Once a second. Returns the mission the explorer should have after a yes.
+  func ask(_ state: SimulationState, _ map: ExplorationMap) -> Mission? {
+    guard state.flight == .flying else { return nil }
+    let areas = cutter.discover(map, mission: guide.mission, halfExtents: profile.halfExtents)
+    guide.update(phase: .flying, areas: areas, batteryPercent: 70, now: state.now)
+    for event in events.changes(areas, mission: guide.mission, now: state.now, batteryPercent: 70) {
+      guide.observe(event, now: state.now, online: false)
+    }
+    guard asked == nil, let q = guide.question else { return nil }
+    asked = q
+    let answer = MissionAnswer(questionID: q.id, choice: says)
+    guard says == .scan else {
+      let taken = guide.personPressed(answer, now: state.now)
+      #expect(taken)
+      return nil
+    }
+    let draft = guide.mission.proposingAddition(q.target.area)
+    guard let shown = core.previewMission(draft, at: state.now),
+      let mission = core.confirmByPersonPress(shown, current: draft, using: controls, at: state.now),
+      guide.personPressed(answer, confirmed: mission, now: state.now)
+    else {
+      Issue.record("The guard refused the outline the guide showed")
+      return nil
+    }
+    return mission
+  }
+}
+
+private struct Outcome: Sendable {
+  let door, farthest, gap: Double
+  let strayed, outlines: Int
+  let question: MissionQuestion?
+}
+
+/// By reference: a pose may not live in an async function while that waits.
+private final class Moment: Sendable {
+  let state: SimulationState
+  init(_ state: SimulationState) { self.state = state }
+}
+private func advance(_ drone: SimulatedDrone, by seconds: Double = 0.05) async -> Moment {
+  Moment(await drone.advance(by: seconds))
+}
+
+private func fly(
+  _ home: Int, says: MissionAnswer.Choice, seconds: Double, explorer: isolated DroneExplorer
+) async throws -> Outcome {
+  let visit = try Visit(home, says: says)
+  let drone = SimulatedDrone(world: visit.world)
+  try await explorer.configure(mission: visit.guide.mission, aircraftCeiling: 15, legalCeiling: 12)
+  try visit.begin(explorer)
+  _ = await drone.connect()
+  var moment = await advance(drone, by: 0.25)
+  for tick in 0..<Int(seconds * 20) {
+    let decision = visit.step(tick, moment.state, explorer)
+    switch decision.action {
+    case .takeOff: try await drone.takeOff()
+    case .land:
+      try await drone.land()
+      visit.core.landAccepted(at: moment.state.now)
+    default: break
+    }
+    if let pitch = decision.gimbalPitch { try await drone.setGimbal(pitch: pitch) }
+    await drone.setSticks(decision.sticks)
+    if tick % 20 == 0, let mission = visit.ask(moment.state, explorer.missionMap()) {
+      try await explorer.configure(
+        mission: visit.only(mission), aircraftCeiling: 15, legalCeiling: 12)
+    }
+    moment = await advance(drone)
+    if (tick > 200 && moment.state.flight == .grounded) || visit.through { break }
+  }
+  return visit.outcome
+}
+
+@Test(arguments: [1, 5]) func aYesLetsTheDroneThroughTheDoorway(home: Int) async throws {
+  let flight = try await fly(home, says: .scan, seconds: 400, explorer: DroneExplorer())
+  let q = try #require(flight.question)
+  #expect(q.target.batteryPercent > 3 && q.target.batteryPercent < 60)
+  #expect(flight.outlines == 2)
+  #expect(flight.farthest < flight.door - 0.8, "\(flight)")
+  #expect(flight.strayed == 0 && flight.gap > 0.1, "\(flight)")
+}
+
+@Test(arguments: [1, 5]) func aNoKeepsItInTheRoom(home: Int) async throws {
+  let flight = try await fly(home, says: .notNow, seconds: 100, explorer: DroneExplorer())
+  #expect(flight.question != nil && flight.outlines == 1)
+  #expect(flight.farthest > flight.door)
+  #expect(flight.strayed == 0)
+}
