@@ -169,8 +169,8 @@
 {"id": "R168", "rule": "browser join consent", "path": "app/api/v1/browser_camera.py", "old": "not caller.person_id", "new": "False", "test": "privacy::test_existing_devices", "nth": 1}
 {"id": "R169", "rule": "browser renewed consent", "path": "app/api/v1/browser_camera.py", "old": "settings.rights", "new": "False", "test": "privacy::test_existing_devices", "nth": 1}
 {"id": "R170", "rule": "provider updated alert", "path": "app/api/v1/alerts.py", "old": "settings.rights", "new": "False", "test": "privacy::test_alert_permission", "nth": 4}
-{"id": "R171", "rule": "old principal denied gate", "path": "app/api/gate.py", "old": "if db.get(ExpiredPrincipal, principal):", "new": "if False:", "test": "rights_deletion::test_reconcile_stale", "nth": 1}
-{"id": "R172", "rule": "no principal recreation", "path": "app/services/organizations.py", "old": "settings.rights", "new": "False", "test": "rights_deletion::test_reconcile_stale", "nth": 1}
+{"id": "R171", "rule": "old principal denied gate", "path": "app/services/organizations.py", "old": "if row and (row[4] or row[5]):", "new": "if row and row[5]:", "test": "rights_deletion::test_reconcile_stale", "nth": 1}
+{"id": "R172", "rule": "no principal recreation", "path": "app/services/organizations.py", "old": "if db.get(ExpiredPrincipal, principal):", "new": "if False:", "test": "rights_deletion::test_reconcile_stale", "nth": 1}
 {"id": "R173", "rule": "expire principal", "path": "app/services/full_delete.py", "old": "db.execute(delete(ExpiredPrincipal).where(ExpiredPrincipal.until_at <= now))", "new": "pass", "test": "rights_deletion::test_reconcile_stale", "nth": 1}
 {"id": "R174", "rule": "founder excluded", "path": "app/services/account_deletion.py", "old": "if org.id == FOUNDER_ACCOUNT_ID:", "new": "if False:", "test": "rights_deletion::test_personal_only", "nth": 3}
 {"id": "R175", "rule": "personal sharing", "path": "app/services/account_deletion.py", "old": "if db.scalar(", "new": "if False and db.scalar(", "test": "rights_deletion::test_personal_only", "nth": 1}

@@ -8,6 +8,12 @@ case "${1:-}" in
   *) echo 'Usage: scripts/accounts-check off|on|rls api|signin|browser|journey|unit|rules [test arguments]' >&2; exit 2 ;;
 esac
 suite=${2:?Choose a suite}
+if [ "$1" = on ]; then
+  case "$suite" in
+    signin|browser|journey|unit) ;;
+    *) echo "API fixtures choose their own features. Use off api or rls api." >&2; exit 2 ;;
+  esac
+fi
 # Scope the existing matrix in both switch positions. Its fixtures choose features independently.
 if [ "$suite" = api ] && [ "$rls" = true ]; then enabled=false; billing=off; fi
 shift 2
@@ -30,8 +36,14 @@ export PYTHONPATH="$PWD/scripts/test_loopback${PYTHONPATH:+:$PYTHONPATH}"
 export AWS_EC2_METADATA_DISABLED=true
 trap 'echo "elapsed $SECONDS seconds"' EXIT
 case "$suite" in
-  browser) : "${E2E_PORT:?Choose an unused port}"; pnpm --filter @twin/web exec playwright test --workers=4 "$@"; exit ;;
-  unit) pnpm test "$@"; exit ;;
+  browser) : "${E2E_PORT:?Choose an unused port}"; node scripts/test_loopback/web-env.mjs browser "$@"; exit ;;
+  unit)
+    if [ "$enabled" = true ]; then
+      node scripts/test_loopback/web-env.mjs unit "$@"
+    else
+      pnpm test "$@"
+    fi
+    exit ;;
   api|signin|journey|rules) ;;
   *) exit 2 ;;
 esac

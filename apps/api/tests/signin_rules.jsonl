@@ -17,7 +17,7 @@
 {"id": "P16", "rule": "no fragment", "path": "app/config.py", "old": "or u.fragment", "new": "", "test": "signin::test_trust_configuration_and_claim_types", "nth": 1}
 {"id": "P17", "rule": "no query", "path": "app/config.py", "old": "or u.query", "new": "", "test": "signin::test_trust_configuration_and_claim_types", "nth": 1}
 {"id": "P18", "rule": "secure endpoints", "path": "app/config.py", "old": "or not (\n                u.scheme == \"https\"", "new": "or not (\n                True", "test": "signin::test_trust_configuration_and_claim_types", "nth": 1}
-{"id": "P19", "rule": "live session", "path": "app/services/organizations.py", "old": "if not row or not row[5]:", "new": "if False:", "test": "signin::test_session_and_link_must_identify_the_same_person", "nth": 1}
+{"id": "P19", "rule": "live session", "path": "app/services/organizations.py", "old": "if not row or not row[7]:", "new": "if False:", "test": "signin::test_session_and_link_must_identify_the_same_person", "nth": 1}
 {"id": "P20", "rule": "session subject", "path": "app/services/organizations.py", "old": "SigninSession.subject == claims[\"sub\"],", "new": "", "test": "signin::test_session_and_link_must_identify_the_same_person", "nth": 1}
 {"id": "P21", "rule": "session expiry", "path": "app/services/organizations.py", "old": "SigninSession.expires_at > func.statement_timestamp(),", "new": "", "test": "signin::test_session_and_link_must_identify_the_same_person", "nth": 1}
 {"id": "P22", "rule": "session id", "path": "app/services/organizations.py", "old": "SigninSession.sid == claims.get(\"sid\"),", "new": "", "test": "signin::test_session_and_link_must_identify_the_same_person", "nth": 1}

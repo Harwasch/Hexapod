@@ -625,50 +625,48 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
         # A switch rollback cannot reopen a home during its cancellation window.
         db = session()
         selected = request.headers.getlist("x-organization")
-        from app.models.privacy import AccountErasure, ExpiredPrincipal
+        if request.url.path in (V1 + "/privacy/pending", V1 + "/privacy/cancel"):
+            from app.models.privacy import AccountErasure
 
-        principal = identity.principal_id(str(claims["iss"]), str(claims["sub"]))
-        from app.models.signin import SigninLink, SigninSession
+            principal = identity.principal_id(str(claims["iss"]), str(claims["sub"]))
+            from app.models.signin import SigninLink, SigninSession
 
-        link = db.get(SigninLink, principal) if settings.auth_self_hosted else None
-        if db.get(ExpiredPrincipal, principal):
-            raise UnauthorizedError("Sign in again.")
-        pending = db.scalar(
-            select(AccountErasure)
-            .join(Person)
-            .where(Person.id == link.person_id if link else Person.principal_id == principal)
-        )
-        if pending:
-            if settings.auth_self_hosted and (
-                not link
-                or link.revoked
-                or link.hosted != ("sid" in claims)
-                or link.subject != claims["sub"]
-                or (
-                    link.hosted
-                    and not db.scalar(
-                        select(SigninSession.sid).where(
-                            SigninSession.sid == claims["sid"],
-                            SigninSession.subject == link.subject,
-                            SigninSession.expires_at > utcnow(),
+            link = db.get(SigninLink, principal) if settings.auth_self_hosted else None
+            pending = db.scalar(
+                select(AccountErasure)
+                .join(Person)
+                .where(Person.id == link.person_id if link else Person.principal_id == principal)
+            )
+            if pending:
+                if settings.auth_self_hosted and (
+                    not link
+                    or link.revoked
+                    or link.hosted != ("sid" in claims)
+                    or link.subject != claims["sub"]
+                    or (
+                        link.hosted
+                        and not db.scalar(
+                            select(SigninSession.sid).where(
+                                SigninSession.sid == claims["sid"],
+                                SigninSession.subject == link.subject,
+                                SigninSession.expires_at > utcnow(),
+                            )
                         )
                     )
+                ):
+                    raise UnauthorizedError("Sign in again.")
+                if (request.method, request.url.path) not in {
+                    ("GET", V1 + "/privacy/pending"),
+                    ("POST", V1 + "/privacy/cancel"),
+                }:
+                    raise UnauthorizedError("Deletion pending.")
+                if len(selected) > 1 or (selected and _uuid(selected[0]) != pending.account_id):
+                    raise NotFoundError("organization", "")
+                return Caller(
+                    "customer", pending.account_id, person_id=pending.person_id, role="owner"
                 )
-            ):
-                raise UnauthorizedError("Sign in again.")
-            if (request.method, request.url.path) not in {
-                ("GET", V1 + "/privacy/pending"),
-                ("POST", V1 + "/privacy/cancel"),
-            }:
-                raise UnauthorizedError("Deletion pending.")
-            if len(selected) > 1 or (selected and _uuid(selected[0]) != pending.account_id):
-                raise NotFoundError("organization", "")
-            return Caller("customer", pending.account_id, person_id=pending.person_id, role="owner")
-        if not settings.rights and request.url.path in (
-            V1 + "/privacy/pending",
-            V1 + "/privacy/cancel",
-        ):
-            raise NotFoundError("deletion", "")
+            if not settings.rights:
+                raise NotFoundError("deletion", "")
         if settings.organizations:
             db = session()
             audit.context(db, request)

@@ -6,13 +6,18 @@ afterEach(() => {
   vi.resetModules();
 });
 
+function body(value: RequestInit["body"]): unknown {
+  if (typeof value !== "string") throw Error("Missing request body");
+  return JSON.parse(value);
+}
+
 function setup(deletion = false) {
   vi.stubEnv("VITE_ORGANIZATIONS", "true");
   vi.stubEnv("VITE_AUTH_SELF_HOSTED", "true");
   vi.stubEnv("VITE_LEGAL_LIVE", "true");
   vi.stubEnv("VITE_DATA_EXPORT", "true");
   const terms = [{ document: "Terms", version: "2", path: "/terms" }];
-  const send = vi.fn(async (url: string, init: RequestInit) => {
+  const send = vi.fn((url: string, init: RequestInit) => {
     if (url.endsWith("/auth/get-session"))
       return Response.json({ session: { token: "test.session.proof" } });
     const headers = new Headers(init.headers);
@@ -24,7 +29,7 @@ function setup(deletion = false) {
     if (url.endsWith("/privacy/agree") || url.endsWith("/privacy/cancel")) {
       if (deletion) deletion = false;
       else {
-        expect(JSON.parse(String(init.body))).toEqual({
+        expect(body(init.body)).toEqual({
           terms: [{ document: "Terms", version: "2" }],
           surface: "web",
         });
@@ -71,8 +76,10 @@ it("binds independent decisions to the current sign-in and organization after ne
   expect((await privacy.read("org")).openai?.name).toBe("OpenAI");
   for (const type of ["provider", "openai", "drawProvider"] as const) {
     await privacy.change("org", { type, enabled: true });
-    expect(JSON.parse(String(calls.mock.calls.at(-1)?.[1].body))).toEqual({ type, enabled: true });
+    expect(body(calls.mock.calls.at(-1)?.[1].body)).toEqual({ type, enabled: true });
   }
+  const before = calls.mock.calls.length;
   await expect(privacy.read("")).rejects.toThrow();
   await expect(privacy.download("../bad")).rejects.toThrow();
+  expect(calls).toHaveBeenCalledTimes(before);
 });

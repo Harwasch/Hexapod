@@ -73,11 +73,10 @@ def reconcile(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:principal,0))"),
         {"principal": principal},
     )
-    if settings.rights:
-        from app.models.privacy import ExpiredPrincipal
+    from app.models.privacy import ExpiredPrincipal
 
-        if db.get(ExpiredPrincipal, principal):
-            raise UnauthorizedError("Sign in again.")
+    if db.get(ExpiredPrincipal, principal):
+        raise UnauthorizedError("Sign in again.")
     person = db.scalar(
         select(Person)
         .where(Person.principal_id == principal)
@@ -335,7 +334,18 @@ def resolve(
         active = active & Account.deleted_at.is_(None)
     # Anchor on the verified principal so a missing person can be distinguished
     # from a missing session. Resolve aliases, session, role and policy together.
-    query: Select[tuple[Any, ...]] = select(Person, legacy, Account, Membership.role)
+    from app.models.privacy import AccountErasure, ExpiredPrincipal
+
+    # Read the two rollback barriers in the same snapshot as membership.
+    retired = (
+        select(ExpiredPrincipal.principal_id)
+        .where(ExpiredPrincipal.principal_id == principal)
+        .exists()
+    )
+    pending = select(AccountErasure.person_id).where(AccountErasure.person_id == Person.id).exists()
+    query: Select[tuple[Any, ...]] = select(
+        Person, legacy, Account, Membership.role, retired, pending
+    )
     hosted = "sid" in claims
     if settings.auth_self_hosted:
         missing = func.signin_requirement(
@@ -397,13 +407,15 @@ def resolve(
         if settings.auth_self_hosted and settings.billing != "off":
             db.scalar(select(func.set_config("teloverse.billing", settings.billing, True)))
         row = db.execute(query).first()
+        if row and (row[4] or row[5]):
+            raise UnauthorizedError("Sign in again.")
         person, home, org, role = row[:4] if row else (None, None, None, None)
         requirement = None
         link, login = None, ""
         if settings.auth_self_hosted:
-            if not row or not row[5]:
+            if not row or not row[7]:
                 raise UnauthorizedError("Sign in again.")
-            link, login, moved_key, requirement = row[4:]
+            link, login, moved_key, requirement = row[6:]
             if not hosted and not person:
                 raise ForbiddenError("Join on the web.", code="join_on_web")
             if link and (

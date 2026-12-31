@@ -135,13 +135,6 @@ def admit_new_place(
     db: Session, settings: Settings, owner_id: uuid.UUID, *, locked_plan: str | None = None
 ) -> None:
     """How many places one customer keeps at once, checked before another is made."""
-    places = (
-        totals.total(db, "places", who=owner_id)
-        if totals.scoped(db)
-        else db.scalar(
-            select(func.count()).where(Scene.owner_id == owner_id, Scene.deleted_at.is_(None))
-        )
-    )
     if settings.organizations and totals.scoped(db) and db.info["tenant_scope"][1]:
         choices = {
             tier: limits(settings, tier).places
@@ -160,6 +153,14 @@ def admit_new_place(
             )
             plan = plan_for(settings, account)
         maximum = limits(settings, plan).places
+    # Count in a new statement after the lock, so a competing commit is visible.
+    places = (
+        totals.total(db, "places", who=owner_id)
+        if totals.scoped(db)
+        else db.scalar(
+            select(func.count()).where(Scene.owner_id == owner_id, Scene.deleted_at.is_(None))
+        )
+    )
     if (places or 0) >= maximum:
         raise RateLimited(24 * 3600)
 
