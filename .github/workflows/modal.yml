@@ -50,10 +50,6 @@ on:
         type: choice
         options: [pipeline, live-vision, status]
         default: pipeline
-      rollback:
-        description: "live-vision only: go back to this version (e.g. v11) instead of deploying"
-        type: string
-        default: ""
       smoke:
         description: Run the smoke training after deploying
         type: boolean
@@ -106,7 +102,6 @@ jobs:
     env:
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
-      ROLLBACK: ${{ inputs.rollback }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -115,22 +110,37 @@ jobs:
       - name: The version running now
         run: |
           set -o pipefail
-          uvx modal==1.5.5 app history worldops-live-vision --json \
+          uvx modal==1.7.1 app history worldops-live-vision --json \
             | jq -er 'if length > 0 then .[:3][] | [.version, .time_deployed] | @tsv else error("no versions") end'
-      - name: Deploy, or go back
+      # The version in tools/live/uv.lock. Deployed with 1.5.5 on 2026-12-31, every container
+      # crashed importing modal itself, and visitors had no quick 3D. Going back = this job on an
+      # older ref: `modal app rollback` is not in our plan.
+      - name: Deploy
         run: |
-          if [ -z "$ROLLBACK" ]; then
-            uvx modal==1.5.5 deploy infra/modal/live_vision.py
-          elif [[ "$ROLLBACK" =~ ^v[0-9]+$ ]]; then
-            uvx modal==1.5.5 app rollback worldops-live-vision "$ROLLBACK"
-          else
-            echo "::error::rollback must look like v11"
-            exit 1
-          fi
+          set -o pipefail
+          uvx modal==1.7.1 deploy infra/modal/live_vision.py 2>&1 | grep -v "https://modal.com"
+      # A deploy that never starts still succeeds, so start it once. This is a new version's slow
+      # start too, which would otherwise fall on the first visitor.
+      - name: It starts
+        run: |
+          uv run --no-project --with modal==1.7.1 python - <<'PY'
+          import time
+
+          import modal
+
+          began = time.monotonic()
+          call = modal.Cls.from_name("worldops-live-vision", "Vision")().window.spawn([], False)
+          try:
+              call.get(timeout=300)
+          except BaseException:
+              call.cancel(terminate_containers=True)
+              raise
+          print(f"answered after {time.monotonic() - began:.0f} s")
+          PY
       - name: The version running after
         run: |
           set -o pipefail
-          uvx modal==1.5.5 app history worldops-live-vision --json \
+          uvx modal==1.7.1 app history worldops-live-vision --json \
             | jq -er 'if length > 0 then .[:3][] | [.version, .time_deployed] | @tsv else error("no versions") end'
   deploy:
     name: Deploy the Modal app, and prove the GPU path
