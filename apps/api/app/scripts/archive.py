@@ -15,6 +15,8 @@ from uuid import uuid4
 import boto3
 from botocore.exceptions import ClientError
 
+from app.db import make_engine
+from app.scripts import tenant_security
 from app.services.db_backup import PART_BYTES, direct_url, dump_command
 
 
@@ -104,6 +106,8 @@ def recordings(reader: Any, source: str, writer: Any, bucket: str, prefix: str) 
 
 def database(writer: Any, bucket: str, prefix: str, url: str) -> str:
     args, env = dump_command(direct_url(url))
+    # PostGIS owns this catalogue. The extension administrator supplies it on both sides.
+    args.insert(1, "--exclude-table-data=public.spatial_ref_sys")
     key = prefix + "database.dump"
     with tempfile.TemporaryFile() as f:
         subprocess.run(args, env=env, stdout=f, stderr=subprocess.DEVNULL, check=True)  # noqa: S603
@@ -140,6 +144,7 @@ def restore(reader: Any, bucket: str, manifest: str, url: str) -> None:
                 "--single-transaction",
                 "--no-owner",
                 "--no-privileges",
+                "--no-comments",
                 "--dbname",
                 args[-1],
             ],
@@ -148,6 +153,18 @@ def restore(reader: Any, bucket: str, manifest: str, url: str) -> None:
             stderr=subprocess.DEVNULL,
             check=True,
         )
+
+    # Restore only into quarantine. pg_restore omits ACLs, including function ACLs.
+    engine = make_engine(direct_url(url).set(drivername="postgresql+psycopg"))
+    try:
+        with engine.begin() as c:
+            if c.exec_driver_sql(
+                "SELECT relrowsecurity FROM pg_class WHERE oid='public.scenes'::regclass"
+            ).scalar_one():
+                tenant_security.uninstall(c)
+                tenant_security.install(c)
+    finally:
+        engine.dispose()
 
 
 def archive_client() -> Any:
