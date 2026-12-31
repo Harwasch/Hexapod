@@ -174,3 +174,8 @@ requires the simulator and a signed build.
 | Use versions from the signed-in privacy screen.                                   | I160   | `test_consent_wiring`                                      |
 | Bind scan acceptance to the guest decision shown.                                 | I161   | `test_consent_wiring`                                      |
 | Discover the published versions outside the recording path.                       | I162   | `test_consent_wiring`                                      |
+| Serialize moves with background inspection.                                       | I163   | `test_inventory_exclusion`                                 |
+| Automatic cleanup waits for the stored receipt.                                   | I164   | `partialBundleRetainsItsDelegateAndPayload`                |
+| Keep acknowledged or attempted guest uploads with their original queue.           | I165   | `keepRegisteredTransfersWithTheirOriginalIdentity`         |
+| Do not reassign a guest recording already bound to a server place.                | I166   | `keepRegisteredTransfersWithTheirOriginalIdentity`         |
+| Move only the recordings eligible at confirmation.                                | I167   | `keepRegisteredTransfersWithTheirOriginalIdentity`         |
