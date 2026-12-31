@@ -244,7 +244,20 @@ struct Volume: FreeSpace {
     guard p.sane, abs(v.length - 1) < 1e-5, h.sane, h.min() >= 0, h.max() <= 10,
       limit > 0, limit <= 100
     else { return 0 }
-    let lift = ground && (p - launch).length < 0.04 && v.y > 0.999999
+    // The guard checks the vertical excursion and also the braking sweep of
+    // each measured velocity, including visual drift on the stationary pad.
+    // For a rising sweep entirely inside the launch radius, prove the whole
+    // enclosing vertical shaft. Still require every pad and obstacle check.
+    let onPad = ground && (p - launch).length < 0.04
+    if onPad && v.y > 0 && v.y <= 0.999999 && (p + v * limit - launch).length < 0.04 {
+      let enclosing = h + Point(abs(v.x), 0, abs(v.z)) * limit
+      let rise = v.y * limit
+      guard rise > 0, permitted(p, p + v * limit, h),
+        freeTravel(from: p, along: Point(0, 1, 0), halfExtents: enclosing, limit: rise) == rise
+      else { return 0 }
+      return limit
+    }
+    let lift = onPad && v.y > 0.999999
     if !lift, let atlas {
       guard p.y - h.y > space.floor,
         max(p.y, p.y + v.y * limit) + h.y < min(space.ceiling, self.limit),
