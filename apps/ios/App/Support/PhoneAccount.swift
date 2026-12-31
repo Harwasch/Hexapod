@@ -39,6 +39,9 @@ struct AccountSession: Codable, Equatable, Sendable {
   struct Principal: Decodable, Equatable {
     let sub: String
     let iss: String?
+    static func == (lhs: Self, rhs: Self) -> Bool {
+      lhs.iss == rhs.iss && lhs.sub.utf8.elementsEqual(rhs.sub.utf8)
+    }
     var scope: String { UploadDiff.digest(Data(((iss ?? "") + "\n" + sub).utf8)) }
   }
   var principal: Principal? {
@@ -792,6 +795,9 @@ final class AccountKeeper: @unchecked Sendable {
 
   private func install(_ session: AccountSession?, attempt: UUID) async throws {
     try checkAdmission(attempt)
+    var session = session
+    if session?.pending?.blocked == true, keeper.session == nil { session?.guestAtSignIn = true }
+    if session?.profile != nil { session?.guestAtSignIn = nil }
     let replacing = session?.principal != keeper.session?.principal
     let pending = session == nil || session?.pending?.blocked == true
     if let homes, pending || (session?.profile != nil && (replacing || keeper.session?.profile == nil)) {

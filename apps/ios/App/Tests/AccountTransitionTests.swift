@@ -42,12 +42,12 @@ final class TestSessionStore: AccountSessionStore, @unchecked Sendable {
   func admitted(_ person: UUID) -> [(Int, String)] {
     [(200, clear), (200, ready), (200, profile(person)), (200, privacy)]
   }
-  func app(_ answers: [(Int, String)], configuredOld: String? = nil) -> PhoneAccount {
+  func app(_ answers: [(Int, String)], configuredOld: String? = nil, storage: RecordingHomes? = nil) -> PhoneAccount {
     let server = PhoneServer(answers)
     let web = URL(string: next)!
     let base = URL(string: (configuredOld ?? old) + "/old")!
     return PhoneAccount(keeper: keeper, configuration: .init(baseURL: web, webBaseURL: web, authBaseURL: base),
-      auth: NeonAuth(base: base, origin: next, transport: server), transport: server, discover: true, homes: homes)
+      auth: NeonAuth(base: base, origin: next, transport: server), transport: server, discover: true, homes: storage ?? homes)
   }
   func verify(_ account: PhoneAccount) async throws {
     try await account.sendCode("test@example.com")
@@ -274,5 +274,30 @@ extension AccountTransitionTests {
     #expect(!directories.hasActive)
     try await a.reload()
     #expect(a.pending?.deletionAt != nil)
+  }
+}
+
+extension AccountTransitionTests {
+  @Test func subjectComparisonUsesExactBytes() async throws {
+    defer { clean() }
+    let a = app(login("e\u{301}", issuer: old, hosted: false) +
+      [(404, ""), (200, ready), (404, ""), (401, "")])
+    try await verify(a)
+    try files.seed(files.support, id: "mine")
+    await a.refresh()
+    let previous = try #require(keeper.session)
+    let b = app(login("\u{E9}", issuer: old, hosted: false) + admitted(UUID()))
+    try await verify(b)
+    try assertOther(b, previous: previous)
+  }
+
+  @Test func retainReleasedLayoutWhenServicesAreOff() async throws {
+    defer { clean() }
+    try files.seed(files.support, id: "legacy")
+    let a = app(login("first", issuer: old, hosted: false) + [(404, ""), (200, ready), (404, "")])
+    try await verify(a)
+    #expect(try homes.root(for: keeper.session).path == files.support.appendingPathComponent("Captures").path)
+    #expect(try ids(keeper.session) == ["legacy"])
+    #expect(!files.fm.fileExists(atPath: files.support.appendingPathComponent("Accounts").path))
   }
 }

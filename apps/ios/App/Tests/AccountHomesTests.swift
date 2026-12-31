@@ -136,16 +136,21 @@ extension AccountHomesTests {
 }
 
 extension AccountHomesTests {
-  @Test func pendingTermsCannotConvertGuestsToLegacyOwners() throws {
-    defer { try? fm.removeItem(at: support) }
+  @Test @MainActor func pendingTermsCannotConvertGuestsToLegacyOwners() async throws {
+    let flow = AccountTransitionTests()
+    defer { flow.clean(); try? fm.removeItem(at: support) }
+    let first = flow.app(flow.login("first", issuer: flow.old, hosted: false)
+      + [(200, flow.pending), (200, flow.ready)])
+    try await flow.verify(first)
+    #expect(first.pending?.blocked == true)
+    // Reopen the pending session against an inventory from before the first move.
     let homes = RecordingHomes(support: support)
     try seed(support, id: "guest")
-    var temporary = legacy
-    temporary.pending = PendingPrivacy(terms: [.init(document: "Terms", version: "2", path: "/terms")], deletionAt: nil)
-    temporary.guestAtSignIn = true
-    try homes.activate(previous: temporary, current: current)
+    let resumed = flow.app([(204, "")] + flow.admitted(person), storage: homes)
+    try await resumed.resolvePending()
     #expect(try homes.guestList().ids == ["guest"])
-    #expect(try CaptureInventory.list(at: homes.root(for: current), forPlaces: true).isEmpty)
+    #expect(try CaptureInventory.list(at: homes.root(for: flow.keeper.session), forPlaces: true).isEmpty)
+    #expect(resumed.guestOffer?.ids == ["guest"])
   }
 
   @Test func homeIsIndependentOfSelectedTeam() throws {
