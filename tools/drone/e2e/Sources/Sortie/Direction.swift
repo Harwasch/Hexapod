@@ -51,6 +51,9 @@ final class DirectionLog {
     let turn: Double
     let sticks: Sticks
     let goal: P?
+    let request: String
+    let settlingSeconds: Double?
+    let returnReason, padWaitReason, searchReason, routeIssue: String?
     let visited, routeCount: Int?
     let arc: Double?
     let regroup: Bool
@@ -128,6 +131,12 @@ final class DirectionLog {
       velocityError: pose.usableLock ? pose.velocityError : nil, estimate: pose.body?.position,
       phase: wish.phase, wish: wish.velocity, turn: wish.turn, sticks: s,
       goal: explorer.goalPosition,
+      request: Refusal.request(wish, input.telemetry),
+      settlingSeconds: view.descendant("settlingSeconds") as? Double,
+      returnReason: view.descendant("returnReason") as? String,
+      padWaitReason: view.descendant("padWaitReason") as? String,
+      searchReason: view.descendant("searchReason") as? String,
+      routeIssue: view.descendant("routeIssue") as? String,
       visited: (view.descendant("visited") as? [P])?.count,
       routeCount: (view.descendant("path") as? [P])?.count,
       arc: view.descendant("sweep") as? Double, regroup: flag(view, "regroup"),

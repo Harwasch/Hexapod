@@ -472,7 +472,7 @@ The survey runs separately from guarded batteries. It uses the ranch spin,
 simulator renderer, camera effects, HEVC, packet model and real DroneTracker.
 A kinematic fixture flies for 720 seconds at 10 Hz regardless of tracking
 loss, battery warnings or what the explorer or guard would do. Neither is
-called. This tests the tracker only. Simulator references must include the shared
+called. This tests the tracker only. The comparison harness supplies the shared
 receiver and pasture fixture. Seeds vary route shape, dimensions, wind and
 noise. Each of four circuits has four 36–59 m legs with six-second turns,
 a changing gimbal angle, and heights from 2 to 10 m over sloping ground.
@@ -568,6 +568,34 @@ There is no independent satellite latency. These are simulated stress cases.
 C’s Outdoor.swift provides the assumed surveyed tie (43°, −115°, 500 m,
 0.36 rad bearing, 0.1 m horizontal, 0.2 m vertical and 0.003 rad bearing
 uncertainty) and motion noise settings. The motion sensor uses the shared receiver.
+
+## Joined flight comparison · Simulated · real DroneTracker
+
+Use a full clone with the candidate commits and a fresh output root.
+Run full batteries in the coordinator’s container only.
+
+```sh
+python3 tools/drone/e2e/batch.py "$OUT/base" home:1-8 --guard 70fe4e803 --simulator 70fe4e803 --tracker 70fe4e803 --explorer 2db0eaff8 --jobs 4 --stall 0.35
+python3 tools/drone/e2e/batch.py "$OUT/blocked" home:1-8 --guard 70fe4e803 --simulator 70fe4e803 --tracker 70fe4e803 --explorer 3a2f19d82 --jobs 4 --stall 0.35
+python3 tools/drone/e2e/paired.py "$OUT/base" "$OUT/blocked"
+```
+
+The joined comparison keeps the simulator’s world, body dimensions,
+integration and movement at 70fe4e803. The current harness provides
+the delayed decoder bridge, sensor model, phone spin and scoring limits.
+When a guard lacks Airframe and the simulator requires it, the harness
+announces the substitution of joined physics and records that effective
+simulator as S in refs.json. F identifies the harness. Each output root
+is tied to its resolved F, S, A, C and G commits.
+
+The report includes explorer activity, turn intervals and blocked seconds
+by first condition and request. Fields absent in older explorers show a dash.
+Gains in real-tracker coverage during turns use the previous tick’s command.
+The scorer runs at 4 Hz, so these are timing associations. No score flows
+back to the pilot. A failed gate still writes summary.md. Run paired.py on
+complete realistic home batches with matching F, S, A and C. It rejects
+unsafe trials and regressions of the median or minimum real-tracker coarse
+coverage. Inspect each pair, including idle time and distance, before joining.
 
 ## Controller readings · Simulated
 

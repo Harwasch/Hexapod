@@ -81,3 +81,84 @@ def test_recovery_before_loss_does_not_cover_a_later_inflated_bound():
     precision(rows)
     data = [{"ground": [0, 0, 0], "delivered": True, "anchored": True} for _ in rows]
     assert not recovery(data, rows)[1]
+
+
+def test_turn_gains_credit_preceding_phase_and_first_veto_only():
+    from activity import Activity, tables
+
+    a = Activity()
+    t = {
+        "flight": "flying",
+        "phase": "turn",
+        "lock": True,
+        "n": 1,
+        "coarse": 0.1,
+        "visited": 0,
+        "waiting": False,
+        "reason": "blocked",
+        "causes": ["wall", "ceiling"],
+        "request": "turn",
+    }
+    a.observe(t)
+    a.observe(
+        dict(t, phase="hover", reason="explorer", coarse=0.13, visited=1, waiting=True)
+    )
+    a.observe(dict(t, phase="explore", coarse=0.15, reason="explorer", visited=1))
+    assert a.gain == pytest.approx(0.03)
+    assert (a.changes, a.pictures, a.turns, a.views, a.sweeps) == (1, 1, 1, 1, 1)
+    assert a.settling == 0.05
+    assert a.blocked == {("wall", "turn"): 1}
+    assert "| home-2 | wall | turn | 0.05 |" in tables({"home-2": a})
+
+
+def test_paired_requires_eight_matched_realistic_complete_flights(tmp_path):
+    from paired import compare, load
+
+    refs = dict.fromkeys("ACSGF", "70fe4e803")
+    (tmp_path / "refs.json").write_text(json.dumps(refs))
+    result = {
+        "truncated": False,
+        "tracker": "DroneTracker",
+        "readings": "realistic",
+        "requestedSeconds": 750,
+        "time": 0.25,
+        "delivery": "phone",
+        "coarse": 0.1,
+        "landed": True,
+        "landingError": 0.1,
+        "contact": False,
+    }
+    for seed in range(1, 9):
+        folder = tmp_path / f"home-{seed}"
+        folder.mkdir()
+        (folder / "outcome.json").write_text(json.dumps(dict(result, seed=seed)))
+        (folder / "ticks.jsonl").write_text(
+            json.dumps(
+                {
+                    "i": 0,
+                    "time": 0.25,
+                    "request": "move",
+                    "error": 0.1,
+                    "allowance": 0.12,
+                }
+            )
+        )
+    _, control = load(tmp_path)
+    (folder / "ticks.jsonl").write_text(
+        json.dumps(
+            {"i": 0, "time": 0.25, "request": "move", "error": 0.13, "allowance": 0.12}
+        )
+    )
+    _, trial = load(tmp_path)
+    metrics, changes, failures = compare(control, trial)
+    assert changes == [0] * 8 and metrics == [10] * 4 and failures == [8]
+    for changes in [
+        {"seed": 2},
+        {"truncated": True},
+        {"readings": "perfect-readings"},
+    ]:
+        (folder / "outcome.json").write_text(
+            json.dumps({**result, "seed": 8, **changes})
+        )
+        with pytest.raises(ValueError, match="partial"):
+            load(tmp_path)

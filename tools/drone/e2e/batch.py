@@ -17,6 +17,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import activity
 import precision
 
 HERE = Path(__file__).resolve().parent
@@ -119,13 +120,14 @@ def score(folder):
     survey = 0
     mark = None
     rows, progress = [], []
-    views = None
+    actions = activity.Activity()
     last_gain = -math.inf
     no_gain = 0
     previous = (0.0, 0.0, 0.0)
     with (folder / "ticks.jsonl").open() as lines:
         for line in lines:
             t = json.loads(line)
+            actions.observe(t)
             flying += t["flight"] == "flying"
             survey += t["phase"] == "explore" and t["flight"] == "flying"
             # Count legs of half a metre: sway over the pad is not travel.
@@ -148,11 +150,6 @@ def score(folder):
                     )
                 no_gain += flying - last_gain >= 100
                 previous = coverage
-                count = t.get("completedViews")
-                if count is None:
-                    count = t.get("viewpoints", t.get("visited"))
-                if count is not None:
-                    views = max(views or 0, count)
                 here = t["truth"]
                 step = math.dist(here, mark) if mark else 0
                 if mark is None or step >= 0.5:
@@ -184,7 +181,10 @@ def score(folder):
         **outcome,
         **precision.precision(rows, home=not folder.name.startswith("ranch-")),
         "no_gain": no_gain / flying if flying else 1,
-        "views": views * 1200 / flying if views is not None and flying else None,
+        "activity": actions,
+        "views": actions.views * 1200 / flying
+        if actions.views is not None and flying
+        else None,
         "pictures": pictures,
         "locked": locked,
         "beyond": beyond,
@@ -213,6 +213,7 @@ def report(out, keys, stall):
         "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|---|",
     ]
     failed, stalled, parked, slow, inaccurate = [], [], [], [], []
+    actions = {}
     quality = [
         "| Flight | Readings | No gain | Views/min | " + precision.HEADER + " |",
         "|---|---|" + "---:|" * 9,
@@ -228,6 +229,7 @@ def report(out, keys, stall):
             lines.append(f"| {name} | no outcome |" + " |" * 12)
             failed.append(name)
             continue
+        actions[name] = s["activity"]
         home = s.get("landingError") if s["landed"] else None
         rate = "—" if s["views"] is None else f"{s['views']:.2f}"
         quality.append(
@@ -256,6 +258,7 @@ def report(out, keys, stall):
         "",
         *quality,
         "",
+        *activity.tables(actions),
         precision.NOTE,
         "",
         "Cruise is the flying phase at exposure. Links give cumulative real-tracker coverage whenever coarse, close or two-angle surface increases. No gain counts flying time with no such increase in the last 5 flying seconds. Views use the explorer counter per flying minute, falling back to completed visits in older G.",
