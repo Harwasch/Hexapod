@@ -1,5 +1,11 @@
 # DroneTrack
 
+**Calibration warning.** The earlier simulated surveys, home and doorway
+checks used path-derived motion readings. Their position errors cannot
+validate camera-only accuracy or flight with a real encoded sensor. In
+particular the ranch integral can follow an exact path while its stated
+radius grows to tens of metres. Treat those runs as historical diagnostics.
+
 Use one `DroneTracker` actor per flight. Its only runtime dependency is DroneKit.
 The camera rotates about body right. `DroneTracker(cameraOffset: [0, 0, -0.09])`
 models a lens 9 cm forward, rotating with the gimbal around the body centre.
