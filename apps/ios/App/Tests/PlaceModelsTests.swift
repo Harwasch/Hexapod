@@ -1,0 +1,192 @@
+import Foundation
+import LiveSplat
+import Networking
+import Synchronization
+import Testing
+
+@testable import AppSupport
+
+#if canImport(FoundationNetworking)
+  import FoundationNetworking
+#endif
+
+private struct Room {
+  let scene = UUID()
+  var scans = [String]()
+  var elements = [String]()
+
+  mutating func scan(_ sensor: UUID, day: Int, placement: String = "locked", result: String = "aligned", group: UUID? = nil) {
+    scans.append("""
+      {"id":"\(UUID())","sensorId":"\(sensor)","startedAt":"2026-01-0\(day)T00:00:00Z","placement":"\(placement)",
+       "result":"\(result)","sceneGroup":\(group.map { "\"\($0)\"" } ?? "null")}
+      """)
+  }
+  mutating func model(_ sensor: UUID, _ version: Int, suffix: String = "lod0", lod: Int = 0, extra: String = "") {
+    elements.append("""
+      {"id":"real:\(sensor.uuidString.lowercased()):\(suffix)","version":\(version),"layer":"real","class":"mesh-lod",
+       "lod":\(lod),"createdAt":"2026-01-01T00:00:00Z","evidenceRefs":[],"pose":[1,2,3,0,0,0,1]\(extra)}
+      """)
+  }
+  var body: Data {
+    Data("""
+      {"scene":{"id":"\(scene)"},"sensors":[],"elements":[\(elements.joined(separator: ","))],
+       "scans":[\(scans.joined(separator: ","))]}
+      """.utf8)
+  }
+  func versions() throws -> [Int] { try PlaceFeed.decode(PlaceSnapshot.self, body).models.map(\.version) }
+}
+
+@Test func aPlaceDrawsTheNewestTexturedBuildOfEveryScan() throws {
+  let a = UUID(), b = UUID()
+  var room = Room()
+  room.scan(a, day: 1)
+  room.scan(b, day: 2)
+  room.model(a, 3, extra: #","supersededAt":"2026-01-02T00:00:00Z""#)
+  room.model(a, 5)
+  // The newer scan is still building: the earlier model stays.
+  #expect(try room.versions() == [5])
+  room.model(a, 6, suffix: "lod1", lod: 1)
+  room.model(a, 7, suffix: "focus:job:lod0")
+  room.model(b, 8, extra: #","hidden":true"#)
+  #expect(try room.versions() == [5])
+  room.model(b, 9)
+  #expect(try room.versions() == [9, 5])
+  let parts = try PlaceFeed.decode(PlaceSnapshot.self, room.body).models
+  #expect(parts.allSatisfy { $0.pose == [1, 2, 3, 0, 0, 0, 1] })
+}
+
+@Test func aScanPlacedByGPSAloneIsNeverDrawnOverTheOthers() throws {
+  let main = UUID(), loose = UUID(), first = UUID(), second = UUID(), stray = UUID()
+  var room = Room()
+  room.scan(first, day: 1, group: main)
+  room.scan(second, day: 2, group: main)
+  room.scan(stray, day: 3, placement: "approximate", group: loose)
+  room.model(first, 1)
+  room.model(second, 2)
+  // Nothing to see of the newest scan yet.
+  #expect(try room.versions() == [2, 1])
+  room.model(stray, 3)
+  #expect(try room.versions() == [3])
+}
+
+@Test func placeModelsAreFetchedOnceAndSurviveFailuresAndDeletion() async throws {
+  let fm = FileManager.default
+  let cache = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? fm.removeItem(at: cache) }
+  let sensor = UUID()
+  var room = Room()
+  room.scan(sensor, day: 1)
+  room.model(sensor, 4)
+  struct Server { var snapshot: Data; var down = false; var asked = [String]() }
+  let server = Mutex(Server(snapshot: room.body))
+  let config = ServiceConfiguration(baseURL: URL(string: "https://example.invalid"), writeToken: UUID().uuidString)
+  let feed = try #require(PlaceFeed(place: .scene(room.scene), configuration: config))
+  let store = PlaceModelStore(cache: cache) { request in
+    #expect(request.value(forHTTPHeaderField: "Authorization") != nil)
+    return try server.withLock {
+      let name = request.url!.lastPathComponent
+      $0.asked.append(name)
+      if $0.down { throw URLError(.notConnectedToInternet) }
+      return name == "snapshot" ? $0.snapshot : Data("glTF\(name)".utf8)
+    }
+  }
+  let draw: PlaceModelStore.Draw = { files in
+    try? Data(files.map { try Data(contentsOf: $0.url) }.joined())
+  }
+  let start = Date()
+  #expect(await store.saved(room.scene) == nil)
+  #expect(await store.card(feed, now: start, draw: draw) == .picture(Data("glTF4".utf8)))
+  #expect(await store.card(feed, now: start + 5, draw: draw) == .unchanged)
+  #expect(await store.card(feed, now: start + 60, draw: draw) == .unchanged)
+  #expect(server.withLock { $0.asked } == ["snapshot", "4", "snapshot"])
+  // A failed read keeps the last model and its picture.
+  room.elements = []
+  room.model(sensor, 9)
+  let newer = room.body
+  server.withLock { $0.snapshot = newer; $0.down = true }
+  #expect(await store.card(feed, now: start + 120, draw: draw) == .unchanged)
+  #expect(await store.picture(room.scene) == Data("glTF4".utf8))
+  #expect(await store.saved(room.scene)?.map(\.version) == [4])
+  server.withLock { $0.down = false }
+  #expect(await store.card(feed, now: start + 180, draw: draw) == .picture(Data("glTF9".utf8)))
+  #expect(await store.saved(room.scene)?.map(\.version) == [9])
+  let folder = cache.appendingPathComponent("\(PlaceModelStore.folder)/\(room.scene.uuidString)")
+  #expect(try Set(fm.contentsOfDirectory(atPath: folder.path)) == ["9.glb", "card.png", "card.json", "model.json"])
+  await store.keep([room.scene])
+  #expect(await store.picture(room.scene) != nil)
+  await store.keep([])
+  #expect(!fm.fileExists(atPath: folder.path))
+  // Every scan with a model was deleted.
+  room.elements = []
+  let empty = room.body
+  server.withLock { $0.snapshot = empty }
+  #expect(await store.card(feed, now: start + 240, draw: draw) == .none)
+}
+
+/// A room of three flat sides, as finely triangulated as a real scan.
+private func corner(_ n: Int) -> ScanMesh {
+  var mesh = ScanMesh()
+  for side in 0..<3 {
+    var vertices = [SIMD3<Float>](), faces = [ScanMesh.Face]()
+    for i in 0...n {
+      for j in 0...n {
+        let u = 4 * Float(i) / Float(n), v = 4 * Float(j) / Float(n)
+        vertices.append(side == 0 ? SIMD3(u, 0, v) : side == 1 ? SIMD3(0, u, v) : SIMD3(u, v, 0))
+      }
+    }
+    for i in 0..<n {
+      for j in 0..<n {
+        let a = UInt32(i * (n + 1) + j), b = a + 1, c = a + UInt32(n + 1), d = c + 1
+        faces.append(.init(SIMD3(a, b, c), classification: UInt8(side + 1)))
+        faces.append(.init(SIMD3(b, d, c), classification: UInt8(side + 1)))
+      }
+    }
+    mesh.append(ScanMesh(vertices: vertices, faces: faces))
+  }
+  return mesh
+}
+
+@Test func aShrunkScanKeepsItsSurfaceWithoutHoles() throws {
+  func area(_ mesh: ScanMesh) -> Float {
+    mesh.faces.reduce(0) { sum, face in
+      let a = mesh.vertices[Int(face.indices.x)]
+      let u = mesh.vertices[Int(face.indices.y)] - a, v = mesh.vertices[Int(face.indices.z)] - a
+      let n = SIMD3(u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x)
+      return sum + (n * n).sum().squareRoot() / 2
+    }
+  }
+  for n in [90, 260] {
+    let mesh = corner(n)
+    let small = try #require(ScanPreviewGeometry.reduced(mesh))
+    #expect(small.faces.count <= ScanPreviewGeometry.faceLimit && small.faces.count > 4000)
+    #expect(area(small) > 0.93 * area(mesh) && area(small) < 1.02 * area(mesh))
+    // Inside the surface every edge has a triangle on both sides.
+    var edges = [SIMD2<UInt32>: Int]()
+    for f in small.faces.map(\.indices) {
+      for (a, b) in [(f.x, f.y), (f.y, f.z), (f.z, f.x)] { edges[SIMD2(min(a, b), max(a, b)), default: 0] += 1 }
+    }
+    let torn = edges.filter { edge, count in
+      guard count == 1 else { return false }
+      let middle = (small.vertices[Int(edge.x)] + small.vertices[Int(edge.y)]) / 2
+      let high = [middle.x, middle.y, middle.z].filter { $0 > 3.7 }.count
+      let low = [middle.x, middle.y, middle.z].filter { $0 < 0.3 }.count
+      return high == 0 && low < 2
+    }
+    #expect(torn.isEmpty)
+  }
+}
+
+@Test func thePictureOfARoomFitsEveryCornerTightly() {
+  let points = [SIMD3<Float>(0, 0, 0), SIMD3(6, 0, 0), SIMD3(0, 2.5, 0), SIMD3(6, 2.5, 4), SIMD3(0, 0, 4), SIMD3(6, 0, 4)]
+  let p = GalleryCamera.fit(points).pose
+  var reach: Float = 0
+  for point in points {
+    let d = point - SIMD3(p[3], p[7], p[11])
+    let depth = -(d * SIMD3(p[2], p[6], p[10])).sum()
+    #expect(depth > 0)
+    for axis in [SIMD3(p[0], p[4], p[8]), SIMD3(p[1], p[5], p[9])] {
+      reach = max(reach, abs((d * axis).sum()) * GalleryCamera.focal / depth)
+    }
+  }
+  #expect(reach < 1 && reach > 0.9)
+}

@@ -13,7 +13,7 @@
 
   /// Keep the actual format with the decoded scene. A failed GLB download
   /// can fall back to a phone USDZ while the selected layer is still Cloud.
-  @MainActor private struct TexturedModel {
+  @MainActor struct TexturedModel {
     let scene: SCNScene
     let walls: TexturedWalls
 
@@ -91,6 +91,8 @@
     let source: ViewerSource?
     var embedded = false
     var placeViewer: PlaceViewer? = nil
+    /// The whole place, textured. It opens first; the layers of this one scan stay in Expert.
+    var place: PlaceModels? = nil
     @State private var localViewer = PlaceViewer(cutaway: false)
     private var controls: PlaceViewer { placeViewer ?? localViewer }
     @State private var fallback: UIImage?
@@ -103,6 +105,7 @@
       if phone { layers.append(.phone) }
       if placeViewer != nil && !LaunchMode.current.isUITest && capture.phoneSplat != nil { layers.append(.splat) }
       if source != nil { layers.append(.cloud) }
+      if place?.parts.isEmpty == false { layers.append(.place) }
       return layers
     }
     private var layer: Layer { controls.layer(available: available) }
@@ -137,7 +140,7 @@
         } else if let fallback {
           Image(uiImage: fallback).resizable().scaledToFit()
         }
-        if controls.loading && scene == nil { ProgressView() }
+        if controls.loading && scene == nil && textured == nil { ProgressView() }
         if !controls.loading && scene == nil && textured == nil && fallback == nil {
           Image(systemName: "cube").foregroundStyle(HexStyle.mute).accessibilityLabel("Model unavailable")
         }
@@ -204,11 +207,13 @@
       .onChange(of: textured?.walls.canCut ?? (scene?.room.slabs.isEmpty == false), initial: true) { _, value in
         placeViewer?.canCut = value
       }
-      .task(id: ViewerLoadKey(url: cloudFile, layer: layer, retry: controls.retry)) {
+      .task(id: ViewerLoadKey(url: cloudFile, layer: layer, retry: controls.retry,
+        parts: layer == .place ? place?.parts : nil)) {
         controls.loading = true
         controls.failed = false
         defer { if !Task.isCancelled { controls.loading = false } }
-        textured = nil
+        // A newer build replaces the model on screen only once it is ready.
+        if layer != .place { textured = nil }
         let needsMesh = layer.needsMesh(cloudFormat: source?.format)
         if !needsMesh || scene?.isCloud == true { scene = nil }
         let files = ScanSidecars(capture: capture.directory)
@@ -220,11 +225,20 @@
           guard !Task.isCancelled else { return }
           scene = local
         }
-        if scene == nil && !capture.quarantined {
+        if layer == .place, let place, let card = await PlaceModelStore.shared.picture(place.feed.scene) {
+          fallback = UIImage(data: card)
+        } else if scene == nil && !capture.quarantined {
           fallback = await CapturePreview.image(directory: capture.directory)
         }
         guard !Task.isCancelled else { return }
         do {
+          if layer == .place, let place {
+            let parts = try await PlaceModelStore.shared.files(place.feed, place.parts)
+            let model = try await PlaceModelScene.load(parts)
+            try Task.checkCancellation()
+            textured = TexturedModel(model.scene, kind: .cloudGLB)
+            return
+          }
           if layer == .phone {
             let model = files.model
             let loaded = try await Task.detached { try SceneAsset(url: model) }.value
@@ -262,6 +276,10 @@
         } catch {
           guard !Task.isCancelled else { return }
           controls.failed = true
+          if layer == .place, textured == nil {
+            let local = await Task.detached(priority: .userInitiated) { try? ViewerScene(meshURL: url) }.value
+            if !Task.isCancelled { scene = local }
+          }
           if layer == .cloud, source?.format == .model {
             UploadDiagnostics.record(error, in: capture.uploadDirectory, captureID: capture.id, phase: .refine)
             if phone {
@@ -282,6 +300,7 @@
       let url: URL?
       let layer: Layer
       let retry: Int
+      let parts: [PlaceModelPart]?
     }
   }
 

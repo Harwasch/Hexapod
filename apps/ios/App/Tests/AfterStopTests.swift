@@ -114,7 +114,7 @@ private func preview(_ step: String, share: Double? = nil, stage: String? = nil,
   let reduced = try #require(ScanPreviewGeometry(directory: directory, cache: cache).mesh)
   #expect(reduced.vertices == mesh.vertices && reduced.faces == [face])
   #expect(try Data(contentsOf: files.meshURL) == bytes)
-  let copies = try FileManager.default.contentsOfDirectory(at: cache.appendingPathComponent("ScanPreviews-v1"),
+  let copies = try FileManager.default.contentsOfDirectory(at: cache.appendingPathComponent("ScanPreviews-v2"),
     includingPropertiesForKeys: nil)
   #expect(copies.count == 1)
   let copy = try #require(copies.first)
@@ -204,7 +204,7 @@ private func preview(_ step: String, share: Double? = nil, stage: String? = nil,
   defer { try? fm.removeItem(at: root) }
   let captures = root.appendingPathComponent("Captures")
   let cache = root.appendingPathComponent("Caches")
-  let folder = cache.appendingPathComponent("ScanPreviews-v1")
+  let folder = cache.appendingPathComponent("ScanPreviews-v2")
   let freed = captures.appendingPathComponent("room-1")
   try fm.createDirectory(at: folder, withIntermediateDirectories: true)
   try fm.createDirectory(at: freed, withIntermediateDirectories: true)
@@ -315,7 +315,7 @@ private func preview(_ step: String, share: Double? = nil, stage: String? = nil,
   #expect(first == Data([1]))
   let cached = await GalleryPreviews().picture([directory], cache: cache, canDraw: false) { _ in Data([2]) }
   #expect(cached == first)
-  let folder = cache.appendingPathComponent("ScanPreviews-v1")
+  let folder = cache.appendingPathComponent("ScanPreviews-v2")
   let png = try #require(fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
     .first { $0.pathExtension == "png" })
   try fm.removeItem(at: png)
@@ -381,6 +381,6 @@ private func preview(_ step: String, share: Double? = nil, stage: String? = nil,
     return Data([7])
   }
   #expect(late == nil)
-  let names = try fm.contentsOfDirectory(atPath: cache.appendingPathComponent("ScanPreviews-v1").path)
+  let names = try fm.contentsOfDirectory(atPath: cache.appendingPathComponent("ScanPreviews-v2").path)
   #expect(!names.contains { $0.hasPrefix("test-2-") })
 }

@@ -133,7 +133,7 @@ import Testing
   let gallery = try read("HomeScreen")
   #expect(gallery.contains("ScanPlace.grouped(next)"))
   let place = try read("PlaceScreen")
-  #expect(place.contains("ScanViewer(capture: capture.local, source: source(capture), placeViewer: viewer)"))
+  #expect(place.contains("ScanViewer(capture: capture.local, source: source(capture), placeViewer: viewer, place: models)"))
   #expect(place.contains("if ModelQueue.shared.active != nil { CaptureThumbnail("))
   #expect(!gallery.contains("capture.viewer") && !gallery.contains("CaptureDetailScreen"))
   let tiles = try read("PlacesGallery")

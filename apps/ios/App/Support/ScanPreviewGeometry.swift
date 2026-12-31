@@ -119,7 +119,9 @@ struct ScanPreviewGeometry: Sendable {
   let mesh: ScanMesh?
   let path: ScanPath
   static let faceLimit = 18000
-  static let folder = "ScanPreviews-v1"
+  static let folder = "ScanPreviews-v2"
+  /// Its meshes and pictures were thinned by leaving triangles out.
+  private static let retired = "ScanPreviews-v1"
 
   static func removePreviews(for id: String, cache: URL) {
     clean(cache) { $0 == id }
@@ -133,6 +135,7 @@ struct ScanPreviewGeometry: Sendable {
     catch let error as CocoaError where error.code == .fileReadNoSuchFile { names = [] }
     catch { return } // A locked phone can make the inventory temporarily unreadable.
     clean(cache) { !names.contains($0) }
+    try? FileManager.default.removeItem(at: cache.appendingPathComponent(retired))
   }
 
   private static func clean(_ cache: URL, removing: (String) -> Bool) {
@@ -202,8 +205,9 @@ struct ScanPreviewGeometry: Sendable {
     return mesh
   }
 
-  /// Cluster vertices before thinning faces, so large planes stay connected.
-  /// Keep an actual measured vertex per cell and retain ARKit room classes.
+  /// Merge vertices on a grid, coarse enough that every remaining triangle fits. Leaving
+  /// triangles out instead would tear holes. Keep an actual measured vertex per cell and
+  /// retain ARKit room classes.
   static func reduced(_ input: ScanMesh, limit: Int = faceLimit) -> ScanMesh? {
     guard let first = input.vertices.first, !input.faces.isEmpty, limit > 0 else { return nil }
     if input.faces.count <= limit && input.vertices.count <= limit * 3 { return input }
@@ -214,9 +218,24 @@ struct ScanPreviewGeometry: Sendable {
         high[i] = max(high[i], v[i])
       }
     }
-    guard !Task.isCancelled else { return nil }
     let span = high - low
-    let scale = 36 / max(0.001, span.x, span.y, span.z)
+    let size = max(0.001, span.x, span.y, span.z)
+    var cells: Float = 72
+    // A surface has about cells^2 triangles, so two or three rounds settle it.
+    for _ in 0..<12 {
+      guard !Task.isCancelled, let faces = merged(input, low: low, scale: cells / size) else { return nil }
+      // Very thin geometry may collapse entirely.
+      if faces.isEmpty { break }
+      if faces.count <= limit { return compact(input, faces) }
+      cells *= min(0.9, 0.97 * (Float(limit) / Float(faces.count)).squareRoot())
+    }
+    // Only loose specks are left: no surface to tear.
+    let count = min(limit, input.faces.count)
+    return compact(input, (0..<count).map { input.faces[$0 * input.faces.count / count] })
+  }
+
+  /// Nil when cancelled.
+  private static func merged(_ input: ScanMesh, low: SIMD3<Float>, scale: Float) -> [ScanMesh.Face]? {
     var cells = [SIMD3<Int32>: UInt32]()
     var remap = [UInt32]()
     remap.reserveCapacity(input.vertices.count)
@@ -229,25 +248,21 @@ struct ScanPreviewGeometry: Sendable {
     }
     var faces = [ScanMesh.Face]()
     var seen = Set<SIMD3<UInt32>>()
-    // Bound the scratch set even for an unusually dense, noisy scan.
-    let candidates = min(input.faces.count, faceLimit * 8)
-    for i in 0..<candidates {
+    for (i, face) in input.faces.enumerated() {
       if i.isMultiple(of: 4096) && Task.isCancelled { return nil }
-      let face = input.faces[i * input.faces.count / candidates]
       let f = face.indices
       let a = remap[Int(f.x)], b = remap[Int(f.y)], c = remap[Int(f.z)]
       guard a != b, a != c, b != c else { continue }
-      let indices = SIMD3(a, b, c)
-      if seen.insert(indices).inserted {
-        faces.append(.init(indices, classification: face.classification))
-      }
+      // The same triangle can start at any corner. Its winding still counts.
+      let turn = a < b && a < c ? SIMD3(a, b, c) : b < c ? SIMD3(b, c, a) : SIMD3(c, a, b)
+      if seen.insert(turn).inserted { faces.append(.init(turn, classification: face.classification)) }
     }
-    // Very thin geometry may collapse entirely. Sample original faces then.
-    if faces.isEmpty { faces = input.faces }
+    return faces
+  }
+
+  private static func compact(_ input: ScanMesh, _ faces: [ScanMesh.Face]) -> ScanMesh {
     var mesh = ScanMesh(), used = [UInt32: UInt32]()
-    let count = min(limit, faces.count)
-    for i in 0..<count {
-      let face = faces[i * faces.count / count]
+    for face in faces {
       var indices = face.indices
       for j in 0..<3 {
         let index = indices[j]

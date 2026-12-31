@@ -23,7 +23,15 @@ import SwiftUI
   @AppStorage(ExpertTab.preference) private var expert = false
   @State private var full = false
 
+  @State private var savedModels: [PlaceModelPart]?
+
   private var viewer: PlaceViewer { datedViewer ?? presentViewer }
+  /// The whole place, except while one of its earlier scans is chosen in the list.
+  private var models: PlaceModels? {
+    guard let feed, route.scanID == nil || route.scanID == place.latest?.id,
+      let parts = snapshot?.models ?? savedModels, !parts.isEmpty else { return nil }
+    return PlaceModels(feed: feed, parts: parts)
+  }
   private var feed: PlaceFeed? {
     guard !LaunchMode.current.isUITest else { return nil }
     return PlaceFeed(place: place.id, configuration: registry.configuration)
@@ -237,6 +245,7 @@ import SwiftUI
       }
     #endif
     guard let feed else { return }
+    if savedModels == nil { savedModels = await PlaceModelStore.shared.saved(feed.scene) }
     while !Task.isCancelled {
       if let update = try? await feed.snapshot(), !Task.isCancelled {
         snapshot = update
@@ -318,10 +327,11 @@ import SwiftUI
       else if capture.local.interrupted { IncompletePicture(directory: capture.local.directory) }
       else if ModelQueue.shared.active != nil { CaptureThumbnail(video: capture.video) }
       else {
-        ScanViewer(capture: capture.local, source: source(capture), placeViewer: viewer)
+        ScanViewer(capture: capture.local, source: source(capture), placeViewer: viewer, place: models)
           .id(capture.id)
       }
-    } else { PlacePlaceholder(empty: place.server.isEmpty) }
+    } else if let models, ModelQueue.shared.active == nil { PlaceModelCanvas(models: models, controls: viewer) }
+    else { PlacePlaceholder(empty: place.server.isEmpty) }
   }
 
   private var detents: Set<PresentationDetent> {

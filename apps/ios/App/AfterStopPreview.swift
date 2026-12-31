@@ -43,6 +43,8 @@
     @State private var camera = PreviewCamera()
     @State private var model: SCNScene?
     @State private var version: Int?
+    /// The place as it was finished before this scan. It stays until this scan is in it.
+    @State private var earlier = false
 
     private var drawing: AfterStop.Drawing {
       AfterStop.drawing(active: phase == .active, covered: covered, lowPower: lowPower,
@@ -51,6 +53,15 @@
 
     private var publication: BuildStatus.Stage? {
       drawing != .hidden && feed != nil ? state.publication : nil
+    }
+
+    /// In a place that already had a model, the new scan joins it. Alone it would stand in its
+    /// own coordinates and the rest of the place would vanish.
+    private func built(_ feed: PlaceFeed, version: Int) async throws -> SCNScene? {
+      guard earlier else { return try await NativeMesh.download(feed: feed, version: version) }
+      let parts = try await feed.snapshot().models
+      guard !parts.isEmpty else { return nil }
+      return try await PlaceModelScene.load(PlaceModelStore.shared.files(feed, parts)).scene
     }
 
     @ViewBuilder private var cover: some View {
@@ -96,7 +107,7 @@
         HexStyle.bg
         if let model {
           TexturedView(scene: model, controls: viewer,
-            initialOrbit: camera.focus == viewer.focus ? camera.orbit : nil, preserveOrbit: true)
+            initialOrbit: camera.focus == viewer.focus && !earlier ? camera.orbit : nil, preserveOrbit: true)
             .id(viewer.focus).transition(.opacity)
         } else {
           if let local, local.surface != .thumbnail {
@@ -150,6 +161,15 @@
         let frames = await ScanTurntableSource.images(directory: capture.directory, path: local.path)
         if !Task.isCancelled { photos = frames }
       }
+      .task(id: feed?.scene) {
+        // From disk only: nothing may compete with the upload that is still running.
+        guard model == nil, let feed, !LaunchMode.current.isUITest,
+          let parts = await PlaceModelStore.shared.saved(feed.scene),
+          let files = try? await PlaceModelStore.shared.files(feed, parts),
+          let place = try? await PlaceModelScene.load(files), !Task.isCancelled, model == nil else { return }
+        earlier = true
+        withAnimation(drawing == .turning ? .easeInOut(duration: 0.35) : nil) { model = place.scene }
+      }
       .task(id: publication, priority: .background) {
         guard let stage = publication, let feed, let scan = UUID(uuidString: capture.id),
           !LaunchMode.current.isUITest else { return }
@@ -158,9 +178,18 @@
         var emptyReads = 0
         while !Task.isCancelled {
           do {
-            if let next = try await feed.builtVersion(scan: scan) {
+            let published = try await feed.builtVersion(scan: scan)
+            if published == nil, model == nil {
+              let parts = try await feed.snapshot().models
+              if !parts.isEmpty {
+                let place = try await PlaceModelScene.load(PlaceModelStore.shared.files(feed, parts))
+                try Task.checkCancellation()
+                if model == nil { earlier = true; model = place.scene }
+              }
+            }
+            if let next = published {
               try Task.checkCancellation()
-              if next > (version ?? 0), let scene = try await NativeMesh.download(feed: feed, version: next) {
+              if next > (version ?? 0), let scene = try await built(feed, version: next) {
                 try Task.checkCancellation()
                 withAnimation(drawing == .turning ? .easeInOut(duration: 0.35) : nil) {
                   model = scene

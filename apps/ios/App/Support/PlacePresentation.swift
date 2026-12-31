@@ -128,7 +128,7 @@ struct TexturedWalls {
 /// The scene and GPU resources stay in ScanViewer.
 @MainActor @Observable final class PlaceViewer {
   enum Layer: String {
-    case mesh = "Mesh", phone = "Phone", splat = "Phone splat", cloud = "Cloud"
+    case mesh = "Mesh", phone = "Phone", splat = "Phone splat", cloud = "Cloud", place = "Textured"
 
     func needsMesh(cloudFormat: ViewerSource.Format?) -> Bool {
       self == .mesh || (self == .cloud && cloudFormat == .splat)
