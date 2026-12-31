@@ -13,10 +13,11 @@ forgets nothing. Only customers are counted: the founder and the machines are no
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import timedelta
 from typing import Literal
 
-from sqlalchemy import func, select, text
+from sqlalchemy import BigInteger, func, select, text
 from sqlalchemy.orm import Session
 
 from app.config import Settings
@@ -29,6 +30,7 @@ from app.models.scene import Scene, SceneScan
 from app.services.entitlements import daily_signups, limits, plan_for, read_only, state, status_at
 from app.services.errors import ForbiddenError, InvalidInputError
 from app.services.ratelimit import RateLimited
+from app.storage import ObjectStorage
 
 Kind = Literal["build", "scan"]
 DAY = timedelta(hours=24)
@@ -302,3 +304,58 @@ def check_free_capacity(db: Session, owner: uuid.UUID, settings: Settings) -> No
         or 0
     ) > cap.places:
         raise RateLimited(86400)
+
+
+def measure_generated(db: Session, settings: Settings, stores: Sequence[ObjectStorage]) -> None:
+    """Staff-only inventory of stored outputs. Never read by plan or admission code."""
+    if settings.billing == "off":
+        return
+    from app.models import Job
+    from app.models.scene import ScenePreview
+
+    scenes = {str(scene): owner for scene, owner in db.execute(select(Scene.id, Scene.owner_id))}
+    runs = {
+        str(job): owner for job, owner in db.execute(select(Job.id, Capture.owner_id).join(Capture))
+    }
+    totals = dict(
+        db.execute(
+            select(Scene.owner_id, func.sum(func.octet_length(ScenePreview.content)))
+            .join(ScenePreview, ScenePreview.scene_id == Scene.id)
+            .where(ScenePreview.object_key.is_(None))
+            .group_by(Scene.owner_id)
+        )
+        .tuples()
+        .all()
+    )
+
+    for store in {s.bucket: s for s in stores}.values():
+        for prefix, owners in (("places/", scenes), ("scenes/", scenes), ("runs/", runs)):
+            token = None
+            while True:
+                page = store.list_objects(prefix, continuation_token=token)
+                for item in page.objects:
+                    owner = owners.get(item.key.removeprefix(prefix).partition("/")[0])
+                    if owner:
+                        totals[owner] = totals.get(owner, 0) + item.size
+                token = page.next_continuation_token
+                if token is None:
+                    break
+
+    # Patch just this key so a concurrent webhook or renewal change is preserved.
+    previous = Account.billing_state["generated_bytes"].astext.cast(BigInteger)
+    changes = [
+        {"size": int(totals.get(org, 0)), "org": org}
+        for org, old in db.execute(
+            select(Account.id, previous).where(Account.deleted_at.is_(None)).order_by(Account.id)
+        )
+        if old != totals.get(org, 0)
+    ]
+    if changes:
+        db.execute(
+            text("""
+            UPDATE accounts
+            SET billing_state=jsonb_set(billing_state, '{generated_bytes}', to_jsonb(CAST(:size AS bigint)))
+            WHERE id=:org AND deleted_at IS NULL
+        """),
+            changes,
+        )

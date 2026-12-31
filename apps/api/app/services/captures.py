@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 
 import segno
 from pydantic import ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import select, true, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import Settings
@@ -362,7 +362,7 @@ def expire_stale_uploads(
         select(CaptureFile)
         .join(Capture)
         .where(
-            True if metered else Capture.metadata_["bundleFormat"].as_string().is_not(None),
+            true() if metered else Capture.metadata_["bundleFormat"].as_string().is_not(None),
             CaptureFile.status == UploadStatus.IN_PROGRESS,
             CaptureFile.updated_at < now - STALE_UPLOAD,
         )

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.models.account import Account
 from app.models.base import utcnow
 from app.services import usage
+from app.services.ratelimit import RateLimited
 from tests.test_billing_limits import options
 
 
@@ -106,9 +107,9 @@ def test_resume_recounts(db: Session) -> None:
     assert usage.stored_bytes(db, a.id) == 0
     second = start()
     end = CaptureFileComplete.model_validate({"parts": [{"partNumber": 1, "etag": "part"}]})
-    with pytest.raises(usage.RateLimited):
+    with pytest.raises(RateLimited):
         captures.complete_file(db, store, c.id, first.id, end)
-    with pytest.raises(usage.RateLimited):
+    with pytest.raises(RateLimited):
         captures.presign_parts(
             db,
             store,
@@ -120,7 +121,7 @@ def test_resume_recounts(db: Session) -> None:
     store.abort_multipart.assert_not_called()
     first.status = UploadStatus.ABORTED
     db.commit()
-    with pytest.raises(usage.RateLimited):
+    with pytest.raises(RateLimited):
         capture_bundles.restart(db, store, c, first, payload)
     first.status = UploadStatus.IN_PROGRESS
     first.updated_at = utcnow() - timedelta(days=2)
@@ -192,7 +193,7 @@ def test_video_retry(db: Session) -> None:
     db.commit()
     assert usage.stored_bytes(db, a.id) == 0
     s.billing_plans["team"].storage_bytes = 9
-    with pytest.raises(usage.RateLimited):
+    with pytest.raises(RateLimited):
         videos.finish(db, store, token, ["p"])
     assert r.video_upload_id == "retry" and r.video_received_at is None
     s.billing_plans["team"].storage_bytes = 10

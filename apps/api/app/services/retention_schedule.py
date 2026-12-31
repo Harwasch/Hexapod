@@ -105,6 +105,15 @@ def sweep(
         worker_wake.after_purge()
     # Commits one locked batch. Needs the configured bucket to abort multiparts.
     counts["expiredUploads"] = captures.expire_stale_uploads(db, get_storage(), limit=10_000)
+    if settings.billing != "off":
+        from app.services import usage
+
+        try:
+            usage.measure_generated(db, settings, buckets)
+            db.commit()
+        except Exception:
+            db.rollback()
+            log.error("Generated storage measurement failed")
     return counts
 
 

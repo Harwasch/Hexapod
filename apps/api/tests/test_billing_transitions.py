@@ -14,6 +14,7 @@ from app.models.account import Account, OrganizationInvite, Person, PlaceShare
 from app.models.base import utcnow
 from app.services import entitlements as rights
 from app.services import usage
+from app.services.ratelimit import RateLimited
 from tests.test_billing import PATH, Stripe, customer
 from tests.test_billing import paid as paid
 from tests.test_billing import stripe as stripe
@@ -40,7 +41,7 @@ def test_paid_builds_reachable(db: Session) -> None:
     db.flush()
     for _ in range(100):
         usage.spend(db, s, org.id, "build", person_id=p.id)
-    with pytest.raises(usage.RateLimited):
+    with pytest.raises(RateLimited):
         usage.spend(db, s, org.id, "build")
 
 
@@ -127,6 +128,7 @@ def test_service_write_read_only(api: TestClient, db: Session) -> None:
     p = place(db, org.id)
     rights.save_state(s, org, {"status": "Read only"})
     db.commit()
+    assert s.api_write_token
     h = bearer(live_service_key(s.api_write_token))
     r = api.patch(V + f"/scenes/{p.id}", headers=h, json={"keepImproving": True})
     r2 = api.patch(V + f"/scenes/{p.id}", headers=a, json={"name": "Changed"})
@@ -156,7 +158,6 @@ def test_rollback_keys() -> None:
 @pytest.mark.parametrize("kind", ["build", "scan"])
 def test_return_to_free(db: Session, kind: str) -> None:
     from app.config import BillingPlan
-    from app.services.ratelimit import RateLimited
 
     s = options()
     s.billing_plans["default"] = BillingPlan(places=1)

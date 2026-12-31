@@ -11,9 +11,10 @@ from app.config import Settings
 from app.models.account import Account
 from app.models.base import utcnow
 from app.services import stripe as st
-from tests.test_billing import PATH, PLANS, Stripe, customer
+from tests.test_billing import PATH, Stripe, customer
 from tests.test_billing import paid as paid
 from tests.test_billing import stripe as stripe
+from tests.test_billing_limits import PLANS
 from tests.test_organizations import V
 from tests.test_organizations import api as api
 
@@ -56,9 +57,12 @@ def test_deleted_org_stops_billing(paid: TestClient, db: Session, stripe: Stripe
     assert org.billing_state["test"]["subscription"]
     seen: list[tuple[str, str]] = []
     orig = stripe.respond
-    paid.app.state.billing_client.transport = httpx.MockTransport(  # type: ignore[attr-defined]
-        lambda r: (seen.append((r.method, r.url.path)), orig(r))[1]
-    )
+
+    def observe(r: httpx.Request) -> httpx.Response:
+        seen.append((r.method, r.url.path))
+        return orig(r)
+
+    paid.app.state.billing_client.transport = httpx.MockTransport(observe)  # type: ignore[attr-defined]
     assert paid.delete(V + "/organization", headers=h).status_code == 202
     r = paid.post(PATH + "/open", headers=h, json={"type": "portal"})
     assert ("POST", "/v1/subscriptions/sub_sample") in seen
@@ -73,7 +77,12 @@ def test_sweep_survives(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
     a.billing_state = {"live": {"customer": "cus_a"}}
     db.commit()
     ran: list[int] = []
-    monkeypatch.setattr(place_retention, "expire_people", lambda *x, **k: ran.append(1) or 0)
+
+    def record(*args: object, **kwargs: object) -> int:
+        ran.append(1)
+        return 0
+
+    monkeypatch.setattr(place_retention, "expire_people", record)
     monkeypatch.setattr(
         config, "get_settings", lambda: Settings.model_validate(dict(organizations=True))
     )
