@@ -295,7 +295,9 @@ public actor DroneExplorer: DroneExploring {
       if routeHome.isEmpty { return .init(phase: .hover, gimbalPitch: -1.48) }
       returnSeconds = FlightBudget.travel(from: p, path: routeHome) + 12
     }
-    if pose.confidence < 0.65 || pose.error > 0.08 {
+    // Reserve half the usable confidence interval (0.5...1) for
+    // re-localization and the checked return. Never translate on weak lock.
+    if pose.confidence < 0.75 || pose.error > 0.08 {
       if reacquireUntil == 0 { reacquireUntil = now + 1.5 }
       if now < reacquireUntil {
         let familiar = visited.last ?? home

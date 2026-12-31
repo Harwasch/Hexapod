@@ -192,3 +192,25 @@ import Testing
     from: .init(0, 1.25, 0), along: .init(1, 0, 0), halfExtents: .zero, limit: 1.4)
   #expect(travel > 0 && travel < 0.9)
 }
+
+@Test func fadingLockLooksBackBeforeReturningAndNeverDrivesWeak() async throws {
+  let world = SimulatedWorld()
+  let explorer = DroneExplorer()
+  try await explorer.begin(
+    scan: world.spinScan(rgb: false), space: world.space, profile: SimulatedWorld.profile,
+    resume: nil)
+  let body = SimulatedWorld.pose(at: .init(0.65, 1.26, 0), yaw: 0)
+  for time in [1.0, 1.5, 2, 2.6, 3] {
+    let pose = PoseEstimate(
+      time: time, state: time == 3 ? .weak : .locked, body: body, error: 0.02, confidence: 0.7)
+    let telemetry = Telemetry(receivedAt: time, flight: .flying, motorsOn: true, batteryPercent: 90)
+    let wish = await explorer.wish(pose: pose, telemetry: telemetry, now: time)
+    if time < 2.5 {
+      #expect(wish.phase == .turn && wish.velocity == .zero && wish.turn < 0)
+    } else if time < 3 {
+      #expect(wish.phase == .goHome && wish.velocity.x < 0)
+    } else {
+      #expect(wish.phase == .hover && wish.velocity == .zero)
+    }
+  }
+}
