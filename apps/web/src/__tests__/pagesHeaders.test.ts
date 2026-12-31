@@ -89,3 +89,9 @@ describe("an address the site doesn't have", () => {
     for (const link of links) expect(link).toMatch(/^\//);
   });
 });
+
+it("serves the licences of the bundled packages", () => {
+  // The minifier drops their notices, and MIT, BSD and Apache ask for them in every copy.
+  const config = readFileSync(resolve(__dirname, "../../vite.config.ts"), "utf8");
+  expect(config).toContain('license: { fileName: "licences.txt" }');
+});

@@ -254,6 +254,9 @@ export default defineConfig({
     target: "es2022",
     outDir: embedded ? "dist-globe" : "dist",
     sourcemap: !embedded,
+    // MIT, BSD and Apache code asks that its notice travels with it: the minifier drops the
+    // comments, so the site serves every bundled package's licence at /licences.txt.
+    license: { fileName: "licences.txt" },
     chunkSizeWarningLimit: 5000,
     rolldownOptions: {
       // Three entries, and only the first one is a globe. `upload.html` is the page a
