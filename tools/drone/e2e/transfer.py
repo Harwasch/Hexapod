@@ -11,10 +11,11 @@ import av
 import httpx
 import numpy as np
 from drone_files import Clip, Picture, bundle, describe
+from preview import place_pose
 from score import load_run
 
 
-def record(binary, site, directory, leg, lens):
+def record(binary, site, directory, leg, lens, origin):
     # Only continuous stretches of recorded, visually registered video can form
     # a clip. Do not bridge a lost lock or invent a missing video timestamp.
     timeline, samples = load_run(directory)
@@ -60,7 +61,9 @@ def record(binary, site, directory, leg, lens):
                     log.append(
                         Picture(
                             round(item["time"] * 1e6),
-                            tuple(pose["position"] + pose["rotation"]),
+                            tuple(
+                                place_pose(pose["position"] + pose["rotation"], origin)
+                            ),
                             tuple(lens),
                         )
                     )

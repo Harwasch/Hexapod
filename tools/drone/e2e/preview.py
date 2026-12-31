@@ -28,3 +28,24 @@ def registered(camera, xyz):
     np.minimum.at(depth, (v[ok].astype(int), u[ok].astype(int)), d[ok])
     depth[~np.isfinite(depth)] = 0
     return depth
+
+
+def place_pose(pose, origin):
+    """The app opens around the spin, not the parcel's geographic centre."""
+    x, y, z, *rotation = pose
+    return [x - origin[0], y, z - origin[1], *rotation]
+
+
+def place_area(area, origin):
+    return {
+        **area,
+        "outline": [[x - origin[0], z - origin[1]] for x, z in area["outline"]],
+    }
+
+
+def receipt_for_survey(receipt, shown, origin):
+    # Check in the frame that was displayed. Never round-trip a coordinate
+    # through translation and then use a tolerance on a permission.
+    if receipt.get("shown") != place_area(shown, origin):
+        raise ValueError("Different outline")
+    return {**receipt, "shown": shown}

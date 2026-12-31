@@ -43,13 +43,28 @@ const browser = await chromium.launch({
 });
 try {
   const page = await browser.newPage({ viewport: { width: 1364, height: 618 } });
+  // In a loopback-only namespace Linux has no default route. Chromium
+  // may infer offline even though this page and the API share a socket host.
+  await page.context().setOffline(false);
+  if (!(await page.evaluate(() => navigator.onLine))) {
+    const session = await page.context().newCDPSession(page);
+    await session.send("Network.enable");
+    await session.send("Network.overrideNetworkState", {
+      offline: false,
+      latency: 0,
+      uploadThroughput: -1,
+      downloadThroughput: -1,
+    });
+  }
   await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (r) => r.abort());
   page.on("pageerror", (e) => console.error(e.message));
   page.on("response", (r) => {
+    if (r.url().includes("/mission/")) console.log("Board", r.status());
     if (r.status() >= 400 && r.status() !== 404) console.error(r.status(), r.url().split("?")[0]);
   });
   const scene = "http://127.0.0.1:" + port + "/scene.html#" + config.path.split("/").pop();
   await page.goto(scene);
+  console.log("Online", await page.evaluate(() => navigator.onLine));
   const stage = page.locator(".stage");
   await stage.waitFor({ timeout: 20000 });
   await page.waitForFunction(

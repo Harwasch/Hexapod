@@ -16,7 +16,7 @@ import cv2
 import httpx
 import numpy as np
 from buildup.geometry import Frame
-from preview import K, registered
+from preview import K, place_area, place_pose, receipt_for_survey, registered
 
 HERE = Path(__file__).resolve().parent
 BINARY = HERE.parents[2] / ".swift-scratch/Sortie/release/Sortie"
@@ -98,6 +98,7 @@ def spin(site, root):
             # Keyframes for the browser. Keep the full spin for tracking.
             if i % 2:
                 continue
+            camera = place_pose(camera, row.get("origin", [0, 0]))
             element = {
                 "id": f"kf:{sid}:{i}",
                 "class": "keyframe",
@@ -122,11 +123,11 @@ def spin(site, root):
         raise RuntimeError("Spin failed")
     np.save(root / "spin.npy", np.vstack(samples).astype("float32"))
     api("POST", "/scenes/phone/" + uid + "/stop")
-    return path, uid, sid
+    return path, uid, sid, row.get("origin", [0, 0])
 
 
 def prepare(site, root):
-    path, spin_id, phone = spin(site, root)
+    path, spin_id, phone, origin = spin(site, root)
     scan_id = str(uuid4())
     start = {
         "scanId": scan_id,
@@ -150,6 +151,7 @@ def prepare(site, root):
     assert proposal["scan"] and not proposal.get("question")
     config = {
         "site": site,
+        "origin": origin,
         "path": path,
         "sensor": sensor,
         "start": start,
@@ -235,6 +237,7 @@ def publish(directory, config, phone, leg, mode):
     next_send = next_answer = 0
     last = None
     asked = paused = False
+    original = None
     path = config["path"]
     url = path + "/mission/" + config["start"]["scanId"]
     limit = time.monotonic() + 55
@@ -261,7 +264,7 @@ def publish(directory, config, phone, leg, mode):
                 }
             save(directory / "reply.json", reply)
         if (
-            asked
+            original is not None
             and mode == "web"
             and time.monotonic() >= next_answer
             and not (directory / "answer.json").exists()
@@ -269,7 +272,10 @@ def publish(directory, config, phone, leg, mode):
             next_answer = time.monotonic() + 0.25
             answer = api("GET", url).get("answer")
             if answer:
-                save(directory / "answer.json", answer)
+                save(
+                    directory / "answer.json",
+                    receipt_for_survey(answer, original, config["origin"]),
+                )
         if time.monotonic() < next_send:
             continue
         frames = sorted(directory.glob("[0-9]*.json"))
@@ -287,6 +293,8 @@ def publish(directory, config, phone, leg, mode):
             continue
         data = version(directory, item, config["sensor"], leg, seq, cloud)
         if data:
+            for key in ("body", "camera"):
+                data[key] = place_pose(data[key], config["origin"])
             api("POST", path + "/drone/versions", data)
             with (directory / "published.jsonl").open("a") as f:
                 print(
@@ -298,6 +306,11 @@ def publish(directory, config, phone, leg, mode):
             next_send = time.monotonic() + 1
             if item.get("question") and not asked and mode in ("phone", "web", "late"):
                 payload = board(directory, item, leg, seq)
+                original = payload["found"][0]
+                for key in ("scan", "mayFly", "avoid", "found"):
+                    payload[key] = [
+                        place_area(a, config["origin"]) for a in payload[key]
+                    ]
                 api("PUT", url, payload)
                 asked = True
                 q = payload["question"]
@@ -310,7 +323,12 @@ def publish(directory, config, phone, leg, mode):
                 if mode == "phone":
                     receipt = api("POST", url + "/answer", answer)
                     assert receipt["won"]
-                    save(directory / "answer.json", receipt["answer"])
+                    save(
+                        directory / "answer.json",
+                        receipt_for_survey(
+                            receipt["answer"], original, config["origin"]
+                        ),
+                    )
                 save(directory / "board.json", payload)
             seq += 1
     if phone.poll() is None:
@@ -509,7 +527,7 @@ def run(root, site, mode):
         clips = [
             clip
             for leg in range(len(modes))
-            for clip in record(BINARY, site, root / str(leg), leg, K)
+            for clip in record(BINARY, site, root / str(leg), leg, K, config["origin"])
         ]
         if not clips:
             raise RuntimeError("No matched recording")
