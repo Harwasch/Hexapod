@@ -106,3 +106,118 @@ with ratios 0.030/0.110/0.203. The 29 anchored creep fixes through
 54.08/82.45/121.84 cm/s, ratios 0.066/0.160/0.394. Triples are
 median/p95/maximum. Trace velocity is a centred finite difference. These
 are observations on available fixes, not proof of instantaneous speed.
+
+## Re-entry and open legs with the encoded receiver
+
+The previous velocity integral added 5 mm/s times elapsed time to sigma.
+At 366 s its three-sigma contribution alone was 5.49 m. A relative loop
+could move the estimate, but its common floor survived. This explains
+the magnitude of the reported 5.52 m. The exact joined recording was
+unavailable. `Benchmarks/known.sh` exercises that failure mechanism with
+a 2 cm displaced camera and a textured wall. At b6a155e04 all three
+cases kept 5.518 m. The same 115 matches now recover a 9 cm capture
+floor only on a confirmed return to the phone points. One glimpse and
+a return to local landmarks alone both retain the original floor.
+
+The tracker keeps up to 32 phone controls outside the 96-key rolling
+map. Six-axis resection uses earlier metric observations, a second image
+scale when needed and a motion prior conditional on visual agreement.
+Turn and forward-step matching use different baselines because a large
+forward step changes the footprint. The displacement residual between a
+surveyed chord and the receiver is kept in scan axes for at most six
+seconds. It adjusts the search and regularizes a local fit. It never
+reduces the inherited radius. A short stereo chord has uncertain scale
+even with a perfect reprojection. Its differential baseline term is
+14.1 mm divided by baseline, in quadrature with one pixel divided by
+disparity. The cohort contributes a shared scale term along the path.
+
+**Simulated 5 m AGL, seed 1.** The 30 s prefix climbs from the pad,
+turns west and starts the 24 m outbound leg, using F optics, HEVC, link
+and receiver. During the 15 s outbound portion 82/150 positions qualified.
+The first gap was at 0 m. The last fixed registration was at 0.156 m.
+The first metre crossing was at 3.675 m, after interruptions. There is
+no demonstrated uninterrupted safe open leg at this height. The first
+metre crossing is a diagnostic, not a loop-planning allowance. No return
+was attempted in the prefix. The full paired runs remain cloud tests.
+
+## Direct floor measurements
+
+Simulated near-nadir flight at 0.30 m/s. Each row is a single exposure
+after 33 cm sideways travel, with an optimistic surveyed floor. The
+printed surface adds texture only. The combined column adds the capture
+radius to twice the reported relative error times height.
+
+| Height | Plain floor RMS claim | Printed surface RMS claim | Combined on print |
+| -----: | --------------------: | ------------------------: | ----------------: |
+|  0.5 m |                22.42% |                     6.90% |          18.60 cm |
+|  1.0 m |                11.11% |                     7.14% |          26.01 cm |
+|  1.3 m |                12.17% |                     7.29% |          30.80 cm |
+
+These views cannot prove a landing spot to 5 cm. The 4.5% shared stereo
+term alone contributes 4.5, 9 and 11.7 cm respectively at twice sigma.
+Measuring it down requires an independent metric baseline or a surveyed
+target with known dimensions and per-session residuals on withheld
+ranges. More matches to the same uncertain poses cannot establish it.
+
+On the real Freiburg XYZ sequence 760 of 766 scored pictures produced a
+confident position. Depth RMS was 5.79% across 72 maps against 21.07%
+claimed. On the held-out segment 23 maps and 539 rays gave 4.03% RMS
+against 17.85% claimed. No view exceeded its own claim. All 23 met 25%
+and none met 10%. This is a material loss of precise returns. The model
+charges a mixed-depth patch footprint and requires support on both sides
+of non-close returns. Frame-wide RMS is not a per-ray safety guarantee.
+
+## Simulated fault replay after rebuilding
+
+The same original prefixes on 7cee08f57, plus a separate braking passage.
+Each entry gives usable camera positions and median error/radius in cm.
+The doorway scripts generate their physical sample 40 ms before the
+picture and backdate its receiver stamp a further 40 ms in this harness.
+Keep this extra timing stress when comparing to the earlier table.
+
+| Receiver                    |       Home /150 |       Door /150 |      Ranch /360 |
+| --------------------------- | --------------: | --------------: | --------------: |
+| F realistic                 |  146, 1.49/8.19 | 103, 1.82/18.73 | 124, 2.42/14.81 |
+| Speed missing               |  117, 1.42/8.24 |  85, 1.95/15.68 |  64, 1.96/15.30 |
+| Speed zero                  |  144, 1.49/8.21 |  49, 1.83/13.88 | 125, 2.41/16.01 |
+| 5% gain plus F bias         |  146, 1.49/8.26 | 103, 1.83/20.26 | 124, 2.39/14.90 |
+| Same plus 5° drift          |  146, 1.49/8.26 | 103, 1.85/20.29 | 126, 2.41/15.36 |
+| Reversed, scaled and biased | 111, 1.42/11.58 |  48, 1.43/17.04 |  80, 2.07/18.78 |
+| Gimbal only                 |  121, 1.43/8.24 | 100, 1.94/16.28 |  84, 2.12/14.51 |
+
+On the ranch the last usable realistic picture was 125 during a pivot
+at approximately 2 m AGL, before horizontal departure. Metric support
+fell from 32 points to 21 to zero, with 15 on the following exposure.
+The later pictures had no independent range anchor. There was no camera
+evidence to support continuing with the old 330/360 packet-based fixes.
+The additional low-angle phone-key search was discarded. It gained two
+pictures and failed the grass return test. The five-metre experiment
+above uses a steeper downward view.
+
+The braking route follows the original passage until 9.3 s. It eases
+to quarter rate over 1 s, holds for 1.5 s and brakes to hover over
+0.5 s. There were 146/150 usable positions, 53 in the new room versus
+20 on the original fast route. Across all 4,770 attempts there were
+4,684 delivered pictures, 2,395 usable positions and 215 depth maps.
+No usable position, velocity or per-view depth RMS exceeded its claim.
+Maximum tracker time was 18.17 ms on these short local replays. Data
+and frame timing are development checks. Neither whole-flight performance
+nor the phone is validated.
+
+Velocity in cm/s on the scanned home and the additional braking passage.
+Values are median / p95 / largest. Hover ends at 5 cm/s and creep at
+30 cm/s. Ratios use each frame's own bound.
+
+| Region        | Pictures | Error               | Radius                  | Error / radius        |
+| ------------- | -------: | ------------------- | ----------------------- | --------------------- |
+| Scanned hover |       85 | 1.61 / 5.23 / 6.49  | 56.99 / 78.65 / 345     | 0.029 / 0.091 / 0.114 |
+| Scanned creep |       41 | 2.93 / 6.88 / 17.11 | 58.16 / 81.24 / 88.68   | 0.049 / 0.118 / 0.282 |
+| New hover     |       28 | 0.12 / 0.75 / 1.08  | 55.31 / 75.75 / 76.08   | 0.002 / 0.010 / 0.014 |
+| New creep     |       20 | 0.80 / 5.16 / 5.16  | 57.21 / 100.17 / 100.17 | 0.014 / 0.080 / 0.080 |
+
+The 5 cm/s goal is unproved. The retained receiver envelope alone is
+15.59 cm/s for three axes with half a bin, 25 mm/s bias and 15 mm/s
+noise each. Before clock calibration an unseen draught edge adds about
+34 cm/s. A chord over past positions can improve the mean without
+observing that last acceleration. FlightGuard receives sigma in
+`PoseEstimate.velocityError`.

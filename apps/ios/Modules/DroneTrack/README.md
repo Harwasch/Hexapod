@@ -6,6 +6,16 @@ validate camera-only accuracy or flight with a real encoded sensor. In
 particular the ranch integral can follow an exact path while its stated
 radius grows to tens of metres. Treat those runs as historical diagnostics.
 
+See [the encoded-receiver results](READINGS.md) for the current short
+replays, speed errors, floor measurements and 5 m flight limit. The
+[consumer audit](LOCKS.md) lists the precision checks each reader needs.
+With simulated receiver effects the real tracker produced **146/150**
+camera positions at home, **103/150** on a straight doorway passage and
+**124/360** on the ranch prefix. None came from coasting or GPS alone.
+The ranch fails the 90% availability goal. These are position counts,
+not scan coverage. Previous ScanSim surface coverage used a stand-in
+tracker.
+
 Use one `DroneTracker` actor per flight. Its only runtime dependency is DroneKit.
 The camera rotates about body right. `DroneTracker(cameraOffset: [0, 0, -0.09])`
 models a lens 9 cm forward, rotating with the gimbal around the body centre.
@@ -291,25 +301,21 @@ subsequent poses and depths from the tracker.
 The handheld Kinect points down at a desk. The replay assumes a fixed −45°
 camera mount. There are no speed, altitude or attitude inputs in this replay.
 
-On this replay, 726/766 frames locked. Median and 95th-percentile
-position errors were 1.18 and 2.94 cm. The measured relative depth RMS
-was **10.17% against 7.79% claimed** on 1,922 valid comparisons.
-A single range of 5.77 m against 1.27 m at frame 223 accounted for
-most of the excess squared error. The revised estimator uses the
-transverse baseline of the actual stereo pair and propagates pose and
-angle uncertainty from both endpoints. It rejects unresolved rays and
-isolated ranges. A split distribution reserves one mixed pixel with
-50% relative error. This is a contamination model, not a free-space proof.
+The encoded-receiver revision also runs this camera-only replay.
+760/766 frames locked. Median, p95 and maximum errors were 1.13, 2.62
+and 3.53 cm. The first depth model reported 7.79% against 10.17% RMS.
+One 5.77 m estimate against 1.27 m at frame 223 accounted for most of
+the excess. The current model propagates endpoint and disparity error,
+tests adjacent shoulder rays and reserves a mixed patch footprint.
+The table compares it with the previous endpoint-only revision.
 
-| Freiburg frames | Maps | Comparisons before → after | RMS measured → stated | Maps ≤10% before → after | Views above stated RMS |
-| --------------- | ---: | -------------------------: | --------------------: | -----------------------: | ---------------------: |
-| 30–539          |   50 |              1,423 → 1,243 |        6.35% → 13.16% |                  50 → 16 |                      2 |
-| 540–795         |   23 |                  499 → 499 |        4.57% → 10.14% |                  23 → 17 |                      0 |
+| Freiburg frames | Maps |  Rays | RMS measured / stated | Maps ≤10% before → now | Views over claim |
+| --------------- | ---: | ----: | --------------------: | ---------------------: | ---------------: |
+| 30–539          |   49 | 1,157 |        6.45% / 22.41% |                 16 → 0 |                0 |
+| 540–795         |   23 |   539 |        4.03% / 17.85% |                 17 → 0 |                0 |
 
-The later segment was reserved before changing the model, from a sequence
-whose aggregate had already been seen. All 73 maps remain below 25%.
-The full revised pixel-weighted RMS is 5.90% against 12.37%. Two early
-views exceed their one-sigma estimates. No real flight or transparent
+The later segment was reserved after the aggregate had been seen. It
+has since been used for regression checks. No real flight or transparent
 obstacle clearance has been demonstrated.
 
 The two short simulated depth regressions in round 5 produced 9 and
