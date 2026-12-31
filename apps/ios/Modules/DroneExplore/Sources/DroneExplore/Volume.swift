@@ -149,6 +149,14 @@ struct Volume: FreeSpace {
     return true
   }
 
+  // Use the same two floor voxels as at the lowest point of the
+  // outline. Only this extra check below a cruise path uses them.
+  // Both the body sweep and the landing shaft still test occupancy.
+  func obstacleStart(_ column: Key, bottom: Int32) -> Int32 {
+    guard let level = terrain[column] else { return bottom }
+    return max(bottom, Key(Point(0, level, 0)).y + 2)
+  }
+
   // A forced LAND can interrupt any segment. Also avoid flying directly
   // above furniture or steps even when there is clearance at cruise height.
   private func hazardBelow(_ lo: Key, _ hi: Key, leaving: (Key, Key)? = nil) -> Bool {
@@ -158,13 +166,7 @@ struct Volume: FreeSpace {
     for x in lo.x...hi.x {
       for z in lo.z...hi.z {
         if let (a, b) = leaving, x >= a.x, x <= b.x, z >= a.z, z <= b.z { continue }
-        var start = bottom
-        if let level = terrain[Key(x, 0, z)] {
-          // Use the same two floor voxels as at the lowest point of the
-          // outline. Only this extra check below a cruise path uses them.
-          // Both the body sweep and the landing shaft still test occupancy.
-          start = max(start, Key(Point(0, level, 0)).y + 2)
-        }
+        let start = obstacleStart(Key(x, 0, z), bottom: bottom)
         if start >= lo.y { continue }
         for y in start..<lo.y where state(Key(x, y, z)) == .solid { return true }
       }

@@ -36,6 +36,7 @@ struct Routes {
         break
       }
     }
+    var index = StationIndex(map)
     var cursor = 0
     while cursor < nodes.count && nodes.count < 6000 {
       let k = nodes[cursor]
@@ -44,7 +45,7 @@ struct Routes {
         let next = k + delta
         if !seen.insert(next).inserted { continue }
         let p = point(next)
-        guard p.y >= map.space.floor + 0.68, p.y <= map.space.ceiling - 0.53, map.fits(p, box)
+        guard p.y >= map.space.floor + 0.68, p.y <= map.space.ceiling - 0.53, index.fits(p, box)
         else { continue }
         // Adjacent boxes overlap on the sole changing axis, so their
         // union is the whole swept box.
@@ -191,5 +192,52 @@ struct Routes {
       }
     }
     return best
+  }
+}
+
+/// Per-search cache for the overlapping station footprints. One bit per
+/// height means this exact voxel is open with no obstacle below it. Outside
+/// the cached slab fall back to the full check. Every accepted route still
+/// requires a complete sweep in the live map.
+struct StationIndex {
+  private let map: Volume
+  private let base: Int32
+  private let count: Int32
+  private var columns = [Key: UInt64]()
+
+  init(_ map: Volume) {
+    self.map = map
+    base = Key(Point(0, map.space.floor, 0)).y
+    count = min(
+      64, Key(Point(0, min(map.space.ceiling, max(map.limit, map.space.floor)), 0)).y - base + 1)
+  }
+
+  private mutating func clear(_ k: Key) -> UInt64 {
+    if let value = columns[k] { return value }
+    var result: UInt64 = 0
+    if map.allowed[k] == true && !map.lintels.contains(k) {
+      let start = map.obstacleStart(k, bottom: base + 2)
+      for i in 0..<count {
+        let value = map.evidence[Key(k.x, base + i, k.z)]
+        if value < 0 && base + i >= start { break }
+        if value == 1 { result |= 1 << i }
+      }
+    }
+    columns[k] = result
+    return result
+  }
+
+  mutating func fits(_ p: Point, _ h: Point) -> Bool {
+    let lo = Key(p - h)
+    let hi = Key(p + h)
+    guard lo.y >= base, hi.y < base + count else { return map.fits(p, h) }
+    guard p.y - h.y > map.space.floor, p.y + h.y < min(map.limit, map.space.ceiling),
+      map.permitted(p, p, h)
+    else { return false }
+    let mask = (UInt64.max << (lo.y - base)) & (UInt64.max >> (63 - (hi.y - base)))
+    for x in lo.x...hi.x {
+      for z in lo.z...hi.z where clear(Key(x, 0, z)) & mask != mask { return false }
+    }
+    return true
   }
 }

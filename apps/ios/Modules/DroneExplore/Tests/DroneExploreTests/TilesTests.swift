@@ -174,3 +174,27 @@ import Testing
   map.mark(Key(Point(0, 0.46, 0)), solid: true)
   #expect(!map.fits(p, box))
 }
+
+@Test func cachedStationsAgreeWithCompleteBodyAndDescentChecks() {
+  let world = SimulatedWorld(site: .property)
+  var survey = Survey(volume: Volume(space: world.space, launch: world.launch.position))
+  for frame in world.spinScan(rgb: false, extended: true).keyframes {
+    survey.observe(frame.depth, spin: true)
+  }
+  survey.volume.mark(Key(Point(0.7, 0.45, 0.55)), solid: true)
+  let map = survey.volume
+  var index = StationIndex(map)
+  let h = Point(0.37, 0.23, 0.37)
+  var valid = 0
+  for x in -8...8 {
+    for z in -8...8 {
+      for y in 0...15 {
+        let p = Point(Double(x) * 0.32, Double(y) * 0.32, Double(z) * 0.32)
+        let full = map.fits(p, h)
+        if full { valid += 1 }
+        #expect(full == index.fits(p, h))
+      }
+    }
+  }
+  #expect(valid > 0)
+}
