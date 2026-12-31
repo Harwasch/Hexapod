@@ -149,7 +149,12 @@ private final class Pilot {
     if integrate, let video, let camera = pose.camera {
       // The map uses the pose at exposure. The guard adds motion age separately.
       let bound = pose.positionBound(age: 0)
-      if wide {
+      // The same transverse pair as on a survey flight can resolve the pad.
+      // Only use matched camera depth. No launch mesh grants a fresh shaft.
+      let inspecting =
+        (camera.position - world.launch.position).norm < 2.4
+        && camera.rotate(P(0, 0, -1)).y < -0.94 && breakdown.returning
+      if wide || inspecting {
         var d = stereo.sample(
           video.world, truth: video.camera, estimate: camera, bound: bound, time: video.time,
           glare: video.glare)
@@ -171,6 +176,7 @@ private final class Pilot {
       command: tick == 8 ? .takeOff : (.none),
       returnBudget: explorer.currentReturnBudget)
     timings.append((ProcessInfo.processInfo.systemUptime - begin) * 1000)
+    breakdown.land(state: state, pose: pose, decision: decision, profile: profile, map: map)
     breakdown.count(
       state: state, pose: pose, wish: wish, decision: decision, profile: profile,
       planner: explorer.speedRule)

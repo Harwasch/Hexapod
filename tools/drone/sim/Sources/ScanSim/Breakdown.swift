@@ -5,6 +5,11 @@ import Foundation
 /// Wall time for computation is separate from the virtual flight clock.
 /// Count one limiting stage per translation request, downstream first.
 struct Breakdown: Codable {
+  var landingReason: String?
+  var shaftAge: Double?
+  var landingRadius: Double?
+  var remainingAtLand: Double?
+  var forced: Bool { landingReason != "explorer" || shaftAge == nil }
   var planningMS = 0.0
   var spin = 0.0
   var hover = 0.0
@@ -16,6 +21,33 @@ struct Breakdown: Codable {
   var returnMetres = 0.0
   var directHome = 0.0
   var limits = [String: Double]()
+
+  // Record the first actual LAND, before repeated commands or the
+  // aircraft's subsequent .landing state can hide its original cause.
+  mutating func land(
+    state: SimulationState, pose: PoseEstimate, decision: FlightGuardCore.Decision,
+    profile: DroneProfile, map: any FreeSpace
+  ) {
+    guard landingReason == nil else { return }
+    guard decision.action == .land || decision.action == .forceLand else {
+      if state.flight == .landing { landingReason = "aircraft" }
+      return
+    }
+    landingReason = String(describing: decision.reason)
+    remainingAtLand = state.telemetry.batteryPercent.map { profile.flightSeconds * $0 / 100 }
+    let h =
+      profile.halfExtents.norm + 0.08
+      + pose.sweepBound(
+        age: state.now - min(pose.time, state.telemetry.receivedAt), speed: 0,
+        braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
+    guard pose.source == .camera, let p = pose.body?.position, h.isFinite else { return }
+    landingRadius = h
+    if case .clear(_, let t) = map.landingShaft(at: p, halfExtents: P(repeating: h)),
+      (0...0.5).contains(state.now - t)
+    {
+      shaftAge = state.now - t
+    }
+  }
 
   mutating func count(
     state: SimulationState, pose: PoseEstimate, wish: FlightWish,

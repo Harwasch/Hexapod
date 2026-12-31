@@ -412,7 +412,10 @@ struct Survey: Sendable {
     let axis = view.camera.rotate(.init(0, 0, -1))
     var free = Set<Key>()
     var blocked = Set<Key>()
-    let step = max(1, Int(ceil(sqrt(Double(w * h) / (spin ? 12000 : 4000)))))
+    // Decimation drops the last row of an even-sized nadir image, the
+    // only returns covering the near edge at the mechanical pitch limit.
+    let detailed = spin || (axis.y < -0.94 && (p - volume.launch).length < 2.5)
+    let step = max(1, Int(ceil(sqrt(Double(w * h) / (detailed ? 12000 : 4000)))))
     for y in stride(from: 0, to: h, by: step) {
       let row = axis + dy * (((Double(y) + 0.5) / Double(h) - lens.cy) / lens.fy)
       for x in stride(from: 0, to: w, by: step) {
