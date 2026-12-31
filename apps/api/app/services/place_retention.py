@@ -15,7 +15,7 @@ from sqlalchemy import and_, delete, func, or_, select, tuple_, update
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
-from app.models.account import FOUNDER_ACCOUNT_ID
+from app.models.account import FOUNDER_ACCOUNT_ID, Account
 from app.models.base import utcnow
 from app.models.privacy import AccountErasure
 from app.models.scene import Element, Revision, Scene, SceneEvent, SceneScan, Sensor
@@ -164,11 +164,14 @@ def purge(
         or_(SceneScan.deleted_at.is_(None), SceneScan.deleted_at >= cutoff),
     )
     blocked = full_delete.retire_billing(db, cutoff, keep_owner) if write else set()
+    requests = select(AccountErasure.account_id).union(
+        select(Account.id).where(Account.sweep_requested)
+    )
     heads = select(Scene).where(Scene.deleted_at < cutoff, ~protected.exists())
     if blocked:
         heads = heads.where(Scene.owner_id.not_in(blocked))
     if not stores:
-        heads = heads.where(Scene.owner_id.not_in(select(AccountErasure.account_id)))
+        heads = heads.where(Scene.owner_id.not_in(requests))
     if keep_owner is not None:
         heads = heads.where(Scene.owner_id != keep_owner)
     places = list(
@@ -186,15 +189,13 @@ def purge(
         )
     if not stores:
         visits = visits.where(
-            SceneScan.scene_id.not_in(
-                select(Scene.id).where(Scene.owner_id.in_(select(AccountErasure.account_id)))
-            )
+            SceneScan.scene_id.not_in(select(Scene.id).where(Scene.owner_id.in_(requests)))
         )
     if keep_owner is not None:
         kept = select(Scene.id).where(Scene.owner_id == keep_owner)
         visits = visits.where(SceneScan.scene_id.not_in(kept))
     scans = list(db.scalars(visits.with_for_update() if write else visits))
-    tickets = set(db.scalars(select(AccountErasure.account_id))) if write else set()
+    tickets = set(db.scalars(requests)) if write else set()
     isolated = write and (settings.rights or bool(tickets))
     if not isolated:
         counts = _purge_batch(db, places, scans, now, write, stores, settings)

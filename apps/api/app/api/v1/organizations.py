@@ -197,6 +197,7 @@ def cancel_deletion(
     ):
         place_retention.restore_place(db, place, now)
     org.deleted_at = None
+    org.sweep_requested = False
     billing.queue_renewal(db, org)
     audit.record(db, org.id, "organization.restored", org.id)
     db.commit()

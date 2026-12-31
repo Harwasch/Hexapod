@@ -50,6 +50,7 @@ class Account(UUIDPrimaryKeyMixin, Base):
     kind: Mapped[str] = mapped_column(String(16), server_default="personal")
     settings: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}")
     suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sweep_requested: Mapped[bool] = mapped_column(server_default="false")
     owner_required: Mapped[bool] = mapped_column(server_default="false")
     suspension_reason: Mapped[str | None] = mapped_column(Text)
     billing_state: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}")

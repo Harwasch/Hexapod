@@ -43,6 +43,9 @@ def request(db: Session, account_id: uuid.UUID, now: datetime | None = None) -> 
     account = db.get(Account, account_id, with_for_update=True)
     if account is None:
         raise ForbiddenError("No such account.")
+    policy = db.info.get("rights_settings")
+    if account.kind == "team" and policy and policy.rights:
+        account.sweep_requested = True
     account.deleted_at = account.deleted_at or now
     billing.queue_renewal(db, account)
     for place in db.scalars(

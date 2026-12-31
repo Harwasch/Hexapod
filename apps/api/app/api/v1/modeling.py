@@ -92,7 +92,11 @@ def record_step(
 
 def active(db: Session, head: Scene) -> bool:
     settings = db.info.get("rights_settings")
-    return head.agent_enabled and (settings is None or consents.permitted(db, settings, head.id))
+    if not head.agent_enabled or settings is None or not settings.rights:
+        return head.agent_enabled
+    return consents.permitted(db, settings, head.id) and (
+        head.owner_id != FOUNDER_ACCOUNT_ID or consents.home_review(db, settings, head.id)
+    )
 
 
 def status(db: Session, head: Scene, before: int | None = None) -> m.AgentStatus:

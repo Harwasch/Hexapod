@@ -140,3 +140,17 @@ with `--rights` before any IDs and an isolated database per worker.
 Each batch requires a passing baseline. A collection error, a setup failure,
 a skip or a failure in another test does not count as detecting a removal.
 `test_rights_rules` checks the document, paths, case names and substitutions.
+
+Require OpenAI review permission on the home runner. R407 uses `test_home_choices`.
+
+Require the current OpenAI version from the person who enabled modeling. R408 uses `test_home_choices`.
+
+Remember a team deletion requested with rights enabled. R409 uses `test_pending_team`.
+
+Clear that request when restoring a team. R410 uses `test_restore_team`.
+
+Keep the previous behavior for a new deletion when rights are off. R411 uses `test_restore_team`.
+
+Keep team recording references until storage returns even during rollback. R412 uses `test_pending_team`.
+
+Finish the requested team sweep even during rollback. R413 uses `test_pending_team`.

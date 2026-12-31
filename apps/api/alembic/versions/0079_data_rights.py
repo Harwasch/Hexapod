@@ -9,6 +9,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    op.execute("ALTER TABLE accounts ADD COLUMN sweep_requested boolean NOT NULL DEFAULT false")
     op.execute("ALTER TABLE captures ADD COLUMN recording_expired_at timestamptz")
     op.execute("""
         CREATE TABLE consents (
@@ -99,6 +100,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("ALTER TABLE accounts DROP COLUMN sweep_requested")
     op.execute("ALTER TABLE captures DROP COLUMN recording_expired_at")
     op.execute("DROP TRIGGER redact_person ON people")
     op.execute("DROP FUNCTION redact_person_activity()")

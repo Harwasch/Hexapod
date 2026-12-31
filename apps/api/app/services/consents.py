@@ -127,6 +127,17 @@ def permitted(
     )
 
 
+def home_review(db: Session, settings: Settings, scene_id: UUID) -> bool:
+    # The home runner always sends a second review. Use the same person's
+    # decision as the modeling permission, even when a worker makes the call.
+    person = db.scalar(
+        select(Consent.person_id)
+        .join(AgentPermission)
+        .where(AgentPermission.scene_id == scene_id, AgentPermission.purpose == "modeling")
+    )
+    return current(db, person, OPENAI, settings.openai_version) is not None
+
+
 def bind(
     db: Session,
     settings: Settings,

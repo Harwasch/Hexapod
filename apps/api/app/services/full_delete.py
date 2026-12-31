@@ -1108,6 +1108,7 @@ def finish_accounts(
     if blocked is None:
         blocked = retire_billing(db, now - place_retention.RETENTION)
     settings = settings or get_settings()
+    db.info["rights_settings"] = settings
     lock_erasures(db)
     db.execute(delete(ExpiredPrincipal).where(ExpiredPrincipal.until_at <= now))
     if audit.enabled(db):
@@ -1201,7 +1202,7 @@ def _finish_one(
         ):
             raise ConflictError("Deletion state changed.")
         addresses = {ticket.email} if ticket.email else set()
-    sweeping = bool(ticket or (settings.rights and account.kind == "team"))
+    sweeping = bool(ticket or (account.sweep_requested and account.kind == "team"))
     if sweeping and not stores:
         return False
     work = None if sweeping else _work(db, set(), set())
