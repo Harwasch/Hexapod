@@ -245,12 +245,13 @@ def require_recent_login(caller: SignedIn, db: DbSession, request: Request) -> N
     """The hosted service keeps the login time on its session. Otherwise use the token."""
     if caller.signin_session is None:
         return require_fresh_sign_in(caller)
-    action = "delete" if request.method == "DELETE" else "transfer"
+    personal = request.url.path.endswith(("/me", "/privacy"))
+    action = "delete" if personal or request.method == "DELETE" else "transfer"
     signin.fresh(
         db,
         caller.signin_session,
         action,
-        team=not request.url.path.endswith("/me"),
+        team=not personal,
         legacy_time=caller.auth_time,
     )
 

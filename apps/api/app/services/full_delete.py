@@ -1218,7 +1218,9 @@ def _finish_one(
             ticket,
             stores,
             now,
-            (eraser or sign_in_erasure.configured(settings)) if ticket else None,
+            (eraser or sign_in_erasure.for_person(db, settings, ticket.person_id))
+            if ticket
+            else None,
         )
         if extra is None:
             return False
@@ -1308,4 +1310,5 @@ def erase_identity(db: Session, person: Person | None, addresses: set[str]) -> N
         ):
             remove_involuntary(db, tenant, person.id)
         db.flush()
+        db.execute(text("DELETE FROM signin_removed WHERE person_id=:p"), {"p": person.id})
         db.delete(person)

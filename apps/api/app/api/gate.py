@@ -614,12 +614,34 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
         from app.models.privacy import AccountErasure, ExpiredPrincipal
 
         principal = identity.principal_id(str(claims["iss"]), str(claims["sub"]))
+        from app.models.signin import SigninLink, SigninSession
+
+        link = db.get(SigninLink, principal) if settings.auth_self_hosted else None
         if db.get(ExpiredPrincipal, principal):
             raise UnauthorizedError("Sign in again.")
         pending = db.scalar(
-            select(AccountErasure).join(Person).where(Person.principal_id == principal)
+            select(AccountErasure)
+            .join(Person)
+            .where(Person.id == link.person_id if link else Person.principal_id == principal)
         )
         if pending:
+            if settings.auth_self_hosted and (
+                not link
+                or link.revoked
+                or link.hosted != ("sid" in claims)
+                or link.subject != claims["sub"]
+                or (
+                    link.hosted
+                    and not db.scalar(
+                        select(SigninSession.sid).where(
+                            SigninSession.sid == claims["sid"],
+                            SigninSession.subject == link.subject,
+                            SigninSession.expires_at > utcnow(),
+                        )
+                    )
+                )
+            ):
+                raise UnauthorizedError("Sign in again.")
             if (request.method, request.url.path) not in {
                 ("GET", V1 + "/privacy/pending"),
                 ("POST", V1 + "/privacy/cancel"),

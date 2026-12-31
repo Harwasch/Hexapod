@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from typing import Protocol
+from uuid import UUID
 
 import httpx
 from sqlalchemy import text
@@ -102,3 +103,42 @@ def configured(settings: Settings) -> Eraser:
             raise RuntimeError("Apple revocation incomplete.")
 
     return Neon(revoke)
+
+
+class Hosted:
+    def __init__(self, person: UUID, legacy: Neon | None, previous: str | None) -> None:
+        self.person = person
+        self.legacy = legacy
+        self.previous = previous
+
+    def erase(self, db: Session, subject: str) -> int:
+        removed = 0
+        if self.legacy and self.previous:
+            removed = self.legacy.erase(db, self.previous)
+        # The definer function checks the person's identity and the seven-day hold.
+        return removed + int(
+            db.execute(
+                text("SELECT auth.erase_user(:person)"), {"person": self.person}
+            ).scalar_one()
+        )
+
+
+def for_person(db: Session, settings: Settings, person: UUID) -> Eraser:
+    from sqlalchemy import select
+
+    from app.models.signin import SigninLink
+
+    hosted = db.scalar(
+        select(SigninLink.hosted).where(SigninLink.person_id == person, SigninLink.hosted)
+    )
+    if not hosted:
+        return configured(settings)
+    previous = db.scalar(
+        select(SigninLink.subject).where(SigninLink.person_id == person, ~SigninLink.hosted)
+    )
+    legacy = None
+    if previous and db.scalar(text("""SELECT to_regclass('neon_auth."user"') IS NOT NULL""")):
+        eraser = configured(settings.model_copy(update={"auth_self_hosted": False}))
+        assert isinstance(eraser, Neon)
+        legacy = eraser
+    return Hosted(person, legacy, previous)

@@ -66,8 +66,11 @@ class DeleteAccount(DeletePerson):
 @router.post("/cancel", status_code=204)
 def cancel(db: DbSession, caller: SignedIn) -> None:
     assert caller.person_id
+    from app.services import billing
+
     account_deletion.cancel(db, caller.person_id)
     db.commit()
+    billing.after_deletion(db)
 
 
 class Revoke(Model):
