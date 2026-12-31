@@ -3,7 +3,7 @@ import Foundation
 
 // Keep the old joined guard usable as a control. A concrete static member
 // takes precedence over this protocol default on the landing guard.
-private protocol LegacyReturnPricing {}
+protocol LegacyReturnPricing {}
 extension FlightGuardCore: LegacyReturnPricing {}
 extension LegacyReturnPricing {
   static func returnPrice(travel: Double, landing: Double) -> Double {

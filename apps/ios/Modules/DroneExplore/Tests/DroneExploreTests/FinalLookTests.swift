@@ -36,9 +36,12 @@ import Testing
 }
 
 @Test func lowPadClimbNeedsProvedAirAndNeverLatchesOnTimeout() async throws {
+  try await checkLowClimb(DroneExplorer())
+}
+
+private func checkLowClimb(_ e: isolated DroneExplorer) throws {
   let w = SimulatedWorld()
-  let e = DroneExplorer()
-  try await e.begin(scan: w.spinScan(rgb: false, extended: true), space: w.space,
+  try e.begin(scan: w.spinScan(rgb: false, extended: true), space: w.space,
     profile: SimulatedWorld.profile, resume: nil)
   let p = SimulatedWorld.pose(at: [0, 1.26, 0], yaw: 0)
   let camera = SimulatedWorld.pose(at: p.position, yaw: 0, pitch: PadView.pitch)
@@ -49,11 +52,11 @@ import Testing
       error: 0.01, confidence: 1)
     let t = Telemetry(receivedAt: now, flight: .flying, motorsOn: true, batteryPercent: 25,
       height: 1.2, velocity: .zero, gimbalPitch: PadView.pitch)
-    let request = await e.wish(pose: fix, telemetry: t, now: now)
+    let request = e.wish(pose: fix, telemetry: t, now: now)
     #expect(request.phase != .land && request.velocity.y >= 0 && request.velocity.y <= 0.16)
     upward = upward || request.velocity.y > 0
   }
   #expect(upward)
-  let pending = await e.awaitingGuardLanding
+  let pending = e.awaitingGuardLanding
   #expect(!pending)
 }
