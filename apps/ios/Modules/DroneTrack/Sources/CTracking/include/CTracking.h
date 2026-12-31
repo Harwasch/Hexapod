@@ -21,6 +21,8 @@ typedef struct {
   DTVec velocity;
   DTVec offset;
   double altitude, pitch, gimbal, yaw;
+  DTPose hint;
+  int hasHint;
 } DTPrior;
 typedef struct {
   DTPose pose;
@@ -30,7 +32,20 @@ typedef struct {
   DTPose body;
   DTVec velocity;
   int hasVelocity;
+  double texture;
 } DTResult;
+typedef struct {
+  int keyframes, landmarks, loops, bearings, metric, anchored;
+  double path, sigma, speedScale;
+  DTVec bias;
+} DTMapStats;
+typedef struct {
+  int valid, matches, distant;
+  double yaw, angularError, relative;
+} DTField;
+DTField dt_field(DTState *, DTLens, const uint8_t *, double, DTPose, double, double, double,
+                 float *, int, int);
+DTMapStats dt_stats(const DTState *);
 DTState *dt_create(void);
 void dt_free(DTState *);
 int dt_add(DTState *, DTLens, const uint8_t *, DTLens, const float *, DTPose, double);

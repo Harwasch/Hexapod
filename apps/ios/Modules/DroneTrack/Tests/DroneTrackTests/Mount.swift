@@ -64,7 +64,11 @@ private func tiltedView(_ angle: Double, _ pitch: Double, _ time: Double) -> Spi
 
 @Test func similarRoomsRequireMoreTurn() async throws {
   // Repeated surfaces with different illumination and one replaced panel.
-  let tracker = DroneTracker()
+  try await checkSimilarRoomsRequireMoreTurn(DroneTracker())
+}
+
+// Keep SIMD-heavy test locals in a synchronous stack frame.
+private func checkSimilarRoomsRequireMoreTurn(_ tracker: isolated DroneTracker) throws {
   let near = Room.view(Room.pose(), 0)
   var other = near
   other.depth.camera.position.x += 6
@@ -72,21 +76,25 @@ private func tiltedView(_ angle: Double, _ pitch: Double, _ time: Double) -> Spi
     i % 480 < 85 ? 110 : UInt8(Int(v) * 4 / 5)
   }
   let unique = Room.view(Room.pose(yaw: 1.57), 1)
-  try await tracker.begin(scan: Room.scan([near, other, unique]), profile: Room.profile)
+  try tracker.begin(scan: Room.scan([near, other, unique]), profile: Room.profile)
   for i in 0..<4 {
     let frame = Room.view(Room.pose(0.01 * Double(i)), 0.1 * Double(i)).picture
-    let result = await tracker.track(frame, telemetry: nil)
+    let result = tracker.track(frame, telemetry: nil)
     #expect(result.state == .searching && result.camera == nil)
   }
-  #expect(await tracker.track(unique.picture, telemetry: nil).state == .locked)
+  #expect(tracker.track(unique.picture, telemetry: nil).state == .locked)
 }
 
 @Test func blackoutDoesNotEraseTheRoom() async throws {
-  let tracker = DroneTracker()
+  try await checkBlackoutDoesNotEraseTheRoom(DroneTracker())
+}
+
+// Keep SIMD-heavy test locals in a synchronous stack frame.
+private func checkBlackoutDoesNotEraseTheRoom(_ tracker: isolated DroneTracker) throws {
   let local = Room.view(Room.pose(), 0)
   var distant = SimulatedWorld().render(camera: Room.pose(), time: 0, rgb: false)
   distant.depth.camera.position.x += 4
-  try await tracker.begin(scan: Room.scan([local, distant]), profile: Room.profile)
+  try tracker.begin(scan: Room.scan([local, distant]), profile: Room.profile)
   for i in 0...42 {
     let time = Double(i) * 0.1
     let telemetry = Telemetry(
@@ -97,7 +105,7 @@ private func tiltedView(_ angle: Double, _ pitch: Double, _ time: Double) -> Spi
     if (1...40).contains(i) {
       frame.luma = Array(repeating: 10, count: frame.luma.count)
     }
-    let value = await tracker.track(frame, telemetry: telemetry)
+    let value = tracker.track(frame, telemetry: telemetry)
     if (1...41).contains(i) {
       #expect(value.state == .lost && value.body == nil)
     } else {

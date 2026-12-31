@@ -72,8 +72,9 @@ import Testing
   var maps = 0
   for i in 0...25 {
     let view = Room.view(Room.pose(Double(i) * 0.03), Double(i) / 12)
-    _ = await tracker.track(view.picture, telemetry: nil)
+    let estimate = await tracker.track(view.picture, telemetry: nil)
     if let map = await tracker.takeDepth() {
+      #expect(map.positionBound == estimate.positionBound(age: 0))
       maps += 1
       #expect(i > 3)
       #expect(map.time == view.picture.time)
@@ -150,4 +151,21 @@ private func pitchedKey(_ tilt: Double) -> SpinScan.Keyframe {
   let telemetry = Telemetry(receivedAt: 0, flight: .flying, attitude: .zero, gimbalPitch: -0.6)
   let result = await tracker.track(key.picture, telemetry: telemetry)
   try verifyGimbal(result)
+}
+
+@Test func conflictingSpeedWidensExposureTimingError() async throws {
+  let key = Room.view(Room.pose(), 0)
+  let view = Room.view(Room.pose(0.01), 0.1)
+  func measure(_ velocity: XYZ?) async throws -> PoseEstimate {
+    let tracker = DroneTracker()
+    try await tracker.begin(scan: Room.scan([key]), profile: Room.profile)
+    _ = await tracker.track(key.picture, telemetry: nil)
+    return await tracker.track(
+      view.picture,
+      telemetry: Telemetry(receivedAt: 0.1, flight: .flying, velocity: velocity))
+  }
+  let baseline = try await measure(nil)
+  let conflict = try await measure(XYZ(-1, 0, 0))
+  #expect(baseline.usableLock && conflict.usableLock)
+  #expect(conflict.velocityError > baseline.velocityError && conflict.error > baseline.error)
 }
