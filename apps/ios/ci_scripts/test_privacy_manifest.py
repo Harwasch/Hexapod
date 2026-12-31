@@ -139,3 +139,10 @@ class ManifestTests(unittest.TestCase):
         self.assertIn("let root = passRoot(requested)", queue)
         self.assertIn("guard owns(capture), !capture.interrupted", queue)
         self.assertIn("guard owns(capture), !capture.quarantined", queue)
+
+    def test_foreground_safety(self):
+        app = (APP / "HexApp.swift").read_text()
+        self.assertIn("scenePhase == .active && !RoomActivity.shared.recording", app)
+        account = (APP / "Support/PhoneAccount.swift").read_text()
+        self.assertIn("RoomActivity.shared.recording || RecordingDirectories.shared.hasActive", account)
+        self.assertGreaterEqual(account.count("try checkAdmission(attempt)"), 3)

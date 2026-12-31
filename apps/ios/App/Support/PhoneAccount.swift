@@ -672,8 +672,16 @@ final class AccountKeeper: @unchecked Sendable {
     try await admit(session)
   }
 
+  @ObservationIgnored var recording: () -> Bool = {
+    RoomActivity.shared.recording || RecordingDirectories.shared.hasActive
+  }
+
+  private func checkAdmission(_ attempt: UUID) throws {
+    guard !recording(), attempt == generation, !Task.isCancelled else { throw CancellationError() }
+  }
+
   func reload(selecting organization: UUID? = nil) async throws {
-    guard discover, let session = keeper.session, !session.lapsed else { return }
+    guard !recording(), discover, let session = keeper.session, !session.lapsed else { return }
     try await admit(session, selecting: organization ?? session.profile?.organization.id)
   }
 
@@ -686,7 +694,7 @@ final class AccountKeeper: @unchecked Sendable {
       do { session.pending = try await portal(session).pending() }
       catch AccountError.refused(403) { needsAge = true }
       if session.pending?.deletionAt != nil {
-        guard attempt == generation else { throw CancellationError() }
+        try checkAdmission(attempt)
         session.profile = nil
         session.privacy = nil
         try keep(session)
@@ -694,7 +702,7 @@ final class AccountKeeper: @unchecked Sendable {
       }
     }
     let me = try await me(session.jwt)
-    guard attempt == generation else { throw CancellationError() }
+    try checkAdmission(attempt)
     guard me.ageConfirmed else {
       if keeper.session != nil { try keep(nil) }
       checkAfterAge = needsAge
@@ -718,7 +726,7 @@ final class AccountKeeper: @unchecked Sendable {
         session.privacy = try await portal(session, organization: result.organization.id).privacy()
       } else { session.privacy = nil }
     }
-    guard attempt == generation else { throw CancellationError() }
+    try checkAdmission(attempt)
     try keep(session)
   }
 

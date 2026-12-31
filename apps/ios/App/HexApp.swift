@@ -51,11 +51,14 @@ struct HexApp: App {
           stream: ScanPreferences.enabled(ScanPreferences.stream)), initial: true) { _, live in
           CaptureUploadQueue.shared.setLivePriority(live)
         }
+        .task(id: scenePhase == .active && !RoomActivity.shared.recording) {
+          guard scenePhase == .active, !RoomActivity.shared.recording, !LaunchMode.current.isUITest else { return }
+          await PhoneAccount.shared.refresh()
+          try? await PhoneAccount.shared.reload()
+        }
         // A sign-in's token lasts 15 minutes; a long scan or upload outlives several.
         .task(id: scenePhase) {
           guard scenePhase != .background, !LaunchMode.current.isUITest else { return }
-          await PhoneAccount.shared.refresh()
-          try? await PhoneAccount.shared.reload()
           while !Task.isCancelled {
             await PhoneAccount.shared.refresh()
             try? await Task.sleep(for: .seconds(60))

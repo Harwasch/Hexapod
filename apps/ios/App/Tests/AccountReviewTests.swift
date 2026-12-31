@@ -155,3 +155,25 @@ extension AccountReviewTests {
     #expect(queue.owns(LocalCapture(directory: second.appendingPathComponent("recording"), upload: nil)))
   }
 }
+
+extension AccountReviewTests {
+  @Test func foregroundDuringRecording() async throws {
+    let server = PhoneServer([(200, #"{"terms":[],"deletionAt":"2030-01-01"}"#)])
+    let (_, keeper) = try fixture(server)
+    let account = PhoneAccount(keeper: keeper, configuration: .init(baseURL: web), transport: server, discover: true)
+    account.recording = { true }
+    try? await account.reload()
+    #expect(await server.requests.isEmpty)
+    account.recording = { false }
+    await server.pause("pending", method: "GET", after: 0)
+    let refresh = Task {
+      try? await account.reload()
+      await server.done()
+    }
+    try await server.waitForPause()
+    account.recording = { true }
+    await server.release()
+    await refresh.value
+    #expect(account.pending == nil && account.profile == profile)
+  }
+}
