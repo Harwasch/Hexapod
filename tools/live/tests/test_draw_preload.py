@@ -1,4 +1,4 @@
-"""Room hints may prepare only the scan. No queue, camera or model work."""
+"""Room hints share the scan without claiming work or polling."""
 
 import asyncio
 import io

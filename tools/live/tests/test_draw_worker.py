@@ -1578,3 +1578,204 @@ async def test_solved_scan_lens_scales_and_invalidates_cached_depth():
     point = build.surface(frame.camera, depth, frame.scan_lens)
     ids, _ = build.scan_projection(replace(frame, mesh_depth=None, depth=depth), point, None)
     assert ids.tolist() == [0]
+
+
+def viewer_client(monkeypatch):
+    from buildup.worker import Camera as Source
+    from draw import preload
+
+    monkeypatch.setattr(preload, "enough_memory", lambda: False)
+    room = Room()
+    room.boost = AsyncMock()
+    room.roster = {"a": {"kind": "fixed", "id": "a", "calibration": CAL}}
+    room.cameras["a"] = Source(last_frame=worker.ms())
+    client = worker.Client("", MagicMock(), room)
+    client.get = AsyncMock(return_value=list(room.roster.values()))
+    client.metric = depth.metric("local")
+    return client
+
+
+@pytest.mark.parametrize("exit_by", ["close", "leave", "expiry"])
+async def test_viewer_warmth_stops_with_last_viewer(monkeypatch, exit_by):
+    from draw import preload
+
+    remote = AsyncMock(return_value=b"")
+    monkeypatch.setattr(depth, "modal_remote", lambda *a, **kw: AsyncMock(return_value=remote))
+    client = viewer_client(monkeypatch)
+    monkeypatch.setattr(preload, "OPEN_SECONDS", 0.05)
+    room = client.room
+    assert not room.until and not remote.called
+    for name in ["viewer:1", "viewer:1", "viewer:2"]:
+        room.view(name, True)
+    await asyncio.sleep(0.01)
+    remote.assert_awaited_once_with([], True)
+    room.boost.assert_awaited_once()
+    room.view("viewer:1", False)
+    assert room.until
+    if exit_by == "close":
+        room.view("viewer:2", False)  # also used by browser inactivity and hidden tabs
+    elif exit_by == "leave":
+        room.leave(Mock(identity="viewer:2"))
+    else:
+        await asyncio.sleep(0.07)
+    await asyncio.sleep(0)
+    assert not room.until and not client.renewal and not room.ring.used
+    assert not client.get.called
+
+
+@pytest.mark.parametrize("reason", ["no camera", "phone", "unplaced", "depth", "scan"])
+async def test_open_only_starts_metric_for_live_placed_rgb(monkeypatch, reason):
+    client = viewer_client(monkeypatch)
+    room = client.room
+    remote = AsyncMock()
+    monkeypatch.setattr(depth, "modal_remote", lambda *a, **kw: AsyncMock(return_value=remote))
+    if reason == "no camera":
+        room.cameras.clear()
+    elif reason == "phone":
+        room.roster["a"]["kind"] = "phone"
+    elif reason == "unplaced":
+        room.roster["a"]["calibration"] = None
+    elif reason == "depth":
+        room.cameras["a"].depths.append(Mock())
+    else:
+        room.cameras["a"].scanning = True
+    room.view("viewer:a", True)
+    await asyncio.sleep(0.01)
+    assert not remote.called
+    room.view("viewer:a", False)
+
+
+async def test_new_ring_waits_for_first_usable_frame_before_warm_claim(monkeypatch):
+    client = viewer_client(monkeypatch)
+    client.metric = None
+    client.post = AsyncMock(return_value=None)
+    room = client.room
+    room.view("viewer:a", True)
+    claim = asyncio.create_task(worker.poll(client, worker.unknown, True))
+    await asyncio.sleep(0.01)
+    assert not client.post.called
+    stamp = worker.ms()
+    room.ring.add("a", replace(RAW, stamp=stamp), stamp)
+    await asyncio.wait_for(claim, 0.3)
+    client.post.assert_awaited_once_with("/claim", {"warm": True})
+    room.view("viewer:a", False)
+
+
+async def test_old_api_future_instant_still_collects_while_warm(monkeypatch):
+    client = viewer_client(monkeypatch)
+    client.metric = None
+    client.room.view("viewer:a", True)
+    await asyncio.sleep(0)
+    monkeypatch.setattr(worker, "ms", lambda: 10000)
+
+    async def wait(delay):
+        assert delay == 5 and client.room.until
+        client.room.ring.add("a", replace(RAW, stamp=14000), 14000)
+
+    monkeypatch.setattr(worker.asyncio, "sleep", wait)
+    evidence = await client.evidence(14000, None)
+    assert evidence.live[0].stamp == 14000
+    client.room.view("viewer:a", False)
+
+
+async def test_renewal_coalesces_then_retouches_and_close_stops_pending(monkeypatch):
+    client = viewer_client(monkeypatch)
+    now = 100
+    monkeypatch.setattr(depth, "monotonic", lambda: now)
+    remote = AsyncMock(return_value=b"")
+    client.metric.remote = remote
+    client.room.view("viewer:a", True)
+    await client.metric.starting
+    client.room.view("viewer:b", True)
+    assert remote.await_count == 1
+    now += 20
+    waiting = asyncio.Event()
+
+    async def slow(*args):
+        waiting.set()
+        await asyncio.Future()
+
+    remote.side_effect = slow
+    client.room.view("viewer:b", True)
+    await waiting.wait()
+    pending = client.metric.starting
+    client.room.view("viewer:a", False)
+    assert not pending.done()
+    client.room.view("viewer:b", False)
+    await asyncio.gather(pending, return_exceptions=True)
+    assert pending.cancelled() and remote.await_count == 2
+
+
+async def test_auto_reuses_only_exact_scan_windows_and_updates_offsets():
+    repeat = build.Repeat()
+    scan = replace(placed("scan"), version=None, scan_revision=1, depth=np.ones((4, 4), np.float32))
+    jpeg = io.BytesIO()
+    Image.fromarray(RGB).save(jpeg, "JPEG")
+    get = AsyncMock(return_value=jpeg.getvalue())
+    classify = MagicMock(return_value=True)
+
+    async def bundle(instant, key, target=TARGET_CAMERA):
+        return await build.build(
+            target,
+            instant,
+            [],
+            [scan],
+            [],
+            None,
+            6,
+            worker.unknown,
+            geometry=key,
+            repeat=repeat,
+            strict_scans=True,
+            original=get,
+            classify=classify,
+        )
+
+    with patch.object(build, "pick_scans", wraps=build.pick_scans) as pick:
+        first = await bundle(3000, (1,))
+        second = await bundle(3100, (1,))
+        assert pick.call_count == get.await_count == 1 and classify.call_count == 2
+        assert second.photos[0].rgb is first.photos[0].rgb
+        assert second.photos[0].offset_ms == -100
+        await bundle(3200, (1,), replace(TARGET_CAMERA, fx=900))
+        assert pick.call_count == 2 and get.await_count == 1
+        await bundle(3300, (2,))
+        assert pick.call_count == 3 and get.await_count == 2
+
+
+async def test_cached_geometry_still_ranks_current_live_frames_and_checks_privacy():
+    repeat = build.Repeat()
+    a, b = placed("a"), placed("b")
+
+    def current(frame, stamp, rgb):
+        return replace(frame, stamp=stamp, rgb=rgb, depth=np.ones((4, 4), np.float32))
+
+    async def bundle(live, cache, check):
+        return await build.build(
+            TARGET_CAMERA,
+            3100,
+            live,
+            [],
+            [],
+            wall(),
+            6,
+            worker.unknown,
+            geometry=(1,),
+            repeat=cache,
+            strict_scans=True,
+            classify=check,
+        )
+
+    prior = [current(a, 3000, RGB), current(b, 3000, RGB // 2)]
+    live = [current(a, 3100, RGB // 2), current(b, 3100, RGB)]
+    await bundle(prior, repeat, lambda ids: True)
+    classify = MagicMock(return_value=False)
+    with patch.object(build, "render", side_effect=AssertionError):
+        second = await bundle(live, repeat, classify)
+    fresh = await bundle(live, None, lambda ids: False)
+    classify.assert_called_once_with({"a", "b"})
+    assert not second.simulated
+    for cached, expected in zip(second.photos, fresh.photos, strict=True):
+        assert cached.captured_at == 3100 and cached.sensor_id == expected.sensor_id
+        np.testing.assert_array_equal(cached.rgb, expected.rgb)
+        np.testing.assert_array_equal(cached.depth, expected.depth)

@@ -147,12 +147,15 @@ def wake_live(settings: SettingsDep, response: Response) -> LiveWakeRead:
         "Only a reservation authorizes work. UTC day, write token only."
     ),
 )
-def charge_live_gpu(value: LiveGpuCharge, db: DbSession, settings: SettingsDep) -> LiveGpuBudget:
+def charge_live_gpu(
+    value: LiveGpuCharge, db: DbSession, settings: SettingsDep, background: bool = False
+) -> LiveGpuBudget:
     budget = live_gpu.charge(
         db,
         settings,
         value.seconds,
         value.calls,
+        background=background,
         reserve_id=value.reserve_id,
         settle_id=value.settle_id,
     )

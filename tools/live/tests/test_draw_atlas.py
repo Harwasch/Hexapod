@@ -695,3 +695,28 @@ async def test_budget_overflow_is_free_and_local(server, monkeypatch):
     with pytest.raises(AtlasError) as exc:
         await adapter().draw(scene())
     assert not exc.value.billed and not server.requests
+
+
+async def test_local_packing_can_finish_before_authorization_without_submitting(
+    server, monkeypatch
+):
+    model = adapter()
+    bundle = scene()
+    encode = atlas._encode
+    calls = []
+
+    def count(photos):
+        calls.append(len(photos))
+        return encode(photos)
+
+    monkeypatch.setattr(atlas, "_encode", count)
+    discard = model.encode_ahead(bundle)
+    try:
+        assert await model._frames(bundle) == encode(model._ordered(bundle))
+        assert not server.requests
+        await model.draw(bundle)
+        assert calls == [1] and len(server.submits) == 1
+    finally:
+        discard()
+        await model.retry_cleanup()
+    assert not model.leftover

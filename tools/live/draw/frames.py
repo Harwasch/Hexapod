@@ -1,5 +1,6 @@
 """Time-indexed decoded sensor evidence. No scan data participates in frame selection."""
 
+import asyncio
 import io
 import math
 from dataclasses import dataclass, replace
@@ -293,6 +294,7 @@ class Capture:
 
 class Ring:
     def __init__(self, budget: int = 192 << 20, history_ms: int = HISTORY_MS):
+        self.changed = asyncio.Event()
         self.history_ms = history_ms
         self.frames: dict[str, dict[int, Capture]] = {}
         self.used = 0
@@ -330,6 +332,7 @@ class Ring:
         if frame.stamp in self.frames.get(sid, {}):
             self.remove(sid, frame.stamp)
         self.frames.setdefault(sid, {})[frame.stamp] = frame
+        self.changed.set()
         self.used += frame.size
         self.trim(now)
 
@@ -360,8 +363,16 @@ class Ring:
         if not near:
             return "stale"
         for t in near:
-            if sharpness(frames[t].rgb) >= 12:  # same cutoff as buildup.geometry.Selector
-                return frames[t].place(sid)
+            raw = frames[t]
+            if not raw.phone_orientation:
+                item = raw.place(sid)
+                if isinstance(item, Frame):
+                    # Rank the same native pixels later without a second Laplacian.
+                    if item.sharp >= 12:
+                        return item
+                    continue
+            if sharpness(raw.rgb) >= 12:  # phones are tested before rotation
+                return raw.place(sid)
         return "blurry"
 
 

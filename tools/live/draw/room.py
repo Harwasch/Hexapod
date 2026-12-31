@@ -41,6 +41,21 @@ class Room:
             self.moving.pop(sid, None)
             self.ring.leave(sid)
 
+    def placed_rgb(self) -> set[str]:
+        """Existing roster and live room signals only. No speculative sensor GET."""
+        return {
+            sid
+            for sid, camera in self.cameras.items()
+            if camera.last_frame
+            and (not camera.received or ms() - camera.received < 6000)
+            and not camera.depths
+            and (row := self.roster.get(sid))
+            and row.get("kind") != "phone"
+            and (cal := row.get("calibration"))
+            and cal.get("registration") == "registered"
+            and cal.get("resolution")
+        }
+
     def corrected(self, sid: str, stamp: int) -> int:
         return round(stamp - self.clocks.get(sid, (0, 0))[1])
 
@@ -82,8 +97,11 @@ class Room:
                         self.ring.add(sid, self.paired(raw, camera, stamp), now)
                 else:
                     camera.last_frame = int(notice["ms"])
+                    camera.received = now
             elif p.topic == "budget":
-                fixed = json.loads(p.data).get("fixed")
+                budget = json.loads(p.data)
+                camera.scanning = budget.get("level") == "Scan"
+                fixed = budget.get("fixed")
                 if isinstance(fixed, bool):
                     self.moving[sid] = not fixed
             elif p.topic in ("pose", "depth"):

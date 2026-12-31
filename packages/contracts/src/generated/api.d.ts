@@ -28921,7 +28921,9 @@ export interface operations {
     };
     charge_live_gpu_api_v1_live_gpu_post: {
         parameters: {
-            query?: never;
+            query?: {
+                background?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;

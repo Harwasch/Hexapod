@@ -51746,6 +51746,18 @@
       "post": {
         "description": "Scene workers reserve GPU time before dispatch and settle by ID after success. Only a reservation authorizes work. UTC day, write token only.",
         "operationId": "charge_live_gpu_api_v1_live_gpu_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "background",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Background",
+              "type": "boolean"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
