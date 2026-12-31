@@ -272,6 +272,7 @@ def palm_report(root):
     totals = [
         [
             "Site",
+            "Spin Ready /5",
             "Held",
             "30 cm",
             "60 cm",
@@ -281,13 +282,14 @@ def palm_report(root):
             "Reliable ≤1 s",
             "Past",
         ],
-        ["---"] + ["---:"] * 8,
+        ["---"] + ["---:"] * 9,
     ]
     rows = [
         [
             "Site",
             "Seed",
             "Start cm",
+            "Spin",
             "Held /20",
             "Climb",
             "From cm",
@@ -299,7 +301,7 @@ def palm_report(root):
             "Past",
             "Worst ×",
         ],
-        ["---"] + ["---:"] * 12,
+        ["---"] + ["---:"] * 13,
     ]
     for site in SITES:
         data = [score(root / "palm" / f"{site}-{seed}.jsonl") for seed in SEEDS]
@@ -311,6 +313,7 @@ def palm_report(root):
         totals.append(
             [
                 site,
+                sum(r["start"] == "Ready" for r in data),
                 *(locks(i) for i in range(5)),
                 f"{sum(r['climb'] for r in data)}/{sum(r['length'] for r in data)}",
                 sum(bool(r["reliable"] and r["reliable"][3] <= 1) for r in data),
@@ -323,11 +326,12 @@ def palm_report(root):
                     site,
                     seed,
                     f"{r['initial'] * 100:.1f}",
+                    r["start"],
                     r["locks"][0],
                     f"{r['climb']}/{r['length']}",
                     *describe(r),
                     r["bad"],
-                    f"{r['worst']:.3f}",
+                    f"{r['worst']:.3f}" if r["climb"] or any(r["locks"]) else "—",
                 ]
             )
     report = [
