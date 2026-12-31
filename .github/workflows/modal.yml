@@ -46,9 +46,9 @@ on:
   workflow_dispatch:
     inputs:
       app:
-        description: "pipeline, or live-vision (depth for browser cameras and Draw; no smoke)"
+        description: "pipeline, live-vision (depth for browser cameras and Draw; no smoke), or status (read-only)"
         type: choice
-        options: [pipeline, live-vision]
+        options: [pipeline, live-vision, status]
         default: pipeline
       rollback:
         description: "live-vision only: go back to this version (e.g. v11) instead of deploying"
@@ -75,6 +75,28 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Read-only, starts nothing. App names, counts and times only: this log is public.
+  status:
+    name: What runs on Modal now
+    if: github.event_name == 'workflow_dispatch' && inputs.app == 'status'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+    steps:
+      - uses: astral-sh/setup-uv@v6
+      - name: Containers and queues
+        run: |
+          uvx modal==1.5.5 container list --json | jq -r '
+            "containers: \(length)", (.[] | to_entries | map(select(.key | test("app.?name|start"; "i")) | .value | tostring) | join("  "))'
+          uv run --no-project --with modal==1.5.5 python - <<'PY'
+          import modal
+
+          for name in ("run_stage_mesh_l4", "run_stage_mesh_cpu8"):
+              print(name, modal.Function.from_name("twin-pipeline", name).get_current_stats())
+          PY
+          uvx modal==1.5.5 app history worldops-live-vision --json | jq -r '.[:2][] | [.version, .time_deployed] | @tsv'
   # A separate job: it needs no storage secret, and must never rebuild the training image.
   live-vision:
     name: Deploy the live depth app
@@ -112,7 +134,7 @@ jobs:
             | jq -er 'if length > 0 then .[:3][] | [.version, .time_deployed] | @tsv else error("no versions") end'
   deploy:
     name: Deploy the Modal app, and prove the GPU path
-    if: github.event_name == 'push' || inputs.app != 'live-vision'
+    if: github.event_name == 'push' || inputs.app == 'pipeline'
     # ubuntu-latest is now 26.04, whose apt colmap 3.12.6 fails on a missing libPoseLib.so.
     runs-on: ubuntu-24.04
     # A first gsplat source build measured 112 min on 2026-11-06 (#118 smoke); 150 leaves headroom.
