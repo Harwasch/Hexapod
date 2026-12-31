@@ -72,3 +72,12 @@ def test_active_explorer_can_stall_and_dropped_frames_count(tmp_path):
     assert measured["no_gain"] == 0.5 and measured["idle"] == 0
     assert measured["views"] == 12 and measured["values"][3] == "0.3"
     assert len((tmp_path / "coverage.jsonl").read_text().splitlines()) == 1
+
+
+def test_recovery_before_loss_does_not_cover_a_later_inflated_bound():
+    rows = [row(i) for i in range(202)]
+    rows[199]["bound"] = 0.2
+    rows[201]["bound"] = 25
+    precision(rows)
+    data = [{"ground": [0, 0, 0], "delivered": True, "anchored": True} for _ in rows]
+    assert not recovery(data, rows)[1]

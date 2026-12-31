@@ -203,7 +203,7 @@ def report(out, keys, stall):
         return survey_report(out, keys)
     refs = json.loads((out / "refs.json").read_text())
     lines = [
-        "# Simulated · real DroneTracker · whole batteries",
+        "# Simulated · real DroneTracker · guarded flights",
         "",
         " ".join(f"{key} {value[:9]}" for key, value in refs.items()),
         "",
@@ -226,7 +226,7 @@ def report(out, keys, stall):
             lines.append(f"| {name} | no outcome |" + " |" * 12)
             failed.append(name)
             continue
-        home = s.get("landingError")
+        home = s.get("landingError") if s["landed"] else None
         rate = "—" if s["views"] is None else f"{s['views']:.2f}"
         quality.append(
             f"| [{name}]({name}/coverage.jsonl) | {s.get('readings', 'perfect-readings')} | {s['no_gain']:.1%} | {rate} | "
@@ -238,8 +238,9 @@ def report(out, keys, stall):
         if s["availability"] < 0.9 or s["useful"] < 0.9 or s["beyond"]:
             inaccurate.append(name)
         battery = "—" if s.get("remaining") is None else f"{s['remaining']:.0f}%"
+        label = name + (" (truncated)" if s.get("truncated") else "")
         lines.append(
-            f"| {name} | {s['time']:.0f} | {s['survey']:.0f} | {s['idle']:.0%} | {s['travel']:.0f} m | {battery} | {s['coarse']:.1%} "
+            f"| {label} | {s['time']:.0f} | {s['survey']:.0f} | {s['idle']:.0%} | {s['travel']:.0f} m | {battery} | {s['coarse']:.1%} "
             f"| {s['close']:.1%} | {s['locked']}/{s['pictures']} | {s['beyond']} | {s['worst']:.2f} "
             f"| {s['contact']} | {'—' if home is None else f'{home * 100:.0f} cm'} | {s.get('last')} |"
         )
