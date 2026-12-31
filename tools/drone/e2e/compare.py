@@ -23,6 +23,7 @@ HERE = Path(__file__).resolve().parent
 MODULES = Path("apps/ios/Modules")
 HARNESS = (
     "Loss",
+    "Survey",
     "Refusal",
     "Metre",
     "Direction",

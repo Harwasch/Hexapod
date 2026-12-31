@@ -1,0 +1,217 @@
+"""Audit only after flight. Consume every exposure, including losses and outliers."""
+
+import json
+import math
+from itertools import groupby
+from statistics import fmean
+
+HEADER = "Locks | Past | Worst | Error m | Along m | Side m | Up m | Heading ° | Scale % | Pairs"
+
+
+def diff(a, b):
+    return [x - y for x, y in zip(a, b, strict=True)]
+
+
+def yaw(q):
+    x, y, z, w = q
+    if not math.isclose(math.hypot(*q), 1, abs_tol=0.001):
+        raise ValueError("Invalid rotation")
+    return math.atan2(-2 * (x * z + y * w), 1 - 2 * (x * x + y * y))
+
+
+def error_rows(data):
+    distance = 0.0
+    poses = []
+    for n, t in enumerate(data):
+        if (
+            t["n"] != n
+            or abs(t["time"] - 0.25 - n * 0.1) > 1e-6
+            or not math.isfinite(t["time"])
+        ):
+            raise ValueError(f"Wrong exposure {n}")
+        p = t["body"]["position"]
+        if not math.isfinite(math.hypot(*p)) or len(p) != 3:
+            raise ValueError("Invalid truth")
+        if n:
+            distance += math.dist(p, poses[-1][0])
+        estimate = t.get("estimate")
+        q = estimate["position"] if estimate else None
+        poses.append((p, q))
+        row = {
+            "n": n,
+            "time": t["time"],
+            "distance": distance,
+            "leg": t["leg"],
+            "lock": q is not None,
+        }
+        if q is None:
+            if "bound" in t:
+                raise ValueError("Bound without position")
+        else:
+            b = t["bound"]
+            delta = diff(q, p)
+            err = math.hypot(*delta)
+            if not t["delivered"] or not (math.isfinite(err) and 0 < b < math.inf):
+                raise ValueError("Invalid fix")
+            angle = yaw(estimate["rotation"]) - yaw(t["body"]["rotation"])
+            row.update(
+                error=err,
+                bound=b,
+                ratio=err / b,
+                height=delta[1],
+                heading=math.degrees(math.atan2(math.sin(angle), math.cos(angle))),
+            )
+            # Centred tangent across 0.2 s. Suppress horizontal components at rest.
+            v = diff(
+                data[min(n + 1, len(data) - 1)]["body"]["position"],
+                poses[max(0, n - 1)][0],
+            )
+            speed = math.hypot(v[0], v[2])
+            if speed > (0.01 if n in (0, len(data) - 1) else 0.02):
+                row["along"] = (delta[0] * v[0] + delta[2] * v[2]) / speed
+                row["side"] = (delta[2] * v[0] - delta[0] * v[2]) / speed
+            if n >= 50 and t["leg"] == data[n - 50]["leg"]:
+                a, c = poses[n - 50]
+                base = math.dist(p, a)
+                if c is not None and base >= 2:
+                    row["scale"] = 100 * (math.dist(q, c) / base - 1)
+        yield row
+
+
+def stats(rows):
+    fixes = [r for r in rows if r["lock"]]
+    bad = [r for r in fixes if r["error"] > r["bound"]]
+
+    def rms(k):
+        vals = [r[k] for r in rows if k in r]
+        return f"{math.sqrt(fmean(x * x for x in vals)):.3f}" if vals else "—"
+
+    worst = max(fixes, key=lambda r: r["ratio"], default=None)
+    return [
+        f"{len(fixes)}/{len(rows)}",
+        len(bad),
+        f"{worst['ratio']:.3f} × at {worst['n']}" if worst else "—",
+        *(rms(k) for k in ["error", "along", "side", "height", "heading", "scale"]),
+        sum("scale" in r for r in rows),
+    ]
+
+
+def score(folder):
+    outcome = json.loads((folder / "outcome.json").read_text())
+    data = [
+        json.loads(line) for line in (folder / "ticks.jsonl").read_text().splitlines()
+    ]
+    if (
+        outcome["tracker"] != "DroneTracker"
+        or not data
+        or (
+            folder.name.startswith("survey-")
+            and folder.name != f"survey-{outcome['seed']}"
+        )
+        or len(data) != outcome["seconds"] * 10
+        or not 0 < math.hypot(*outcome["wind"]) < math.inf
+    ):
+        raise ValueError("Missing survey, wind or tracker")
+    rows = list(error_rows(data))
+    with (folder / "errors.jsonl").open("w") as file:
+        for r in rows:
+            print(json.dumps(r, allow_nan=False), file=file)
+    total = stats(rows)
+    moved = sum("along" in r for r in rows)
+    travel = sum(
+        rows[i]["distance"] - rows[i - 1]["distance"]
+        for i in range(1, len(rows))
+        if "along" in rows[i]
+    )
+    d = rows[-1]["distance"]
+    past = total[1]
+    complete = (
+        outcome["seconds"] == 720
+        and not outcome["replay"]
+        and 0 <= outcome["landingError"] < 1e-6
+        and math.dist(data[-1]["body"]["position"], data[0]["body"]["position"]) < 1e-6
+    )
+    status = (
+        "FAIL"
+        if past
+        else "INCOMPLETE"
+        if not complete or travel < 20 or d < 20
+        else "PASS"
+    )
+    detail = [
+        "# Simulated · real DroneTracker · " + folder.name,
+        "",
+        "[Every exposure](errors.jsonl) · [Camera and estimate](ticks.jsonl)",
+        "",
+    ]
+    for field, step, unit in [("n", 300, "s"), ("distance", 50, "m")]:
+        detail.extend(
+            [f"| From {unit} | Time s | Path m | {HEADER} |", "|---:|" + "---:|" * 12]
+        )
+        for k, g in groupby(
+            rows, lambda r, field=field, step=step: int(r[field] // step)
+        ):
+            chunk = list(g)
+            detail.append(
+                line(
+                    [
+                        k * step / (10 if field == "n" else 1),
+                        f"{chunk[0]['n'] / 10:.1f}–{chunk[-1]['n'] / 10:.1f}",
+                        f"{chunk[0]['distance']:.1f}–{chunk[-1]['distance']:.1f}",
+                        *stats(chunk),
+                    ]
+                )
+            )
+        detail.append("")
+    (folder / "survey.md").write_text("\n".join(detail))
+    values = [
+        f"[{folder.name}]({folder.name}/survey.md)",
+        outcome["shape"],
+        outcome["seconds"],
+        f"{d:.1f}",
+        moved,
+        *total,
+        status,
+    ]
+    return values, status
+
+
+def line(values):
+    return "| " + " | ".join(map(str, values)) + " |"
+
+
+def report(out, keys):
+    rows = []
+    failed = []
+    for key in keys:
+        folder = out / key.replace(":", "-")
+        try:
+            values, status = score(folder)
+            rows.append(line(values))
+            if status != "PASS":
+                failed.append(folder.name)
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            rows.append(line([folder.name, "invalid", *(["—"] * 13), "FAIL"]))
+            print(folder, err)
+            failed.append(folder.name)
+    refs = json.loads((out / "refs.json").read_text())
+    parts = [
+        "# Simulated · real DroneTracker · fixed ranch surveys",
+        "",
+        " ".join(f"{k} {v}" for k, v in refs.items()),
+        "",
+        "| Survey | Route | Seconds | Path m | Moving locks | "
+        + HEADER
+        + " | Result |",
+        "|---|---|" + "---:|" * 14,
+        *rows,
+        "",
+        "Any usable position outside its stated exposure bound fails the flight. A short window, under 20 m of travel ending in moving locks, or missing return cannot pass. This tests localization only. Click a seed for 30 s and 50 m intervals. All errors are RMS except the maximum ratio and its zero-based picture. Locks include every usable pose, including hover and outliers. Along and rightward errors use the horizontal path tangent above 0.10 m/s. Scale is signed chord length error relative to truth over five seconds on the same leg, with two locked endpoints at least 2 m apart. Gaps remain missing. Errors per picture are signed in errors.jsonl.",
+        "",
+        "FAIL " + ", ".join(failed) if failed else "PASS",
+        "",
+    ]
+    text = "\n".join(parts)
+    (out / "summary.md").write_text(text)
+    print(text)
+    return bool(failed)

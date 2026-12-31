@@ -73,6 +73,17 @@ struct PathSample: Codable {
   let rawTelemetry: Telemetry
   var telemetry: Telemetry?
   var fix: DeliveryTime?
+  var link: LinkBudget?
+
+  // A weak estimate can retain the previous lock's timestamp. Replay
+  // the camera packet from the exposure clock, never from the estimate.
+  func receiptTime() throws -> Double? {
+    guard fix != nil else { return nil }
+    guard let link, link.lost == 0, (0...1000).contains(link.camera),
+      (0...1000).contains(link.radio)
+    else { throw DroneFailure.refused("Invalid delivery record") }
+    return time + Double(link.received) / 1000
+  }
 }
 
 private struct Control: Encodable {
@@ -124,8 +135,8 @@ func control(
     let submitted: Bool
     if let codec {
       guard var picture = try codec.roundtrip(frame).1 else { throw DroneFailure.notConnected }
-      if let stamp = r.fix {
-        picture.time = stamp.time
+      if let stamp = try r.receiptTime() {
+        picture.time = stamp
         pose = tracker.track(picture, telemetry: r.telemetry)
         _ = tracker.takeDepth()
         submitted = true

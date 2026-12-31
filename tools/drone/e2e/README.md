@@ -457,3 +457,45 @@ columns. These read-only queries run after the decision. Earlier flights
 can supply the same observations by replaying the start of d with the same
 build inputs into `direction/probe/home-<seed>/`. The report compares each
 shared field on every tick before the replay drain and rejects divergence.
+
+## Tracker-only ranch survey
+
+From the repository root in the batch container, use a fresh output directory
+for each set of revisions. Supply full Git history, Swift 6.2, clang++, Python
+with NumPy, Pillow and PyAV (the comparison uses 16.0.1). For example, run
+
+```sh
+python3 tools/drone/e2e/batch.py "$out" survey:1-20 --tracker HEAD --jobs 4
+```
+
+The survey runs separately from guarded batteries. It uses the ranch spin,
+simulator renderer, camera effects, HEVC, packet model and real DroneTracker.
+A kinematic fixture flies for 720 seconds at 10 Hz regardless of tracking
+loss, battery warnings or what the explorer or guard would do. Neither is
+called. This tests the tracker only. The previous airframe can be held fixed
+with `--simulator b5ad0d072`. Seeds vary route shape, dimensions, wind and
+noise. Each of four circuits has four 36–59 m legs with six-second turns,
+a changing gimbal angle, and heights from 2 to 10 m over sloping ground.
+Residual wind and oscillations use the simulator’s velocities integrated
+on the prescribed path. Their offsets fade at touchdown. Synthetic motion
+telemetry uses body axes, relative launch height, a 50 ms velocity interval
+and 40 ms lag. No aircraft position or rendered depth goes to the tracker.
+
+Read `summary.md`, then each seed’s `survey.md` for 30 s and 50 m intervals.
+`ticks.jsonl` contains one sensor input and estimate record per exposure.
+`errors.jsonl` preserves every gap and signed component. The position test
+uses the full 3D error at exposure against `positionBound(age: 0)`. For
+horizontal motion above 0.10 m/s, positive components mean forward and
+right along the true path. Positive height means above truth. Heading is
+wrapped to ±180°. Scale is relative length error on a five-second 3D chord
+of at least 2 m with two locked endpoints on one leg. It can be missing.
+Per-window errors are RMS. Any bound miss fails, including during station
+keeping. Missing results, short runs (`--seconds 70`), a missing return or
+less than 20 m ending in moving locks cannot pass. Inspect lock counts even
+when the bound holds. The batch exits nonzero for a failure or incomplete run.
+
+To replay a historical F trace with a built survey pilot, set `SORTIE_REPLAY`
+to its `trace.jsonl`, `SORTIE_SEED` and `SORTIE_SECONDS` to match, and pass
+`survey ranch DIR PYTHON CODEC` to the pilot. It uses the recorded trajectory,
+telemetry and delivery times, regenerating all images and tracker outputs.
+The batch command clears this variable so a replay cannot replace a new route.

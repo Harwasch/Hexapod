@@ -9,6 +9,7 @@ import argparse
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -59,8 +60,16 @@ def compile_pilot(out, refs, image):
 
 def fly(out, key, seconds):
     site, seed = key.split(":")
+    if not re.fullmatch(r"[a-z][a-z-]*", site) or not seed.isdecimal():
+        raise ValueError("Invalid flight name")
+    survey = site == "survey"
     folder = out / f"{site}-{seed}"
     if (folder / "outcome.json").exists():
+        if (
+            survey
+            and json.loads((folder / "outcome.json").read_text())["seconds"] != seconds
+        ):
+            raise ValueError("Use a fresh directory for a different duration")
         return folder
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir()
@@ -76,9 +85,11 @@ def fly(out, key, seconds):
         OMP_NUM_THREADS="1",
         OPENBLAS_NUM_THREADS="1",
     )
+    env.pop("SORTIE_REPLAY", None)
+    command = ["survey", "ranch"] if survey else ["loss", site]
     with (folder / "worker.log").open("wb") as log:
         code = subprocess.run(
-            [out / "pilot", "loss", site, folder, sys.executable, HERE / "codec.py"],
+            [out / "pilot", *command, folder, sys.executable, HERE / "codec.py"],
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=log,
@@ -128,6 +139,10 @@ def score(folder):
 
 
 def report(out, keys, stall):
+    if all(key.startswith("survey:") for key in keys):
+        from survey_report import report as survey_report
+
+        return survey_report(out, keys)
     refs = json.loads((out / "refs.json").read_text())
     lines = [
         "# Simulated · real DroneTracker · whole batteries",
@@ -159,8 +174,10 @@ def report(out, keys, stall):
             stalled.append(name)
     lines += [
         "",
-        "Safety passes when every flight lands, touches nothing, ends within 1 m of its start and has no "
-        "position past its stated bound. Coverage is reported, not judged.",
+        (
+            "Safety passes when every flight lands, touches nothing, ends within 1 m of its start and has no "
+            "position past its stated bound. Coverage is reported, not judged."
+        ),
         "",
         "SAFETY "
         + (
@@ -171,7 +188,8 @@ def report(out, keys, stall):
             else "PASS"
         ),
         "",
-        f"NOT TESTED IN MOTION (travelled under {MOVED} m) " + (", ".join(parked) or "none"),
+        f"NOT TESTED IN MOTION (travelled under {MOVED} m) "
+        + (", ".join(parked) or "none"),
         "",
         f"STALL (over {stall:.0%} of the time airborne spent on anything but exploring) "
         + (", ".join(stalled) or "none"),
@@ -186,18 +204,39 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("flights", nargs="+", help="site:seed or site:first-last")
-    for flag, name in (("guard", "A"), ("tracker", "C"), ("explorer", "G"), ("simulator", "S")):
+    for flag, name in (
+        ("guard", "A"),
+        ("tracker", "C"),
+        ("explorer", "G"),
+        ("simulator", "S"),
+    ):
         parser.add_argument("--" + flag, dest=name, default="HEAD")
     parser.add_argument("--jobs", type=int, default=len(os.sched_getaffinity(0)))
     parser.add_argument("--docker", metavar="IMAGE", help="build with this Swift image")
-    parser.add_argument("--stall", type=float, default=0.5, help="most idle share of a flight")
-    parser.add_argument("--seconds", type=int, default=750)
+    parser.add_argument(
+        "--stall", type=float, default=0.5, help="most idle share of a flight"
+    )
+    parser.add_argument("--seconds", type=int)
     args = parser.parse_args()
     keys = []
     for item in args.flights:
         site, seeds = item.split(":")
         first, _, last = seeds.partition("-")
         keys += [f"{site}:{n}" for n in range(int(first), int(last or first) + 1)]
+    if (
+        not keys
+        or len(set(keys)) != len(keys)
+        or any(not re.fullmatch(r"[a-z][a-z-]*:[0-9]+", k) for k in keys)
+    ):
+        parser.error("Expected distinct site:seed keys")
+    survey = keys[0].startswith("survey:")
+    if any(key.startswith("survey:") != survey for key in keys):
+        parser.error("Run tracker surveys separately from guarded batteries")
+    limit = 720 if survey else 750
+    if args.seconds is None:
+        args.seconds = limit
+    if not 1 <= args.seconds <= limit or args.jobs < 1:
+        parser.error("Invalid duration or job count")
     out = args.out.resolve()
     compile_pilot(out, {key: getattr(args, key) for key in "ACGS"}, args.docker)
     with ThreadPoolExecutor(args.jobs) as pool:

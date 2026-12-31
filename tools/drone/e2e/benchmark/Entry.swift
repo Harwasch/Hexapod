@@ -7,7 +7,9 @@ import Foundation
       exit(2)
     }
     let site = try Site(args[2], seed: seed)
-    if args[1] == "control" {
+    if args[1] == "survey" {
+      try await survey(site, directory: args[3], python: args[4], script: args[5])
+    } else if args[1] == "control" {
       try await control(site, scenario: site.passage, input: args[3], without: args[4])
     } else {
       try await LossFlight(site, directory: args[3], python: args[4], script: args[5]).run()
