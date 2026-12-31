@@ -8,6 +8,10 @@ enum DeliveryMode: String {
 }
 
 enum FlightSample {
+  // Snapshot once, 50 ms after exposure. A drain tick has no newer picture.
+  static func samplesMotion(picture: Int, tick: Int) -> Bool {
+    tick % 2 == 1 && picture == tick / 2
+  }
   static func registered(_ pose: PoseEstimate, frame: CameraFrame) -> Bool {
     guard pose.usableLock, pose.time == frame.time, let position = pose.body?.position else {
       return false

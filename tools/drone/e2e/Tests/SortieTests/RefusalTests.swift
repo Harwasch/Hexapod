@@ -110,3 +110,10 @@ private func checkOrders(_ map: any FreeSpace) throws {
   order.update(now: 1.25, pose: fix, telemetry: t, map: map, budget: .noKnownWayHome, ask: next)
   #expect(order.appAt == 1.25 && order.wish.phase == .hover && asked == 1)
 }
+
+@Test func drainingTheLastFrameCannotResampleTelemetry() {
+  for n in [0, 899, 7199] {
+    let sampled = (2 * n...2 * n + 4).filter { FlightSample.samplesMotion(picture: n, tick: $0) }
+    #expect(sampled == [2 * n + 1])
+  }
+}

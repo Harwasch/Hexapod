@@ -332,8 +332,8 @@ final class LossFlight {
 
   @inline(never)
   private func delivery(_ i: Int) -> InputFrame? {
-    if i % 2 == 1 && !pending.isEmpty {
-      pending[pending.count - 1].row.telemetry = snapshot.state.telemetry
+    if let last = pending.last, FlightSample.samplesMotion(picture: last.row.n, tick: i) {
+      last.row.telemetry = snapshot.state.telemetry
     }
     guard let item = pending.first, item.due == i, let frame = item.frame else { return nil }
     return InputFrame(frame, item.row.telemetry)
