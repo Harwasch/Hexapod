@@ -36,7 +36,7 @@ def main():
     swift = ["swift", "test", "-Xswiftc", "-use-ld=lld", "--package-path", "App", "--jobs", "2", "--disable-sandbox",
              "--no-parallel", "--scratch-path", str(root / "build"), "--filter"]
     python = [sys.executable, "-m", "unittest"]
-    suites = (("swift", swift + ["Account(Access|Portal|Upload)Tests"]),
+    suites = (("swift", swift + ["Account(Access|Portal|Upload|Review|Homes)Tests"]),
               ("python", python + ["ci_scripts.test_privacy_manifest", "-v"]))
 
     def run(label, command):

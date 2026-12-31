@@ -61,13 +61,13 @@ requires the simulator and a signed build.
 | Use renewed credentials only for the bound scope.                                 | I47    | `scopeAndRenewal`                                          |
 | An upload belongs to its capture directory.                                       | I48    | `scopedCredentialsRejectOtherRoots`                        |
 | Sign-out clears cached history and keeps pending recordings.                      | I49    | `signOutClearsCachesAndKeepsRecordings`                    |
-| Deletion waits for a completion receipt.                                          | I50    | `cleanupOnlyAfterReceipt`                                  |
+| Allow confirmed removal of a paused local recording.                              | I50    | `cleanupOnlyAfterReceipt`                                  |
 | Database unavailability receives its own state.                                   | I51    | `outageSurvivesRestart`                                    |
 | Honor Retry-After seconds.                                                        | I52    | `outageSurvivesRestart`                                    |
 | The deadline survives restart.                                                    | I53    | `outageSurvivesRestart`                                    |
-| Manual retries also respect the deadline.                                         | I54    | `outageSurvivesRestart`                                    |
+| The person may override an automatic delay.                                       | I54    | `outageSurvivesRestart`                                    |
 | Delegate callbacks wait out the same deadline.                                    | I55    | `outageSurvivesRestart`                                    |
-| Unknown 503s use capped transient backoff.                                        | I56    | `unknownOutageRemainsRetryable`                            |
+| Cap server-requested pauses.                                                      | I56    | `shortAndCappedDeadlines`                                  |
 | Lost completion responses leave local bytes pending until reconciliation.         | I57    | `lostCompletionReconcilesOnRestart`                        |
 | Only Testing shows the token editor and submit arrow.                             | I58    | `test_credentials_and_provider_entry_points`               |
 | Use the provider gate at the live call site.                                      | I59    | `test_credentials_and_provider_entry_points`               |
@@ -112,3 +112,65 @@ requires the simulator and a signed build.
 | Bind an outgoing provider request to the checked bearer.                          | I98    | `providerRequiresSameCompanySessionAndBearer`              |
 | A different company needs its own approval.                                       | I99    | `providerRequiresSameCompanySessionAndBearer`              |
 | A sign-out during the consent check stops transmission.                           | I100   | `providerRequiresSameCompanySessionAndBearer`              |
+| An email change does not change identity.                                         | I101   | `renewByPrincipal`                                         |
+| An unchanged subject from another issuer does not renew a session.                | I102   | `renewByPrincipal`                                         |
+| Do not accept a new subject under the same issuer.                                | I103   | `renewByPrincipal`                                         |
+| Rotate cookies when this phone changes its password.                              | I104   | `passwordRotationKeepsThisPhoneOrRequestsSignIn`           |
+| Check that the replacement session still works.                                   | I105   | `passwordRotationKeepsThisPhoneOrRequestsSignIn`           |
+| Ask for another sign-in if the issuer ended the session.                          | I106   | `passwordRotationKeepsThisPhoneOrRequestsSignIn`           |
+| Clear both parts of the chosen site.                                              | I107   | `clearRememberedPlaces`                                    |
+| Clear recent scan and failure state.                                              | I108   | `clearRememberedPlaces`                                    |
+| Forget all remembered place names.                                                | I109   | `clearRememberedPlaces`                                    |
+| Keychain failure leaves sign-out visibly incomplete.                              | I110   | `signOutReportsKeychainFailure`                            |
+| Unmarked deletion refusal requests a fresh login.                                 | I111   | `deletionWithoutFreshnessCode`                             |
+| Back cannot strand an account read.                                               | I112   | `test_account_transitions`                                 |
+| Report failed sign-out in Settings.                                               | I113   | `test_account_transitions`                                 |
+| Report failed sign-out on account screens.                                        | I114   | `test_account_transitions`                                 |
+| Reset remembered places at the account boundary.                                  | I115   | `test_account_transitions`                                 |
+| Interrupted recordings can be removed with confirmation.                          | I116   | `cleanupOnlyAfterReceipt`                                  |
+| Keep ordinary HTTP retries for unmarked outages.                                  | I117   | `unmarkedBlipsKeepUploaderRetries`                         |
+| A short Retry-After is not rounded up to the default delay.                       | I118   | `shortAndCappedDeadlines`                                  |
+| Wake the queue at the earliest deadline.                                          | I119   | `earliestDeadlineResumes`                                  |
+| Run the queue again without a foreground event.                                   | I120   | `test_upload_wakes`                                        |
+| Live segments wait without exhausting photo retries.                              | I121   | `test_upload_wakes`                                        |
+| Check the folder before starting each upload.                                     | I122   | `test_upload_wakes`                                        |
+| Accept confirmed deletion only inside this queue.                                 | I123   | `test_upload_wakes`                                        |
+| Select a folder each time the pass starts.                                        | I124   | `test_upload_wakes`                                        |
+| A coalesced pass follows the latest active account.                               | I125   | `nextPassUsesCurrentRoot`                                  |
+| Never send a scan from the previous pass.                                         | I126   | `nextPassUsesCurrentRoot`                                  |
+| Defer foreground discovery during a recording.                                    | I127   | `foregroundDuringRecording`                                |
+| Discard foreground results if a recording began during a read.                    | I128   | `foregroundDuringRecording`                                |
+| Count the writer lifetime as part of the recording.                               | I129   | `test_foreground_safety`                                   |
+| Replay unfinished recording moves before opening inventory.                       | I130   | `restartAtEveryRename`                                     |
+| Keep the released owner mapping across a restart.                                 | I131   | `restartAtEveryRename`                                     |
+| Move the pre-organization folder with the released recordings.                    | I132   | `restartAtEveryRename`                                     |
+| Carry the upload state with recordings.                                           | I133   | `restartAtEveryRename`                                     |
+| Keep maps and saved phone results with their recordings.                          | I134   | `restartAtEveryRename`                                     |
+| Carry reconstruction evidence and recovery data.                                  | I135   | `restartAtEveryRename`                                     |
+| Use the release folder before activation.                                         | I136   | `offKeepsReleasedRootAndQueue`                             |
+| The personal home receives recordings regardless of team selection.               | I137   | `homeIsIndependentOfSelectedTeam`                          |
+| An interim terms session does not own guest recordings.                           | I138   | `pendingTermsCannotConvertGuestsToLegacyOwners`            |
+| Never assign signed-out recordings on first sign-in.                              | I139   | `guestRecordingsWaitForAnExplicitChoice`                   |
+| Respect Keep on this phone.                                                       | I140   | `guestRecordingsWaitForAnExplicitChoice`                   |
+| Offer a retained set only once.                                                   | I141   | `guestRecordingsWaitForAnExplicitChoice`                   |
+| Do not add recordings absent from the displayed list.                             | I142   | `guestRecordingsWaitForAnExplicitChoice`                   |
+| Finish an interrupted add only into the original account.                         | I143   | `guestMoveResumesOnlyForOriginalPerson`                    |
+| Finish adoption before publishing the signed-in account.                          | I144   | `test_migration_precedes_publication`                      |
+| Drain upload writers before moving their files.                                   | I145   | `test_migration_precedes_publication`                      |
+| Allow an explicit add from the guest list.                                        | I146   | `test_migration_precedes_publication`                      |
+| Allow a local choice from the guest list.                                         | I147   | `test_migration_precedes_publication`                      |
+| Keep retained recordings reachable.                                               | I148   | `test_migration_precedes_publication`                      |
+| Request public versions without cookies.                                          | I149   | `guestVersionFollowsOnlyAnExplicitChoice`                  |
+| Bypass HTTP caching for the public version answer.                                | I150   | `guestVersionFollowsOnlyAnExplicitChoice`                  |
+| Only send a recording version the guest accepted.                                 | I151   | `guestVersionFollowsOnlyAnExplicitChoice`                  |
+| Never accept a revised version on behalf of the guest.                            | I152   | `guestVersionFollowsOnlyAnExplicitChoice`                  |
+| Send the accepted version with guest recordings.                                  | I153   | `guestVersionFollowsOnlyAnExplicitChoice`                  |
+| An outage is not permission to discard the current policy.                        | I154   | `guestVersionFollowsOnlyAnExplicitChoice`                  |
+| Remember a missing rights route during this run.                                  | I155   | `disabledConsentLeavesRequestsUnchanged`                   |
+| No question preflight when the server has rights switched off.                    | I156   | `disabledConsentLeavesRequestsUnchanged`                   |
+| Submit the exact version of each signed-in decision.                              | I157   | `versionedChoicesUseThePresentedVersion`                   |
+| Attach guest consent on every bundle control call.                                | I158   | `test_consent_wiring`                                      |
+| Attach guest consent to scene admission.                                          | I159   | `test_consent_wiring`                                      |
+| Use versions from the signed-in privacy screen.                                   | I160   | `test_consent_wiring`                                      |
+| Bind scan acceptance to the guest decision shown.                                 | I161   | `test_consent_wiring`                                      |
+| Discover the published versions outside the recording path.                       | I162   | `test_consent_wiring`                                      |
