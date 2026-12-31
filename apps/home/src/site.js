@@ -230,9 +230,12 @@ function fetching(name) {
         // upgrade has failed and we can draw the original kit instead.
         if (hero.on && views.includes(hero)) {
           hero.preparing = true;
-          prepareStudio(air, "drone").finally(() => {
+          const start = () => {
             hero.preparing = false;
-          });
+          };
+          prepareStudio(air, "drone").finally(start);
+          // A download that hangs never fails. Start with the original kit, the upgrade can still follow.
+          setTimeout(start, 4000);
         }
         return name;
       });
