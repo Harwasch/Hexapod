@@ -1,5 +1,6 @@
 #include "Chain.hpp"
 #include "Field.hpp"
+#include "Pad.hpp"
 #include "Search.hpp"
 using namespace vision;
 
@@ -7,6 +8,7 @@ struct DTState {
   std::vector<Reference> spin;
   Window window;
   Field field;
+  Pad pad;
   bool usablePicture = false;
   std::optional<Observation> last;
   std::vector<uint8_t> previous;
@@ -54,14 +56,19 @@ void dt_reset(DTState *s) {
 }
 
 int dt_add(DTState *s, DTLens l, const uint8_t *y, DTLens dl, const float *depth, DTPose ar,
-           double uncertainty) {
+           double uncertainty, double bound) {
   Pose pose(ar);
   Image frame(l, y);
   auto points = lift(frame.corners(), frame.k, Camera(dl), depth, pose);
   if (points.size() < 12)
     return 0;
-  s->spin.push_back({pose, std::move(points), uncertainty, std::move(frame)});
+  s->spin.push_back({pose, std::move(points), uncertainty, std::move(frame), bound});
   return 1;
+}
+
+int dt_prepare(DTState *s, DTPose launch, DTVec offset, DTLens lens) {
+  s->pad = {};
+  return s->pad.prepare(s->spin, Pose(launch), flip(offset), Camera(lens));
 }
 
 namespace {
@@ -137,6 +144,12 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
   s.ephemeral = false;
   s.mapped = false;
   s.local = {};
+  if (s.guide.previous.grounded) {
+    s.drift = 0;
+    auto fix = s.pad.solve(s.spin, frame, s.guide.previous, error);
+    s.spinError = error;
+    return fix;
+  }
   if (guess.valid && !s.chain.recent.empty()) {
 
     s.local = extend(s.chain, frame, guess.camera, time);
@@ -454,6 +467,12 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   if (guess.valid) {
     double lever = std::max(0., range - 2.) * fit.rms / frame.k.fx;
     error = std::hypot(error, s->disagreement) + lever;
+  }
+  // The measured pad discrepancy and the phone pose bound are
+  // common to all points on a wall. Neither averages down with cells.
+  if (prior.grounded) {
+    double discrepancy = norm(fit.pose.p - arm - s->pad.launch.p);
+    error = std::hypot(error, std::hypot(discrepancy, s->pad.bound) / 3);
   }
   double confidence = std::min({0.96, fit.support() / 50., fit.cells / 8., 0.05 / error});
   confidence *= quality;

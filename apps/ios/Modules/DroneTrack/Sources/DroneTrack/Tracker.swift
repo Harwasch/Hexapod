@@ -28,6 +28,23 @@ private final class Engine {
 }
 
 public actor DroneTracker: DroneTracking {
+  /// Read after begin, including a refused spin. Only assesses visual
+  /// coverage at the measured pad with a level gimbal. FlightGuard must
+  /// still observe a live stationary lock and prove take-off clearance.
+  public enum StartCheck: String, Sendable {
+    case invalid = "Check scan"
+    case calibration = "Calibrate camera"
+    case uncertainty = "Check scan accuracy"
+    case texture = "Face nearby texture"
+    case baseline = "Walk a wider arc"
+    case agreement = "Rescan from another angle"
+    case ready = "Ready"
+
+    public var goodEnough: Bool { self == .ready }
+    public var reason: String { rawValue }
+  }
+  public private(set) var startCheck = StartCheck.invalid
+
   private var engine: Engine?
   private var pending: DepthView?
   private var lastTime = -Double.infinity
@@ -68,6 +85,7 @@ public actor DroneTracker: DroneTracking {
   }
 
   public func begin(scan: SpinScan, profile: DroneProfile) throws {
+    startCheck = .invalid
     engine = nil
     pending = nil
     acquired = false
@@ -76,12 +94,13 @@ public actor DroneTracker: DroneTracking {
     navigation = Navigation()
     lastTime = -.infinity
     calibrated = profile.lens.calibrated
-    guard (cameraOffset * cameraOffset).sum() <= 1, scan.launch.checked != nil,
+    guard (cameraOffset * cameraOffset).sum() <= 1, let pad = scan.launch.checked,
       !scan.keyframes.isEmpty, scan.keyframes.count <= 512
     else { throw DroneFailure.refused("Invalid spin scan") }
     launch = scan.launch.position
     gimbalRange = profile.gimbalRange
     let next = Engine()
+    startCheck = .texture
     var usable = 0
     for key in scan.keyframes {
       let f = key.picture
@@ -89,11 +108,26 @@ public actor DroneTracker: DroneTracking {
       guard let lens = f.lens.checked(f.width, f.height, count: f.luma.count),
         let depth = d.lens.checked(d.width, d.height, count: d.metres.count),
         let pose = d.camera.checked, abs(f.time - d.time) < 0.1,
-        (0...0.1).contains(d.relativeError)
+        (0...0.1).contains(d.relativeError), (0...1).contains(d.positionBound ?? 0)
       else { continue }
-      usable += Int(dt_add(next.handle, lens, f.luma, depth, d.metres, pose, d.relativeError))
+      usable += Int(
+        dt_add(
+          next.handle, lens, f.luma, depth, d.metres, pose, d.relativeError,
+          d.positionBound ?? .infinity))
     }
     guard usable > 0 else { throw DroneFailure.refused("No usable spin landmarks") }
+    if calibrated, let lens = profile.lens.checked(480, 270, count: 480 * 270) {
+      let arm = DTVec(x: cameraOffset.x, y: cameraOffset.y, z: cameraOffset.z)
+      switch dt_prepare(next.handle, pad, arm, lens) {
+      case 0: startCheck = .ready
+      case 1: startCheck = .uncertainty
+      case 2: startCheck = .texture
+      case 3: startCheck = .baseline
+      default: startCheck = .agreement
+      }
+    } else {
+      startCheck = .calibration
+    }
     engine = next
   }
 
@@ -166,7 +200,8 @@ public actor DroneTracker: DroneTracking {
     var prior = DTPrior(
       velocity: DTVec(x: .nan, y: .nan, z: .nan),
       offset: DTVec(x: cameraOffset.x, y: cameraOffset.y, z: cameraOffset.z), altitude: .nan,
-      pitch: .nan, gimbal: .nan, yaw: .nan, hint: DTPose(), hasHint: 0)
+      pitch: .nan, gimbal: .nan, yaw: .nan, hint: DTPose(), hasHint: 0,
+      grounded: telemetry?.flight == .grounded ? 1 : 0)
     if let hint = navigation.camera(offset: cameraOffset)?.checked {
       prior.hint = hint
       prior.hasHint = 1

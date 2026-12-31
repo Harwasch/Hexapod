@@ -22,7 +22,7 @@ typedef struct {
   DTVec offset;
   double altitude, pitch, gimbal, yaw;
   DTPose hint;
-  int hasHint;
+  int hasHint, grounded;
 } DTPrior;
 typedef struct {
   DTPose pose;
@@ -48,7 +48,8 @@ DTField dt_field(DTState *, DTLens, const uint8_t *, double, DTPose, double, dou
 DTMapStats dt_stats(const DTState *);
 DTState *dt_create(void);
 void dt_free(DTState *);
-int dt_add(DTState *, DTLens, const uint8_t *, DTLens, const float *, DTPose, double);
+int dt_add(DTState *, DTLens, const uint8_t *, DTLens, const float *, DTPose, double, double);
+int dt_prepare(DTState *, DTPose, DTVec, DTLens);
 DTResult dt_track(DTState *, DTLens, const uint8_t *, double, DTPrior, float *, int, int);
 void dt_reset(DTState *);
 #ifdef __cplusplus
