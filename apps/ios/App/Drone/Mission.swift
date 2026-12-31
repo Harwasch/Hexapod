@@ -95,7 +95,7 @@ actor DroneMission {
   private let ceiling: Double
   private var plan: FlightPlan?
   /// What `place` was given, for the start after the person's yes.
-  private var ground: (scan: SpinScan, space: ScanSpace)?
+  private var ground: Ground?
   private var pad: World?
   /// The newest picture with everything known about it.
   private var latest: Observation?
@@ -208,16 +208,31 @@ actor DroneMission {
     guard display.flow.stage == .place, !prepared, scan.launch.sound else {
       throw DroneFailure.notConnected
     }
-    try await tracking.begin(scan: scan, profile: profile)
+    let ground = Ground(scan, space)
+    try await track(ground)
     // Only to know the ground below and the air above before anyone has said yes.
-    try await explorer.begin(scan: scan, space: space, profile: profile, resume: nil)
+    try await explore(ground, resume: nil)
     guard display.flow.stage == .place else { throw DroneFailure.notConnected }
     prepared = true
     self.plan = plan
-    ground = (scan, space)
+    self.ground = ground
     display.flow.placed()
     await show()
     publish()
+  }
+
+  /// By reference, and one call per async function, for the reason given at Observation.
+  private final class Ground: Sendable {
+    let scan: SpinScan
+    let space: ScanSpace
+    init(_ scan: SpinScan, _ space: ScanSpace) { (self.scan, self.space) = (scan, space) }
+  }
+  private func track(_ ground: Ground) async throws {
+    try await tracking.begin(scan: ground.scan, profile: profile)
+  }
+  private func explore(_ ground: Ground, resume: Data?) async throws {
+    try await explorer.begin(
+      scan: ground.scan, space: ground.space, profile: profile, resume: resume)
   }
 
   /// A later battery may only continue the scan if the mission names every take-off spot.
@@ -266,12 +281,10 @@ actor DroneMission {
       try await explorer.configure(
         mission: mission, aircraftCeiling: ceiling, legalCeiling: ceiling)
       do {
-        try await explorer.begin(
-          scan: ground.scan, space: ground.space, profile: profile, resume: resume)
+        try await explore(ground, resume: resume)
       } catch where resume != nil {
         // Better to scan something twice than not to fly.
-        try await explorer.begin(
-          scan: ground.scan, space: ground.space, profile: profile, resume: nil)
+        try await explore(ground, resume: nil)
       }
     } catch { return false }
     explored = true
