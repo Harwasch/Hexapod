@@ -74,3 +74,44 @@ halved brake and absent hold against every proposed reduction. Use simulation
 for failure cases unsafe to stage. The test reproduces contacts today.
 An 85 cm candidate needs every target together, a bounded response even on
 hold loss and a fresh full-sweep check. No row unlocks flight.
+
+### Below 85 cm
+
+These extend the same keys and keep every lock. Use the setup above.
+For each case run 30 independent repeats per direction, light and charge
+condition at each proposed speed, including 0.10, 0.11, 0.20, 0.21, 0.22
+and 0.30 m/s. Test the claimed width and one cm less with virtual walls.
+Require refusal before entry whenever coverage or a bound fails.
+
+- **A, `lens`, `track`, `room`.** Survey both faces, protrusions and far
+  references independently. Measure lens offset, last simultaneous view,
+  rear reach (target ≤10.5 cm), time to clear and worst error in each
+  inferred gap until rear and buffer clear or the aircraft stops. Vary
+  frame depth, blank and textured walls, pitch, sideways views, feature
+  loss and false matches. Compare paired edges, one edge plus stored
+  width and the far references against the same external truth.
+- **A, `track`, `sticks`, `link`.** Log exposure, pose and radio clocks,
+  handover gaps, changing bias, lateral acceleration, speed and yaw
+  through rest. Inject stale frames, rounded zero and sudden flow.
+  Require ≤1.5 cm per gap including handover, ≤3 cm/s total speed error,
+  ≤0.02 rad total heading error and ≤74 ms age with no missing delay.
+  These plus the earlier hull and timing targets give **80 cm at 0.10**
+  in the [width calculation](DOORS.md#first-passing-whole-centimetre).
+- **B, `room`, `open-air`, `link-loss`.** Pair identical calm approaches
+  and closure reports with flow changes hidden from the aircraft.
+  Include heating cycles, far openings and wash with different reveals.
+  Measure peak additional lateral travel against matched still-air runs,
+  including instrument and initial-state error. Also check absolute
+  clearance through recovery or touchdown. At 0.10 on the earlier
+  targets, 30 or 20 cm/s would require ≤30T or ≤20T cm respectively
+  (T = 0.324 + 0.1/1.2 s) plus a proved bound on future conditions.
+  Both fail the lasting test.
+  **Keep ≥45 cm/s.**
+- **C, `sticks`, `link-loss`.** Interrupt at entrance, middle and exit.
+  Measure minimum net forward deceleration while holding sideways against flow,
+  including tilt and loss of video or control. For **76 cm at 0.10**
+  require all A targets, ≥2.4 m/s², a forward stop within
+  100(0.1 × 0.324 + 0.01/4.8) cm and the full buffer on both sides.
+  Replay half authority and total hold loss.
+  Never count the same thrust twice. Both proposed widths still fail
+  the required fault cases. Keep the stop rule.
