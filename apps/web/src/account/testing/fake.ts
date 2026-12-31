@@ -1,8 +1,8 @@
 // Test page and Vitest only. No production entry imports this module.
 import type { Services } from "../services";
-import type { Organization, Schema } from "../access";
+import type { Organization, Role, Schema } from "../access";
 
-export function fixture(mode: string) {
+export function fixture(mode: string, pickedRole?: Role) {
   const env = {
     VITE_ORGANIZATIONS: "true",
     VITE_AUTH_SELF_HOSTED: "true",
@@ -13,7 +13,8 @@ export function fixture(mode: string) {
     VITE_BILLING: "test",
   };
   const empty = mode === "empty";
-  const role = mode === "editor" || mode === "viewer" || mode === "admin" ? mode : "owner";
+  const role =
+    pickedRole ?? (mode === "editor" || mode === "viewer" || mode === "admin" ? mode : "owner");
   const org: Organization = {
     id: "lake",
     name: "Lake Studio",
@@ -33,7 +34,7 @@ export function fixture(mode: string) {
     role: "owner",
   };
   const at = "2026-10-18T14:35:00Z",
-    expiresAt = "2099-12-01T12:00:00Z";
+    expiresAt = pickedRole ? "2027-01-06T14:35:00Z" : "2099-12-01T12:00:00Z";
   const profile = {
     id: "sky",
     name: "Sky Lane",
@@ -79,13 +80,44 @@ export function fixture(mode: string) {
   ];
   const writes: { method: string; path: string }[] = [];
   let pending = mode;
-  const controls = { state: "ready" };
+  const controls = {
+    state: "ready",
+    notify: (_label: string) => {
+      return;
+    },
+  };
   async function wait() {
     if (controls.state === "loading") await new Promise(() => undefined);
     if (controls.state === "error") throw Error();
   }
-  const done = () => wait();
+
   let twoStep = !empty;
+  const passkeys = empty ? [] : [{ id: "first", name: "Personal phone" }];
+  const sessions = empty
+    ? []
+    : [
+        { id: "one", current: true, name: "This browser" },
+        { id: "two", current: false, name: "Tablet" },
+      ];
+  const policy = {
+    company: "Lake Studio",
+    requireTwoStep: false,
+    requireCompany: false,
+    recoveryReady: mode !== "no-recovery",
+    directory: "Connected",
+  };
+  const settings = {
+    recording: !empty,
+    provider: { name: "Example AI", enabled: false },
+    retention: null as null | 30 | 90 | 365,
+  };
+  let preparing = mode === "preparing";
+  let ready = !empty;
+  let grants = empty ? [] : [{ id: "one", name: "West garden", expiresAt }];
+  function refreshExport() {
+    preparing = false;
+    ready = true;
+  }
   const services: Services = {
     security: {
       challenge: () => Promise.resolve(pending === "challenge"),
@@ -97,32 +129,36 @@ export function fixture(mode: string) {
         await wait();
         return {
           twoStep,
-          passkeys: empty ? [] : [{ id: "first", name: "Personal phone" }],
-          sessions: empty
-            ? []
-            : [
-                { id: "one", current: true, name: "This browser" },
-                { id: "two", current: false, name: "Tablet" },
-              ],
-          policy: {
-            company: "Lake Studio",
-            requireTwoStep: false,
-            requireCompany: false,
-            recoveryReady: mode !== "no-recovery",
-            directory: "Connected",
-          },
+          passkeys,
+          sessions,
+          policy,
         };
       },
       enroll: () =>
         Promise.resolve({
-          secret: "JBSWY3DPEHPK3PXP",
-          uri: "otpauth://totp/Teloverse:sky%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=Teloverse",
+          secret: "EXAMPLEAEXAMPLEA",
+          uri: "otpauth://totp/Teloverse:sky%40example.com?secret=EXAMPLEAEXAMPLEA&issuer=Teloverse",
           backupCodes: ["example-one", "example-two"],
         }),
       change: async (_, action) => {
         await wait();
         if (action.type === "enable") twoStep = true;
         if (action.type === "disable") twoStep = false;
+        if (action.type === "removePasskey")
+          passkeys.splice(
+            passkeys.findIndex((p) => p.id === action.id),
+            1,
+          );
+        if (action.type === "revokeSession")
+          sessions.splice(
+            sessions.findIndex((p) => p.id === action.id),
+            1,
+          );
+        if (action.type === "addPasskey")
+          passkeys.push({ id: String(next++), name: "New passkey" });
+        if (action.type === "requireCompany") policy.requireCompany = action.enabled;
+        if (action.type === "requireTwoStep") policy.requireTwoStep = action.enabled;
+        if (action.type === "password") sessions.splice(1);
       },
     },
     privacy: {
@@ -148,12 +184,12 @@ export function fixture(mode: string) {
       read: async () => {
         await wait();
         return {
-          recording: !empty,
-          provider: { name: "Example AI", enabled: false },
-          retention: null,
-          ...(empty
-            ? {}
-            : { export: { state: "Ready" as const, parts: ["one", "two"], expiresAt } }),
+          ...settings,
+          ...(preparing
+            ? { export: { state: "Preparing" as const, parts: [] } }
+            : !ready
+              ? {}
+              : { export: { state: "Ready" as const, parts: ["one", "two"], expiresAt } }),
           deletion:
             mode === "blocked"
               ? undefined
@@ -168,13 +204,30 @@ export function fixture(mode: string) {
                 },
           support: {
             places: rows,
-            grants: empty ? [] : [{ id: "one", name: "West garden", expiresAt }],
+            grants,
             visits: empty ? [] : [{ id: "one", name: "West garden", at }],
           },
         };
       },
-      change: done,
-      download: done,
+      change: async (_, action) => {
+        await wait();
+        if (action.type === "recording") settings.recording = action.enabled;
+        if (action.type === "provider") settings.provider.enabled = action.enabled;
+        if (action.type === "retention") settings.retention = action.days;
+        if (action.type === "support")
+          grants.push({
+            id: String(next++),
+            name: rows.find((r) => r.id === action.place)?.name ?? "All places",
+            expiresAt,
+          });
+        if (action.type === "revoke") grants = grants.filter((g) => g.id !== action.id);
+        if (action.type === "export") preparing = true;
+        if (action.type === "delete") pending = "deletion";
+      },
+      download: async () => {
+        await wait();
+        controls.notify("Data export");
+      },
     },
     plan: {
       read: async () => {
@@ -188,11 +241,14 @@ export function fixture(mode: string) {
           invoices: empty ? [] : [{ id: "one", name: "October 2026" }],
         };
       },
-      open: done,
+      open: async (_, action) => {
+        await wait();
+        controls.notify(action.type === "invoice" ? "October 2026" : "Manage plan");
+      },
     },
   };
   const orgs: Organization[] = [org, personal];
-  if (["pending", "expired", "frozen", "non-owner"].includes(mode)) {
+  if (["pending", "restore", "expired", "frozen", "non-owner"].includes(mode)) {
     orgs.push({
       ...org,
       id: "field",
@@ -223,7 +279,7 @@ export function fixture(mode: string) {
   }));
   let next = 3;
   const fetch: typeof globalThis.fetch = async (input, init) => {
-    const url = new URL(input instanceof Request ? input.url : input, location.href);
+    const url = new URL(input instanceof Request ? input.url : input, "https://example.com/");
     const path = url.pathname.replace("/api/v1", "");
     if (path.endsWith("/get-session"))
       return Response.json(
@@ -233,6 +289,8 @@ export function fixture(mode: string) {
     if (path === "/me") return Response.json({ ageConfirmed: true });
     const method = init?.method ?? "GET";
     if (method !== "GET") writes.push({ method, path });
+    if (mode === "stale" && (path.endsWith("/transfer") || method === "DELETE"))
+      return new Response(null, { status: 403 });
     if (mode === "refused") return new Response(init?.body, { status: 404 });
     await wait();
     const id = new Headers(init?.headers).get("X-Organization");
@@ -297,7 +355,9 @@ export function fixture(mode: string) {
     if (path === "/people/me") selected = team;
     const place = places.find((p) => p.id === path.split("/")[2]);
     if (place && path.endsWith("/links")) {
-      const end = new Date(Date.now() + Number(data.days) * 86400000).toISOString();
+      const end = new Date(
+        Date.parse("2026-12-30T14:35:00Z") + Number(data.days) * 86400000,
+      ).toISOString();
       place.shares.push({ id: String(next++), role: "viewer", email: null, expiresAt: end });
       return Response.json({ token: "a".repeat(43), expiresAt: end });
     }
@@ -348,7 +408,27 @@ export function fixture(mode: string) {
             { action: "organization.created", actorId: "sky", targetId: team.id, detail: {} },
           ].map((event, id) => ({ ...event, id, accountId: team.id, actorKind: "person", at })),
     };
+    if (path === "/activity" || path === "/activity.csv") {
+      const events = (results["/activity"] as Schema["ActivityRead"][]).filter(
+        (row) =>
+          [
+            ["action", row.action],
+            ["actor_id", row.actorId],
+            ["target_id", row.targetId],
+          ].every(
+            ([key, value]) =>
+              !key || !url.searchParams.has(key) || url.searchParams.get(key) === value,
+          ) &&
+          (!url.searchParams.has("since") || row.at >= (url.searchParams.get("since") ?? "")) &&
+          (!url.searchParams.has("until") || row.at < (url.searchParams.get("until") ?? "")),
+      );
+      if (path.endsWith(".csv"))
+        return new Response(
+          events.map((e) => [e.at, e.action, e.actorId, e.targetId].join(",")).join("\n"),
+        );
+      return Response.json(events);
+    }
     return Response.json(results[path] ?? {});
   };
-  return { services, env, fetch, writes, controls };
+  return { services, env, fetch, writes, controls, refreshExport };
 }

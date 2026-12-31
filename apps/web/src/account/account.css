@@ -231,7 +231,7 @@
 .tv-account .tv-row button:has(+ button) {
   justify-content: start;
 }
-.tv-account .tv-row:has(button + button) {
+.tv-account .tv-row:has(button + button, select + button) {
   column-gap: 20px;
 }
 .tv-account .tv-logout {
@@ -459,7 +459,8 @@
     background: var(--mute);
   }
 }
-.tv-account h1:focus-visible {
+.tv-account h1:focus-visible,
+.tv-account #tv-question:focus-visible {
   outline: none;
 }
 .tv-account .tv-toggle span::after {

@@ -33,6 +33,7 @@ function Dialog({
   useLayoutEffect(() => {
     const dialog = ref.current;
     dialog?.showModal();
+    dialog?.querySelector<HTMLElement>("#tv-question")?.focus();
     return () => dialog?.close();
   }, []);
   return createPortal(
@@ -234,7 +235,9 @@ export function Page({
       )}
       {confirm && online && (
         <Dialog confirm close={() => setConfirm(undefined)}>
-          <h2 id="tv-question">{confirm.confirm}</h2>
+          <h2 id="tv-question" tabIndex={-1}>
+            {confirm.confirm}
+          </h2>
           {confirm.impact && (
             <ul>
               {confirm.impact.map((line) => (

@@ -64,7 +64,9 @@ function BackupCodes({ codes, done }: { codes: string[]; done: () => void }) {
   }
   return (
     <>
-      <h2 id="tv-question">Backup codes</h2>
+      <h2 id="tv-question" tabIndex={-1}>
+        Backup codes
+      </h2>
       <pre>{lines}</pre>
       <button onClick={() => void copy()}>Copy</button>
       <span className="tv-muted" role="status">
