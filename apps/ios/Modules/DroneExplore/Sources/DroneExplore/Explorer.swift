@@ -89,7 +89,6 @@ public actor DroneExplorer: DroneExploring {
   private var drift = DriftControl()
   private var response = GuardResponse()
   private var sentMove = false
-  private var refusals = RefusedStation()
   private var dwelling = 0.0
   private var dwellPicture: Double?
   private var steeringGoal: Point?
@@ -199,7 +198,6 @@ public actor DroneExplorer: DroneExploring {
     recovery = Recovery()
     drift = DriftControl()
     response = GuardResponse()
-    refusals = RefusedStation()
     sentMove = false
     dwelling = 0
     dwellPicture = nil
@@ -413,19 +411,6 @@ public actor DroneExplorer: DroneExploring {
     guard let profile, time.isFinite, time == lastTime, time > feedbackAt else { return }
     feedbackAt = time
     response.observe(reason, at: time)
-    if refusals.observe(reason, at: time), !returning, !landing, !inspectingPad,
-      (budget ?? 0) > returnSeconds + 50
-    {
-      // Leave this station unvisited. Rank the remaining views on the next fix.
-      target = nil
-      pitches = []
-      path = []
-      previousYaw = nil
-      guidance.arcStart = nil
-      sinceProgress = time
-      closest = .infinity
-      drift = DriftControl()
-    }
     if reason != .explorer {
       drift.brake()
       if DoorTransit.refused(reason, requestedMove: sentMove) {
@@ -519,12 +504,6 @@ public actor DroneExplorer: DroneExploring {
     sentMove = false
     let previous = lastPose?.time
     var wish = navigate(pose: pose, telemetry: t, now: now)
-    defer {
-      let surveyLeg =
-        trackerAware && !positioning && transit == nil && !padPass.active
-        && pass == nil && !returning && !landing && !seekingLock
-      refusals.sent(wish, goal: surveyLeg ? target?.position : nil)
-    }
     guard trackerAware, let survey, let profile, let body = pose.body, lastPose == pose,
       !landing, wish.phase != .done, wish.phase != .hover || wish.gimbalPitch != nil
     else { return wish }
@@ -1021,7 +1000,7 @@ public actor DroneExplorer: DroneExploring {
             survey: survey, visited: visited, returnPath: routeHome,
             seconds: remaining - returnSeconds, infill: slow,
             lens: trackerAware ? profile.lens : nil, currentBound: pose.positionBound(age: age),
-            deferred: deferred, now: now, refusals: refusals)
+            deferred: deferred, now: now)
           {
             path = routes.path(to: next.position)
             if !path.isEmpty {
