@@ -318,3 +318,33 @@ Reserve both existing tables before installing billing. J35 uses `test_organizat
 Reserve the people lock before adding staff roles. J36 uses `test_organization_migration::test_release_ddl`.
 
 Pause cleanly when a snapshot delays a concurrent index. J37 uses `test_organization_migration::test_index_reader_retry`.
+
+Finish the documented return cleanup on the scheduled pass. J38 uses `test_return_cleanup::test_return_cleanup[scheduled]`.
+
+Match the original personal account. J39 uses `test_return_cleanup::test_return_cleanup[scheduled]`.
+
+Preserve a person who selected a different home. J40 uses `test_return_cleanup::test_return_cleanup[scheduled]`.
+
+A team receipt never retires a personal identity. J41 uses `test_return_cleanup::test_return_cleanup[scheduled]`.
+
+Wait until the account sign-in binding is gone. J42 uses `test_return_cleanup::test_return_cleanup[scheduled]`.
+
+Wait until the account address is cleared. J43 uses `test_return_cleanup::test_return_cleanup[scheduled]`.
+
+Require the same receipt owner. J44 uses `test_return_cleanup::test_return_cleanup[scheduled]`.
+
+Match the deleted subject. J45 uses `test_return_cleanup::test_return_cleanup[scheduled]`.
+
+Require an account receipt. J46 uses `test_return_cleanup::test_return_cleanup[scheduled]`.
+
+Match the exact deletion request. J47 uses `test_return_cleanup::test_return_cleanup[scheduled]`.
+
+Preserve an identity with a new login. J48 uses `test_return_cleanup::test_return_cleanup[scheduled]`.
+
+Keep identities with other memberships. J49 uses `test_return_cleanup::test_return_cleanup[scheduled]`.
+
+Keep staff assignments. J50 uses `test_return_cleanup::test_return_cleanup[scheduled]`.
+
+Leave scheduled erasures to their worker. J51 uses `test_return_cleanup::test_return_cleanup[scheduled]`.
+
+Preserve linked sign-ins. J52 uses `test_return_cleanup::test_return_cleanup[scheduled]`.

@@ -1090,6 +1090,23 @@ def erase_home(
     return dict(counts)
 
 
+# First-release return drill. Only the matching completed deletion can retire
+# a backfilled identity. An owner with another binding still needs reconciliation.
+_RETURN_CLEANUP = text("""
+DELETE FROM people p USING accounts a, deletion_receipts r
+WHERE p.legacy_account_id = a.id AND p.last_account_id = a.id
+  AND a.kind = 'personal'
+  AND a.principal_id IS NULL AND a.email IS NULL
+  AND r.owner_id = a.id AND r.subject_id = a.id
+  AND r.subject = 'account' AND r.requested_at = a.deleted_at
+  AND NOT EXISTS (SELECT FROM accounts WHERE principal_id = p.principal_id)
+  AND NOT EXISTS (SELECT FROM memberships WHERE person_id = p.id AND account_id <> a.id)
+  AND NOT EXISTS (SELECT FROM staff WHERE person_id = p.id)
+  AND NOT EXISTS (SELECT FROM account_erasures WHERE person_id = p.id)
+  AND NOT EXISTS (SELECT FROM signin_links WHERE person_id = p.id);
+""")
+
+
 def finish_accounts(
     db: Session,
     now: datetime | None = None,
@@ -1113,6 +1130,7 @@ def finish_accounts(
     db.info["rights_settings"] = settings
     lock_erasures(db)
     db.execute(delete(ExpiredPrincipal).where(ExpiredPrincipal.until_at <= now))
+    db.execute(_RETURN_CLEANUP)
     if audit.enabled(db):
         from app.services.account_deletion import schedule_empty_teams
 

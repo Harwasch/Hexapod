@@ -3,13 +3,34 @@
 ## First release with every switch off
 
 1. **Approve the database plan, spending limit and backup.** Book a quiet time between backups. Restore a private copy. Check owners and play a recording.
-2. **Rehearse the upgrade and return on that copy.** Keep `codex/accounts-way-back` ready. It contains the previous release with the new database installer. Ask the operator to pause separate reporting tools until they can reconnect. Upgrade from 0091 through 0077 to 0082. If a query or backup blocks the upgrade, let it finish and retry. Compare account, place and recording counts. Open and save a place with the previous release.
-3. **Repeat the upgrade, then replace the API, workers and website in order.** Keep the current sign-in service. Leave the new service stopped and row policies uninstalled. Check a visitor scan, sign-in, upload, playback and the old admin page. If any check fails, restore the previous website. Deploy the prepared branch for the API and workers with the usual `alembic upgrade head`. Leave the tables in place. Repeat the checks. Before any database downgrade, stop writes and remove row policies.
-4. **What people see.** Sign-in, places and prices stay the same. No new menu, email challenge, consent prompt, staff console or legal pages. Nobody moves accounts. The database links accounts to their owners. Local comparisons covered seven pages and seven signed-in routes. They cannot establish the result on the live site or every phone.
+2. **Rehearse the upgrade and return on that copy.** Keep `codex/accounts-way-back` ready. It contains the previous release with the new database installer. Ask the operator to pause separate reporting tools until they can reconnect. Use a direct connection. Upgrade from 0091 through 0077 to 0082. Keep test traffic running and measure the longest pause. Proceed only if every write succeeds and the pause stays under one second. If a query or backup blocks the upgrade, let it finish and retry. From the first step onward, use only this release or the prepared return branch. Compare account, place and recording counts. Open and save a place with the previous release.
+3. **Repeat the upgrade, then replace the API, workers and website in order.** Keep the current sign-in service. Leave the new service stopped and row policies uninstalled. Check a visitor scan, sign-in, upload, playback and the old admin page. If any check fails, restore the previous website. Deploy the prepared branch for the API and workers with the usual `alembic upgrade head`. Leave the tables in place. After a return, have the operator run the cleanup below after each deletion pass until the new workers are back. Repeat the checks. Before any database downgrade, stop writes and remove row policies.
+4. **What people see.** Sign-in, places and prices stay the same. No new menu, email challenge, consent prompt, staff console or legal pages. Nobody moves accounts. The database links accounts to their owners. Deleted visits can disappear from history, evidence and camera lists. The scene page downloads more code. The admin page loads less at first. Local comparisons covered seven pages and seven signed-in routes. They cannot establish the result on the live site or every phone.
+
+<details>
+<summary>Step 3 · Cleanup after a return</summary>
+
+Run as the database owner with writes paused. Keep the deletion receipts.
+
+```sql
+DELETE FROM people p USING accounts a, deletion_receipts r
+WHERE p.legacy_account_id = a.id AND p.last_account_id = a.id
+  AND a.kind = 'personal'
+  AND a.principal_id IS NULL AND a.email IS NULL
+  AND r.owner_id = a.id AND r.subject_id = a.id
+  AND r.subject = 'account' AND r.requested_at = a.deleted_at
+  AND NOT EXISTS (SELECT FROM accounts WHERE principal_id = p.principal_id)
+  AND NOT EXISTS (SELECT FROM memberships WHERE person_id = p.id AND account_id <> a.id)
+  AND NOT EXISTS (SELECT FROM staff WHERE person_id = p.id)
+  AND NOT EXISTS (SELECT FROM account_erasures WHERE person_id = p.id)
+  AND NOT EXISTS (SELECT FROM signin_links WHERE person_id = p.id);
+```
+
+</details>
 
 ## Later releases
 
-Approve one row at a time. Rebuild the website for public settings. Keep keys private. Server tests switch on individual features. Check sign-in, the browser journey and database isolation together before launch. Each row still needs its real check.
+Approve one row at a time. Rebuild the website for public settings. Keep keys private. Server tests turn on features separately. The full server suite has not run with every feature on. Check sign-in, the browser journey and database isolation together before launch. Each row still needs its real check.
 
 | Step and what you provide                                                                                                               | Settings                                                                                                         | Evidence and check before continuing                                                                                                  | Way back                                                                 |
 | --------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
