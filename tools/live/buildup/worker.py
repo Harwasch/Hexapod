@@ -41,7 +41,7 @@ from buildup.geometry import (
     upright,
 )
 from buildup.mesh import MeshArchive
-from buildup.pairing import COLUMNS, ROWS, TIE_MS, best, decode_print, luma_print
+from buildup.pairing import COLUMNS, MATCH, ROWS, TIE_MS, best, decode_print, luma_print
 from buildup.shape import FINE, TOPIC, Shapes
 from link import join, ms, post, scene_headers
 from protocol import Packet
@@ -114,20 +114,54 @@ PAST_FRAMES = 600  # 20 s at 30 fps, about 25 MB; bounds memory whatever the sta
 # behind on a clogged link. Frames worth keeping wait this many deep for theirs: about 40 s
 # of a walk at the selector's spacing, 0.9 MB each.
 WAITING_FRAMES = 48
+# On a clogged link the video and the data drift seconds apart, either way round: this much of
+# the notices, poses and depths stays, so a late video frame still finds its own.
+HISTORY_S = 15
+NOTICES, POSES, DEPTHS = 15 * HISTORY_S, 30 * HISTORY_S, 15 * HISTORY_S
+# When the data is the later one, a phone's frame waits for the notice with its print: one frame
+# in UNNAMED_MS, at most UNNAMED of them (40 s, about 0.35 MB each).
+UNNAMED, UNNAMED_MS = 160, 250
+# A slow scan's next notice can fit a frame better than its neighbour did: look this far past.
+SETTLED_MS = 300
+# A print this near is the frame's own: 0.6 at worst at the phone's lowest bitrate (500 kbps),
+# while another look at the same wall scores 1.4 and up. A looser match (MATCH) needs the video
+# clock to agree within CLOCK_MS, or a sweep back over a view takes the earlier one's moment.
+SURE, CLOCK_MS = 1.0, 500
+# The video clock is trusted this long after a frame that was recognised, us.
+CLOCK_US = 1_600_000
 # Browser frames arrive upright (rotation 0), so no pose is needed to turn them.
 LEVEL = np.array([0, 0, 0, 0, 0, 0, 1], dtype=float)
 
 
+Planes = tuple[np.ndarray, np.ndarray, np.ndarray]
+
+
+@dataclass
+class Unnamed:
+    """A phone's video frame whose own notice has not come yet."""
+
+    planes: Planes
+    pending: bool
+    received: int
+    # Its print by the turn applied to it, and the newest notice that fits.
+    prints: dict[int, np.ndarray] = field(default_factory=dict)
+    fits: int | None = None
+
+
 @dataclass
 class Camera:
-    poses: deque[Packet] = field(default_factory=lambda: deque(maxlen=60))
-    depths: deque[Packet] = field(default_factory=lambda: deque(maxlen=24))
+    poses: deque[Packet] = field(default_factory=lambda: deque(maxlen=POSES))
+    depths: deque[Packet] = field(default_factory=lambda: deque(maxlen=DEPTHS))
     selector: Selector = field(default_factory=Selector)
     k: np.ndarray | None = None
     # Notices and video can arrive out of order. Retain a short sensor-clock history.
     notices: deque[tuple[int, np.ndarray, int | None, np.ndarray | None]] = field(
-        default_factory=lambda: deque(maxlen=24)
+        default_factory=lambda: deque(maxlen=NOTICES)
     )
+    unnamed: deque[Unnamed] = field(default_factory=lambda: deque(maxlen=UNNAMED))
+    # Of the held ones: given their moment, and given up.
+    found: int = 0
+    lost: int = 0
     last_frame: int = 0
     received: int = 0
     scanning: bool = False
@@ -185,6 +219,7 @@ class Camera:
             was, self.scanning = self.scanning, budget["level"] == "Scan"
             if self.scanning and not was:
                 self.waiting.clear()
+                self.unnamed.clear()
                 self.spacing = Selector()
             self.fixed = budget.get("fixed") is True
             # Kept past Stop: a short scan's estimates come after it (tools/live/vision).
@@ -209,14 +244,25 @@ class Camera:
         return self.k, 0 if pending else None
 
     def pair(self, y: np.ndarray, pending: bool, *, near: int | None = None) -> int | None:
-        """Return a print match, or None when the track must use its timing fallback.
+        """Return a print match, or None when the track must use its timing fallback."""
+        return self.choose(self.scores(y, pending), near)
+
+    def scores(
+        self,
+        y: np.ndarray,
+        pending: bool,
+        prints: dict[int, np.ndarray] | None = None,
+        newest: bool = False,
+    ) -> list[tuple[int, float]]:
+        """How far each notice's print is from this frame.
 
         `y` is as received. Each candidate is compared in its own sensor
-        orientation (its notice's rotation, gravity when it gave none).
+        orientation (its notice's rotation, gravity when it gave none). `prints`
+        keeps this frame's own between calls, `newest` takes the last notice only.
         """
-        prints: dict[int, np.ndarray] = {}
+        prints = {} if prints is None else prints
         scores = []
-        for stamp, k, rotation, expected in self.notices:
+        for stamp, k, rotation, expected in list(self.notices)[-1:] if newest else self.notices:
             if expected is None:
                 continue
             turn = 0 if pending else rotation
@@ -234,9 +280,20 @@ class Camera:
                     continue
                 prints[turn] = luma_print(sensor).astype(np.float32)
             scores.append((stamp, float(np.abs(prints[turn] - expected).mean())))
+        return scores
+
+    def choose(self, scores: list[tuple[int, float]], near: int | None = None) -> int | None:
+        # A phone held still ties with every notice. Searching all the poses for each one held
+        # the loop 16 ms a frame, so take the pose with the notice's own stamp when there is one.
+        exact: dict[int, np.ndarray] = {}
+
+        def pose_at(stamp: int) -> np.ndarray | None:
+            if not exact:
+                exact.update((p.ms, np.array(p.values)) for p in reversed(self.poses))
+            return exact[stamp] if stamp in exact else self.pose_at(stamp)
 
         def same(a: int, b: int) -> bool:
-            pa, pb = self.pose_at(a), self.pose_at(b)
+            pa, pb = pose_at(a), pose_at(b)
             if pa is None or pb is None:
                 return False
             turn = 2 * math.degrees(
@@ -253,6 +310,39 @@ class Camera:
             return bool(np.linalg.norm(pa[:3] - pb[:3]) < 0.01 and turn < 0.5)
 
         return best(scores, same, near=near)
+
+    def hold(self, planes: Planes, pending: bool) -> None:
+        """Keep a frame no notice names yet. Its moment is never guessed: a picture on another
+        moment's pose and depth paints the room with the wrong part of itself."""
+        now = ms()
+        if self.unnamed and now - self.unnamed[-1].received < UNNAMED_MS:
+            return
+        self.lost += len(self.unnamed) == self.unnamed.maxlen
+        self.unnamed.append(Unnamed(small(planes), pending, now))
+
+    def named(self) -> list[tuple[int, Unnamed]]:
+        """Held frames whose moment the newest notice settles, oldest first. Call it for each."""
+        for item in self.unnamed:
+            for at, score in self.scores(item.planes[0], item.pending, item.prints, newest=True):
+                if score <= SURE:
+                    item.fits = at
+        found: list[tuple[int, Unnamed]] = []
+        kept = []
+        for item in self.unnamed:
+            if ms() - item.received > UNNAMED * UNNAMED_MS:
+                self.lost += 1  # Its notice never came.
+            elif item.fits is None or self.last_frame - item.fits < SETTLED_MS:
+                kept.append(item)
+            else:
+                scores = self.scores(item.planes[0], item.pending, item.prints)
+                stamp = self.choose(scores)
+                if stamp is None or dict(scores)[stamp] > SURE:
+                    self.lost += 1
+                else:
+                    self.found += 1
+                    found.append((stamp, item))
+        self.unnamed = deque(kept, maxlen=UNNAMED)
+        return found
 
     def pose_at(self, stamp: int) -> np.ndarray | None:
         if not self.poses:
@@ -351,6 +441,24 @@ class Camera:
         if self.spacing.accept(frame):
             self.waiting.append(frame)
 
+    def place(self, sid: str, stamp: int, item: Unnamed) -> Frame | None:
+        """A held frame whose moment is now known, with its depth. Without it, it waits on."""
+        match, held = self.match(stamp), None
+        if match:
+            stamp, pose, depth, estimated = match
+        else:
+            held = self.early(stamp)
+            if not held:
+                return None
+            (pose, estimated), depth = held, np.zeros((0, 0), np.uint16)
+        k, turned = self.calibration(stamp, pending=item.pending)
+        rgb = sensor_rgb(item.planes, k, pose, turned, self.color)
+        frame = Frame(sid, stamp, pose, k, depth, rgb, item.received, estimated)
+        if held:
+            self.wait(frame)
+            return None
+        return frame
+
     def complete(self, depth: Packet) -> Frame | None:
         """The waiting frame this late depth belongs to. The lane keeps its order, so
         frames from before it will get none."""
@@ -437,7 +545,7 @@ def sensor_pixels(
     return sensor_rgb(yuv_planes(frame), k, pose, turned)
 
 
-def yuv_planes(frame: rtc.VideoFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def yuv_planes(frame: rtc.VideoFrame) -> Planes:
     i420 = frame.convert(rtc.VideoBufferType.I420)
     w, h = i420.width, i420.height
     cw, ch = (w + 1) // 2, (h + 1) // 2
@@ -450,9 +558,19 @@ def yuv_planes(frame: rtc.VideoFrame) -> tuple[np.ndarray, np.ndarray, np.ndarra
     return y, u, v
 
 
-def kept_jpeg(
-    planes: tuple[np.ndarray, np.ndarray, np.ndarray], k: np.ndarray, turned: int, color: str | None
-) -> bytes:
+def small(planes: Planes) -> Planes:
+    """At most 640 along the long side, copied: the received buffer goes back to the SDK."""
+    y, u, v = planes
+    scale = 640 / max(y.shape)
+    if scale >= 1:
+        return y.copy(), u.copy(), v.copy()
+    h, w = (2 * round(n * scale / 2) for n in y.shape)
+    y = cv2.resize(y, (w, h), interpolation=cv2.INTER_AREA)
+    u, v = (cv2.resize(p, (w // 2, h // 2), interpolation=cv2.INTER_AREA) for p in (u, v))
+    return y, u, v
+
+
+def kept_jpeg(planes: Planes, k: np.ndarray, turned: int, color: str | None) -> bytes:
     # Shrink before converting: this runs on every frame, and the colour conversion is
     # most of its cost.
     y, u, v = planes
@@ -466,7 +584,7 @@ def kept_jpeg(
 
 
 def sensor_rgb(
-    planes: tuple[np.ndarray, np.ndarray, np.ndarray],
+    planes: Planes,
     k: np.ndarray,
     pose: np.ndarray,
     turned: int | None = None,
@@ -488,11 +606,12 @@ class VideoPairing:
     fallbacks: int = 0
     arrival: int = 0
     reported: int = 0
+    # The last stamp is only the newest notice's: whose picture it is, nobody knows.
+    guessed: bool = False
 
-    def resolve(
-        self, camera: Camera, event: rtc.VideoFrameEvent
-    ) -> tuple[int, tuple[np.ndarray, np.ndarray, np.ndarray] | None]:
+    def resolve(self, camera: Camera, event: rtc.VideoFrameEvent) -> tuple[int, Planes | None]:
         metadata_ms = event.metadata.user_timestamp if event.metadata else 0
+        self.guessed = False
         if metadata_ms or not camera.printing:
             return metadata_ms, None
 
@@ -501,14 +620,20 @@ class VideoPairing:
         near = None
         if self.anchor:
             previous_us, previous_ms = self.anchor
-            if event.timestamp_us > previous_us and any(
+            if 0 < event.timestamp_us - previous_us < CLOCK_US and any(
                 n[0] == previous_ms for n in camera.notices
             ):
                 near = previous_ms + (event.timestamp_us - previous_us) // 1000
             else:
                 self.anchor = None
 
-        stamp = camera.pair(planes[0], pending=bool(event.rotation), near=near)
+        scores = camera.scores(planes[0], pending=bool(event.rotation))
+        stamp = camera.choose(scores, near)
+        clocked = stamp is not None and near is not None and abs(stamp - near) <= CLOCK_MS
+        # Measured for a phone's encoder. A browser's own limit is MATCH.
+        phone = camera.color is None
+        if stamp is not None and phone and dict(scores)[stamp] > SURE and not clocked:
+            stamp = None
         if stamp is not None:
             self.anchor = (event.timestamp_us, stamp) if event.timestamp_us > 0 else None
         else:
@@ -517,16 +642,18 @@ class VideoPairing:
             self.fallbacks += 1
             if near is not None:
                 stamp = min((n[0] for n in camera.notices), key=lambda t: abs(t - near))
-                if abs(stamp - near) > TIE_MS:
+                # The clock may choose among notices that fit, never one that doesn't.
+                if abs(stamp - near) > TIE_MS or dict(scores).get(stamp, math.inf) > MATCH:
                     stamp = None
                     self.anchor = None
             if stamp is None:
                 self.arrival += 1
+                self.guessed = True
                 stamp = camera.last_frame
             if self.fallbacks == 1:
-                self.report()
+                self.report(camera)
         if self.attempts % 60 == 0:
-            self.report()
+            self.report(camera)
         return stamp, planes
 
     def exact(self, event: rtc.VideoFrameEvent, stamp: int) -> bool:
@@ -534,7 +661,7 @@ class VideoPairing:
         named = bool(event.metadata and event.metadata.user_timestamp)
         return bool(stamp) and (named or self.anchor == (event.timestamp_us, stamp))
 
-    def report(self) -> None:
+    def report(self, camera: Camera | None = None) -> None:
         if self.attempts != self.reported:
             self.reported = self.attempts
             event = {
@@ -544,6 +671,12 @@ class VideoPairing:
                 "fallbacks": self.fallbacks,
                 "arrival": self.arrival,
             }
+            if camera:
+                event |= {
+                    "waiting": len(camera.unnamed),
+                    "found": camera.found,
+                    "lost": camera.lost,
+                }
             print(json.dumps(event), flush=True)
 
 
@@ -848,6 +981,11 @@ async def run(
         tasks.add(task)
         task.add_done_callback(tasks.discard)
 
+    def take(sid: str, camera: Camera, stamp: int, item: Unnamed) -> None:
+        frame = camera.place(sid, stamp, item)
+        if frame and builder.room() and camera.selector.accept(frame):
+            schedule(add(frame))
+
     def packet(p: rtc.DataPacket) -> None:
         if listen is not None:
             listen(p)  # the GPU policy's change bursts (buildup/budget.py)
@@ -898,6 +1036,9 @@ async def run(
                         schedule(add(still))
             else:
                 camera.update(p.topic, p.data)
+                if p.topic == "frame" and camera.unnamed:
+                    for stamp, item in camera.named():
+                        take(sid, camera, stamp, item)
                 if p.topic == "depth" and camera.depths:
                     shapes.depth(sid, camera, camera.depths[-1])
                     late = camera.complete(camera.depths[-1])
@@ -931,7 +1072,8 @@ async def run(
                     continue
                 stamp, planes = pairing.resolve(camera, event)
                 if camera.awaits_estimates:
-                    if stamp:
+                    # A guess would put this picture on another moment's estimated pose.
+                    if stamp and not pairing.guessed:
                         k, turned = camera.calibration(stamp, pending=bool(event.rotation))
                         planes = planes or yuv_planes(event.frame)
                         # Every frame, so off the loop that also carries the phones.
@@ -939,6 +1081,9 @@ async def run(
                             kept_jpeg, planes, k, turned or 0, camera.color
                         )
                         camera.keep(stamp, k, jpeg)
+                    continue
+                if pairing.guessed:
+                    camera.hold(planes or yuv_planes(event.frame), bool(event.rotation))
                     continue
                 match = await camera.match_video(stamp)
                 if not match:
@@ -961,7 +1106,7 @@ async def run(
                 if builder.room() and camera.selector.accept(frame):
                     schedule(add(frame))
         finally:
-            pairing.report()
+            pairing.report(camera)
             await stream.aclose()
 
     def subscribed(
