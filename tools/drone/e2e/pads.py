@@ -15,7 +15,7 @@ HEIGHTS = (0, 30, 60, 100, 130)
 
 
 def fly(root, setup):
-    if setup not in SETUPS:
+    if setup not in (*SETUPS, "palm"):
         raise ValueError(setup)
     dest = root / setup
     dest.mkdir(exist_ok=True)
@@ -81,8 +81,12 @@ def score(path):
     if [r["target"] for r in runs] != list(HEIGHTS):
         raise ValueError(f"Missing trial in {path}")
     first = runs[0]
+    palm = path.parent.name == "palm"
+    if palm and not all(r.get("readings") == "realistic" for r in runs):
+        raise ValueError("Palm study requires realistic readings")
     locks = []
     windows = []
+    blocked = []
     for r in runs:
         h = r["target"]
         frames = r["frames"]
@@ -97,7 +101,10 @@ def score(path):
         for i, f in enumerate(frames):
             if (
                 f["i"] != i
-                or abs(f["height"] - min((h or 144) / 100, max(0, i - 20) * 0.04))
+                or abs(
+                    f["height"]
+                    - min((h or (130 if palm else 144)) / 100, max(0, i - 20) * 0.04)
+                )
                 > 1e-7
                 or not math.isfinite(f["height"])
             ):
@@ -107,9 +114,17 @@ def score(path):
         if frames[:prefix] != first["frames"][:prefix]:
             raise ValueError("Independent ascent did not replay")
         hold = frames[-20:] if h else frames[:20]
-        locks.append(sum(f["lock"] for f in hold))
+        blocked.append(palm and not all(f["clear"] for f in frames))
+        locks.append(None if blocked[-1] else sum(f["lock"] for f in hold))
         windows.extend(hold)
     climb = first["frames"][20:]
+    if palm:
+        blocked[0] = not all(f["clear"] for f in first["frames"][:20])
+        locks[0] = None if blocked[0] else sum(f["lock"] for f in first["frames"][:20])
+        climb = climb[
+            : next((i for i, f in enumerate(climb) if not f["clear"]), len(climb))
+        ]
+        windows = [f for f in windows if f["clear"]]
     unique = windows + climb
     return {
         "path": str(path),
@@ -117,6 +132,7 @@ def score(path):
         "initial": first["initial"],
         "start": first["start"],
         "seconds": first["spinSeconds"],
+        "length": len(climb),
         "climb": sum(f["lock"] for f in climb),
         "reliable": reliability(climb),
         "bad": sum(f["lock"] and not valid(f) for f in unique),
@@ -252,6 +268,85 @@ def report(root):
     (root.parent / "pads.md").write_text("\n".join(parts))
 
 
+def palm_report(root):
+    totals = [
+        [
+            "Site",
+            "Held",
+            "30 cm",
+            "60 cm",
+            "100 cm",
+            "130 cm",
+            "Climb",
+            "Reliable ≤1 s",
+            "Past",
+        ],
+        ["---"] + ["---:"] * 8,
+    ]
+    rows = [
+        [
+            "Site",
+            "Seed",
+            "Start cm",
+            "Held /20",
+            "Climb",
+            "From cm",
+            "s",
+            "Drift cm",
+            "Known cm",
+            "s",
+            "Drift cm",
+            "Past",
+            "Worst ×",
+        ],
+        ["---"] + ["---:"] * 12,
+    ]
+    for site in SITES:
+        data = [score(root / "palm" / f"{site}-{seed}.jsonl") for seed in SEEDS]
+
+        def locks(k):
+            holds = [r["locks"][k] for r in data if r["locks"][k] is not None]
+            return f"{sum(holds)}/{len(holds) * 20}"
+
+        totals.append(
+            [
+                site,
+                *(locks(i) for i in range(5)),
+                f"{sum(r['climb'] for r in data)}/{sum(r['length'] for r in data)}",
+                sum(bool(r["reliable"] and r["reliable"][3] <= 1) for r in data),
+                sum(r["bad"] for r in data),
+            ]
+        )
+        for seed, r in zip(SEEDS, data, strict=True):
+            rows.append(
+                [
+                    site,
+                    seed,
+                    f"{r['initial'] * 100:.1f}",
+                    r["locks"][0],
+                    f"{r['climb']}/{r['length']}",
+                    *describe(r),
+                    r["bad"],
+                    f"{r['worst']:.3f}",
+                ]
+            )
+    report = [
+        "# Simulated · real DroneTracker · palm start",
+        "",
+        (root / "commit").read_text().strip() + " · realistic controller readings",
+        "",
+        *table(totals),
+        "",
+        *table(rows),
+        "",
+        "Raw locks include misses. Past counts positions beyond the bound once per independent hold or ascent. Holds use 20 pictures each. A blocked hold and any ascent from first contact are excluded. Six consecutive in-bound positions at 10 Hz establish reliability. From is the first sample, Known the sixth. Heights above release, drift at 45 cm/s from release. No take-off decision.",
+        "",
+        "Assumed 16.5 s spin ending at the launch point, 2 s held at 110–140 cm, 0.4 m/s vertical ascent to 130 cm above release. Lateral sway 22 mm at 0.40 Hz plus 2 mm at 7.3 Hz, yaw ±0.029 rad and pitch tremor ±0.008 rad. Motion tapers in the last quarter second. Crouched torso, sleeve and palm are opaque boxes lowering in 0.6 s. No rotor interaction, link or codec. Optical centre at body centre. Synthetic handheld drift, range scatter, noise and rolling exposure. No real palm-launch validation.",
+        "",
+    ]
+    (root.parent / "palm.md").write_text("\n".join(report))
+
+
 if __name__ == "__main__":
     root = Path(sys.argv[2])
     if sys.argv[1] == "fly":
@@ -264,6 +359,9 @@ if __name__ == "__main__":
             duration = time.monotonic() - before
             if time.monotonic() - start + max(60, 2 * duration) > 225:
                 break
+    elif sys.argv[1] == "palm":
+        fly(root, "palm")
+        palm_report(root)
     elif sys.argv[1] == "report":
         report(root)
     else:

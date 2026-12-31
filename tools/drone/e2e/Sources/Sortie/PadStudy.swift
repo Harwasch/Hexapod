@@ -8,7 +8,7 @@ import Foundation
 // for registration. The body and the phone observe the very same geometry.
 struct PadStudy {
   enum Setup: String, CaseIterable {
-    case box, floor, crouch, both, reference
+    case box, floor, crouch, both, reference, palm
     var raised: Bool { self == .box || self == .both }
     var low: Bool { self == .crouch || self == .both }
   }
@@ -37,6 +37,8 @@ struct PadStudy {
       else { throw DroneFailure.refused("Box intersects scene") }
       scene.boxes.append(box)
       scene.launch.position.y += 0.70
+    } else if setup == .palm {
+      scene.launch.position.y = floor.y + 1.1 + 0.075 * Double(seed - 2)
     } else if setup == .reference {
       scene.launch.position.y = floor.y + 0.06
     }
@@ -72,7 +74,9 @@ struct PadStudy {
     var scan = SpinScan(vertices: [], triangles: [], keyframes: [], launch: world.launch)
     func add(_ t: Double, _ yaw: Double, _ pitch: Double, _ offset: P, _ rate: Double) {
       let position =
-        ground + P(0, world.launch.position.y - ground.y - (setup.raised ? 0.70 : 0), 0) + offset
+        setup == .palm
+        ? ground + offset
+        : ground + P(0, world.launch.position.y - ground.y - (setup.raised ? 0.70 : 0), 0) + offset
       let actual = SimulatedWorld.pose(at: position, yaw: yaw, pitch: pitch)
       var key = world.render(camera: actual, lens: phone, time: t, rgb: false)
       expose(&key.picture, rate: rate, seed: UInt32(t * 5000 + phase * 120))
@@ -119,6 +123,12 @@ struct PadStudy {
       let p = P(
         0.06 + 0.016 * cos(phase + time),
         1.27 - Double(i) * (setup.raised ? (1.27 - 1.04) / 6 : 0.155), 0.10 + 0.03 * sin(time))
+      if setup == .palm {
+        let u = Double(i) / 6
+        let offset = P(0.06, 1.27, 0.55) * (1 - u) + (world.launch.position - ground) * u
+        add(time, 0, 0, offset, 0)
+        continue
+      }
       // Look down at the raised support once before facing forward.
       let tilt = setup.raised && i == 1 ? -1.35 : -0.04 + 0.02 * cos(time + phase)
       add(time, 0.015 * sin(time), tilt, p, 0.05)
@@ -142,8 +152,42 @@ struct PadStudy {
     return scan
   }
 
+  // Assumed slow sway and hand tremor. Release at t=2 with zero
+  // lateral offset, and the same vertical climb as the floor trials.
+  func held(_ t: Double) -> (offset: P, yaw: Double, pitch: Double) {
+    guard setup == .palm, t < 2 else { return (.zero, 0, 0) }
+    let weight = min(1, (2 - t) * 4)
+    let sway = sin(2.5 * t + phase)
+    let shake = sin(2 * Double.pi * 7.3 * t + phase)
+    let x = 0.022 * sway + 0.002 * shake
+    let y = 0.009 * cos(3 * t + phase) + 0.0015 * shake
+    return (
+      P(x, y, -0.6 * x) * weight, (0.024 * sway + 0.005 * shake) * weight, 0.008 * shake * weight
+    )
+  }
+
+  func palmScene(_ t: Double) -> SimulatedWorld {
+    guard setup == .palm else { return world }
+    var scene = world
+    let p = world.launch.position + held(t).offset
+    // Off-axis crouched operator, sleeve and forearm. The arm lowers
+    // in 0.6 s. The person never appears in the preceding phone scan.
+    let drop = min(1, max(0, (t - 2) / 0.6)) * 0.40
+    scene.boxes.append(
+      SimBox(
+        p + P(-0.52, -0.94, -0.58), p + P(-0.28, -0.13 - drop, -0.34), .textile, 0x425666))
+    scene.boxes.append(
+      SimBox(
+        p + P(-0.34, -0.19 - drop, -0.40), p + P(-0.10, -0.10 - drop, -0.19), .textile, 0x566c80))
+    scene.boxes.append(
+      SimBox(
+        p + P(-0.14, -0.12 - drop, -0.21), p + P(0.04, -0.05 - drop, 0.03), .blank, 0xb98769))
+    return scene
+  }
+
   struct Frame: Codable {
     let i: Int
+    let clear: Bool
     let height: Double
     let lock: Bool
     let error, bound: Double?
@@ -151,6 +195,7 @@ struct PadStudy {
 
   struct Run: Codable {
     let target: Int
+    let readings: String
     let start: String
     let spinSeconds: Double
     let initial: Double
@@ -167,35 +212,49 @@ struct PadStudy {
       } catch DroneFailure.refused {
         if tracker.startCheck.goodEnough { throw DroneFailure.unsupported }
       }
-      let top = target == 0 ? 1.44 : Double(target) / 100
+      let top = target == 0 ? (setup == .palm ? 1.30 : 1.44) : Double(target) / 100
       let last = target == 0 ? 120 : 40 + (target + 3) / 4
       var clock = ScriptClock(world)
       var frames = [Frame]()
       for i in 0..<last {
         let t = Double(i) / 10
         let h = max(0, min(top, (t - 2) * 0.4))
-        let camera = SimulatedWorld.pose(at: world.launch.position + P(0, h, 0), yaw: 0)
-        var frame = world.render(camera: camera, time: t + 0.25, rgb: false).picture
-        expose(&frame, rate: 0, seed: UInt32(world.seed) * 1000 + UInt32(i))
+        let grip = held(t)
+        let camera = SimulatedWorld.pose(
+          at: world.launch.position + P(0, h, 0) + grip.offset,
+          yaw: grip.yaw, pitch: grip.pitch)
+        let scene = palmScene(t)
+        let clear =
+          scene.clearance(at: camera.position, halfExtents: SimulatedWorld.profile.halfExtents) > 0
+        var frame = scene.render(camera: camera, time: t + 0.25, rgb: false).picture
+        expose(
+          &frame, rate: (grip.yaw - held(t - 0.01).yaw) / 0.01,
+          seed: UInt32(world.seed) * 1000 + UInt32(i))
         let sample = clock.at(i * 2) { t in
           let h = max(0, min(top, (t - 2) * 0.4))
           let rising = t >= 2 && h < top
+          let motion = held(t)
+          let v = (motion.offset - held(t - 0.05).offset) / 0.05
+          let x = v.x * cos(motion.yaw) + v.z * sin(motion.yaw)
+          let z = v.z * cos(motion.yaw) - v.x * sin(motion.yaw)
           return Telemetry(
             receivedAt: t, flight: t < 2 ? .grounded : rising ? .takingOff : .flying,
-            motorsOn: t >= 2, height: h, velocity: P(0, rising ? 0.4 : 0, 0),
-            attitude: .zero, gimbalPitch: 0)
+            motorsOn: t >= 2, height: h + motion.offset.y,
+            velocity: P(x, v.y + (rising ? 0.4 : 0), z),
+            attitude: [motion.pitch, motion.yaw, 0], gimbalPitch: 0)
         }
         let fix = tracker.track(frame, telemetry: sample)
         _ = tracker.takeDepth()
         frames.append(
           Frame(
-            i: i, height: h, lock: fix.usableLock,
+            i: i, clear: clear, height: h, lock: fix.usableLock,
             error: fix.body.map { ($0.position - camera.position).norm },
             bound: fix.usableLock ? fix.positionBound(age: 0) : nil))
       }
       try emit(
         Run(
-          target: target, start: tracker.startCheck.rawValue,
+          target: target, readings: AircraftReadings.Mode.selected.rawValue,
+          start: tracker.startCheck.rawValue,
           spinSeconds: scan.keyframes.last!.picture.time,
           initial: world.launch.position.y - ground.y, frames: frames))
     }
