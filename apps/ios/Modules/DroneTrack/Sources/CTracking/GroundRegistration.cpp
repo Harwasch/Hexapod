@@ -151,6 +151,24 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
       result.worstBlock = std::max(result.worstBlock, std::sqrt(block / 100.));
       if (std::min({rx, ry, gx, gy}) < 400) detail = false;
     }
-  result.matched = exposed && detail && result.rms <= 8 && result.worstBlock <= 12 && result.peak <= 36;
+  // A thin wire or transparent rim can leave the RMS low while shifting
+  // several neighbouring codes in the same direction. Check every 5x5
+  // centre, including changes that straddle a block boundary.
+  std::vector<int> columns(w);
+  int maximum = 0;
+  for (int y = t; y <= b; ++y) {
+    int sum = 0;
+    for (int x = 0; x < w; ++x) {
+      int i = y * k.w + l + x;
+      columns[x] += live[i] - registered[i];
+      if (y >= t + 5) columns[x] -= live[i - 5 * k.w] - registered[i - 5 * k.w];
+      sum += columns[x];
+      if (x >= 5) sum -= columns[x - 5];
+      if (x >= 4 && y >= t + 4) maximum = std::max(maximum, std::abs(sum));
+    }
+  }
+  result.bias = maximum / 25.;
+  result.matched = exposed && detail && result.rms <= 8 && result.worstBlock <= 12 &&
+                   result.peak <= 36 && result.bias <= 5;
   return result;
 }

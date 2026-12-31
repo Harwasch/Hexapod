@@ -58,6 +58,24 @@ def report(rows):
             group = [r for r in rows if not key or r[key] == value]
             name = {"height": f"{value} m", "pitch": f"{value}°"}.get(key, value)
             print(f"| {name} | {errors(group, 'clear')} | {errors(group, 'matched')} |")
+    paired = Counter(r["seed"] for r in rows if r["object"] == "clean" and r["clear"] == "1")
+    usable = {seed for seed, count in paired.items() if count == 2}
+    controls = [r for r in rows if r["object"] == "clean" and float(r["rms"]) > 0]
+    if controls:
+        print("\nRegistered clean frames, including those subsequently refused")
+        print("\n| Measure | Median | 95th percentile | Maximum |")
+        print("| --- | ---: | ---: | ---: |")
+        for key in ("rms", "worst", "peak", "bias"):
+            values = sorted(float(r[key]) for r in controls)
+            p95 = values[int(len(values) * 0.95)]
+            print(f"| {key} | {median(values):.2f} | {p95:.2f} | {values[-1]:.2f} |")
+    print("\nBoth clean controls passed for", len(usable), "reference scenes.")
+    print("\n| Paired change | False clear |")
+    print("| --- | ---: |")
+    for kind in HAZARDS:
+        group = [r for r in rows if r["seed"] in usable and r["object"] == kind]
+        false = sum(r["clear"] == "1" for r in group)
+        print(f"| {kind} | {false}/{len(group)} |")
     times = sorted(int(r["us"]) for r in rows)
     print(
         f"\nSingle-core comparison in µs, median {median(times):g}, "

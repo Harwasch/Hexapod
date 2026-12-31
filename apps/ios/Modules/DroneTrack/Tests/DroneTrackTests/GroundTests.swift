@@ -119,6 +119,11 @@ private struct GroundTest {
   var changed = f.frame
   changed.luma[64 * 128 + 64] += 1
   #expect(result(changed) != nil)
+  for y in 62...66 {
+    for x in 62...66 { changed.luma[y * 128 + x] += 6 }
+  }
+  #expect(result(changed) == nil)
+  changed = f.frame
   changed.luma[64 * 128 + 64] = 230
   #expect(result(changed) == nil)
   changed = f.frame

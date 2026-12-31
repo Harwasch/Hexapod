@@ -102,7 +102,7 @@ enum GroundStudy {
   static func run(_ split: String, python: String, script: String) throws {
     guard ["pilot", "tune", "unseen"].contains(split) else { throw DroneFailure.unsupported }
     let codec = try Codec("-", python, script)
-    print("split,floor,height,pitch,seed,object,hazard,error,matched,clear,rms,worst,peak,us")
+    print("split,floor,height,pitch,seed,object,hazard,error,matched,clear,rms,worst,peak,bias,us")
     for (f, floor) in floors.enumerated() {
       for (j, height) in [2.0, 1.0, 0.5, 0.3].enumerated() {
         if split == "pilot" && j > 1 { continue }
@@ -156,7 +156,7 @@ enum GroundStudy {
             let us = (DispatchTime.now().uptimeNanoseconds - start) / 1000
             let stats = result.statistics
             print("\(split),\(floor),\(height),\(Int((pitch * 180 / .pi).rounded())),\(seed),\(kind),\(k < hazards.count ? 1 : 0),\(error),"
-              + "\(stats.matched),\(result.view == nil ? 0 : 1),\(stats.rms),\(stats.worstBlock),\(stats.peak),\(us)")
+              + "\(stats.matched),\(result.view == nil ? 0 : 1),\(stats.rms),\(stats.worstBlock),\(stats.peak),\(stats.bias),\(us)")
           }
         }
       }

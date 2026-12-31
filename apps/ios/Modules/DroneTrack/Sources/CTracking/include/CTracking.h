@@ -82,7 +82,7 @@ void dt_reset(DTState *);
 
 typedef struct {
   int left, top, right, bottom, matched;
-  double offset, rms, worstBlock, peak;
+  double offset, rms, worstBlock, peak, bias;
 } DTGround;
 DTGround dt_ground(DTLens, DTPose, const uint8_t *, DTLens, DTPose, const uint8_t *,
                    DTLens, const float *, double, double, DTVec, double, double, double,
