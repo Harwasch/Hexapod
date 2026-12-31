@@ -92,8 +92,11 @@ private func ask(
 }
 
 @Test func aDraughtVetoDefersTheOpeningEvenDuringTheNearSideHover() {
+  #if !EXPLORER_PRE_DRAUGHT
   #expect(DoorTransit.refused(.strongDraught, requestedMove: false))
   #expect(DoorTransit.refused(.noDraughtStop, requestedMove: true))
+  #endif
+  #expect(DoorTransit.refused(.battery, requestedMove: false))
   #expect(DoorTransit.refused(.blocked, requestedMove: true))
   #expect(!DoorTransit.refused(.explorer, requestedMove: true))
   #expect(!DoorTransit.refused(.stale, requestedMove: true))
