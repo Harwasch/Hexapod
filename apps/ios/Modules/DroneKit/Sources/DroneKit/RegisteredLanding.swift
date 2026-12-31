@@ -40,6 +40,8 @@ extension LandingView {
       }
     }
     guard r - l >= 31, b - t >= 31 else { return nil }
+    let near = camera.position.y - s.centre.y + extent <= 1.5
+      && min(k.fx * Double(w), k.fy * Double(h)) >= 240
     var sum = 0
     for y in t...b {
       for x in l...r {
@@ -47,11 +49,29 @@ extension LandingView {
         guard let old = reference[i], (24...231).contains(value), (24...231).contains(old)
         else { return nil }
         let delta = Int(value) - Int(old)
-        guard abs(delta) <= 36 else { return nil }
+        guard abs(delta) <= (near ? 44 : 36) else { return nil }
         sum += delta * delta
       }
     }
     guard sum <= 64 * (r - l + 1) * (b - t + 1) else { return nil }
+    for row in stride(from: t, through: b, by: 10) {
+      for col in stride(from: l, through: r, by: 10) {
+        let first = min(row, b - 9) * w + min(col, r - 9)
+        var low = 255, high = 0, block = 0
+        for j in 0..<10 {
+          for i in 0..<10 {
+            let p = first + j * w + i
+            guard let old = reference[p] else { return nil }
+            let value = Int(picture.luma[p])
+            low = min(low, value)
+            high = max(high, value)
+            let e = value - Int(old)
+            block += e * e
+          }
+        }
+        guard high - low >= 12, block <= 14400 else { return nil }
+      }
+    }
     self.surface = s
     self.drift = drift
     self.time = picture.time

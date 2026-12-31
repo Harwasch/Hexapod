@@ -5,7 +5,7 @@ import Foundation
 /// One per spin frame and sortie. Only spin and a registered vertical climb
 /// may supply a baseline. Never learn during approach, hover or descent.
 public struct LandingCheck: Sendable {
-  private let spin: [SpinScan.Keyframe]
+  private let spin, approach: [SpinScan.Keyframe]
   private let pad: SpinPad?
   private let home: SIMD3<Double>
   private var climb: SpinScan.Keyframe?
@@ -16,6 +16,7 @@ public struct LandingCheck: Sendable {
     home = scan.launch.position
     let frames = scan.keyframes.filter { $0.depth.camera.isDownward }
     spin = frames
+    approach = scan.keyframes.filter { $0.depth.camera.canSeeGround && !$0.depth.camera.isDownward }
     pad = hardRangeLimit.flatMap { SpinPad(frames: frames, home: scan.launch.position, limit: $0) }
   }
 
@@ -68,7 +69,15 @@ public struct LandingCheck: Sendable {
     let r = (profile.halfExtents * profile.halfExtents).sum().squareRoot() + 0.08
       + pose.sweepBound(age: age, speed: 0, braking: brake, wind: profile.wind)
     guard (0.05...0.9).contains(r) else { return Assessment(.unavailable) }
-    let references = climb.map { [$0] } ?? spin
+    // A prior oblique spin view may have much less foreshortening
+    // mismatch. Select it by geometry alone, before seeing residuals.
+    let similar: [SpinScan.Keyframe] = camera.isDownward ? [] : approach.filter { key in
+      let old = key.depth.camera
+      let d = old.position - camera.position
+      let dot = (old.rotation * camera.rotation).sum()
+      return (d * d).sum() <= 0.04 && abs(dot) > 0.998
+    }
+    let references = climb.map { [$0] } ?? (similar.isEmpty ? spin : similar)
     guard let key = references.min(by: {
       abs($0.depth.camera.position.y - p.y) < abs($1.depth.camera.position.y - p.y)
     }), let drift = key.depth.positionBound, (0...0.05).contains(drift),
@@ -147,7 +156,7 @@ public struct LandingCheck: Sendable {
     let age = now - frame.time
     let window = pose.positionBound(age: age) + drift
     guard (0...0.15).contains(age), pose.time == frame.time, pose.preciseCameraLock(age: age),
-      let camera = pose.camera, camera.canSeeGround, d.camera.isDownward,
+      let camera = pose.camera, camera.canSeeGround, d.camera.canSeeGround,
       (s.centre * s.centre).sum() < 1e8,
       (0.15...3).contains(camera.position.y - s.centre.y),
       (0.15...3).contains(d.camera.position.y - s.centre.y),
@@ -187,7 +196,7 @@ public struct LandingCheck: Sendable {
     source: LandingSurface.Source) -> LandingSurface?
   {
     guard let bound = d.positionBound, (0...0.05).contains(bound),
-      d.camera.isDownward, d.lens.calibrated, (0...0.1).contains(d.relativeError),
+      d.camera.canSeeGround, d.lens.calibrated, (0...0.1).contains(d.relativeError),
       d.metres.count <= 65536, d.lens.checked(d.width, d.height, count: d.metres.count) != nil,
       (0.05...1).contains(width), top.isFinite else { return nil }
     let n = Int(ceil(2 * width / 0.08))

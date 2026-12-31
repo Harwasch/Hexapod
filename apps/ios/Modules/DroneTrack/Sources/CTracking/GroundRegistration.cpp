@@ -22,6 +22,11 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
   Pose now(pose), before(old);
   V c = flip(centre);
   DTGround result{};
+  // Sampling screen for a 2 mm line at the pad centre. Use the
+  // foreshortened axis of the floor, not the horizontal image width.
+  // This is a veto only. A larger projection still may be invisible.
+  double scale = std::min(k.fx, k.fy) * (c.y - now.p.y) / (norm(c - now.p) * now.local(c).z);
+  if (!(scale * .002 >= .15)) return {};
   int l = k.w, r = 0, t = k.h, b = 0;
   for (double x : {-width, width})
     for (double z : {-width, width})
@@ -154,21 +159,60 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
   // A thin wire or transparent rim can leave the RMS low while shifting
   // several neighbouring codes in the same direction. Check every 5x5
   // centre, including changes that straddle a block boundary.
-  std::vector<int> columns(w);
-  int maximum = 0;
-  for (int y = t; y <= b; ++y) {
-    int sum = 0;
-    for (int x = 0; x < w; ++x) {
-      int i = y * k.w + l + x;
-      columns[x] += live[i] - registered[i];
-      if (y >= t + 5) columns[x] -= live[i - 5 * k.w] - registered[i - 5 * k.w];
-      sum += columns[x];
-      if (x >= 5) sum -= columns[x - 5];
-      if (x >= 4 && y >= t + 4) maximum = std::max(maximum, std::abs(sum));
+  auto maxBias = [&](int span) {
+    std::vector<int> columns(w);
+    int maximum = 0;
+    for (int y = t; y <= b; ++y) {
+      int sum = 0;
+      for (int x = 0; x < w; ++x) {
+        int i = y * k.w + l + x;
+        columns[x] += live[i] - registered[i];
+        if (y >= t + span) columns[x] -= live[i - span * k.w] - registered[i - span * k.w];
+        sum += columns[x];
+        if (x >= span) sum -= columns[x - span];
+        if (x >= span - 1 && y >= t + span - 1) maximum = std::max(maximum, std::abs(sum));
+      }
+    }
+    return double(maximum) / (span * span);
+  };
+  result.bias = maxBias(5);
+  result.broadBias = maxBias(11);
+  // At long range the 2 mm wire overlaps clean-frame residuals. Keep
+  // the tighter peak and small-area veto there. See GROUND.md.
+  bool near = c.y - now.p.y + vertical <= 1.5 && std::min(k.fx, k.fy) >= 240;
+  result.matched = exposed && detail && result.rms <= 8 && result.worstBlock <= 12 &&
+                   result.peak <= (near ? 44 : 36) && result.bias <= (near ? 9 : 5) &&
+                   result.broadBias <= 3.2;
+  // Check short, same-sign runs in eight directions. A cable can be
+  // narrower than the square windows. Require many individually unusual
+  // samples so a single hot pixel cannot dominate this statistic.
+  if (result.matched) {
+    for (int axis : {0, 1}) {
+      int rows = axis ? w : h, cols = axis ? h : w;
+      int sx = axis ? k.w : 1, sy = axis ? 1 : k.w;
+      for (int slope = -2; slope <= 1; ++slope) {
+        int stride = sx * 2 + sy * slope;
+        int first = std::max(0, -5 * slope), end = rows - std::max(0, 5 * slope);
+        for (int row = first; row < end; ++row) {
+          int start = t * k.w + l + row * sy;
+          for (int col = 0; col + 10 < cols; ++col) {
+            int i = start + col * sx;
+            int a = live[i] - registered[i];
+            if (std::abs(a) < 8) continue;
+            int sum = a, count = 1;
+            for (int j = 1; j < 6; ++j) {
+              int e = live[i + j * stride] - registered[i + j * stride];
+              sum += e;
+              count += a > 0 ? e >= 8 : e <= -8;
+            }
+            if (count >= 5 && std::abs(sum) >= 90) {
+              result.matched = 0;
+              return result;
+            }
+          }
+        }
+      }
     }
   }
-  result.bias = maximum / 25.;
-  result.matched = exposed && detail && result.rms <= 8 && result.worstBlock <= 12 &&
-                   result.peak <= 36 && result.bias <= 5;
   return result;
 }

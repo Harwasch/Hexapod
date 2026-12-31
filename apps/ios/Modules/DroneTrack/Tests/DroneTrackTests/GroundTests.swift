@@ -317,3 +317,37 @@ private struct PadMap: FreeSpace {
   #expect(abs(height) <= surface.error)
   #expect(surface.minimumReturns >= 2)
 }
+
+@Test func groundMapLearnsOnlyTheClimbAndDoesNotRefreshOnApproach() throws {
+  let f = GroundTest(shift: 1, seed: 11)
+  let profile = DroneProfile(model: "Simulated", simulated: true, halfExtents: [0.08, 0.03, 0.08],
+    lens: f.k, gimbalRange: (-Double.pi / 2)...0, fullStick: StickCalibration(right: 1,
+      up: 1, forward: 1, turn: 1, braking: 1, takeOffExcursion: 1), flightSeconds: 500)
+  var check = LandingCheck(scan: SpinScan(vertices: [], triangles: [], keyframes: [],
+    launch: Pose(position: .zero, rotation: [0, 0, 0, 1])))
+  var key = f.old
+  key.picture.time = 0.2
+  key.depth.time = 0.2
+  key.depth.relativeError = 0.003
+  key.depth.positionBound = 0.03
+  let pose = PoseEstimate(time: 0.2, state: .locked, body: key.depth.camera, camera: key.depth.camera,
+    velocity: [0, 0.5, 0], error: 0.01, confidence: 0.9)
+  let map = PadMap(answer: .clear(surfaceHeight: 0, seenAt: 0.9))
+  let info = Telemetry(receivedAt: 1, flight: .flying)
+  func current(_ c: LandingCheck, _ launch: Double) -> LandingCheck.Assessment {
+    c.assess(f.frame, pose: f.pose, now: 1, telemetry: info, profile: profile, map: map, since: launch)
+  }
+  #expect(current(check, 0.1).status == .noReference)
+  check.learn(key.picture, depth: key.depth, pose: pose,
+    telemetry: .init(receivedAt: 0.2, flight: .takingOff), since: 0.1)
+  key.picture.luma = f.frame.luma
+  check.learn(key.picture, depth: key.depth, pose: pose,
+    telemetry: .init(receivedAt: 0.2, flight: .flying), since: 0.1)
+  let view = try #require(current(check, 0.1).view)
+  guard case .depth(let time) = view.surface.source else {
+    Issue.record("Missing climb stamp")
+    return
+  }
+  #expect(time == 0.2 && view.time == 1)
+  #expect(current(check, 0.3).view == nil)
+}
