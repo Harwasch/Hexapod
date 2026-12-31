@@ -32,6 +32,7 @@ struct DTState {
   double lastSearch = -1e10;
   double geometry = 0, qualityPenalty = 0;
   bool precise = false;
+  int consecutive = 0;
   std::optional<Observation> pair;
   double interval = 0, drift = 0, retention = 1, spinError = 0;
 };
@@ -40,6 +41,7 @@ DTState *dt_create() { return new DTState; }
 void dt_free(DTState *s) { delete s; }
 static void loseTracks(DTState *s) {
   s->last.reset();
+  s->consecutive = 0;
   s->window = {};
   s->velocity = s->cameraVelocity = {};
   s->turn = {};
@@ -145,6 +147,7 @@ Fit anchor(const DTState &s, const Image &frame, Pose seed, double &error, int r
   }
   std::sort(order.begin(), order.end());
   Matches all;
+  size_t split = 0;
   for (int i = 0; i < std::min(2, int(order.size())); i++) {
     auto &ref = s.spin[order[i].second];
     Matches source;
@@ -157,8 +160,47 @@ Fit anchor(const DTState &s, const Image &frame, Pose seed, double &error, int r
     if (!m.empty())
       error = std::max(ref.uncertainty, error);
     all.insert(all.end(), m.begin(), m.end());
+    if (!i)
+      split = all.size();
   }
-  return consensus(frame.k, all, seed, false);
+  Fit fit = consensus(frame.k, all, seed, false);
+  if (split < 16 || all.size() - split < 16 || fit.count() < 60 || fit.cells < 8 || fit.rms > 1.15)
+    return fit;
+  // Check each contributing key independently. Consistency of the
+  // combined fit alone cannot distinguish duplicate/one-sided views.
+  auto &a = s.spin[order[0].second], &b = s.spin[order[1].second];
+  if (norm(a.pose.p - b.pose.p) < .06 || !(a.bound <= .05 && b.bound <= .05))
+    return fit;
+  double common = 0;
+  for (int i = 0; i < 2; ++i) {
+    const auto &key = i ? b : a;
+    unsigned cells = 0;
+    Matches support;
+    for (size_t j = i ? split : 0; j < (i ? all.size() : split); ++j) {
+      const auto &m = all[j];
+      auto local = fit.pose.local(m.point);
+      if (local.z < .15 || frame.k.project(local).squared(m.pixel) > 4)
+        continue;
+      support.push_back(m);
+      int cell = int(4 * m.pixel.x / frame.k.w) + 4 * int(3 * m.pixel.y / frame.k.h);
+      if (cell >= 0 && cell < 12)
+        cells |= 1u << cell;
+    }
+    Pose check = fit.pose;
+    if (support.size() < 16 || __builtin_popcount(cells) < 5 ||
+        !refine(check, frame.k, support, 3, 2))
+      return fit;
+    double separation = norm(check.p - fit.pose.p);
+    if (separation > .02 || norm((check.q.inverse() * fit.pose.q).v) > .005)
+      return fit;
+    // A scale perturbation about the key leaves its pixel unchanged.
+    // It shifts this camera by baseline * scale, not range * scale.
+    // Keep the larger full shared term, even for hundreds of inliers.
+    double scale = norm(key.pose.p - fit.pose.p) * key.uncertainty;
+    common = std::max(common, key.bound / 3 + scale + separation);
+  }
+  fit.surveyed = common;
+  return fit;
 }
 
 // On final descent the floor expands rapidly. Warp each independent
@@ -612,6 +654,25 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   confidence *= quality;
   if (s->ephemeral)
     confidence = std::min(confidence, 0.35);
+  // Preserve the original recognition and confidence gates. Charge the
+  // whole motion innovation and a full pixel of angular uncertainty
+  // even when the two independent resections agree. Only an uninterrupted
+  // run of confirmed phone observations qualifies.
+  if (confidence > .5 && guess.valid && !s->ephemeral && !s->mapped && s->drift == 0 &&
+      fit.surveyed >= 0 && s->disagreement < .025 && quality > .62 && !prior.grounded && s->last &&
+      time - s->last->time <= .2) {
+    s->consecutive = std::min(3, s->consecutive + 1);
+    if (s->consecutive == 3) {
+      double angular = range * std::max(1., fit.rms) / frame.k.fx;
+      double direct = std::hypot(.008, std::hypot(fit.surveyed, angular));
+      direct = std::hypot(direct, std::hypot(s->qualityPenalty, s->disagreement));
+      // The phone pose and scale can require a larger bound too.
+      error = direct;
+      confidence = std::min(confidence, .05 / error);
+      s->precise = true;
+    }
+  } else
+    s->consecutive = 0;
   if (!s->mapped && s->drift == 0 && confidence > .5) {
     s->chain.close(guess.valid ? guess.camera : fit.pose, fit.pose, s->chain.root, 0);
     Pose measurement = fit.pose;
@@ -704,6 +765,7 @@ double dt_floor(const DTState *s) {
 void dt_commit(DTState *s, double time, double sigma, int trusted) {
   auto &c = s->chain;
   if (!trusted) {
+    s->consecutive = 0;
     if (!c.map.empty() && c.map.back().view.time == time)
       c.map.pop_back();
     return;
@@ -722,7 +784,9 @@ DTMapStats dt_stats(const DTState *s) {
           s->local.metric,   int(s->last && s->drift == 0 && !s->mapped),
           c.sinceSpin,       std::max(c.sigma(), std::sqrt(c.commonVariance)),
           s->guide.scale,    s->guide.zero,
-          s->window.reason, s->geometry, s->qualityPenalty, s->disagreement, int(s->precise)};
+          s->window.reason,  s->geometry,
+          s->qualityPenalty, s->disagreement,
+          int(s->precise)};
 }
 
 DTField dt_field(DTState *s, DTLens l, const uint8_t *y, double time, DTPose pose,

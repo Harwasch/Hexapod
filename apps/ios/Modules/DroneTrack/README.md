@@ -626,3 +626,89 @@ hard wall-time deadline. Across three batteries the process grew from
 43.4 to 61.1 MiB resident by 15 minutes and peaked at 61.2 MiB including
 the harness. The map retained at most 96 keyframes. Median CPU time
 in the first and last minute was 2.96 and 3.00 ms. Phone timing is unknown.
+
+## Timing, velocity and fixed views
+
+Read `await tracker.speedTiming` for the estimated speed offset and its
+one-sigma uncertainty in seconds. Positive means a packet and picture
+arriving together sampled speed later than light. Subtract packet age for
+a specific picture. The tracker ignores future, stale and out-of-order
+motion measurements. Camera resection can still succeed independently.
+An absolute camera latency is unobservable this way. Measure it separately
+using the link procedure in `docs/drone/BENCH.md`.
+
+An accelerating chord between fixed views gives a timing observation.
+To first order, integrated packet velocity minus visual displacement is
+the endpoint velocity difference times the clock offset, after correcting
+for receipt age. The estimator uses disjoint intervals of at least 390 ms
+with at least 0.16 m/s velocity change. It keeps a 20 mm displacement
+noise floor, rejects offsets outside ±320 ms and carries unexplained
+cross-axis errors. Unobserved timing starts with 110 ms standard deviation.
+The prior grows in variance by 0.0001 s² per second without excitation
+up to the initial variance. A 30 ms floor and 25 ms independent jitter
+remain after learning. These are assumptions awaiting hardware data.
+
+The position bound includes this uncertainty times speed as well as
+residual exposure uncertainty. The same alignment applies to GPS transit.
+A stationary packet stream cannot teach a clock. On a fresh start the
+guard must reserve the motion envelope until a derivative is available.
+Use `3 * max(0.01, pose.velocityError)` in m/s for the radial allowance
+already used by `PoseEstimate.sweepBound`. An absent derivative has zero
+nominal velocity and a full envelope. Weak estimates never authorize motion.
+
+A repeated fixed view no longer has to pay range times scale error as if a
+depth perturbation moved the pixel in its source picture. It pays separation
+from that picture times scale error, the phone pose bound, disagreement
+between two independent resections, angular error, image quality, tracking
+innovation and timing. Three consecutive well-spread, agreeing fits are
+required. Neither a local loop nor unstamped phone poses qualify. At the
+middle of the short simulated two-view test the old geometry term was
+17.1 mm at one sigma. The bound fell from 9.32 to 5.51 cm while position
+error remained 0.45 cm. This is a controlled comparison, not a door-width
+approval.
+
+## Simulated cloud regression
+
+From the root of a fresh checkout with Swift 6.2, Python, numpy and av,
+supply a new output directory.
+
+```bash
+bash apps/ios/Modules/DroneTrack/Benchmarks/validate.sh "$PWD/tracker-results"
+```
+
+The script uses the real tracker offline. No surface coverage is scored.
+Previous ScanSim surface coverage used a stand-in tracker. For a short
+local build check only, run the same script through the shared compile
+wrapper with `--smoke` after the output directory.
+
+- The compressed inputs contain motion records only. The `.f64` files
+  are the original pilot paths from `record.sh` and `record-sites.sh`.
+  The 40 seeded tests retain the original 360-picture indoor/yard and
+  700-picture outdoor prefixes. Their velocity reference comes from
+  simulator truth at exposure.
+- `in` and `optics` preserve the trajectories, telemetry and receipt
+  stamps of F's two simulated home runs. The script renders fresh pictures,
+  applies F's sensor model to `optics` and scores raw and HEVC delivery.
+  The recorded velocity field was a pilot request, so the speed reference
+  is a centred difference of body positions over 200 ms, one-sided at
+  the ends. This cannot verify instantaneous gust peaks.
+- Seeds 101–120 repeat the five passage paths with F's camera effects
+  and the scripted derivative. The timing stress adds a smooth 12 cm
+  lateral gust, peaking at 0.314 m/s. The original and stressed trials
+  run separately. The same seeds were scored in round 6.
+- Stress assumptions span a fixed shift uniform in ±120 ms, linear drift
+  of up to ±40 ms over the trial, independent jitter uniform in ±20 ms,
+  packet ages of 90 and 190 ms every 43 and 53 pictures, and one lost
+  image every 89. The ranges straddle one 10 Hz video interval and the
+  150 ms receipt gate. They are not Neo 2 measurements. Only the sensor
+  generator receives the offset.
+- Inspect `misses.csv` and the per-frame files. A missed position or speed
+  bound, missing evidence, or incomplete batch fails the command. Report
+  lock counts alongside error and speed statistics.
+
+**Validation in progress.** The first short simulated replay passed at 86
+usable pictures out of 108 with zero position or velocity misses. The
+revised timing and speed harness, longer stress run and full cloud batch
+remain open. The initial approach tests returned no stereo at 0.5 and
+1 m on the simulated floor. The motion envelope changed after a smear
+confidence regression. Recheck both before treating these as flight evidence.

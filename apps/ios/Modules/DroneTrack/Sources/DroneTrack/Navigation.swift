@@ -57,6 +57,7 @@ struct Navigation {
   private var heading = 0.0
   private var inclination = 0.0
   private var rate = 0.0
+  private var acceleration = 0.0
   private var packetLead = 0.0
   private var clockSigma = ExposureClock().sigma
   private var packetTime = -Double.infinity
@@ -118,6 +119,7 @@ struct Navigation {
     let delta = wrap(a.y - oldYaw)
     let next = turn(v, heading)
     let height = launch + h - altitudeOffset
+    acceleration = max(0.7 * acceleration, length(next - velocity) / dt)
     let step = (velocity + next) * (dt / 2)
     let vertical = height - (position.y + step.y)
     guard abs(delta) < 2 * dt + 0.04, abs(g - oldPitch) < 0.06 + 3 * dt,
@@ -322,7 +324,7 @@ struct Navigation {
     }
     let age = imageTime - lastCue
     let speedError = hypot(n.speed, length(velocity) * sqrt(headingVariance + square(n.scale)))
-    let timing = hypot(length(velocity), speedError) * clockSigma
+    let timing = hypot(length(velocity), speedError) * hypot(clockSigma, 0.08 / sqrt(3))
     let error = hypot(sigma(n), timing)
     guard age >= 0, age <= 0.5, error.isFinite, error < 5 else { return nil }
     let confidence = min(0.85, 1 / (1 + speedError * 3 + age + 0.1 * error))
@@ -332,6 +334,6 @@ struct Navigation {
     return PoseEstimate(
       time: lastCue, state: confidence > 0.5 ? .locked : .weak, body: body,
       velocity: velocity, error: error, confidence: confidence, source: .gps,
-      velocityError: speedError)
+      velocityError: hypot(speedError + n.bias, acceleration * (abs(packetLead) + clockSigma)))
   }
 }
