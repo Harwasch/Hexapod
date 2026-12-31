@@ -1,6 +1,7 @@
 import Foundation
 import DroneKit
-import DroneTrack
+import DroneSimulated
+@testable import DroneTrack
 import Testing
 
 private struct GroundTest {
@@ -222,4 +223,92 @@ private struct PadMap: FreeSpace {
   f.frame.time = 1.2
   #expect(LandingCoverage(frame: f.frame, pose: f.pose, centre: .zero, halfWidth: 0.55,
     verticalError: 0.05) == nil)
+}
+
+@Test func registeredApproachUsesCameraPoseWhenTelemetryPitchDiffers() throws {
+  let w = 320, h = 180
+  let lens = Lens(fx: 0.55, fy: 0.55 * 16 / 9, cx: 0.5, cy: 0.5, calibrated: true)
+  let oldCamera = Pose(position: [0, 1.5, 0], rotation: [-sqrt(0.5), 0, 0, sqrt(0.5)])
+  var seed: UInt32 = 409
+  let texture: [UInt8] = (0..<(w * h)).map { _ in
+    seed = seed &* 1664525 &+ 1013904223
+    return 57 + UInt8(seed >> 25)
+  }
+  let old = CameraFrame(time: 0, width: w, height: h, luma: texture, lens: lens)
+  var d = DepthView(time: 0, width: 96, height: 54, metres: Array(repeating: 1.5, count: 96 * 54),
+    lens: lens, camera: oldCamera, relativeError: 0.002)
+  d.positionBound = 0.005
+  let base = Pose(position: .zero, rotation: [0, 0, 0, 1])
+  let check = LandingCheck(scan: SpinScan(vertices: [], triangles: [],
+    keyframes: [.init(picture: old, depth: d)], launch: base))
+  let profile = DroneProfile(model: "Simulated", simulated: true, halfExtents: [0.08, 0.03, 0.08],
+    lens: lens, gimbalRange: -1.48...0, fullStick: StickCalibration(right: 1, up: 1, forward: 1,
+      turn: 1, braking: 1, takeOffExcursion: 1), flightSeconds: 500)
+  let info = Telemetry(receivedAt: 1, flight: .flying, gimbalPitch: 0)
+  let map = PadMap(answer: .clear(surfaceHeight: 0, seenAt: 0.8))
+  for angle in [45.0, 50.0, 55.0] {
+    let pitch = -angle * .pi / 180
+    let camera = Pose(position: [0, 1.2, 1.1], rotation: [sin(pitch / 2), 0, 0, cos(pitch / 2)])
+    let fix = PoseEstimate(time: 1, state: .locked, body: Pose(position: camera.position,
+      rotation: base.rotation), camera: camera, velocity: .zero, error: 0.01, confidence: 0.9)
+    var live = CameraFrame(time: 1, width: w, height: h,
+      luma: Array(repeating: 0, count: w * h), lens: lens)
+    for y in 0..<h {
+      let v = (89.5 - Double(y)) / 176
+      let z = -1.2 / (sin(pitch) + v * cos(pitch))
+      let b = 89.5 + (1.1 + z * (v * sin(pitch) - cos(pitch))) * 176 / 1.5
+      guard b >= 0, b < Double(h - 1) else { continue }
+      for x in 0..<w {
+        let a = 159.5 + (Double(x) - 159.5) * z / 1.5
+        guard a >= 0, a < Double(w - 1) else { continue }
+        let k = Int(b) * w + Int(a)
+        let dx = a - Double(Int(a)), dy = b - Double(Int(b))
+        let top = Double(texture[k]) * (1 - dx) + Double(texture[k + 1]) * dx
+        let bottom = Double(texture[k + w]) * (1 - dx) + Double(texture[k + w + 1]) * dx
+        live.luma[y * w + x] = UInt8((top * (1 - dy) + bottom * dy).rounded())
+      }
+    }
+    let result = check.assess(live, pose: fix, now: 1, telemetry: info,
+      profile: profile, map: map, since: 0.1)
+    #expect(result.status == .matched)
+    #expect(result.view?.surface.centre == .zero)
+    #expect(result.coverage?.full == true)
+  }
+}
+
+@Test func groundMapCombinesOnlyDirectBoundedReturnsFromDistinctExposures() throws {
+  let fixture = GroundTest(shift: 1, seed: 11)
+  var first = fixture.old
+  first.depth.positionBound = 0.025
+  first.depth.relativeError = 0.012
+  var second = first
+  second.depth.time = 0.5
+  second.picture.time = 0.5
+  let home = SIMD3<Double>.zero
+  func measured(_ a: SpinScan.Keyframe, _ b: SpinScan.Keyframe) -> LandingSurface? {
+    SpinPad(frames: [a, b], home: home, limit: 0.012)?.surface(centre: home, width: 0.32, top: 2)
+  }
+  #expect(measured(first, first) == nil)
+  let plane = try #require(measured(first, second))
+  #expect(plane.error >= 0.025 && plane.minimumReturns >= 2)
+  var conflict = second
+  conflict.depth.metres[35 * 64 + 35] = 0.80
+  #expect(measured(first, conflict) == nil)
+  for y in 32..<40 {
+    for x in 32..<40 {
+      first.depth.metres[y * 64 + x] = 0
+      second.depth.metres[y * 64 + x] = 0
+    }
+  }
+  #expect(measured(first, second) == nil)
+}
+
+@Test func groundMapMeasuresTheHandheldSpinWithoutPerfectDepth() throws {
+  let scan = SimulatedWorld(home: 1, seed: 1).spinScan(rgb: false, extended: true)
+  let frames = scan.keyframes.filter { $0.depth.camera.isDownward }
+  let pad = try #require(SpinPad(frames: frames, home: scan.launch.position, limit: 0.012))
+  let height = try #require(pad.height(at: scan.launch.position))
+  let surface = try #require(pad.surface(centre: [0, height, 0], width: 0.65, top: 2))
+  #expect(abs(height) <= surface.error)
+  #expect(surface.minimumReturns >= 2)
 }

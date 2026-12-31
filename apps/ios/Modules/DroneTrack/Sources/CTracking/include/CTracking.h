@@ -85,7 +85,8 @@ typedef struct {
   double offset, rms, worstBlock, peak;
 } DTGround;
 DTGround dt_ground(DTLens, DTPose, const uint8_t *, DTLens, DTPose, const uint8_t *,
-                   DTLens, const float *, double, double, DTVec, double, double, double, uint8_t *);
+                   DTLens, const float *, double, double, DTVec, double, double, double,
+                   DTVec, int, double, const double *, uint8_t *);
 #ifdef __cplusplus
 }
 #endif

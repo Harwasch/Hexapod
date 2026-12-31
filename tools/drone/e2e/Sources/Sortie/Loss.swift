@@ -511,7 +511,9 @@ final class LossFlight {
     let mission = try confirm()
     let scan = site.spin()
     #if !SORTIE_NO_GROUND
-      ground = LandingCheck(scan: scan.padSpin)
+      // The staged Spin.swift multiplies each range by 1 + 0.012 * noise
+      // with noise in [-1, 1]. No per-exposure truth enters the comparison.
+      ground = LandingCheck(scan: scan.padSpin, hardRangeLimit: 0.012)
     #endif
     if direction == nil { try await raw.begin(scan: scan.padSpin, profile: drone.profile) }
     try await main.begin(scan: scan.padSpin, profile: drone.profile)

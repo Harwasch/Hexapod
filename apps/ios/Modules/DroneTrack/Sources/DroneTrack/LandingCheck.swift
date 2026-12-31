@@ -6,12 +6,17 @@ import Foundation
 /// may supply a baseline. Never learn during approach, hover or descent.
 public struct LandingCheck: Sendable {
   private let spin: [SpinScan.Keyframe]
+  private let pad: SpinPad?
   private let home: SIMD3<Double>
   private var climb: SpinScan.Keyframe?
 
-  public init(scan: SpinScan) {
+  /// hardRangeLimit is an independently established cap on multiplicative
+  /// spin noise. Leave it absent for a sensor reporting only a sigma.
+  public init(scan: SpinScan, hardRangeLimit: Double? = nil) {
     home = scan.launch.position
-    spin = scan.keyframes.filter { $0.depth.camera.isDownward }
+    let frames = scan.keyframes.filter { $0.depth.camera.isDownward }
+    spin = frames
+    pad = hardRangeLimit.flatMap { SpinPad(frames: frames, home: scan.launch.position, limit: $0) }
   }
 
   public mutating func learn(_ frame: CameraFrame, depth: DepthView, pose: PoseEstimate,
@@ -74,8 +79,10 @@ public struct LandingCheck: Sendable {
     let target = camera.isDownward ? p : SIMD3(home.x, p.y, home.z)
     let width = r + 0.05 + drift
     let shaft = map.landingShaft(at: target, halfExtents: .init(repeating: width))
+    let support = climb == nil ? pad : nil
     let y: Double
-    if case .clear(let height, _) = shaft { y = height }
+    if let height = support?.height(at: target) { y = height }
+    else if case .clear(let height, _) = shaft { y = height }
     else if let support = map.ground(at: [target.x, target.z]) { y = support.height }
     else { return Assessment(shaft == .blocked ? .blocked : .unknownShaft) }
     let centre = SIMD3(target.x, y, target.z)
@@ -91,15 +98,28 @@ public struct LandingCheck: Sendable {
     }
     let provisional = drift + 0.10 + positionError
     if case .blocked = shaft { return outcome(.blocked, provisional) }
-    guard case .clear(_, let seen) = shaft, seen >= start, seen <= frame.time, y.isFinite
-    else { return outcome(.unknownShaft, provisional) }
-    guard let surface = Self.measure(key.depth, centre: centre, width: width, top: p.y + width,
-      source: climb == nil ? .spin : .depth(key.depth.time))
+    guard y.isFinite else { return Assessment(.uncertainDepth) }
+    let measured = support?.surface(centre: centre, width: width, top: p.y + width)
+    let single = support == nil ? Self.measure(key.depth, centre: centre, width: width, top: p.y + width,
+      source: climb == nil ? .spin : .depth(key.depth.time)) : nil
+    guard let surface = measured ?? single
     else { return outcome(.uncertainDepth, provisional) }
     let vertical = drift + surface.error + surface.relief + positionError
     guard LandingCoverage(frame: frame, pose: pose, centre: centre, halfWidth: width,
       verticalError: vertical)?.full == true else { return outcome(.outOfView, vertical) }
-    let check = Self.inspect(frame, pose: pose, now: now, reference: key, surface: surface, drift: drift)
+    switch shaft {
+    case .clear(let height, let seen):
+      guard seen >= start, seen <= frame.time, abs(height - y) <= surface.error + surface.relief
+      else { return outcome(.unknownShaft, vertical) }
+    case .unknown:
+      let distance = target.y - width - y - surface.error - surface.relief - drift
+      guard distance > 0, map.freeTravel(from: target, along: [0, -1, 0],
+        halfExtents: .init(repeating: width), limit: distance) == distance
+      else { return outcome(.unknownShaft, vertical) }
+    case .blocked: return outcome(.blocked, vertical)
+    }
+    let check = Self.inspect(frame, pose: pose, now: now, reference: key, surface: surface,
+      drift: drift, pad: measured == nil ? nil : support)
     guard check.statistics.right > 0 else { return outcome(.unmatched, vertical) }
     guard check.statistics.matched != 0 else { return outcome(.changedOrPoorQuality, vertical) }
     guard let view = check.view else { return outcome(.comparisonFailed, vertical) }
@@ -120,7 +140,8 @@ public struct LandingCheck: Sendable {
   }
 
   static func inspect(_ frame: CameraFrame, pose: PoseEstimate, now: Double,
-    reference: SpinScan.Keyframe, surface s: LandingSurface, drift: Double) -> Inspection
+    reference: SpinScan.Keyframe, surface s: LandingSurface, drift: Double,
+    pad: SpinPad? = nil) -> Inspection
   {
     let old = reference.picture, d = reference.depth
     let age = now - frame.time
@@ -141,9 +162,11 @@ public struct LandingCheck: Sendable {
     if case .depth(let stamp) = s.source, stamp != old.time { return Inspection() }
     var pixels = [UInt8](repeating: 0, count: frame.luma.count)
     let c = DTVec(x: s.centre.x, y: s.centre.y, z: s.centre.z)
+    let origin = pad?.origin ?? .zero
     let stats = dt_ground(live, camera.padPose, frame.luma, prior, d.camera.padPose, old.luma,
       grid, d.metres, bound, d.relativeError, c, s.halfWidth, s.relief + s.error + window, window,
-      &pixels)
+      DTVec(x: origin.x, y: origin.y, z: origin.z), pad == nil ? 0 : Int32(SpinPad.side),
+      SpinPad.step, pad?.intervals ?? [], &pixels)
     var result = Inspection(statistics: stats)
     guard stats.matched != 0 else { return result }
     var registered = [UInt8?](repeating: nil, count: pixels.count)

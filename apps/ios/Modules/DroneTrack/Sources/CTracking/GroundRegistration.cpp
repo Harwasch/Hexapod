@@ -17,7 +17,7 @@ double sample(const uint8_t *image, int w, Pixel p) {
 DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, DTPose old,
                    const uint8_t *base, DTLens grid, const float *ranges, double bound,
                    double relative, DTVec centre, double width, double vertical, double window,
-                   uint8_t *registered) {
+                   DTVec origin, int side, double step, const double *intervals, uint8_t *registered) {
   Camera k(lens), ref(prior), depth(grid);
   Pose now(pose), before(old);
   V c = flip(centre);
@@ -105,10 +105,21 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
       Pixel g = depth.project(direction);
       if (!(g.x >= -.5 && g.y >= -.5 && g.x < depth.w - .5 && g.y < depth.h - .5)) return {};
       int gx = int(g.x + .5), gy = int(g.y + .5);
-      double z = ranges[gy * depth.w + gx];
-      double cellDown = (before.q * depth.ray({double(gx), double(gy)})).y;
-      if (!(z > 0 && std::abs(z * cellDown - height) + bound + 3 * relative * z <= .05))
-        return {};
+      if (side) {
+        // A separately measured world grid. Each contributing cell has
+        // direct returns at two or more distinct spin exposures.
+        V offset = flip(before.world(direction * (height / down))) - origin;
+        double tx = offset.x / step, tz = offset.z / step;
+        if (!(tx >= 0 && tx < side && tz >= 0 && tz < side)) return {};
+        int cell = 2 * (int(tz) * side + int(tx));
+        if (!(intervals[cell] >= centre.y - .05 && intervals[cell + 1] <= centre.y + .05))
+          return {};
+      } else {
+        double z = ranges[gy * depth.w + gx];
+        double cellDown = (before.q * depth.ray({double(gx), double(gy)})).y;
+        if (!(z > 0 && std::abs(z * cellDown - height) + bound + 3 * relative * z <= .05))
+          return {};
+      }
       int index = (y + t) * k.w + x + l;
       int predicted = int(sample(base, ref.w, a) + .5);
       registered[index] = uint8_t(predicted);
