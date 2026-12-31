@@ -170,7 +170,8 @@ def test_retire(engine: Engine, protected: None) -> None:
 
 
 def test_guest_camera(scoped: TestClient) -> None:
-    from tests.test_guest_scans import DEVICE, begin, camera_path
+    from tests.test_guest_scans import DEVICE, begin
+    from tests.test_scan_lockdown import camera_path
 
     state(scoped).settings.browser_camera = "on"
     place, who, _ = begin(scoped)

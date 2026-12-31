@@ -57,7 +57,7 @@ def test_owner(engine: Engine, monkeypatch: pytest.MonkeyPatch, s3: Any) -> None
             with recovered.begin() as c:
                 tenant_security.uninstall(c)
             monkeypatch.setenv("ALEMBIC_DATABASE_URL", target.render_as_string(hide_password=False))
-            command.downgrade(config, "0077_organizations")
+            command.downgrade(config, "0091_photo_poses")
             command.upgrade(config, "head")
         finally:
             source.dispose()
@@ -103,3 +103,30 @@ def test_erasures(
     assert db.get(Scene, keep)
     assert db.get(Scene, victim) is None
     assert db.get(SceneScan, visit) is None
+
+
+def test_replay_checks(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.scripts import restore_erasures as replay
+
+    for line in ("", f"account {GUEST_ACCOUNT_ID}", "place invalid"):
+        with pytest.raises(ValueError):
+            replay.replay(db, line)
+    from unittest.mock import Mock
+
+    purge = Mock(return_value={"waiting": 1})
+    monkeypatch.setattr("app.services.place_retention.purge", purge)
+    with pytest.raises(ValueError, match="Incomplete purge"):
+        replay.replay(db, f"scan {uuid4()}")
+    purge.return_value = {"objectsRemaining": 1}
+    with pytest.raises(ValueError, match="Incomplete purge"):
+        replay.replay(db, f"scan {uuid4()}")
+    purge.return_value = {}
+    room = place(db, GUEST_ACCOUNT_ID)
+    with pytest.raises(ValueError, match="Incomplete erasure"):
+        replay.replay(db, f"place {room.id}")
+    db.rollback()
+    row = Account(email="sample@example.com", principal_id=uuid4().hex)
+    db.add(row)
+    db.commit()
+    with pytest.raises(ValueError, match="Account recovery"):
+        replay.replay(db, f"account {row.id}")

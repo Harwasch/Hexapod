@@ -70,8 +70,8 @@ def replay(db: Session, ledger: str) -> None:
             row = db.get(Account, key)
             if row and (row.email or row.principal_id or row.name != "Deleted"):
                 raise ValueError("Account recovery needs review")
-        elif (kind == "place" and db.get(Scene, key)) or (
-            kind == "scan" and db.get(SceneScan, key)
+        elif (kind == "place" and db.get(Scene, key) is not None) or (
+            kind == "scan" and db.get(SceneScan, key) is not None
         ):
             raise ValueError("Incomplete erasure")
 
