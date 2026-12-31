@@ -21,6 +21,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -37,6 +38,14 @@ GUEST_ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-00000000f002")
 
 class Account(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "accounts"
+    __table_args__ = tuple(
+        Index(
+            f"billing_customer_{mode}",
+            text(f"((billing_state -> '{mode}'::text) ->> 'customer'::text)"),
+            unique=True,
+        )
+        for mode in ("test", "live")
+    )
     name: Mapped[str] = mapped_column(String(100), server_default="Personal")
     kind: Mapped[str] = mapped_column(String(16), server_default="personal")
     settings: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}")
@@ -222,7 +231,15 @@ class PlaceShare(UUIDPrimaryKeyMixin, Base):
 
 class AuditEvent(Base):
     __tablename__ = "audit_events"
-    __table_args__ = (Index("audit_account_id", "account_id", "id"),)
+    __table_args__ = (
+        Index("audit_account_id", "account_id", "id"),
+        Index(
+            "billing_receipt",
+            "target_id",
+            unique=True,
+            postgresql_where=text("action='billing.webhook'"),
+        ),
+    )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     account_id: Mapped[uuid.UUID]
     actor_kind: Mapped[str] = mapped_column(String(16))
