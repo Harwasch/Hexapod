@@ -90,7 +90,7 @@ export function Areas({
           if (lit && row.zone.kind === "found" && lit === row.zone.id) {
             const shown =
               pixels.length === row.points.length &&
-              pixels.every((p) => p.x >= 0 && p.x <= w && p.y >= 0 && p.y <= bottom);
+              pixels.every((p) => !p.clipped && p.x >= 0 && p.x <= w && p.y >= 0 && p.y <= bottom);
             onView(shown ? lit : undefined);
           }
           const at = badge(pixels, w, bottom, sizes[i] ?? 60, taken);

@@ -26,7 +26,7 @@ const offer: Offer = {
   cost: 6,
   expires: 5000,
 };
-const state = { now: 1, zones: [zone], offer, leg: 0, answer: undefined };
+const state = { now: 1, sequence: 1, zones: [zone], offer, leg: 0, answer: undefined };
 const flight = {
   signal: () => "live",
   latest: { drone: { leg: 0, flight: "flying", tracking: "locked" } },
@@ -119,4 +119,30 @@ it("waits for the write receipt if a poll beats it back", async () => {
   finish?.();
   await vi.advanceTimersByTimeAsync(10);
   expect(board?.receipt).toMatchObject({ choice: "scan", other: false });
+});
+it("does not renew an earlier map or accept a stale click on a replacement battery", async () => {
+  const current = flight.latest!.drone;
+  await vi.advanceTimersByTimeAsync(1);
+  const old = board?.question?.answer;
+  read.mockResolvedValueOnce({ ...state, sequence: 0, now: 1001, offer: undefined });
+  await vi.advanceTimersByTimeAsync(1050);
+  expect(board?.question?.id).toBe("q");
+  current.leg = 1;
+  try {
+    await vi.advanceTimersByTimeAsync(260);
+    expect(board?.question?.status).toBe("Stale");
+    read.mockResolvedValueOnce({
+      ...state,
+      leg: 1,
+      now: 2001,
+      offer: { ...offer, leg: 1, identity: "new" },
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(board?.question?.id).toBe("q");
+    expect(board?.question?.status).toBeUndefined();
+    old?.("scan");
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    current.leg = 0;
+  }
 });

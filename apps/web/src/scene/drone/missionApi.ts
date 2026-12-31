@@ -29,8 +29,15 @@ export function decode(board: Snapshot) {
   const map = board.areas;
   const zones: Zone[] = [];
   if (!map) return { now, zones };
-  const { leg, question } = map;
-  if (!Number.isInteger(leg) || leg < 0 || leg > 255 || !Array.isArray(map.done))
+  const { leg, question, sequence } = map;
+  if (
+    !Number.isSafeInteger(sequence) ||
+    sequence < 0 ||
+    !Number.isInteger(leg) ||
+    leg < 0 ||
+    leg > 255 ||
+    !Array.isArray(map.done)
+  )
     throw Error("Invalid map");
   const done = new Set(map.done);
   function add(group: Outline[], kind: Zone["kind"]) {
@@ -85,7 +92,7 @@ export function decode(board: Snapshot) {
       choice: answer?.choice,
     };
   }
-  return { now, zones, leg, offer, answer };
+  return { now, zones, leg, sequence, offer, answer };
 }
 
 export async function readMission(scene: string, scan: string, signal: AbortSignal) {

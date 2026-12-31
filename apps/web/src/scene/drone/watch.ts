@@ -28,6 +28,7 @@ export function watch(
   let offer: Offer | undefined;
   let decision: Decision | undefined;
   let last = -Infinity;
+  let sequence = -1;
   let reached = -Infinity;
   let next = 0;
   let busy = false;
@@ -54,7 +55,7 @@ export function watch(
           cost: shown.cost,
           version: shown.version,
           seconds: view.seconds,
-          status: disputed ? "Stale" : view.status,
+          status: disputed || shown.leg !== flight.latest?.drone.leg ? "Stale" : view.status,
           answer: (choice) => {
             void choose(d, shown, choice);
           },
@@ -117,6 +118,7 @@ export function watch(
     try {
       const state = await readMission(scene, scan, timeout());
       if (signal.aborted || state.now <= last) return;
+      if (state.sequence !== undefined && state.sequence < sequence) return;
       last = state.now;
       if (state.leg !== undefined && flight.latest?.drone.leg !== state.leg) {
         decision = undefined;
@@ -124,6 +126,7 @@ export function watch(
         render();
         return;
       }
+      if (state.sequence !== undefined) sequence = state.sequence;
       const q = state.offer;
       if (
         !q &&
@@ -133,7 +136,7 @@ export function watch(
         same(state.answer.shown, offer.shown)
       ) {
         if (sending !== decision) decision.settle(state.answer.choice, true, performance.now());
-      } else if (q?.id !== decision?.id) {
+      } else if (q?.id !== decision?.id || q?.leg !== offer?.leg) {
         decision = q ? new Decision(q.id, q.identity) : undefined;
         offer = q;
         disputed = false;

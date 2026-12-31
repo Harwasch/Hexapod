@@ -69,5 +69,6 @@ it("clips edges behind the eye", () => {
   points[0]!.z = -1;
   const pixels = project(points, camera, 100, 100);
   expect(pixels).toHaveLength(3);
+  expect(pixels.some((p) => p.clipped)).toBe(true);
   expect(pixels.every(({ x, y }) => Number.isFinite(x + y))).toBe(true);
 });

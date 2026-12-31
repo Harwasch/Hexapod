@@ -122,13 +122,19 @@ export function project(points: Vector3[], camera: PerspectiveCamera, w: number,
   let prior = local.at(-1);
   for (const p of local) {
     if (prior && p.z <= -camera.near !== prior.z <= -camera.near) {
-      output.push(prior.clone().lerp(p, (-camera.near - prior.z) / (p.z - prior.z)));
+      output.push(
+        prior
+          .clone()
+          .lerp(p, (-camera.near - prior.z) / (p.z - prior.z))
+          .setZ(-camera.near),
+      );
     }
     if (p.z <= -camera.near) output.push(p.clone());
     prior = p;
   }
   return output.map((v) => {
+    const clipped = v.z >= -camera.near || v.z <= -camera.far;
     v.applyMatrix4(camera.projectionMatrix);
-    return { x: ((v.x + 1) * w) / 2, y: ((1 - v.y) * h) / 2 };
+    return { clipped, x: ((v.x + 1) * w) / 2, y: ((1 - v.y) * h) / 2 };
   });
 }
