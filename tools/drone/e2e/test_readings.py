@@ -49,7 +49,7 @@ def test_peers_do_not_reconstruct_motion_from_truth():
         for channel in ["motion", "power", "gimbal"]:
             assert f'packet["{channel}"]' in source
         assert "motion = bytearray" not in source
-    assert "await air.controllerPacket" in (SORTIE / "World.swift").read_text()
+    assert "packet: air.controllerPacket" in (SORTIE / "World.swift").read_text()
 
 
 def test_unmarked_and_perfect_runs_never_count_as_realistic(tmp_path):
