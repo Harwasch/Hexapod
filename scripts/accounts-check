@@ -90,9 +90,12 @@ if [ "$suite" = rules ]; then
   cd apps/api
   export PATH="$PWD/.venv/bin:$PATH"
   signin_rules() {
+    # API overlap fixtures create a temporary sign-in schema of their own.
+    # Finish them before installing the service tables on the disposable database.
+    python tests/check_signin_rules.py --before-service "$@"
     psql -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION signin_migrator' -f ../auth/bootstrap.sql
     (cd ../auth && AUTH_MIGRATION_URL="postgresql://signin_migrator@127.0.0.1:$PGPORT/$PGDATABASE" node migrate.mjs)
-    python tests/check_signin_rules.py "$@"
+    python tests/check_signin_rules.py --with-service "$@"
   }
   case "${1:-all}" in
     all)

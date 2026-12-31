@@ -45,3 +45,21 @@ def test_local_runtime_is_in_mutation_copy(tmp_path: Path) -> None:
     for name in ("test/local.test.mjs", "test/local.mjs"):
         assert (root / name).read_bytes() == (Path("../auth") / name).read_bytes()
     assert (tmp_path / "scripts/test_loopback/network.mjs").is_file()
+
+
+def test_database_phases_are_disjoint_and_complete() -> None:
+    import pytest
+
+    from tests.check_signin_rules import select_rules
+
+    inventory = rules()
+    for selection in (set(), {"P36", "D11", "J407"}):
+        before = select_rules(inventory, selection | {"--before-service"})
+        after = select_rules(inventory, selection | {"--with-service"})
+        assert before and all(row["id"].startswith("P") for row in before)
+        assert after and all(not row["id"].startswith("P") for row in after)
+        assert sorted(row["id"] for row in [*before, *after]) == sorted(
+            row["id"] for row in select_rules(inventory, selection)
+        )
+    with pytest.raises(ValueError, match="Unknown rule"):
+        select_rules(inventory, {"--before-service", "D99999"})

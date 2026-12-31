@@ -167,17 +167,28 @@ def flows(listing: list[Rule]) -> None:
                 sys.stdout.flush()
 
 
+def select_rules(listing: list[Rule], args: set[str]) -> list[Rule]:
+    phases = args & {"--before-service", "--with-service"}
+    if len(phases) > 1:
+        raise ValueError("Select one database phase")
+    wanted = args - phases
+    if wanted:
+        listing = [row for row in listing if row["id"] in wanted]
+        if len(listing) != len(wanted):
+            raise ValueError("Unknown rule")
+    if phases:
+        api = "--before-service" in phases
+        listing = [row for row in listing if row["id"].startswith("P") == api]
+    return listing
+
+
 def run() -> None:
-    listing = rules()
     args = set(sys.argv[1:])
-    if args == {"--list"}:
-        for row in listing:
+    if "--list" in args:
+        for row in select_rules(rules(), args - {"--list"}):
             sys.stdout.write(f"{row['id']} {row['rule']} → {row['test']}\n")
         return
-    if args:
-        listing = [r for r in listing if r["id"] in args]
-        if len(listing) != len(args):
-            raise ValueError("Unknown rule")
+    listing = select_rules(rules(), args)
     for prefix in ["P", "D", "J", "W", "F"]:
         group = [row for row in listing if row["id"].startswith(prefix)]
         if not group:
