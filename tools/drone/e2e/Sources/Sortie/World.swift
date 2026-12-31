@@ -10,7 +10,7 @@ struct Site {
   let lot: AreaProposal
   let avoid: [AreaProposal]
 
-  init(_ name: String, pad: SIMD2<Double> = [20,32.5]) throws {
+  init(_ name: String, pad: SIMD2<Double> = [20, 32.5]) throws {
     switch name {
     case "home": world = SimulatedWorld(home: 1, seed: 2)
     case "ranch":
@@ -36,14 +36,42 @@ struct Site {
   /// in a convex lot also stays in it. Do not extend this check to parcels
   /// with concavities or exclusions.
   func covers(_ target: [SIMD2<Double>]) -> Bool {
-    let lo = lot.outline[0], hi = lot.outline[2]
-    return target.count >= 3 && target.allSatisfy {
-      $0.x >= lo.x && $0.y >= lo.y && $0.x <= hi.x && $0.y <= hi.y
-    }
+    let lo = lot.outline[0]
+    let hi = lot.outline[2]
+    return target.count >= 3
+      && target.allSatisfy {
+        $0.x >= lo.x && $0.y >= lo.y && $0.x <= hi.x && $0.y <= hi.y
+      }
   }
 
   func spin() -> SpinScan {
     var scan = world.spinScan(extended: true)
+    if world.home == 9 {
+      // Overlapping handheld pairs looking back across the pad. Use ScanSim's
+      // parallax model only for these phone views. Aircraft depth comes from C.
+      var stereo = Stereo()
+      let start = world.launch.position + P(0, 1, 0)
+      for i in 0..<8 {
+        let yaw = Double(i) * Double.pi / 4
+        let forward = P(sin(yaw), 0, -cos(yaw))
+        let right = P(cos(yaw), 0, sin(yaw))
+        for offset in [-1.5, -0.5, 0.5, 1.5] {
+          let p = start + P(0, 0.97, 0) - forward * 3.5 + offset * right
+          guard
+            !world.boxes.dropFirst().contains(where: {
+              $0.intersects(from: start, to: p - P(0, 1, 0), halfExtents: P(0.32, 1, 0.32))
+            })
+          else { continue }
+          let view = SimulatedWorld.pose(at: p, yaw: yaw, pitch: -0.32)
+          let time = Double(scan.keyframes.count) / 2
+          var frame = world.render(camera: view, time: time)
+          frame.depth = stereo.sample(
+            world, truth: view, estimate: view, bound: 0.04,
+            time: time, handheld: true)
+          scan.keyframes.append(frame)
+        }
+      }
+    }
     // Lower the simulated phone to the pad before placing the aircraft.
     // Keep the same LiDAR range limit, even on the open property.
     for i in 0...5 {

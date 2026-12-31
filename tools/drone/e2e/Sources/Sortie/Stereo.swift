@@ -1,0 +1,1 @@
+../../../sim/Sources/ScanSim/Stereo.swift

@@ -1,3 +1,4 @@
+import DroneExplore
 import DroneKit
 import DroneMission
 import DroneSimulated
@@ -96,7 +97,7 @@ func groundPictureHasAnIndependentVisualLock(name: String) async throws {
   #expect(Neighbour.nearby(Neighbour(step: .nan, cells: cells), launch: .zero, leg: 0).isEmpty)
 }
 
-@Test(arguments: ["home","ranch"])
+@Test(arguments: ["home", "ranch"])
 func editedTargetStaysInTheDisplayedParcel(name: String) throws {
   let site = try Site(name)
   #expect(site.covers(site.lot.outline))
@@ -107,21 +108,40 @@ func editedTargetStaysInTheDisplayedParcel(name: String) throws {
   }
 }
 
-import DroneExplore
-
 @Test func measuredPadCoversRisingDriftInsideLaunchRadiusOnly() async throws {
   let site = try Site("home")
   let scan = site.spin()
   let explorer = DroneExplorer()
-  try await explorer.begin(scan: scan, space: site.world.space, profile: SimulatedWorld.profile, resume: nil)
+  try await explorer.begin(
+    scan: scan, space: site.world.space, profile: SimulatedWorld.profile, resume: nil)
   let map = await explorer.freeSpace()
   let p = scan.launch.position
   let h = SIMD3(0.32, 0.18, 0.32)
-  let direction = SIMD3(0.8,0.6,0.0)
-  #expect(map.freeTravel(from: p, along: [0,1,0], halfExtents: h, limit: 1.2) == 1.2)
+  let direction = SIMD3(0.8, 0.6, 0.0)
+  #expect(map.freeTravel(from: p, along: [0, 1, 0], halfExtents: h, limit: 1.2) == 1.2)
   #expect(map.freeTravel(from: p, along: direction, halfExtents: h, limit: 0.01) == 0.01)
   #expect(map.freeTravel(from: p, along: direction, halfExtents: h, limit: 0.05) == 0)
-  #expect(map.freeTravel(from: p, along: [1,0,0], halfExtents: h, limit: 0.01) == 0)
+  #expect(map.freeTravel(from: p, along: [1, 0, 0], halfExtents: h, limit: 0.01) == 0)
   #expect(map.freeTravel(from: p, along: -direction, halfExtents: h, limit: 0.01) == 0)
 }
 
+@Test func wideMissionRetainsMeasuredLocalCells() async throws {
+  let site = try Site("ranch")
+  let scan = site.spin()
+  let explorer = DroneExplorer()
+  let now = 1.0
+  let controls = MissionControls(aircraftCeiling: 15, legalCeiling: 12, tieError: 0)
+  var core = FlightGuardCore(profile: SimulatedWorld.profile, controls: controls)
+  let draft = Mission(
+    scan: [Area(site.lot)], mayFly: [Area(site.lot)],
+    avoid: site.avoid.map(Area.init), launches: [scan.launch.position], heightLimit: 12)
+  let preview = core.previewMission(draft, at: now)
+  let shown = try #require(preview)
+  let approval = core.confirmByPersonPress(shown, current: draft, using: controls, at: now + 1)
+  let mission = try #require(approval)
+  try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
+  try await explorer.begin(
+    scan: scan, space: site.world.space, profile: SimulatedWorld.profile, resume: nil)
+  let map = await explorer.missionMap()
+  #expect(!map.cells.isEmpty)
+}

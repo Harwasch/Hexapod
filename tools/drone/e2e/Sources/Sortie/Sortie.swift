@@ -74,8 +74,10 @@ actor Receiver {
 
   func slide() -> Bool { flow.slide(1, now: now()) }
   func refused() { flow.refused() }
-  func screen(_ pose: PoseEstimate, _ phase: FlightWish.Phase,
-              _ decision: FlightGuardCore.Decision?) -> String {
+  func screen(
+    _ pose: PoseEstimate, _ phase: FlightWish.Phase,
+    _ decision: FlightGuardCore.Decision?
+  ) -> String {
     flow.tracked(pose, phase: phase, now: now())
     if let decision {
       flow.heed(landing: decision.landing, needsHelp: decision.needsHelp, now: now())
@@ -149,18 +151,22 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
   let aircraft = Neo2Drone(loopbackBLE: Socket(), loopbackUDP: Socket())
   let pilot = FlightGuard(drone: aircraft, controls: controls)
   let leg = Int(CommandLine.arguments[8])!
-  let held = FlightSite(held: [site.lot], mayFly: [site.lot], avoid: site.avoid,
+  let held = FlightSite(
+    held: [site.lot], mayFly: [site.lot], avoid: site.avoid,
     ceiling: world.space.ceiling, phoneNorth: site.north)
   guard proposal.scan.allSatisfy({ site.covers($0.outline) }),
-    var plan = FlightPlan(proposal, site: held) else { throw DroneFailure.refused("Target") }
+    var plan = FlightPlan(proposal, site: held)
+  else { throw DroneFailure.refused("Target") }
   plan.launches = [world.launch.position]
   if leg > 0 {
-    let previous = try JSONDecoder().decode(Mission.self, from: Data(contentsOf: file("previous.json")))
+    let previous = try JSONDecoder().decode(
+      Mission.self, from: Data(contentsOf: file("previous.json")))
     guard previous.isConfirmed, previous.launches == plan.launches,
       previous.scan.allSatisfy({ site.covers($0.outline) }),
       previous.avoid.map(\.proposal) == plan.avoid, previous.heightLimit == plan.height
     else { throw DroneFailure.refused("Previous mission") }
-    plan = FlightPlan(after: previous, next: previous.scan.map(\.id), site: held, leg: leg, launch: nil)
+    plan = FlightPlan(
+      after: previous, next: previous.scan.map(\.id), site: held, leg: leg, launch: nil)
   }
   let draft = plan.draft
   guard
@@ -219,7 +225,8 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
       space: explorer.freeSpace(), returnBudget: explorer.returnBudget())
     let decision = await pilot.decision
     if !launched, await pilot.readyForTakeOff || (count % 20 == 19 && pose.usableLock),
-      await feed.slide() {
+      await feed.slide()
+    {
       do {
         try await pilot.takeOff()
         launched = true
@@ -246,7 +253,8 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
           }.count)
         let remaining = max(
           0, (telemetry.batteryPercent ?? 0) - 20 - (await explorer.returnSeconds) / 7.2)
-        let requests = talk.update(.explore, areas: areas, battery: remaining, now: now(), online: true)
+        let requests = talk.update(
+          .explore, areas: areas, battery: remaining, now: now(), online: true)
         if let request = requests.first, let scanID = UUID(uuidString: CommandLine.arguments[7]) {
           let body = MissionBody(scanID: scanID, request: request, mission: mission)
           try JSONEncoder().encode(body).write(to: file("advice.json"), options: .atomic)
@@ -264,9 +272,12 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
         }
         if let shown = offer, let data = try? Data(contentsOf: file("answer.json")),
           let receipt = try? JSONDecoder().decode(WebAnswer.self, from: data),
-          let answer = receipt.validated(for: q, leg: leg), answer.choice == .scan {
+          let answer = receipt.validated(for: q, leg: leg), answer.choice == .scan
+        {
           offer = nil
-          guard let approved = await pilot.confirmByPersonPress(shown, current: addition, using: controls)
+          guard
+            let approved = await pilot.confirmByPersonPress(
+              shown, current: addition, using: controls)
           else { throw DroneFailure.refused("Question press") }
           guard await pilot.decision?.landing == false, talk.press(answer, now: now()),
             let changed = talk.guide.explorationMission
@@ -284,14 +295,17 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
     }
     if FileManager.default.fileExists(atPath: file("hostile").path) {
       guard talk.guide.mission == mission else { throw DroneFailure.refused("Mission changed") }
-      try JSONEncoder().encode(talk.guide.mission).write(to: file("unchanged.json"), options: .atomic)
+      try JSONEncoder().encode(talk.guide.mission).write(
+        to: file("unchanged.json"), options: .atomic)
     }
     let sample = Sample(
       id: id, telemetry: telemetry, time: pose.time, state: pose.state,
       body: pose.body, camera: pose.camera,
       bound: pose.usableLock ? pose.positionBound(age: 0) : nil,
       wish: wish.phase, reason: String(describing: decision?.reason ?? .locked),
-      screen: await feed.screen(pose, wish.phase, decision), coverage: await explorer.progress().coverage, question: offer == nil ? nil : talk.guide.question,
+      screen: await feed.screen(pose, wish.phase, decision),
+      coverage: await explorer.progress().coverage,
+      question: offer == nil ? nil : talk.guide.question,
       depth: depth?.metres, width: depth?.width, height: depth?.height)
     if count % 8 == 0 {
       print(
