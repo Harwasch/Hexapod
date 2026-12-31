@@ -19,6 +19,8 @@ struct WidePass {
   var triedSince: Double?
   var legStart = Point.zero
   var lastHeadingError = Double.infinity
+  var centringUntil = 0.0
+  var correction = Point.zero
   var blockedSide: Flat?
   var closeHeight = 0.0
   var nextShortcut = 0.0
@@ -286,7 +288,36 @@ struct WidePass {
     // Count only actual attempts to progress. A slow turn or an
     // initial cautious lift says nothing about the next swath.
     let pinched = now - max(advanced, triedSince ?? now) > 1.2 && speed < 0.38
-    if !returning && pinched && (legStart - p).length > 4 && lanes.count == 1 {
+    if !returning && lanes.count == 1 && range > 4 && pose.source == .camera {
+      // A narrow side or overhead beam may limit speed long before it
+      // obstructs the lane. Centre within the measured cross-section,
+      // and prove the diagonal with the same brake test as straight travel.
+      if now >= centringUntil {
+        correction = .zero
+        if speed < 0.85 {
+          let outward = Point(-direction.z, 0, direction.x)
+          let side = outward / max(0.01, outward.length)
+          func space(_ v: Point) -> Double {
+            map.freeTravel(from: p, along: v, halfExtents: nominal + lowRadius, limit: 1.6)
+          }
+          let lateral = space(side) - space(-side)
+          let vertical = space(Point(0, 1, 0)) - space(Point(0, -1, 0))
+          if abs(lateral) > 0.65 { correction += side * (lateral > 0 ? 0.25 : -0.25) }
+          if vertical < -0.65 { correction.y -= 0.18 }
+        }
+        centringUntil = now + 1.5
+      }
+      if correction != .zero {
+        let adjusted = direction + correction
+        let unit = adjusted / adjusted.length
+        let curved = limit(unit)
+        if curved > 0 && curved >= speed * 0.8 {
+          speed = curved
+          direction = unit
+        }
+      }
+    }
+    if !returning && pinched && speed == 0 && (legStart - p).length > 4 && lanes.count == 1 {
       lanes = []
       advanced = now
       closest = .infinity
