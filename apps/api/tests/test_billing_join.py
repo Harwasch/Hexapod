@@ -129,11 +129,18 @@ def test_unpaid_end(paid: TestClient, stripe: Stripe, db: Session) -> None:
         data = response.json()
         sub = data["data"][0]
         sub["cancellation_details"] = {"reason": reason}
-        sub["latest_invoice"].update(status=status, amount_remaining=100)
+        sub["latest_invoice"].update(status=status, amount_remaining=remaining)
         return httpx.Response(200, json=data)
 
     state(paid).billing_client.transport = httpx.MockTransport(respond)
-    for status in ["open", "paid", "void", "uncollectible", "open"]:
+    for status, remaining in [
+        ("open", 100),
+        ("paid", 0),
+        ("open", 0),
+        ("void", 0),
+        ("uncollectible", 100),
+        ("open", 100),
+    ]:
         assert stripe.send(paid, stripe.event()) == 204
         result = paid.get(PATH, headers=h).json()
         assert result["status"] == ("Read only" if status == "open" else "Cancelled")
@@ -165,3 +172,17 @@ def test_blank_billing(monkeypatch: pytest.MonkeyPatch) -> None:
         and not s.billing_plans
         and not s.billing_return_url
     )
+
+
+def test_no_test_renewal_after_live_restore(db: Session) -> None:
+    org = Account(
+        billing_state={
+            "live": {"customer": "cus_current"},
+            "test": {"customer": "cus_previous"},
+            "renewal": {"mode": "test", "managed": "sub_old", "pending": True},
+        }
+    )
+    db.add(org)
+    db.flush()
+    billing.queue_renewal(db, org, settings=options())
+    assert "renewal" not in org.billing_state

@@ -287,7 +287,7 @@ class StripeClient:
                         continue
                     if invoice.get("customer", customer) != customer:
                         raise ProviderError
-                    if invoice.get("status") == "open" and invoice.get("amount_remaining", 1) > 0:
+                    if invoice.get("status") == "open":
                         result.update(status="Read only", plan="default")
                         break
             return result

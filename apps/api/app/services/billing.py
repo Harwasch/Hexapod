@@ -322,6 +322,9 @@ def queue_renewal(db: Session, org: Account, *, settings: Settings | None = None
     mode = previous.get("mode", s.billing)
     if org.billing_state.get("live", {}).get("customer") and mode != "live":
         previous = {}
+        if not stop:
+            org.billing_state = {k: v for k, v in org.billing_state.items() if k != "renewal"}
+            return
         mode = "live"
     account = org.billing_state.get(mode, {})
     if not account.get("customer") or (not stop and not previous):
