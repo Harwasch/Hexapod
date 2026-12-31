@@ -13,12 +13,28 @@ from typing import Any, BinaryIO
 from uuid import uuid4
 
 import boto3
+from botocore.exceptions import ClientError
 
 from app.services.db_backup import PART_BYTES, direct_url, dump_command
 
 
-def write(writer: Any, bucket: str, key: str, body: BinaryIO, source: str, expected: int) -> None:
+def write(
+    writer: Any,
+    bucket: str,
+    key: str,
+    body: BinaryIO,
+    source: str,
+    expected: int,
+    *,
+    recording: bool = False,
+) -> None:
     dest = dict(Bucket=bucket, Key=key)
+    if recording and expected == 0:
+        if body.read(1):
+            raise ValueError("Inconsistent recording size")
+        writer.put_object(**dest, Body=b"", IfNoneMatch="*")
+        manifest(writer, bucket, key, source, 0, hashlib.sha256().hexdigest())
+        return
     upload = writer.create_multipart_upload(**dest)["UploadId"]
     parts: list[dict[str, Any]] = []
     digest = hashlib.sha256()
@@ -38,11 +54,15 @@ def write(writer: Any, bucket: str, key: str, body: BinaryIO, source: str, expec
     except BaseException:
         writer.abort_multipart_upload(**dest, UploadId=upload)
         raise
+    manifest(writer, bucket, key, source, size, digest.hexdigest())
+
+
+def manifest(writer: Any, bucket: str, key: str, source: str, size: int, checksum: str) -> None:
     writer.put_object(
         Bucket=bucket,
         Key=key + ".json",
         IfNoneMatch="*",
-        Body=json.dumps(dict(source=source, size=size, sha256=digest.hexdigest())).encode(),
+        Body=json.dumps(dict(source=source, size=size, sha256=checksum)).encode(),
     )
 
 
@@ -59,11 +79,26 @@ def recordings(reader: Any, source: str, writer: Any, bucket: str, prefix: str) 
                 ):
                     continue
                 name = prefix + hashlib.sha256(key.encode()).hexdigest()
-                with closing(
-                    reader.get_object(Bucket=source, Key=key, IfMatch=obj["ETag"])["Body"]
-                ) as body:
-                    write(writer, bucket, name, body, key, obj["Size"])
-                count += 1
+                for attempt in range(3):
+                    try:
+                        if attempt:
+                            obj = reader.head_object(Bucket=source, Key=key)
+                        result = reader.get_object(Bucket=source, Key=key, IfMatch=obj["ETag"])
+                    except ClientError as error:
+                        code = error.response["Error"]["Code"]
+                        if code in {"NoSuchKey", "404"}:
+                            writer.put_object(
+                                Bucket=bucket, Key=name + ".vanished", Body=b"1", IfNoneMatch="*"
+                            )
+                            break
+                        if code in {"PreconditionFailed", "412"} and attempt < 2:
+                            continue
+                        raise
+                    with closing(result["Body"]) as body:
+                        expected = obj["ContentLength"] if attempt else obj["Size"]
+                        write(writer, bucket, name, body, key, expected, recording=True)
+                    count += 1
+                    break
     return count
 
 
