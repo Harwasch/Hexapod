@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { DrawView } from "./DrawView";
+import { DrawPoll } from "./poll";
 import { Wipe } from "./Picture";
 import type { Job, Request, Status } from "./api";
 import { sceneBase } from "../api";
@@ -110,10 +111,10 @@ async function click(name: string) {
   await advance();
 }
 const wake = vi.fn();
-async function mount(list: Job[] = [], info = status) {
+async function mount(list: Job[] = [], info = status, poll?: DrawPoll) {
   fetcher.mockResolvedValueOnce(Response.json(info));
   if (info.enabled) fetcher.mockResolvedValueOnce(Response.json(list));
-  render(<DrawView place={place} view={view} wake={wake} />);
+  render(<DrawView place={place} view={view} wake={wake} poll={poll} />);
   await advance();
 }
 
@@ -593,4 +594,63 @@ test("a lost Auto response cannot spend a second time", async () => {
   expect(submissions()).toHaveLength(1);
   expect(button("Auto")).toHaveAttribute("aria-pressed", "false");
   expect(screen.getByText("Auto off · Offline")).toBeVisible();
+});
+
+test.each(["Auto", "Draw this view"])(
+  "%s reads one current job per settlement burst and falls back after four seconds",
+  async (action) => {
+    const poll = new DrawPoll();
+    poll.setOnline(true);
+    await mount([], priced, poll);
+    const queued = { ...active, status: "queued", stage: "queued" };
+    fetcher.mockImplementation(() => Promise.resolve(Response.json(queued)));
+    const reads = () => fetcher.mock.calls.filter(([url]) => url === base + "/jobs/" + id);
+    poll.settled();
+    await advance();
+    expect(reads()).toHaveLength(0);
+    await click(action);
+    if (action === "Auto") await advance(500);
+    await advance(3999);
+    expect(reads()).toHaveLength(0);
+    await advance(1); // Lost notice.
+    expect(reads()).toHaveLength(1);
+    for (let i = 0; i < 20; i++) poll.settled();
+    await advance();
+    expect(reads()).toHaveLength(2);
+    expect(reads()[1]![1].headers).toEqual(
+      expect.objectContaining({ Authorization: "Bearer " + token }),
+    );
+    await advance(999);
+    poll.settled();
+    await advance();
+    expect(reads()).toHaveLength(2);
+    await advance(1);
+    poll.settled();
+    await advance();
+    expect(reads()).toHaveLength(3);
+    expect(submissions()).toHaveLength(1);
+    poll.setOnline(false);
+    await advance(1499);
+    expect(reads()).toHaveLength(3);
+    await advance(1);
+    expect(reads()).toHaveLength(4);
+  },
+);
+
+test("a settlement can finish Auto once and leaves no idle reads", async () => {
+  const poll = new DrawPoll();
+  poll.setOnline(true);
+  await mount([], priced, poll);
+  fetcher.mockResolvedValueOnce(Response.json({ ...active, automatic: true }));
+  await click("Auto");
+  await advance(500);
+  complete();
+  poll.settled();
+  await advance();
+  expect(screen.getByAltText("Atlas")).toBeVisible();
+  const count = fetcher.mock.calls.length;
+  await advance(5000);
+  poll.settled();
+  await advance(5000);
+  expect(fetcher).toHaveBeenCalledTimes(count);
 });

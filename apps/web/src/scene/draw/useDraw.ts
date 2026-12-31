@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
+import type { DrawPoll } from "./poll";
 import { SceneError } from "../api";
-import { DailyLimit, draws, JOB_POLL_MS, type Job, type Request, type Status } from "./api";
+import { DailyLimit, draws, type Job, type Request, type Status } from "./api";
 
 type Task =
   | { type: "load"; model?: Job["model"] }
@@ -13,7 +14,7 @@ const unavailable = (reason: unknown) =>
 
 const running = (job: Job) => job.status !== "done" && job.status !== "failed";
 
-export function useDraw(place: string, wake?: () => void) {
+export function useDraw(place: string, wake?: () => void, poll?: DrawPoll) {
   const [status, setStatus] = useState<Status>();
   const [model, setModel] = useState<Job["model"]>("atlas");
   const [sensor, setSensor] = useState("");
@@ -27,8 +28,7 @@ export function useDraw(place: string, wake?: () => void) {
     if (!task || error) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const api = draws(place, signal, wake);
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const api = draws(place, signal, wake, poll);
     async function run(action: Task) {
       if (action.type === "load") {
         const info = await api.status().catch(() => undefined);
@@ -65,7 +65,7 @@ export function useDraw(place: string, wake?: () => void) {
         return;
       }
       const job =
-        action.type === "start" ? await api.start(action.body) : await api.get(action.job.id);
+        action.type === "start" ? await api.start(action.body) : await api.poll(action.job.id);
       if (signal.aborted) return;
       if (running(job)) {
         setTask({ type: "poll", job });
@@ -76,33 +76,27 @@ export function useDraw(place: string, wake?: () => void) {
       setJobs((rows) => [job, ...rows.filter((row) => row.id !== job.id)]);
       setTask(null);
     }
-    const execute = () =>
-      void run(task).catch((reason: unknown) => {
-        if (signal.aborted) return;
-        if (unavailable(reason)) {
-          setStatus(undefined);
-          return;
-        }
-        if (reason instanceof DailyLimit && task.type === "start") {
-          setStatus(
-            (current) =>
-              current && {
-                ...current,
-                remainingByModelUsd: { ...current.remainingByModelUsd, [task.body.model]: 0 },
-              },
-          );
-          setTask(null);
-          return;
-        }
-        setError(reason instanceof TypeError ? "Offline" : "Failed");
-      });
-    if (task.type === "poll") timer = setTimeout(execute, JOB_POLL_MS);
-    else execute();
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [place, task, error, wake]);
+    void run(task).catch((reason: unknown) => {
+      if (signal.aborted) return;
+      if (unavailable(reason)) {
+        setStatus(undefined);
+        return;
+      }
+      if (reason instanceof DailyLimit && task.type === "start") {
+        setStatus(
+          (current) =>
+            current && {
+              ...current,
+              remainingByModelUsd: { ...current.remainingByModelUsd, [task.body.model]: 0 },
+            },
+        );
+        setTask(null);
+        return;
+      }
+      setError(reason instanceof TypeError ? "Offline" : "Failed");
+    });
+    return () => controller.abort();
+  }, [place, task, error, wake, poll]);
 
   // Refresh the reservation and sensor list once after settlement, never on an idle interval.
   useEffect(() => {

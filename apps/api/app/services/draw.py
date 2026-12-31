@@ -198,6 +198,15 @@ def reserve(db: Session, settings: Settings, scene_id: UUID, value: s.DrawReques
     return row
 
 
+def overdue(row: DrawView, now: datetime) -> bool:
+    """Same cutoffs as EXPIRES for a job already loaded by a reader."""
+    return row.status in ACTIVE and (
+        now >= row.deadline
+        or (row.status == "queued" and now >= row.created_at + QUEUE_LIMIT)
+        or (row.status == "collecting" and now >= row.created_at + PREP_LIMIT)
+    )
+
+
 def expire(db: Session, now: datetime, scene_id: UUID | None = None) -> None:
     stmt = update(DrawView).where(DrawView.status.in_(ACTIVE), now >= EXPIRES)
     if scene_id is not None:

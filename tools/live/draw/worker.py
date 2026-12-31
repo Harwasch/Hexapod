@@ -206,6 +206,8 @@ class Job:
             await self.send("progress", stage="cleanup", unconfirmedAssets=engine.leftover)
 
     async def report(self, name: str | None, seconds: dict[str, float]) -> None:
+        if name and self.job.get("automatic"):
+            return  # Keep step timings local. Only the lease timer sends a heartbeat.
         # Serialize updates so the periodic heartbeat cannot overwrite a newer step.
         try:
             async with self.report_lock, asyncio.timeout(2):
@@ -407,9 +409,10 @@ class Job:
                 delay = min(10, delay * 2)
 
     async def watch(self) -> None:
+        automatic = self.job.get("automatic", False)
         while True:
-            await asyncio.sleep(5)
-            await self.report(self.steps.current, self.steps.seconds)
+            await asyncio.sleep(10 if automatic else 5)
+            await self.report(None if automatic else self.steps.current, self.steps.seconds)
 
     async def run(self) -> None:
         remaining = (millis(self.job["deadline"]) - ms()) / 1000
@@ -473,8 +476,14 @@ async def poll(client: Client, estimate: Estimate, simulate: bool) -> bool:
     if not warm:
         with contextlib.suppress(aiohttp.ClientError, TimeoutError):
             await client.refresh()
-    await Job(client, claim, estimate, simulate).run()
-    client.claim_ring = None
+    try:
+        await Job(client, claim, estimate, simulate).run()
+    finally:
+        client.claim_ring = None
+        # A lost hint falls back to the authenticated job poll.
+        with suppress(Exception):
+            async with asyncio.timeout(1):
+                await client.room.settled()
     if claim["job"].get("automatic"):
         client.warm()
     return True

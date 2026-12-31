@@ -879,3 +879,37 @@ def test_picture_cost_fallback_and_average() -> None:
     assert draw.picture_usd(db, settings, now, "worldverse") == 0.70
     db.scalar.return_value = 23_000
     assert draw.picture_usd(db, settings, now, "worldverse") == 0.023
+
+
+def test_job_read_only_expires_overdue_work(
+    ready: str, locked: TestClient, db: Session, engine: Engine
+) -> None:
+    from sqlalchemy import event
+
+    job = locked.post(ready, headers=OPERATOR, json=payload()).json()
+    url = ready + "/jobs/" + job["id"]
+    row = db.get(DrawView, UUID(job["id"]))
+    assert row
+    statements: list[str] = []
+
+    def record(conn: object, cursor: object, sql: str, *args: object) -> None:
+        statements.append(sql)
+
+    def read() -> tuple[dict[str, object], int]:
+        statements.clear()
+        result = locked.get(url, headers=OPERATOR)
+        assert result.status_code == 200
+        return result.json(), sum(sql.startswith("UPDATE draw_views") for sql in statements)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        current, writes = read()
+        assert current["status"] == "queued" and writes == 0
+        row.created_at = utcnow() - draw.QUEUE_LIMIT
+        db.commit()
+        overdue, writes = read()
+        assert overdue["errorCode"] == "unavailable" and writes == 1
+        settled, writes = read()
+        assert settled == overdue and writes == 0
+    finally:
+        event.remove(engine, "before_cursor_execute", record)

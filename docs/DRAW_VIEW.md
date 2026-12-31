@@ -17,7 +17,15 @@ makes at most one extra claim per second. The ordinary API claim decides
 what can run. A disconnected browser or missed notice leaves the
 four-second poll in place, warm or cold. No claims run during a job.
 Finish, failure and cancellation each trigger one immediate check for
-waiting work. The browser reads an active job every 1.5 seconds.
+waiting work.
+
+After settling a claimed job the worker sends `{}` on the reliable
+`draw-settled` topic to viewers. Only that exact payload from a worker
+can wake the browser. It reads the current job once with the owner's
+credentials, at most one extra read per second. There is no idle read.
+While Online the fallback interval is four seconds. Without the room
+it is 1.5 seconds. A missed notice or cancellation before claim is
+picked up by the next read.
 
 On a cold claim the server sets `instant` to claim time plus four seconds for video
 republish and the first key frame. It is null before claim. The worker requests
@@ -195,8 +203,9 @@ Atlas uses `DRAW_ATLAS_PICTURE_CENTS` (default 4). WorldVerse uses the mean
 of today’s completed draws or the request cap before the first. A null
 price omits the count. The server still needs a full reservation. Only
 the transition to drawing authorizes a call, on the reservation day and
-within the cap. A five-second heartbeat permits reclaim after 30 seconds
-of silence only before authorization. A new claim gets a new instant.
+within the cap. Manual jobs renew the lease every five seconds and
+automatic jobs every ten. Only before authorization can another worker
+reclaim after 30 seconds of silence. A new claim gets a new instant.
 Before authorization, the worker reports source sensors privately. Purging a
 scan removes related draws and both stored images. A lost finish response can
 be retried on the same lease until the deadline.
@@ -211,10 +220,13 @@ Preparation has a four-minute budget including depth startup. Reading has two mi
 photo assembly each get 90 seconds. From creation, queued jobs expire after
 120 seconds with `unavailable` and unprepared jobs after five minutes with
 `timeout`, both at zero cost. Drawing keeps the original deadline.
-The worker reports `step` and elapsed `stepSeconds` on step changes and
-heartbeats. Failed jobs retain `failedStage` alongside the usual failed
-status and stage. Old workers can omit diagnostics. A new worker retries
-a refused report against an older API with just the lease.
+Job reads check the loaded row first. Only an overdue active job triggers
+the expiry update, which checks the deadlines again in the database.
+Manual draws report `step` and elapsed `stepSeconds` on step changes and
+heartbeats. A refused report against an older API retries with just the
+lease. Auto keeps step timings in the worker log and sends only the lease
+on heartbeats. Failed jobs retain `failedStage` alongside the failed status
+and stage.
 
 ## Atlas privacy
 
@@ -316,27 +328,33 @@ The pre-Auto comparison comes from an earlier run on this host.
 | Auto      | Repeat | Poll     |    2.00 |         3.24 |   8.26 |      3 |           0 |
 | Auto      | Repeat | Notice   |    0.05 |         1.29 |   6.31 |      3 |           0 |
 
-Draw API traffic per minute, excluding opening the view, unrelated scene
-traffic, cancellations, retries and scores. For steady repeats the next
-request arrives two seconds after finish. The worker counts come from
-the simulated HTTP calls. The browser counts assume one visible new
-thumbnail and no scrolling.
+Draw traffic per minute. Estimates use the repeat times above and measured
+Postgres query counts per API call. The next request arrives two seconds
+after finish. Assume one visible new thumbnail and no scrolling. Exclude
+opening the view, unrelated scene traffic, cancellations, retries and scores.
 
-| State                    | Draws | Browser | Worker | Worker above idle |
-| ------------------------ | ----: | ------: | -----: | ----------------: |
-| Resting after settlement |     0 |       0 |     15 |                 0 |
-| Repeating, poll          |  5.85 |    58.5 |   99.4 |              84.4 |
-| Repeating, notice        |  7.22 |    65.0 |  122.7 |             107.7 |
+| State                  | Draws | Browser requests | Worker requests | Browser queries | Worker queries | Total queries |
+| ---------------------- | ----: | ---------------: | --------------: | --------------: | -------------: | ------------: |
+| Idle, Auto off         |     0 |                0 |              15 |               0 |             45 |            45 |
+| Idle, Auto on          |     0 |                0 |              15 |               0 |             45 |            45 |
+| Repeating without room |  5.85 |             58.5 |            40.9 |           263.2 |          187.1 |         450.3 |
+| Repeating with notices |  7.22 |             43.3 |            50.5 |           209.4 |          231.0 |         440.4 |
 
-One warm repeat with a notice costs nine browser requests (submit, five
-job reads, status, picture and thumbnail) and 17 worker requests (two
-claims including the empty check, ten heartbeats including step reports,
-sensors, snapshot, two progress writes and finish). Faster completion
-allows more draws per minute. The cold draw alone also fetched 400 scan
-thumbnails and seven previews. Boosts, notices and video checks add no
-HTTP requests. A future completion hint could replace most job reads with
-one authenticated fetch and a slow fallback. Keep job details out of the
-room and rate-limit hints. This path still uses HTTP for status.
+Idle Auto adds zero requests and zero queries. The worker already makes
+15 empty claims per minute at three queries each. Room notices, video
+checks and Watch boosts make no HTTP requests.
+
+One 6.31 s warm repeat with notices costs **13 requests and 61 queries**.
+The browser makes six requests and 29 queries. Submit takes eight queries,
+the four-second read and settlement read take four each, status takes five
+and the picture and thumbnail take four each. Without the room, six job
+reads cover the 8.26 s repeat.
+
+The worker makes seven requests and 32 queries. Claim takes four queries,
+sensors five, snapshot ten, two progress writes three each, finish four
+and the empty follow-up claim three. These repeats finish before the first
+heartbeat. Each heartbeat adds one request and three queries. The cold
+draw also fetched 400 scan thumbnails and seven previews.
 
 Add `--live 3` to exercise the gap rule, `--worldverse --live 3` to include
 offline WorldVerse packaging, or `--no-mesh` to use 1,400 TSDF chunks.

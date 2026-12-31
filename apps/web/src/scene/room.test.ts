@@ -524,3 +524,24 @@ test.each([undefined, true, false])(
     }
   },
 );
+
+test("only an empty worker settlement reaches the job poll", () => {
+  serve(scene);
+  const session = join(document.createElement("div"), snapshot, vi.fn(), vi.fn());
+  try {
+    const data = listeners.get("DataReceived")!;
+    const settled = vi.spyOn(session.drawPoll, "settled");
+    const send = (identity: string, payload: string, topic = "draw-settled") =>
+      data(new TextEncoder().encode(payload), { identity }, null, topic);
+    send("viewer:x", "{}");
+    send("sensor:x", "{}");
+    send("worker:x", '{"job":"other"}');
+    send("worker:x", "bad");
+    send("worker:x", "{}", "draw-ready");
+    expect(settled).not.toHaveBeenCalled();
+    send("worker:x", "{}");
+    expect(settled).toHaveBeenCalledOnce();
+  } finally {
+    session.dispose();
+  }
+});

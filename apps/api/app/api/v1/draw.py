@@ -164,9 +164,14 @@ def list_draws(scene_id: UUID, db: DbSession) -> list[s.DrawJob]:
 
 @router.get(one, dependencies=owner)
 def get_draw(scene_id: UUID, draw_id: UUID, db: DbSession) -> s.DrawJob:
-    draw.expire(db, utcnow(), scene_id)
-    db.commit()
-    return draw.job(find_shown(db, scene_id, draw_id))
+    row = find_shown(db, scene_id, draw_id)
+    now = utcnow()
+    if draw.overdue(row, now):
+        # Recheck in SQL in case a concurrent claim or finish won the race.
+        draw.expire(db, now, scene_id)
+        db.commit()
+        db.refresh(row)
+    return draw.job(row)
 
 
 @router.put(one + "/score", dependencies=owner)

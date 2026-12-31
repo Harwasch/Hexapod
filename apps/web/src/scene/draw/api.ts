@@ -1,4 +1,5 @@
 import type { components } from "@twin/contracts";
+import { DrawPoll } from "./poll";
 import { accountReady } from "../account";
 import { read, sceneBase, SceneError, sceneHeaders } from "../api";
 
@@ -37,15 +38,24 @@ async function save(
   return (await response.json()) as Job;
 }
 
-export const JOB_POLL_MS = 1500;
-
-export function draws(place: string, signal: AbortSignal, wake?: () => void) {
+export function draws(
+  place: string,
+  signal: AbortSignal,
+  wake?: () => void,
+  poll = new DrawPoll(),
+) {
   const base = sceneBase(place) + "/draw";
   const jobs = base + "/jobs";
+  const get = (id: string) => read<Job>(jobs + "/" + id, signal);
   return {
     status: () => read<Status>(base + "/status", signal),
     list: () => read<Job[]>(jobs, signal),
-    get: (id: string) => read<Job>(jobs + "/" + id, signal),
+    get,
+    poll: async (id: string) => {
+      await poll.wait(signal);
+      signal.throwIfAborted();
+      return get(id);
+    },
     start: async (request: Request) => {
       const job = await save(base, "POST", request, signal);
       if (!signal.aborted && job.status === "queued") wake?.();

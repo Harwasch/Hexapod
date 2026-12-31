@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useState } from "react";
-import { DailyLimit, draws, JOB_POLL_MS, pixels, type Job, type Status } from "./api";
+import { DailyLimit, draws, pixels, type Job, type Status } from "./api";
+import type { DrawPoll } from "./poll";
 import type { DrawCamera } from "./camera";
 import { changes } from "./change";
 import type { useDraw } from "./useDraw";
@@ -20,6 +21,7 @@ export function useAuto(
   view: DrawCamera,
   draw: ReturnType<typeof useDraw>,
   wake?: () => void,
+  poll?: DrawPoll,
 ) {
   const { model, select, setJobs, setStatus } = draw;
   const enabled = !!draw.status && !draw.sensor;
@@ -42,7 +44,7 @@ export function useAuto(
     if (!session || !enabled) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const api = draws(place, signal, wake);
+    const api = draws(place, signal, wake, poll);
     const video = changes(view.videos);
     const pictures: string[] = [];
     let revision = 0;
@@ -162,9 +164,7 @@ export function useAuto(
         current = job;
         if (signal.aborted || version !== revision) cancel();
         if (signal.aborted) return;
-        await new Promise<void>((resolve) => setTimeout(resolve, JOB_POLL_MS));
-        if (signal.aborted) return;
-        job = await api.get(job.id);
+        job = await api.poll(job.id);
       }
       current = undefined;
       if (signal.aborted) return;
@@ -218,7 +218,7 @@ export function useAuto(
       clearInterval(interval);
       for (const url of pictures) URL.revokeObjectURL(url);
     };
-  }, [enabled, session, model, view, place, select, setStatus, setJobs, wake]);
+  }, [enabled, session, model, view, place, select, setStatus, setJobs, wake, poll]);
 
   return {
     on: session && !reason,

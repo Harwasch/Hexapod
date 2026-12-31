@@ -144,6 +144,18 @@ class Room:
         finally:
             await stream.aclose()
 
+    async def settled(self) -> None:
+        room = self.connection
+        if room is None:
+            return
+        viewers = [
+            identity for identity in room.remote_participants if identity.startswith("viewer:")
+        ]
+        if viewers:
+            await room.local_participant.publish_data(
+                b"{}", topic="draw-settled", reliable=True, destination_identities=viewers
+            )
+
     async def boost(self) -> None:
         room = self.connection
         if room is None:

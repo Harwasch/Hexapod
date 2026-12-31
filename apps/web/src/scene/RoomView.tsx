@@ -166,6 +166,7 @@ export default function RoomView({
             place={model.scene.id}
             view={session.view.draw}
             wake={session.wakeDraw}
+            poll={session.drawPoll}
           />
         )}
         <ScanStatus

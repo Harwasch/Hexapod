@@ -233,10 +233,14 @@ async def main(args: argparse.Namespace) -> None:
     assert cold == warm
 
 
-def auto_totals(times: dict[str, float], requests: Counter[str], wait: float) -> dict:
+def auto_totals(
+    times: dict[str, float], requests: Counter[str], wait: float, *, online: bool
+) -> dict:
     # Apply both delivery assumptions to exactly the same measured work.
     finish = times["to_finish"] + wait
-    polls = math.ceil(finish / 1.5)
+    # Online, one read per full four seconds before finish plus the
+    # settlement read. With no room, only the 1.5 s HTTP poll is available.
+    polls = math.ceil(finish / (4 if online else 1.5))
     return {
         "requested_to_claimed": wait,
         "requested_to_bundle": round(times["to_bundle"] + wait, 3),
@@ -373,7 +377,8 @@ async def automatic(args: argparse.Namespace, rows: list, blobs: dict, small: di
                     await worker.poll(client, estimate, False)
                     waits["notice"] = 0.05
                 scenarios = {
-                    name: auto_totals(times, requests, delay) for name, delay in waits.items()
+                    name: auto_totals(times, requests, delay, online=name == "notice")
+                    for name, delay in waits.items()
                 }
                 if state == "repeat":
                     idle = 60 / worker.CLAIM_EVERY_S

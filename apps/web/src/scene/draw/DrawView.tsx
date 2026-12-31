@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { CameraOff, ThumbsDown, ThumbsUp } from "lucide-react";
 import { Spinner } from "../Status";
+import type { DrawPoll } from "./poll";
 import { names } from "./api";
 import type { DrawCamera } from "./camera";
 import { History, Picture } from "./Picture";
@@ -12,13 +13,15 @@ export function DrawView({
   place,
   view,
   wake,
+  poll,
 }: {
   place: string;
   view: DrawCamera;
   wake?: () => void;
+  poll?: DrawPoll;
 }) {
-  const draw = useDraw(place, wake);
-  const auto = useAuto(place, view, draw, wake);
+  const draw = useDraw(place, wake, poll);
+  const auto = useAuto(place, view, draw, wake, poll);
   const { status, camera, result, progress, problem, model, back } = draw;
   const [painted, setPainted] = useState<string>();
   const [attempt, setAttempt] = useState(0);

@@ -1356,10 +1356,86 @@ def test_automatic_bench_accounts_for_delivery_and_rounds_up_browser_reads():
 
     times = {"to_bundle": 1, "to_finish": 6}
     calls = Counter(claim=2, finish=1)
-    notice = auto_totals(times, calls, 0.05)
-    fallback = auto_totals(times, calls, 2)
+    notice = auto_totals(times, calls, 0.05, online=True)
+    fallback = auto_totals(times, calls, 2, online=False)
     assert notice["requested_to_bundle"] == 1.05
     assert fallback["requested_to_finish"] == 8
-    assert notice["browser_requests"]["job"] == 5
+    assert notice["browser_requests"]["job"] == 2
     assert fallback["browser_requests"]["job"] == 6
     assert notice["worker_requests"] == fallback["worker_requests"] == calls
+
+
+async def test_auto_steps_only_logged_and_watch_renews_plain_lease(monkeypatch, capsys):
+    task = job()
+    task.job["automatic"] = True
+
+    async def work():
+        async with worker.step("capture"):
+            raise ValueError
+
+    monkeypatch.setattr(task, "work", work)
+    await task.run()
+    assert json.loads(capsys.readouterr().out)["step"] == "capture"
+    assert "capture" in task.steps.seconds
+    task.client.heartbeat.assert_not_awaited()
+    assert [c.args[0] for c in task.client.post.await_args_list] == ["/jobs/job/fail"]
+
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    task.client.post.side_effect = aiohttp.ClientResponseError(MagicMock(), (), status=409)
+    with pytest.raises(aiohttp.ClientResponseError):
+        await task.watch()
+    sleep.assert_awaited_once_with(10)
+    task.client.post.assert_awaited_with("/jobs/job/heartbeat", {"lease": "lease"})
+    task.client.heartbeat.assert_not_awaited()
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+@pytest.mark.parametrize("outcome", ["finish", "fail", "cancelled"])
+async def test_settled_notice_after_job_only(monkeypatch, automatic, outcome):
+    room = Room()
+    room.connection = MagicMock()
+    room.connection.remote_participants = {
+        "viewer:a": Mock(),
+        "sensor:b": Mock(),
+        "viewer:c": Mock(),
+    }
+    publish = AsyncMock()
+    room.connection.local_participant.publish_data = publish
+    client = Mock(room=room, warm_until=0, refresh=AsyncMock())
+    client.post = AsyncMock(
+        side_effect=[
+            None,
+            {
+                "lease": "lease",
+                "job": {
+                    "automatic": automatic,
+                    "id": "job",
+                    "model": "atlas",
+                    "deadline": (datetime.now(UTC) + timedelta(seconds=30)).isoformat(),
+                },
+            },
+            {},
+        ]
+    )
+
+    async def work(self):
+        publish.assert_not_awaited()
+        if outcome == "cancelled":
+            raise asyncio.CancelledError
+        if outcome == "fail":
+            raise ValueError
+        await self.send("finish")
+
+    monkeypatch.setattr(worker.Job, "work", work)
+    assert not await worker.poll(client, AsyncMock(), False)
+    publish.assert_not_awaited()
+    if outcome == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await worker.poll(client, AsyncMock(), False)
+    else:
+        assert await worker.poll(client, AsyncMock(), False)
+    assert client.post.await_args.args[0].endswith("/finish" if outcome == "finish" else "/fail")
+    publish.assert_awaited_once_with(
+        b"{}", topic="draw-settled", reliable=True, destination_identities=["viewer:a", "viewer:c"]
+    )
