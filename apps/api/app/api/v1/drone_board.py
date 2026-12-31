@@ -7,7 +7,7 @@ from typing import Literal, Self
 from uuid import UUID
 
 from fastapi import APIRouter, Request, Response
-from pydantic import AwareDatetime, Field, model_validator
+from pydantic import AwareDatetime, Field, ValidationError, field_validator, model_validator
 from shapely.geometry import Polygon
 
 from app.api.deps import DbSession, RequireWriteToken, SettingsDep
@@ -16,7 +16,7 @@ from app.models import AskRun
 from app.models.base import utcnow
 from app.models.scene import SceneScan
 from app.schemas.base import CamelModel
-from app.schemas.drone_mission import Identifier, MissionOutline, Percent
+from app.schemas.drone_mission import Coordinate, Identifier, MissionOutline, Percent
 from app.schemas.scene import DroneObservation
 from app.services.errors import ConflictError, NotFoundError
 
@@ -41,7 +41,18 @@ class DroneMap(CamelModel):
     avoid: list[MissionOutline] = Field(max_length=64)
     done: list[Identifier] = Field(max_length=64)
     found: list[MissionOutline] = Field(max_length=64)
+    height_limit: Coordinate | None = None
     question: DroneQuestion | None = None
+
+    @field_validator("question", mode="before")
+    @classmethod
+    def optional_question(cls, raw: object) -> DroneQuestion | None:
+        if raw is None:
+            return None
+        try:
+            return DroneQuestion.model_validate(raw)
+        except ValidationError:
+            return None
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
@@ -54,44 +65,41 @@ class DroneMap(CamelModel):
             a.id for a in self.scan + self.avoid + self.may_fly
         ):
             raise ValueError("Area already assigned")
-        if self.question:
-            target = next(
-                (a for a in self.found if self.question and a.id == self.question.target), None
-            )
-            if (
-                not target
-                or target.source != "found"
-                or target.floor is None
-                or target.ceiling is None
-            ):
-                raise ValueError("Unknown discovery")
-            shape = Polygon(target.outline)
-            # Only a coarse consistency check. The phone checks the full
-            # airframe, current evidence and altitude before consuming a yes.
-            if any(
-                shape.distance(Polygon(a.outline)) <= target.error + a.error for a in self.avoid
-            ):
-                raise ValueError("Excluded discovery")
-
-            floor, ceiling = target.floor, target.ceiling
-            error = target.error
-
-            def fits(allowed: MissionOutline) -> bool:
-                boundary = Polygon(allowed.outline)
-                gap = allowed.error + error
-                if (
-                    allowed.floor is not None
-                    and allowed.ceiling is not None
-                    and (floor <= allowed.floor + gap or ceiling >= allowed.ceiling - gap)
-                ):
-                    return False
-                return bool(boundary.contains(shape) and shape.distance(boundary.boundary) > gap)
-
-            # The property edge may be supplied independently of the flight envelope.
-            parcels = [a for a in self.scan + self.may_fly if a.source == "parcel"]
-            if not any(map(fits, self.may_fly)) or (parcels and not any(map(fits, parcels))):
-                raise ValueError("Outside flight boundary")
+        if self.question and not self.can_ask(self.question.target):
+            self.question = None
         return self
+
+    def can_ask(self, target: str) -> bool:
+        # Connectivity is enough for a question. The phone alone can approve
+        # flight and publish new permissions after checking the full airframe.
+        area = next((a for a in self.found if a.id == target), None)
+        if not area or area.source != "found" or area.floor is None or area.ceiling is None:
+            return False
+        floor, ceiling = area.floor, area.ceiling
+        error = area.error
+        if self.height_limit is not None and ceiling + error > self.height_limit:
+            return False
+        shape = Polygon(area.outline)
+        if any(shape.distance(Polygon(a.outline)) <= error + a.error for a in self.avoid):
+            return False
+
+        def fits(a: MissionOutline, *, parcel: bool) -> bool:
+            gap = a.error + error
+            if (
+                a.floor is not None
+                and a.ceiling is not None
+                and (floor <= a.floor + gap or ceiling >= a.ceiling - gap)
+            ):
+                return False
+            boundary = Polygon(a.outline)
+            if parcel:
+                return bool(boundary.contains(shape) and shape.distance(boundary.boundary) > gap)
+            return bool(boundary.intersects(shape))
+
+        parcels = [a for a in self.scan + self.may_fly if a.source == "parcel"]
+        return any(fits(a, parcel=False) for a in self.may_fly) and (
+            not parcels or any(fits(a, parcel=True) for a in parcels)
+        )
 
 
 class DroneAnswer(CamelModel):
@@ -216,23 +224,25 @@ def publish(
         raise ConflictError("Out of order")
     q = value.question
     old = prior.question if prior else None
-    if q and old and old.id == q.id:
+    if q and not board.now < q.expires_at <= board.now + timedelta(seconds=30):
+        value.question = None
+    elif q and old and old.id == q.id:
         if not prior or q != old or proposal(value) != proposal(prior):
-            raise ConflictError("Question changed")
+            value.question = None
     elif q:
         if (
             board.muted
             or q.id in board.used
             or len(board.used) >= 256
             or (board.asked and board.now - board.asked < timedelta(minutes=1))
-            or not board.now < q.expires_at <= board.now + timedelta(seconds=30)
         ):
-            raise ConflictError("Question unavailable")
-        board.used.append(q.id)
-        board.asked = board.now
-        board.answer = None
-        board.picture_version = version
-    elif not q:
+            value.question = None
+        else:
+            board.used.append(q.id)
+            board.asked = board.now
+            board.answer = None
+            board.picture_version = version
+    if not value.question:
         board.picture_version = None
     board.areas = value
     save(db, record, board)

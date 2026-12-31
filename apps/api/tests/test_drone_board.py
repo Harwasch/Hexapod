@@ -35,7 +35,7 @@ YES = dict(leg=0, questionId="question-1", shown=FOUND, choice="scan")
 
 
 @pytest.fixture
-def board(
+def unpublished(
     client: TestClient, live: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> tuple[str, dict[str, Any]]:
     path, sid = live
@@ -54,7 +54,7 @@ def board(
     info = dict(
         leg=0,
         sequence=1,
-        scan=[area | dict(id="shed", outline=[[-1, 0], [0, 1], [-1, 1]])],
+        scan=[area | dict(id="shed", source="spin", outline=[[-1, 0], [0, 1], [-1, 1]])],
         mayFly=[area],
         avoid=[],
         done=[],
@@ -66,9 +66,57 @@ def board(
             expiresAt=(now + timedelta(seconds=30)).isoformat(),
         ),
     )
+    return url, info
+
+
+@pytest.fixture
+def board(
+    client: TestClient, unpublished: tuple[str, dict[str, Any]]
+) -> tuple[str, dict[str, Any]]:
+    url, info = unpublished
     result = client.put(url, json=info)
     assert result.is_success, result.text
     return url, info
+
+
+@pytest.mark.parametrize("edge,asked", [(1.5, True), (1, True), (0.99, False)])
+def test_only_ask_about_connected_ground(
+    client: TestClient, unpublished: tuple[str, dict[str, Any]], edge: float, asked: bool
+) -> None:
+    url, info = unpublished
+    allowed = info["mayFly"][0] | dict(
+        source="spin", outline=[[-3, -3], [edge, -3], [edge, 3], [-3, 3]]
+    )
+    result = client.put(url, json=info | dict(mayFly=[allowed]))
+    assert result.is_success, result.text
+    areas = client.get(url).json()["areas"]
+    assert bool(areas["question"]) == asked
+    assert areas["mayFly"] == [allowed]
+    assert areas["found"] == [FOUND]
+
+
+def test_invalid_question_does_not_lose_map(
+    client: TestClient, unpublished: tuple[str, dict[str, Any]]
+) -> None:
+    url, info = unpublished
+    outside = info["scan"][0] | dict(source="parcel")
+    edits: list[dict[str, Any]] = [
+        dict(avoid=[FOUND | dict(id="wire")]),
+        dict(found=[]),
+        dict(found=[FOUND | dict(ceiling=8)]),
+        dict(heightLimit=2.99),
+        dict(found=[FOUND | dict(ceiling=None, floor=None)]),
+        dict(found=[FOUND | dict(outline=[[1, 0], [4, 0], [3, 1]])]),
+        dict(scan=[outside], mayFly=[info["mayFly"][0] | dict(source="spin")]),
+        dict(question={"id": "broken"}),
+    ]
+    for change in edits:
+        value = drone_board.DroneMap.model_validate(info | change)
+        assert value.question is None
+    expired = info["question"] | dict(expiresAt="2020-01-01T00:00:00Z")
+    result = client.put(url, json=info | dict(question=expired))
+    assert result.is_success and result.json()["areas"]["question"] is None
+    assert client.get(url).json()["areas"]["scan"] == info["scan"]
 
 
 def test_atomic_first_answer(
@@ -131,22 +179,8 @@ def test_exact_outline_only(client: TestClient, board: tuple[str, dict[str, Any]
     )
     assert client.put(url, content=b" " * 1_000_001).status_code == 413
     assert client.put(url, json=info | dict(sequence=0)).status_code == 409
-    edits = [
-        dict(avoid=[FOUND | dict(id="wire")]),
-        dict(done=["barn"]),
-        dict(found=[FOUND, FOUND]),
-        dict(found=[]),
-        dict(found=[FOUND | dict(ceiling=8)]),
-        dict(found=[FOUND | dict(ceiling=None, floor=None)]),
-        dict(found=[FOUND | dict(outline=[[1, 0], [4, 0], [3, 1]])]),
-    ]
-    for change in edits:
+    for change in [dict(done=["barn"]), dict(found=[FOUND, FOUND])]:
         assert client.put(url, json=info | change).status_code == 422
-    # A wider flight envelope cannot waive the parcel supplied in scan.
-    candidates = info["mayFly"]
-    outside = info["scan"][0] | dict(source="parcel")
-    value = info | dict(scan=[outside], mayFly=[candidates[0] | dict(source="spin")])
-    assert client.put(url, json=value).status_code == 422
     assert client.get(url).json()["answer"] is None
     assert client.post(url + "/answer", json=YES).json()["won"]
     assert len(client.get(url).json()["areas"]["scan"]) == 1
@@ -168,11 +202,9 @@ def test_time_and_battery(
         path + "/versions",
         json=frame(sid, sequence=2, deviceMs=6000, capturedMs=int(now.timestamp() * 1000)),
     ).is_success
-    assert (
-        client.put(url, json=info | dict(sequence=2, found=[FOUND | dict(error=0.001)])).status_code
-        == 409
-    )
-    assert client.get(url).json()["areas"]["found"][0]["error"] == 0.15
+    changed = client.put(url, json=info | dict(sequence=2, found=[FOUND | dict(error=0.001)]))
+    assert changed.is_success and changed.json()["areas"]["question"] is None
+    assert client.get(url).json()["areas"]["found"][0]["error"] == 0.001
     now += timedelta(seconds=3)
     assert client.post(url + "/answer", json=YES).status_code == 409
     now += timedelta(seconds=26)
@@ -186,7 +218,10 @@ def test_time_and_battery(
     post(3, 0)
     assert client.post(url + "/answer", json=YES).status_code == 409
     new = info["question"] | dict(id="second", expiresAt=(now + timedelta(seconds=30)).isoformat())
-    assert client.put(url, json=info | dict(sequence=3, question=new)).status_code == 409
+    assert (
+        client.put(url, json=info | dict(sequence=3, question=new)).json()["areas"]["question"]
+        is None
+    )
     now += timedelta(seconds=31)
     post(4, 0)
     new.update(expiresAt=(now + timedelta(seconds=30)).isoformat())
@@ -197,7 +232,10 @@ def test_time_and_battery(
     now += timedelta(seconds=62)
     post(5, 0)
     new.update(id="third", expiresAt=(now + timedelta(seconds=30)).isoformat())
-    assert client.put(url, json=info | dict(sequence=5, question=new)).status_code == 409
+    assert (
+        client.put(url, json=info | dict(sequence=5, question=new)).json()["areas"]["question"]
+        is None
+    )
     now += timedelta(seconds=2)
     post(6, 1)
     assert client.post(url + "/answer", json=muted).status_code == 409
