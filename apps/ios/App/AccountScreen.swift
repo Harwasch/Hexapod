@@ -127,6 +127,7 @@ import SwiftUI
       }
       if account.hasGuestRecordings {
         row("On this phone") { account.showGuestRecordings(automatic: false) }
+          .accessibilityIdentifier("account.guestList")
       }
       link(.organization, value: team.name)
       if account.auth?.hosted == true { link(.security) }

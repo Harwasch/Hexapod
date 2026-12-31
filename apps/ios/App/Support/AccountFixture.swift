@@ -49,9 +49,19 @@
       session.privacy = PhonePrivacy(recording: true, provider: .init(name: "Example", enabled: false),
         openai: nil, drawProvider: nil, deletion: nil, export: nil)
       if !args.contains("-uiTestEmail") { try? keeper.set(session) }
-      return PhoneAccount(keeper: keeper, configuration: .init(baseURL: base, webBaseURL: base),
+      let account = PhoneAccount(keeper: keeper, configuration: .init(baseURL: base, webBaseURL: base),
         auth: NeonAuth(base: base, origin: base.absoluteString, transport: server, hosted: true),
         transport: server, discover: session.pending?.blocked == true)
+      if args.contains("-uiTestGuestRecordings") {
+        let root = LaunchMode.current.homes.support.appendingPathComponent("Accounts/Guest/Captures")
+        let scan = root.appendingPathComponent(UUID().uuidString)
+        do {
+          try FileManager.default.createDirectory(at: scan, withIntermediateDirectories: true)
+          try Data().write(to: scan.appendingPathComponent("frames.jsonl"))
+          account.showGuestRecordings(automatic: true)
+        } catch { assertionFailure("Guest fixture unavailable") }
+      }
+      return account
     }
   }
 #endif

@@ -824,7 +824,8 @@ extension PhoneAccount {
 
 extension PhoneAccount {
   func showGuestRecordings(automatic: Bool) {
-    guard keeper === AccountKeeper.shared, profile != nil, pending?.blocked != true, !recording(),
+    guard keeper === AccountKeeper.shared || LaunchMode.current.isUITest,
+      profile != nil, pending?.blocked != true, !recording(),
       let list = try? LaunchMode.current.homes.guestList(), !list.ids.isEmpty else { return }
     hasGuestRecordings = true
     if !automatic || list.ask { guestOffer = list }

@@ -902,3 +902,23 @@ extension HexUITests {
     visible("account.email")
   }
 }
+
+extension HexUITests {
+  func testRetainThenAddGuestRecordings() {
+    launch("yard-small", boards: ["-uiTestAccount", "-uiTestGuestRecordings"])
+    visible("guest.add")
+    tap("guest.keep", shot: "Keep on this phone")
+    visible("places.new")
+    tap("home.settings", shot: "Settings")
+    tap("settings.account", shot: "Signed in")
+    tap("account.manage", shot: "Account")
+    tap("account.guestList", shot: "On this phone")
+    tap("guest.add", shot: "Add to this account")
+    visible("places.new")
+    tap("home.settings", shot: "Settings")
+    tap("settings.account", shot: "Signed in")
+    tap("account.manage", shot: "Account")
+    visible("account.Privacy")
+    XCTAssertFalse(app.buttons["account.guestList"].exists)
+  }
+}
