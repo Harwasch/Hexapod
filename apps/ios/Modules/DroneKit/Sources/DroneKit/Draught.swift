@@ -71,7 +71,12 @@ struct PushMonitor: Sendable {
       // Conservative trigger. Commanded acceleration can also trip it.
       let change = horizontal - old.v
       let acceleration = sqrt((change * change).sum()) / dt
-      return (sample, sustained || acceleration > Draught.nominal * Draught.airSpeed)
+      // From a = k(U - v), the initial velocity plus the mean change
+      // rate / k is already enough to flag some partially damped jets.
+      // This finite difference is a veto, never a certificate of calm.
+      let inferred = old.v + change / (dt * Draught.nominal)
+      let excess = sustained || acceleration > Draught.nominal * Draught.airSpeed
+      return (sample, excess || hypot(inferred.x, inferred.z) > Draught.airSpeed)
     }
     let v = next(camera, visual, poseTime)
     let c = next(controller, fc, motionTime)
