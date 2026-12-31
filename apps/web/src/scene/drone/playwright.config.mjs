@@ -20,6 +20,6 @@ export default defineConfig({
     viewport: { width: 1280, height: 800 },
     deviceScaleFactor: 2,
     trace: "off",
-    video: process.env.DRONE_SHOTS ? { mode: "on", size: { width: 1280, height: 800 } } : "off",
+    video: "off",
   },
 });
