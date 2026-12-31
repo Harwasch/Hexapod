@@ -117,6 +117,7 @@ def prepare(work):
     dst.mkdir(parents=True)
     shutil.copy(HERE / "benchmark/Package.swift", work)
     shutil.copy(HERE / "benchmark/Entry.swift", dst)
+    shutil.copy(HERE / "benchmark/GroundStudy.swift", dst)
     for name in HARNESS:
         shutil.copy(HERE / f"Sources/Sortie/{name}.swift", dst)
     shutil.copytree(HERE / "Sources/COptics", root / "COptics")

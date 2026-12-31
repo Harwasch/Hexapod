@@ -1,0 +1,80 @@
+"""Score a paired run from the comparison binary's ground mode."""
+
+import csv
+import sys
+from collections import Counter
+from pathlib import Path
+from statistics import median
+
+HAZARDS = "hand animal toy50 wire5 wire2 glass paper rug".split()
+CONTROLS = "clean clean shade rotors dim blur lamp sun glare".split()
+FLOORS = "wood carpet tiles plain grass soil".split()
+HEIGHTS = ("2.0", "1.0", "0.5", "0.3")
+
+
+def load(path, split):
+    with path.open() as stream:
+        rows = list(csv.DictReader(stream))
+    expected = Counter(
+        (floor, height, kind, hazard)
+        for floor in FLOORS
+        for height in HEIGHTS
+        for hazard, kinds in [("1", HAZARDS), ("0", CONTROLS)]
+        for kind in kinds
+        for _ in range(6)
+    )
+    found = Counter(
+        (r["floor"], r["height"], r["object"], r["hazard"]) for r in rows
+    )
+    if found != expected or any(r["split"] != split for r in rows):
+        raise ValueError(f"Incomplete or mislabeled {split} cohort")
+    for r in rows:
+        if r["clear"] not in ("0", "1") or r["matched"] not in ("0", "1"):
+            raise ValueError("Missing verdict")
+        if r["clear"] > r["matched"]:
+            raise ValueError("A rejected registration issued a view")
+    return rows
+
+
+def errors(rows, verdict):
+    bad = [r for r in rows if r["hazard"] == "1"]
+    good = [r for r in rows if r["hazard"] == "0"]
+
+    def rate(group, value):
+        if not group:
+            return "—"
+        count = sum(r[verdict] == value for r in group)
+        return f"{count}/{len(group)}"
+
+    return f"{rate(bad, '1')} | {rate(good, '0')}"
+
+
+def report(rows):
+    print(f"## {rows[0]['split'].capitalize()}\n")
+    print("| Group | False clear | False refusal | Matcher misses | Matcher refusals |")
+    print("| --- | ---: | ---: | ---: | ---: |")
+    for key in (None, "object", "floor", "height"):
+        for value in sorted({r[key] for r in rows}) if key else ["All"]:
+            group = [r for r in rows if not key or r[key] == value]
+            name = f"{value} m" if key == "height" else value
+            print(f"| {name} | {errors(group, 'clear')} | {errors(group, 'matched')} |")
+    times = sorted(int(r["us"]) for r in rows)
+    print(
+        f"\nSingle-core comparison in µs, median {median(times):g}, "
+        f"p95 {times[int(len(times) * 0.95)]}, p99 {times[int(len(times) * 0.99)]}, "
+        f"max {times[-1]}. {sum(t >= 5000 for t in times)} reached 5 ms.\n"
+    )
+
+
+def main(directory):
+    tune = load(directory / "tune.csv", "tune")
+    unseen = load(directory / "unseen.csv", "unseen")
+    if {r["seed"] for r in tune} & {r["seed"] for r in unseen}:
+        raise ValueError("Tuning seed reused in evaluation")
+    report(tune)
+    report(unseen)
+    return any(r["hazard"] == r["clear"] == "1" for r in tune + unseen)
+
+
+if __name__ == "__main__":
+    sys.exit(main(Path(sys.argv[1])))
