@@ -333,6 +333,51 @@ test("the server's fused surface takes over from the phone's own batches", async
   }
 });
 
+test("a scanning phone is drawn on the path the server corrected", async () => {
+  const { encode } = await import("@twin/live");
+  const phone = { id: "p1", name: "iPhone", kind: "phone", simulated: false, calibration: null };
+  serve(scene, [phone]);
+  const names: number[] = [];
+  const session = join(
+    document.createElement("div"),
+    snapshot,
+    (_name, sensors) => names.push(sensors.length),
+    vi.fn(),
+  );
+  await vi.waitFor(() => expect(names.at(-1)).toBe(1));
+  try {
+    packets.mockClear();
+    receive.mockClear();
+    const person = { identity: "sensor:p1", sid: "fresh" };
+    remoteParticipants.set(person.identity, person);
+    const data = listeners.get("DataReceived")!;
+    const mark = {
+      sensor: "p1",
+      told: [1, 0, 0],
+      centre: [1, 0, 0],
+      swing: [0, 0, 0, 1],
+      factor: 1.5,
+    };
+    const said = new TextEncoder().encode(JSON.stringify(mark));
+    const x = () => {
+      data(encode({ kind: "pose", ms: 1, values: [3, 0, 0, 0, 0, 0, 1] }), person, null, "pose");
+      return (packets.mock.lastCall as [string, { values: number[] }])[1].values[0];
+    };
+    expect(x()).toBe(3);
+    data(said, person, null, "path.v1"); // Only a worker may say so.
+    expect(x()).toBe(3);
+    data(said, { identity: "worker:buildup" }, null, "path.v1");
+    expect(x()).toBe(4);
+    data(new Uint8Array(3), person, null, "still");
+    expect(receive.mock.lastCall?.[4]).toEqual(mark);
+    listeners.get("ParticipantDisconnected")!({ identity: "sensor:p1", sid: "fresh" });
+    expect(x()).toBe(3);
+  } finally {
+    remoteParticipants.clear();
+    session.dispose();
+  }
+});
+
 const browser = {
   id: "b",
   name: "Simulated",

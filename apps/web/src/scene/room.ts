@@ -11,6 +11,7 @@ import { inOrder } from "./deltas";
 import { stage } from "./stage";
 import { previewCache } from "./previews";
 import { upright, type Rotation } from "./orientation";
+import { onPath, readMark, type Mark } from "./path";
 import { expandRoster, isCamera, receiving } from "./devices";
 import { trash } from "./trash";
 import { meshBundle, isManifest, LOD_FALLBACK_MS, type LodManifest } from "./lod";
@@ -124,6 +125,8 @@ export function join(
   // When the server last sent a sensor's fused surface, and the batches the phone sent before.
   const fused = new Map<string, number>();
   const early = new Map<string, Set<number>>();
+  /** The latest `path.v1` of each scanning phone. */
+  const marks = new Map<string, Mark>();
   function ownMesh(id: string, now: number) {
     const last = fused.get(id);
     if (last === undefined) return true;
@@ -478,6 +481,7 @@ export function join(
   });
   function leave(id: string) {
     joined.delete(id);
+    marks.delete(id);
     view.leave(id);
     const s = sensors.get(id);
     if (s) {
@@ -558,6 +562,12 @@ export function join(
         if (person.identity.startsWith("worker:")) shape(bytes, received);
         return;
       }
+      if (topic === "path.v1") {
+        const mark = person.identity.startsWith("worker:") && readMark(decoder.decode(bytes));
+        if (mark && admitted.has(mark.sensor) && !retired.has(mark.sensor))
+          marks.set(mark.sensor, mark);
+        return;
+      }
       if (person.identity.startsWith("preview:")) {
         if (
           (topic === "depth" || topic === "surface.v1") &&
@@ -587,7 +597,7 @@ export function join(
         (topic === "still" || topic === "surface.v1" || topic === "depth") &&
         room.remoteParticipants.get(person.identity)?.sid === person.sid
       )
-        void view.surfaces.receive(person.identity, person.sid, topic, bytes);
+        void view.surfaces.receive(person.identity, person.sid, topic, bytes, marks.get(s.id));
       if (topic === "mesh.preview.v1") {
         if (
           s.bridge ||
@@ -628,6 +638,7 @@ export function join(
         if ("values" in p && !p.values.every(Number.isFinite)) return;
         if (p.kind === "depth") s.depth++;
         if (p.kind === "add" || p.kind === "update") keepEarly(s.id, p.anchor);
+        if (p.kind === "pose") p.values = onPath(p.values, marks.get(s.id));
         if (p.kind === "pose" && s.color === 0xffb400) {
           const rotation = upright(p.values, s.rotation);
           if (rotation !== s.rotation) {
