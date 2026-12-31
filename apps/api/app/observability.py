@@ -102,6 +102,7 @@ class Redactor:
                 settings.anthropic_api_key,
                 settings.cesium_ion_server_token,
                 settings.sentry_dsn,
+                settings.scan_request_alert_url,
                 settings.backup_access_key,
                 settings.backup_secret_key,
                 *_worlds_secrets(),

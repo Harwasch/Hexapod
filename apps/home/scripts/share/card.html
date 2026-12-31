@@ -1,0 +1,47 @@
+<!doctype html>
+<!-- The picture a shared link shows (1200 × 630). share.mjs photographs it. -->
+<meta charset="utf-8" />
+<style>
+  @font-face {
+    font-family: "Instrument Sans";
+    src: url("../../public/fonts/instrument-sans-v4-latin.woff2");
+    font-weight: 400 700;
+  }
+  body {
+    margin: 0;
+    width: 1200px;
+    height: 630px;
+    overflow: hidden;
+    position: relative;
+    background: #0e0f0f;
+    color: #f5f4f0;
+    font-family: "Instrument Sans";
+  }
+  .room {
+    position: absolute;
+    right: -80px;
+    bottom: 0;
+    height: 520px;
+    -webkit-mask-image: linear-gradient(90deg, #0000, #000 22%);
+  }
+  .icon {
+    position: absolute;
+    left: 64px;
+    top: 64px;
+    width: 72px;
+  }
+  h1 {
+    position: absolute;
+    left: 64px;
+    bottom: 64px;
+    margin: 0;
+    width: 420px;
+    font-size: 68px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: -0.03em;
+  }
+</style>
+<img class="room" src="../../models/poster.webp" />
+<img class="icon" src="../../public/favicon.svg" />
+<h1>Teloverse is your living digital twin</h1>

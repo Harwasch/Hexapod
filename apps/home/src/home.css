@@ -954,6 +954,12 @@ dialog {
   position: absolute;
   inset: 0;
 }
+@media (min-width: 861px) {
+  /* up close the room is wider than its half: it fades out before the text */
+  .show canvas {
+    mask-image: linear-gradient(90deg, #000 84%, transparent 98%);
+  }
+}
 #order {
   align-self: center;
   padding-bottom: 14px;
@@ -2162,4 +2168,29 @@ footer a:hover {
   pointer-events: auto;
   touch-action: pan-y;
   cursor: grab;
+}
+
+/* 404.html: an address with nothing behind it */
+.lost main {
+  display: grid;
+  gap: 32px;
+  align-content: center;
+  justify-items: center;
+  min-height: calc(100svh - 136px);
+  padding: 0 24px;
+  text-align: center;
+}
+
+/* the smallest phones, and a page zoomed far in */
+@media (max-width: 350px) {
+  .logo {
+    font-size: 18px;
+  }
+  nav .pill {
+    padding: 0 11px 0 8px;
+    font-size: 14px;
+  }
+  #home .vs h3 {
+    font-size: 15px;
+  }
 }
