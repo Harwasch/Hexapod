@@ -90,7 +90,7 @@
             } else {
               Spacer(minLength: 0)
             }
-            VStack(spacing: small ? 10 : 14) { controls(small) }
+            VStack(spacing: small ? 10 : 14) { controls(size) }
               .padding(.horizontal, 20).padding(.bottom, inset)
           }.padding(.top, size.height * (small ? 0.13 : 0.15))
             .animation(reduce ? nil : .easeOut(duration: 0.44), value: asking)
@@ -111,13 +111,14 @@
           )
           .frame(maxHeight: .infinity, alignment: .top)
           if let receipt {
-            Text(receipt).padding(12).background(Ink.glass, in: Capsule()).position(
-              x: size.width / 2, y: size.height * 0.3
-            )
-            .task {
-              try? await Task.sleep(for: .milliseconds(1700))
-              if !Task.isCancelled { self.receipt = nil }
-            }
+            Text(receipt).padding(.horizontal, 16).padding(.vertical, 6)
+              .background(Ink.glass, in: Capsule()).position(
+                x: size.width / 2, y: size.height * 0.54
+              ).allowsHitTesting(false)
+              .task {
+                try? await Task.sleep(for: .milliseconds(1700))
+                if !Task.isCancelled { self.receipt = nil }
+              }
           }
         }.foregroundStyle(Ink.ink).font(Ink.face()).buttonStyle(.plain)
       }.ignoresSafeArea(.container).preferredColorScheme(.dark)
@@ -175,7 +176,8 @@
         }
       }.padding(.horizontal, 24)
     }
-    @ViewBuilder private func controls(_ small: Bool) -> some View {
+    @ViewBuilder private func controls(_ size: CGSize) -> some View {
+      let small = size.height < 730
       switch panel {
       case .mission, .listening, .thinking: entry(small)
       case .unclear:
@@ -213,7 +215,7 @@
             panel = .explore
           }.buttonStyle(MissionButton())
         }
-      case .explore: flight(small)
+      case .explore: flight(small, tall: size.height >= 900)
       case .landed: landing
       }
     }
@@ -346,7 +348,7 @@
         "Outline error plus or minus \(place.error,format:.number) metres")
     }
 
-    @ViewBuilder private func flight(_ small: Bool) -> some View {
+    @ViewBuilder private func flight(_ small: Bool, tall: Bool) -> some View {
       let progress = min(1, elapsed / 13.5)
       let percent = plan.nextBattery ? 0.63 + 0.37 * progress : 0.63 * progress
       let z = AircraftImage.demo(
@@ -357,7 +359,15 @@
       let battery = Int((84 - (plan.nextBattery ? 44 : 68) * progress).rounded())
       if asking {
         AreaQuestion(place: place, small: small, reply: reply)
-          .transition(reduce ? .identity : .opacity.combined(with: .offset(y: 12)))
+          .allowsHitTesting(reduce || elapsed >= 2.16 + 0.38 + 0.12)
+          .padding(.bottom, small ? 18 : tall ? 38 : 26)
+          .transition(
+            reduce
+              ? .identity
+              : .asymmetric(
+                insertion: .opacity.combined(with: .offset(y: 4)).animation(
+                  .easeOut(duration: 0.24).delay(0.38)),
+                removal: .identity))
       }
       HStack {
         Circle().fill(Ink.rgb(0xff4d4d)).frame(width: 7, height: 7)
