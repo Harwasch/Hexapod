@@ -117,10 +117,10 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   let map = Volume(space: w.space, launch: w.launch.position)
   var pass = WidePass(mission: mission, home: start, ceiling: 12)
   pass.lanes = [Flat(0, -10)]
-  func step(_ t: Double, yaw: Double, quality: Double) -> FlightWish {
+  func step(_ t: Double, yaw: Double, quality: Double, sigma: Double = 0.06) -> FlightWish {
     let pose = SimulatedWorld.pose(at: start, yaw: yaw)
     let fix = PoseEstimate(
-      time: t, state: .locked, body: pose, camera: pose, velocity: .zero, error: 0.08,
+      time: t, state: .locked, body: pose, camera: pose, velocity: .zero, error: sigma,
       confidence: quality)
     return pass.wish(
       map: map, profile: SimulatedWorld.profile, body: pose, pose: fix, remaining: 480, now: t)
@@ -129,6 +129,9 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   let searching = step(2, yaw: 0.35, quality: 0.58)
   #expect(searching.turn > 0)
   #expect(searching.velocity == .zero)
+  let broad = step(2.1, yaw: 0.5, quality: 0.73, sigma: 0.08)
+  #expect(broad.velocity == .zero)
+  #expect(pass.searchingYaw)
   let found = step(2.2, yaw: 0.5, quality: 0.73)
   #expect(found.turn == 0)
   #expect(abs(pass.cameraBias - 0.5) < 1e-6)

@@ -179,7 +179,10 @@ struct DriftControl {
     while speed > 0.01 {
       let radius = pose.sweepBound(age: age, speed: speed, braking: brake, wind: profile.wind)
       let length = speed * (0.35 + age) + speed * speed / (2 * brake)
-      let envelope = box + radius + length * hypot(v.x, v.z) * sin(0.15 + 0.1 * (0.35 + age))
+      let position = pose.positionBound(age: age)
+      let extra = position > 0.20 && map.atlas != nil ? position : 0
+      let envelope =
+        box + radius + extra + length * hypot(v.x, v.z) * sin(0.15 + 0.1 * (0.35 + age))
       guard envelope.sane else { return 0 }
       if map.freeTravel(from: p, along: v, halfExtents: envelope, limit: length) == length,
         map.freeTravel(from: p + v * length, along: -v, halfExtents: envelope, limit: length)

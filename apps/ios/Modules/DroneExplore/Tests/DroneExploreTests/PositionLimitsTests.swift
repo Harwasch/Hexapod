@@ -12,10 +12,17 @@ import Testing
   let body = SimulatedWorld.pose(at: p, yaw: 0)
   var pose = PoseEstimate(
     time: 1, state: .locked, body: body, camera: body, velocity: .zero,
-    error: 0.07, confidence: 1, velocityError: 0.1)
+    error: 0.06, confidence: 1, velocityError: 0.1)
   #expect(pose.forApproach(at: 1))
   #expect(!pose.forApproach(at: 1.2))
   #expect(!pose.forApproach(at: 0.9))
+  pose.error = 0.075
+  #expect(!pose.forApproach(at: 1))
+  #expect(pose.forBearing(at: 1))
+  pose.error = 0.08
+  #expect(!pose.forBearing(at: 1))
+  pose.error = 0.1
+  #expect(!pose.forRecovery(at: 1))
   pose.error = 0.18
   #expect(!pose.forApproach(at: 1))
   #expect(!map.allowsTransit(pose, at: 1, profile: profile))

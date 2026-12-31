@@ -40,3 +40,17 @@ func cameraFlight() async throws {
   try JSONEncoder().encode(result).write(to: URL(fileURLWithPath: out), options: .atomic)
   #expect(!result.contact && result.landed)
 }
+
+@Test func cameraCaptureAndLaunchNeedPrecisionAtUse() {
+  let body = SimulatedWorld.pose(at: .zero, yaw: 0)
+  var pose = PoseEstimate(
+    time: 1, state: .locked, body: body, camera: body,
+    error: 0.09, confidence: 1, velocityError: 0.1)
+  #expect(pose.canCapture(at: 1))
+  #expect(!pose.canCapture(at: 1.2))
+  pose.camera = nil
+  #expect(!pose.canCapture(at: 1))
+  pose.camera = body
+  pose.source = .gps
+  #expect(!pose.canCapture(at: 1))
+}

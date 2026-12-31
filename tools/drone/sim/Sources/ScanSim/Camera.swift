@@ -71,3 +71,11 @@ final class CameraControl: SimTracking {
     }
   }
 }
+
+extension PoseEstimate {
+  // Keep the runner usable with both tracker revisions. Match C's
+  // preciseCameraLock without taking a runtime dependency on DroneTrack.
+  func canCapture(at now: Double) -> Bool {
+    source == .camera && camera != nil && positionBound(age: now - time) < 0.30
+  }
+}

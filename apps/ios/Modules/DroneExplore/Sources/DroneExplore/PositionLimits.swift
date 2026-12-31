@@ -2,16 +2,21 @@ import DroneKit
 import Foundation
 
 extension PoseEstimate {
-  /// The former local 8 cm sigma limit, charged at three sigma and
-  /// including drift since exposure. Confidence can only veto a fix.
+  /// The former confidence cap 0.05 / sigma implied 20 cm at 0.75,
+  /// now including drift since exposure. Confidence can only veto a fix.
   func forApproach(at now: Double) -> Bool {
-    source == .camera && confidence >= 0.75 && positionBound(age: now - time) <= 0.24
+    source == .camera && confidence >= 0.75 && positionBound(age: now - time) <= 0.20
+  }
+
+  func forBearing(at now: Double) -> Bool {
+    source == .camera && camera != nil && confidence >= 0.65
+      && positionBound(age: now - time) <= 3 * (0.05 / 0.65)
   }
 
   /// A weaker picture may support relocalization or a checked return,
-  /// never a close approach. The old 12 cm ceiling includes age too.
+  /// never a close approach. Confidence above 0.5 implied a strict 30 cm limit.
   func forRecovery(at now: Double) -> Bool {
-    source == .camera && positionBound(age: now - time) <= 0.36
+    source == .camera && positionBound(age: now - time) < 0.30
   }
 }
 
@@ -24,7 +29,7 @@ extension Volume {
     let age = now - pose.time
     let bound = pose.positionBound(age: age)
     guard let p = pose.body?.position, p.sane, bound.isFinite else { return false }
-    if pose.source == .camera && bound <= 0.24 { return true }
+    if pose.source == .camera && bound <= 0.20 { return true }
     guard atlas != nil, bound <= (pose.source == .gps ? 3 : 1.5),
       let brake = profile.fullStick?.braking
     else { return false }

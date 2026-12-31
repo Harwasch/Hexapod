@@ -180,9 +180,9 @@ struct WidePass {
       lastMotion = now
       previous = p
     }
-    if pose.source == .camera {
-      remembered = pose.time
-      if pose.confidence >= 0.65 {
+    if pose.source == .camera && pose.camera != nil {
+      if pose.forRecovery(at: now) { remembered = pose.time }
+      if pose.forBearing(at: now) {
         if searchingYaw && !returning, let goal = lanes.first {
           // Keep the recovered bearing even when it means flying sideways.
           cameraBias = wrapped(body.yaw - atan2(goal.x - p.x, p.z - goal.y))
@@ -304,11 +304,11 @@ struct WidePass {
       ? bearing : body.yaw
     // Give re-lock priority over nominal lane yaw. Alternating the
     // two commands leaves the camera oscillating above featureless turf.
-    if !returning && searching > 0.95 && pose.source == .camera {
+    if !returning && searching > 0.95 && pose.forRecovery(at: now) {
       searchingYaw = true
       return .init(phase: .turn, turn: 0.84, gimbalPitch: -0.22)
     }
-    let turn = wrapped(angle - body.yaw)
+    let turn = pose.forRecovery(at: now) ? wrapped(angle - body.yaw) : 0
     if abs(turn) > 0.12 || now < turnUntil {
       if abs(turn) < lastHeadingError - 0.08 {
         advanced = now
@@ -331,9 +331,11 @@ struct WidePass {
         // Leave room for the uncertainty increase if the next look
         // down loses a landmark. Only outbound planning spends this
         // smaller envelope. The guard proves the actual return afresh.
-        let relock = !returning && horizonUntil > 0 ? (pose.confidence >= 0.65 ? 0.29 : 0.12) : 0.0
+        let relock = !returning && horizonUntil > 0 ? (pose.forBearing(at: now) ? 0.29 : 0.12) : 0.0
+        let bound = pose.positionBound(age: age)
+        let buffer = max(relock, bound > 0.20 ? bound : 0)
         let free = map.freeTravel(
-          from: p, along: v, halfExtents: nominal + clearance + relock, limit: proof)
+          from: p, along: v, halfExtents: nominal + clearance + buffer, limit: proof)
         guard free > 0 else { continue }
         best = max(
           best,
@@ -407,7 +409,7 @@ struct WidePass {
     // A projected corner can be closed at cruise height even when
     // there is a full lower corridor. Move vertically first in that
     // case, then retry the same long leg.
-    if !returning && !near && pose.source == .camera && speed < 0.32
+    if !returning && !near && pose.forApproach(at: now) && speed < 0.32
       && desiredHeight > home.y + 1.5,
       map.freeTravel(
         from: p, along: Point(0, -1, 0), halfExtents: nominal + lowRadius + 0.25, limit: 1.5) == 1.5
@@ -457,6 +459,14 @@ struct WidePass {
         direction = horizontal
         speed = alternative
       }
+    }
+    if pose.source == .camera && !pose.forRecovery(at: now) {
+      // Broad visual support may continue a measured lane only. Do
+      // not spend it on a vertical approach, capture or a pivot.
+      let flat = Point(direction.x, 0, direction.z)
+      guard !near, flat.length > 0.1 else { return hover }
+      direction = flat / flat.length
+      speed = min(0.35, limit(direction))
     }
     if pose.source == .gps {
       let horizontal = Point(direction.x, 0, direction.z)

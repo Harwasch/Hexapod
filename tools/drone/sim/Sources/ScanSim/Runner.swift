@@ -168,10 +168,10 @@ private final class Pilot {
     }
     let pose = sample
     let video = sampledVideo
+    let precise = pose.canCapture(at: state.now)
     let integrate =
       tick % 5 == 0 && (state.flight == .flying || state.flight == .landing)
-      && pose.time >= state.now - 0.3 && pose.usableLock && pose.source == .camera
-      && pose.camera != nil
+      && pose.time >= state.now - 0.3 && precise
     if integrate, let video {
       campaign.surface.observe(video)
       campaign.plan.observe(video)
@@ -182,7 +182,7 @@ private final class Pilot {
     }
     if let camera {
       if let d = camera.depth {
-        explorer.observe(d)
+        if precise { explorer.observe(d) }
         camera.depth = nil
       }
     } else if integrate, let video, let camera = pose.camera {
@@ -217,7 +217,7 @@ private final class Pilot {
     let decision = guardCore.step(
       now: state.now, wish: wish, pose: pose, telemetry: state.telemetry,
       pictureAt: video?.time ?? -.infinity, space: map, appAt: state.now,
-      command: !launched && tick >= 20 && pose.usableLock ? .takeOff : .none,
+      command: !launched && tick >= 20 && precise ? .takeOff : .none,
       returnBudget: explorer.currentReturnBudget)
     explorer.observeGuard(decision.reason, at: state.now, windAllowance: guardCore.windAllowance)
     if decision.action == .takeOff { launched = true }

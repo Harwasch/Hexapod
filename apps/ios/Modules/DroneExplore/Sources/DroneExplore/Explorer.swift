@@ -324,10 +324,11 @@ public actor DroneExplorer: DroneExploring {
       profile.halfExtents.length + 0.08
       + proof.sweepBound(
         age: age, speed: 0, braking: profile.fullStick?.braking ?? 0, wind: profile.wind + 0.12)
-    guard pose.forApproach(at: now), half.isFinite else { return hold }
+    guard half.isFinite else { return hold }
     let footprint = Point(repeating: half)
     let lateral = (Point(home.x, p.y, home.z) - p).length
-    if lateral < 0.10, case .clear(_, let seen) = map.landingShaft(at: p, halfExtents: footprint),
+    if pose.camera != nil, pose.forApproach(at: now), lateral < 0.10,
+      case .clear(_, let seen) = map.landingShaft(at: p, halfExtents: footprint),
       (0...0.5).contains(now - seen)
     {
       padPass.finish()
@@ -350,6 +351,7 @@ public actor DroneExplorer: DroneExploring {
       awaitingGuardLanding = true
       return land()
     }
+    guard pose.camera != nil, pose.forApproach(at: now) else { return hold }
     return padPass.look(
       from: p, home: home, map: map, box: footprint, now: now,
       measuredPitch: telemetry.gimbalPitch ?? 0)
@@ -525,6 +527,7 @@ public actor DroneExplorer: DroneExploring {
     // recovery request can substitute another pitch mid-pass.
     if let stage { wish.gimbalPitch = stage.pitch }
     if crossing == nil && !positioning && !padPass.active && !inspectingPad
+      && pose.forRecovery(at: now)
       && (pass?.returning != true || wish.phase == .goHome)
     {
       let bound = pose.sweepBound(
@@ -537,11 +540,12 @@ public actor DroneExplorer: DroneExploring {
         canDetour: !returning && pass?.returning != true && (budget ?? 0) > returnSeconds + 32,
         crossingSpeed: DriftControl.cruise, profile: pass == nil ? nil : profile)
     }
-    if pose.source == .camera, pose.camera != nil {
+    if pose.source == .camera, pose.camera != nil || !pose.forRecovery(at: now) {
       let requested = wish
       let controller = t.velocity.map { DriftControl.worldVelocity($0, body: body) }
       func prove(_ direction: Point, _ request: Double) -> Double {
-        DriftControl.speed(
+        if !pose.forRecovery(at: now) && direction.y != 0 { return 0 }
+        return DriftControl.speed(
           direction: direction, request: request, pose: pose, telemetry: t,
           profile: profile, map: survey.volume, now: now)
       }

@@ -467,7 +467,7 @@ struct Survey: Sendable {
         let edge = max(0, distance * (1 - 2 * view.relativeError) - bound)
         let end = p + ray
         let hit = Key(end)
-        if unit.y < -0.55 {
+        if unit.y < -0.55, bound < 0.30 {
           supports[hit.column, default: Support(seen: spin ? -1 : view.time)].add(
             end.y, sigma: view.relativeError * distance)
         }
