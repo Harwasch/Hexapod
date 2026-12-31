@@ -41,6 +41,7 @@
   struct MissionHeading: View {
     let title: String
     let step: Int
+    var compact = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
@@ -52,7 +53,7 @@
               .frame(width: i == step ? 24 : 14, height: 3)
           }
         }.accessibilityHidden(true)
-        Text(title).placeTitle(.display).minimumScaleFactor(0.55)
+        Text(title).placeTitle(compact ? .title : .display).minimumScaleFactor(0.55)
           .accessibilityAddTraits(.isHeader).accessibilityIdentifier("drone.stage")
           .contentTransition(.opacity)
           .animation(reduced ? nil : .easeOut(duration: 0.24), value: title)

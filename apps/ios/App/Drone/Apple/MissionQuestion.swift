@@ -27,7 +27,7 @@
         let camera = RoomViewpoint(
           size: size, centre: aircraft.point, sampleScale: size.height * 0.202, yaw: yaw,
           overhead: false, fraction: 0.58 + 0.42 * coverage, pitch: 0.68,
-          anchor: PlanPoint(0.435, 0.458 - focus * (size.height < 730 ? 0.165 : 0.104)))
+          anchor: PlanPoint(0.435, 0.458 - focus * (size.height < 730 ? 0.18 : 0.104)))
         MissionSurface(place: place, camera: camera)
         LinearGradient(
           stops: [

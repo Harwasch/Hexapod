@@ -140,7 +140,7 @@
           {
             feed(size, small)
           }
-          MissionHeading(title: title, step: stage.step)
+          MissionHeading(title: title, step: stage.step, compact: small && stage == .explore)
             .padding(.horizontal, 20).padding(.top, size.height * (small ? 0.13 : 0.15))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
           HStack {
@@ -298,7 +298,7 @@
         let shift = returning ? dz * sin(yaw) * scale * 0.47 * pullback / w : 0
         let x = preview == .blocked ? 0.34 : 0.5 - 0.065 * follow + shift
         let y = preview == .blocked ? 0.39 : 0.51 - 0.052 * follow - min(0.065, distance * 0.06)
-        let lift = console.display.offer == nil ? 0 : (h < 730 ? 0.165 : 0.104)
+        let lift = console.display.offer == nil ? 0 : (h < 730 ? 0.18 : 0.104)
         return RoomViewpoint(
           size: size, centre: focus, sampleScale: scale, yaw: yaw,
           overhead: false, fraction: fill, pitch: tilt, anchor: PlanPoint(x, y - lift))

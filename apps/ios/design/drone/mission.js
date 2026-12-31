@@ -812,7 +812,8 @@ function missionGuide({ params, show, next, icon }) {
     if (["mission", "listening", "thinking", "unclear", "landed"].includes(mode)) {
       const w = main.clientWidth,
         h = main.clientHeight;
-      const k = Math.min(w * 0.188, h * (kind === "room" ? 0.088 : 0.098));
+      // Fit the whole rotating property between the side insets.
+      const k = Math.min(w * 0.132, h * (mode === "landed" ? 0.068 : 0.088));
       if (mode === "landed") scene.style.setProperty("--fade", foot.offsetTop + "px");
       photo(
         scene,

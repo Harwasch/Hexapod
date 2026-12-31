@@ -151,7 +151,7 @@
         let phase = reduce ? 0 : tick.date.timeIntervalSinceReferenceDate / 1.2
         let camera = RoomViewpoint(
           size: size, centre: World(0, place == .room ? 1 : 0.24, 0),
-          sampleScale: min(size.width * 0.188, size.height * (place == .room ? 0.088 : 0.098)),
+          sampleScale: min(size.width * 0.132, size.height * (panel == .landed ? 0.068 : 0.088)),
           yaw: 0.55 + 0.1 * sin(phase * 0.35), overhead: false, fraction: 1, pitch: 0.68,
           anchor: PlanPoint(0.5, panel == .landed ? 0.385 : 0.5))
         MissionSurface(place: place, camera: camera)
@@ -167,7 +167,7 @@
     }
     private func heading(_ small: Bool) -> some View {
       HStack(alignment: .bottom) {
-        MissionHeading(title: panel.rawValue, step: panel.step)
+        MissionHeading(title: panel.rawValue, step: panel.step, compact: small && panel == .explore)
         Spacer(minLength: 4)
         if reviewing {
           Picker("View", selection: $volume) {
