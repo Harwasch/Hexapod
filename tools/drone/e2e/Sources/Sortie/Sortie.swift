@@ -16,6 +16,12 @@ import Foundation
 
   static func run() async throws {
     let args = CommandLine.arguments
+    if args.count == 5, args[1] == "pads", let seed = UInt64(args[3]),
+      let setup = PadStudy.Setup(rawValue: args[4])
+    {
+      try await PadStudy(site: args[2], seed: seed, setup: setup).measure(DroneTracker())
+      return
+    }
     let site = try Site(args[2], fixture: Fixtures.world(args[2]))
     switch args[1] {
     case "metre-fit": try Fixtures.check(args[3])

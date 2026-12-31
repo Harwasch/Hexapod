@@ -499,3 +499,30 @@ to its `trace.jsonl`, `SORTIE_SEED` and `SORTIE_SECONDS` to match, and pass
 `survey ranch DIR PYTHON CODEC` to the pilot. It uses the recorded trajectory,
 telemetry and delivery times, regenerating all images and tracker outputs.
 The batch command clears this variable so a replay cannot replace a new route.
+
+## Pad acquisition
+
+Run `tools/drone/e2e/pads "$out"` in a clean checkout with Swift 6.2.
+Use a fresh directory for a different revision. The command saves the
+pilot and tracker source tree identifier, writes each completed camera
+trial atomically, and resumes from those files on the next invocation.
+`pads.md` links each seed’s JSON lines. Each file contains one uninterrupted
+climb and four independent replays to a height followed by a two-second
+hold. An arrival hold cannot improve a later measurement. The row with
+target 0 contains the first 20 stationary pictures and 100 climb pictures.
+
+This is a direct real DroneTracker test matching C’s handheld comparison,
+with no flight commands, link or codec. The model uses the same seeded
+phone frames and motion inputs for each paired treatment except for the
+support, the corresponding phone bend and the optional low turn. A box is
+80 cm square and 70 cm tall. A raised trial looks down at the support once
+while bending. The extra phone turn takes 14.4 s plus 1 s to crouch.
+Position reliability requires six consecutive locked frames inside their
+capture bounds at 10 Hz. Drift is the distance at 45 cm/s until the first
+or sixth exposure, with no delivery delay. No result authorizes launch.
+
+Whole batteries now use [batch.py](batch.py) in the coordinator’s container.
+The four-way direction run is historical. To score a stopped run use
+`python3 tools/drone/e2e/direction_report.py "$out/direction" --finished-only`
+with the comparison environment. Completed flights appear individually,
+and only complete groups of four enter the paired comparison.
