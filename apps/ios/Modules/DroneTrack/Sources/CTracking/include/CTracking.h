@@ -51,7 +51,7 @@ typedef struct {
 } DTField;
 DTField dt_field(DTState *, DTLens, const uint8_t *, double, DTPose, double, double, double,
                  float *, int, int);
-double dt_floor(const DTState *);
+double dt_floor(DTState *, double);
 void dt_commit(DTState *, double, double, int);
 double dt_projected_bound(const DTState *, double, double);
 void dt_drop_bridge(DTState *, double);

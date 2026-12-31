@@ -95,3 +95,23 @@ private func surveyPrefix(_ tracker: isolated DroneTracker) throws {
   #expect(home)
   #expect(keys > 0)
 }
+
+@Test func exposureUncertaintyCannotResetTheMap() async throws {
+  let tracker = DroneTracker()
+  let views = (0...4).map { Room.view(Room.pose(0.11 * Double($0)), Double($0) / 10) }
+  try await tracker.begin(scan: Room.scan(views), profile: Room.profile)
+  var loose = 0
+  for (i, view) in views.enumerated() {
+    let packet = Telemetry(
+      receivedAt: view.picture.time, flight: .flying, height: 1.3, velocity: [1.1, 0, 0],
+      attitude: .zero, gimbalPitch: 0, sourceOrder: UInt64(i))
+    let pose = await tracker.track(view.picture, telemetry: packet)
+    let stats = await tracker.mapStats
+    let depth = await tracker.takeDepth()
+    guard pose.usableLock && pose.positionBound(age: 0) >= 0.30 else { continue }
+    loose += 1
+    #expect(stats?.anchored == 0)
+    #expect(pose.camera == nil && depth == nil)
+  }
+  #expect(loose > 0)
+}

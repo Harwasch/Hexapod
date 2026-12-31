@@ -884,9 +884,20 @@ void dt_drop_bridge(DTState *s, double time) {
   loseTracks(s);
 }
 
-double dt_floor(const DTState *s) {
-  if (!s->last || (!s->mapped && s->drift == 0 && !s->ephemeral))
+double dt_floor(DTState *s, double exposureSigma) {
+  if (!s->last)
     return 0;
+  if (!s->mapped && s->drift == 0 && !s->ephemeral) {
+    if (exposureSigma < .10)
+      return 0;
+    // The packet clock and lever-arm velocity can consume the rest
+    // of the precision budget after RANSAC. Such a picture must not
+    // certify a return or serve as a stereo baseline on the next call.
+    s->mapped = true;
+    s->precise = false;
+    s->consecutive = 0;
+    s->window = {};
+  }
   double sigma = std::sqrt(s->chain.commonVariance);
   for (auto &m : s->last->points)
     sigma = std::max(sigma, m.poseSigma);
@@ -906,8 +917,8 @@ void dt_commit(DTState *s, double time, double sigma, int trusted) {
       c.map.pop_back();
     return;
   }
-  bool fixed = s->last && s->drift == 0 && !s->mapped && !s->ephemeral;
-  if (fixed && s->integral.active && c.commonVariance >= .01 && sigma < .1) {
+  bool fixed = sigma < .1 && s->last && s->drift == 0 && !s->mapped && !s->ephemeral;
+  if (fixed && s->integral.active && c.commonVariance >= .01) {
     // Rebase the relative integral only on confirmed return. The
     // global correction never retroactively improves old landmarks.
     auto &m = s->integral;
@@ -920,7 +931,7 @@ void dt_commit(DTState *s, double time, double sigma, int trusted) {
     }
   }
   c.commit(time, sigma, fixed);
-  if (fixed && sigma < .1 && s->guide.raw.grounded)
+  if (fixed && s->guide.raw.grounded)
     s->integral.start(s->pad.launch, s->last->pose, s->guide.raw);
 }
 double dt_projected_bound(const DTState *s, double base, double distance) {

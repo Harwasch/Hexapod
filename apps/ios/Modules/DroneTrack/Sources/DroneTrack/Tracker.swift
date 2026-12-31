@@ -416,7 +416,7 @@ public actor DroneTracker: DroneTracking {
     // Compare complete capture errors after timing compensation. Adding
     // timing again to the inherited term on every picture would charge
     // the same jitter hundreds of times. A local fit cannot reduce it.
-    result.error = max(result.error, dt_floor(engine.handle))
+    result.error = max(result.error, dt_floor(engine.handle, result.error))
     result.restrictCapture(phase: telemetry?.flight)
     if !result.preciseCameraLock() { pending = nil }
     if let packet {
