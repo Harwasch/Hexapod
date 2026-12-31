@@ -19,6 +19,7 @@ struct DoorTransit {
   var heading: Double { atan2(door.forward.x, -door.forward.z) }
 
   private let overlap: TrackerOverlap?
+  private var sampling = false
   private var sample = 0
   init(_ door: Passage, at now: Double, overlap: TrackerOverlap? = nil) {
     self.overlap = overlap
@@ -118,10 +119,11 @@ struct DoorTransit {
     if stage == .approach {
       // Translate before measuring the draught. The deadline is still
       // the original approach deadline and cannot be extended by motion.
-      if let overlap, sample < 3, sample > 0 || (offset.length <= 0.04 && abs(angle) <= 0.04) {
+      if let overlap, sample < 3, sampling || (offset.length <= 0.04 && abs(angle) <= 0.04) {
         guard let camera = pose.camera, camera.sane, abs(angle) <= 0.06,
           let field, let brake = profile.fullStick?.braking
         else { refuse(at: now); return hold }
+        sampling = true
         let side = Point(-door.forward.z, 0, door.forward.x)
         let view = TrackedView(camera)
         let age = now - min(t.receivedAt, pose.time)

@@ -91,21 +91,12 @@ private func ask(
   #expect(!deferred.blocks(from: run.near, to: door.centre + door.forward, at: 112))
 }
 
-// Older joined and landing guards have no named draught refusals.
-// Their concrete enum cases take precedence when present.
-private protocol LegacyReasons {}
-extension FlightGuardCore.Reason: LegacyReasons {}
-extension LegacyReasons {
-  fileprivate static var strongDraught: FlightGuardCore.Reason? { nil }
-  fileprivate static var noDraughtStop: FlightGuardCore.Reason? { nil }
-}
-
 @Test func aDraughtVetoDefersTheOpeningEvenDuringTheNearSideHover() {
-  let wind: FlightGuardCore.Reason? = FlightGuardCore.Reason.strongDraught
-  let stop: FlightGuardCore.Reason? = FlightGuardCore.Reason.noDraughtStop
-  if let wind { #expect(DoorTransit.refused(wind, requestedMove: false)) }
-  if let stop { #expect(DoorTransit.refused(stop, requestedMove: true)) }
-  #expect(DoorTransit.refused(.noWayHome, requestedMove: false))
+  #if !EXPLORER_PRE_DRAUGHT
+  #expect(DoorTransit.refused(.strongDraught, requestedMove: false))
+  #expect(DoorTransit.refused(.noDraughtStop, requestedMove: true))
+  #endif
+  #expect(DoorTransit.refused(.battery, requestedMove: false))
   #expect(DoorTransit.refused(.blocked, requestedMove: true))
   #expect(!DoorTransit.refused(.explorer, requestedMove: true))
   #expect(!DoorTransit.refused(.stale, requestedMove: true))
