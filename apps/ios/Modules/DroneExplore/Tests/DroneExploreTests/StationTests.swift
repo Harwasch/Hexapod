@@ -66,6 +66,12 @@ private func down(_ p: Point, time: Double, relative: Double, bound: Double) -> 
   let above = Point(0, p.y, 0)
   #expect(map.padApproach(from: p, home: home, box: box) == above)
   #expect(map.landingShaft(at: p, halfExtents: box) == .unknown)
+  map.mark(Key(Point(0.08, 0.45, 0.08)), solid: true)
+  #expect(!map.fits(p, box))
+  #expect(map.padApproach(from: p, home: home, box: box) == p)
+  #expect(!map.clear(p, above, box))
+  #expect(map.landingShaft(at: p, halfExtents: box) != .clear(surfaceHeight: 0, seenAt: 0))
+  #expect(map.padApproach(from: p + Point(0.16, 0, 0), home: home, box: box) == nil)
   map.mark(Key(above), solid: true)
   #expect(map.padApproach(from: p, home: home, box: box) == nil)
 }
