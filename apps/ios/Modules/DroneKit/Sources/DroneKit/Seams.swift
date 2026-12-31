@@ -134,7 +134,7 @@ public extension PoseEstimate {
     return 3 * sigma + driftBound * age
   }
 
-  // Even a reported zero variance cannot eliminate growth between observations.
+  // Assumed 0.01 m/s sigma floor even for a reported zero variance.
   private var driftBound: Double { 3 * max(0.01, velocityError) }
 
   /// Radius to prove in addition to the body, safety and directional margins.

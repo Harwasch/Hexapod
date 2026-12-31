@@ -203,7 +203,23 @@ public struct FlightGuardCore: Sendable {
       } else { visualSince = nil }
     }
     let age = time - min(pose.time, t.receivedAt)
-    let margin = 0.08 + pose.sweepBound(age: age, speed: 0,
+    // The tracker supplies one sigma through the existing seam. Its speed
+    // may already fuse controller data. Never average the two errors down.
+    // Keep the raw estimate for lock continuity and the stricter conflict veto.
+    let controller = pose.body.flatMap { body in t.velocity.map { body.rotation.rotate($0) } }
+    var proofPose = pose
+    if pose.usableLock {
+      if let visual = pose.velocity, let controller {
+        // Assumed FC error. Outside that agreement band give no credit
+        // below the original tracker allowance (0.08 m/s sigma).
+        if !((visual - controller).length <= 0.03) {
+          proofPose.velocityError = max(0.08, pose.velocityError)
+        }
+      } else {
+        proofPose.velocityError = max(0.05, pose.velocityError)
+      }
+    }
+    let margin = 0.08 + proofPose.sweepBound(age: age, speed: 0,
       braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
     let footprint = SIMD3(repeating: profile.halfExtents.length + margin)
     func safeShaft(_ p: SIMD3<Double>) -> Bool {
@@ -317,11 +333,10 @@ public struct FlightGuardCore: Sendable {
     let direction = speed > 0 ? velocity / speed : SIMD3(0.0, 1, 0)
     let reaction = 0.35 + age
     func stop(_ v: Double) -> Double { reaction * v + v * v / (2 * brake) }
-    let controller = t.velocity.map { body.rotation.rotate($0) }
     let measured = [pose.velocity, controller].compactMap { $0 }
     let momentum = measured.map(\.length).max() ?? 0
     func uncertainty(_ speed: Double) -> Double {
-      pose.sweepBound(age: age, speed: max(momentum, speed), braking: brake, wind: profile.wind)
+      proofPose.sweepBound(age: age, speed: max(momentum, speed), braking: brake, wind: profile.wind)
     }
     func speedForStop(_ distance: Double) -> Double {
       let a = reaction * brake
@@ -434,7 +449,7 @@ public struct FlightGuardCore: Sendable {
         let distance = (end - position).length
         let inward = (end - position) / distance
         let localLimit = space.speedLimit(at: position, along: inward)
-        let speed = pose.motionLimit(age: age, clearance: recoveryRadius, travel: distance,
+        let speed = proofPose.motionLimit(age: age, clearance: recoveryRadius, travel: distance,
           braking: brake, cap: min(recoveryCap, localLimit), wind: profile.wind)
         if localLimit.isFinite, speed > 0, seconds > reserve + distance / speed + 3,
           measured.allSatisfy({ v in
@@ -491,12 +506,12 @@ public struct FlightGuardCore: Sendable {
         space.freeTravel(from: position, along: [1,0,0], halfExtents: halo, limit: 0.001) == 0.001 {
         air = previousAir
         air.observe(position: position, poseAt: pose.time, motionAt: t.receivedAt,
-          now: time, hovering: wish.phase == .hover, speed: momentum, error: 3 * pose.velocityError)
+          now: time, hovering: wish.phase == .hover, speed: momentum, error: 3 * proofPose.velocityError)
       }
     }
-    let emergency = pose.motionLimit(age: age, clearance: proofRadius(free), travel: free,
+    let emergency = proofPose.motionLimit(age: age, clearance: proofRadius(free), travel: free,
       braking: brake, cap: cap, wind: profile.wind)
-    let allowed = air.bound == nil ? emergency : min(emergency, pose.motionLimit(age: age, clearance: proofRadius(free),
+    let allowed = air.bound == nil ? emergency : min(emergency, proofPose.motionLimit(age: age, clearance: proofRadius(free),
       travel: free, braking: brake, cap: cap, wind: windAllowance))
     let bodyMotion = body.rotation.boundedVelocity(direction, speed: min(speed, allowed))
     let scaled = bodyMotion / SIMD3(full.right, full.up, full.forward)
