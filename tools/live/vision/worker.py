@@ -294,6 +294,7 @@ class Vision:
                 if not b.estimating():
                     continue
                 stamp, _ = pairing.resolve(b.camera, event)
+                # Guessed moments too: the estimate is of this picture, whatever its name.
                 if not stamp or stamp - b.last_key < KEY_MS:
                     continue
                 b.last_key = stamp
