@@ -135,27 +135,11 @@ jobs:
           for name in ("run_stage_mesh_l4", "run_stage_mesh_cpu8"):
               print(name, modal.Function.from_name("twin-pipeline", name).get_current_stats())
           PY
-          cat > gpu.py <<'PY'
-          import time
+          (timeout 25 uvx modal==1.5.5 app logs worldops-live-vision 2>&1 || true) | grep -v "https://" | tail -40 | cut -c1-220 | sed 's/^/LOG /'
+          uv run --no-project --with modal==1.5.5 python - <<'PY'
           import modal
-
-          app = modal.App("limit-ping-gpu")
-
-          def look():
-              return "ok"
-
-          kinds = {k: app.function(gpu=k, timeout=60, serialized=True, name=k.lower())(look) for k in ("L4", "T4", "A10")}
-          with app.run():
-              began = time.monotonic()
-              calls = {k: f.spawn() for k, f in kinds.items()}
-              for k, call in calls.items():
-                  try:
-                      call.get(timeout=max(1, 75 - (time.monotonic() - began)))
-                      print("GPU", k, "answered within", round(time.monotonic() - began, 1), "s")
-                  except BaseException as error:
-                      print("GPU", k, type(error).__name__, str(error)[:200])
+          print("STATS", modal.Cls.from_name("worldops-live-vision", "Vision")().window.get_current_stats())
           PY
-          uv run --no-project --python 3.12 --with modal==1.5.5 python gpu.py || true
           cat > ping.py <<'PY'
           import modal
 
