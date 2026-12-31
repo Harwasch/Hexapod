@@ -571,14 +571,15 @@ async function events({ api, profile }: Workspace, query: string) {
   for (const invite of invites) labels.set(invite.id, invite.email);
   return rows.map((row) => {
     const actor =
-      row.actorId && row.actorKind === "person"
+      row.actorName ??
+      (row.actorId && row.actorKind === "person"
         ? (labels.get(row.actorId) ?? row.actorId)
-        : [title(row.actorKind), row.actorId].filter(Boolean).join(" ");
+        : [title(row.actorKind), row.actorId].filter(Boolean).join(" "));
     const target =
       (row.action === "membership.joined" && row.targetId === row.actorId) ||
       row.action === "invite.accepted"
         ? org.name
-        : row.targetId && (labels.get(row.targetId) ?? row.targetId);
+        : (row.targetName ?? (row.targetId && (labels.get(row.targetId) ?? row.targetId)));
     const verb = verbs.get(row.action) ?? "· " + row.action.replaceAll(".", " ");
     const summary = [actor, verb, target].filter(Boolean).join(" ");
     const detail = Object.entries(row.detail)

@@ -58,3 +58,63 @@ def test_owner_mail_sweep(api: TestClient, db: Session, monkeypatch: pytest.Monk
     sender.ownership.assert_called_once_with("owner@example.com", home)
     db.refresh(m)
     assert m.ownership_notice_id is None
+
+
+def test_activity_labels(api: TestClient, db: Session) -> None:
+    from datetime import timedelta
+
+    from app.models.account import AuditEvent, OrganizationInvite, PlaceShare
+    from tests.test_organizations import V
+
+    h = login(api, "reader")
+    who = profile(api, h)
+    home = UUID(who["homeOrganizationId"])
+    other_headers = login(api, "other")
+    other = profile(api, other_headers)
+    person = UUID(who["id"])
+    scene = place(db, home)
+    invite = OrganizationInvite(
+        account_id=home,
+        invited_by=person,
+        email="invited@example.com",
+        role="editor",
+        token_hash=uuid4().hex,
+        expires_at=utcnow() + timedelta(days=1),
+    )
+    share = PlaceShare(
+        account_id=home, scene_id=scene.id, email="recipient@example.com", role="viewer"
+    )
+    db.add_all([invite, share])
+    db.flush()
+    for action, key in [
+        ("invite.sent", invite.id),
+        ("share.granted", share.id),
+        ("membership.role", person),
+    ]:
+        for org in (home, UUID(other["homeOrganizationId"])):
+            db.add(
+                AuditEvent(
+                    account_id=org,
+                    actor_id=person,
+                    actor_kind="person",
+                    action=action,
+                    target_id=key,
+                )
+            )
+    db.commit()
+    for path in ["/activity", "/activity.csv"]:
+        own = api.get(V + path + "?labels=true", headers=h).text
+        foreign = api.get(V + path + "?labels=true", headers=other_headers).text
+        for label in ["reader@example.com", "invited@example.com", "recipient@example.com"]:
+            assert label in own and label not in foreign
+        assert invite.token_hash not in own
+    db.delete(share)
+    db.delete(invite)
+    db.commit()
+    rows = api.get(V + "/activity?labels=true", headers=h).json()
+    assert all(
+        row.get("actorName") == "reader@example.com"
+        for row in rows
+        if row["action"] == "invite.sent"
+    )
+    assert "recipient@example.com" not in str(rows) and "invited@example.com" not in str(rows)

@@ -39,6 +39,12 @@ async function request(
   return response;
 }
 
+function labelled(query: string) {
+  const params = new URLSearchParams(query);
+  params.set("labels", "true");
+  return "?" + params.toString();
+}
+
 function segment(id: string) {
   if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new Refused(404);
   return id;
@@ -111,11 +117,11 @@ export function client(session: string, org?: string) {
       }),
     unshare: (place: string, id: string) => call(shares(place) + "/" + segment(id), "DELETE"),
     async activity(query: string) {
-      const rows = await call<Schema["ActivityRead"][]>("/activity" + query);
+      const rows = await call<Schema["ActivityRead"][]>("/activity" + labelled(query));
       if (rows.some((row) => row.accountId !== org)) throw new Refused(404);
       return rows;
     },
-    csv: (query: string) => call<Blob>("/activity.csv" + query),
+    csv: (query: string) => call<Blob>("/activity.csv" + labelled(query)),
   };
 }
 export type Client = ReturnType<typeof client>;

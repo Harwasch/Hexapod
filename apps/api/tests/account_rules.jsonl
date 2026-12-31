@@ -520,3 +520,6 @@
 {"id": "E68", "rule": "Fresh sign-in ends at five minutes", "path": "app/api/v1/account.py", "old": "caller.auth_time <= 300", "new": "caller.auth_time <= 301", "test": "identity_transition::test_fresh_sign_in_boundaries", "nth": 1}
 {"id": "J01", "rule": "Erase known key issuers during reconciliation", "path": "app/services/organizations.py", "old": "binding = db.info.pop(\"bind_only\", None)", "new": "binding = None", "test": "join::test_reconcile_erased_issuer[False]", "nth": 1}
 {"id": "J02", "rule": "Retry ownership mail during retention", "path": "app/services/retention_schedule.py", "old": "invite_mail.retry_ownership(db, settings, invite_mail.configured(settings))", "new": "pass", "test": "join::test_owner_mail_sweep", "nth": 1}
+{"id": "J03", "rule": "Scope Membership labels", "path": "app/api/v1/organizations.py", "old": "Membership.account_id == caller.owner_id", "new": "True", "test": "join::test_activity_labels", "nth": 2}
+{"id": "J04", "rule": "Scope OrganizationInvite labels", "path": "app/api/v1/organizations.py", "old": "OrganizationInvite.account_id == caller.owner_id", "new": "True", "test": "join::test_activity_labels", "nth": 2}
+{"id": "J05", "rule": "Scope PlaceShare labels", "path": "app/api/v1/organizations.py", "old": "PlaceShare.account_id == caller.owner_id", "new": "True", "test": "join::test_activity_labels", "nth": 2}

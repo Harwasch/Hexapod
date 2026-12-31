@@ -130,6 +130,8 @@ class ActivityRead(Model):
     user_agent: str | None
     at: datetime
     detail: dict[str, str]
+    actor_name: str | None = None
+    target_name: str | None = None
 
 
 class Entitlements(Model):

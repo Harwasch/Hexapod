@@ -188,6 +188,17 @@
             "title": "Actorkind",
             "type": "string"
           },
+          "actorName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actorname"
+          },
           "at": {
             "format": "date-time",
             "title": "At",
@@ -226,6 +237,17 @@
               }
             ],
             "title": "Targetid"
+          },
+          "targetName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Targetname"
           },
           "userAgent": {
             "anyOf": [
@@ -38951,6 +38973,16 @@
               ],
               "title": "Before"
             }
+          },
+          {
+            "in": "query",
+            "name": "labels",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Labels",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -39076,6 +39108,16 @@
                 }
               ],
               "title": "Until"
+            }
+          },
+          {
+            "in": "query",
+            "name": "labels",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Labels",
+              "type": "boolean"
             }
           }
         ],

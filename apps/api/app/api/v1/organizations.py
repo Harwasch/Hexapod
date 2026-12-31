@@ -641,7 +641,64 @@ def events(
     return stmt.order_by(AuditEvent.id.desc())
 
 
-@router.get("/activity")
+def activity_rows(
+    db: DbSession, caller: SignedIn, stmt: Select[tuple[AuditEvent]], labels: bool
+) -> Iterator[schema.ActivityRead]:
+    for batch in db.scalars(stmt.execution_options(yield_per=256)).partitions():
+        rows = [schema.ActivityRead.model_validate(row) for row in batch]
+        if not labels:
+            yield from rows
+            continue
+        # Resolve only live, visible records. No names or addresses in the audit trail.
+        lock_member(db, caller, for_update=False)
+        ids = {key for r in rows for key in (r.actor_id, r.target_id) if key}
+        members = {
+            p.id: p.name or p.email
+            for p in db.scalars(
+                select(Person)
+                .join(Membership)
+                .where(
+                    Membership.account_id == caller.owner_id,
+                    Person.id.in_(ids),
+                    Person.deleted_at.is_(None),
+                )
+            )
+        }
+        invites = {
+            i.id: i.email
+            for i in db.scalars(
+                select(OrganizationInvite).where(
+                    OrganizationInvite.account_id == caller.owner_id, OrganizationInvite.id.in_(ids)
+                )
+            )
+        }
+        shares = {
+            s.id: s.email or "View link"
+            for s in db.scalars(
+                select(PlaceShare).where(
+                    PlaceShare.account_id == caller.owner_id, PlaceShare.id.in_(ids)
+                )
+            )
+        }
+        for row in rows:
+            if row.actor_kind == "person" and row.actor_id:
+                row.actor_name = members.get(row.actor_id) or "Former member"
+            if key := row.target_id:
+                if row.action.startswith("invite."):
+                    row.target_name = invites.get(key) or (
+                        row.actor_name if row.action == "invite.accepted" else "Invitation"
+                    )
+                elif row.action.startswith(("share.", "link.")):
+                    row.target_name = shares.get(key, "Place share")
+                elif (
+                    row.action.startswith(("membership.", "person."))
+                    or row.action == "organization.transferred"
+                ):
+                    row.target_name = members.get(key) or "Former member"
+            yield row
+
+
+@router.get("/activity", response_model_exclude_unset=True)
 def activity(
     caller: SignedIn,
     db: DbSession,
@@ -651,11 +708,12 @@ def activity(
     since: AwareDatetime | None = None,
     until: AwareDatetime | None = None,
     before: int | None = None,
+    labels: bool = False,
 ) -> list[schema.ActivityRead]:
     stmt = events(caller, action, actor_id, target_id, since, until)
     if before is not None:
         stmt = stmt.where(AuditEvent.id < before)
-    return [schema.ActivityRead.model_validate(row) for row in db.scalars(stmt.limit(100))]
+    return list(activity_rows(db, caller, stmt.limit(100), labels))
 
 
 @router.get(
@@ -671,6 +729,7 @@ def activity_csv(
     target_id: UUID | None = None,
     since: AwareDatetime | None = None,
     until: AwareDatetime | None = None,
+    labels: bool = False,
 ) -> Response:
     stmt = events(caller, action, actor_id, target_id, since, until)
     assert caller.owner_id
@@ -680,18 +739,23 @@ def activity_csv(
     def lines() -> Iterator[str]:
         buf = io.StringIO()
         writer = csv.writer(buf)
-        writer.writerow(schema.ActivityRead.model_fields.keys())
+        columns = [
+            key
+            for key in schema.ActivityRead.model_fields
+            if labels or key not in {"actor_name", "target_name"}
+        ]
+        writer.writerow(columns)
         yield buf.getvalue()
-        for row in db.scalars(stmt.execution_options(yield_per=256)):
+        for row in activity_rows(db, caller, stmt, labels):
             buf.seek(0)
             buf.truncate()
-            data = schema.ActivityRead.model_validate(row).model_dump(mode="json")
+            data = row.model_dump(mode="json")
             data["detail"] = json.dumps(data["detail"])
             writer.writerow(
                 "'" + cell
                 if isinstance(cell, str) and cell.lstrip().startswith(("=", "+", "-", "@"))
                 else cell
-                for cell in data.values()
+                for cell in (data[key] for key in columns)
             )
             yield buf.getvalue()
 

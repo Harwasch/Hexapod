@@ -7025,6 +7025,8 @@ export interface components {
              * @enum {string}
              */
             actorKind: "person" | "key" | "staff" | "system";
+            /** Actorname */
+            actorName?: string | null;
             /**
              * At
              * Format: date-time
@@ -7040,6 +7042,8 @@ export interface components {
             ip: string | null;
             /** Targetid */
             targetId: string | null;
+            /** Targetname */
+            targetName?: string | null;
             /** Useragent */
             userAgent: string | null;
         };
@@ -21167,6 +21171,7 @@ export interface operations {
                 action?: string | null;
                 actor_id?: string | null;
                 before?: number | null;
+                labels?: boolean;
                 since?: string | null;
                 target_id?: string | null;
                 until?: string | null;
@@ -21202,6 +21207,7 @@ export interface operations {
             query?: {
                 action?: string | null;
                 actor_id?: string | null;
+                labels?: boolean;
                 since?: string | null;
                 target_id?: string | null;
                 until?: string | null;
