@@ -232,7 +232,7 @@ public actor Neo2Drone: Drone, MotionRevoking, ProtectedDescent {
       if sample?.flight != .landing && sample?.flight != .grounded && (lifted || sample?.motorsOn == true) {
         let value = input.value(at: time, telemetry: sample, profile: profile, landing: landing)
         let packet = DUML.sticks(value, numbers.next())
-        let expiry = value == .neutral ? time + 0.05 : min(time + 0.05, input.time + 0.25)
+        let expiry = value == .neutral ? time + 0.05 : min(time + 0.05, input.expiry(profile))
         do { try await send(service.wrap(packet), moving: value != .neutral, expiry: expiry) }
         catch DroneFailure.timedOut { /* Discard an expired or revoked tick. */ }
       }
@@ -459,8 +459,12 @@ struct StickInput {
   var sticks: Sticks = .neutral
   var time = -Double.infinity
 
+  func expiry(_ profile: DroneProfile) -> Double {
+    time + (profile.requiresDraughtProof ? Draught.hold : 0.25)
+  }
+
   func value(at now: Double, telemetry: Telemetry?, profile: DroneProfile, landing: Bool) -> Sticks {
-    guard (0..<0.25).contains(now - time), !landing, FlightGuardCore.eligible(profile),
+    guard now >= time, now < expiry(profile), !landing, FlightGuardCore.eligible(profile),
       let telemetry, (0...0.5).contains(now - telemetry.receivedAt), telemetry.flight == .flying,
       telemetry.motorsOn == true, telemetry.landingReason == nil, !telemetry.landingDemanded, !telemetry.batteryCritical,
       let percent = telemetry.batteryPercent, (0...100).contains(percent), percent > 20,
