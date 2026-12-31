@@ -6,6 +6,23 @@ from statistics import median
 import sys
 
 
+def slow_flight(rows):
+    def stats(samples):
+        vals = sorted(samples)
+        return "/".join(f"{value:.3f}" for value in (
+            median(vals), vals[int(.95 * len(vals))], vals[-1]))
+
+    for region, name in (("anchor", "fixed"), ("region", "new")):
+        for moving, label in ((False, "hover"), (True, "creep")):
+            band = [r for r in rows if r[region] and 0 <= r["speed"] <= .30
+                    and (r["speed"] > .05) == moving]
+            if band:
+                print("Simulated", name, label, len(band), "median/p95/max cm/s",
+                      "true", stats(100 * r["dv"] for r in band),
+                      "stated", stats(100 * r["velocityBound"] for r in band),
+                      "ratio", stats(r["dv"] / r["velocityBound"] for r in band))
+
+
 def summarize(path):
     groups = {}
     misses = []
@@ -38,6 +55,7 @@ def summarize(path):
                 print(label, len(subset), "median/p95 error, median bound cm",
                       *(round(100*x, 2) for x in (median(values),values[int(.95*len(values))],
                                                  median(r["bound"] for r in subset))))
+        slow_flight(locked)
         for speed in (0, .3, .6):
             band = [r["velocityBound"] for r in locked if abs(r["speed"]-speed)<.05]
             if band:
