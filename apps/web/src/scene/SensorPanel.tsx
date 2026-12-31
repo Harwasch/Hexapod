@@ -159,6 +159,7 @@ export function SensorPanel({
   const last = seen ? new Date(seen) : undefined;
   const phone = s.color === 0xffb400;
   const enlarged = expanded && !editing && !details && !offline && (!!aspect || available);
+  if (s.drone) return hidden || cursor !== null ? null : s.drone();
 
   return (
     <article

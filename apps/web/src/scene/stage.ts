@@ -423,6 +423,7 @@ export function stage(
   resize.observe(host);
   const unsubscribe = state.store.subscribe(invalidate);
   return {
+    orbitLimits: controls.state,
     samples,
     draw,
     host,

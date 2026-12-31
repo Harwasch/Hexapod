@@ -1,0 +1,56 @@
+#pragma once
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Private bridge. Buffers are borrowed for one call. Poses on the boundary are ARKit.
+typedef struct DTState DTState;
+typedef struct {
+  double x, y, z;
+} DTVec;
+typedef struct {
+  DTVec p;
+  double x, y, z, w;
+} DTPose;
+typedef struct {
+  int width, height;
+  double fx, fy, cx, cy;
+} DTLens;
+typedef struct {
+  DTVec velocity;
+  DTVec offset;
+  double altitude, pitch, gimbal, yaw;
+  DTPose hint;
+  int hasHint;
+} DTPrior;
+typedef struct {
+  DTPose pose;
+  double error, confidence;
+  int support;
+  double relative;
+  DTPose body;
+  DTVec velocity;
+  int hasVelocity;
+  double texture;
+} DTResult;
+typedef struct {
+  int keyframes, landmarks, loops, bearings, metric, anchored;
+  double path, sigma, speedScale;
+  DTVec bias;
+} DTMapStats;
+typedef struct {
+  int valid, matches, distant;
+  double yaw, angularError, relative;
+} DTField;
+DTField dt_field(DTState *, DTLens, const uint8_t *, double, DTPose, double, double, double,
+                 float *, int, int);
+DTMapStats dt_stats(const DTState *);
+DTState *dt_create(void);
+void dt_free(DTState *);
+int dt_add(DTState *, DTLens, const uint8_t *, DTLens, const float *, DTPose, double);
+DTResult dt_track(DTState *, DTLens, const uint8_t *, double, DTPrior, float *, int, int);
+void dt_reset(DTState *);
+#ifdef __cplusplus
+}
+#endif

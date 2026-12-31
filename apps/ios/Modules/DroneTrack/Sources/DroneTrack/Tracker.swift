@@ -1,0 +1,279 @@
+import CTracking
+import DroneKit
+import Foundation
+
+extension Lens {
+  fileprivate func checked(_ w: Int, _ h: Int, count: Int) -> DTLens? {
+    guard (16...4096).contains(w), (16...4096).contains(h), count == w * h,
+      (0.1...8).contains(fx), (0.1...8).contains(fy),
+      (0...1).contains(cx), (0...1).contains(cy)
+    else { return nil }
+    return DTLens(width: Int32(w), height: Int32(h), fx: fx, fy: fy, cx: cx, cy: cy)
+  }
+}
+
+extension Pose {
+  fileprivate var checked: DTPose? {
+    let q = rotation
+    guard (position * position).sum() < 1e8, abs((q * q).sum() - 1) < 0.001 else { return nil }
+    return DTPose(
+      p: DTVec(x: position.x, y: position.y, z: position.z), x: q.x, y: q.y, z: q.z, w: q.w)
+  }
+}
+
+// Owned exclusively by the actor. Never expose a borrowed buffer past its call.
+private final class Engine {
+  let handle = dt_create()!
+  deinit { dt_free(handle) }
+}
+
+public actor DroneTracker: DroneTracking {
+  private var engine: Engine?
+  private var pending: DepthView?
+  private var lastTime = -Double.infinity
+  private var acquired = false
+  private var lastAccepted: PoseEstimate?
+  private var calibrated = false
+  private var launchHeight = 0.0
+  private var gimbalRange = 0.0...0.0
+
+  public nonisolated let globeTie: GlobeTie?
+  private var gps = GPSStream()
+  private let motionNoise: MotionNoise?
+  private var navigation = Navigation()
+  private(set) var evidence = Navigation.Evidence.none
+  var distantBearings: Int { navigation.distant }
+  var fieldBearings: Int { navigation.bearings }
+  private let cameraOffset: SIMD3<Double>
+
+  /// Vector from airframe centre to optical centre, in metres, in the
+  /// tilting camera frame (right, up, back). Zero preserves coincident
+  /// centres for unmounted recordings. Use a measured offset for flight.
+  public init(
+    cameraOffset: SIMD3<Double> = .zero, globeTie: GlobeTie? = nil, motionNoise: MotionNoise? = nil
+  ) {
+    self.motionNoise = motionNoise
+    self.cameraOffset = cameraOffset
+    self.globeTie = globeTie
+  }
+
+  /// Submit each measurement once, in phone monotonic time. A fix needs
+  /// an independently surveyed tie and an initial visual heading reference.
+  public func observeGPS(_ fix: GPSMeasurement) {
+    guard engine != nil, lastTime.isFinite, fix.time > lastTime, fix.time - lastTime <= 0.5 else {
+      return
+    }
+    gps.observe(fix)
+  }
+
+  public func begin(scan: SpinScan, profile: DroneProfile) throws {
+    engine = nil
+    pending = nil
+    acquired = false
+    lastAccepted = nil
+    gps = GPSStream()
+    navigation = Navigation()
+    lastTime = -.infinity
+    calibrated = profile.lens.calibrated
+    guard (cameraOffset * cameraOffset).sum() <= 1, scan.launch.checked != nil,
+      !scan.keyframes.isEmpty, scan.keyframes.count <= 512
+    else { throw DroneFailure.refused("Invalid spin scan") }
+    launchHeight = scan.launch.position.y
+    gimbalRange = profile.gimbalRange
+    let next = Engine()
+    var usable = 0
+    for key in scan.keyframes {
+      let f = key.picture
+      let d = key.depth
+      guard let lens = f.lens.checked(f.width, f.height, count: f.luma.count),
+        let depth = d.lens.checked(d.width, d.height, count: d.metres.count),
+        let pose = d.camera.checked, abs(f.time - d.time) < 0.1,
+        (0...0.1).contains(d.relativeError)
+      else { continue }
+      usable += Int(dt_add(next.handle, lens, f.luma, depth, d.metres, pose, d.relativeError))
+    }
+    guard usable > 0 else { throw DroneFailure.refused("No usable spin landmarks") }
+    engine = next
+  }
+
+  public func track(_ frame: CameraFrame, telemetry: Telemetry?) -> PoseEstimate {
+    evidence = .none
+    let t = frame.time
+    if let depth = pending, !(0...0.25).contains(t - depth.time) { pending = nil }
+    let failure = PoseEstimate(time: t.isFinite ? t : 0, state: acquired ? .lost : .searching)
+    guard let engine else { return failure }
+    guard t.isFinite, t > lastTime,
+      let lens = frame.lens.checked(frame.width, frame.height, count: frame.luma.count)
+    else {
+      pending = nil
+      navigation = Navigation()
+      dt_reset(engine.handle)
+      return failure
+    }
+    let fixTime = gps.pending?.time
+    let gpsFix = gps.take(at: t, tie: globeTie)
+    lastTime = t
+    var calibratedNoise: MotionNoise?
+    if let noise = motionNoise, globeTie != nil, calibrated, frame.lens.calibrated,
+      let pitch = telemetry?.gimbalPitch, gimbalRange.contains(pitch),
+      navigation.advance(telemetry, at: t, launch: launchHeight, noise: noise)
+    {
+      calibratedNoise = noise
+    } else {
+      navigation = Navigation()
+    }
+    var estimate = visual(
+      frame, telemetry: telemetry, engine: engine, lens: lens, gpsFix: gpsFix, failure: failure)
+    if let noise = calibratedNoise {
+      let anchored = dt_stats(engine.handle).anchored != 0
+      let seen =
+        estimate.usableLock
+        && navigation.observe(estimate, launch: launchHeight, fixed: anchored, noise: noise)
+      if let gpsFix, let fixTime { navigation.fix(gpsFix, time: fixTime, noise: noise) }
+      if !seen, let camera = navigation.camera(offset: cameraOffset), let pose = camera.checked {
+        pending = nil
+        var map = [Float](repeating: 0, count: 64 * 36)
+        let field = dt_field(
+          engine.handle, lens, frame.luma, t, pose, noise.scale, noise.speed, noise.yawWalk, &map,
+          64, 36)
+        guard field.valid >= 0, let coarse = navigation.coast(field, noise: noise) else {
+          return failure
+        }
+        estimate = coarse
+        if field.valid > 0, field.relative > 0, coarse.usableLock {
+          pending = DepthView(
+            time: t, width: 64, height: 36, metres: map, lens: frame.lens,
+            camera: camera, relativeError: field.relative)
+          pending?.texture = min(1, Double(field.matches) / 168)
+        }
+      }
+    }
+    if estimate.usableLock {
+      evidence = estimate.source == .camera ? .camera : navigation.evidence
+    }
+    if pending?.time == t {
+      pending?.positionBound = estimate.positionBound(age: max(0, t - estimate.time))
+    }
+    return estimate
+  }
+
+  private func visual(
+    _ frame: CameraFrame, telemetry: Telemetry?, engine: Engine, lens: DTLens,
+    gpsFix: SpinPosition?, failure: PoseEstimate
+  ) -> PoseEstimate {
+    let t = frame.time
+    var prior = DTPrior(
+      velocity: DTVec(x: .nan, y: .nan, z: .nan),
+      offset: DTVec(x: cameraOffset.x, y: cameraOffset.y, z: cameraOffset.z), altitude: .nan,
+      pitch: .nan, gimbal: .nan, yaw: .nan, hint: DTPose(), hasHint: 0)
+    if let hint = navigation.camera(offset: cameraOffset)?.checked {
+      prior.hint = hint
+      prior.hasHint = 1
+    }
+    if let info = telemetry, abs(info.receivedAt - t) <= 0.15 {
+      if let v = info.velocity, (v * v).sum() <= 9 {
+        prior.velocity = DTVec(x: v.x, y: v.y, z: v.z)
+      }
+      if let height = info.height, abs(height) < 100 { prior.altitude = height + launchHeight }
+      if let angle = info.gimbalPitch, abs(angle) <= Double.pi / 2, gimbalRange.contains(angle) {
+        prior.gimbal = angle
+      }
+      if let yaw = info.attitude?.y, abs(yaw) < 1e5 { prior.yaw = yaw }
+      if let pitch = info.attitude?.x, abs(pitch) < 0.6 { prior.pitch = pitch }
+    }
+    let w = 64
+    let h = 36
+    var map = [Float](repeating: 0, count: w * h)
+    let fit = dt_track(engine.handle, lens, frame.luma, t, prior, &map, Int32(w), Int32(h))
+    let p = fit.pose
+    var camera = Pose(position: [p.p.x, p.p.y, p.p.z], rotation: [p.x, p.y, p.z, p.w])
+    guard fit.support > 0, camera.checked != nil, fit.error.isFinite else {
+      pending = nil
+      return failure
+    }
+    let b = fit.body
+    var body = Pose(position: [b.p.x, b.p.y, b.p.z], rotation: [b.x, b.y, b.z, b.w])
+    // Preserve the last physically possible position across resets. After
+    // a blackout, even a geometrically excellent match cannot move the
+    // aircraft farther than the intervening time permits.
+    if let old = lastAccepted, let origin = old.body {
+      let delta = body.position - origin.position
+      let reachable = 2 * (t - old.time) + min(0.15, fit.error + old.error) + 0.05
+      if (delta * delta).sum() > reachable * reachable {
+        pending = nil
+        navigation = Navigation()
+        dt_reset(engine.handle)
+        return failure
+      }
+    }
+    let v = fit.velocity
+    let velocity: SIMD3<Double>? = fit.hasVelocity == 0 ? nil : [v.x, v.y, v.z]
+    let confidence = calibrated && frame.lens.calibrated ? fit.confidence : 0
+    var result = PoseEstimate(
+      time: t, state: confidence > 0.5 ? .locked : .weak, body: body, camera: camera,
+      velocity: velocity, error: fit.error, confidence: confidence)
+    // Fuse only after the independent visual lock gate. This correction
+    // cannot seed recognition, populate the landmark map or raise confidence.
+    if result.usableLock, let gpsFix {
+      let d = gpsFix.correction(from: body.position, error: fit.error)
+      body.position += d
+      camera.position += d
+      result.body = body
+      result.camera = camera
+      result.error = sqrt(fit.error * fit.error + (d * d).sum())
+    }
+    // Arrival time is known, exposure time is not. Propagate a bounded
+    // ±80 ms residual delay as a uniform random variable. Neighbouring
+    // features share this error even when reprojection RMS is tiny.
+    if let velocity {
+      result.velocityError = 0.05
+      if let info = telemetry, let v = info.velocity,
+        (0...0.15).contains(t - info.receivedAt), (v * v).sum() <= 9
+      {
+        let q = body.rotation
+        let u = SIMD3(q.x, q.y, q.z)
+        func cross(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> SIMD3<Double> {
+          SIMD3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+        }
+        let measured = v + cross(u, v * q.w + cross(u, v)) * 2
+        let delta = measured - velocity
+        let residual = sqrt((delta * delta).sum())
+        if residual < 0.5 {
+          let sigma = motionNoise?.speed ?? 0.08
+          let gain = 0.01 / (0.01 + sigma * sigma)
+          result.velocity = velocity + delta * gain
+          result.velocityError = hypot(max(0.05, sigma), residual * (1 - gain))
+        } else {
+          result.velocityError = residual
+        }
+      }
+    }
+    // Use the second moment of the actual fused velocity. A short
+    // exposure interval can make the raw inter-frame estimate too slow.
+    if let fused = result.velocity {
+      let rmsSpeed = hypot(sqrt((fused * fused).sum()), result.velocityError)
+      result.error = hypot(result.error, rmsSpeed * 0.08 / sqrt(3))
+    }
+    if !result.usableLock {
+      pending = nil
+      result.state = .weak
+    } else if fit.relative > 0 {
+      pending = DepthView(
+        time: t, width: w, height: h, metres: map, lens: frame.lens, camera: camera,
+        relativeError: fit.relative)
+      pending?.texture = fit.texture
+    }
+    acquired = true
+    lastAccepted = result
+    return result
+  }
+
+  // Read only after the timed call. These counters let replay tests
+  // distinguish registrations from propagation through the local map.
+  var mapStats: DTMapStats? { engine.map { dt_stats($0.handle) } }
+
+  public func takeDepth() -> DepthView? {
+    defer { pending = nil }
+    return pending
+  }
+}

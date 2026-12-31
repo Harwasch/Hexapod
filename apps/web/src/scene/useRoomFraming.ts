@@ -63,6 +63,7 @@ export function useRoomFraming(
       cancel();
       if (
         manual.current ||
+        node.dataset.droneFit ||
         node.closest('.room:is([data-panel="camera"],[data-panel="draw"])') ||
         (!mobile && node.closest('.room[data-sim="true"]'))
       )
@@ -136,6 +137,7 @@ export function useRoomFraming(
         surface.length > 0 ||
         (!mobile && node.clientWidth >= node.clientHeight) ||
         manual.current ||
+        node.dataset.droneFit ||
         timer !== undefined ||
         (next.elements === prev.elements && next.asked === prev.asked)
       )

@@ -434,7 +434,7 @@ function realWith(context: Context, past = false) {
         node.quaternion.fromArray(pose, 3).normalize();
       }
       node.updateMatrix();
-      const parts = split(geometry);
+      const parts = rows?.some((e) => e.drone && e.pose === pose) ? [geometry] : split(geometry);
       const owned: { cell: Cell; material: T.ShaderMaterial; geometry: T.BufferGeometry }[] = [];
       for (const part of parts) {
         const skinned = projected(cutaway, color || 0xd5dbe2);

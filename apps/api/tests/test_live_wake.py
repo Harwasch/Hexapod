@@ -376,7 +376,9 @@ def test_camera_grant_wakes_services_but_worker_does_not(monkeypatch: pytest.Mon
     nudge = Mock()
     monkeypatch.setattr(live_wake.WAKER, "nudge", nudge)
     monkeypatch.setattr(scenes, "scene", Mock())
-    monkeypatch.setattr(scenes, "sensor", Mock(return_value=SimpleNamespace(id=device)))
+    monkeypatch.setattr(
+        scenes, "sensor", Mock(return_value=SimpleNamespace(id=device, kind="camera"))
+    )
     scenes.room_grant(
         scene, GrantRequest(role="worker"), Mock(), config, Mock(state=SimpleNamespace())
     )

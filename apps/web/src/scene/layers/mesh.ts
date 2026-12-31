@@ -587,6 +587,7 @@ export function meshWith(
             ? photos.slice(-12)
             : photos;
       const wanted = new Map([...chunks, ...grids].map((e) => [e.id, e]));
+      for (const e of photos.filter((p) => p.drone).slice(-64)) wanted.set(e.id, e);
       const now = Date.now();
       if (emptied.size && ms === Infinity) {
         const ids = new Set(rows.map((e) => e.id));

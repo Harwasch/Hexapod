@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <title>Hex · Drone</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="mission.css" />
+  </head>
+  <body>
+    <main aria-label="Simulated drone scan">
+      <canvas id="world" role="img" aria-label="Three dimensional scan"></canvas>
+      <svg id="overlay" aria-hidden="true"></svg>
+      <div id="craft" aria-hidden="true">
+        <svg viewBox="0 0 280 300">
+          <defs>
+            <linearGradient id="shell" x2=".3" y2="1">
+              <stop stop-color="#fefff8" />
+              <stop offset=".6" stop-color="#b8bdb9" />
+              <stop offset="1" stop-color="#626766" />
+            </linearGradient>
+            <g id="fan" stroke-linecap="round">
+              <circle r="62" fill="#141616" stroke="#646866" stroke-width="7" />
+              <circle r="62" stroke="url(#shell)" stroke-width="5" cy="-4" />
+              <path d="M-47 -38L47 38M-48 37L48 -37" stroke="#4e524f" stroke-width="4" />
+              <path fill="url(#shell)" d="M0 6Q-48 9 -55 -9L-43 -16 0 -5Q44 -9 55 9L43 16Z" />
+              <circle r="10" fill="url(#shell)" stroke="#676b66" stroke-width="3" />
+              <circle r="4" fill="#434744" />
+            </g>
+          </defs>
+          <use href="#fan" x="74" y="84" transform="rotate(-28 74 84)" />
+          <use href="#fan" x="206" y="84" transform="rotate(45 206 84)" />
+          <use href="#fan" x="74" y="216" transform="rotate(60 74 216)" />
+          <use href="#fan" x="206" y="216" transform="rotate(-50 206 216)" />
+          <rect
+            x="110"
+            y="20"
+            width="60"
+            height="236"
+            rx="26"
+            fill="#242825"
+            stroke="#adb1aa"
+            stroke-width="3"
+          />
+          <rect
+            x="101"
+            y="51"
+            width="78"
+            height="217"
+            rx="26"
+            fill="url(#shell)"
+            stroke="#92978f"
+            stroke-width="2"
+          />
+          <rect
+            x="112"
+            y="115"
+            width="56"
+            height="132"
+            rx="15"
+            stroke="#808580"
+            fill="url(#shell)"
+          />
+          <path d="M120 84h40M120 90h40M120 96h40" stroke="#686962" stroke-width="2" />
+          <circle cx="140" cy="210" r="11" fill="#4f5450" />
+          <path d="M128 189h24" stroke="#e7efe9" stroke-dasharray="4 2" stroke-width="4" />
+          <circle
+            class="hold"
+            cx="140"
+            cy="210"
+            r="21"
+            fill="none"
+            stroke="#f5f4f0"
+            stroke-width="3"
+          />
+        </svg>
+      </div>
+      <div id="edges"></div>
+      <header>
+        <button class="glass" id="back" aria-label="Back">‹</button
+        ><span class="glass">Simulated</span>
+      </header>
+      <section>
+        <div class="stage"></div>
+        <h1 aria-live="polite"></h1>
+      </section>
+      <aside>
+        <canvas id="feed" width="288" height="192" aria-label="Drone camera"></canvas
+        ><span>Live</span>
+      </aside>
+      <footer></footer>
+      <div id="announce" role="status"></div>
+    </main>
+    <script src="room.js"></script>
+    <script src="flight.js"></script>
+    <script src="places.js"></script>
+    <script src="mission.js"></script>
+    <script src="flow.js"></script>
+  </body>
+</html>

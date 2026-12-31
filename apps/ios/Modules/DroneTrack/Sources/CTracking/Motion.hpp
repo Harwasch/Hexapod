@@ -1,0 +1,310 @@
+#pragma once
+#include "Stereo.hpp"
+
+namespace vision {
+
+// Integrate *differences* in heading. A drone's compass zero is arbitrary.
+// This predicts patch centres only. Body translation is in the body frame,
+// while the optical centre also swings with both yaw and gimbal pitch.
+struct Prediction {
+  Pose camera;
+  bool valid = false;
+};
+
+inline Rotation tilt(double pitch) { return {{std::sin(pitch / 2), 0, 0}, std::cos(pitch / 2)}; }
+
+inline Prediction predict(Pose camera, DTPrior previous, DTPrior current, double dt) {
+  if (!(dt > 0 && dt < 0.25 && norm(previous.velocity) < 2.3 && norm(current.velocity) < 2.3 &&
+        std::isfinite(previous.gimbal) && std::isfinite(current.gimbal)))
+    return {};
+  double yaw = std::remainder(current.yaw - previous.yaw, 2 * std::acos(-1.0));
+  if (!(std::abs(yaw) < 0.06 + 2 * dt &&
+        std::abs(current.gimbal - previous.gimbal) < 0.06 + 2 * dt))
+    return {};
+  Rotation oldBody = camera.q * tilt(-previous.gimbal);
+  Rotation body = Rotation{{0, std::sin(yaw / 2), 0}, std::cos(yaw / 2)} * oldBody;
+  if ((body * V{0, 1, 0}).y < 0.86)
+    return {};
+  V start = oldBody * flip(previous.velocity);
+  V end = body * flip(current.velocity);
+  if (norm(end - start) > 0.3 + 3 * dt)
+    return {};
+  Rotation q = body * tilt(current.gimbal);
+  V arm = flip(current.offset);
+  V delta = (start + end) * (0.5 * dt);
+  camera.p = camera.p + delta + (q * arm - camera.q * arm);
+  camera.q = q;
+  return {camera, true};
+}
+
+// Fit scale and two body-fixed velocity offsets from independent metric
+// chords. Rotating through a doorway makes a body offset distinguishable
+// from a map translation. Bound the normal equations with exponential
+// forgetting and keep the factory scale as a prior.
+struct SpeedCalibration {
+  V origin{}, displacement{}, right{}, forward{}, raw{};
+  double duration = 0;
+  bool active = false;
+  double normal[3][4] = {};
+  int observations = 0;
+  double calibratedDistance = 0;
+
+  void add(Rotation before, Rotation after, V v, double dt) {
+    if (active) {
+      V x = {1, 0, 0}, z = {0, 0, 1};
+      right = right + (before * x + after * x) * (dt / 2);
+      forward = forward + (before * z + after * z) * (dt / 2);
+      displacement = displacement + (before * raw + after * v) * (dt / 2);
+      duration += dt;
+    }
+    raw = v;
+  }
+
+  void fix(V point, V &bias, double &scale) {
+    auto reset = [&] {
+      origin = point;
+      active = true;
+      displacement = right = forward = {};
+      duration = 0;
+    };
+    if (!active) {
+      reset();
+      return;
+    }
+    if (duration < 1.6)
+      return;
+    V truth = point - origin;
+    truth.y = displacement.y = right.y = forward.y = 0;
+    V error = truth - displacement;
+    if (duration > 12 || norm(error) > 0.06 * duration + .04) {
+      reset();
+      return;
+    }
+    V columns[] = {displacement, right, forward};
+    // Large residuals (for example, a foreground occlusion at an
+    // endpoint) should make a smaller contribution than short chords.
+    V innovation = truth - (displacement - right * bias.x + forward * bias.z) * scale;
+    double w = 1 / (1 + dot(innovation, innovation) / .0036);
+    double a[3][4] = {};
+    for (int i = 0; i < 3; i++) {
+      for (int j = 0; j < 4; j++) {
+        double y = dot(columns[i], j == 3 ? error : columns[j]);
+        normal[i][j] = .98 * normal[i][j] + w * y;
+        a[i][j] = normal[i][j];
+      }
+      a[i][i] += i == 0 ? .3 : 2.;
+    }
+    a[1][3] -= 2 * bias.x;
+    a[2][3] += 2 * bias.z;
+    reset();
+    for (int i = 0; i < 3; i++) {
+      if (!(a[i][i] > 1e-8))
+        return;
+      for (int j = 0; j < 3; j++)
+        if (i != j) {
+          double f = a[j][i] / a[i][i];
+          for (int k = 0; k < 4; k++)
+            a[j][k] -= f * a[i][k];
+        }
+    }
+    // A vertical climb or hover carries almost no information about
+    // horizontal speed gain. Keep the factory scale until translation
+    // exceeds the noise in the anchor poses by an order of magnitude.
+    double gain = normal[0][0] > .3 ? 1 + a[0][3] / a[0][0] : 1;
+    V proposed = {-a[1][3] / a[1][1] / gain, bias.y, a[2][3] / a[2][2] / gain};
+    if (std::abs(gain - 1) < .085 && norm(proposed) < .05) {
+      bias = proposed;
+      scale = gain;
+      observations++;
+      calibratedDistance = std::min(12., calibratedDistance + norm(truth));
+    }
+  }
+};
+
+// Keep a bounded search prior through visual dropouts. It can veto an
+// implausible alias but is never a pose measurement in its own right.
+struct Guide {
+  double time = -1e10, travel = 0, age = 0;
+  DTPrior raw{}, previous{};
+  Pose centre;
+  bool valid = false;
+  V zero{};
+  double heightBias = 0, samples = 0, scale = 1, weight = 0;
+  SpeedCalibration calibration;
+  bool speedRejected = false;
+
+  Prediction advance(DTPrior &packet, double now) {
+    double dt = now - time;
+    time = now;
+    DTPrior p = packet;
+    // Pictures normally lag the telemetry stream. Interpolate between
+    // recent samples, with a bounded nominal 80 ms timing offset.
+    if (dt > 0 && dt < 0.25 && std::isfinite(raw.yaw) && std::isfinite(packet.yaw) &&
+        std::isfinite(raw.gimbal) && std::isfinite(packet.gimbal) &&
+        norm(raw.velocity - packet.velocity) < 0.6 && std::abs(raw.gimbal - packet.gimbal) < 0.45) {
+      double w = std::min(1., 0.08 / dt);
+      p.velocity = p.velocity * (1 - w) + raw.velocity * w;
+      p.yaw += w * std::remainder(raw.yaw - p.yaw, 2 * std::acos(-1.));
+      p.gimbal += w * (raw.gimbal - p.gimbal);
+      if (std::abs(raw.altitude - p.altitude) < 0.3)
+        p.altitude += w * (raw.altitude - p.altitude);
+    }
+    raw = packet;
+    packet = p;
+    packet.velocity = (p.velocity - zero) * scale;
+    packet.altitude -= heightBias;
+    auto step = predict(centre, previous, packet, dt);
+    speedRejected = false;
+    if (valid && !step.valid && norm(packet.velocity) < 2.3 && norm(previous.velocity) < 2.3) {
+      // A bad speed sample must not reset the heading constraint. Test
+      // the rotation independently. No translation or lock on this step.
+      DTPrior a = previous, b = packet;
+      a.velocity = b.velocity = {};
+      step = predict(centre, a, b, dt);
+      speedRejected = step.valid;
+      calibration.active = false;
+    }
+    if (valid && step.valid)
+      calibration.add(centre.q * tilt(-previous.gimbal), step.camera.q * tilt(-packet.gimbal),
+                      flip(p.velocity), dt);
+    else
+      calibration.raw = flip(p.velocity);
+    previous = packet;
+    if (!valid || !step.valid) {
+      valid = false;
+      calibration.active = false;
+      return {};
+    }
+    V arm = flip(packet.offset);
+    V movement = step.camera.p - centre.p - (step.camera.q * arm - centre.q * arm);
+    travel += norm(movement);
+    age += dt;
+    centre = step.camera;
+    double residual = -packet.altitude - (centre.p.y - (centre.q * arm).y);
+    if (std::abs(residual) < 0.12)
+      centre.p.y += 0.14 * residual;
+    step.camera = centre;
+    return step;
+  }
+
+  // Learn zero-rate offsets only at visually anchored hovers. Estimate
+  // speed gain from long chords between independent spin registrations.
+  void observe(Pose camera) {
+    auto &p = previous;
+    V arm = flip(p.offset);
+    V body = camera.p - camera.q * arm;
+    if (norm(p.velocity) < 0.04 && (!valid || norm(centre.p - camera.p) < 0.025)) {
+      double alpha = 1 / std::min(40., ++samples);
+      V candidate = zero + p.velocity * (alpha / scale);
+      if (calibration.observations < 1 && norm(candidate) < 0.05 && norm(p.velocity) < .025)
+        zero = candidate;
+    }
+    // A pressure offset moves even in cruise. Update from short, gated
+    // vertical innovations at each independent spin registration.
+    double alpha = 1 / std::min(12., 1 + samples + weight);
+    double dh = p.altitude + body.y;
+    if (std::abs(dh) < 0.1 && std::abs(heightBias + dh * alpha) < 0.1)
+      heightBias += dh * alpha;
+    if (norm(p.velocity) < 2.3)
+      calibration.fix(body, zero, scale);
+    weight = calibration.observations;
+    if (valid) {
+      // Average the yaw innovation. Exposure jitter during fast turns
+      // must not rotate subsequent legs of the path.
+      Rotation dq = camera.q * centre.q.inverse();
+      if (dq.w < 0)
+        dq = {dq.v * (-1), -dq.w};
+      camera.q = Rotation{dq.v * 0.18, dq.w} * centre.q;
+      camera.p = centre.p * 0.25 + camera.p * 0.75;
+    }
+    centre = camera;
+    travel = age = 0;
+    valid = true;
+  }
+  double uncertainty() const { return 0.004 * age + travel * (weight < 3 ? 0.04 : 0.022); }
+};
+
+// In a new room, long-lived LiDAR tracks may all leave the image. The
+// translation scale then comes from the last calibrated speed prior. Fit
+// relative rotation to epipolar residuals on fresh image pairs. These
+// short rays must never become trusted metric points or grant a lock.
+inline Fit relativeMotion(const Observation &old, const Image &frame, Pose predicted) {
+  const auto &k = frame.k;
+  V t = predicted.local(old.pose.p);
+  Rotation r = predicted.q.inverse() * old.pose.q;
+  if (norm(t) < 0.008 || norm(t) > 0.18)
+    return {};
+  bool occupied[12] = {};
+  Fit fit;
+  double yawSum = 0, yawWeight = 0;
+  int tested = 0;
+  for (int j = 0; j < 12; j++)
+    for (int i = 0; i < 20; i++) {
+      Pixel p = {(i + .5) * old.image.k.w / 20, (j + .5) * old.image.k.h / 12};
+      V d = r * old.image.k.ray(p);
+      if (d.z < 0.5)
+        continue;
+      Pixel origin = k.project(d);
+      if (!k.inside(origin, 12))
+        continue;
+      Patch patch(old.image, p);
+      if (patch.energy < 3400)
+        continue;
+      tested++;
+      double parallax = norm(cross(d, t)) * k.fx / (d.z * d.z);
+      if (parallax < 3)
+        continue;
+      double step = std::max(0.05, 1.4 / parallax);
+      Pixel peak{};
+      double best = 0, second = 0;
+      for (double rho = 0.1; rho < 3; rho += step) {
+        V h = d + t * rho;
+        if (h.z < 0.4)
+          continue;
+        Pixel candidate = k.project(h);
+        if (!k.inside(candidate, 12))
+          continue;
+        double score = patch.at(frame, int(candidate.x + .5), int(candidate.y + .5));
+        bool far = candidate.squared(peak) > 16;
+        if (score > best) {
+          if (far)
+            second = best;
+          best = score;
+          peak = candidate;
+        } else if (far)
+          second = std::max(second, score);
+      }
+      if (best < 0.76 || best - second < 0.06 || !patch.find(frame, peak, 3, 0.85))
+        continue;
+      V u = k.ray(peak), a = cross(d, u), b = cross(t, u);
+      if (dot(b, b) < 1e-6)
+        continue;
+      double rho = -dot(a, b) / dot(b, b);
+      if (!(rho > 0.09 && rho < 3.1 && (d + t * rho).z > 0.25))
+        continue;
+      double e = k.project(d + t * rho).squared(peak);
+      if (e > 4)
+        continue;
+      V normal = cross(u, t);
+      double slope = dot(normal, cross({0, 1, 0}, d));
+      yawSum += slope * dot(normal, d);
+      yawWeight += slope * slope;
+      fit.rms += e;
+      fit.inliers.push_back({old.pose.world(old.image.k.ray(p) * (1 / rho)), peak});
+      int cell = j / 4 * 4 + i / 5;
+      if (!occupied[cell]) {
+        occupied[cell] = true;
+        fit.cells++;
+      }
+    }
+  if (fit.count() < 18 || fit.cells < 5 || fit.count() * 6 < tested)
+    return {};
+  double yaw = yawSum / (yawWeight + 1e-6);
+  if (!(std::abs(yaw) < 0.025))
+    return {};
+  fit.pose = predicted;
+  fit.pose.q = predicted.q * Rotation{{0, yaw / 2, 0}, 1};
+  fit.rms = std::sqrt(fit.rms / fit.count());
+  return fit;
+}
+} // namespace vision

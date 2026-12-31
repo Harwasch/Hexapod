@@ -1,0 +1,409 @@
+#pragma once
+#include "Motion.hpp"
+
+namespace vision {
+// A ray in the live view intersects the older camera at R*r + t*rho.
+// Keep the measured pixel, not just the best depth bin: reprojection off
+// the epipolar line is an independent check on the motion hypothesis.
+struct RayMatch {
+  Pixel pixel;
+  double rho = 0, disparity = 0, residual = 0;
+};
+
+inline RayMatch trace(const Observation &view, Pose pose, V ray, const Patch &patch) {
+  Epipolar ep(view, pose, ray);
+  V d = ep.direction, t = ep.offset;
+  auto &k = view.image.k;
+  if (d.z < 0.45 || patch.energy < 2100)
+    return {};
+  Pixel origin = k.project(d);
+  double pixels = norm(cross(d, t)) * k.fx / (d.z * d.z);
+  double step = std::max(0.06, 1.4 / std::max(pixels, 1.));
+  double best = 0, second = 0;
+  Pixel peak{};
+  for (double inv = 0.025; inv < 3.3; inv += step) {
+    V q = d + t * inv;
+    if (q.z < 0.4)
+      continue;
+    Pixel p = k.project(q);
+    if (!k.inside(p, 12))
+      continue;
+    double score = patch.at(view.image, int(p.x + .5), int(p.y + .5));
+    bool separate = p.squared(peak) > 16;
+    if (score > best) {
+      if (separate)
+        second = best;
+      peak = p;
+      best = score;
+    } else if (separate)
+      second = std::max(second, score);
+  }
+  if (best < 0.63 || best - second < 0.05 || !patch.find(view.image, peak, 3, 0.82))
+    return {};
+  V r = k.ray(peak), a = cross(d, r), b = cross(t, r);
+  double rho = -dot(a, b) / (dot(b, b) + 1e-12);
+  double disparity = std::sqrt(peak.squared(origin));
+  if (pixels < 1 || rho < 0.02 || rho > 3.5) {
+    if (disparity > 2)
+      return {};
+    rho = 0;
+  }
+  V h = d + t * rho;
+  if (h.z < 0.25)
+    return {};
+  double residual = k.project(h).squared(peak);
+  if (residual > 4)
+    return {};
+  return {peak, rho, disparity, residual};
+}
+
+// Sample distributed features, favouring contrast on both axes. A
+// large smooth region cannot borrow support from one busy foreground.
+inline std::vector<Pixel> sites(const Image &frame, int columns = 24, int rows = 14) {
+  std::vector<Pixel> points;
+  int w = frame.k.w, h = frame.k.h;
+  for (int j = 0; j < rows; j++)
+    for (int i = 0; i < columns; i++) {
+      Pixel best{};
+      int maximum = 0;
+      for (int y = std::max(10, j * h / rows + 2); y < std::min(h - 10, (j + 1) * h / rows); y += 4)
+        for (int x = std::max(10, i * w / columns + 2); x < std::min(w - 10, (i + 1) * w / columns);
+             x += 4) {
+          auto p = frame.pixels.data() + w * y + x;
+          int a = std::abs(p[-3] - p[3]) + std::abs(p[w * 3 - 3] - p[w * 3 + 3]);
+          int b = std::abs(p[-3 * w] - p[3 * w]) + std::abs(p[3 - w * 3] - p[3 + w * 3]);
+          int score = std::min(a, b) * 3 + std::max(a, b);
+          if (score > maximum) {
+            maximum = score;
+            best = {double(x), double(y)};
+          }
+        }
+      if (maximum >= 65)
+        points.push_back(best);
+    }
+  return points;
+}
+
+struct Link {
+  Observation view;
+  double length;
+  double variance;
+};
+
+struct Chain {
+  std::deque<Link> map;
+  std::deque<Observation> recent;
+  double length = 0, root = 0, variance = 0;
+  V scaleDrift{};
+  double unsupported = 0;
+  bool connected = false;
+  int loops = 0;
+  double lastLoop = -1e10;
+  double lastVisual = -1e10;
+  bool bridge(double time) const { return time - lastVisual <= .5; }
+
+  // Spread the new end-point constraint through the unfixed path,
+  // weighting each link by distance from its preceding fixed node.
+  void close(Pose predicted, Pose registered, double fixedLength, double fixedVariance) {
+    V correction = registered.p - predicted.p;
+    Rotation dq = registered.q * predicted.q.inverse();
+    if (dq.w < 0)
+      dq = {dq.v * (-1), -dq.w};
+    if (norm(correction) >= .35 || norm(dq.v) >= .08) {
+      map.clear();
+      recent.clear();
+    } else if (length - fixedLength > 0.5) {
+      for (auto &key : map) {
+        if (key.length <= fixedLength)
+          continue;
+        double f = std::min(1., (key.length - fixedLength) / (length - fixedLength));
+        Rotation q = Rotation{dq.v * f, 1 + (dq.w - 1) * f} * Rotation{};
+        auto &v = key.view;
+        V target = v.pose.p + correction * f;
+        for (auto &m : v.points)
+          m.point = target + q * (m.point - v.pose.p);
+        v.pose.q = q * v.pose.q;
+        v.pose.p = target;
+        key.variance = key.variance * (1 - f) + fixedVariance * f;
+      }
+      loops++;
+    }
+    root = length;
+    variance = fixedVariance;
+    scaleDrift = {};
+    unsupported = 0;
+    connected = true;
+  }
+
+  void step(V delta, double calibrated) {
+    double d = norm(delta);
+    // Shared scale error grows linearly. It cannot be divided down
+    // by the number of observed rays. Use a wider prior while metric
+    // chords are too short to estimate the speed calibration.
+    // A common velocity gain acts on the displacement vector. When
+    // reversing it cancels, while independent noise grows on both legs.
+    scaleDrift = scaleDrift + delta * std::max(.003, .03 * std::exp(-calibrated));
+    length += d;
+    // Independent short-baseline triangulation noise is accumulated in
+    // variance. Shared scale/heading error is added separately below.
+    variance += 0.00012 * d;
+  }
+
+  double sigma() const {
+    return std::sqrt(variance + dot(scaleDrift, scaleDrift) + unsupported * unsupported);
+  }
+
+  void append(const Observation &view, const Matches &landmarks, double error = 0,
+              bool trusted = false) {
+    if (!connected)
+      return;
+    if (!recent.empty() && view.time - recent.back().time > 0.26)
+      recent.clear();
+    if (recent.size() >= 8)
+      recent.pop_front();
+    Matches retained;
+    size_t n = std::min<size_t>(landmarks.size(), 180);
+    retained.reserve(n);
+    for (size_t i = 0; i < n; i++)
+      retained.push_back(landmarks[i * landmarks.size() / n]);
+    recent.push_back({view.image, view.pose, std::move(retained), view.time});
+    // A weak estimate may supply image correspondences, but it must
+    // never return later as an independent loop constraint. Carry the
+    // total pose uncertainty, including past registration disagreement.
+    if (!trusted || landmarks.size() < 18 || (!map.empty() && length - map.back().length < 0.24))
+      return;
+    if (map.size() >= 96)
+      map.pop_front();
+    map.push_back({recent.back(), length, error * error});
+  }
+
+  // Revisit a view only with geometric support from previously
+  // triangulated points, independently of the new image pair.
+  Fit revisit(const Image &frame, Pose guess, double time) {
+    if (time - lastLoop < 0.45)
+      return {};
+    const Link *near = nullptr;
+    double best = 1;
+    for (auto &key : map) {
+      auto &v = key.view;
+      if (time - v.time < 1 || (key.length >= root && bridge(time)) || key.variance > 0.003)
+        continue;
+      double score = norm(v.pose.p - guess.p) + 3 * norm((v.pose.q.inverse() * guess.q).v);
+      if (score < best) {
+        near = &key;
+        best = score;
+      }
+    }
+    if (!near)
+      return {};
+    lastLoop = time;
+    auto &v = near->view;
+    auto m = follow(v.image, v.pose, v.points, frame, guess, 9, 0.85);
+    auto fit = consensus(frame.k, m, guess, false);
+    if (fit.cells < 6 || fit.count() < 25 || fit.count() * 4 < 3 * int(m.size()) ||
+        fit.rms > 1.25 || norm(fit.pose.p - guess.p) > 0.11 ||
+        norm((fit.pose.q.inverse() * guess.q).v) > 0.035)
+      return {};
+    close(guess, fit.pose, std::max(root, near->length), near->variance + 0.0004);
+    return fit;
+  }
+};
+
+inline Pose interpolate(Pose a, Pose b, double f) {
+  Rotation delta = a.q.inverse() * b.q;
+  if (delta.w < 0)
+    delta = {delta.v * (-1), -delta.w};
+  a.q = a.q * Rotation{delta.v * f, 1 + f * (delta.w - 1)};
+  a.p = a.p + (b.p - a.p) * f;
+  return a;
+}
+
+// Decoder arrival intervals can differ from the time between exposures.
+// Score small changes of the exposure interval on a subset of static rays
+// before correlating the full image. The correction stays local to this view.
+inline Pose exposure(const Observation &old, const Image &frame, Pose pose,
+                     const std::vector<Pixel> &grid) {
+  if (grid.size() < 24)
+    return pose;
+  double angle = norm((old.pose.q.inverse() * pose.q).v);
+  if (angle < .005)
+    return pose;
+  Pose winner = pose;
+  double best = 0;
+  for (double factor : {1., .8, 1.2, .6, 1.4}) {
+    Pose candidate = interpolate(old.pose, pose, factor);
+    double sum = 0;
+    for (size_t i = 0; i < grid.size(); i += 7) {
+      auto p = grid[i];
+      Patch patch(frame, p);
+      if (patch.energy < 2100)
+        continue;
+      Epipolar e(old, candidate, frame.k.ray(p));
+      double score = 0;
+      for (double rho : {.15, .3, .5, .75, 1., 1.35, 1.8, 2.5}) {
+        V x = e.direction + e.offset * rho;
+        if (x.z < 0.35)
+          continue;
+        Pixel projected = old.image.k.project(x);
+        if (old.image.k.inside(projected, 7))
+          score =
+              std::max(score, patch.at(old.image, int(projected.x + .5), int(projected.y + .5)));
+      }
+      sum += std::max(0., score - .6);
+    }
+    if (sum > best) {
+      winner = candidate;
+      best = sum;
+    }
+  }
+  return winner;
+}
+
+struct Local {
+  Fit fit;
+  Matches landmarks;
+  int metric = 0;
+  bool partial = false;
+  double portion = 0;
+};
+
+inline Local extend(const Chain &chain, const Image &frame, Pose prediction, double time) {
+  if (!chain.connected || chain.recent.empty() || !chain.bridge(time))
+    return {};
+  const auto &last = chain.recent.back();
+  if (time - last.time > 0.24)
+    return {};
+  auto grid = sites(frame);
+  // A close doorway can leave just a narrow strip of wall in view.
+  // Spend unused patch slots on a finer, still spatially distributed
+  // sample, without increasing work on fully textured pictures.
+  if (grid.size() < 130) {
+    auto fine = sites(frame, 36, 21);
+    if (fine.size() > grid.size() && fine.size() <= 336)
+      grid = std::move(fine);
+  }
+  Pose pose = exposure(last, frame, prediction, grid);
+  // Reproject the previous submap first. Unlike pairwise flow, these
+  // points have a metric depth determined before this frame arrived.
+  auto m = follow(last.image, last.pose, last.points, frame, pose, 5, 0.80);
+  auto measured = consensus(frame.k, m, pose, false);
+  Local result;
+  if (measured.count() >= 15 && measured.cells >= 4 && measured.count() * 2 >= int(m.size()) &&
+      norm(measured.pose.p - pose.p) < 0.07 &&
+      norm((measured.pose.q.inverse() * pose.q).v) < 0.035) {
+    result.metric = measured.count();
+    pose = interpolate(pose, measured.pose, 0.35);
+    result.fit = std::move(measured);
+    result.fit.rms = result.fit.rms * result.fit.rms * result.metric;
+  }
+
+  const Observation *base = nullptr;
+  for (auto &v : chain.recent) {
+    if (&v == &last)
+      break;
+    double d = norm(v.pose.p - pose.p);
+    if (d > .065 && d < 0.35 && norm((v.pose.q.inverse() * pose.q).v) < .12) {
+      base = &v;
+      break;
+    }
+  }
+  // Forward flight gives little disparity in a single frame. Test
+  // the same point at a second, intermediate keyframe as well.
+  const Observation *mid = nullptr;
+  if (base) {
+    double full = norm(base->pose.p - pose.p);
+    for (auto &v : chain.recent) {
+      double d = norm(v.pose.p - pose.p);
+      if (d > full * .4 && d < full * .75 && &v != &last &&
+          norm((v.pose.q.inverse() * pose.q).v) < .12) {
+        mid = &v;
+        break;
+      }
+    }
+  }
+  auto &fit = result.fit;
+  fit.pose = pose;
+  bool occupied[12] = {};
+  int checked = 0, valid = 0, confirmed = 0;
+  double yawSum = 0, weight = 0, residual = 0;
+  for (auto p : grid) {
+    V ray = frame.k.ray(p);
+    Patch patch(frame, p);
+    if (patch.energy < 2100)
+      continue;
+    checked++;
+    RayMatch a = trace(last, pose, ray, patch);
+    if (a.pixel.x == 0)
+      continue;
+    valid++;
+    residual += a.residual;
+    V d = last.pose.q.inverse() * (pose.q * ray), t = last.pose.local(pose.p);
+    V normal = cross(last.image.k.ray(a.pixel), t);
+    double slope = dot(normal, cross({0, 1, 0}, d));
+    yawSum += slope * dot(normal, d);
+    weight += slope * slope;
+    int cell = int(4 * p.x / frame.k.w) + 4 * int(3 * p.y / frame.k.h);
+    occupied[cell] = true;
+    // A second independent baseline must confirm depth before a
+    // correspondence can enter the map. Bearing-only tracks constrain
+    // rotation but are never reported as 3D points.
+    if (!base && chain.recent.size() > 1) {
+      const auto &older = chain.recent[chain.recent.size() - 2];
+      if (norm((older.pose.q.inverse() * pose.q).v) < 0.17 &&
+          trace(older, pose, ray, patch).pixel.x > 0)
+        confirmed++;
+    }
+    if (!base)
+      continue;
+    auto b = trace(*base, pose, ray, patch);
+    if (b.pixel.x && (b.disparity < 3 || a.disparity < 3 || std::abs(a.rho - b.rho) < .3 * b.rho))
+      confirmed++;
+    else if (chain.recent.size() > 2 && b.pixel.x == 0) {
+      const auto &older = chain.recent[chain.recent.size() - 2];
+      if (&older != base && norm((older.pose.q.inverse() * pose.q).v) < .17 &&
+          trace(older, pose, ray, patch).pixel.x > 0)
+        confirmed++;
+    }
+    if (mid && (a.rho == 0 || a.disparity < 2.5) && b.disparity >= 6)
+      a = trace(*mid, pose, ray, patch);
+    if (a.rho == 0 || a.disparity < 2.5 || b.rho == 0 || b.disparity < 6 ||
+        std::abs(a.rho - b.rho) > .18 * b.rho)
+      continue;
+    double rho = (a.rho * a.disparity + b.rho * b.disparity) / (a.disparity + b.disparity);
+    V point = pose.world(ray * (1 / rho));
+    V prior = base->pose.world(base->image.k.ray(b.pixel) * base->pose.local(point).z);
+    V r = pose.local(prior);
+    if (r.z < .20 || frame.k.project(r).squared(p) > 4)
+      continue;
+    fit.inliers.push_back({prior, p});
+    fit.rms += frame.k.project(r).squared(p);
+    result.landmarks.push_back({point, p});
+  }
+  int cells = 0;
+  for (bool x : occupied)
+    cells += x;
+  double yaw = -yawSum / (weight + 1e-6);
+  result.portion = double(valid) / std::max(1, checked);
+  // A doorway can clip the good region to a strip. Retain temporal
+  // continuity only on independently confirmed correspondences. A strip
+  // cannot solve a six-axis pose and never grants lock or enters the map.
+  result.partial = confirmed >= 18 && cells >= 3 && valid * 4 >= checked &&
+                   residual < valid * 1.25 && std::abs(yaw) < .02;
+  // When yaw takes the old baseline out of view, an especially well
+  // supported pair can preserve the image sequence until the next
+  // baseline. It cannot add points, supply a pose or clear a voxel.
+  if (valid >= 55 && cells >= 6 && valid * 3 >= checked && residual < valid && std::abs(yaw) < .012)
+    result.partial = true;
+  if (confirmed >= 12 && valid >= 22 && cells >= 5 && valid * 4 >= checked &&
+      std::abs(yaw) < 0.02) {
+    fit.pose.q = Rotation{{0, yaw * .5, 0}, 1} * fit.pose.q;
+    fit.cells = std::max(cells, fit.cells);
+    fit.bearings = valid;
+    fit.rms += residual;
+  }
+  for (int i = 0; i < result.metric && result.landmarks.size() < 180; i++)
+    result.landmarks.push_back(fit.inliers[i]);
+  fit.rms = std::sqrt(fit.rms / std::max(1, fit.count() + fit.bearings));
+  return result;
+}
+} // namespace vision

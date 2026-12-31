@@ -11,7 +11,7 @@ import {
   ChevronRight,
   Grid2X2,
 } from "lucide-react";
-import { join, type Sensor } from "./room";
+import { join, type Sensor } from "./drone/room";
 import type { LayerName } from "./stage";
 import type { Snapshot } from "./store";
 import { Timeline } from "./timeline/Timeline";

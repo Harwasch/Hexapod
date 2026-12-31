@@ -144,6 +144,7 @@ class Settings(BaseSettings):
     # such scans may use the live GPU in 24 h: about $0.05 to $0.10 each (estimated).
     guest_scans: bool = False
     guest_scans_per_day: int = Field(default=50, ge=0)
+    drone_scans: Literal["off", "owner", "on"] = "off"
     live_people: Literal["off", "owner", "on"] = "off"
     live_people_retention_hours: float = Field(default=24, gt=0, allow_inf_nan=False)
 
@@ -156,7 +157,7 @@ class Settings(BaseSettings):
     # The most all places' checks together may cost in a UTC day.
     alerts_daily_cap_cents: int = Field(default=500, ge=0)
 
-    @field_validator("live_people", "live_alerts", "agent_customers", mode="before")
+    @field_validator("drone_scans", "live_people", "live_alerts", "agent_customers", mode="before")
     @classmethod
     def off_unless_known(cls, value: object) -> object:
         return value if value in ("owner", "on") else "off"

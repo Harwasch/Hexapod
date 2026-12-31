@@ -636,6 +636,8 @@ def get_scene(scene_id: UUID, db: DbSession) -> s.SceneRead:
 @router.post("/{scene_id}/sensors", dependencies=operator, status_code=201)
 def create_sensor(scene_id: UUID, value: s.SensorCreate, db: DbSession) -> s.SensorRead:
     scene(db, scene_id, lock=True)
+    if value.kind == "drone":
+        raise NotFoundError("sensor", value.kind)  # only /drone binds a scan and simulation flag
     row = Sensor(scene_id=scene_id, **value.model_dump())
     db.add(row)
     db.flush()
@@ -685,6 +687,8 @@ def update_sensor(
     row = sensor(db, scene_id, sensor_id, lock=True)
     if row.bridge_slot is not None:
         raise ConflictError("Managed by Tapo bridge")
+    if "drone" in (row.kind, value.kind):
+        raise NotFoundError("sensor", sensor_id)
     row.name, row.kind, row.simulated = value.name, value.kind, value.simulated
     db.commit()
     return read(db, row)
@@ -710,6 +714,8 @@ def calibrate(
     expected_version: Annotated[int | None, Query(alias="expectedVersion", ge=0)] = None,
 ) -> s.CalibrationRead:
     row = sensor(db, scene_id, sensor_id, lock=True)
+    if row.kind == "drone":
+        raise NotFoundError("sensor", sensor_id)
     if gate.caller_of(request).kind == "service" and value.method == "manual":
         raise ForbiddenError("Only the place owner can save a manual pose.")
     if expected_version is not None and row.calibration_version != expected_version:
@@ -1019,6 +1025,8 @@ def batch(
         # Recheck under the head lock in case the roster grant is out of date.
         for value in values:
             item = value.element
+            if item and item.drone:
+                raise InvalidInputError("Reserved drone observation")
             tagged = item is not None and item.source == "live-people"
             if (
                 tagged
@@ -1052,6 +1060,22 @@ def batch(
                 .limit(1)
             ):
                 raise ConflictError("Live photo layer already replaced")
+        # The generic endpoint accepts service tokens. Only the owner can write a
+        # drone's log, including replacements/tombstones of any of its keyframes.
+        ids = {
+            sid
+            for value in values
+            for key in (value.element.id if value.element else "", value.id or "")
+            if (sid := publisher(key))
+        }
+        if ids and db.scalar(
+            select(Sensor.id).where(
+                Sensor.scene_id == scene_id,
+                Sensor.kind == "drone",
+                cast(Sensor.id, String).in_(ids),
+            )
+        ):
+            raise ConflictError("Reserved drone publisher")
         known = prefetch(db, scene_id, values, now)
         revisions = [append(db, head, value, now, known=known) for value in values]
         # A removal has no JSON payload. Link it to its explicit loss marker
@@ -1320,7 +1344,10 @@ def room_grant(
     if value.role == "sensor":
         if not value.sensor_id:
             raise InvalidInputError("Missing sensorId")
-        participant = sensor(db, scene_id, value.sensor_id).id
+        publisher_row = sensor(db, scene_id, value.sensor_id)
+        if publisher_row.kind == "drone":
+            raise NotFoundError("sensor", value.sensor_id)
+        participant = publisher_row.id
     grant = mint(settings, scene_id, value.role, participant, can_subscribe=not agent)
     if value.role == "sensor":
         # A fixed camera can reconnect long after the supervisor went to sleep.
