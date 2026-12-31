@@ -83,7 +83,7 @@ enum GroundApproaches {
   }
 
   static func trial(_ scene: Scene, _ scan: SpinScan, _ errors: [ErrorSample],
-    object: String, codec: Codec) throws -> (Double, Double, String, Int, Int)
+    object: String, codec: Codec) throws -> (Double, Double, String, Int, Int, Double)
   {
     var detector = LandingCheck(scan: scan, hardRangeLimit: 0.012)
     var reduced = detector
