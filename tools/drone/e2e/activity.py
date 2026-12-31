@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 @dataclass
 class Activity:
+    phases: Counter = field(default_factory=Counter)
     blocked: Counter = field(default_factory=Counter)
     waits: Counter = field(default_factory=Counter)
     issues: Counter = field(default_factory=Counter)
@@ -27,6 +28,7 @@ class Activity:
             self.previous = None
             return
         phase = t["phase"]
+        self.phases[phase] += 1
         self.changes += {self.previous, phase} == {"hover", "explore"}
         count = t.get("completedViews")
         if count is None:
@@ -101,5 +103,63 @@ def tables(flights):
         "",
         "Gain uses the preceding wish. The scorer samples every 250 ms. A dash means the explorer did not supply that field.",
         *blocked,
+        "",
+    ]
+
+
+def seconds(counts):
+    return (
+        " · ".join(f"{label} {n / 20:.2f}" for label, n in counts.most_common()) or "—"
+    )
+
+
+def overview(actions, endings):
+    rows = [
+        "",
+        "### Flight summary · Simulated · real tracker",
+        "",
+        "| Flight | First blocked cause s | Phase s | Views/min | End | Latch | Descent by | Action | Evidence | Wait s | Final m |",
+        "|---|---|---|---:|---|---|---|---|---|---:|---:|",
+    ]
+    for name, end in endings.items():
+        active = actions.get(name, Activity())
+        causes = Counter()
+        for (cause, _), n in active.blocked.items():
+            causes[cause] += n
+        flying = sum(active.phases.values())
+        views = (
+            f"{1200 * active.views / flying:.2f}"
+            if active.views is not None and flying
+            else "—"
+        )
+        wait = (
+            "—"
+            if end.wait is None
+            else ("" if end.descent is not None else "≥") + f"{end.wait:.2f}"
+        )
+        offset = "—" if end.final is None else f"{end.final:.2f}"
+        rows.append(
+            "| "
+            + " | ".join(
+                [
+                    name,
+                    seconds(causes),
+                    seconds(active.phases),
+                    views,
+                    end.status,
+                    end.cause,
+                    end.who,
+                    end.action,
+                    end.proof,
+                    wait,
+                    offset,
+                ]
+            )
+            + " |"
+        )
+    return [
+        *rows,
+        "",
+        "Phase and first refusal seconds use the flying ticks only. Each blocked tick contributes once.",
         "",
     ]

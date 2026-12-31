@@ -271,6 +271,7 @@ def report(out, keys, stall):
             stalled.append(name)
     lines += [
         "",
+        *activity.overview(actions, endings),
         *ends.tables(endings),
         *quality,
         "",

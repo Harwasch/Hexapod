@@ -162,3 +162,31 @@ def test_paired_requires_eight_matched_realistic_complete_flights(tmp_path):
         )
         with pytest.raises(ValueError, match="partial"):
             load(tmp_path)
+
+
+def test_overview_counts_each_flying_refusal_once_across_wishes():
+    from activity import Activity, overview
+    from ends import Ending
+
+    a = Activity()
+    for i, phase in enumerate(["hover", "turn", "explore", "land"]):
+        a.observe(
+            {
+                "flight": "landing" if phase == "land" else "flying",
+                "phase": phase,
+                "reason": "blocked",
+                "causes": ["shaft", "second"] if i < 2 else [],
+                "request": phase,
+                "coarse": 0,
+                "completedViews": 1,
+            }
+        )
+    line = next(
+        row
+        for row in overview({"a": a}, {"a": Ending(status="landed")})
+        if row.startswith("| a |")
+    )
+    assert (
+        "| shaft 0.10 · unclassified 0.05 | hover 0.05 · turn 0.05 · explore 0.05 | 400.00 | landed |"
+        in line
+    )
