@@ -309,7 +309,7 @@ public actor DroneExplorer: DroneExploring {
     telemetry: Telemetry, now: Double
   ) -> FlightWish {
     let p = body.position
-    let down = profile.gimbalRange.lowerBound
+    let down = PadView.pitch
     let hold = FlightWish(phase: .hover, gimbalPitch: down)
     let age = now - min(pose.time, telemetry.receivedAt)
     var proof = pose
@@ -507,6 +507,13 @@ public actor DroneExplorer: DroneExploring {
     sentMove = false
     let previous = lastPose?.time
     var wish = navigate(pose: pose, telemetry: t, now: now)
+    let inbound = returning || pass?.returning == true || inspectingPad
+    if trackerAware && inbound && !landing && wish.phase != .done,
+      !pose.forApproach(at: now) || pose.camera?.sane != true || !pose.usableLock
+    {
+      camera = PassCamera()
+      return .init(phase: .hover, gimbalPitch: 0)
+    }
     guard trackerAware, let survey, let profile, let body = pose.body, lastPose == pose,
       !landing, wish.phase != .done, wish.phase != .hover || wish.gimbalPitch != nil
     else { return wish }
@@ -526,6 +533,9 @@ public actor DroneExplorer: DroneExploring {
       wish = crossing
       if wish.phase == .land || wish.phase == .hover { return wish }
     }
+    let finalApproach = inbound && crossing == nil && transit == nil
+      && hypot(body.position.x - home.x, body.position.z - home.z) <= 1.5
+      && (inspectingPad || path.count <= 1)
     let stage = cameraPass(at: body.position, wish: wish, profile: profile)
     // Score the same pitch we intend to fly. Neither a map refresh nor a
     // recovery request can substitute another pitch mid-pass.
@@ -544,6 +554,9 @@ public actor DroneExplorer: DroneExploring {
         now: now,
         canDetour: !returning && pass?.returning != true && (budget ?? 0) > returnSeconds + 32,
         crossingSpeed: DriftControl.cruise, profile: pass == nil ? nil : profile)
+    }
+    if finalApproach {
+      wish = PadView.approach(wish, body: body, home: home)
     }
     if pose.source == .camera, pose.camera != nil || !pose.forRecovery(at: now) {
       let requested = wish
@@ -588,6 +601,13 @@ public actor DroneExplorer: DroneExploring {
       drift = DriftControl()
     }
     sentMove = wish.velocity.length > 0
+    if finalApproach {
+      // The guard drives the final, time-limited steep exposure. Keep
+      // the oblique target steady through stops and repeated ticks.
+      camera = PassCamera()
+      wish.gimbalPitch = PadView.pitch
+      return wish
+    }
     wish.gimbalPitch = nil
     guard transit?.straight != true, pose.forApproach(at: now),
       pose.source == .camera,
@@ -611,7 +631,7 @@ public actor DroneExplorer: DroneExploring {
         && (camera.pass == .pad
           || (wish.phase == .hover && (point - (pass?.home ?? home)).length < 0.12)))
     {
-      return (.pad, profile.gimbalRange.lowerBound)
+      return (.pad, PadView.pitch)
     }
     if returning || pass?.returning == true { return (.home, -0.12) }
     if let pass {
@@ -809,7 +829,7 @@ public actor DroneExplorer: DroneExploring {
         (p - home).length < 5
         ? Routes(map: map, box: box, from: p, home: home).path(to: home) : []
       if routeHome.isEmpty { routeHome = map.fineReturn(from: p, to: home, box: box) }
-      if routeHome.isEmpty { return .init(phase: .hover, gimbalPitch: -1.48) }
+      if routeHome.isEmpty { return .init(phase: .hover, gimbalPitch: PadView.pitch) }
     }
     updatePrice()
     guard returnSeconds.isFinite else { return hover }
@@ -1047,10 +1067,10 @@ public actor DroneExplorer: DroneExploring {
       if returning && path.isEmpty && !regroup {
         if (p - home).length < 0.06 {
           sinceProgress = now
-          return .init(phase: .hover, gimbalPitch: -1.48)
+          return .init(phase: .hover, gimbalPitch: PadView.pitch)
         }
         rescanUntil = now + 0.5
-        return .init(phase: .turn, turn: 0.9, gimbalPitch: -1.2)
+        return .init(phase: .turn, turn: 0.9, gimbalPitch: PadView.pitch)
       }
       return hover
     }
