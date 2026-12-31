@@ -85,6 +85,12 @@ def tenant_suite(request: pytest.FixtureRequest) -> Iterator[None]:
             pytest.MonkeyPatch.context() as patch,
         ):
             patch.setenv("TENANT_RLS", "true")
+            # app.main and its cached settings already exist before fixture setup.
+            from app.config import get_settings
+            from app.main import app
+
+            patch.setattr(get_settings(), "tenant_rls", True)
+            patch.setattr(app.state.settings, "tenant_rls", True)
             yield
     else:
         yield
