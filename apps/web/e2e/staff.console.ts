@@ -24,6 +24,7 @@ const customer = {
   dailyBuilds: 2,
   builds: [{ id: place, recipe: "photo-mesh", status: "complete", costUsd: 0.14, createdAt: time }],
   adjustments: true,
+  payments: [{ reference: invite, name: "Invoice", currency: "USD", decimals: 2, available: 1250 }],
 };
 const folder = process.env.PIECE && join(process.env.PIECE, "pictures");
 const pictures: string[] = [];
@@ -174,8 +175,8 @@ for (const width of [390, 1440]) {
       await expect(dialog.getByLabel("Reason")).toHaveValue("");
       if (shot) await picture(shot);
       if (name === "Grant credit" || name === "Refund") {
-        await label("Billing reference").fill(invite);
-        await label("Amount in minor units").fill("25");
+        await label("Payment").selectOption(invite);
+        await label("Amount USD").fill("0.25");
       }
       if (name === "Add staff") await label("Person ID").fill(person);
       if (name === "Change role")

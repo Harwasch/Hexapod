@@ -145,7 +145,9 @@ function Confirm({
     dialog?.showModal();
     return () => dialog?.close();
   }, []);
-  const { action, label, target } = command;
+  const { action, label, target, payments } = command;
+  const [reference, choose] = useState("");
+  const payment = payments?.find((p) => p.reference === reference);
   return (
     <dialog className="admin-card" ref={ref} onCancel={close} aria-labelledby="action">
       <form
@@ -178,12 +180,30 @@ function Confirm({
         {(action === "credit" || action === "refund") && (
           <>
             <label>
-              Billing reference
-              <input name="reference" required />
+              Payment
+              <select
+                name="reference"
+                required
+                value={reference}
+                onChange={(e) => choose(e.target.value)}
+              >
+                <option value="">Choose payment</option>
+                {payments?.map((p) => (
+                  <option key={p.reference} value={p.reference}>
+                    {p.name} · {p.currency} {(p.available / 10 ** p.decimals).toFixed(p.decimals)}
+                  </option>
+                ))}
+              </select>
             </label>
             <label>
-              Amount in minor units
-              <input type="number" min="1" max="99999999" name="amount" required />
+              Amount {payment?.currency}
+              <input
+                key={reference}
+                inputMode="decimal"
+                name="amount"
+                disabled={!payment}
+                required
+              />
             </label>
           </>
         )}
@@ -229,7 +249,11 @@ function Details({ org, session, ask }: { org: Customer; session: Session; ask: 
   ) {
     return (
       session.actions.includes(action) && (
-        <button onClick={() => ask({ action, label, data: { ...data, ...extra }, target })}>
+        <button
+          onClick={() =>
+            ask({ action, label, data: { ...data, ...extra }, target, payments: org.payments })
+          }
+        >
           {label}
         </button>
       )
@@ -246,7 +270,7 @@ function Details({ org, session, ask }: { org: Customer; session: Session; ask: 
           </div>
           {!org.deletedAt &&
             (org.suspendedAt ? button("restore", "Restore") : button("suspend", "Suspend"))}
-          {active && org.adjustments && (
+          {active && org.adjustments && !!org.payments?.length && (
             <>
               {button("credit", "Grant credit")}
               {button("refund", "Refund")}

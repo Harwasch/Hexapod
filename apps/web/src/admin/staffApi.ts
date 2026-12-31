@@ -34,7 +34,20 @@ export interface Command {
   action: Action;
   label: string;
   target?: string;
+  payments?: Customer["payments"];
   data?: Record<string, string | number>;
+}
+
+export function paymentAmount(input: string, payment: Customer["payments"][number]) {
+  const { decimals, available } = payment;
+  if (!/^\d{1,8}(?:\.\d+)?$/.test(input) || ![0, 2, 3].includes(decimals))
+    throw Error("Invalid amount");
+  const [whole, fraction = ""] = input.split(".");
+  if (fraction.length > decimals) throw Error("Invalid amount");
+  const amount = Number(String(whole) + fraction.padEnd(decimals, "0"));
+  if (!Number.isSafeInteger(amount) || amount < 1 || amount > available || amount > 99_999_999)
+    throw Error("Invalid amount");
+  return amount;
 }
 
 export class Denied extends Error {}
@@ -82,8 +95,11 @@ export async function run(session: Session, command: Command, form: FormData): P
   const { action, data } = command;
   const body = { ...data, ...Object.fromEntries(form) };
   if (action === "role" && !body.role) Object.assign(body, { role: null });
-  if (action === "credit" || action === "refund")
-    Object.assign(body, { amount: Number(body.amount) });
+  if (action === "credit" || action === "refund") {
+    const payment = command.payments?.find((p) => p.reference === body.reference);
+    if (!payment || typeof body.amount !== "string") throw Error("Invalid payment");
+    Object.assign(body, { amount: paymentAmount(body.amount, payment) });
+  }
   const offset = Number(data?.offset ?? 0);
   const request = <T>() => post<T>(session.bearer, action, body);
   switch (action) {
