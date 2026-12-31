@@ -294,3 +294,129 @@ def test_upload_listing(storage: S3Storage, monkeypatch: pytest.MonkeyPatch) -> 
     abort.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "AbortMultipartUpload")
     with pytest.raises(ClientError):
         storage.abort_under(prefix)
+
+
+def test_raw_bundle(settings: Settings, db: Session, storage: S3Storage) -> None:
+    from app.models import BundleSegment
+    from app.models.scene import Scene, SceneScan
+    from app.services import full_delete
+    from app.services.errors import ConflictError
+
+    now = utcnow()
+    old = now - timedelta(days=100)
+    account = Account(settings={"rawDays": 90})
+    other = Account()
+    db.add_all([account, other])
+    db.flush()
+    place = Scene(name="Other", owner_id=other.id)
+    db.add(place)
+    db.flush()
+    scan = SceneScan(scene_id=place.id)
+    db.add(scan)
+    db.flush()
+    capture = Capture(
+        owner_id=account.id,
+        slug=f"hex-{scan.id}",
+        name="Recording",
+        kind=CaptureKind.VIDEO,
+        status=CaptureStatus.COMPLETE,
+        created_at=old,
+    )
+    db.add(capture)
+    db.flush()
+    key = f"captures/bundles/{scan.id}/live/part"
+    raw = f"captures/{capture.id}/source/clip"
+    segment = BundleSegment(
+        bundle_id=scan.id,
+        storage_key=key,
+        members=[],
+        bytes=5,
+        status=UploadStatus.COMPLETE,
+        created_at=old,
+    )
+    file = CaptureFile(
+        capture_id=capture.id,
+        filename="clip",
+        storage_key=raw,
+        status=UploadStatus.COMPLETE,
+        created_at=old,
+    )
+    db.add_all([segment, file])
+    db.commit()
+    for path in (key, raw):
+        storage.put_object(path, b"video", "video/mp4")
+
+    def expire() -> int:
+        db.flush()
+        return full_delete.expire_raw(db, settings, [storage], now)["recordings"]
+
+    with pytest.raises(ConflictError):
+        expire()
+    assert storage.head_object(key) and storage.head_object(raw)
+    place.owner_id = account.id
+    segment.status = UploadStatus.IN_PROGRESS
+    assert expire() == 0
+    segment.status = UploadStatus.COMPLETE
+    segment.created_at = now
+    assert expire() == 0
+    segment.created_at = old
+    segment.storage_key = f"captures/bundles/{uuid4()}/live/part"
+    with pytest.raises(ConflictError):
+        expire()
+    segment.storage_key = key
+    assert expire() == 1
+    assert not db.scalar(select(BundleSegment))
+    assert not storage.head_object(key) and not storage.head_object(raw)
+    assert db.get(Capture, capture.id)
+
+
+@pytest.mark.parametrize("scope", ["account", "place", "scan", "bundle"])
+def test_capture_path(
+    rights: TestClient, settings: Settings, db: Session, storage: S3Storage, scope: str
+) -> None:
+    from app.models.scene import Scene, SceneScan
+    from app.services import place_retention
+    from app.services.errors import ConflictError
+    from tests.test_privacy import home
+    from tests.test_rights_deletion import Fake
+
+    h = login(rights, "first")
+    org = home(rights, h)
+    capture = Capture(owner_id=org, slug=uuid4().hex, name="Clip", kind=CaptureKind.VIDEO)
+    db.add(capture)
+    db.flush()
+    key = f"captures/{uuid4()}/source/clip"
+    db.add(
+        CaptureFile(
+            capture_id=capture.id, filename="clip", storage_key=key, status=UploadStatus.COMPLETE
+        )
+    )
+    storage.put_object(key, b"video", "video/mp4")
+    if scope != "account":
+        place = Scene(name="Source", owner_id=org)
+        db.add(place)
+        db.flush()
+        scan = SceneScan(scene_id=place.id, capture_id=capture.id, stopped_at=utcnow())
+        db.add(scan)
+        db.flush()
+        if scope == "bundle":
+            place.owner_id = home(rights, login(rights, "other"))
+            capture.slug = f"hex-{scan.id}"
+            capture.files[0].storage_key = f"captures/{capture.id}/source/clip"
+        elif scope == "scan":
+            place_retention.delete_scan(db, scan)
+        else:
+            place_retention.delete_place(db, place)
+    db.commit()
+    if scope in ("account", "bundle"):
+        assert rights.post(P, headers=h, json={"type": "delete"}).is_success
+    with pytest.raises(ConflictError):
+        place_retention.purge(
+            db,
+            utcnow() + timedelta(days=8),
+            write=True,
+            settings=settings,
+            stores=[storage],
+            eraser=Fake(),
+        )
+    assert storage.head_object(key)

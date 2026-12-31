@@ -118,6 +118,18 @@ def builds(db: Session, captures: Sequence[Capture]) -> list[Job]:
     return list(db.scalars(select(Job).where(Job.capture_id.in_([c.id for c in captures]))))
 
 
+def check_bundle(db: Session, owner: uuid.UUID, bundle: uuid.UUID) -> None:
+    # A phone archive can predate the final capture association. Verify its scan separately.
+    scene_owner = db.scalar(
+        select(Scene.owner_id)
+        .join(SceneScan, SceneScan.scene_id == Scene.id)
+        .where(SceneScan.id == bundle)
+        .with_for_update()
+    )
+    if scene_owner is not None and scene_owner != owner:
+        raise ConflictError("Recording ownership changed.")
+
+
 def check_sources(db: Session, owner: uuid.UUID, captures: Sequence[Capture]) -> None:
     """Lock both parents before their cascading deletes can remove any camera positions."""
     ids = [c.id for c in captures]
@@ -131,6 +143,9 @@ def check_sources(db: Session, owner: uuid.UUID, captures: Sequence[Capture]) ->
     )
     if set(locked) != set(ids):
         raise ConflictError("Recording ownership changed.")
+    for capture in captures:
+        if bundle := bundle_of(capture):
+            check_bundle(db, owner, bundle)
     owned_jobs = list(
         db.scalars(select(Job.id).where(Job.capture_id.in_(ids)).order_by(Job.id).with_for_update())
     )
@@ -174,7 +189,11 @@ def quiet(db: Session, captures: Sequence[Capture], now: datetime) -> bool:
 
 
 def object_keys(
-    db: Session, captures: Iterable[Capture], scan_ids: Iterable[uuid.UUID] = ()
+    db: Session,
+    captures: Iterable[Capture],
+    scan_ids: Iterable[uuid.UUID] = (),
+    *,
+    verify: bool = False,
 ) -> tuple[set[str], set[str]]:
     """(exact keys, prefixes) holding these uploads and their builds, and what these scans
     sent while they were recorded, whether or not an archive followed."""
@@ -207,6 +226,10 @@ def object_keys(
                     .where(JobStep.job_id == job_id)
                 )
             )
+    if verify:
+        roots = tuple(prefixes)
+        if any(not key.startswith(roots) for key in keys):
+            raise ConflictError("Unexpected recording location.")
     return keys, prefixes
 
 
@@ -402,7 +425,7 @@ def purge_places(
         scans = place_scans(db, place.id)
         scan_ids = [scan.id for scan in scans]
         captures = place_captures(db, place.id, scans)
-        keys, prefixes = object_keys(db, captures, scan_ids)
+        keys, prefixes = object_keys(db, captures, scan_ids, verify=multipart)
         keys.update((copies or {}).get(place.id, ()))
         prefixes.update((f"places/{place.id}/", f"scenes/{place.id}/"))
         counts: Counter[str] = Counter(uploads=len(captures))
@@ -448,7 +471,7 @@ def purge_scan_upload(
     files under the place's own prefixes (`scan_copies`)."""
     captures = scan_captures(db, [scan])
     now = now or utcnow()
-    keys, prefixes = object_keys(db, captures, [scan.id])
+    keys, prefixes = object_keys(db, captures, [scan.id], verify=multipart)
     keys.update(copies)
     counts: Counter[str] = Counter(uploads=len(captures))
     for store in stores:
@@ -652,6 +675,7 @@ def expire_raw(
             bundle = bundle_of(capture)
             prefixes = {f"captures/{capture.id}/source/"}
             if bundle:
+                check_bundle(db, capture.owner_id, bundle)
                 segments = list(
                     db.scalars(
                         select(BundleSegment)
@@ -663,7 +687,10 @@ def expire_raw(
                     s.status != UploadStatus.COMPLETE or s.created_at > cutoff for s in segments
                 ):
                     continue
-                prefixes.add(f"captures/bundles/{bundle}/")
+                root = f"captures/bundles/{bundle}/"
+                if any(not segment.storage_key.startswith(root) for segment in segments):
+                    raise ConflictError("Unexpected segment location.")
+                prefixes.add(root)
             keys = {f.storage_key for f in capture.files}
             if any(not k.startswith(f"captures/{capture.id}/") for k in keys):
                 raise ConflictError("Unexpected recording location.")
@@ -700,7 +727,7 @@ def erase_home(
     if not quiet(db, captures, now):
         return None
     sites = list(db.scalars(select(Site.id).where(Site.owner_id == account.id).with_for_update()))
-    keys, prefixes = object_keys(db, captures)
+    keys, prefixes = object_keys(db, captures, verify=True)
     prefixes.update(f"sites/{site}/" for site in sites)
     for asset in db.scalars(select(Asset.id).where(Asset.site_id.in_(sites))):
         prefixes.add(f"staging/assets/{asset}/")

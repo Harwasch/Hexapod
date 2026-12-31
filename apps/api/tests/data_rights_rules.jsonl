@@ -266,7 +266,7 @@
 {"id": "R265", "rule": "exclude key activity", "path": "app/services/data_export.py", "old": ", AuditEvent.actor_kind == \"person\"", "new": "", "test": "rights_activity::test_archive_subject", "nth": 1}
 {"id": "R266", "rule": "show recovery deadline", "path": "app/services/account_deletion.py", "old": "utcnow() + place_retention.RETENTION", "new": "utcnow()", "test": "rights_deletion::test_impact_and_lock", "nth": 1}
 {"id": "R267", "rule": "count only personal data", "path": "app/services/account_deletion.py", "old": ".where(model.owner_id == org.id)", "new": "", "test": "rights_deletion::test_impact_and_lock", "nth": 1}
-{"id": "R268", "rule": "serialize erase and cancel", "path": "app/services/full_delete.py", "old": ".with_for_update()", "new": "", "test": "rights_deletion::test_impact_and_lock", "nth": 9}
+{"id": "R268", "rule": "serialize erase and cancel", "path": "app/services/full_delete.py", "old": ".with_for_update()", "new": "", "test": "rights_deletion::test_impact_and_lock", "nth": 10}
 {"id": "R269", "rule": "require a directory", "path": "app/storage/s3.py", "old": "not prefix or not prefix.endswith(\"/\")", "new": "False", "test": "rights_records::test_upload_listing", "nth": 1}
 {"id": "R270", "rule": "reject truncated listings", "path": "app/storage/s3.py", "old": "return not page.get(\"IsTruncated\", False)", "new": "return True", "test": "rights_records::test_upload_listing", "nth": 1}
 {"id": "R271", "rule": "detect failed upload cancellation", "path": "app/storage/s3.py", "old": "last == first", "new": "False", "test": "rights_records::test_upload_listing", "nth": 1}
@@ -297,3 +297,15 @@
 {"id": "R296", "rule": "verify person_id before final erasure", "path": "app/services/full_delete.py", "old": "ticket.person_id != person.id", "new": "False", "test": "rights_deletion::test_purge_state[person_id]", "nth": 1}
 {"id": "R297", "rule": "verify person before final erasure", "path": "app/services/full_delete.py", "old": "person.deleted_at != ticket.requested_at", "new": "False", "test": "rights_deletion::test_purge_state[person]", "nth": 1}
 {"id": "R298", "rule": "verify account before final erasure", "path": "app/services/full_delete.py", "old": "account.deleted_at != ticket.requested_at", "new": "False", "test": "rights_deletion::test_purge_state[account]", "nth": 1}
+{"id": "R299", "rule": "keep bundles with their owner", "path": "app/services/full_delete.py", "old": "scene_owner is not None and scene_owner != owner", "new": "False", "test": "rights_records::test_raw_bundle", "nth": 1}
+{"id": "R300", "rule": "verify bundle before deleting the capture", "path": "app/services/full_delete.py", "old": "check_bundle(db, owner, bundle)", "new": "pass", "test": "rights_records::test_capture_path[bundle]", "nth": 1}
+{"id": "R301", "rule": "verify bundle before expiring the recording", "path": "app/services/full_delete.py", "old": "check_bundle(db, capture.owner_id, bundle)", "new": "pass", "test": "rights_records::test_raw_bundle", "nth": 1}
+{"id": "R302", "rule": "protect unfinished segments", "path": "app/services/full_delete.py", "old": "s.status != UploadStatus.COMPLETE or ", "new": "", "test": "rights_records::test_raw_bundle", "nth": 1}
+{"id": "R303", "rule": "protect recent segments", "path": "app/services/full_delete.py", "old": " or s.created_at > cutoff", "new": "", "test": "rights_records::test_raw_bundle", "nth": 1}
+{"id": "R304", "rule": "verify segment root", "path": "app/services/full_delete.py", "old": "not segment.storage_key.startswith(root)", "new": "False", "test": "rights_records::test_raw_bundle", "nth": 1}
+{"id": "R305", "rule": "clear expired live files", "path": "app/services/full_delete.py", "old": "prefixes.add(root)", "new": "", "test": "rights_records::test_raw_bundle", "nth": 1}
+{"id": "R306", "rule": "clear expired segments", "path": "app/services/full_delete.py", "old": "db.execute(delete(BundleSegment).where(BundleSegment.bundle_id == bundle))", "new": "pass", "test": "rights_records::test_raw_bundle", "nth": 1}
+{"id": "R307", "rule": "bound erasure keys", "path": "app/services/full_delete.py", "old": "not key.startswith(roots)", "new": "False", "test": "rights_records::test_capture_path[account]", "nth": 1}
+{"id": "R308", "rule": "verify place files", "path": "app/services/full_delete.py", "old": "multipart", "new": "False", "test": "rights_records::test_capture_path[place]", "nth": 5}
+{"id": "R309", "rule": "verify visit files", "path": "app/services/full_delete.py", "old": "multipart", "new": "False", "test": "rights_records::test_capture_path[scan]", "nth": 9}
+{"id": "R310", "rule": "verify account files", "path": "app/services/full_delete.py", "old": "True", "new": "False", "test": "rights_records::test_capture_path[account]", "nth": 8}
