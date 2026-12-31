@@ -954,6 +954,12 @@ dialog {
   position: absolute;
   inset: 0;
 }
+@media (min-width: 861px) {
+  /* up close the room is wider than its half: it fades out before the text */
+  .show canvas {
+    mask-image: linear-gradient(90deg, #000 84%, transparent 98%);
+  }
+}
 #order {
   align-self: center;
   padding-bottom: 14px;
