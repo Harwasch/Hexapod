@@ -67,6 +67,11 @@ import Testing
   #expect(path.last == b)
   for (u, v) in zip([a] + path, path) { #expect(map.clear(u, v, box)) }
   map.mark(Key(0, 6, 0), solid: true)
+  let below = map.fineReturn(from: a, to: b, box: box)
+  #expect(below.last == b)
+  #expect(below.contains { $0.y + box.y < 6 * Key.size })
+  for (u, v) in zip([a] + below, below) { #expect(map.clear(u, v, box)) }
+  for y: Int32 in 3...10 { map.mark(Key(0, y, 0), solid: true) }
   #expect(map.fineReturn(from: a, to: b, box: box).isEmpty)
 }
 
