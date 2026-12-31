@@ -177,3 +177,61 @@ extension AccountReviewTests {
     #expect(account.pending == nil && account.profile == profile)
   }
 }
+
+extension AccountReviewTests {
+  @Test func guestVersionFollowsOnlyAnExplicitChoice() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let policy = GuestConsent(defaults: defaults)
+    let server = PhoneServer([(200, #"{"dataExport":true,"versions":{"recording":"v1"}}"#),
+      (200, #"{"dataExport":true,"versions":{"recording":"v2"}}"#), (503, "{}")])
+    try await policy.refresh(api: web, transport: server)
+    #expect(policy.version == "v1")
+    var request = URLRequest(url: web.appendingPathComponent("captures/bundles"))
+    #expect(throws: AccountError.unavailable) { try policy.apply(to: &request) }
+    policy.accept("v1")
+    try policy.apply(to: &request)
+    #expect(request.value(forHTTPHeaderField: "X-Recording-Consent") == "v1")
+    let restarted = GuestConsent(defaults: defaults)
+    try await restarted.refresh(api: web, transport: server)
+    restarted.accept("v1")
+    #expect(throws: AccountError.unavailable) { try restarted.apply(to: &request) }
+    await #expect(throws: (any Error).self) { try await restarted.refresh(api: web, transport: server) }
+    #expect(restarted.version == "v2")
+    restarted.accept("v2")
+    try restarted.apply(to: &request)
+    #expect(request.value(forHTTPHeaderField: "X-Recording-Consent") == "v2")
+    let calls = await server.requests
+    #expect(calls.allSatisfy { $0.url?.path == "/privacy/capabilities" &&
+      $0.value(forHTTPHeaderField: "Cache-Control") == "no-store" &&
+      $0.value(forHTTPHeaderField: "Authorization") == nil && !$0.httpShouldHandleCookies })
+  }
+
+  @Test func disabledConsentLeavesRequestsUnchanged() async throws {
+    let server = PhoneServer([(404, "")])
+    let policy = GuestConsent()
+    try await policy.refresh(api: web, transport: server)
+    try await policy.refresh(api: web, transport: server)
+    var request = URLRequest(url: web)
+    request.setValue("Bearer fixture", forHTTPHeaderField: "Authorization")
+    let headers = request.allHTTPHeaderFields
+    try policy.apply(to: &request)
+    #expect(request.allHTTPHeaderFields == headers)
+    let keeper = AccountKeeper(store: ReviewStore())
+    let gate = ProviderAccess(keeper: keeper, scope: keeper.scope, api: web, transport: server, guest: policy)
+    let approved = try await gate.authorize(request)
+    #expect(approved.allHTTPHeaderFields == headers)
+    #expect(await server.requests.count == 1)
+  }
+
+  @Test func versionedChoicesUseThePresentedVersion() async throws {
+    let server = PhoneServer([(204, ""), (204, "")])
+    let api = AccountPortal(api: web, jwt: "fixture", organization: org, transport: server)
+    try await api.choose(.recording, enabled: true, version: "r2")
+    try await api.choose(.provider, enabled: true, version: "p3")
+    let requests = await server.requests
+    let choices = try requests.map { try JSONSerialization.jsonObject(with: $0.httpBody!) as? [String: Any] }
+    #expect(choices.compactMap { $0?["version"] as? String } == ["r2", "p3"])
+  }
+}

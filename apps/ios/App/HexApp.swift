@@ -55,6 +55,11 @@ struct HexApp: App {
         }
         .task(id: scenePhase == .active && !RoomActivity.shared.recording) {
           guard scenePhase == .active, !RoomActivity.shared.recording, !LaunchMode.current.isUITest else { return }
+          await PhoneAccount.shared.discoverServices()
+          if GuestConsent.shared.accepted { await CaptureUploadQueue.shared.resumeQueued(models: .shared) }
+        }
+        .task(id: scenePhase == .active && !RoomActivity.shared.recording) {
+          guard scenePhase == .active, !RoomActivity.shared.recording, !LaunchMode.current.isUITest else { return }
           PhoneAccount.shared.showGuestRecordings(automatic: true)
           await PhoneAccount.shared.refresh()
           try? await PhoneAccount.shared.reload()

@@ -12,6 +12,9 @@ enum ScanConsent {
     if LaunchMode.current.isUITest && !ProcessInfo.processInfo.arguments.contains("-uiTestAskConsent") {
       return true
     }
+    if AccountKeeper.shared.session == nil, GuestConsent.shared.version != nil {
+      return GuestConsent.shared.accepted
+    }
     return allowed(AccountKeeper.shared.session, local: defaults.integer(forKey: key) >= version)
   }
 

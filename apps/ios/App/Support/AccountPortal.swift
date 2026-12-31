@@ -57,6 +57,7 @@ struct PhonePrivacy: Codable, Equatable {
   struct Provider: Codable, Equatable { let name: String; let enabled: Bool }
   struct Impact: Codable, Equatable { let eraseAt: String; let items: [String] }
   struct Export: Codable, Equatable { let state: String; let parts: [UUID]; let expiresAt: String? }
+  var versions: [String: String]?
   let recording: Bool
   let provider, openai, drawProvider: Provider?
   let deletion: Impact?
@@ -145,8 +146,10 @@ struct AccountPortal: Sendable {
     guard team.id == organization, team.canInvite(role) else { throw AccountError.unavailable }
     try await write("invites", ["email": email, "role": role.rawValue])
   }
-  func choose(_ kind: ConsentKind, enabled: Bool) async throws {
-    try await write("privacy", ["type": kind.rawValue, "enabled": enabled, "surface": "phone"])
+  func choose(_ kind: ConsentKind, enabled: Bool, version: String? = nil) async throws {
+    var body: [String: Any] = ["type": kind.rawValue, "enabled": enabled, "surface": "phone"]
+    body["version"] = version
+    try await write("privacy", body)
   }
   func agree(_ terms: [PhoneDocument]) async throws {
     try await write("privacy/agree", ["surface": "phone", "terms": terms.map {

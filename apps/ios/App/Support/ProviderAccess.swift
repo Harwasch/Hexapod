@@ -12,13 +12,16 @@ struct ProviderAccess: SSETransport {
   let api: URL
   var transport: any APITransport = NeonAuth.CookielessTransport()
 
+  var guest: GuestConsent = .shared
+
   func authorize(_ request: URLRequest) async throws -> URLRequest {
     var request = request
     let current = keeper.session
     guard scope == (current?.scope ?? "Guest") else { throw AccountError.unavailable }
     // Guests have no personal decision. If rights are enabled they must sign in
     // before a question can leave the phone. The discovery GET carries no prompt.
-    if current?.pending == nil {
+    if current?.pending == nil && !guest.disabled {
+      guard guest.version == nil else { throw AccountError.unavailable }
       let probe = URLRequest(url: api.appendingPathComponent("privacy"), cachePolicy: .reloadIgnoringLocalCacheData)
       let (_, response) = try await transport.data(for: probe)
       guard response.statusCode == 404, keeper.session == current else { throw AccountError.unavailable }

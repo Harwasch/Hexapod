@@ -11,6 +11,7 @@ import SwiftUI
   @State private var deleting = false
   @State private var manage = false
   @State private var backup = false
+  @State private var guestAccepted = false
   @Environment(\.openURL) private var openURL
   @FocusState private var editing: Bool
   @Environment(\.webAuthenticationSession) private var browser
@@ -47,6 +48,13 @@ import SwiftUI
   }
 
   @ViewBuilder private var signIn: some View {
+    if let version = account.guestVersion, !guestAccepted && !GuestConsent.shared.accepted {
+      action("Allow recording", "guest.consent") {
+        GuestConsent.shared.accept(version)
+        guestAccepted = GuestConsent.shared.accepted
+        Task { await CaptureUploadQueue.shared.resumeQueued(models: .shared) }
+      }
+    }
     TextField("Email", text: $email)
       .keyboardType(.emailAddress).textContentType(.emailAddress)
       .textInputAutocapitalization(.never).autocorrectionDisabled()

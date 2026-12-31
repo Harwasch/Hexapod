@@ -66,6 +66,10 @@ struct AccountUploadTransport: APITransport {
         session?.allowsRecording != false else { throw UploadError.missingCredentials }
       if request.value(forHTTPHeaderField: "X-Hex-Refine") != nil,
         session?.allowsProvider == false { throw UploadError.missingCredentials }
+      if session == nil {
+        do { try GuestConsent.shared.apply(to: &request) }
+        catch { throw UploadError.missingCredentials }
+      }
       request.setValue(session?.profile?.organization.id.uuidString.lowercased(),
         forHTTPHeaderField: "X-Organization")
     }
@@ -74,6 +78,9 @@ struct AccountUploadTransport: APITransport {
       throw UploadOutage(seconds: Int(ceil(until.timeIntervalSinceNow)), database: book.unavailable == true)
     }
     let (data, response) = try await inner.data(for: request)
+    if binding == "Guest", response.statusCode == 403, !GuestConsent.shared.disabled {
+      throw UploadError.missingCredentials
+    }
     guard response.statusCode == 503 else { return (data, response) }
     struct Problem: Decodable { let code: String }
     let problem = try? JSONDecoder().decode(Problem.self, from: data)

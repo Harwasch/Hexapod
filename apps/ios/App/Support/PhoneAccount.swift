@@ -393,6 +393,9 @@ final class AccountKeeper: @unchecked Sendable {
   @ObservationIgnored private let transport: any APITransport
   @ObservationIgnored private let now: @Sendable () -> Date
   @ObservationIgnored private var refreshing: Task<Void, Never>?
+  @ObservationIgnored private var discoveredService: NeonAuth?
+  @ObservationIgnored private var legacyOnly = false
+  private(set) var guestVersion: String?
   private(set) var hasGuestRecordings = false
   private(set) var guestOffer: RecordingHomes.GuestList?
   private(set) var signOutFailed = false
@@ -470,8 +473,11 @@ final class AccountKeeper: @unchecked Sendable {
     generation = attempt
     guard let legacy else { throw AccountError.unavailable }
     let service: NeonAuth
-    if discover, let web { service = try await legacy.service(web: web) }
-    else { service = legacy }
+    if let discoveredService { service = discoveredService }
+    else if discover, let web {
+      service = try await legacy.service(web: web)
+      discoveredService = service
+    } else { service = legacy }
     let email = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     try await service.sendCode(email)
     guard generation == attempt else { throw CancellationError() }
@@ -685,8 +691,21 @@ final class AccountKeeper: @unchecked Sendable {
     guard !recording(), attempt == generation, !Task.isCancelled else { throw CancellationError() }
   }
 
+  /// Started independently of the gallery and uploader. A missing capability route
+  /// says nothing about the independent organization and sign-in switches.
+  func discoverServices() async {
+    guard discover, let api, !recording() else { return }
+    let guest = GuestConsent.shared
+    try? await guest.refresh(api: api.deletingLastPathComponent(), transport: transport)
+    if !recording() { guestVersion = guest.version }
+    if discoveredService == nil, let legacy, let web {
+      discoveredService = try? await legacy.service(web: web)
+    }
+  }
+
   func reload(selecting organization: UUID? = nil) async throws {
     guard !recording(), discover, let session = keeper.session, !session.lapsed else { return }
+    if legacyOnly && session.profile == nil && session.pending == nil { return }
     try await admit(session, selecting: organization ?? session.profile?.organization.id)
   }
 
@@ -726,6 +745,7 @@ final class AccountKeeper: @unchecked Sendable {
       if let organization, result?.organization.id != organization { throw AccountError.unavailable }
       if let previous = session.profile, result?.id != previous.id { throw AccountError.unavailable }
       session.profile = result
+      legacyOnly = result == nil && session.pending == nil
       if session.pending != nil {
         guard let result else { throw AccountError.unavailable }
         session.privacy = try await portal(session, organization: result.organization.id).privacy()
@@ -768,7 +788,7 @@ extension PhoneAccount {
       throw AccountError.unavailable
     }
     let client = try client()
-    try await client.choose(kind, enabled: enabled)
+    try await client.choose(kind, enabled: enabled, version: current.privacy?.versions?[kind.rawValue])
     guard keeper.session == current else { throw CancellationError() }
     var next = current
     next.privacy = try await client.privacy()
@@ -794,7 +814,7 @@ extension PhoneAccount {
 
   var webDeletion: URL? {
     guard web?.scheme == "https" else { return nil }
-    return web?.appendingPathComponent("scene.html")
+    return web?.appendingPathComponent("scene.html").appending(queryItems: [URLQueryItem(name: "account", value: "privacy")])
   }
 }
 

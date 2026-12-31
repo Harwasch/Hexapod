@@ -27,6 +27,10 @@ enum SceneHTTP {
     if let session = AccountKeeper.shared.session, token == session.jwt {
       request.setValue(session.profile?.organization.id.uuidString.lowercased(), forHTTPHeaderField: "X-Organization")
     }
+    if method == "POST", AccountKeeper.shared.session == nil,
+      url.lastPathComponent == "phone" || url.pathComponents.contains("pairing") {
+      try? GuestConsent.shared.apply(to: &request)
+    }
     if method == "POST" { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
     return request
   }

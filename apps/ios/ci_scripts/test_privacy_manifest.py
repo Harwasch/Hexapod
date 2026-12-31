@@ -156,3 +156,11 @@ class ManifestTests(unittest.TestCase):
         self.assertIn('Button("Add to this account")', screen)
         self.assertIn('Button("Keep on this phone")', screen)
         self.assertIn('row("On this phone")', screen)
+
+    def test_consent_wiring(self):
+        support = APP / "Support"
+        self.assertIn("try GuestConsent.shared.apply(to:", (support / "AccountUpload.swift").read_text())
+        self.assertIn("GuestConsent.shared.apply(to:", (support / "SceneHTTP.swift").read_text())
+        self.assertIn("version: current.privacy?.versions?", (support / "PhoneAccount.swift").read_text())
+        self.assertIn("GuestConsent.shared.accept(", (APP / "CameraScreen.swift").read_text())
+        self.assertIn("await PhoneAccount.shared.discoverServices()", (APP / "HexApp.swift").read_text())

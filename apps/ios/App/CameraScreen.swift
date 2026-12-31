@@ -227,8 +227,14 @@ private struct CameraHeaderLayout: Layout {
       if let session = AccountKeeper.shared.session, !session.allowsRecording {
         RecordingDecision { showConsent = false }
       } else {
+        let displayed = GuestConsent.shared.version
         ScanConsentSheet(agree: {
-          ScanConsent.accept()
+          if let displayed, AccountKeeper.shared.session == nil {
+            GuestConsent.shared.accept(displayed)
+            Task { await CaptureUploadQueue.shared.resumeQueued(models: .shared) }
+          } else if GuestConsent.shared.version == nil || AccountKeeper.shared.session != nil {
+            ScanConsent.accept()
+          }
           showConsent = false
         }, decline: { showConsent = false })
       }
