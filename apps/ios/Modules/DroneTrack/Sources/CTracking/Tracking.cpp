@@ -1186,15 +1186,30 @@ void dt_commit(DTState *s, double time, double sigma, int trusted) {
   if (!c.recent.empty() && c.recent.back().time == time) {
     auto &v = c.recent.back();
     auto &keys = c.map;
+    // Close to a surveyed view keep the active short-range tracks
+    // unchanged. Replacing them prematurely with re-triangulated
+    // depths can displace the stereo window even on a static desk.
+    // Prepare long chords in the archive for a later return.
+    bool inside = std::any_of(s->spin.begin(), s->spin.end(), [&](const Reference &r) {
+      return norm(v.pose.p - r.pose.p) < 1.4 && norm((v.pose.q.inverse() * r.pose.q).v) < .35;
+    });
+    bool keyframe = !keys.empty() && keys.back().view.time == time;
+    if (inside && !keyframe)
+      return;
+    Matches original;
+    if (inside)
+      original = v.points;
     c.audit.frontier = seedFrontier(c, v);
     c.audit.revised = bundle(v, keys);
     // Commit after stereo insertion, including on views with spin
     // support. The independent control archive above stays immutable.
-    if (!keys.empty() && keys.back().view.time == time) {
+    if (keyframe) {
       keys.back().view.points = v.points;
       for (const auto &m : v.points)
         keys.back().variance = std::max(keys.back().variance, m.poseSigma * m.poseSigma);
     }
+    if (inside)
+      v.points = std::move(original);
   }
 }
 double dt_projected_bound(const DTState *s, double base, double distance) {

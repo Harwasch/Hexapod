@@ -585,7 +585,9 @@ inline Local extend(const Chain &chain, const Image &frame, Pose prediction, dou
     for (const auto &m : measured.inliers)
       if (m.scaleSigma == 0 || (m.chord >= .45 && m.scaleSigma <= .055))
         strong.push_back(m);
-    if (strong.size() >= 32 && strong.size() < measured.inliers.size()) {
+    const int refined =
+        std::count_if(strong.begin(), strong.end(), [](const Match &m) { return m.chord >= .45; });
+    if (refined >= 24 && strong.size() >= 32 && strong.size() < measured.inliers.size()) {
       auto alt = consensus(frame.k, strong, measured.pose, false);
       if (alt.count() >= 32 && alt.cells >= 6 && alt.rms <= 1.25 &&
           alt.count() * 4 >= int(strong.size()) * 3 && norm(alt.pose.p - measured.pose.p) < .025 &&
