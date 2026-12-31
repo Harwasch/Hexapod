@@ -19,6 +19,7 @@ from pathlib import Path
 
 import activity
 import ends
+import losses
 import precision
 
 HERE = Path(__file__).resolve().parent
@@ -229,6 +230,7 @@ def report(out, keys, stall):
     ]
     failed, stalled, parked, slow, inaccurate = [], [], [], [], []
     actions = {}
+    diagnostics = {}
     endings = {}
     quality = [
         "| Flight | Readings | No gain | Views/min | " + precision.HEADER + " |",
@@ -239,6 +241,10 @@ def report(out, keys, stall):
         endings[name] = ends.Ending()
         try:
             s = score(out / name)
+            if s:
+                diagnostics[name] = losses.analyze(
+                    out / name, required="ground" in refs
+                )
         except (OSError, ValueError, KeyError, TypeError) as error:
             print(name, error)
             s = None
@@ -281,6 +287,7 @@ def report(out, keys, stall):
     lines += [
         "",
         *activity.overview(actions, endings),
+        *losses.tables(diagnostics),
         *ends.tables(endings),
         *quality,
         "",

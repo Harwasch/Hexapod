@@ -5,6 +5,7 @@ import math
 from itertools import groupby
 from statistics import fmean, median
 
+import losses
 import precision
 
 HEADER = "Locks | Past | Worst | Error m | Along m | Side m | Up m | Heading ° | Scale % | Pairs | Moving <30 cm | Median bound m"
@@ -261,11 +262,13 @@ def line(values):
 def report(out, keys):
     rows = []
     failed = []
+    diagnostics = {}
     pairs = {}
     for key in keys:
         folder = out / key.replace(":", "-")
         try:
             values, status = score(folder, pairs)
+            diagnostics[folder.name] = losses.analyze(folder)
             rows.append(line(values))
             if status != "PASS":
                 failed.append(folder.name)
@@ -287,6 +290,7 @@ def report(out, keys):
         "|---|---|" + "---:|" * 25,
         *rows,
         "",
+        *losses.tables(diagnostics),
         precision.NOTE,
         "",
         "Cruise excludes the scripted launch and descent. Ground counts drops from the previous locked bound / tight camera locks with a tracker anchor or loop closure / centre pixels returning to a delivered 1 m ground cell after ≥20 s and ≥20 m. At least one supported revisit is required, with a drop after the last oversized cruise bound, if any. This is evidence of coincident recovery, not proof of which landmarks C used.",
