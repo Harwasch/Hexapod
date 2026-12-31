@@ -131,10 +131,11 @@ depth frames. DroneTracker supplied 1,030 usable locks. F’s guard
 accepted 534 pictures. The fixed path reached only 3.96 cm horizontally
 from launch. Repeated drift accumulates even with zero requested travel.
 
-| Tracker                  | Planner   | Goal changes | Station changes | Pitch reversals | Turns | Moving turns | Actions | Flown m | Requested m |
-| ------------------------ | --------- | -----------: | --------------: | --------------: | ----: | -----------: | ------: | ------: | ----------: |
-| DroneTracker HEVC replay | baseline  |          294 |               1 |             292 |  1022 |            0 |     193 |   2.170 |           0 |
-| DroneTracker HEVC replay | landmarks |            1 |               1 |               0 |   364 |           48 |     119 |   2.170 |       0.793 |
+| Tracker                  | Planner                     | Goal changes | Station changes | Pitch reversals | Turns | Moving turns | Actions | Flown m | Requested m |
+| ------------------------ | --------------------------- | -----------: | --------------: | --------------: | ----: | -----------: | ------: | ------: | ----------: |
+| DroneTracker HEVC replay | baseline                    |          294 |               1 |             292 |  1022 |            0 |     193 |   2.170 |           0 |
+| DroneTracker HEVC replay | landmarks (`4a9d7de22`)     |            1 |               1 |               0 |   364 |           48 |     119 |   2.170 |       0.793 |
+| DroneTracker HEVC replay | drift control (`763d2c9fc`) |            1 |               1 |               0 |   350 |           37 |     119 |   2.170 |       1.610 |
 
 A clear station survives replanning. The explorer tries a checked detour
 to the same station before abandoning a blocked route. A replacement
@@ -144,6 +145,44 @@ pass and slews at most 0.035 rad per new picture. After loss, hold the
 view until 0.15 s of good pictures. Only after 0.5 s of unsuccessful
 recovery can a live camera fix request a retreat through proved air.
 Battery, return and landing rules retain priority.
+
+### Simulated drift comparison
+
+Use the same DroneTracker and FlightGuard in both arms. F’s phone harness
+evaluates the wish with the latest flight-controller reading. It can be
+newer than the reading paired with the picture for the explorer. Use the
+first cause in F’s locked-refusal audit to avoid counting a single picture
+twice. Check movement and coverage alongside refusals. A hover can pass
+without advancing the survey. A run cut short by the observation window
+does not establish coverage per battery.
+
+For a stationary start, both measured speeds must stay below 3 cm/s over
+two distinct pictures and telemetry updates spanning at least 90 ms of
+picture time. After 0.3 s a rolling start can follow drift toward the goal
+if the two measured directions permit it. After 0.5 s a correction toward
+the hold point can use up to 5 cm/s under the same direction checks.
+At the first decision after 2 s of unsuccessful settling the explorer
+drops the survey leg and rechecks the route home. FlightGuard still
+decides whether a move or landing can proceed.
+
+Crossings request up to 0.62 m/s. With 6 cm/s of cross drift that gives
+an angle of 0.0965 rad. The image motion budget, braking sweep, map, pose
+confidence and aircraft limits can all lower the speed. The explorer checks
+both measured velocities in the map frame and brakes before a sharp
+change of heading. It suppresses yaw on bends and caps moving corrections
+at 0.09 rad/s.
+
+To test the direction calculation on recorded vectors, set `DRIFT_TRACE`
+to F’s original home `trace.jsonl` when running DroneExploreTests. For
+a paired closed-loop run from F’s `b5ad0d072` harness checkout use
+
+```bash
+tools/drone/e2e/compare results b5ad0d072 "$G" --before b5ad0d072 --site home --seconds 90 --flight-only
+```
+
+Set `G` to the candidate explorer commit. Repeat with `factory`,
+`factory-centre` and `ranch`. This runs the real tracker on simulated
+video with all camera effects enabled. The flag skips extra ablations.
 
 ## Portable shards
 
