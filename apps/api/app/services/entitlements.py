@@ -116,13 +116,17 @@ def erase(db: Session, org: Account) -> None:
         from app.config import get_settings
         from app.services.stripe import ProviderError, StripeClient
 
-        settings = get_settings()
+        settings = db.info.get("billing") or get_settings()
         if settings.billing != "live" and org.billing_state.get("live", {}).get("customer"):
             raise ProviderError
         if customer := state(settings, org).get("customer"):
             if not org.deleted_at:
                 raise ConflictError("Organization still active.")
-            StripeClient(settings).erase(customer)
+            (db.info.get("billing_client") or StripeClient(settings)).erase(customer)
+            before = state(settings, org)
+            db.refresh(org, with_for_update=True)
+            if not org.deleted_at or state(settings, org) != before:
+                raise ProviderError
         org.billing_state = {}
         db.add(
             AuditEvent(

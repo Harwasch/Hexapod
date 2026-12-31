@@ -163,6 +163,10 @@ class DeletionReceipt(UUIDPrimaryKeyMixin, Base):
     purged_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     #: Rows and objects removed, by kind, plus objects still found afterwards (must be 0).
     counts: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    # Internal retry work, cleared as soon as storage confirms erasure.
+    pending_storage: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB(none_as_null=True), deferred=True
+    )
     #: When the last database backup holding this data expires.
     backups_clear_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 

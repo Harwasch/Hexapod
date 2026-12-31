@@ -31,7 +31,15 @@ from app.models.account import (
 from app.models.base import utcnow
 from app.models.scene import Scene
 from app.schemas import organizations as schema
-from app.services import account_deletion, audit, invite_mail, place_keys, place_retention, usage
+from app.services import (
+    account_deletion,
+    audit,
+    billing,
+    invite_mail,
+    place_keys,
+    place_retention,
+    usage,
+)
 from app.services import organizations as teams
 from app.services.entitlements import limits, plan_for
 from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
@@ -149,6 +157,7 @@ def delete_organization(caller: SignedIn, db: DbSession) -> schema.OrganizationD
         raise ConflictError("Use account deletion.")
     deadline = account_deletion.request(db, org.id)
     db.commit()
+    billing.after_deletion(db)
     return schema.OrganizationDeletion(purge_after=deadline)
 
 
@@ -177,8 +186,10 @@ def cancel_deletion(
     ):
         place_retention.restore_place(db, place, now)
     org.deleted_at = None
+    billing.queue_renewal(db, org)
     audit.record(db, org.id, "organization.restored", org.id)
     db.commit()
+    billing.after_deletion(db)
     return describe(org, "owner", settings)
 
 

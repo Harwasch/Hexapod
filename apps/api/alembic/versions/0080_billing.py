@@ -10,6 +10,7 @@ depends_on = None
 
 def upgrade() -> None:
     op.execute("ALTER TABLE accounts ADD billing_state jsonb NOT NULL DEFAULT '{}'")
+    op.execute("ALTER TABLE deletion_receipts ADD pending_storage jsonb")
     for mode in ("test", "live"):
         op.execute(f"""CREATE UNIQUE INDEX billing_customer_{mode}
             ON accounts ((billing_state -> '{mode}' ->> 'customer'))""")
@@ -18,5 +19,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("ALTER TABLE deletion_receipts DROP COLUMN pending_storage")
     op.execute("DROP INDEX IF EXISTS billing_receipt")
     op.execute("ALTER TABLE accounts DROP COLUMN billing_state")

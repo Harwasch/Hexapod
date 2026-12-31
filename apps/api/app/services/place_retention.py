@@ -153,7 +153,10 @@ def purge(
         SceneScan.scene_id == Scene.id,
         or_(SceneScan.deleted_at.is_(None), SceneScan.deleted_at >= cutoff),
     )
+    blocked = full_delete.retire_billing(db, cutoff, keep_owner) if write else set()
     heads = select(Scene).where(Scene.deleted_at < cutoff, ~protected.exists())
+    if blocked:
+        heads = heads.where(Scene.owner_id.not_in(blocked))
     if keep_owner is not None:
         heads = heads.where(Scene.owner_id != keep_owner)
     places = list(db.scalars(heads.with_for_update() if write else heads))
@@ -161,6 +164,10 @@ def purge(
         SceneScan.deleted_at < cutoff,
         SceneScan.scene_id.not_in([p.id for p in places]),
     )
+    if blocked:
+        visits = visits.where(
+            SceneScan.scene_id.not_in(select(Scene.id).where(Scene.owner_id.in_(blocked)))
+        )
     if keep_owner is not None:
         kept = select(Scene.id).where(Scene.owner_id == keep_owner)
         visits = visits.where(SceneScan.scene_id.not_in(kept))
@@ -246,7 +253,7 @@ def purge(
             .returning(PlaceShare.account_id, PlaceShare.id)
         ):
             audit.record(db, tenant, "link.expired", link)
-        counts["accounts"] = full_delete.finish_accounts(db, now, stores=stores)
+        counts["accounts"] = full_delete.finish_accounts(db, now, stores=stores, blocked=blocked)
     return counts
 
 

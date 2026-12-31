@@ -275,9 +275,8 @@ def test_lock_and_erase(db: Session, engine: Engine, monkeypatch: pytest.MonkeyP
             raise ProviderError
 
     monkeypatch.setattr(StripeClient, "erase", end)
-    with pytest.raises(ProviderError):
-        full_delete.finish_accounts(db)
-    db.rollback()
+    assert full_delete.finish_accounts(db) == 0
+    db.commit()
     assert rights.state(s, account)["customer"] == "cus_example"
     assert full_delete.finish_accounts(db) == 1
     assert calls == ["cus_example"] * 2

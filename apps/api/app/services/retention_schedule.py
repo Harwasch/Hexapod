@@ -92,6 +92,14 @@ def sweep(
         .on_conflict_do_update(index_elements=[RetentionPass.id], set_=done)
     )
     db.commit()
+    from app.services import billing
+    from app.services.stripe import StripeClient
+
+    settings = get_settings()
+    full_delete.drain_storage(db, buckets)
+    if settings.billing != "off":
+        db.info["billing"] = settings
+        billing.retry_renewals(db, settings, StripeClient(settings))
     if counts.get("waiting") or counts.get("builds"):
         # It cancels the remote calls of a stopped build, and drops a deleted one's files.
         worker_wake.after_purge()

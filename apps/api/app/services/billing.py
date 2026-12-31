@@ -18,7 +18,7 @@ from app.services import entitlements as rights
 from app.services.errors import NotFoundError
 from app.services.stripe import Client, Data, ProviderError
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("twin.billing")
 PROVIDER_ERRORS = (
     ProviderError,
     ValueError,
@@ -298,3 +298,108 @@ def reconcile(
         db.rollback()
     if failed:
         raise ProviderError
+
+
+def queue_renewal(db: Session, org: Account) -> None:
+    """Record the desired stop in the same commit as deletion, including team exits."""
+    from app.config import get_settings
+
+    if not org.billing_state:
+        return
+    s = db.info.get("billing") or get_settings()
+    stop = org.deleted_at is not None
+    previous = org.billing_state.get("renewal", {})
+    mode = previous.get("mode", s.billing)
+    if not previous and org.billing_state.get("live", {}).get("customer"):
+        mode = "live"
+    account = org.billing_state.get(mode, {})
+    if not account.get("customer") or (not stop and not previous):
+        return
+    intent = dict(
+        mode=mode, stop=stop, pending=True, change=uuid4().hex, managed=previous.get("managed")
+    )
+    org.billing_state = {**org.billing_state, "renewal": intent}
+    db.info.setdefault("renewals", set()).add(org.id)
+    audit.record(db, org.id, "billing.renewal_requested", org.id)
+
+
+def _renew(db: Session, s: Settings, client: Client, key: UUID) -> None:
+    rights.serialize(db, key)
+    org = db.get_one(Account, key, populate_existing=True)
+    intent = org.billing_state.get("renewal")
+    if not intent or not intent["pending"]:
+        db.rollback()
+        return
+    if intent["mode"] != s.billing or s.billing == "off":
+        raise ProviderError
+    before = rights.state(s, org)
+    customer = before["customer"]
+    stop = intent["stop"]
+    managed = intent.get("managed")
+    live = refreshed(client, before)
+    sub = live.get("subscription")
+    if stop and not sub and before.get("pending_until", 0) > utcnow().timestamp():
+        if not before.get("checkout"):
+            raise ProviderError
+        client.expire(customer, before["checkout"])
+        for field in PENDING:
+            live.pop(field, None)
+    if stop and sub and not live.get("cancel_at"):
+        managed = sub
+        client.renewal(customer, sub, True)
+        live = refreshed(client, live)
+    elif not stop and sub and sub == managed and live.get("cancel_at"):
+        client.renewal(customer, sub, False)
+        live = refreshed(client, live)
+    org = db.get_one(Account, key, with_for_update=True, populate_existing=True)
+    updated = org.billing_state.get("renewal")
+    if updated != intent or rights.state(s, org) != before:
+        # Restoration can commit during the call. Preserve the identity of the stop
+        # to undo without touching any independently cancelled subscription.
+        if updated and stop and managed and not updated["stop"]:
+            org.billing_state = {**org.billing_state, "renewal": dict(updated, managed=managed)}
+            db.commit()
+        raise ProviderError
+    rights.save_state(s, org, live)
+    state = org.billing_state.copy()
+    if stop:
+        state["renewal"] = dict(intent, pending=False, managed=managed)
+    else:
+        state.pop("renewal")
+    org.billing_state = state
+    db.add(
+        AuditEvent(
+            account_id=key, actor_kind="system", action="billing.renewal_updated", target_id=key
+        )
+    )
+    db.commit()
+
+
+def retry_renewals(db: Session, s: Settings, client: Client, keys: set[UUID] | None = None) -> None:
+    """One transaction per organization. Failed attempts remain visible to the next sweep."""
+    if keys is None:
+        keys = set(
+            db.scalars(
+                select(Account.id).where(
+                    Account.billing_state["renewal"]["pending"].as_boolean().is_(True)
+                )
+            )
+        )
+    for key in sorted(keys):
+        try:
+            _renew(db, s, client, key)
+        except PROVIDER_ERRORS:
+            db.rollback()
+            log.error("Billing renewal pending for organization %s", key)
+
+
+def after_deletion(db: Session) -> None:
+    """Called after the deletion transaction commits, never while its locks are held."""
+    keys = db.info.pop("renewals", set())
+    if not keys:
+        return
+    from app.config import get_settings
+    from app.services.stripe import StripeClient
+
+    s = db.info.get("billing") or get_settings()
+    retry_renewals(db, s, db.info.get("billing_client") or StripeClient(s), keys)

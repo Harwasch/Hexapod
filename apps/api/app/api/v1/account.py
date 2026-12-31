@@ -37,6 +37,7 @@ from app.schemas.common import Problem
 from app.services import (
     account_deletion,
     audit,
+    billing,
     customer_auth,
     invite_mail,
     organizations,
@@ -279,6 +280,7 @@ def delete_me(
     for email, team_id in mail:
         invite_mail.delivery(request).ownership(email, team_id)
     db.commit()
+    billing.after_deletion(db)
     return {"purgeAfter": when.isoformat()}
 
 
