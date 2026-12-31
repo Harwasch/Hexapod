@@ -395,12 +395,23 @@ struct Fixture {
   #expect(d.sticks == .neutral && d.action == .none && d.needsHelp)
   #expect(stopped.step(1).sticks == .neutral)
   stopped.pose.state = .lost
-  #expect(stopped.step(1.1).action == .land)
+  #expect(stopped.step(1.25).action == .none)
+  #expect(stopped.step(3.25).action == .land)
+  var jump = f
+  jump.pose.body?.position.x = 0.5
+  #expect(jump.step(1).action == .none)
+  // Integrate 0.5 m of measured travel to the verified spot, ending stationary.
+  f.telemetry.velocity = [0.5, 0, 0]
+  f.pose.body?.position.x = 0.125
+  #expect(f.step(0.5).action == .none)
+  f.pose.body?.position.x = 0.375
+  #expect(f.step(1).action == .none)
+  f.telemetry.velocity = .zero
   f.pose.body?.position.x = 0.5
-  #expect(f.step(1).action == .land)
+  #expect(f.step(1.5).action == .land)
   f.space.spot = nil
-  let intruder = f.step(2)
-  #expect(intruder.needsHelp && intruder.action != .forceLand)
+  let intruder = f.step(2.5)
+  #expect(intruder.needsHelp && intruder.action == .none)
 }
 
 @Test func unknownOrInaccessibleSupportRequestsHelp() {

@@ -67,6 +67,9 @@ public struct FlightGuardCore: Sendable {
   private var start: Double?
   private var airborne = false
   private var unsafeSince: Double?
+  private var lostSince: Double?
+  // A safety demand survives recovery and later Stop presses. It permits only ordinary LAND.
+  private var emergency = false
   private var exhaustion = Double.infinity
   private var seeking: Reason?
   private var landing: Reason?
@@ -200,11 +203,15 @@ public struct FlightGuardCore: Sendable {
       braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
     let footprint = SIMD3(repeating: profile.halfExtents.length + margin)
     func safeShaft(_ p: SIMD3<Double>) -> Bool {
-      guard !needsVisualLock, pose.source == .camera, tracked, p.valid, footprint.valid,
+      guard motion, !needsVisualLock, pose.source == .camera, tracked, p.valid, footprint.valid,
         case let .clear(y, seen) = space.landingShaft(at: p, halfExtents: footprint)
       else { return false }
       return fresh(seen) && y.isFinite && y <= p.y && y >= p.y - 100
     }
+    let image = fresh(pictureAt) && pictureAt >= lastPicture
+    if image { lastPicture = pictureAt }
+    let takingOff = start != nil && !flying && !airborne
+    let validFlight = flying || ground || (takingOff && motion && t.flight == .takingOff && t.motorsOn == true)
     let clear = pose.body.map { safeShaft($0.position) } == true
     if command == .landHere { landing = .operatorLand }
     if command == .stop { landing = .stopped }
@@ -215,22 +222,27 @@ public struct FlightGuardCore: Sendable {
     if start != nil, motion, let level = t.batteryPercent, (0...100).contains(level) {
       exhaustion = min(exhaustion, time + profile.flightSeconds * (level / 100))
     }
-    let depleted = start != nil && !down && exhaustion - time <= reserve
+    let depleted = start != nil && !down && exhaustion <= time + reserve
     if command == .land { seeking = .operatorLand }
+    // Watch the link and position even during a latched hold. A bad planner
+    // wish can stop motion, but it cannot count as two seconds of lost position.
+    lostSince = down || (validFlight && tracked) ? nil : lostSince ?? time
+    let unattended = start == nil && (airborne || t.motorsOn == true || t.flight == .takingOff)
+    let forced: Reason?
+    if mandatory || unattended { forced = .aircraft }
+    else if depleted { forced = .battery }
+    else if !fresh(appAt, 3) || time - appAt >= 3 { forced = .silent }
+    else if let lostSince, time - lostSince >= 2 { forced = .stale }
+    else { forced = nil }
+    if let forced {
+      emergency = true
+      landing = landing ?? forced
+    }
     if landing == nil {
-      if mandatory {
-        landing = .aircraft
-      } else if start == nil && (airborne || t.motorsOn == true || t.flight == .takingOff) {
-        landing = .aircraft
-      } else if depleted { landing = .battery }
-      else if !fresh(appAt, 3) || time - appAt >= 3 { landing = .silent }
-      else if !Self.eligible(profile) {
+      if !Self.eligible(profile) {
         if ground { return Decision(reason: .locked) }
         landing = .locked
       } else if let start, !airborne && time - start >= 8 { landing = .takeOffTimeout }
-    }
-    if landing == .stopped && !down && !mandatory && !depleted && !clear && tracked && !lastLand.isFinite {
-      return Decision(reason: .stopped, landing: true, helpReason: .landingSiteUnverified)
     }
     if landing == nil && seeking != nil && (!tracked || !motion || !flying) { landing = seeking }
     if landing != nil {
@@ -245,10 +257,6 @@ public struct FlightGuardCore: Sendable {
 
     if down && command == .takeOff && !boundary.ready(at: time) { return Decision(reason: .locked) }
     if !fresh(appAt, 0.25) { return Decision(reason: .silent) }
-    let image = fresh(pictureAt) && pictureAt >= lastPicture
-    if image { lastPicture = pictureAt }
-    let takingOff = start != nil && !flying && !airborne
-    let validFlight = flying || ground || (takingOff && motion && t.flight == .takingOff && t.motorsOn == true)
     guard validFlight, image, fresh(pose.time), sourceOK,
       let battery = t.batteryPercent, (0...100).contains(battery),
       let altitude = t.height, altitude.isFinite, t.velocity?.valid == true, t.attitude?.valid != false,
@@ -263,7 +271,7 @@ public struct FlightGuardCore: Sendable {
       unsafeSince = unsafeSince ?? time
       if time - (unsafeSince ?? time) >= 2 && !down {
         landing = .stale
-        return descend(time, t, down: false, canPush: false)
+        return descend(time, t, down: false, canPush: false, clear: clear)
       }
       return Decision(reason: .stale)
     }
@@ -403,7 +411,7 @@ public struct FlightGuardCore: Sendable {
     if seconds <= reserve + budget {
       if down { return Decision(reason: .battery) }
       landing = .battery
-      return descend(time, t, down: false, canPush: false)
+      return descend(time, t, down: false, canPush: false, clear: clear)
     }
     if let seeking, clear {
       landing = seeking
@@ -508,7 +516,7 @@ public struct FlightGuardCore: Sendable {
   }
 
   private mutating func descend(_ now: Double, _ t: Telemetry, down: Bool, canPush: Bool,
-    clear: Bool = false, person: Bool = false) -> Decision
+    clear: Bool, person: Bool = false) -> Decision
   {
     if down { return Decision(reason: .landed) }
     var decision = Decision(reason: landing ?? .stale, landing: true)
@@ -540,6 +548,9 @@ public struct FlightGuardCore: Sendable {
     else if unattended {
       decision.helpReason = accepted == nil ? .landingUnacknowledged : .descentStalled
     }
+    // Recheck every attempt, including retries after an ACK. At the return
+    // threshold ask for help while time remains. At hard reserve do not wait.
+    guard clear || person || emergency else { return decision }
     if let request = t.confirmationRequestedAt, (0...0.5).contains(now - request),
       canPush, t.flight == .landing, accepted != nil, (clear || person),
       (person || now - lastLand >= 1) {
@@ -850,7 +861,7 @@ public actor FlightGuard {
     guard !released else { return }
     permit?.revoke()
     // A queued mission update on resume must not erase a missed watchdog interval.
-    if running && clock() - appAt >= 3 && decision?.landing != true {
+    if running && clock() - appAt >= 3 {
       (drone as? any MotionRevoking)?.revokeMotion()
       let overdue = decide(.none)
       schedule(overdue)
