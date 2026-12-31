@@ -311,6 +311,7 @@ public actor DroneTracker: DroneTracking {
     let p = fit.pose
     var camera = Pose(position: [p.p.x, p.p.y, p.p.z], rotation: [p.x, p.y, p.z, p.w])
     guard fit.support > 0, camera.checked != nil, fit.error.isFinite else {
+      speedCheck = SpeedCheck()
       pending = nil
       return failure
     }
@@ -388,6 +389,10 @@ public actor DroneTracker: DroneTracking {
         result.velocity = velocity + delta * (0.01 / (0.01 + sigma * sigma))
       }
     }
+    let fixed = result.usableLock && dt_stats(engine.handle).anchored != 0 && fit.error < 0.1
+    result.velocity = speedCheck.current(
+      time: t, position: body.position, packet: packet, fused: result.velocity, fixed: fixed,
+      lead: prior.lag)
     let speedSigma = speedCheck.sigma(
       time: t, packet: packet, optical: velocity, fused: result.velocity,
       precise: dt_stats(engine.handle).precise != 0, noise: motionNoise, lead: prior.lag,
@@ -421,6 +426,7 @@ public actor DroneTracker: DroneTracking {
     }
     dt_commit(engine.handle, t, result.error, result.usableLock ? 1 : 0)
     if !result.usableLock {
+      speedCheck = SpeedCheck()
       pending = nil
       result.state = .weak
     } else if fit.relative > 0, result.preciseCameraLock() {

@@ -111,3 +111,39 @@ private func traverse(_ tracker: isolated DroneTracker, speed: Double) throws {
     "Simulated speed", speed, "steady locks", bounds.count, "median",
     FlightLog().percentile(bounds, 0.5), "worst ratio", worst)
 }
+
+@Test func speedAtTheEdgeOfADraught() {
+  // Same observations up to the exposure. Packet time is hidden and
+  // an edge can arrive after its sample, before the camera exposure.
+  for tau in [0.12, 0.16, 0.22] {
+    for lag in [0.06, 0.12, 0.18] {
+      for creep in [0.0, 0.3] {
+        let gust = XYZ(0.34, 0, -0.12)
+        let v = XYZ(creep, 0, 0)
+        var check = SpeedCheck()
+        var clock = ExposureClock()
+        func velocity(_ t: Double) -> XYZ {
+          v + gust * (1 - exp(-max(0, t) / tau))
+        }
+        func position(_ t: Double) -> XYZ {
+          v * t + gust * (max(0, t) - tau * (1 - exp(-max(0, t) / tau)))
+        }
+        for i in 0..<22 {
+          let t = Double(i) / 10
+          clock.advance(to: t)
+          let u = t - 1.04
+          let packet = velocity(u - lag + 0.01 * sin(t * 37)) * 1.02
+          let optical = (position(u) - position(u - 0.1)) / 0.1
+          let fused = (packet + optical) / 2
+          let speed = check.current(
+            time: t, position: position(u), packet: packet, fused: fused,
+            fixed: true, lead: 0)
+          let sigma = check.sigma(
+            time: t, packet: packet, optical: optical, fused: speed,
+            precise: true, noise: nil, lead: 0, clock: clock)
+          #expect(distance(velocity(u) - speed!) <= 3 * sigma)
+        }
+      }
+    }
+  }
+}

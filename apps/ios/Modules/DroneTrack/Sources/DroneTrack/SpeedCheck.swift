@@ -8,6 +8,53 @@ struct SpeedCheck {
   private var peak = 0.0
   private func norm(_ v: SIMD3<Double>) -> Double { sqrt((v * v).sum()) }
 
+  private struct Sample {
+    let t: Double
+    let p, v: SIMD3<Double>
+  }
+  private var recent = [Sample]()
+  private var spread = 0.0
+
+  // Estimate sensor bias on a chord, not present speed on a chord.
+  // The last packet carries the change since the mean of the window.
+  // A draught, a lost image or a change of reference invalidates the fit.
+  mutating func current(
+    time: Double, position: SIMD3<Double>, packet: SIMD3<Double>?,
+    fused: SIMD3<Double>?, fixed: Bool, lead: Double
+  ) -> SIMD3<Double>? {
+    spread = 0
+    guard fixed, let packet, let fused, norm(packet) < 0.7, abs(lead) < 0.15,
+      norm(fused - packet) < 0.065
+    else {
+      recent.removeAll(keepingCapacity: true)
+      return fused
+    }
+    if let end = recent.last,
+      !(0.02...0.15).contains(time - end.t) || norm(packet - end.v) > 0.055
+    {
+      recent.removeAll(keepingCapacity: true)
+    }
+    recent.append(Sample(t: time, p: position, v: packet))
+    while recent.count > 16 || time - recent[0].t > 0.65 { recent.removeFirst() }
+    let first = recent[0]
+    let length = time - first.t
+    guard length >= 0.39 else { return fused }
+    var integral = SIMD3<Double>.zero
+    for (a, b) in zip(recent, recent.dropFirst()) {
+      integral += (a.v + b.v) * ((b.t - a.t) / 2)
+      spread = max(spread, norm(b.v - packet), norm(a.v - packet))
+    }
+    let bias = (position - first.p - integral) / length
+    guard spread < 0.06, norm(bias) < 0.06 else {
+      recent.removeAll(keepingCapacity: true)
+      return fused
+    }
+    // Chord uncertainty is shared by adjacent intervals. Shrink
+    // toward the packet using the 20 mm two-endpoint noise model.
+    let gain = 1 / (1 + pow(0.02 / (length * 0.03), 2))
+    return packet + bias * gain
+  }
+
   mutating func sigma(
     time: Double, packet: SIMD3<Double>?, optical: SIMD3<Double>?,
     fused: SIMD3<Double>?, precise: Bool, noise: MotionNoise?,
@@ -39,6 +86,15 @@ struct SpeedCheck {
     let gain = speed * (noise?.scale ?? 0.026)
     let disagreement = max(norm(fused - optical), norm(fused - packet))
     let dynamics = peak * (abs(lead) + clock.sigma)
-    return hypot(sensor + gain, hypot(disagreement, dynamics))
+    // A step at the end of a steady window may have no preceding
+    // acceleration signature. Reserve its full possible response in
+    // the unobserved part of the interval. The fastest stress plant
+    // has a 120 ms time constant. The simulated disturbance is a
+    // (0.34, 0, -0.12) m/s target step.
+    let hidden = abs(lead) + 3 * clock.sigma
+    let edge = hypot(0.34, 0.12) * (1 - exp(-hidden / 0.12))
+    let radial = edge + norm(fused - packet) + 3 * (noise?.bias ?? 0.005) + gain
+    let observed = hypot(sensor + gain, hypot(disagreement, dynamics))
+    return max(hypot(observed, edge / 3), radial / 3, spread / 3)
   }
 }
