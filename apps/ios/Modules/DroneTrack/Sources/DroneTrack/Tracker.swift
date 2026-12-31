@@ -356,10 +356,21 @@ public actor DroneTracker: DroneTracking {
     var result = PoseEstimate(
       time: t, state: confidence > 0.5 ? .locked : .weak, body: body, camera: camera,
       velocity: velocity, error: fit.error, confidence: confidence)
+    // A nonzero encoder reading that would put the airframe on
+    // its side is rejected in dt_track (unchanged camera rotation).
+    // Do not rotate a body velocity with that fallback. Wait for a
+    // visual derivative before publishing any position in this case.
+    let rejectedTilt = abs(prior.gimbal) > 0.01 && camera.rotation == body.rotation
+    if rejectedTilt && velocity == nil {
+      dt_commit(engine.handle, t, fit.error, 0)
+      speedCheck = SpeedCheck()
+      pending = nil
+      return failure
+    }
     // Rotate the raw speed independently of the visual velocity. Only
     // accepted, spin-anchored metric chords may teach the relative clock.
     var packet: SIMD3<Double>?
-    if let info = telemetry, let v = info.velocity,
+    if !rejectedTilt, let info = telemetry, let v = info.velocity,
       (0...0.15).contains(t - info.receivedAt), (v * v).sum() <= 9
     {
       let q = body.rotation

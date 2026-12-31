@@ -183,6 +183,31 @@ struct Guide {
   double heightBias = 0, samples = 0, scale = 1, weight = 0;
   SpeedCalibration calibration;
   bool speedRejected = false;
+  // Residual within one code bin, learned from a straight surveyed
+  // chord. The receiver rounds in navigation axes, before it rotates
+  // the vector into the body. Keep the residual in scan axes too.
+  V learned{}, bin{}, origin{}, integrated{};
+  // The diameter of one code cell is sqrt(3)*.1 m/s. Crossing
+  // that cell or losing the time base invalidates the chord.
+  double span = 0, learnedAt = -1e10;
+  void measureBin(V body, V report) {
+    if (norm(report - bin) > .18 || span > 1.2 || span <= 0) {
+      origin = body;
+      bin = report;
+      span = 1e-9;
+      integrated = {};
+      learned = {};
+      return;
+    }
+    if (span >= .6) {
+      auto residual = (body - origin - integrated) * (1 / span);
+      if (norm(residual) < .12) {
+        learned = residual;
+        learnedAt = time;
+        bin = integrated * (1 / span);
+      }
+    }
+  }
 
   Prediction advance(DTPrior &packet, double now) {
     double dt = now - time;
@@ -228,6 +253,17 @@ struct Guide {
       V delta = (b * flip(packet.velocity) - a * flip(previous.velocity)) * (-packet.lag);
       if (norm(delta) < .06)
         step.camera.p = step.camera.p + delta;
+      V report = b * flip(packet.velocity);
+      if (norm(report - bin) > .18 || (norm(learned) > 0 && time - learnedAt > 6)) {
+        learned = {};
+        span = 0;
+      } else if (span > 0) {
+        if (span <= 1.2) {
+          span += dt;
+          integrated = integrated + report * dt;
+        }
+        step.camera.p = step.camera.p + learned * dt;
+      }
       calibration.add(centre.q * tilt(-previous.gimbal), step.camera.q * tilt(-packet.gimbal),
                       flip(p.velocity), dt);
     } else
@@ -235,6 +271,8 @@ struct Guide {
     previous = packet;
     if (!valid || !step.valid) {
       valid = false;
+      learned = {};
+      span = 0;
       calibration.active = false;
       return {};
     }
@@ -244,8 +282,8 @@ struct Guide {
     age += dt;
     centre = step.camera;
     double residual = -packet.altitude - (centre.p.y - (centre.q * arm).y);
-    if (std::abs(residual) < 0.12)
-      centre.p.y += 0.14 * residual;
+    if (std::abs(residual) < 0.12 && std::abs(residual) > .10)
+      centre.p.y += 0.14 * (residual - std::copysign(.10, residual));
     step.camera = centre;
     return step;
   }
@@ -258,6 +296,8 @@ struct Guide {
       heading.observe(time, p.yaw, camera.q * tilt(-p.gimbal));
     V arm = flip(p.offset);
     V body = camera.p - camera.q * arm;
+    if (valid && norm(p.velocity) > .18 && norm(p.velocity) < 2.3)
+      measureBin(body, camera.q * tilt(-p.gimbal) * flip(p.velocity));
     if (norm(p.velocity) < 0.04 && (!valid || norm(centre.p - camera.p) < 0.025)) {
       double alpha = 1 / std::min(40., ++samples);
       V candidate = zero + p.velocity * (alpha / scale);

@@ -25,6 +25,7 @@ struct DTState {
   bool recovering = false;
   std::optional<Pose> trusted;
   double proposedTime = -1e10;
+  double yawZero = 0, yawTime = -1e10;
   Pose proposal;
   V candidateCorrection{};
   Chain chain;
@@ -64,6 +65,7 @@ void dt_reset(DTState *s) {
   s->guide = {};
   s->recovering = false;
   s->trusted.reset();
+  s->yawTime = -1e10;
   s->proposedTime = -1e10;
   s->candidateTime = -1e10;
   s->field = {};
@@ -353,7 +355,9 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
   }
   if (guess.valid && !s.chain.recent.empty()) {
 
-    s.local = extend(s.chain, frame, guess.camera, time);
+    s.local = extend(s.chain, frame, guess.camera, time,
+                     s.guide.valid && !s.guide.speedRejected && time == s.guide.time &&
+                         norm(s.guide.previous.velocity) < 2.3);
   }
   auto agrees = [&](Pose p) {
     return !guess.valid ||
@@ -552,18 +556,60 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   auto travel = s->guide.travel;
   auto armOffset = flip(prior.offset);
   auto oldCentre = s->guide.centre.p - s->guide.centre.q * armOffset;
+  // A missing sample says nothing about the next one. Keep the last
+  // actual encoder endpoint through a gap, without refreshing its age.
+  auto priorGuide = s->guide;
   auto guess = s->guide.advance(prior, time);
-  if (s->last && time - s->last->time <= .24 && s->interval > 0 && !prior.grounded &&
-      s->chain.connected) {
+  bool hasMotion =
+      std::isfinite(prior.yaw) && std::isfinite(prior.gimbal) && norm(prior.velocity) < 2.3;
+  if (!hasMotion && priorGuide.valid && time - priorGuide.time < .25) {
+    s->guide = priorGuide;
+    s->guide.previous.grounded = prior.grounded;
+    s->guide.previous.landing = prior.landing;
+    s->guide.calibration.active = false;
+    s->guide.steady = false;
+  }
+  if (!guess.valid && hasMotion && priorGuide.valid && !prior.grounded) {
+    double dt = time - priorGuide.time;
+    if (dt > 0 && dt <= .45 && std::isfinite(priorGuide.previous.yaw) &&
+        std::isfinite(priorGuide.previous.gimbal) && norm(priorGuide.previous.velocity) < 2.3) {
+      // This is a search hint only. Reacquisition still needs PnP.
+      auto start = priorGuide.previous;
+      Pose candidate = priorGuide.centre;
+      double d = std::remainder(prior.yaw - start.yaw, 2 * std::acos(-1.));
+      Rotation q = candidate.q * tilt(-start.gimbal);
+      auto end = Rotation{{0, std::sin(d / 2), 0}, std::cos(d / 2)} * q;
+      auto next = end * tilt(prior.gimbal);
+      candidate.p = candidate.p +
+                    (q * flip(start.velocity) + end * flip(prior.velocity)) * (.5 * dt) +
+                    (next * armOffset - candidate.q * armOffset);
+      candidate.q = next;
+      guess = {candidate, true};
+      s->guide.centre = candidate;
+      s->guide.valid = true;
+    }
+  }
+  // A good global match outside the old budget may propose search
+  // centres on the next picture only. It must still match independently.
+  if (!s->last && !guess.valid && time - s->proposedTime <= .24 && s->trusted &&
+      norm(s->proposal.p - s->trusted->p) < 1.5) {
+    guess = {s->proposal, true};
+    if (hasMotion) {
+      auto body = guess.camera.q * tilt(-prior.gimbal);
+      guess.camera.p = guess.camera.p + body * flip(prior.velocity) * (time - s->proposedTime);
+    }
+  }
+  if (s->last && time - s->last->time <= .24 && !prior.grounded && s->chain.connected) {
     const Pose &prev = s->last->pose;
     const double dt = time - s->last->time;
     Pose optical = prev;
-    optical.q = prev.q * Rotation{s->turn.v * std::min(1.5, dt / s->interval), s->turn.w};
+    if (s->interval > 0)
+      optical.q = prev.q * Rotation{s->turn.v * std::min(1.5, dt / s->interval), s->turn.w};
     V body = prev.p - prev.q * armOffset + s->velocity * dt;
     if (guess.valid && !s->guide.speedRejected) {
       V prediction = guess.camera.p - guess.camera.q * armOffset;
       if (norm(prediction - body) < .06)
-        body = body + (prediction - body) * .25;
+        body = body + (prediction - body) * .70;
       if (norm((optical.q.inverse() * guess.camera.q).v) < .09)
         optical.q = guess.camera.q;
     }
@@ -592,6 +638,17 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   s->usablePicture = true;
   double error = 0;
   auto fit = update(*s, frame, time, error, guess);
+  // Reject a remote repeated-wall solution whose relative heading
+  // contradicts the most recent verified spin observation. Never use
+  // an absolute compass angle as the spin yaw.
+  if (!s->last && fit.support() && time - s->yawTime < 30 && std::isfinite(prior.gimbal) &&
+      std::isfinite(prior.yaw)) {
+    auto f = fit.pose.q * tilt(-prior.gimbal) * V{0, 0, 1};
+    double delta =
+        std::remainder(std::atan2(f.x, f.z) - prior.yaw - s->yawZero, 2 * std::acos(-1.));
+    if (std::abs(delta) > .22 + .006 * (time - s->yawTime))
+      fit = {};
+  }
   // A global resection after loss can lie outside the old search
   // budget. Hold it privately until a second strong exposure agrees.
   // Check physical continuity again at publication in Tracker.swift.
@@ -652,7 +709,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   }
   if (!s->recovering || !s->mapped)
     s->search.reset();
-  if (!s->ephemeral && fit.count() >= 12 && (!s->mapped || s->local.metric >= 15))
+  if (!s->ephemeral && fit.count() >= 12 && !s->mapped)
     s->window.adjust(frame, fit);
   // Gimbal is a rotation about body right, never the drone's own yaw.
   // Accept only if undoing it leaves a plausible upright airframe.
@@ -830,7 +887,7 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   if (!pitchValid && (body.q * V{0, 1, 0}).y < 0.86)
     confidence = 0;
   int count = fit.support();
-  if (s->mapped && confidence > .5) {
+  if (s->mapped && confidence > .5 && hasMotion) {
     s->guide.valid = true;
     s->guide.centre = fit.pose;
   }
@@ -946,6 +1003,11 @@ void dt_commit(DTState *s, double time, double sigma, int trusted) {
   bool fixed = sigma < .1 && s->last && s->drift == 0 && !s->mapped && !s->ephemeral;
   if (s->last)
     s->trusted = s->last->pose;
+  if (fixed && std::isfinite(s->guide.raw.gimbal) && std::isfinite(s->guide.raw.yaw)) {
+    auto f = s->last->pose.q * tilt(-s->guide.raw.gimbal) * V{0, 0, 1};
+    s->yawZero = std::atan2(f.x, f.z) - s->guide.raw.yaw;
+    s->yawTime = time;
+  }
   c.commit(time, sigma, fixed);
   // Extend the rolling window onto previously unseen walls even while
   // the phone is still in view. Never add stereo points to the archived
