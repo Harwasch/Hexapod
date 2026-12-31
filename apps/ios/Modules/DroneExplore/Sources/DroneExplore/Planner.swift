@@ -123,6 +123,11 @@ struct Routes {
     for (index, k) in nodes.enumerated() where index % max(1, nodes.count / 128) == 0 {
       let p = point(k)
       let distance = visited.reduce(10.0) { min($0, ($1 - p).length) }
+      // Keep downward range precision high enough to distinguish the
+      // support layer from a low obstacle. Budget three sigma of scatter
+      // plus the two-sigma exclusion band that must stay closed.
+      let floor = map.terrain[Key(p).column] ?? map.padHeight
+      guard (p.y - floor) * 5 * map.rangeError <= 2 * Key.size else { continue }
       guard shortlist.contains(Key(p).tile), distance >= 1.05 * scale else { continue }
       var total = 0.0
       var peak = 0.0

@@ -14,6 +14,7 @@ struct Volume: FreeSpace {
   var firstRange: [Key: Point] = [:]
   var support: [Key: Support] = [:]
   var recent = Set<Key>()
+  var rangeError = 0.0
   var observation = -Double.infinity
   var poles: [Flat] = []
   var invalidPoles = false
@@ -279,6 +280,7 @@ struct Survey: Sendable {
     }
     if !spin {
       volume.observation = view.time
+      volume.rangeError = max(volume.rangeError, view.relativeError)
       volume.recent.removeAll(keepingCapacity: true)
     }
     if view.poles.count > 32 {
