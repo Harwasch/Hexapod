@@ -57,7 +57,9 @@ struct SurveyRoute {
     if shape == "straight" {
       let h = ramp(t - 1, 11) * (1 - ramp(t - 158, 11))
       let travel = ramp(t - 12, 70) - ramp(t - 88, 70)
-      let residual = world.wind * (0.012 * sin(t * 0.7 + Double(world.seed % 997)) * h)
+      // The controller rejects residual wind at each end of the measured leg.
+      let gust = 0.012 * sin(t * 0.7 + Double(world.seed % 997))
+      let residual = world.wind * (gust * sin(.pi * travel))
       let delta = P(0, (5 - world.launch.position.y) * h, -100 * travel)
       return Point(
         position: world.launch.position + delta + residual,
