@@ -277,9 +277,10 @@ struct Navigation {
       }
     }
     let age = imageTime - lastCue
-    let error = sigma(n)
-    guard age >= 0, age <= 0.5, error.isFinite, error < 5 else { return nil }
     let speedError = hypot(n.speed, length(velocity) * sqrt(headingVariance + square(n.scale)))
+    let timing = hypot(length(velocity), speedError) * 0.08 / sqrt(3)
+    let error = hypot(sigma(n), timing)
+    guard age >= 0, age <= 0.5, error.isFinite, error < 5 else { return nil }
     let confidence = min(0.85, 1 / (1 + speedError * 3 + age + 0.1 * error))
     let q = SIMD4(0, sin(-heading / 2), 0, cos(heading / 2))
     let body = Pose(position: position - velocity * 0.08, rotation: q)

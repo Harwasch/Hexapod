@@ -226,8 +226,6 @@ public actor DroneTracker: DroneTracking {
     // ±80 ms residual delay as a uniform random variable. Neighbouring
     // features share this error even when reprojection RMS is tiny.
     if let velocity {
-      let speed = sqrt((velocity * velocity).sum())
-      result.error = hypot(result.error, speed * 0.08 / sqrt(3))
       result.velocityError = 0.05
       if let info = telemetry, let v = info.velocity,
         (0...0.15).contains(t - info.receivedAt), (v * v).sum() <= 9
@@ -249,6 +247,12 @@ public actor DroneTracker: DroneTracking {
           result.velocityError = residual
         }
       }
+    }
+    // Use the second moment of the actual fused velocity. A short
+    // exposure interval can make the raw inter-frame estimate too slow.
+    if let fused = result.velocity {
+      let rmsSpeed = hypot(sqrt((fused * fused).sum()), result.velocityError)
+      result.error = hypot(result.error, rmsSpeed * 0.08 / sqrt(3))
     }
     if !result.usableLock {
       pending = nil

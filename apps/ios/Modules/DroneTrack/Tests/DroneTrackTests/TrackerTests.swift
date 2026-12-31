@@ -152,3 +152,20 @@ private func pitchedKey(_ tilt: Double) -> SpinScan.Keyframe {
   let result = await tracker.track(key.picture, telemetry: telemetry)
   try verifyGimbal(result)
 }
+
+@Test func conflictingSpeedWidensExposureTimingError() async throws {
+  let key = Room.view(Room.pose(), 0)
+  let view = Room.view(Room.pose(0.01), 0.1)
+  func measure(_ velocity: XYZ?) async throws -> PoseEstimate {
+    let tracker = DroneTracker()
+    try await tracker.begin(scan: Room.scan([key]), profile: Room.profile)
+    _ = await tracker.track(key.picture, telemetry: nil)
+    return await tracker.track(
+      view.picture,
+      telemetry: Telemetry(receivedAt: 0.1, flight: .flying, velocity: velocity))
+  }
+  let baseline = try await measure(nil)
+  let conflict = try await measure(XYZ(-1, 0, 0))
+  #expect(baseline.usableLock && conflict.usableLock)
+  #expect(conflict.velocityError > baseline.velocityError && conflict.error > baseline.error)
+}
