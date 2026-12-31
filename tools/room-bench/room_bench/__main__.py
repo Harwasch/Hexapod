@@ -31,11 +31,13 @@ def main() -> int:
     for tool in (check_parser, tools.add_parser("propose")):
         tool.add_argument("model", type=Path, nargs="?", default=Path("room.glb"))
     if os.environ.get("ROOM_ROUTE") == "C":
-        fitting = tools.add_parser("fit")
-        fitting.add_argument("name")
-        fitting.add_argument("--model", type=Path, default=Path("room.glb"))
-        fitting.add_argument("--out", type=Path, default=Path("fit.glb"))
-        fitting.add_argument("--scale", action="store_true")
+        for name in ("fit", "paint"):
+            editor = tools.add_parser(name)
+            editor.add_argument("name")
+            editor.add_argument("--model", type=Path, default=Path("room.glb"))
+            editor.add_argument("--out", type=Path, default=Path(name + ".glb"))
+            if name == "fit":
+                editor.add_argument("--scale", action="store_true")
     args = parser.parse_args()
     try:
         if args.tool == "check":
@@ -53,6 +55,18 @@ def main() -> int:
                 "fit",
                 {"name": args.name, "scale": args.scale},
                 lambda data, cameras: fit(data, cameras, args.name, scale=args.scale),
+            )
+        elif args.tool == "paint":
+            from .editing import edit
+            from .paint import paint
+
+            report = edit(
+                TRAINING,
+                args.model,
+                args.out,
+                "paint",
+                {"name": args.name},
+                lambda data, cameras: paint(data, cameras, args.name),
             )
         else:
             report = propose(Path("/run/judge.sock"), args.model.read_bytes())

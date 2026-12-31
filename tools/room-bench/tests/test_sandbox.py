@@ -90,6 +90,7 @@ def test_mounts(room: Path, tmp_path: Path, route: Route) -> None:
         assert str(job.judge) not in args and str(room) not in args
         assert "HTTPS_PROXY" not in args
         assert args[args.index("ROOM_ROUTE") + 1] == route
+        assert ("/tools/bin/paint" in args) == (route == "C")
         assert ("/tools/bin/fit" in args) == (route == "C")
         assert ("/tools/room_bench/fit.py" in args) == (route == "C")
         with pytest.raises(ValueError, match="private"):
@@ -141,6 +142,7 @@ assert not Path("/usr/share/doc").exists()
 assert not Path("/sys/class/drm").exists()
 assert not Path("/judge").exists()
 assert not Path("/room/../judge").exists()
+assert Path("/tools/bin/paint").exists() == (os.environ["ROOM_ROUTE"] == "C")
 assert Path("/tools/bin/fit").exists() == (os.environ["ROOM_ROUTE"] == "C")
 assert Path("/training/drafts").exists() == (os.environ["ROOM_ROUTE"] == "C")
 assert len(json.loads(Path("/training/room.json").read_bytes())["frames"]) == 4
@@ -232,7 +234,8 @@ def test_only_render_device_and_runtime(
         allowed[f"/tools/room_bench/{name}.py"] = sandbox.TOOLS / f"{name}.py"
     if route == "C":
         allowed["/tools/bin/fit"] = sandbox.TOOLS / "tool"
-        for name in ("editing", "fit"):
+        allowed["/tools/bin/paint"] = sandbox.TOOLS / "tool"
+        for name in ("editing", "fit", "paint"):
             allowed[f"/tools/room_bench/{name}.py"] = sandbox.TOOLS / f"{name}.py"
     mounts = [(args[i + 2], Path(args[i + 1])) for i, opt in enumerate(args) if opt == "--ro-bind"]
     assert len(mounts) == len(allowed) and dict(mounts) == allowed

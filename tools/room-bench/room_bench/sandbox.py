@@ -106,8 +106,8 @@ def command(
     modules = ["__init__", "__main__", "model", "inputs", "scores"]
     tools = ["check", "propose"]
     if job.route == "C":
-        modules.extend(["editing", "fit"])
-        tools.append("fit")
+        modules.extend(["editing", "fit", "paint"])
+        tools.extend(["fit", "paint"])
     for module in modules:
         mount(TOOLS / f"{module}.py", f"/tools/room_bench/{module}.py")
     for tool in tools:

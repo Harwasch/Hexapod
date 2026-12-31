@@ -72,3 +72,40 @@ normal. These are sampled estimates on the returned mesh.
 Choose a new output name for each call. The command prints JSON and appends training
 scores and the decision to `tools.jsonl`. A refused edit leaves the model untouched.
 When the input or scoring is unusable, the log records the error with null scores.
+
+## Route C painting
+
+Run `paint NAME [--model room.glb] [--out paint.glb]` on a fitted draft. Include the
+shell and surrounding objects for occlusion tests. The target must be a unique, rigid
+triangle mesh with outward-facing normals. The command creates a 512 × 512 UV atlas
+with xatlas. It preserves the fitted transform, other nodes and collision children.
+It uses the same exclusive output and scored `tools.jsonl` path as `fit`.
+
+For each texel the tool checks all four RGB interpolation pixels against the scene
+z-buffer, rejects back faces and angles over 60° from the normal, and requires the
+measured depth to agree within 15 mm of the surface plane. It estimates local focus
+from edge sharpness at two scales. Flat regions borrow the nearest informative patch
+on the visible object. A view with no focus evidence contributes nothing.
+
+Overlapping texels determine relative brightness gains. Disconnected view groups
+keep separate brightness references. The blend favors front-on views with higher
+projected resolution. Missing texels borrow colour from nearby observed points in
+3D, with a preference for similar normals.
+
+The JSON result reports the fraction `unseen` among surface texels, excluding atlas
+padding. The object node's `extras.unseen` records the share, surface texel count
+and index of an embedded grayscale PNG named `unseen`. White marks inferred colour.
+To read the mask as PNG bytes, call `room_bench.paint.unseen(data, name)` with the
+output GLB bytes and object name.
+
+### Simulated examples
+
+The two figures show the baked GLBs from additional viewpoints on a neutral floor.
+The tests generate eight source JPEGs per object with varying exposure and score
+two different camera positions generated after baking. They use the live simulator's
+camera, geometry and depth with patterns defined in `tests/paint_scene.py`.
+Regenerate the figures from this directory with
+`PYTHONPATH=tests:. heavy uv run python tests/paint_scene.py`.
+
+![Simulated fitted and painted travel chest](figures/simulated-crate.png)
+![Simulated fitted and painted table](figures/simulated-table.png)

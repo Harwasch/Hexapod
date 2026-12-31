@@ -243,9 +243,27 @@ def move_node(
     for key in ("translation", "rotation", "scale"):
         node.pop(key, None)
     node["matrix"] = local.T.ravel().tolist()
+    return _with_header(doc, data[20 + struct.unpack_from("<I", data, 12)[0] :])
+
+
+def binary_chunk(data: bytes) -> bytes:
+    start = 20 + struct.unpack_from("<I", data, 12)[0]
+    if start + 8 > len(data):
+        raise ValueError("missing GLB binary buffer")
+    length, kind = struct.unpack_from("<I4s", data, start)
+    if kind != b"BIN\0" or start + 8 + length != len(data):
+        raise ValueError("expected one embedded GLB buffer")
+    return data[start + 8 :]
+
+
+def pack_glb(doc: Row, binary: bytes) -> bytes:
+    binary += b"\0" * (-len(binary) % 4)
+    return _with_header(doc, struct.pack("<I4s", len(binary), b"BIN\0") + binary)
+
+
+def _with_header(doc: Row, rest: bytes) -> bytes:
     encoded = json.dumps(doc, separators=(",", ":"), allow_nan=False).encode()
     encoded += b" " * (-len(encoded) % 4)
-    rest = data[20 + struct.unpack_from("<I", data, 12)[0] :]
     return (
         struct.pack("<4sIII4s", b"glTF", 2, 20 + len(encoded) + len(rest), len(encoded), b"JSON")
         + encoded
