@@ -94,15 +94,11 @@ struct PreviewPacket: Encodable, Sendable {
   }
 }
 
-protocol PreviewTransport: Sendable {
-  func post(_ body: Data, endpoint: String) async throws -> Data
-}
-
 /// Retain across swaps. A slow or failed post loses its picture, never stalls piloting.
 actor PreviewSender: DronePreview {
   typealias JPEG = @Sendable (CameraFrame, Int) -> Data?
   private let start: PreviewStart
-  private let transport: any PreviewTransport
+  private let transport: any MissionWire
   private let jpeg: JPEG
   private let weak: @Sendable () -> Bool
   private var budget = PreviewBudget()
@@ -110,8 +106,9 @@ actor PreviewSender: DronePreview {
   private var sequence = 0
   private var busy = false
   private var slowUntil = 0.0
+  private var published: FlightBoard?
   init(
-    start: PreviewStart, transport: any PreviewTransport,
+    start: PreviewStart, transport: any MissionWire,
     weak: @escaping @Sendable () -> Bool, jpeg: @escaping JPEG
   ) {
     self.start = start
@@ -120,17 +117,19 @@ actor PreviewSender: DronePreview {
     self.jpeg = jpeg
   }
   func send(
-    frame: CameraFrame, depth: DepthView?, pose: PoseEstimate, telemetry: Telemetry, leg: Int
-  ) async {
-    guard !busy else { return }
+    frame: CameraFrame, depth: DepthView?, pose: PoseEstimate, telemetry: Telemetry, leg: Int,
+    board: FlightBoard?
+  ) async -> WebAnswer? {
+    guard !busy else { return nil }
     busy = true
     defer { busy = false }
     let begin = ProcessInfo.processInfo.systemUptime
-    guard DroneFlow.fresh(frame.time, at: begin) else { return }
+    guard DroneFlow.fresh(frame.time, at: begin) else { return nil }
     do {
       if sensorID == nil {
         struct Reply: Decodable { let sensorId: UUID }
-        let response = try await transport.post(JSONEncoder().encode(start), endpoint: "")
+        let response = try await transport.send(
+          "POST", path: "/drone", body: JSONEncoder().encode(start), seconds: 3)
         sensorID = try JSONDecoder().decode(Reply.self, from: response).sensorId
       }
       let slow = weak() || begin < slowUntil
@@ -143,10 +142,27 @@ actor PreviewSender: DronePreview {
           telemetry: telemetry,
           pose: pose, depth: depth, jpeg: image, weak: slow),
         budget.reserve(bytes: body.count, frame: frame.time, now: now, weak: slow)
-      else { return }
+      else { return nil }
       sequence += 1
-      _ = try await transport.post(body, endpoint: "/versions")
+      _ = try await transport.send("POST", path: "/drone/versions", body: body, seconds: 3)
       if ProcessInfo.processInfo.systemUptime - begin > 1 { slowUntil = now + 10 }
-    } catch { slowUntil = begin + 10 }
+    } catch {
+      slowUntil = begin + 10
+      return nil
+    }
+    // The server ties the map to the picture it just took. Its reply carries a tap from the web.
+    guard var board, pose.state == .locked, telemetry.flight == .flying,
+      board.question != nil || board != published
+    else { return nil }
+    let plain = board
+    board.leg = leg
+    board.sequence = sequence - 1
+    guard let body = try? JSONEncoder().encode(board),
+      let data = try? await transport.send(
+        "PUT", path: "/mission/" + start.scanId.uuidString.lowercased(), body: body, seconds: 3)
+    else { return nil }
+    published = plain
+    let answer = try? JSONDecoder().decode(WebAnswer.Board.self, from: data).answer
+    return answer?.leg == leg ? answer : nil
   }
 }

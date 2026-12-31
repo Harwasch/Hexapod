@@ -3,6 +3,7 @@
   import Capture
   import CoreImage
   import DroneKit
+  import DroneMission
   import LiveSplat
 
   /// Feed accepted phone frames in sensor orientation while the normal recorder publishes
@@ -23,6 +24,15 @@
       guard let frame = session.currentFrame else { return nil }
       let image = CIImage(cvPixelBuffer: frame.capturedImage)
       return context.createCGImage(image, from: image.extent)
+    }
+
+    /// Where the phone is, in the same coordinates as the room.
+    func spot() -> PlanPoint? {
+      guard let camera = session.currentFrame?.camera, case .normal = camera.trackingState else {
+        return nil
+      }
+      let p = camera.transform.columns.3
+      return PlanPoint(Double(p.x), Double(p.z))
     }
 
     func start() {
@@ -121,12 +131,13 @@
   extension DroneServices {
     static func neoMission(
       flow: DroneFlow, room: SpinRoom?, tracker: any DroneTracking, explorer: any DroneExploring,
-      preview: PreviewSender?
+      preview: PreviewSender?, advisor: (any MissionAdvisor)?,
+      map: (@Sendable () async -> (any MissionMap & Sendable)?)?
     ) -> DroneMission {
       let aircraft = Neo2Drone(ble: PhoneBLE(), udp: PhoneUDP())
       return DroneMission(
         aircraft: aircraft, tracking: tracker, explorer: explorer, decoder: PhoneHEVC(),
-        preview: preview, flow: flow, ceiling: room?.flightCeiling)
+        preview: preview, flow: flow, ceiling: room?.flightCeiling, advisor: advisor, map: map)
     }
   }
 #endif

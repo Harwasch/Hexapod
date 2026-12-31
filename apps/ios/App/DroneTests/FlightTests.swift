@@ -9,13 +9,13 @@ import Testing
 // aircraft that does as it is told. FlightGuard itself reads the system clock: on a busy test machine
 // it rightly lands a mission that falls silent.
 
-private final class TestClock: Sendable {
+final class TestClock: Sendable {
   private let value = Mutex(100.0)
   var now: Double { value.withLock { $0 } }
   func advance() { value.withLock { $0 += 0.04 } }
 }
 
-private actor CoreGuard: MissionGuard {
+actor CoreGuard: MissionGuard {
   private let drone: Aircraft
   private let clock: TestClock
   private var core: FlightGuardCore
@@ -32,13 +32,33 @@ private actor CoreGuard: MissionGuard {
     (self.drone, self.clock) = (drone, clock)
     core = FlightGuardCore(profile: drone.profile, controls: controls)
   }
-  func previewMission(_ draft: Mission) -> MissionPreview? {
+  func previewMission(_ draft: Mission) -> ShownMission? {
     core.previewMission(draft, at: clock.now)
   }
   func confirmByPersonPress(
-    _ shown: MissionPreview, current: Mission, using controls: MissionControls
-  ) -> Mission? {
-    core.confirmByPersonPress(shown, current: current, using: controls, at: clock.now)
+    _ shown: ShownMission, current: Mission, using controls: MissionControls
+  ) async -> Mission? {
+    let mission = core.confirmByPersonPress(
+      shown, current: current, using: controls, at: clock.now)
+    if mission != nil { confirms += 1 }
+    if holdYes { await withCheckedContinuation { held = $0 } }
+    return mission
+  }
+  /// Presses the guard accepted, and what was taken back.
+  private(set) var confirms = 0
+  private(set) var withdrawn = [String]()
+  func withdrawArea(_ id: String) {
+    core.withdrawArea(id)
+    withdrawn.append(id)
+  }
+  private var holdYes = false
+  private var held: CheckedContinuation<Void, Never>?
+  var waiting: Bool { held != nil }
+  func hold() { holdYes = true }
+  func release() {
+    holdYes = false
+    held?.resume()
+    held = nil
   }
 
   func observe(_ sample: Telemetry) async {
@@ -97,7 +117,7 @@ private struct Room: FreeSpace {
   func landingShaft(at: World, halfExtents: World) -> LandingShaft { below }
 }
 
-private actor Aircraft: Drone, DroneTracking, DroneExploring, DroneDecoder {
+actor Aircraft: Drone, DroneTracking, DroneExploring, DroneDecoder {
   nonisolated let profile = testProfile
   nonisolated let clock: TestClock
   init(_ clock: TestClock) { self.clock = clock }
@@ -185,7 +205,10 @@ private actor Aircraft: Drone, DroneTracking, DroneExploring, DroneDecoder {
         camera: $0.pose, relativeError: 0.05)
     }
   }
-  func begin(scan: SpinScan, space: ScanSpace, profile: DroneProfile, resume: Data?) {}
+  func begin(scan: SpinScan, space: ScanSpace, profile: DroneProfile, resume: Data?) {
+    self.resume = resume
+  }
+  private(set) var resume: Data?
   private(set) var area: Mission?
   func configure(mission: Mission, aircraftCeiling: Double, legalCeiling: Double) { area = mission }
   private(set) var depth: DepthView?
@@ -204,7 +227,7 @@ private actor Aircraft: Drone, DroneTracking, DroneExploring, DroneDecoder {
 }
 
 /// The newest thing the screens were told.
-private actor Screen {
+actor Screen {
   func ended() -> Bool { !stage.needsStop && stage.step == 5 }
   private(set) var stage = DroneStage.spin
   private(set) var seen = Set<DroneStage>()
@@ -220,21 +243,27 @@ private actor Screen {
   }
 }
 
-private struct Stage {
-  let clock = TestClock()
+struct Stage {
+  let clock: TestClock
   let aircraft: Aircraft
   let guardian: CoreGuard
   let mission: DroneMission
   let screen: Screen
   let journal: FlightJournal
 
-  init(flow: DroneFlow, journal: FlightJournal = temporaryJournal()) {
+  init(
+    flow: DroneFlow, journal: FlightJournal = temporaryJournal(),
+    advisor: (any MissionAdvisor)? = nil, preview: (any DronePreview)? = nil, map: TestMap? = nil,
+    clock: TestClock = TestClock()
+  ) {
+    self.clock = clock
     aircraft = Aircraft(clock)
     let made = Mutex<CoreGuard?>(nil)
     self.journal = journal
     mission = DroneMission(
-      aircraft: aircraft, tracking: aircraft, explorer: aircraft, decoder: aircraft, flow: flow,
-      journal: journal, ceiling: 3, clock: { [clock] in clock.now },
+      aircraft: aircraft, tracking: aircraft, explorer: aircraft, decoder: aircraft,
+      preview: preview, flow: flow, journal: journal, ceiling: 3, advisor: advisor,
+      map: map.map { map in { @Sendable in map } }, clock: { [clock] in clock.now },
       guardFactory: { [aircraft, clock] _, controls in
         let guardian = CoreGuard(aircraft, clock, controls)
         made.withLock { $0 = guardian }
@@ -255,6 +284,7 @@ private struct Stage {
       if await check() { return }
       try await Task.sleep(for: .milliseconds(1))
     }
+    Issue.record("Nothing came of a report or picture in \(await screen.stage)")
     throw TimedOut()
   }
 
@@ -297,21 +327,28 @@ private struct Stage {
   }
 }
 
-private func ready() async throws -> Stage {
-  var flow = DroneFlow()
-  flow.start()
-  flow.mapped()
-  let s = Stage(flow: flow)
+func ready(
+  _ flow: DroneFlow? = nil, plan: FlightPlan? = nil, advisor: (any MissionAdvisor)? = nil,
+  preview: (any DronePreview)? = nil, map: TestMap? = nil, clock: TestClock = TestClock()
+) async throws -> Stage {
+  var first = DroneFlow()
+  first.start()
+  first.mapped()
+  let s = Stage(flow: flow ?? first, advisor: advisor, preview: preview, map: map, clock: clock)
   await s.mission.connect()
   try await s.pump(pictures: false) { await s.screen.stage == .place }
   let room = try SpinRoom(mesh: testBox(), centre: World(0, 1.5, 0), frames: [])
-  try await s.mission.place(scan: room.scan(launch: testPose), space: room.space)
+  try await s.mission.place(scan: room.scan(launch: testPose), space: room.space,
+    plan: plan ?? FlightPlan(.room(room)))
   try await s.pump(for: 0.5)
   return s
 }
 
-private func flying() async throws -> Stage {
-  let s = try await ready()
+func flying(
+  _ flow: DroneFlow? = nil, plan: FlightPlan? = nil, advisor: (any MissionAdvisor)? = nil,
+  preview: (any DronePreview)? = nil, map: TestMap? = nil
+) async throws -> Stage {
+  let s = try await ready(flow, plan: plan, advisor: advisor, preview: preview, map: map)
   #expect(await s.slide() == true)
   #expect(await s.aircraft.launches == 1)
   await s.aircraft.fly()
@@ -480,8 +517,9 @@ func flightGuardAsksForAWayHome(home: ReturnBudget) async throws {
   let aircraft = Aircraft(TestClock())
   let controls = MissionControls(aircraftCeiling: 3, legalCeiling: 3, tieError: 0)
   let safety: any MissionGuard = FlightGuard(drone: aircraft, controls: controls)
-  let draft = Mission.room(
-    try SpinRoom(mesh: testBox(), centre: World(0, 1.5, 0), frames: []).space)
+  let draft = FlightPlan(
+    .room(try SpinRoom(mesh: testBox(), centre: World(0, 1.5, 0), frames: []))
+  ).draft
   let shown = try #require(await safety.previewMission(draft))
   #expect(await safety.confirmByPersonPress(shown, current: draft, using: controls) != nil)
   var reason = ""

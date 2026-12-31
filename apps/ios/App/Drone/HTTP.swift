@@ -1,19 +1,35 @@
 import Foundation
 
 enum PreviewHTTP {
-  static func request(base: URL, scene: UUID, endpoint: String, token: String, body: Data) throws
-    -> Data
-  {
+  /// Only these addresses, whatever a caller passes in.
+  static func limit(_ method: String, _ path: String) -> Int? {
+    switch (method, path) {
+    case ("POST", "/drone"), ("POST", "/drone/versions"): return 150_000
+    case ("POST", "/mission"): return 1_000_000
+    case ("PUT", _):
+      let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+      guard parts.count == 3, parts[0].isEmpty, parts[1] == "mission",
+        UUID(uuidString: String(parts[2])) != nil
+      else { return nil }
+      return 150_000
+    default: return nil
+    }
+  }
+
+  static func request(
+    base: URL, scene: UUID, method: String = "POST", path endpoint: String, token: String,
+    body: Data
+  ) throws -> Data {
     guard base.scheme == "https", let host = base.host, base.port == nil || base.port == 443,
       base.user == nil, base.password == nil, base.query == nil, base.fragment == nil,
-      endpoint == "" || endpoint == "/versions", (1...150_000).contains(body.count),
+      let limit = limit(method, endpoint), (1...limit).contains(body.count),
       (1...8192).contains(token.utf8.count), token.utf8.allSatisfy({ (33...126).contains($0) }),
       host.utf8.allSatisfy({ (33...126).contains($0) })
     else { throw URLError(.badURL) }
     let prefix = base.path(percentEncoded: true).split(separator: "/").map { "/" + $0 }.joined()
-    let path = prefix + "/scenes/" + scene.uuidString.lowercased() + "/drone" + endpoint
+    let path = prefix + "/scenes/" + scene.uuidString.lowercased() + endpoint
     let headers = [
-      "POST " + path + " HTTP/1.1", "Host: " + host, "Connection: close",
+      method + " " + path + " HTTP/1.1", "Host: " + host, "Connection: close",
       "Authorization: Bearer " + token, "Content-Type: application/json",
       "Content-Length: " + String(body.count), "", "",
     ]

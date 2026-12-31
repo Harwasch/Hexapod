@@ -7,6 +7,7 @@
     products: [.library(name: "AppSupport", targets: ["AppSupport"])],
     dependencies: [
       .package(path: "../Modules/Networking"), .package(path: "../Modules/DroneKit"),
+      .package(path: "../Modules/DroneMission"),
       .package(path: "../Modules/LiveLink"), .package(path: "../Modules/EntitySchema"),
       .package(path: "../Modules/Capture"), .package(path: "../Modules/Voice"),
       .package(path: "../Modules/Router"), .package(path: "../Modules/Perception"),
@@ -16,10 +17,10 @@
     ],
     targets: [
       .target(
-        name: "DroneSupport", dependencies: ["DroneKit", "Capture", "LiveSplat", "LiveLink", "Upload"],
+        name: "DroneSupport", dependencies: ["DroneKit", "DroneMission", "Capture", "LiveSplat", "LiveLink", "Upload"],
         path: "Drone", exclude: ["Fonts", "Apple"]),
       .testTarget(
-        name: "DroneSupportTests", dependencies: ["DroneSupport", "DroneKit", "Capture", "LiveSplat"],
+        name: "DroneSupportTests", dependencies: ["DroneSupport", "DroneKit", "DroneMission", "Capture", "LiveSplat"],
         path: "DroneTests"),
       .target(
         name: "AppSupport",

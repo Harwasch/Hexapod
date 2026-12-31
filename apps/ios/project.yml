@@ -26,6 +26,8 @@ packages:
     exactVersion: 2.9.0
   DroneKit:
     path: Modules/DroneKit
+  DroneMission:
+    path: Modules/DroneMission
   Networking:
     path: Modules/Networking
   LiveLink:
@@ -92,6 +94,7 @@ targets:
       - package: Capture
       - package: LiveSplat
       - package: DroneKit
+      - package: DroneMission
       - package: Networking
       - package: LiveLink
       - package: LiveKit
