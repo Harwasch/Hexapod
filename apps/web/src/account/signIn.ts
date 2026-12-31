@@ -45,6 +45,10 @@ function securityState(value: unknown, b: Binding) {
   const p = data.policy === undefined ? undefined : record(data.policy);
   return {
     twoStep: bool(data.twoStep),
+    ...(data.missing ? { missing: str(data.missing) } : {}),
+    ...(import.meta.env.VITE_SSO === "true" && data.provider
+      ? { provider: str(data.provider) }
+      : {}),
     passkeys: list(data.passkeys).map((k) => ({ ...item(k), removable: bool(k.removable) })),
     sessions: list(data.sessions).map((s) => ({ ...item(s), current: bool(s.current) })),
     ...(p
@@ -53,6 +57,12 @@ function securityState(value: unknown, b: Binding) {
             requireTwoStep: bool(p.requireTwoStep),
             requireCompany: bool(p.requireCompany),
             recoveryReady: bool(p.recoveryReady),
+            ...(import.meta.env.VITE_SSO === "true" &&
+            typeof p.unlinkedMembers === "number" &&
+            Number.isSafeInteger(p.unlinkedMembers) &&
+            p.unlinkedMembers >= 0
+              ? { unlinkedMembers: p.unlinkedMembers }
+              : {}),
             ...(import.meta.env.VITE_SSO === "true" && p.company !== undefined
               ? { company: str(p.company) }
               : {}),
@@ -131,8 +141,40 @@ function transport(binding: Binding) {
   async function password() {
     return b.password ? { password: await b.password() } : {};
   }
+  function enabled(provider: string) {
+    return (
+      provider === "google" ||
+      (import.meta.env.VITE_SSO === "true" && /^[a-zA-Z0-9_-]+$/.test(provider))
+    );
+  }
+  async function link(provider: string, trustedOrigin?: string) {
+    check(enabled(provider));
+    const destination = provider === "google" ? "https://accounts.google.com" : trustedOrigin;
+    check(destination);
+    const data = record(await request("security", { type: "link", provider }, true));
+    const url = new URL(str(data.url));
+    check(
+      url.protocol === "https:" && url.origin === destination && !url.username && !url.password,
+    );
+    location.assign(url.href);
+  }
+  async function sendCode(email: string) {
+    await request("email-otp/send-verification-otp", { email, type: "sign-in" });
+  }
   return {
     restore,
+    // The hint only offers a choice. An explicit action after sign-in starts
+    // another provider proof, with the destination supplied by trusted settings.
+    connection() {
+      const providers = new URLSearchParams(location.search).getAll("connect");
+      if (providers.length !== 1 || !enabled(providers[0]!)) return undefined;
+      const provider = providers[0]!;
+      return {
+        provider,
+        send: sendCode,
+        finish: (trustedOrigin?: string) => link(provider, trustedOrigin),
+      };
+    },
     async signIn(
       method: "email" | "email-otp",
       input: { email: string; password?: string; otp?: string },
@@ -166,9 +208,7 @@ function transport(binding: Binding) {
       );
       location.assign(url.href);
     },
-    async sendCode(email: string) {
-      await request("email-otp/send-verification-otp", { email, type: "sign-in" });
-    },
+    sendCode,
     async passkey() {
       const response = await credential(
         await request("passkey/generate-authenticate-options"),
@@ -209,6 +249,11 @@ function transport(binding: Binding) {
       },
     },
     security: {
+      link,
+      async unlink(provider: string) {
+        check(enabled(provider));
+        check((await request("security", { type: "unlink", provider }, true)) === undefined);
+      },
       async read() {
         return securityState(await request("security", undefined, true), b);
       },

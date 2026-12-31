@@ -290,3 +290,93 @@ it("keeps company and directory operations behind their own switches", async () 
     vi.unstubAllEnvs();
   }
 });
+
+it("offers email proof then a fresh provider connection without losing the person", async () => {
+  const assign = vi.fn(),
+    origin = "https://app.example.com";
+  vi.stubGlobal("location", { origin, search: "?connect=google", assign });
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ success: true }))
+    .mockResolvedValueOnce(Response.json({ user: {} }))
+    .mockResolvedValueOnce(Response.json({ session: { token: "x.y.z" } }))
+    .mockResolvedValueOnce(Response.json({ url: "https://accounts.google.com/authorize" }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", fetch);
+  const client = adapter();
+  const journey = client.connection();
+  expect(journey?.provider).toBe("google");
+  await journey?.send("sample@example.com");
+  expect(await client.signIn("email-otp", { email: "sample@example.com", otp: "fixture" })).toBe(
+    "signed-in",
+  );
+  await journey?.finish();
+  expect(assign).toHaveBeenCalledWith("https://accounts.google.com/authorize");
+  await client.security.unlink("google");
+  for (const [n, type] of [
+    [3, "link"],
+    [4, "unlink"],
+  ] as const) {
+    expect(fetch).toHaveBeenNthCalledWith(
+      n + 1,
+      "/auth/security",
+      expect.objectContaining({ body: JSON.stringify({ type, provider: "google" }) }),
+    );
+  }
+});
+it("limits connection hints to enabled providers and exact trusted origins", async () => {
+  const assign = vi.fn(),
+    origin = "https://app.example.com";
+  vi.stubGlobal("location", { origin, search: "?connect=work", assign });
+  vi.stubEnv("VITE_SSO", "false");
+  expect(adapter().connection()).toBeUndefined();
+  await expect(adapter().security.link("work", "https://work.example.com")).rejects.toThrow();
+  await expect(adapter().security.unlink("work")).rejects.toThrow();
+  vi.stubEnv("VITE_SSO", "true");
+  for (const search of ["?connect=a&connect=b", "?connect=bad%2Fname", "?connect=", ""]) {
+    vi.stubGlobal("location", { origin, search, assign });
+    expect(adapter().connection()).toBeUndefined();
+  }
+  for (const url of [
+    "https://other.example.com",
+    "http://work.example.com",
+    "https://a@work.example.com",
+    "https://a:b@work.example.com",
+  ]) {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ url })));
+    await expect(adapter().security.link("work", "https://work.example.com")).rejects.toThrow();
+  }
+  expect(assign).not.toHaveBeenCalled();
+});
+it("surfaces the required step and counts members before company policy changes", async () => {
+  vi.stubEnv("VITE_SSO", "true");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockImplementation(() =>
+      Response.json({
+        person,
+        org,
+        twoStep: false,
+        sessions: [],
+        passkeys: [],
+        provider: "work",
+        missing: "company_login_required",
+        policy: {
+          requireTwoStep: false,
+          requireCompany: false,
+          recoveryReady: true,
+          unlinkedMembers: 3,
+        },
+      }),
+    ),
+  );
+  expect(await adapter().security.read()).toMatchObject({
+    provider: "work",
+    missing: "company_login_required",
+    policy: { unlinkedMembers: 3 },
+  });
+  vi.stubEnv("VITE_SSO", "false");
+  const hidden = await adapter().security.read();
+  expect(hidden.provider).toBeUndefined();
+  expect(hidden.policy?.unlinkedMembers).toBeUndefined();
+});
