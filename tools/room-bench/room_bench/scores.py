@@ -7,9 +7,11 @@ from pathlib import Path
 import numpy as np
 from agent import judge
 from agent.geometry import Frame
+from agent.rendering import depth_errors
 from PIL import Image
 
-from .inputs import frames
+from .batch import Draw, renderer
+from .inputs import manifest, read_frames
 from .model import Row, load_glb
 
 
@@ -40,25 +42,58 @@ def distance() -> judge.Distance:
     return measure
 
 
+def spread[T](items: list[T]) -> list[T]:
+    """Use the same fixed full-resolution training views for every revision."""
+    if len(items) <= 12:
+        return items
+    return [items[i] for i in np.linspace(0, len(items) - 1, 12, dtype=int)]
+
+
+def measure(
+    draw: Draw, f: Frame, distance: judge.Distance, *, seen: judge.Seen | None = None
+) -> dict[str, float]:
+    """Kit full-frame metrics with an already resident renderer (parity-tested)."""
+    rendered, depth = draw(f)
+    x, y = (np.asarray(i, dtype=np.float32) / 255 for i in (f.image, rendered))
+    mse = float(np.mean((x - y) ** 2, dtype=np.float64))
+    metrics = {
+        "psnr": min(120.0, float(-10 * np.log10(mse))) if mse else 120.0,
+        "lpips": float(distance(x, y)),
+        "depthMm": float(np.nanmean(depth_errors(f, depth), dtype=np.float64)),
+    }
+    if not np.isfinite(list(metrics.values())).all():
+        raise ValueError("nonfinite evaluation")
+    if seen is not None:
+        seen(f, rendered, depth, metrics)
+    return metrics
+
+
 def training_scores(
     data: bytes, cameras: list[Frame], metric: judge.Distance, out: Path | None = None
 ) -> Row:
-    scene = load_glb(data).geometry()
     scores = judge._Scores(evidence=False)
     if out is not None:
         out.mkdir()
-    for i, camera in enumerate(cameras):
-        image = scores.measure(scene, camera, metric)
-        if out is not None:
-            Image.fromarray(np.hstack((camera.image, image))).save(out / f"{i:03}.png")
+
+    def save(f: Frame, image: np.ndarray, depth: np.ndarray, metrics: dict[str, float]) -> None:
+        assert out is not None
+        pair = Image.fromarray(np.hstack((f.image, image)))
+        pair.save(out / f"{len(scores.samples):03}.png", compress_level=1)
+
+    with renderer(load_glb(data).geometry()) as draw:
+        for camera in spread(cameras):
+            scores.samples.append(measure(draw, camera, metric, seen=save if out else None))
     metrics: Row = scores.result()["metrics"]
     return metrics
 
 
 def check(training: Path, data: bytes, out: Path) -> Row:
-    cameras = frames(training)
+    rows = manifest(training)
+    cameras = read_frames(training, spread(rows))
     return {
         "training": len(cameras),
+        "available": len(rows),
+        "views": [f.ref for f in cameras],
         "metrics": training_scores(data, cameras, distance(), out),
         "comparisons": str(out),
     }
@@ -69,7 +104,6 @@ def region(
 ) -> Row | None:
     """Locate the largest combined error on a 16x12 grid in room coordinates."""
     import cv2
-    from agent.rendering import depth_errors
 
     color = np.abs(camera.image.astype("f4") - image).mean(2) / 255
     error = np.nan_to_num(depth_errors(camera, depth) / 500).clip(0, 1)

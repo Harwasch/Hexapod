@@ -102,8 +102,8 @@ def test_refusals() -> None:
             paint(data, cameras, name, size=64)
     with pytest.raises(ValueError, match="training"):
         paint(data, [], "target")
-    with pytest.raises(ValueError, match="simulated"):
-        paint(data, [replace(cameras[0], simulated=False)], "target", size=64)
+    with pytest.raises(ValueError, match="depth"):
+        paint(data, [replace(cameras[0], depth=None)], "target", size=64)
     with pytest.raises(ValueError, match="no sharp"):
         paint(data, [replace(cameras[0], image=np.zeros_like(cameras[0].image))], "target", size=64)
 

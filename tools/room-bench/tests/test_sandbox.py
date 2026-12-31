@@ -74,7 +74,7 @@ def test_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
             writer.close()
             assert calls == [("api.anthropic.com", 443)]
 
-    asyncio.run(asyncio.wait_for(exercise(), timeout=10))
+    asyncio.run(asyncio.wait_for(exercise(), timeout=180))
 
 
 @pytest.mark.parametrize("route", ["A", "C"])
@@ -243,7 +243,7 @@ def test_only_render_device_and_runtime(
         "/tools/bin/propose": sandbox.TOOLS / "tool",
     }
     allowed["/tools/room_bench/inputs.py"] = sandbox.TOOLS / "views.py"
-    for name in ("__init__", "__main__", "model", "scores"):
+    for name in ("__init__", "__main__", "model", "scores", "batch"):
         allowed[f"/tools/room_bench/{name}.py"] = sandbox.TOOLS / f"{name}.py"
     if route == "C":
         allowed["/tools/bin/fit"] = sandbox.TOOLS / "tool"

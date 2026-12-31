@@ -5,6 +5,7 @@ import os
 import signal
 import sys
 import time
+from asyncio import wait_for
 from pathlib import Path
 
 Peer = tuple[asyncio.StreamReader, asyncio.StreamWriter]
@@ -42,12 +43,12 @@ async def supervise(command: list[str], deadline: float) -> int:
         return 126
     remaining = deadline - time.monotonic()
     try:
-        code = await asyncio.wait_for(child.wait(), remaining - min(1.0, remaining / 10))
+        code = await wait_for(child.wait(), remaining - min(1.0, remaining / 10))
     except TimeoutError:
         if child.returncode is None:
             child.send_signal(signal.SIGINT)
         try:
-            await asyncio.wait_for(child.wait(), deadline - time.monotonic())
+            await wait_for(child.wait(), deadline - time.monotonic())
         except TimeoutError:
             child.kill()
             await child.wait()

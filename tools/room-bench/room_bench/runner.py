@@ -1,4 +1,4 @@
-"""Host supervisor for a single simulated build. Never runs Claude outside bwrap."""
+"""Host supervisor for a single local build. Never runs Claude outside bwrap."""
 
 import argparse
 import asyncio
@@ -9,6 +9,7 @@ import signal
 import sys
 import time
 import uuid
+from asyncio import wait_for
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -101,6 +102,9 @@ def baseline(data: bytes) -> bytes:
         "massKg": 0,
         "massSource": "estimated",
     }
+    if shell is None and len(names) == 1:
+        # Preserve the texture, indices and binary chunk of an unsegmented scan.
+        shell = names[0]
     if shell is None:
         # No segmentation evidence. Preserve all geometry as one static scan.
         mesh = trimesh.util.concatenate(list(model.meshes.values()))
@@ -169,7 +173,7 @@ async def execute(
         stderr=asyncio.subprocess.DEVNULL,
     )
     try:
-        code = await asyncio.wait_for(child.wait(), deadline - time.monotonic())
+        code = await wait_for(child.wait(), deadline - time.monotonic())
     except TimeoutError:
         code = 124
     finally:
@@ -229,7 +233,7 @@ async def run(
     if not math.isfinite(minutes * 60) or minutes <= 0:
         raise ValueError("minutes must be positive and finite")
     if not room.is_dir():
-        raise ValueError("simulated room directory missing")
+        raise ValueError("room directory missing")
     login = sandbox.Claude.installed()
     login.require_lifetime(minutes)
     with TemporaryDirectory() as scratch:

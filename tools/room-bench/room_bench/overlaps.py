@@ -5,6 +5,7 @@ from agent.geometry import Frame
 from agent.rendering import render
 from scipy.optimize import LinearConstraint, minimize
 
+from .batch import renderer
 from .dynamics import F, Hit, World, pairs
 from .fit import MIN_MATCHES, observe, scatter_mm
 from .model import Model, Row, move_node, surface
@@ -56,8 +57,9 @@ def check_depth(before: Model, after: Model, name: str, change: F, cameras: list
     min_change_mm = 0.5 * 1000 * np.linalg.norm(change)
     samples = []
     deviations = []
-    for camera in cameras:
-        view = observe(camera, others, original, 2 * MAX_SHIFT)
+    with renderer(others) as draw:
+        views = [observe(c, draw, original, 2 * MAX_SHIFT) for c in cameras]
+    for camera, view in zip(cameras, views, strict=True):
         old, new = [render([surface(m.meshes[name])], view.camera)[1] for m in (before, after)]
         valid = view.eligible & (old > 0) & (new > 0) & (abs(old - new) > min_change_mm)
         if valid.any():
@@ -74,19 +76,23 @@ def check_depth(before: Model, after: Model, name: str, change: F, cameras: list
 
 
 def overlaps(data: bytes, cameras: list[Frame], *, fix: bool = False) -> tuple[bytes, Row]:
-    world = World(data, cameras)
+    world = World(data, cameras, probe=True)
     hits = world.hits()
     report: Row = {"pairs": pairs(hits), "moves": {}}
     if not fix or not hits:
         return data, report
     motion = shifts(hits, world.movable)
+    before = world.model
+    del world  # Release the original shell BVH before compiling the correction.
     for name, change in motion.items():
         transform = np.eye(4)
         transform[:3, 3] = change
         data = move_node(data, name, transform)
-    corrected = World(data, cameras)
+    corrected = World(data, cameras, probe=True)
     if corrected.hits():
         raise ValueError("correction leaves or creates overlaps")
+    after = corrected.model
+    del corrected
     for name, change in motion.items():
-        report["moves"][name] = check_depth(world.model, corrected.model, name, change, cameras)
+        report["moves"][name] = check_depth(before, after, name, change, cameras)
     return data, report

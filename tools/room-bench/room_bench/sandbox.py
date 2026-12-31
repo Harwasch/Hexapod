@@ -165,7 +165,7 @@ def command(
     mount(Path(sysconfig.get_path("purelib")), "/opt/packages")
     mount(BLENDER, "/opt/blender")
     mount(Path.home() / ".cache/torch" / WEIGHTS, "/opt/weights/" + WEIGHTS)
-    modules = ["__init__", "__main__", "model", "scores"]
+    modules = ["__init__", "__main__", "model", "scores", "batch"]
     mount(TOOLS / "views.py", "/tools/room_bench/inputs.py")
     tools = ["check", "propose"]
     if job.route == "C":

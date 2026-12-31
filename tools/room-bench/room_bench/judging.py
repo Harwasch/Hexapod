@@ -10,12 +10,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
-from agent import judge
 from agent.geometry import Frame
 
+from .batch import renderer
 from .inputs import frames
 from .model import Row, load_glb
-from .scores import distance, region
+from .scores import distance, measure, region
 
 ROOT = Path(__file__).resolve().parents[1]
 # The pure policy module isn't shipped in the published kit.
@@ -28,12 +28,15 @@ class Judge:
         self.private = private
         self.cameras = frames(private)
         self.metric = distance()
-        self.best = load_glb((private / "scan.glb").read_bytes()).geometry()
+        # The reference is immutable until a promotion. Score it twice before
+        # readiness, retaining the paired samples rather than photos or renders.
+        with renderer(load_glb((private / "scan.glb").read_bytes()).geometry()) as draw:
+            self.best = [measure(draw, f, self.metric) for f in self.cameras]
+            self.repeat = [measure(draw, f, self.metric) for f in self.cameras]
         self.versions: list[Row] = []
 
     def propose(self, data: bytes) -> Row:
         candidate = load_glb(data, final=True).geometry()
-        before, repeat, after = (judge._Scores(evidence=False) for _ in range(3))
         regions: list[Row] = []
 
         def seen(
@@ -42,16 +45,12 @@ class Judge:
             if found := region(camera, image, depth, metrics):
                 regions.append(found)
 
-        for camera in self.cameras:
-            before.measure(self.best, camera, self.metric)
-            repeat.measure(self.best, camera, self.metric)
-            after.measure(candidate, camera, self.metric, seen=seen)
+        with renderer(candidate) as draw:
+            after = [measure(draw, f, self.metric, seen=seen) for f in self.cameras]
         refs = [f.ref for f in self.cameras]
         samples = [
             {"ref": key, "before": a, "repeat": b, "score": c}
-            for key, a, b, c in zip(
-                refs, before.samples, repeat.samples, after.samples, strict=True
-            )
+            for key, a, b, c in zip(refs, self.best, self.repeat, after, strict=True)
         ]
         result = assess(samples, refs)
         worst = sorted(regions, key=lambda r: -r["lpips"])[:3]
@@ -63,10 +62,14 @@ class Judge:
         }
         entry: Row = dict(reply)
         if result.improved:
+            # Each accepted candidate supplies the next first measurement.
+            # Take a second independent pass for the live policy's noise floor.
+            with renderer(candidate) as draw:
+                repeat = [measure(draw, f, self.metric) for f in self.cameras]
             path = self.private / f"version-{len(self.versions) + 1}.glb"
             with path.open("xb") as target:
                 target.write(data)
-            self.best = candidate
+            self.best, self.repeat = after, repeat
             entry["file"] = path.name
         self.versions.append(entry)
         with (self.private / "versions.jsonl").open("a") as log:

@@ -11,8 +11,6 @@ from PIL import Image
 
 from .model import Row
 
-ORIGIN: Row = {}
-
 
 def require_depth(frame: Frame) -> None:
     if frame.depth is None:
@@ -34,10 +32,8 @@ def local(root: Path, name: object) -> Path:
 
 def manifest(folder: Path) -> list[Row]:
     doc = json.loads(local(folder, "room.json").read_bytes())
-    return frame_rows(doc)
-
-
-def frame_rows(doc: Row) -> list[Row]:
+    if not isinstance(doc, dict):
+        raise TypeError("expected room manifest")
     rows = doc.get("frames")
     if not isinstance(rows, list) or not rows:
         raise ValueError("expected camera frames")

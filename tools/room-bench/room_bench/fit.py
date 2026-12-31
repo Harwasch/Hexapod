@@ -5,10 +5,10 @@ from dataclasses import dataclass, replace
 import numpy as np
 import trimesh
 from agent.geometry import Frame
-from agent.rendering import Geometry, render
 from numpy.typing import NDArray
 from scipy.spatial.transform import Rotation
 
+from .batch import Draw, renderer
 from .inputs import require_depth
 from .model import Row, load_glb, move_node, surface
 
@@ -50,9 +50,7 @@ def normals(grid: F, train: Mask, eye: F) -> F:
     return n
 
 
-def observe(
-    camera: Frame, others: list[Geometry], mesh: trimesh.Trimesh, gap: float
-) -> Observation:
+def observe(camera: Frame, draw: Draw, mesh: trimesh.Trimesh, gap: float) -> Observation:
     depth = camera.depth
     require_depth(camera)
     h, w = depth.shape
@@ -62,7 +60,7 @@ def observe(
     )
     # Render *without* the moving object. This keeps initially misaligned legs
     # in play, while masking the shell and every other named object in front.
-    _, background = render(others, small)
+    _, background = draw(small)
     eligible = (depth > 0) & ((background == 0) | (depth.astype(float) + CLEARANCE_MM < background))
     grid = np.zeros((h, w, 3))
     grid[depth > 0] = camera.points()
@@ -210,7 +208,8 @@ def fit(data: bytes, cameras: list[Frame], name: str, *, scale: bool = False) ->
         raise ValueError("invalid target geometry")
     others = [surface(model.meshes[r["name"]]) for r in model.rows if r != row]
     gap = 0.11 + float(np.linalg.norm(mesh.extents)) * np.sin(np.deg2rad(5))
-    views = [observe(f, others, mesh, gap) for f in cameras]
+    with renderer(others) as draw:
+        views = [observe(f, draw, mesh, gap) for f in cameras]
     points = np.vstack([v.points for v in views])
     measured = np.vstack([v.normals for v in views])
     validation = np.vstack([v.validation for v in views])

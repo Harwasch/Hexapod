@@ -14,6 +14,7 @@ from PIL import Image
 from scipy.ndimage import distance_transform_edt
 from scipy.spatial import cKDTree
 
+from .batch import Draw, renderer
 from .inputs import require_depth
 from .model import GlbEditor, Model, Row, binary_chunk, header, load_glb
 
@@ -118,14 +119,21 @@ class Samples:
     weight: F
 
 
-def sample(atlas: Atlas, scene: list[Geometry], f: Frame) -> Samples:
+def sample(atlas: Atlas, scene: list[Geometry] | Draw, f: Frame) -> Samples:
     require_depth(f)
     if not f.depth.any():
         raise ValueError("valid depth required")
-    ids, front = render(scene, f)
+    ids, front = scene(f) if callable(scene) else render(scene, f)
     target = ids[:, :, 0] > 0
-    sharp = focused(f.image, target)
     h, w = target.shape
+    if not target.any():
+        return Samples(np.empty(0, dtype=np.int64), np.empty((0, 3)), np.empty(0))
+    # Include the full neighbourhood of every edge/blur kernel. Only target
+    # pixels may contribute information or be sampled below.
+    left, top, width, height = cv2.boundingRect(target.view(np.uint8))
+    crop = np.s_[max(top - 16, 0) : top + height + 16, max(left - 16, 0) : left + width + 16]
+    sharp = np.zeros_like(target)
+    sharp[crop] = focused(f.image[crop], target[crop])
     xy, z = f.project(atlas.points)
     eye = f.pose[:3] - atlas.points
     height = (eye * atlas.normals).sum(1)
@@ -308,7 +316,8 @@ def paint(data: bytes, cameras: list[Frame], name: str, *, size: int = 512) -> t
         raise ValueError("texture too small for padding")
     atlas = unwrap(model.meshes[name], size)
     scene = visibility(model, name)
-    samples = [sample(atlas, scene, f) for f in cameras]
+    with renderer(scene) as draw:
+        samples = [sample(atlas, draw, f) for f in cameras]
     color, mask, factors = bake(atlas, samples)
     share = float(np.count_nonzero(mask) / len(atlas.points))
     result = store_texture(data, name, atlas, color, mask, share)

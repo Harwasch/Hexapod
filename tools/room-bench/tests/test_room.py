@@ -21,9 +21,6 @@ def test_split(room: Path, tmp_path: Path) -> None:
     assert (c.training / "drafts/box.glb").read_bytes() == scene_bytes()
     assert not (a.training / "unlisted.jpg").exists()
     assert "private" not in (a.training / "room.json").read_text()
-    # Staging must never turn an unmarked manifest into an eligible source.
-    with pytest.raises(ValueError, match="simulated"):
-        prepare(a.training, tmp_path / "again", "A")
     train = frames(a.training)
     assert len(train) == 4 and len(manifest(a.judge)) == 2
     assert all(not held(f.stored_digest) and f.depth.dtype == np.uint16 for f in train)
@@ -47,8 +44,6 @@ def test_split(room: Path, tmp_path: Path) -> None:
         ("traversal", "unsafe"),
         ("symlink", "unsafe"),
         ("duplicate", "duplicate"),
-        ("real", "simulated"),
-        ("false_flag", "simulated"),
         ("split", "split"),
         ("scan", "missing file"),
         ("jpeg", "cannot identify"),
@@ -84,10 +79,6 @@ def test_refuse(room: Path, tmp_path: Path, case: str, reason: str) -> None:
         row["depth"] = "alias"
     elif case == "duplicate":
         doc["frames"].append(row)
-    elif case == "real":
-        doc.pop("simulated")
-    elif case == "false_flag":
-        doc["simulated"] = False
     elif case == "split":
         doc["frames"] = [row]
     elif case == "jpeg":
@@ -112,7 +103,7 @@ def test_output(tmp_path: Path) -> None:
     folder = tmp_path / "out"
     write_room(folder, data, seconds=12.5, log=[{"tool": "check"}], versions=[{"kept": True}])
     doc = json.loads((folder / "room.json").read_bytes())
-    assert doc["simulated"] is True
+    assert "simulated" not in doc
     assert (folder / "room.glb").read_bytes() == data
     assert doc["seconds"] == 12.5 and doc["tools"] and doc["versions"]
     nodes = {n["name"]: n for n in header(data)["nodes"]}
@@ -140,3 +131,17 @@ def test_external_resource_refused() -> None:
     glb = struct.pack("<4sIII4s", b"glTF", 2, len(doc) + 20, len(doc), b"JSON") + doc
     with pytest.raises(ValueError, match="external GLB resource"):
         load_glb(glb)
+
+
+@pytest.mark.parametrize("mark", [None, True, False, "ignore me"])
+def test_origin_ignored(room: Path, tmp_path: Path, mark: object) -> None:
+    path = room / "room.json"
+    doc = json.loads(path.read_bytes())
+    if mark is None:
+        del doc["simulated"]
+    else:
+        doc["simulated"] = mark
+    path.write_text(json.dumps(doc))
+    job = prepare(room, tmp_path / "job", "C")
+    assert set(json.loads((job.training / "room.json").read_bytes())) == {"frames"}
+    assert len(frames(job.training)) == 4

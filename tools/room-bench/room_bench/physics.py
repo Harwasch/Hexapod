@@ -14,7 +14,7 @@ def supports(world: World) -> dict[str, list[str]]:
     loads: dict[tuple[str, str], float] = {}
     force = np.zeros(6)
     for i, c in enumerate(d.contact):
-        a, b = (world.bodies[int(m.geom_bodyid[g])] for g in (c.geom1, c.geom2))
+        a, b = (world.owner(g) for g in (c.geom1, c.geom2))
         mj.mj_contactForce(m, d, i, force)
         up = float(force[:3] @ c.frame.reshape(3, 3)[:, 2])
         for key, amount in (((b, a), up), ((a, b), -up)):

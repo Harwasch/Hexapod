@@ -1,15 +1,17 @@
 # Room bench
 
-This harness uses explicitly simulated local rooms. Run `uv sync --locked` here on Linux x86-64
-with Python 3.12. The harness expects bubblewrap, Mesa EGL, the same Blender installation as
+The harness works from a local room folder. Development and tests use simulated rooms.
+Run `uv sync --locked` here on Linux x86-64 with Python 3.12. The harness expects
+bubblewrap, Mesa EGL, the same Blender installation as
 `tools/live/agent/workspace.py`, and cached AlexNet weights in
 `~/.cache/torch/hub/checkpoints/alexnet-owt-7be5be79.pth`. Scoring refuses missing weights.
 
 ## Preparing a session
 
 Call `room_bench.inputs.prepare(source, dest, route)` with paths and route `"A"` or `"C"`.
-Use a new destination directory. A simulated `room.json` has `"simulated": true` and a
-`frames` array. Each entry has a unique string `id`, relative `image` and `depth` paths,
+Use a new destination directory. A room needs a `room.json` with a `frames` array.
+The loader ignores any `simulated` field and omits it from staging and output.
+Each entry has a unique string `id`, relative `image` and `depth` paths,
 camera-to-world `pose` in kit order, and pixel `fx`, `fy`, `cx`, `cy`. Use JPEG and either
 16-bit grayscale PNG or little-endian uint16 raw with frame fields `depthWidth` and
 `depthHeight`. Depth is axial millimetres with zero missing. The scan is `scan.glb` in metres,
@@ -30,8 +32,15 @@ optional `https_socket` from `room_bench.egress.proxy()` enables CONNECT to
 
 - `check [model.glb] [--out NEW_DIRECTORY]` writes training photo/render pairs and prints
   average PSNR, AlexNet LPIPS and depth MAE. The defaults are `room.glb` and `checks`.
+  Both routes score up to 12 evenly spaced training frames in manifest order,
+  including the first and last. The result lists the view IDs and available count.
+  The C tools use this same selection for before and after scores. Their geometry
+  and paint calculations still have every training frame.
 - `propose [model.glb]` sends the file bytes and reports aggregate scores, the decision and
   up to three worst world-space regions. Only the judge keeps the accepted versions.
+  It uses all its frames at full resolution. At startup it scores the reference
+  twice for the acceptance rule. The paired scores stay valid until a candidate
+  wins. A winner is measured again for the next comparison.
 
 Use `room_bench.model.Model(meshes, rows).encode()` for world-space trimesh meshes keyed by
 node name. Each object row needs `name`, `class`, `movable`, `material`, `massKg` and
@@ -41,7 +50,7 @@ child meshes, which are omitted from scoring. Use one triangle primitive per nam
 and embed textures. The host's `write_room` validates and preserves the selected GLB
 bytes and writes the matching JSON report to a new directory.
 
-Run `uv run pytest -q -s` to print fixture measurements. The two namespace tests require
+Run `uv run pytest -q -s` to print fixture measurements. The namespace tests require
 a host that permits bubblewrap to create unprivileged namespaces.
 
 ## Headless rendering
@@ -143,10 +152,12 @@ physics generates it. For that case use `Model(...).encode(draft=True)`.
   The output GLB preserves the submitted visual poses, materials and unseen masks.
 
 Both commands use the visible meshes to rebuild solids with `tools/sim/worldops_sim/scene.py`.
-Already convex pieces stay separate. Concave objects use CoACD. Open shell surfaces
-use the simulator's planes and tiles. Penetration is measured on these approximate
-solids. The simulator divides each supplied mass equally among its parts and uses
-material friction. Cameras supply training scores and the repair veto. Gravity
+Already convex pieces stay separate. Concave objects use CoACD. The shell stays
+a static triangle surface. MuJoCo uses a rigid 2D flex bound to the world so
+concave spaces remain open. Shell contacts measure surface intersections. A separate pose
+query checks fixed objects against the shell because the gravity solver skips
+contacts between fixed bodies. The simulator divides each supplied mass equally
+among its parts and uses material friction. Cameras supply training scores and the repair veto. Gravity
 acts on the submitted geometry independently of camera observations.
 
 ## Noisy simulated tests
@@ -174,16 +185,22 @@ Linux user's existing login. The minute limit changes duration only.
 
 ```sh
 export UV_LINK_MODE=hardlink
-bench=$(mktemp -d "$HOME/.cache/room-bench.XXXXXX")
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 LP_NUM_THREADS=1
+bench=$(mktemp -d "$TMPDIR/room-bench.XXXXXX")
 echo "$bench"
 uv sync --locked
-heavy uv run --locked python -m room_bench.simulated "$bench/room"
+heavy uv run --locked python -m room_bench.simulated --large "$bench/room"
 heavy ./runner --route A "$bench/room" --minutes 10 --out "$bench/runs"
 heavy ./runner --route C "$bench/room" --minutes 10 --out "$bench/runs"
 ```
 
 The generator uses the live simulator's floor, walls, rug and table, adds a
-crate, and renders 16 JPEGs with simulated LiDAR returns and reported poses.
+crate, and renders JPEGs with simulated LiDAR returns and reported poses.
+The `--large` fixture has 161 upright 768 × 1024 photos with 192 × 256 depth,
+a 1,004,100-triangle scan and a 1,004,004-triangle draft shell. Each GLB
+includes a seeded 5760 × 4320 RGB texture and occupies about 85 MB. The fixture tests scale and camera
+orientation with planar surfaces. Irregular scan topology remains untested.
+Omit `--large` for the 16-frame landscape fixture.
 The scan is unsegmented. C also gets a named draft with a 10 cm crate offset.
 The simulator's table legs penetrate the rug by 9 mm. `--without-drafts`
 selects C's optional ablation.
@@ -193,8 +210,7 @@ folder under `runs/`. Use `--out` to change that parent. The launcher expects a
 standalone Linux `claude` executable on PATH, a current login at
 `~/.claude/.credentials.json` and the prerequisites above. The command uses
 `claude -p`, `claude-opus-5-6` and high effort. The two prompts differ only by C's
-extra tools. The host requires the simulated input flag and preserves it in the
-final report. The builder gets a frame-only manifest with local view IDs.
+extra tools. The builder gets a frame-only manifest with local view IDs.
 
 The login file is mounted read-only in a fresh tmpfs home. Code in that namespace
 can read this one file. The host's Claude configuration, history, skills, hooks,

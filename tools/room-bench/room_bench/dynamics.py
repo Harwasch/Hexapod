@@ -39,29 +39,86 @@ def pairs(hits: list[Hit]) -> list[Row]:
 
 
 class World:
-    def __init__(self, data: bytes, cameras: list[Frame]) -> None:
+    def __init__(self, data: bytes, cameras: list[Frame], *, probe: bool = False) -> None:
         for frame in cameras:
             require_depth(frame)
         if not cameras or any(not f.depth.any() for f in cameras):
             raise ValueError("expected valid training depth")
         self.model = load_glb(data, require_metadata=True)
         rows = self.model.rows
-        self.names = [r["name"] for r in rows]
+        self.shell = next(r["name"] for r in rows if r["class"] == "shell")
         self.movable = [r["name"] for r in rows if r["movable"]]
         self.solids: dict[str, Row] = {}
-        for i, row in enumerate(rows):
+        for row in rows:
             name = row["name"]
-            self.solids[name] = solid(self.model, row, i)
-        xml = scene.to_mjcf({"shell": [], "objects": list(self.solids.values())})
-        self.m = mj.MjModel.from_xml_string(xml)
+            if name == self.shell:
+                continue
+            self.solids[name] = solid(self.model, row, len(self.solids))
+        self.fixed_contacts: list[Hit] = []
+        if not probe and len(self.solids) > len(self.movable):
+            # Static pairs are filtered out of the dynamic contact list.
+            # Their separation is constant throughout the gravity trial.
+            self._compile(probe=True)
+            self.fixed_contacts = [
+                hit
+                for hit in self._shell_hits()
+                if hit.a not in self.movable and hit.b not in self.movable
+            ]
+            del self.d, self.m
+        self._compile(probe=probe)
+
+    def _compile(self, *, probe: bool) -> None:
+        objects = list(self.solids.values())
+        if probe:
+            # Give every non-shell object a free joint for the instantaneous
+            # query only. No time step is taken on this model.
+            objects = [
+                {**part, "movable": True, "mass": max(part["mass"], 1.0)} for part in objects
+            ]
+        xml = scene.to_mjcf({"shell": [], "objects": objects})
+        spec = mj.MjSpec.from_string(xml)
+        mesh = self.model.meshes[self.shell]
+        if not np.isfinite(mesh.vertices).all() or not len(mesh.faces):
+            raise ValueError("invalid shell mesh")
+        # A regular mesh geom collides as its convex hull, filling the room.
+        # A 2D rigid flex bound entirely to world collides on its triangles.
+        spec.add_flex(
+            name="walls",
+            dim=2,
+            radius=1e-7,
+            # Three integration steps for a stiff architectural surface.
+            priority=1,
+            solref=[0.006, 1.0],
+            vertbody=["world"],
+            vert=scene.from_y_up(mesh.vertices).ravel(),
+            elem=mesh.faces.astype(np.int32).ravel(),
+            selfcollide=mj.mjtFlexSelf.mjFLEXSELF_NONE,
+            friction=[0.8, 0.005, 0.0001],
+        )
+        # MuJoCo 4.2 needs 64 bytes per triangle just for the BVH update.
+        # Reserve scratch for that plus solver work and contact storage.
+        spec.memory = (32 << 20) + 128 * len(mesh.faces)
+        self.m = spec.compile()
         self.d = mj.MjData(self.m)
         mj.mj_forward(self.m, self.d)
-        self.bodies = {self.m.body(f"obj:{i}").id: name for i, name in enumerate(self.names)}
+        self.bodies = {self.m.body(f"obj:{i}").id: name for i, name in enumerate(self.solids)}
+
+    def owner(self, geom: int) -> str:
+        return self.shell if geom < 0 else self.bodies[int(self.m.geom_bodyid[geom])]
+
+    def _shell_hits(self) -> list[Hit]:
+        found = []
+        for c in self.d.contact:
+            if min(c.geom1, c.geom2) < 0 and round(-c.dist, 6) > LIMIT:
+                found.append(
+                    Hit(self.owner(c.geom1), self.owner(c.geom2), float(-c.dist), y_up(c.frame[:3]))
+                )
+        return found
 
     def hits(self) -> list[Hit]:
         """Signed convex distance and witness points, including fixed pairs."""
         m, d = self.m, self.d
-        found = []
+        found = self.fixed_contacts + self._shell_hits()
         witness = np.empty(6)
         for i, j in combinations(range(m.ngeom), 2):
             a, b = int(m.geom_bodyid[i]), int(m.geom_bodyid[j])
@@ -88,11 +145,8 @@ def solid(model: Model, row: Row, i: int) -> Row:
     mesh.merge_vertices(merge_tex=True, merge_norm=True)
     if not np.isfinite(mesh.vertices).all() or not mesh.area > 0:
         raise ValueError(f"invalid geometry for {name}")
-    shell = row["class"] == "shell"
-    if not shell and not mesh.is_volume:
+    if not mesh.is_volume:
         raise ValueError(f"expected closed solid for {name}")
-    # Keep closed floor and wall solids separate. Open architectural surfaces
-    # use the engine's plane and tile builder. Never hull an entire room.
     obj = scene.SceneObject(
         str(i),
         scene.from_y_up(mesh.vertices),
@@ -100,7 +154,6 @@ def solid(model: Model, row: Row, i: int) -> Row:
         movable=row["movable"],
         cls=row["class"],
         material=row["material"],
-        shell=shell and not mesh.is_volume,
     )
     report = scene.Report()
     result: Row = scene.build_object(obj, report)
@@ -133,6 +186,9 @@ def colliders(data: bytes, world: World) -> bytes:
             del named[nodes[i]["name"]]
             nodes[i] = {}
         node["children"] = []
+        if name == world.shell:
+            extra["collision"] = "static"
+            continue
         extra["collision"] = []
         inverse = np.linalg.inv(graph[name][0])
         for j, part in enumerate(world.solids[name]["parts"]):

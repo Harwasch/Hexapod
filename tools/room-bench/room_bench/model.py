@@ -57,9 +57,12 @@ def surface(mesh: trimesh.Trimesh) -> Geometry:
             image = getattr(material, "image", None)
         color = np.asarray(material.main_color)[:3] / 255
         if image is not None and visual.uv is not None:
-            texture = np.asarray(image.convert("RGB"))
+            rgb = image.convert("RGB")
             if getattr(material, "baseColorFactor", None) is not None:
-                texture = np.rint(texture * color).astype("uint8")
+                # Avoid two full float64 copies of a multi-megapixel texture.
+                lut = np.rint(color[:, None] * np.arange(256)).astype("uint8")
+                rgb = rgb.point(lut.ravel().tolist())
+            texture = np.asarray(rgb)
             u, v = visual.uv.T
             attrs = np.column_stack((u, 1 - v, np.zeros_like(u)))
         else:
@@ -204,15 +207,12 @@ def write_room(
     run: Row | None = None,
 ) -> None:
     """Validate the very bytes being published, keeping UVs and transforms intact."""
-    from .inputs import ORIGIN
-
     model = load_glb(data, final=True)
     model.geometry()
     if not math.isfinite(seconds) or seconds < 0:
         raise ValueError("invalid elapsed time")
     report = json.dumps(
         {
-            **ORIGIN,
             "objects": model.rows,
             **({"run": run} if run is not None else {}),
             "seconds": seconds,

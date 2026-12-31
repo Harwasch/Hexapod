@@ -173,8 +173,8 @@ def test_invalid() -> None:
             tool(broken, cameras)
         with pytest.raises(ValueError, match="metadata"):
             tool(scene_bytes(bad_color=True), cameras)
-        with pytest.raises(ValueError, match="simulated"):
-            tool(data, [replace(cameras[0], simulated=False)])
+        with pytest.raises(ValueError, match="depth"):
+            tool(data, [replace(cameras[0], depth=None)])
 
 
 @pytest.mark.parametrize("tool", ["overlaps", "physics"])
@@ -244,3 +244,38 @@ def test_named_support_and_residual() -> None:
     (pair,) = report["overlaps"]
     assert {pair["a"], pair["b"]} == {"stand", "shell"}
     assert pair["mm"] == pytest.approx(20, abs=0.1)
+
+
+def test_dense_static_shell(monkeypatch: pytest.MonkeyPatch) -> None:
+    from room_bench import dynamics
+    from room_bench.simulated import textured
+
+    # An L-shaped room must not turn into a single convex obstruction.
+    boxes = [
+        Box("floor", FLOOR.center, FLOOR.size, FLOOR.color),
+        Box("wall", (-2.9, 1, 0), (0.1, 2, 6), 0xAAAAAA),
+        Box("wall", (0, 1, -2.9), (6, 2, 0.1), 0xAAAAAA),
+    ]
+    data, cameras = draft([FLOOR, BOX])
+    model = load_glb(data, require_metadata=True)
+    model.meshes["shell"] = textured(boxes, divisions=16, tile=32)
+    for row in model.rows:
+        row.pop("collision")
+    original = dynamics.solid
+
+    def check_solid(source: Model, row: dict[str, object], i: int) -> dict[str, object]:
+        assert row["class"] != "shell"
+        return original(source, row, i)
+
+    monkeypatch.setattr(dynamics, "solid", check_solid)
+    data = model.encode(draft=True)
+    planted = translate(data, "crate", y=-0.03)
+    world = dynamics.World(planted, cameras, probe=True)
+    assert world.m.nflex == 1 and world.m.flex_rigid[0]
+    assert world.m.nflexelem == 36 * 16**2
+    (pair,) = overlaps(planted, cameras)[1]["pairs"]
+    assert pair["mm"] == pytest.approx(30, abs=0.1)
+    output, report = physics(data, cameras)
+    assert report["objects"]["crate"]["supportedBy"] == ["shell"]
+    assert report["objects"]["crate"]["stable"]
+    assert len(load_glb(output, final=True).meshes["shell"].faces) == 36 * 16**2

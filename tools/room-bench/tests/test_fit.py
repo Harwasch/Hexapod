@@ -150,8 +150,8 @@ def test_refused() -> None:
             fit(data, cameras, name)
     with pytest.raises(ValueError, match="training"):
         fit(data, [], "target")
-    with pytest.raises(ValueError, match="simulated"):
-        fit(data, [replace(cameras[0], simulated=False)], "target")
+    with pytest.raises(ValueError, match="depth"):
+        fit(data, [replace(cameras[0], depth=None)], "target")
     with pytest.raises(ValueError, match="pixels"):
         fit(data, [replace(cameras[0], depth=np.zeros_like(cameras[0].depth))], "target")
 

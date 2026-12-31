@@ -7,9 +7,11 @@ import re
 import signal
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Coroutine, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from conftest import scene_bytes
@@ -18,7 +20,7 @@ from test_sandbox import require_bwrap
 from room_bench import runner, sandbox
 from room_bench.inputs import Route, Session, prepare
 from room_bench.judging import judging
-from room_bench.model import load_glb
+from room_bench.model import binary_chunk, load_glb
 from room_bench.simulated import build
 
 
@@ -291,8 +293,9 @@ def stub(monkeypatch: pytest.MonkeyPatch, fake: sandbox.Claude) -> sandbox.Claud
         code = f"""import sys,asyncio,os
 os.environ["TEST_JUDGE"]={str(sock)!r}
 sys.path.insert(0,{str(sandbox.TOOLS)!r})
-from bridge import supervise
-sys.exit(asyncio.run(supervise(sys.argv[1:],{deadline})))
+import bridge
+{getattr(launch, "timer", "")}
+sys.exit(asyncio.run(bridge.supervise(sys.argv[1:],{deadline})))
 """
         return [sys.executable, "-c", code, str(fake.executable), *argv[1:]]
 
@@ -301,16 +304,69 @@ sys.exit(asyncio.run(supervise(sys.argv[1:],{deadline})))
     return fake
 
 
+@pytest.fixture
+def controlled_clock(
+    stub: sandbox.Claude, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> sandbox.Claude:
+    """Advance the watchdogs on child events. Keep subprocesses, signals and saves real."""
+    interrupted = tmp_path / "interrupted"
+    timer = f"""
+from types import SimpleNamespace
+from pathlib import Path
+now=100.0
+bridge.time=SimpleNamespace(monotonic=lambda:now)
+async def timed_wait(task, seconds):
+    global now
+    if seconds>100:
+        return await task
+    if now==100.0:
+        # Either a 10 second graceful case or a 6 second hard stop.
+        assert round(seconds,6) in (9.0,5.4)
+        while not Path("ready").exists():
+            await asyncio.sleep(0.01)
+        now+=seconds
+        return await asyncio.wait_for(task,0)
+    assert round(seconds,6) in (1.0,0.6)
+    Path({str(interrupted)!r}).touch()
+    return await task
+bridge.wait_for=timed_wait
+"""
+    monkeypatch.setattr(sandbox.command, "timer", timer, raising=False)
+    now = 100.0
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: now))
+
+    async def wait(task: Coroutine[Any, Any, int], seconds: float) -> int:
+        nonlocal now
+        if seconds == 5400:
+            return await task
+        assert seconds in (6, 10)
+        async with asyncio.timeout(180):
+            if seconds == 10:
+                status = await task
+                assert interrupted.exists()
+                now += 9
+                return status
+            # The bridge sent SIGINT to a child that ignores it. Trigger the
+            # real supervisor's TimeoutError and process-group kill path.
+            while not interrupted.exists():
+                await asyncio.sleep(0.01)
+            now += seconds
+            return await asyncio.wait_for(task, 0)
+
+    monkeypatch.setattr(runner, "wait_for", wait)
+    return stub
+
+
 @pytest.mark.parametrize("route", ["A", "C"])
 def test_deadline(
     route: Route,
     room: Path,
     tmp_path: Path,
-    stub: sandbox.Claude,
+    controlled_clock: sandbox.Claude,
     capfd: pytest.CaptureFixture[str],
 ) -> None:
     script(
-        stub,
+        controlled_clock,
         """
 def save(*args):
     Path("room.glb").write_bytes(data)
@@ -319,18 +375,16 @@ def save(*args):
     sys.exit(0)
 signal.signal(signal.SIGINT,save)
 Path("tools.jsonl").write_text('{"tool":"check","result":{"training":4}}\\n')
+Path("ready").touch()
 signal.pause()
 """,
     )
-    # Startup counts towards the real budget. Allow nine seconds to install
-    # the handler and up to a full second to save after the bridge interrupts.
     folder, info = asyncio.run(runner.run(room, route, minutes=10 / 60, out=tmp_path / "runs"))
     output = capfd.readouterr()
     assert "private-cli" not in output.out + output.err
     assert info["deadline"] and info["saved"] == "room.glb"
     report = json.loads((folder / "room.json").read_text())
-    print(route, "deadline 10 s, stopped after", report["seconds"], "s")
-    assert 9 <= report["seconds"] < 11.1
+    assert report["seconds"] == 9
     assert info["failureReason"] is None
     assert report["tools"] == [{"tool": "check", "result": {"training": 4}}]
     assert report["versions"] == [] and report["run"] == info
@@ -372,12 +426,15 @@ def test_content_free_failure(
     assert not info["deadline"] and info["saved"] == "scan-fallback"
 
 
-def test_hard_stop_and_fresh_folder(tmp_path: Path, room: Path, stub: sandbox.Claude) -> None:
+def test_hard_stop_and_fresh_folder(
+    tmp_path: Path, room: Path, controlled_clock: sandbox.Claude
+) -> None:
     script(
-        stub,
+        controlled_clock,
         """signal.signal(signal.SIGINT,signal.SIG_IGN)
 Path("room.glb").write_bytes(b"truncated")
 Path("tools.jsonl").write_text('{"tool":"check","result":{"training":4}}\\n')
+Path("ready").touch()
 signal.pause()
 """,
     )
@@ -388,12 +445,10 @@ signal.pause()
     # Prove the ignoring child really started before the host cutoff.
     assert report["tools"] == [{"tool": "check", "result": {"training": 4}}]
     assert info["failureReason"] == "no valid builder checkpoint at deadline"
-    elapsed = report["seconds"]
-    print("ignored SIGINT, hard deadline 6 s, stopped after", elapsed, "s")
-    assert 5.9 < elapsed < 7.5
+    assert report["seconds"] == 6
     data = (first / "room.glb").read_bytes()
     load_glb(data, final=True)
-    script(stub, 'Path("room.glb").write_bytes(data)')
+    script(controlled_clock, 'Path("room.glb").write_bytes(data)')
     second, info = asyncio.run(runner.run(room, "A", out=out))
     assert first != second and (first / "room.glb").read_bytes() == data
     assert not info["deadline"] and info["exitCode"] == 0 and info["minutes"] == 90
@@ -417,7 +472,7 @@ with socket.socket(socket.AF_UNIX) as connection:
 Path("room.glb").write_bytes(b"unfinished")
 """,
     )
-    folder, info = asyncio.run(runner.run(room, "C", minutes=1, out=tmp_path / "runs"))
+    folder, info = asyncio.run(runner.run(room, "C", out=tmp_path / "runs"))
     assert info["exitCode"] == 0 and info["saved"] == "version-1.glb", info
     report = json.loads((folder / "room.json").read_bytes())
     assert report["versions"][0]["kept"]
@@ -497,7 +552,7 @@ assert result["kept"],result
 Path("room.glb").write_bytes(b"unfinished")
 """,
     )
-    folder, info = asyncio.run(runner.run(room, "A", minutes=1, out=tmp_path / "runs"))
+    folder, info = asyncio.run(runner.run(room, "A", out=tmp_path / "runs"))
     assert info["exitCode"] == 0 and info["saved"] == "version-1.glb", info
     report = json.loads((folder / "room.json").read_text())
     assert report["versions"][0]["kept"] and report["tools"][0]["tool"] == "propose"
@@ -506,3 +561,29 @@ Path("room.glb").write_bytes(b"unfinished")
         == (folder / "version-1.glb").read_bytes()
         == scene_bytes()
     )
+
+
+def test_large_geometry_at_small_scale(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import numpy as np
+    from PIL import Image
+
+    from room_bench import simulated
+
+    # Exercise the portrait generator and a real GLB round trip without a
+    # million triangles in each CI run.
+    original = simulated.textured
+    monkeypatch.setattr(simulated, "textured", lambda boxes: original(boxes, divisions=4, tile=24))
+    folder = tmp_path / "portraits"
+    build(folder, large=True)
+    rows = json.loads((folder / "room.json").read_bytes())["frames"]
+    assert len(rows) == 161
+    first = rows[0]
+    assert Image.open(folder / first["image"]).size == (768, 1024)
+    assert (first["depthWidth"], first["depthHeight"]) == (192, 256)
+    assert np.fromfile(folder / first["depth"], "<u2").size == 192 * 256
+    scan = (folder / "scan.glb").read_bytes()
+    assert binary_chunk(runner.baseline(scan)) == binary_chunk(scan)
+    (surface,) = load_glb(scan).geometry()
+    assert surface.texture is not None and len(surface.faces) == 36 * 4**2 + 96
+    draft = load_glb((folder / "drafts/objects.glb").read_bytes())
+    assert len(draft.meshes["shell"].faces) == 36 * 4**2
