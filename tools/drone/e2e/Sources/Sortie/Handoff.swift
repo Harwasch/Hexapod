@@ -1,0 +1,60 @@
+import DroneKit
+import Foundation
+
+// Mirror Mission.Observation's camera/time checks in the Linux harness.
+// Only the two historical experiments bypass the phone's per-picture cadence.
+enum DeliveryMode: String {
+  case legacy, depth, phone
+}
+
+enum FlightSample {
+  static func registered(_ pose: PoseEstimate, frame: CameraFrame) -> Bool {
+    guard pose.usableLock, pose.time == frame.time, let position = pose.body?.position else {
+      return false
+    }
+    return position.indices.allSatisfy { abs(position[$0]) < 10000 }
+  }
+  static func registeredDepth(_ view: DepthView?, pose: PoseEstimate, frame: CameraFrame)
+    -> DepthView?
+  {
+    guard var d = view, registered(pose, frame: frame),
+      let camera = pose.camera, d.camera == camera, d.time == frame.time, d.lens == frame.lens,
+      (1...4096).contains(d.width), (1...4096).contains(d.height),
+      d.metres.count == d.width * d.height, (0...1).contains(d.relativeError),
+      (0.01...100).contains(d.lens.fx), (0.01...100).contains(d.lens.fy),
+      (0...1).contains(d.lens.cx), (0...1).contains(d.lens.cy),
+      camera.position.indices.allSatisfy({ abs(camera.position[$0]) < 10000 }),
+      (0.999...1.001).contains((camera.rotation * camera.rotation).sum())
+    else { return nil }
+    let given = d.positionBound ?? 0
+    let estimate = pose.positionBound(age: 0)
+    guard given.isFinite, given >= 0, estimate.isFinite else { return nil }
+    d.positionBound = max(given, estimate)
+    return d
+  }
+}
+
+// Guard runs its watchdog every 50 ms. Only a newly processed picture
+// refreshes the app heartbeat, budget, map and explorer request.
+struct PhoneOrder {
+  var appAt = 0.25
+  private var lastFrame = -Double.infinity
+  var wish = FlightWish(phase: .hover)
+  var space: (any FreeSpace)?
+  var budget = ReturnBudget.noKnownWayHome
+
+  mutating func update(
+    now: Double, pose: PoseEstimate, telemetry: Telemetry, map: any FreeSpace, budget: ReturnBudget,
+    ask: () -> FlightWish
+  ) {
+    guard now >= appAt, pose.time > lastFrame, pose.time >= 0, telemetry.receivedAt >= 0,
+      (0...0.5).contains(now - pose.time),
+      (0...0.5).contains(now - telemetry.receivedAt)
+    else { return }
+    lastFrame = pose.time
+    appAt = now
+    self.space = map
+    self.budget = budget
+    wish = pose.usableLock && telemetry.flight == .flying ? ask() : FlightWish(phase: .hover)
+  }
+}

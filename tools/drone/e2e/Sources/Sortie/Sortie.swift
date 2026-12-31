@@ -275,7 +275,7 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
     }
     let (id, frame) = try decoder.read(unit)
     let pose = await tracker.track(frame, telemetry: telemetry)
-    let depth = await tracker.takeDepth()
+    let depth = FlightSample.registeredDepth(await tracker.takeDepth(), pose: pose, frame: frame)
     if let depth { await explorer.observe(depth) }
     let route = await explorer.wish(pose: pose, telemetry: telemetry, now: now())
     let wish = framing(

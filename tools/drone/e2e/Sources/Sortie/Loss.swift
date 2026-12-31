@@ -229,6 +229,7 @@ private struct Outcome: Encodable {
   let surface: Double?
   let last: String
   let truncated: Bool
+  let delivery: String
 }
 
 // No timestamps from the host. A complete tick and both tracker calls finish before
@@ -249,8 +250,17 @@ final class LossFlight {
   private var surface: Surface?
   private let encoder = JSONEncoder()
   private let audit = Audit()
+  private let mode: DeliveryMode
+  private var order = PhoneOrder()
 
   init(_ site: Site, directory: String, python: String, script: String) throws {
+    guard
+      let mode = DeliveryMode(
+        rawValue: ProcessInfo.processInfo.environment["SORTIE_MODE"] ?? "phone")
+    else {
+      throw DroneFailure.refused("Unknown delivery mode")
+    }
+    self.mode = mode
     self.site = site
     self.directory = directory
     sensor = try VirtualCamera(
@@ -334,25 +344,44 @@ final class LossFlight {
     let state = snapshot.state
     let arriving = pending.first?.due == i ? pending.removeFirst() : nil
     var submitted: DepthView?
-    if let result, let item = arriving {
-      latest = result.pose
-      submitted = result.depth
+    if let result, let item = arriving, let frame = item.frame {
+      let estimate = result.pose
+      item.row.fix = Fix(estimate, item.exposure, result.landmarks)
+      latest =
+        mode == .phone && !FlightSample.registered(estimate, frame: frame)
+        ? PoseEstimate(time: frame.time, state: .lost) : estimate
+      submitted =
+        mode == .legacy
+        ? result.depth : FlightSample.registeredDepth(result.depth, pose: latest, frame: frame)
       if let submitted { explorer.observe(submitted) }
-      item.row.fix = Fix(latest, item.exposure, result.landmarks)
+      if mode == .phone, let telemetry = item.row.telemetry {
+        order.update(
+          now: state.now, pose: latest, telemetry: telemetry, map: explorer.freeSpace(),
+          budget: explorer.currentReturnBudget
+        ) {
+          explorer.wish(pose: latest, telemetry: telemetry, now: state.now)
+        }
+      }
     }
-    let wish = explorer.wish(pose: latest, telemetry: state.telemetry, now: state.now)
-    let map = explorer.freeSpace()
+    if mode != .phone {
+      order.appAt = state.now
+      order.wish = explorer.wish(pose: latest, telemetry: state.telemetry, now: state.now)
+      order.space = explorer.freeSpace()
+      order.budget = explorer.currentReturnBudget
+    }
+    let wish = order.wish
+    let map = order.space ?? explorer.freeSpace()
     let command: FlightGuardCore.OperatorCommand =
       launch == nil && i >= 20 && latest.usableLock ? .takeOff : .none
     let input = GuardInputs(
-      prior: guardCore, map: map, now: state.now, appAt: state.now, pose: latest,
-      telemetry: state.telemetry, command: command, budget: explorer.currentReturnBudget,
+      prior: guardCore, map: map, now: state.now, appAt: order.appAt, pose: latest,
+      telemetry: state.telemetry, command: command, budget: order.budget,
       profile: drone.profile)
     let decision = guardCore.step(
       now: state.now, wish: wish, pose: latest, telemetry: state.telemetry,
-      pictureAt: latest.time, space: map, appAt: state.now,
+      pictureAt: latest.time, space: map, appAt: order.appAt,
       command: command,
-      returnBudget: explorer.currentReturnBudget)
+      returnBudget: order.budget)
     let refusal = try audit.inspect(input, wish: wish, decision: decision, delivered: result != nil)
     if var row = arriving?.row {
       row.refusal = refusal
@@ -463,7 +492,7 @@ final class LossFlight {
       landed: airborne && state.flight == .grounded, contact: state.contact,
       remaining: state.telemetry.batteryPercent, coarse: plan.coarse, close: plan.close,
       landingError: (state.truth.body.position - site.world.launch.position).norm,
-      surface: surface?.coverage, last: last, truncated: truncated)
+      surface: surface?.coverage, last: last, truncated: truncated, delivery: mode.rawValue)
     try encoder.encode(outcome).write(to: URL(fileURLWithPath: directory + "/outcome.json"))
   }
 }

@@ -6,6 +6,43 @@ import Testing
 
 @testable import Sortie
 
+@Test func flightDepthMustCarryItsPoseUncertaintyToTheExplorer() throws {
+  let site = try Site("home")
+  let frame = site.world.render(camera: site.world.launch, width: 96, height: 54, time: 1)
+  let pose = PoseEstimate(
+    time: 1, state: .locked, body: site.world.launch, camera: site.world.launch, error: 0.08,
+    confidence: 0.9)
+  var d = frame.depth
+  d.positionBound = nil
+  let stamped = try #require(FlightSample.registeredDepth(d, pose: pose, frame: frame.picture))
+  #expect(stamped.positionBound == pose.positionBound(age: 0))
+  d.positionBound = 0.43
+  #expect(FlightSample.registeredDepth(d, pose: pose, frame: frame.picture)?.positionBound == 0.43)
+  d.positionBound = .nan
+  #expect(FlightSample.registeredDepth(d, pose: pose, frame: frame.picture) == nil)
+  d.positionBound = nil
+  d.time = 1.1
+  #expect(FlightSample.registeredDepth(d, pose: pose, frame: frame.picture) == nil)
+  d.time = 1
+  d.camera.position.x += 1
+  #expect(FlightSample.registeredDepth(d, pose: pose, frame: frame.picture) == nil)
+  d.camera = site.world.launch
+  d.lens.fx *= 0.5
+  #expect(FlightSample.registeredDepth(d, pose: pose, frame: frame.picture) == nil)
+  d.lens = frame.picture.lens
+  var invalid = pose
+  invalid.time = 0.9
+  #expect(!FlightSample.registered(invalid, frame: frame.picture))
+  invalid = pose
+  invalid.body?.position.y = 10_001
+  #expect(!FlightSample.registered(invalid, frame: frame.picture))
+  d.width = Int.max
+  #expect(FlightSample.registeredDepth(d, pose: pose, frame: frame.picture) == nil)
+  d.width = frame.depth.width
+  var weak = pose
+  weak.state = .weak
+  #expect(FlightSample.registeredDepth(d, pose: weak, frame: frame.picture) == nil)
+}
 
 @Test func signedLatticeTestsAllAxesEdgesAndCorners() {
   let directions = OptionsAudit.neighbours
@@ -30,4 +67,46 @@ import Testing
   #expect(air.open == air.spin && air.open == air.retained && air.open.allSatisfy { $0 > 0 })
   estimate.state = .lost
   #expect(audit.air(estimate, map) == nil)
+}
+
+@Test func watchdogTicksNeverAskForANewGoalOrRefreshAStalePicture() async throws {
+  let map = await DroneExplorer().freeSpace()
+  try checkOrders(map)
+}
+
+// Keep the aligned pose and the inout order out of Swift 6.2's async frame.
+@inline(never)
+private func checkOrders(_ map: any FreeSpace) throws {
+  let site = try Site("home")
+  var order = PhoneOrder()
+  var t = Telemetry(receivedAt: 1, flight: .grounded)
+  let p = PoseEstimate(
+    time: 1, state: .locked, body: site.world.launch, error: 0.02, confidence: 0.9)
+  var asked = 0
+  let move = FlightWish(phase: .explore, velocity: P(0, 0, -0.1))
+  func next() -> FlightWish {
+    asked += 1
+    return move
+  }
+  order.update(now: 1.01, pose: p, telemetry: t, map: map, budget: .seconds(30), ask: next)
+  #expect(order.wish.phase == .hover && asked == 0)
+  t.flight = .flying
+  var fix = p
+  fix.time = 1.1
+  order.update(now: 1.15, pose: fix, telemetry: t, map: map, budget: .seconds(22), ask: next)
+  #expect(order.wish == move && asked == 1)
+  for (now, frameAt, received) in [
+    (1.05, 1.05, 1.05), (1.2, 1.1, 1.2), (Double.nan, 1.2, 1.2),
+    (1.51, 1.5, 1.0), (1.71, 1.2, 1.7), (1.5, 1.6, 1.5),
+  ] {
+    fix.time = frameAt
+    t.receivedAt = received
+    order.update(now: now, pose: fix, telemetry: t, map: map, budget: .seconds(0), ask: next)
+  }
+  #expect(order.appAt == 1.15 && order.budget == .seconds(22) && asked == 1)
+  t.receivedAt = 1.2
+  fix.time = 1.2
+  fix.state = .lost
+  order.update(now: 1.25, pose: fix, telemetry: t, map: map, budget: .noKnownWayHome, ask: next)
+  #expect(order.appAt == 1.25 && order.wish.phase == .hover && asked == 1)
 }
