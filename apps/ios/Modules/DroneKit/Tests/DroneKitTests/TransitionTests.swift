@@ -16,11 +16,11 @@ private func crossing(_ profile: DroneProfile = transitionProfile) -> Fixture {
   return f
 }
 
-@Test func crossDriftRequiresBothSensorsAndAProvedTransition() {
+@Test func crossDriftAlwaysRequiresSettling() {
   var f = crossing()
-  #expect(f.step(0).sticks.forward > 0)
+  #expect(f.step(0).sticks == .neutral)
   f.space.speed = 1
-  #expect(f.step(0.05).sticks.forward > 0)
+  #expect(f.step(0.05).sticks == .neutral)
   var noCameraRate = crossing()
   noCameraRate.pose.velocity = nil
   #expect(noCameraRate.step(0).sticks == .neutral)
@@ -57,23 +57,6 @@ private func crossing(_ profile: DroneProfile = transitionProfile) -> Fixture {
   }
 }
 
-@Test func fasterInputSurvivesInServoEvenWhenReportsLookSlow() {
-  var f = crossing()
-  f.space.speed = 1.5
-  var control = f
-  #expect(control.step(0).sticks.forward > 0)
-  let original = f.wish
-  f.telemetry.velocity = .zero
-  f.pose.velocity = .zero
-  f.wish = .init(phase: .explore, velocity: [0, 0, -1])
-  #expect(f.step(0).sticks.forward > 0.3)
-  f.wish = .init(phase: .hover)
-  _ = f.step(0.05)
-  f.wish = original
-  f.telemetry.velocity = [0.04, 0, 0]
-  #expect(f.step(0.1).sticks == .neutral)
-}
-
 /// An observed rectangular room. Beyond each face is unknown or solid.
 /// The map's independent flight ceiling need not coincide with the roof.
 struct TransitionRoom: FreeSpace {
@@ -99,60 +82,19 @@ func issueTransition(_ input: Fixture, room: TransitionRoom = TransitionRoom(), 
     pictureAt: f.pose.time, space: room, appAt: now, returnSeconds: 1)
 }
 
-// The independent witnesses below sit inside the additional stop volume but
-// outside every original straight sweep. Each has a nearby passing control.
-@Test func reactionIsNeededEvenAfterChangingDirection() {
-  let f = crossing()
-  var room = TransitionRoom()
-  room.high.x = 2.11
-  #expect(issueTransition(f, room: room).sticks.forward > 0)
-  room.high.x = 1.98
-  #expect(issueTransition(f, room: room).sticks == .neutral)
-}
-
-@Test func growVelocityErrorsUntilTheEmergencyStopEnds() {
+@Test func fasterInputSurvivesInServoEvenWhenReportsLookSlow() {
   var f = crossing()
-  var room = TransitionRoom()
-  room.low.z = -2.2
-  #expect(issueTransition(f, room: room).sticks.forward > 0)
-  f.pose.velocityError = 0.10
-  #expect(issueTransition(f, room: room).sticks == .neutral)
-}
-
-@Test func neitherSensorMayDisappearFromTheProof() {
-  for swap in [false, true] {
-    var f = crossing()
-    f.pose.velocity = [swap ? 0.51 : 0.4, 0, 0]
-    f.telemetry.velocity = [swap ? 0.4 : 0.51, 0, 0]
-    #expect(issueTransition(f).sticks == .neutral)
-    f.telemetry.velocity = [0.4, 0, 0]
-    f.pose.velocity = [0.4, 0, 0]
-    #expect(issueTransition(f).sticks.forward > 0)
-  }
-}
-
-@Test func emergencyStopCannotCrossPermissionOrExclusion() {
-  for x in [2.65, 2.75] {
-    let outer = testDraft(rectangle(x: -10...x))
-    let hole = testDraft(avoid: [rectangle("hole", x: x...5)])
-    for draft in [outer, hole] {
-      var f = crossing()
-      var mission = Fixture(core: testCore(transitionProfile, draft: draft))
-      mission.prime()
-      f.core = mission.core
-      #expect((issueTransition(f).sticks.forward > 0) == (x == 2.75))
-    }
-  }
-}
-
-@Test func bothCeilingsConstrainEmergencyStops() {
-  for y in [1.74, 1.80] {
-    let f = crossing()
-    #expect((issueTransition(f, room: TransitionRoom(ceiling: y)).sticks.forward > 0) == (y == 1.80))
-    var mission = Fixture(core: testCore(transitionProfile, draft: testDraft(height: y)))
-    mission.prime()
-    var limited = f
-    limited.core = mission.core
-    #expect((issueTransition(limited).sticks.forward > 0) == (y == 1.80))
-  }
+  f.space.speed = 1.5
+  var control = f
+  #expect(control.step(0).sticks == .neutral)
+  let original = f.wish
+  f.telemetry.velocity = .zero
+  f.pose.velocity = .zero
+  f.wish = .init(phase: .explore, velocity: [0, 0, -1])
+  #expect(f.step(0).sticks.forward > 0.3)
+  f.wish = .init(phase: .hover)
+  _ = f.step(0.05)
+  f.wish = original
+  f.telemetry.velocity = [0.04, 0, 0]
+  #expect(f.step(0.1).sticks == .neutral)
 }

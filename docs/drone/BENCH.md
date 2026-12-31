@@ -50,7 +50,7 @@ hover. Verify that obstruction beneath the entire footprint prevents an unattend
 ## Required evidence for `transition`
 
 This key blocks all real autonomy until the following measurements have been reviewed.
-Passing it does not enable the simulator’s direction-change exception on hardware.
+The direction veto also applies in simulation. Settle before changing direction.
 
 All numbers here are **assumptions for simulation**, including the stress cases. In an enclosed
 test range with independent calibrated motion capture, time-sync exposure, telemetry generation
@@ -76,3 +76,34 @@ low battery, radio contention, a delayed or frozen speed report and video loss a
 
 Leave the key absent on an exceedance or missing evidence. Replace unsupported assumptions with
 reviewed measured bounds and repeat the tests before considering real direction changes.
+
+## Required evidence for `outline`
+
+[DJI specifies](https://www.dji.com/neo-2/specs) 167 × 171 × 54 mm with propeller guards and
+the digital transceiver. The additional 5 mm on **each face** is assumed. With power isolated,
+measure all six extremes about the tracked body origin, including blade sweep, flex, fitting
+variation and installed accessories. Repeat after reassembly. Include measurement error. Fail
+if any extreme exceeds 90.5 mm sideways, 88.5 mm fore or aft or 32 mm vertically.
+
+In the protected range measure all corners through peak braking, gusts and turns, including
+lag after neutral. Verify heading against independent truth through biased and late reports.
+Simulation assumes 0.15 rad heading error, 0.20 rad extra tilt and a 120 ms yaw-rate filter
+in addition to the stick response. Hardware reserves the entire three-dimensional corner
+radius regardless of heading. Keep this key absent until the installed outline is verified.
+
+## Required evidence for `airflow`
+
+Hardware always keeps at least 0.45 m/s residual allowance. Validate it with independent
+motion capture and calibrated airflow measurements in a protected range. Start in still air
+and introduce abrupt jets up to the operating limit before, within and after a passage.
+Repeat from both sides of a doorway, an open window and a map frontier, at different wall,
+floor and ceiling offsets, and with a late or frozen sensor. Include rotor wash, asymmetric
+obstacle response and sudden video loss. Check the entire body and remaining stop against
+the surveyed surfaces and mission. Fail for any excursion, underestimated sensor error,
+residual above the allowance or missed reset.
+
+Simulation assumes a 1 m clear halo beyond the whole stop, a 0.5 m locality radius, 4 s
+expiry and a 0.20 m/s planning floor. Compare with held-out measurements before crediting
+any of these. The 16 one-second hover maxima estimate average local disturbance. They cannot
+predict a draft confined to the doorway. Passing this test alone gives no permission to
+reduce the emergency allowance or the hardware floor.

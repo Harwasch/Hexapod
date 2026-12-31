@@ -19,7 +19,7 @@ extension SimulatedWorld {
         let yaw = Double(i) * Double.pi / 4
         let radius = tilt == -0.32 ? -0.94 : extended && tilt > -1 ? 0.32 : 0.10
         let pose = Self.pose(
-          at: launch.position - V(0, 0.06, 0)
+          at: launch.position - V(0, Self.profile.halfExtents.y, 0)
             + V(radius * sin(yaw), (tilt < 0 ? (extended ? 2.05 : 1.78) : 1.38), -radius * cos(yaw)),
           yaw: yaw, pitch: tilt)
         if radius < 0,
