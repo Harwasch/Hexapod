@@ -10,28 +10,30 @@ from app.services.tenant_totals import install_totals
 TENANT = "nullif(current_setting('teloverse.tenant',true),'')::uuid"
 PLACE = "nullif(current_setting('teloverse.place',true),'')::uuid"
 OWNER = f"owner_id = {TENANT}"
-ORG = f"account_id = {TENANT}"
+ORG = f"account_id = {TENANT} AND {PLACE} IS NULL"
 SCENE = "scene_id IN (SELECT id FROM public.scenes)"
 CAPTURE = "capture_id IN (SELECT id FROM public.captures)"
 JOB = "job_id IN (SELECT id FROM public.jobs)"
 SITE = "site_id IN (SELECT id FROM public.sites)"
 POLICIES = {
+    "captures": f"""{OWNER} AND ({PLACE} IS NULL OR metadata->>'sceneId'={PLACE}::text
+        OR id IN (SELECT capture_id FROM public.scene_scans)
+        OR id IN (SELECT capture_id FROM public.scenes))""",  # noqa: S608 - static policy fragments
+    "agent_runs": f"{OWNER} AND ({PLACE} IS NULL OR scene_id={PLACE})",
+    "usage_events": OWNER,
     "accounts": f"id = {TENANT}",
     "scenes": f"{OWNER} AND ({PLACE} IS NULL OR id = {PLACE})",
     **dict.fromkeys(
         [
-            "captures",
             "sites",
             "place_keys",
             "support_grants",
             "access_log",
             "deletion_receipts",
-            "usage_events",
             "scan_requests",
-            "agent_runs",
             "agent_credits",
         ],
-        OWNER,
+        f"{OWNER} AND {PLACE} IS NULL",
     ),
     **dict.fromkeys(
         [

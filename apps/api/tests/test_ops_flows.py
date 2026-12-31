@@ -131,3 +131,23 @@ def test_history_scope(engine: Engine, db: Session, protected: None) -> None:
                 .all()
                 == expected
             )
+
+
+def test_two_cameras(scoped: TestClient, db: Session) -> None:
+    from app.models.base import utcnow
+    from app.models.scene import Sensor
+    from tests.test_organizations import profile
+
+    state(scoped).settings.browser_camera = "on"
+    for name in ("one", "two"):
+        h = login(scoped, name)
+        head = test_organization_rules.place(db, profile(scoped, h)["organization"]["id"])
+        sensor = Sensor(scene_id=head.id, name="Camera", kind="browser", simulated=False)
+        db.add(sensor)
+        db.commit()
+        response = scoped.post(
+            V + f"/places/{head.id}/browser-camera/{sensor.id}/recordings",
+            headers=h,
+            json={"startedAt": utcnow().isoformat(), "durationS": 1},
+        )
+        assert response.status_code == 201

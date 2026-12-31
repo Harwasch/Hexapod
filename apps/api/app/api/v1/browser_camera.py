@@ -19,7 +19,7 @@ import hashlib
 import time
 from datetime import datetime, timedelta
 from typing import Annotated, Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
 from pydantic import Field
@@ -234,6 +234,7 @@ def add_browser_recording(
         db,
         CaptureCreate(
             name="Browser camera",
+            slug=f"browser-camera-{uuid4().hex}" if settings.tenant_rls else None,
             kind="video",
             sensor=KIND,
             captured_at=value.started_at,
