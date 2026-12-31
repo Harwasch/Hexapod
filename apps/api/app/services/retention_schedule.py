@@ -83,6 +83,7 @@ def sweep(
     if not write:
         db.rollback()
         return counts
+    counts.update(full_delete.expire_raw(db, get_settings(), buckets, utcnow()))
     draw.expire(db, utcnow())
     counts["liveRounds"] = full_delete.purge_rounds(db, buckets)
     done = {"finished_at": utcnow(), "counts": counts}

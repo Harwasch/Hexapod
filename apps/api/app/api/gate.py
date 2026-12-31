@@ -900,6 +900,10 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
             template = "/api" + template if template.startswith("/v1/") else V1 + template
         operation = (method, template.replace("{place_id}", "{scene_id}"))
         if settings.rights:
+            if operation == ("POST", V1 + "/privacy/records") and (
+                caller.kind != "operator" or settings.staff_login
+            ):
+                raise ForbiddenError("Staff required.")
             if (
                 caller.person_id
                 and operation

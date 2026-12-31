@@ -29,8 +29,10 @@ from botocore.exceptions import ClientError
 from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from app.models import Artifact, BundleSegment, Capture, CaptureFile, Job, JobStep
+from app.config import Settings
+from app.models import Artifact, BundleSegment, Capture, CaptureFile, Job, JobStep, Report
 from app.models.account import (
+    GUEST_ACCOUNT_ID,
     Account,
     DeletionReceipt,
     InviteDelivery,
@@ -44,13 +46,14 @@ from app.models.account import (
 from app.models.agent_run import AgentRun
 from app.models.base import utcnow
 from app.models.draw import DrawView
-from app.models.enums import RunStatus
+from app.models.enums import CaptureKind, CaptureStatus, RunStatus, UploadStatus
 from app.models.scan_request import ScanRequest
 from app.models.scene import Scene, SceneEvent, ScenePreview, SceneScan
 from app.models.scene_library import LibraryEntry
 from app.services import audit, browser_scan, draw, jobs, live_build
 from app.services.bundle_segments import bundle_of
 from app.services.db_backup import KEEP_DAILY, KEEP_WEEKLY
+from app.services.errors import ConflictError
 from app.services.scene_history import MOVES, without_scan
 from app.storage import ObjectStorage
 
@@ -455,29 +458,149 @@ def purge_requests(
             .execution_options(populate_existing=True)
         )
     )
+    return erase_requests(db, rows, stores, account.id)
+
+
+def erase_requests(
+    db: Session,
+    rows: Sequence[ScanRequest],
+    stores: Sequence[ObjectStorage],
+    owner: uuid.UUID = GUEST_ACCOUNT_ID,
+    *,
+    receipts: bool = False,
+) -> dict[str, int] | None:
     if not rows:
         return {}
     counts = {"scanRequests": len(rows), "objects": 0, "objectsRemaining": 0}
+    removed_by_id: Counter[uuid.UUID] = Counter()
     for row in rows:
-        if not row.video_key:
+        if not row.video_key and not receipts:
             continue
         if not stores:
             return None
+        prefix = f"scan-requests/{row.id}/"
+        if receipts and row.video_key and not row.video_key.startswith(prefix):
+            raise ConflictError("Unexpected video location.")
         for store in stores:
-            if row.video_upload_id:
+            if row.video_upload_id and row.video_key:
                 try:
                     store.abort_multipart(row.video_key, row.video_upload_id)
                 except ClientError as exc:
                     if exc.response["Error"]["Code"] != "NoSuchUpload":
                         raise
-            removed, left = _sweep(store, {row.video_key}, {f"scan-requests/{row.id}/"})
+            removed, left = _sweep(store, {row.video_key} if row.video_key else set(), {prefix})
             if left:
                 return None
             counts["objects"] += removed
+            removed_by_id[row.id] += removed
     for row in rows:
-        audit.record(db, row.owner_id or account.id, "request.purged", row.id)
+        audit.record(db, row.owner_id or owner, "request.purged", row.id)
+        if receipts:
+            receipt(db, row.owner_id or owner, "request", row.id, removed_by_id[row.id])
         db.delete(row)
     return counts
+
+
+def receipt(db: Session, owner: uuid.UUID, kind: str, key: uuid.UUID, objects: int) -> None:
+    now = utcnow()
+    db.add(
+        DeletionReceipt(
+            owner_id=owner,
+            subject=kind,
+            subject_id=key,
+            requested_at=now,
+            purged_at=now,
+            counts={"objects": objects, "objectsRemaining": 0},
+            backups_clear_at=now + BACKUPS_KEEP,
+        )
+    )
+
+
+def erase_reports(db: Session, emails: set[str]) -> int:
+    rows = list(
+        db.scalars(select(Report).where(func.lower(Report.email).in_(emails)).with_for_update())
+    )
+    for row in rows:
+        audit.record(db, GUEST_ACCOUNT_ID, "report.purged", row.id)
+        receipt(db, GUEST_ACCOUNT_ID, "report", row.id, 0)
+        db.delete(row)
+    return len(rows)
+
+
+def expire_raw(
+    db: Session, settings: Settings, stores: Sequence[ObjectStorage], now: datetime
+) -> dict[str, int]:
+    """Expire source recordings only. Leave the built place and its published files alone."""
+    if not settings.rights or not stores:
+        return {}
+    result = {"recordings": 0, "requests": 0}
+    if settings.request_retention_days:
+        requests = list(
+            db.scalars(
+                select(ScanRequest)
+                .where(
+                    ScanRequest.created_at <= now - timedelta(days=settings.request_retention_days)
+                )
+                .order_by(ScanRequest.id)
+                .limit(100)
+                .with_for_update()
+            )
+        )
+        if erase_requests(db, requests, stores[:1], receipts=True) is None:
+            raise ConflictError("Request cleanup incomplete.")
+        result["requests"] = len(requests)
+    for days in (30, 90, 365):
+        cutoff = now - timedelta(days=days)
+        candidates = (
+            select(Capture)
+            .join(Account)
+            .where(
+                Account.deleted_at.is_(None),
+                Account.settings.contains({"rawDays": days}),
+                Capture.kind.in_((CaptureKind.VIDEO, CaptureKind.IMAGES)),
+                Capture.status.in_(
+                    (CaptureStatus.COMPLETE, CaptureStatus.ERROR, CaptureStatus.NOT_STARTED)
+                ),
+                Capture.created_at <= cutoff,
+                Capture.files.any(),
+                ~Capture.jobs.any(Job.status.in_(jobs.ACTIVE_STATUSES)),
+            )
+            .order_by(Capture.id)
+            .limit(100)
+            .with_for_update(skip_locked=True)
+        )
+        for capture in db.scalars(candidates):
+            if any(
+                f.status != UploadStatus.COMPLETE or f.created_at > cutoff for f in capture.files
+            ):
+                continue
+            bundle = bundle_of(capture)
+            prefixes = {f"captures/{capture.id}/source/"}
+            if bundle:
+                segments = list(
+                    db.scalars(
+                        select(BundleSegment)
+                        .where(BundleSegment.bundle_id == bundle)
+                        .with_for_update()
+                    )
+                )
+                if any(
+                    s.status != UploadStatus.COMPLETE or s.created_at > cutoff for s in segments
+                ):
+                    continue
+                prefixes.add(f"captures/bundles/{bundle}/")
+            keys = {f.storage_key for f in capture.files}
+            if any(not k.startswith(f"captures/{capture.id}/") for k in keys):
+                raise ConflictError("Unexpected recording location.")
+            for store in stores:
+                if _sweep(store, keys, prefixes)[1]:
+                    raise ConflictError("Recording cleanup incomplete.")
+            if bundle:
+                db.execute(delete(BundleSegment).where(BundleSegment.bundle_id == bundle))
+            capture.files.clear()
+            audit.record(db, capture.owner_id, "recording.expired", capture.id)
+            result["recordings"] += 1
+    return result
 
 
 def finish_accounts(

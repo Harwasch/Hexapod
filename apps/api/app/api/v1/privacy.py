@@ -4,18 +4,19 @@ from datetime import timedelta
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Response
+from fastapi.responses import StreamingResponse
 from pydantic import Field, StrictBool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import DbSession, SettingsDep
+from app.api.deps import DbSession, SettingsDep, Storage
 from app.api.gate import lock_member
 from app.api.v1.account import SignedIn, own_place
 from app.models.account import AccessLog, Account, Person, SupportGrant
 from app.models.base import utcnow
 from app.models.scene import Scene
-from app.schemas.organizations import Model
+from app.schemas.organizations import Email, Model
 from app.services import audit, consents
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError
 
@@ -192,3 +193,35 @@ def change(
             row.revoked_at = now
             audit.record(db, org.id, "support.revoked", row.id)
     db.commit()
+
+
+class RecordAction(Model):
+    email: Email
+    reason: str = Field(min_length=1, max_length=200, pattern=r"\S")
+    action: Literal["find", "export", "delete"]
+
+
+@router.post("/records")
+def records(value: RecordAction, db: DbSession, storage: Storage, response: Response) -> Any:
+    from app.services import privacy_records
+
+    response.headers["Cache-Control"] = "private, no-store"
+    requests, reports = privacy_records.find(db, value.email, value.action)
+    if value.action == "delete":
+        privacy_records.remove(db, storage, requests, value.email)
+        db.commit()
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+    data = privacy_records.details(db, requests, reports)
+    if value.action == "export":
+        file = privacy_records.archive(storage, data, requests)
+        db.commit()
+        return StreamingResponse(
+            privacy_records.chunks(file),
+            media_type="application/zip",
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Disposition": 'attachment; filename="records.zip"',
+            },
+        )
+    db.commit()
+    return data
