@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Invoke via the shared compile queue. Stage a test-only copy so DroneKit
+# never acquires a reverse package dependency on its tracker client.
+set -eu
+cd "$(dirname "$0")/../.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+optics=../../../../tools/drone/e2e/Sources
+mkdir -p "$work/Tests/DroneKitTests"
+cp -R Sources "$work/"
+cp -R ../DroneTrack/Sources/{DroneTrack,CTracking} "$optics/COptics" "$work/Sources/"
+cp Benchmarks/Turn/TurnRates.swift "$optics/Sortie/Optics.swift" "$work/Tests/DroneKitTests/"
+sed '/^\/\/\/ Independent area/,$d' "$optics/Sortie/Surface.swift" > "$work/Tests/DroneKitTests/Geometry.swift"
+cat > "$work/Package.swift" <<'MANIFEST'
+// swift-tools-version: 6.0
+import PackageDescription
+let package = Package(name: "DroneKit", targets: [
+  .target(name: "DroneKit"),
+  .target(name: "DroneSimulated", dependencies: ["DroneKit"], path: "Sources/Simulated"),
+  .target(name: "CTracking"),
+  .target(name: "COptics"),
+  .target(name: "DroneTrack", dependencies: ["DroneKit", "CTracking"]),
+  .testTarget(name: "DroneKitTests", dependencies: ["DroneKit", "DroneSimulated", "DroneTrack", "COptics"])
+], cxxLanguageStandard: .cxx17)
+MANIFEST
+swift test --package-path "$work" -c release -j 4 --filter turnRates

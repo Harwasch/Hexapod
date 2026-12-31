@@ -7,12 +7,16 @@ private struct Pocket: FreeSpace {
   var half = SIMD3(0.85, 0.72, 0.85)
   var ceiling: Double? = 10
   var speed = 0.5
+  var wall: (normal: SIMD2<Double>, distance: Double)?
   func speedLimit(at: SIMD3<Double>, along: SIMD3<Double>) -> Double { speed }
   func freeTravel(from p: SIMD3<Double>, along v: SIMD3<Double>, halfExtents h: SIMD3<Double>,
     limit: Double) -> Double
   {
     let centre = SIMD3(0, 0.28, 0)
     for q in [p - centre, p - centre + v * limit] {
+      if let (n, d) = wall, q.x * n.x + q.z * n.y + h.x * abs(n.x) + h.z * abs(n.y) > d {
+        return 0
+      }
       if (SIMD3(abs(q.x), abs(q.y), abs(q.z)) + h - half).max() > 0 { return 0 }
     }
     return limit
@@ -283,6 +287,93 @@ private func turning() -> Hold {
   h.space.spot = [0.25, 0.28, 0]
   let diversion = h.step(281.1, .land)
   #expect(diversion.landing && diversion.sticks.turn == 0 && diversion.sticks.right > 0)
+}
+
+@Test func hoverTurnWhenTheStationarySweepItselfIsUnknown() {
+  var h = Hold()
+  h.flight.pose.velocityError = 0.14
+  h.flight.pose.confidence = 0.8
+  let margin = 0.08 + h.flight.pose.sweepBound(age: 0.15, speed: 0, braking: 1.2, wind: 0.45)
+  #expect(hypot(0.14, 0.14) + margin > 1 && 0.06 + margin > h.space.half.y)
+  let hover = h.step(281)
+  #expect(hover.reason == .blocked && !hover.landing && hover.sticks == .neutral)
+  h.flight.wish = .init(phase: .turn, turn: 0.9)
+  let turn = h.step(281.1)
+  // Even before the first new picture, yaw can rotate a residual body command.
+  // A blocked hold supplies no spare margin towards the nearest unknown face.
+  #expect(turn == hover)
+}
+
+// Compare support towards the closest wall, including everything up to the
+// worst point, rather than comparing just the final distance from the start.
+// The controller time constants and gust vector are from SimulatedDrone.move.
+// This isolates a residual horizontal command under paired world disturbances.
+private func reach(yaw: Double, residual: Double, normal: SIMD2<Double>,
+  gust: Double, pivot: Double) -> Double
+{
+  var input = residual, yawLag = 0.0, omega = 0.0, angle = 0.0
+  var velocity = residual * normal.x, position = 0.0, worst = 0.0
+  for _ in 0..<65 {
+    input += (0 - input) * (0.01 / 0.075)
+    yawLag += (yaw - yawLag) * (0.01 / 0.075)
+    omega += (yawLag - omega) * (0.01 / 0.12)
+    angle += omega * 0.01
+    let target = input * (cos(angle) * normal.x + sin(angle) * normal.y) + gust
+    velocity += (target - velocity) * (0.01 / 0.16)
+    position += velocity * 0.01
+    // A pivot at distance e sweeps a chord. Orient it towards the wall.
+    worst = max(worst, position + 2 * pivot * sin(abs(angle) / 2))
+  }
+  return hypot(0.14, 0.14) + worst
+}
+
+@Test func hoverTurnPairedReach() {
+  var seed: UInt64 = 281
+  func random() -> Double {
+    seed = seed &* 6364136223846793005 &+ 1
+    return Double(seed >> 11) / 9007199254740992
+  }
+  let initial = Hold()
+  var residualWorse = 0, pivotWorse = 0, acceptedWorse = 0, crossed = 0
+  var worstResidual = 0.0, worstPivot = 0.0
+  for i in 0..<10000 {
+    let azimuth = random() * 2 * Double.pi
+    let normal = SIMD2(cos(azimuth), sin(azimuth))
+    let k = i.isMultiple(of: 2) ? 1.0 : 3.0
+    let gust = k * (0.34 * normal.x - 0.12 * normal.y)
+    let residual = (2 * random() - 1) * 0.03
+    let pivot = random() * 0.09
+    let yaw = i.isMultiple(of: 3) ? -0.04 : 0.04
+    let rest = reach(yaw: 0, residual: 0, normal: normal, gust: gust, pivot: 0)
+    let centred = reach(yaw: yaw, residual: 0, normal: normal, gust: gust, pivot: 0)
+    #expect(centred == rest)
+    let offset = reach(yaw: yaw, residual: 0, normal: normal, gust: gust, pivot: pivot)
+    if offset > rest { pivotWorse += 1 }
+    worstPivot = max(worstPivot, offset - rest)
+    let hover = reach(yaw: 0, residual: residual, normal: normal, gust: gust, pivot: 0)
+    let turn = reach(yaw: yaw, residual: residual, normal: normal, gust: gust, pivot: 0)
+    if turn > hover { residualWorse += 1 }
+    worstResidual = max(worstResidual, turn - hover)
+    let wall = max(hover, rest) + 0.001 * random()
+    if offset > wall { crossed += 1 }
+
+    var h = initial
+    h.space.wall = (normal, wall)
+    h.flight.pose.velocityError = 0.14
+    h.flight.pose.velocity = [residual, 0, 0]
+    h.flight.telemetry.velocity = h.flight.pose.velocity
+    h.flight.wish = .init(phase: .turn, turn: yaw)
+    let approved = h.step(281).sticks.turn
+    if approved != 0 && turn > hover { acceptedWorse += 1 }
+    var centredHold = initial
+    centredHold.space.wall = (normal, wall)
+    centredHold.flight.pose.velocityError = 0.14
+    centredHold.flight.wish = h.flight.wish
+    if centredHold.step(281).sticks.turn != 0 && offset > rest { acceptedWorse += 1 }
+  }
+  print("reach-test residual=\(residualWorse) maxM=\(worstResidual) pivot=\(pivotWorse) maxM=\(worstPivot) crossed=\(crossed) admitted=\(acceptedWorse)")
+  #expect(residualWorse > 0 && pivotWorse > 0 && crossed > 0)
+  #expect(acceptedWorse == 0)
 }
 
 @Test func hoverTurnOneRevolutionAcrossPausesAndReversals() {
