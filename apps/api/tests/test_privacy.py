@@ -80,6 +80,7 @@ def test_switch(settings: Settings) -> None:
     assert not Settings(_env_file=None).data_export
     for org, enabled in [(True, False), (False, True), (True, True)]:
         settings.organizations, settings.data_export = org, enabled
+        assert settings.rights == (org and enabled)
         paths = create_app(settings).openapi()["paths"]
         assert (P in paths) == (org and enabled)
 
@@ -454,6 +455,15 @@ def test_provider_scope(
         == "provider_disabled"
     )
     assert consents.permitted(db, settings, place.id)
+    from app.models.account import Account
+
+    account = db.get_one(Account, org)
+    for obj, field in [(account, "deleted_at"), (account, "suspended_at"), (place, "deleted_at")]:
+        setattr(obj, field, utcnow())
+        db.flush()
+        assert not consents.permitted(db, settings, place.id)
+        setattr(obj, field, None)
+        db.flush()
     member.role = "viewer"
     db.flush()
     assert not consents.permitted(db, settings, place.id)
@@ -465,3 +475,179 @@ def test_provider_scope(
     call = Call(db, storage, None, grant, settings)  # type: ignore[arg-type]
     with pytest.raises(ToolRefusedError):
         call_tool(call, "place_summary", {})
+
+
+def test_alert_permission(rights: TestClient, db: Session, settings: Settings) -> None:
+    from app.api.v1.alerts import check_alerts
+    from app.models.scene import Sensor
+    from app.schemas.scene import AlertCheck
+    from app.services import consents
+    from tests.test_alerts import stills
+
+    settings.live_alerts = "on"
+    settings.anthropic_api_key = uuid4().hex
+    h = login(rights, "observer")
+    org = home(rights, h)
+    place = Scene(owner_id=org, name="Room", agent_enabled=True)
+    db.add(place)
+    db.flush()
+    sensor = Sensor(scene_id=place.id, name="still", kind="browser", simulated=False)
+    db.add(sensor)
+    db.commit()
+    path = V + f"/scenes/{place.id}/alerts"
+    value = {"text": "Door opened"}
+    assert not rights.get(path, headers=h).json()["available"]
+    assert rights.post(path, headers=h, json=value).status_code == 403
+    check = AlertCheck.model_validate({"sensorId": sensor.id, "frames": stills()})
+    assert check_alerts(place.id, check, db, settings, None) == []
+    assert rights.post(P, headers=h, json={"type": "provider", "enabled": True}).is_success
+    assert rights.get(path, headers=h).json()["available"]
+    assert rights.post(path, headers=h, json=value).status_code == 201
+    assert not consents.permitted(db, settings, place.id)
+    assert consents.permitted(db, settings, place.id, purpose="alerts")
+    settings.provider_version = "new"
+    assert check_alerts(place.id, check, db, settings, None) == []
+    settings.provider_version = "2"
+    assert rights.post(P, headers=h, json={"type": "provider", "enabled": False}).is_success
+    assert check_alerts(place.id, check, db, settings, None) == []
+
+
+def test_worker_consent(db: Session, settings: Settings) -> None:
+    from app.models.agent_run import AgentRun
+    from app.services import agent_runs, consents
+    from app.services.errors import ConflictError
+
+    settings.agent_customers = "on"
+    settings.data_export = False
+    assert consents.permitted(db, settings, uuid4())
+    settings.data_export = True
+    place = Scene(name="Room", agent_enabled=True)
+    db.add(place)
+    db.flush()
+    for action in ["check", "sweep"]:
+        task = AgentRun(scene_id=place.id, owner_id=place.owner_id, route="ours", cap_microusd=0)
+        db.add(task)
+        db.commit()
+        if action == "check":
+            with pytest.raises(ConflictError):
+                agent_runs.check_enabled(db, settings, task)
+        else:
+            agent_runs.sweep(db, settings)
+        db.refresh(task)
+        assert task.status == "cancelled" and task.reason == "agent_disabled"
+
+
+def test_recording_operations(rights: TestClient, settings: Settings) -> None:
+    from tests.test_scan_lockdown import fill
+
+    h = login(rights, "record")
+    for path in (
+        "/places/phone",
+        "/scenes/phone",
+        "/places/pairing",
+        "/places/{scene_id}/pairing",
+        "/places/pairing/redeem",
+        "/places/{scene_id}/browser-camera",
+        "/places/{scene_id}/browser-camera/{sensor_id}/recordings",
+        "/captures/bundles/{bundle_id}",
+        "/captures/bundles/{bundle_id}/segments/{segment_id}",
+        "/captures/{capture_id}/bundle-upload",
+        "/captures/{capture_id}/files",
+        "/captures/{capture_id}/files/{file_id}/parts",
+        "/captures/{capture_id}/files/{file_id}/complete",
+        "/captures/bundles/{bundle_id}/segments/{segment_id}/complete",
+    ):
+        verb = (
+            "PUT"
+            if path.startswith("/captures/")
+            and not path.endswith(("/files", "/parts", "/complete"))
+            else "POST"
+        )
+        r = rights.request(
+            verb, fill(V + path, {}), headers=h | {"X-Recording-Consent": "1"}, json={}
+        )
+        assert r.status_code == 403 and "Recording" in r.text, path
+    r = rights.post("/v1/scenes/phone", headers=h, json={})
+    assert r.status_code == 403 and "Recording" in r.text
+    settings.guest_scans = True
+    settings.recording_version = ""
+    assert (
+        rights.post(V + "/guest-scans", headers={"X-Recording-Consent": ""}, json={}).status_code
+        == 403
+    )
+
+
+def test_privacy_contract(rights: TestClient) -> None:
+    paths = rights.app.openapi()["paths"]  # type: ignore[attr-defined]
+    for path in [P, P + "/pending"]:
+        schema = paths[path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+        assert "$ref" in schema
+
+
+def test_unconfigured(rights: TestClient, settings: Settings) -> None:
+    h = login(rights, "none")
+    settings.provider_version = ""
+    settings.recording_version = ""
+    assert "provider" not in rights.get(P, headers=h).json()
+    for kind in ("provider", "recording"):
+        assert rights.post(P, headers=h, json={"type": kind, "enabled": True}).status_code == 409
+    settings.legal_live = True
+    assert rights.get(P + "/pending", headers=h).status_code == 409
+    assert rights.get(V + "/scenes", headers=h).status_code == 409
+
+
+def test_conflicting_documents(rights: TestClient, settings: Settings, db: Session) -> None:
+    h = login(rights, "same")
+    settings.provider_version = settings.recording_version
+    assert rights.post(P, headers=h, json={"type": "recording", "enabled": True}).is_success
+    assert not rights.get(P, headers=h).json()["provider"]["enabled"]
+    assert rights.post(P, headers=h, json={"type": "recording", "enabled": True}).is_success
+    assert db.scalar(text("SELECT count(*) FROM consents")) == 1
+    assert rights.post(P, headers=h, json={"type": "recording", "enabled": False}).is_success
+    assert not rights.get(P, headers=h).json()["recording"]
+
+
+def test_switched_off(rights: TestClient, settings: Settings, db: Session) -> None:
+    from app.models.privacy import Consent
+    from app.services import consents, retention_schedule
+
+    settings.legal_live = True
+    settings.data_export = False
+    settings.environment = "production"
+    assert retention_schedule.start_privacy(settings, lambda: db) is None
+    settings.environment = "dev"
+    h = login(rights, "original")
+    org = home(rights, h)
+    place = Scene(owner_id=org, name="Room")
+    db.add(place)
+    db.commit()
+    assert rights.get(V + "/scenes", headers=h).is_success
+    assert rights.put(
+        V + f"/scenes/{place.id}/agent/enabled", headers=h, json={"enabled": True}
+    ).is_success
+    assert rights.get(V + f"/scenes/{place.id}/agent/enabled", headers=h).json()["enabled"]
+    consents.record_guest(db, settings, place.id, "phone")
+    db.flush()
+    assert not db.scalar(select(Consent))
+    assert rights.post(
+        V + f"/places/{place.id}/support", headers=h, json={"reason": "Help", "hours": 48}
+    ).is_success
+    assert rights.delete(V + "/me", headers=h).status_code == 202
+
+
+def test_guest_refresh(rights: TestClient, settings: Settings, db: Session) -> None:
+    from app.models.privacy import Consent
+    from app.services import consents
+
+    settings.guest_scans = True
+    response = rights.post(V + "/guest-scans", headers={"X-Recording-Consent": "1"}, json={})
+    key = UUID(response.json()["placeId"])
+    consents.record_guest(db, settings, key, "web")
+    db.flush()
+    assert len(list(db.scalars(select(Consent)))) == 1
+    settings.recording_version = "next"
+    consents.record_guest(db, settings, key, "web")
+    db.flush()
+    choices = list(db.scalars(select(Consent).order_by(Consent.at)))
+    assert [r.version for r in choices] == ["1", "next"]
+    assert choices[0].withdrawn_at and not choices[1].withdrawn_at

@@ -9538,6 +9538,16 @@ export interface components {
              */
             id: string;
         };
+        /** DeletionImpact */
+        DeletionImpact: {
+            /**
+             * Eraseat
+             * Format: date-time
+             */
+            eraseAt: string;
+            /** Items */
+            items: string[];
+        };
         /** DirectorRequest */
         DirectorRequest: {
             /** Capabilities */
@@ -10594,6 +10604,18 @@ export interface components {
              * @enum {string}
              */
             type: "export";
+        };
+        /** ExportStatus */
+        ExportStatus: {
+            /** Expiresat */
+            expiresAt?: string | null;
+            /** Parts */
+            parts: string[];
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "Preparing" | "Ready" | "Failed";
         };
         /** Extent */
         Extent: {
@@ -14791,6 +14813,25 @@ export interface components {
              */
             type: "MultiPolygon";
         };
+        /** PendingDocument */
+        PendingDocument: {
+            /**
+             * Document
+             * @enum {string}
+             */
+            document: "Terms" | "Privacy";
+            /** Path */
+            path: string;
+            /** Version */
+            version: string;
+        };
+        /** PendingPrivacy */
+        PendingPrivacy: {
+            /** Deletionat */
+            deletionAt?: string | null;
+            /** Terms */
+            terms: components["schemas"]["PendingDocument"][];
+        };
         /** PersonRead */
         PersonRead: {
             /**
@@ -15654,6 +15695,51 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** PrivacyGrant */
+        PrivacyGrant: {
+            /**
+             * Expiresat
+             * Format: date-time
+             */
+            expiresAt: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+        };
+        /** PrivacyPlace */
+        PrivacyPlace: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+        };
+        /** PrivacyRead */
+        PrivacyRead: {
+            deletion?: components["schemas"]["DeletionImpact"] | null;
+            export?: components["schemas"]["ExportStatus"] | null;
+            provider?: components["schemas"]["ProviderChoice"] | null;
+            /** Recording */
+            recording: boolean;
+            /** Retention */
+            retention: (30 | 90 | 365) | null;
+            support?: components["schemas"]["PrivacySupport"] | null;
+        };
+        /** PrivacySupport */
+        PrivacySupport: {
+            /** Grants */
+            grants: components["schemas"]["PrivacyGrant"][];
+            /** Places */
+            places: components["schemas"]["PrivacyPlace"][];
+            /** Visits */
+            visits: components["schemas"]["SupportVisit"][];
+        };
         /**
          * Problem
          * @description RFC 9457-style error payload.
@@ -15772,6 +15858,13 @@ export interface components {
             sourceUrl?: string | null;
             /** Uncertaintym */
             uncertaintyM?: number | null;
+        };
+        /** ProviderChoice */
+        ProviderChoice: {
+            /** Enabled */
+            enabled: boolean;
+            /** Name */
+            name: string;
         };
         /**
          * ProviderRead
@@ -18781,6 +18874,18 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /** SupportVisit */
+        SupportVisit: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+        };
         /** SurveyCreate */
         SurveyCreate: {
             /** Assessedstrata */
@@ -19968,6 +20073,7 @@ export type SchemaDecision = components['schemas']['Decision'];
 export type SchemaDedupeRequest = components['schemas']['DedupeRequest'];
 export type SchemaDeleteAccount = components['schemas']['DeleteAccount'];
 export type SchemaDeletion = components['schemas']['Deletion'];
+export type SchemaDeletionImpact = components['schemas']['DeletionImpact'];
 export type SchemaDirectorRequest = components['schemas']['DirectorRequest'];
 export type SchemaDirectorResult = components['schemas']['DirectorResult'];
 export type SchemaDocument = components['schemas']['Document'];
@@ -20014,6 +20120,7 @@ export type SchemaEventLocationRef = components['schemas']['EventLocationRef'];
 export type SchemaEventRead = components['schemas']['EventRead'];
 export type SchemaEvidenceRead = components['schemas']['EvidenceRead'];
 export type SchemaExport = components['schemas']['Export'];
+export type SchemaExportStatus = components['schemas']['ExportStatus'];
 export type SchemaExtent = components['schemas']['Extent'];
 export type SchemaFeatureBatchItem = components['schemas']['FeatureBatchItem'];
 export type SchemaFeatureBatchPreview = components['schemas']['FeatureBatchPreview'];
@@ -20237,6 +20344,8 @@ export type SchemaPairingCreate = components['schemas']['PairingCreate'];
 export type SchemaPairingRead = components['schemas']['PairingRead'];
 export type SchemaPairingRedeem = components['schemas']['PairingRedeem'];
 export type SchemaParcelsMultiPolygon = components['schemas']['ParcelsMultiPolygon'];
+export type SchemaPendingDocument = components['schemas']['PendingDocument'];
+export type SchemaPendingPrivacy = components['schemas']['PendingPrivacy'];
 export type SchemaPersonRead = components['schemas']['PersonRead'];
 export type SchemaPhoneCapture = components['schemas']['PhoneCapture'];
 export type SchemaPhoneCaptureCreate = components['schemas']['PhoneCaptureCreate'];
@@ -20277,6 +20386,10 @@ export type SchemaPointCloudShading = components['schemas']['PointCloudShading']
 export type SchemaPolygon = components['schemas']['Polygon'];
 export type SchemaPrepare = components['schemas']['Prepare'];
 export type SchemaPresignedPart = components['schemas']['PresignedPart'];
+export type SchemaPrivacyGrant = components['schemas']['PrivacyGrant'];
+export type SchemaPrivacyPlace = components['schemas']['PrivacyPlace'];
+export type SchemaPrivacyRead = components['schemas']['PrivacyRead'];
+export type SchemaPrivacySupport = components['schemas']['PrivacySupport'];
 export type SchemaProblem = components['schemas']['Problem'];
 export type SchemaProfile = components['schemas']['Profile'];
 export type SchemaProfileRead = components['schemas']['ProfileRead'];
@@ -20284,6 +20397,7 @@ export type SchemaProfileWrite = components['schemas']['ProfileWrite'];
 export type SchemaPromptResult = components['schemas']['PromptResult'];
 export type SchemaProposedAction = components['schemas']['ProposedAction'];
 export type SchemaProvenance = components['schemas']['Provenance'];
+export type SchemaProviderChoice = components['schemas']['ProviderChoice'];
 export type SchemaProviderRead = components['schemas']['ProviderRead'];
 export type SchemaPublication = components['schemas']['Publication'];
 export type SchemaPublicParcelRequest = components['schemas']['PublicParcelRequest'];
@@ -20434,6 +20548,7 @@ export type SchemaSuggestion = components['schemas']['Suggestion'];
 export type SchemaSupport = components['schemas']['Support'];
 export type SchemaSupportRead = components['schemas']['SupportRead'];
 export type SchemaSupportRequest = components['schemas']['SupportRequest'];
+export type SchemaSupportVisit = components['schemas']['SupportVisit'];
 export type SchemaSurveyCreate = components['schemas']['SurveyCreate'];
 export type SchemaSurveyLocator = components['schemas']['SurveyLocator'];
 export type SchemaSurveyPlot = components['schemas']['SurveyPlot'];
@@ -33591,9 +33706,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["PrivacyRead"];
                 };
             };
         };
@@ -33724,9 +33837,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["PendingPrivacy"];
                 };
             };
         };

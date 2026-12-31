@@ -156,3 +156,94 @@ def test_multipart_request(
     db.commit()
     uploads = storage._client.list_multipart_uploads(Bucket=storage._bucket)
     assert [item["Key"] for item in uploads["Uploads"]] == [other + "clip"]
+
+
+def test_video_scope(db: Session, storage: S3Storage) -> None:
+    from app.services import full_delete, privacy_records
+    from app.services.errors import ConflictError
+
+    good = submission(db, storage)
+    bad = ScanRequest(
+        name="Other", email=EMAIL, video_received_at=utcnow(), video_key=good.video_key
+    )
+    db.add(bad)
+    db.commit()
+    with pytest.raises(ConflictError):
+        list(privacy_records.videos(storage, bad))
+    with pytest.raises(ConflictError):
+        full_delete.erase_requests(db, [bad], [storage], receipts=True)
+    assert full_delete.erase_requests(db, [good], [], receipts=True) is None
+    assert good.video_key and storage.head_object(good.video_key)
+    good.video_received_at = None
+    assert not list(privacy_records.videos(storage, good))
+
+
+def test_raw_safety(
+    settings: Settings, db: Session, storage: S3Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import full_delete
+    from app.services.errors import ConflictError
+
+    old = utcnow() - timedelta(days=400)
+    now = utcnow()
+    account = Account(settings={"rawDays": 90})
+    db.add(account)
+    db.flush()
+    capture = Capture(
+        owner_id=account.id,
+        kind=CaptureKind.VIDEO,
+        status=CaptureStatus.COMPLETE,
+        created_at=old,
+        slug=uuid4().hex,
+        name="Source",
+    )
+    db.add(capture)
+    db.flush()
+    key = f"captures/{capture.id}/source/raw"
+    file = CaptureFile(
+        capture_id=capture.id,
+        filename="raw",
+        storage_key=key,
+        status=UploadStatus.COMPLETE,
+        created_at=now,
+    )
+    db.add(file)
+    db.commit()
+    storage.put_object(key, b"source", "video/mp4")
+
+    def expire() -> int:
+        db.flush()
+        return full_delete.expire_raw(db, settings, [storage], now)["recordings"]
+
+    assert expire() == 0
+    file.created_at = old
+    file.status = UploadStatus.IN_PROGRESS
+    assert expire() == 0
+    file.status = UploadStatus.COMPLETE
+    capture.created_at = now
+    assert expire() == 0
+    capture.created_at = old
+    file.storage_key = f"captures/{uuid4()}/source/raw"
+    with pytest.raises(ConflictError):
+        expire()
+    file.storage_key = key
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "delete_object", lambda key: None)
+        with pytest.raises(ConflictError):
+            expire()
+    assert storage.head_object(key)
+    assert expire() == 1
+    assert not storage.head_object(key)
+
+
+def test_records_closed_without_operator(
+    rights: TestClient, settings: Settings, storage: S3Storage
+) -> None:
+    settings.api_write_token = None
+    rights.app.dependency_overrides[get_storage] = lambda: storage  # type: ignore[attr-defined]
+    assert (
+        rights.post(
+            P + "/records", json={"action": "find", "email": EMAIL, "reason": "request"}
+        ).status_code
+        == 403
+    )

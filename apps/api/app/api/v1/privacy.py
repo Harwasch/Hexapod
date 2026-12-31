@@ -1,6 +1,6 @@
 """Personal choices and the selected organization's retention and support settings."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -73,7 +73,62 @@ class Revoke(Model):
     id: UUID
 
 
-@router.get("/pending")
+class PendingDocument(Document):
+    path: str
+
+
+class PendingPrivacy(Model):
+    terms: list[PendingDocument]
+    deletion_at: datetime | None = None
+
+
+class ProviderChoice(Model):
+    name: str
+    enabled: bool
+
+
+class PrivacyPlace(Model):
+    id: UUID
+    name: str
+
+
+class PrivacyGrant(PrivacyPlace):
+    expires_at: datetime
+
+
+class SupportVisit(Model):
+    id: str
+    name: str
+    at: datetime
+
+
+class PrivacySupport(Model):
+    places: list[PrivacyPlace]
+    grants: list[PrivacyGrant]
+    visits: list[SupportVisit]
+
+
+class DeletionImpact(Model):
+    erase_at: datetime
+    items: list[str]
+
+
+class ExportStatus(Model):
+    state: Literal["Preparing", "Ready", "Failed"]
+    parts: list[UUID]
+    expires_at: datetime | None = None
+
+
+class PrivacyRead(Model):
+    recording: bool
+    retention: Literal[30, 90, 365] | None
+    provider: ProviderChoice | None = None
+    support: PrivacySupport | None = None
+    deletion: DeletionImpact | None = None
+    export: ExportStatus | None = None
+
+
+@router.get("/pending", response_model=PendingPrivacy, response_model_exclude_unset=True)
 def pending(db: DbSession, settings: SettingsDep, caller: SignedIn) -> dict[str, Any]:
     assert caller.person_id
     ticket = db.scalar(select(AccountErasure).where(AccountErasure.person_id == caller.person_id))
@@ -142,7 +197,7 @@ def support(db: Session, org: Account) -> dict[str, Any]:
     }
 
 
-@router.get("")
+@router.get("", response_model=PrivacyRead, response_model_exclude_unset=True)
 def privacy(db: DbSession, settings: SettingsDep, caller: SignedIn) -> dict[str, Any]:
     org = db.get_one(Account, caller.owner_id)
     person = caller.person_id

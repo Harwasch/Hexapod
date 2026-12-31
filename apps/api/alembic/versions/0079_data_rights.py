@@ -25,7 +25,9 @@ def upgrade() -> None:
                    ({who}_id,document) WHERE withdrawn_at IS NULL""")
     op.execute("""
         CREATE TABLE agent_permissions (
-          scene_id uuid PRIMARY KEY REFERENCES scenes ON DELETE CASCADE,
+          scene_id uuid NOT NULL REFERENCES scenes ON DELETE CASCADE,
+          purpose varchar(16) NOT NULL CHECK (purpose IN ('modeling','alerts')),
+          PRIMARY KEY (scene_id, purpose),
           consent_id uuid NOT NULL REFERENCES consents ON DELETE CASCADE
         )
     """)

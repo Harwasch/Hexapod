@@ -49,7 +49,8 @@ def test_export(rights: TestClient, db: Session, storage: S3Storage, settings: S
     db.flush()
     active = SceneScan(scene_id=old.id, sensor_id=sensors[2].id)
     hidden = SceneScan(scene_id=place.id, sensor_id=sensors[1].id, deleted_at=at)
-    db.add_all([active, hidden])
+    sensorless = SceneScan(scene_id=place.id, deleted_at=at)
+    db.add_all([active, hidden, sensorless])
     db.flush()
     db.add(
         SceneEvent(
@@ -116,7 +117,7 @@ def test_export(rights: TestClient, db: Session, storage: S3Storage, settings: S
         assert response.headers["content-disposition"].startswith("attachment")
         with ZipFile(io.BytesIO(response.content)) as z:
             manifest = json.loads(z.read("manifest.json"))
-            assert manifest["omitted"]["places"] == manifest["omitted"]["scans"] == 1
+            assert manifest["omitted"]["places"] == 1 and manifest["omitted"]["scans"] == 2
             assert manifest["omitted"]["restoreUntil"]
             for f in manifest["files"]:
                 data = z.read(f["path"])
@@ -135,6 +136,7 @@ def test_export(rights: TestClient, db: Session, storage: S3Storage, settings: S
     assert str(sensors[2].id) in str(
         json.loads(files[f"places/{old.id}/scans/{active.id}.json"])["sensors"]
     )
+    assert str(sensorless.id) not in str(files)
     assert b"hidden" not in b"".join(files.values())
     assert str(sensors[0].id).encode() not in b"".join(files.values())
     job = db.scalars(select(DataExport)).one()
@@ -266,3 +268,100 @@ def test_routes(rights: TestClient, settings: Settings, db: Session) -> None:
     assert expected == set(gate.PRIVACY_ROUTES) | {("POST", P + "/records")}
     assert set(gate.PRIVACY_ROUTES.values()) == {"viewer"}
     assert retention_schedule.start_privacy(settings, lambda: db) is None
+
+
+def test_export_scope(
+    rights: TestClient, db: Session, storage: S3Storage, settings: Settings
+) -> None:
+    from app.models import ScanRequest
+    from app.services import data_export
+
+    h = login(rights, "model")
+    org = home(rights, h)
+    person = db.scalars(select(Person).where(Person.email == "model@example.com")).one()
+    foreign = home(rights, login(rights, "foreign"))
+    other = db.scalars(select(Person).where(Person.email == "foreign@example.com")).one()
+    place = Scene(owner_id=org, name="Studio")
+    model = Scene(owner_id=org, name="Garden")
+    db.add_all([place, model])
+    db.flush()
+    key = f"places/{model.id}/previews/1"
+    storage.put_object(key, b"model", "model/gltf-binary")
+    db.add(
+        Revision(
+            scene_id=model.id, version=1, op="put", element_id="agent:wall", effective_at=utcnow()
+        )
+    )
+    db.add(ScenePreview(scene_id=model.id, version=1, content=b"", object_key=key))
+    db.add(Capture(owner_id=foreign, slug=uuid4().hex, name="Excluded", kind=CaptureKind.VIDEO))
+    for owner, actor in [(org, other.id), (foreign, person.id)]:
+        db.add(
+            ScanRequest(
+                owner_id=owner, requested_by=actor, email="model@example.com", name="Excluded"
+            )
+        )
+    db.commit()
+    assert rights.post(P, headers=h, json={"type": "export"}).is_success
+    assert rights.post(P, headers=h, json={"type": "export"}).is_success
+    assert data_export.work(db, settings, [storage])
+    job = db.scalars(select(DataExport)).one()
+    with ZipFile(
+        io.BytesIO(storage.get_object(data_export.prefix(job) + str(job.parts[0]) + ".zip"))
+    ) as z:
+        assert z.read(f"places/{model.id}/evidence/1.glb") == b"model"
+        assert b"Excluded" not in b"".join(z.read(n) for n in z.namelist())
+    original = job.parts
+    assert rights.post(P, headers=h, json={"type": "export"}).is_success
+    db.refresh(job)
+    assert job.parts == original
+    job.state = "Failed"
+    db.commit()
+    assert rights.get(P + "/export/" + str(original[0]), headers=h).status_code == 404
+    assert rights.post(P, headers=h, json={"type": "export"}).is_success
+    job.account_id = foreign
+    db.commit()
+    assert data_export.work(db, settings, [storage])
+    assert job.state == "Failed" and not storage.list_objects("exports/").objects
+
+
+def test_archive_paths() -> None:
+    import pytest
+
+    from app.services.data_export import Parts
+
+    with pytest.raises(ValueError):
+        Parts(0, {}, lambda *args: None)
+    with Parts(1024, {}, lambda *args: None) as writer:
+        for name in ["/etc/file", "a/../file", "a\\b", "a:b", "a\x00b", "a//b"]:
+            with pytest.raises(ValueError):
+                writer.write(name, [b"bad"])
+        for i in range(1025):
+            writer.write(str(i), [])
+        assert len(writer.parts) == 1
+
+
+def test_export_requester_binding(rights: TestClient, db: Session) -> None:
+    import pytest
+
+    from app.services import data_export
+    from app.services.errors import NotFoundError
+
+    h = login(rights, "new")
+    org = home(rights, h)
+    actor = db.scalars(select(Person).where(Person.email == "new@example.com")).one()
+    login(rights, "previous")
+    previous = db.scalars(select(Person).where(Person.email == "previous@example.com")).one()
+    part = uuid4()
+    # Changing the organization's principal must never transfer the previous person's download.
+    db.add(
+        DataExport(
+            account_id=org,
+            person_id=previous.id,
+            parts=[part],
+            state="Ready",
+            expires_at=utcnow() + timedelta(days=1),
+        )
+    )
+    db.commit()
+    with pytest.raises(NotFoundError):
+        data_export.download(db, actor.id, part)

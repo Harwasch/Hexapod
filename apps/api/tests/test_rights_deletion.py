@@ -316,3 +316,61 @@ def test_apple(db: Session, settings: Settings, monkeypatch: pytest.MonkeyPatch)
     settings.apple_client_secret = SecretStr(uuid4().hex)
     with pytest.raises(RuntimeError, match="incomplete"):
         eraser.revoke(uuid4().hex, "refresh_token")
+
+
+def test_incomplete_purge(
+    rights: TestClient,
+    settings: Settings,
+    db: Session,
+    storage: S3Storage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.models.scene import SceneScan
+    from app.services.errors import ConflictError
+
+    h = fresh(rights, "cleanup")
+    org = home(rights, h)
+    who = db.scalars(select(Person).where(Person.email == "cleanup@example.com")).one()
+    place = Scene(owner_id=org, name="Room")
+    db.add(place)
+    db.flush()
+    scan = SceneScan(scene_id=place.id)
+    db.add(scan)
+    db.commit()
+    assert rights.post(P, headers=h, json={"type": "delete"}).is_success
+    end = utcnow() + timedelta(days=8)
+    for enabled, stores in [(False, [storage]), (True, [])]:
+        settings.data_export = enabled
+        assert (
+            place_retention.purge(
+                db, end, write=True, stores=stores, settings=settings, eraser=Fake()
+            )["accounts"]
+            == 0
+        )
+        db.commit()
+        db.expire_all()
+        assert place.deleted_at and scan.deleted_at
+    for key in [f"places/{place.id}/left", f"people/{who.id}/left"]:
+        storage.put_object(key, b"remain", "image/jpeg")
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "delete_object", lambda k: None)
+            with pytest.raises(ConflictError):
+                place_retention.purge(
+                    db, end, write=True, stores=[storage], settings=settings, eraser=Fake()
+                )
+        db.rollback()
+        assert db.scalar(select(AccountErasure))
+        assert not db.scalar(select(DeletionReceipt))
+        storage.delete_object(key)
+
+    class Offline:
+        def erase(self, db: Session, subject: str) -> int:
+            raise RuntimeError("offline")
+
+    with pytest.raises(RuntimeError):
+        place_retention.purge(
+            db, end, write=True, stores=[storage], settings=settings, eraser=Offline()
+        )
+    db.rollback()
+    assert db.get(Account, org) and db.scalar(select(Person))
+    assert not db.scalar(select(DeletionReceipt))

@@ -730,6 +730,10 @@ _RECORDING = _compile(
         ("PUT", V1 + "/captures/bundles/{bundle_id}"),
         ("PUT", V1 + "/captures/bundles/{bundle_id}/segments/{segment_id}"),
         ("PUT", V1 + "/captures/{capture_id}/bundle-upload"),
+        ("POST", V1 + "/captures/{capture_id}/files"),
+        ("POST", V1 + "/captures/{capture_id}/files/{file_id}/parts"),
+        ("POST", V1 + "/captures/{capture_id}/files/{file_id}/complete"),
+        ("POST", V1 + "/captures/bundles/{bundle_id}/segments/{segment_id}/complete"),
     ]
 )
 ORGANIZATION_ROUTES = {

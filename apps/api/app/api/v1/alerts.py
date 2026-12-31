@@ -4,9 +4,10 @@ import logging
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.api.deps import DbSession, SettingsDep
+from app.api.gate import caller_of
 from app.api.scene_access import viewer
 from app.api.v1.scenes import append, operator, scene, sensor
 from app.models.base import utcnow
@@ -31,10 +32,19 @@ def find(db: DbSession, scene_id: UUID, alert_id: UUID) -> SceneAlert:
 
 
 @router.get("", dependencies=viewer)
-def read_alerts(scene_id: UUID, db: DbSession, settings: SettingsDep) -> s.Alerts:
+def read_alerts(request: Request, scene_id: UUID, db: DbSession, settings: SettingsDep) -> s.Alerts:
     place = scene(db, scene_id)
     return s.Alerts(
-        available=alerts.allowed(settings, place) and consents.permitted(db, settings, scene_id),
+        available=alerts.allowed(settings, place)
+        and (
+            not settings.rights
+            or bool(
+                consents.current(
+                    db, caller_of(request).person_id, consents.PROVIDER, settings.provider_version
+                )
+            )
+            or consents.permitted(db, settings, scene_id, purpose="alerts")
+        ),
         paused_until=alerts.paused_until(db, settings, place),
         alerts=[s.AlertRead.model_validate(row) for row in alerts.of(db, scene_id)],
     )
@@ -42,11 +52,13 @@ def read_alerts(scene_id: UUID, db: DbSession, settings: SettingsDep) -> s.Alert
 
 @router.post("", dependencies=viewer, status_code=201)
 def add_alert(
-    scene_id: UUID, value: s.AlertCreate, db: DbSession, settings: SettingsDep
+    request: Request, scene_id: UUID, value: s.AlertCreate, db: DbSession, settings: SettingsDep
 ) -> s.AlertRead:
     place = scene(db, scene_id, lock=True)
-    if not alerts.allowed(settings, place) or not consents.permitted(db, settings, scene_id):
+    if not alerts.allowed(settings, place):
         raise ForbiddenError("Alerts are off for this place")
+    if settings.rights:
+        consents.bind(db, settings, caller_of(request).person_id, scene_id, purpose="alerts")
     if len(alerts.of(db, scene_id)) >= alerts.MAX_ALERTS:
         raise ConflictError("Too many alerts")
     row = SceneAlert(scene_id=scene_id, **value.model_dump())
@@ -87,7 +99,7 @@ def check_alerts(
     worker, so an alert removed while the model was thinking leaves no mark."""
     place = scene(db, scene_id)
     sensor(db, scene_id, value.sensor_id)
-    if not consents.permitted(db, settings, scene_id):
+    if not consents.permitted(db, settings, scene_id, purpose="alerts"):
         return []
     if ask is None or not alerts.allowed(settings, place):
         raise ForbiddenError("Alerts are off for this place")

@@ -28,6 +28,7 @@ class AgentPermission(Base):
     scene_id: Mapped[UUID] = mapped_column(
         ForeignKey("scenes.id", ondelete="CASCADE"), primary_key=True
     )
+    purpose: Mapped[str] = mapped_column(String(16), primary_key=True)
     consent_id: Mapped[UUID] = mapped_column(ForeignKey("consents.id", ondelete="CASCADE"))
 
 

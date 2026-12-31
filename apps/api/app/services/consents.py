@@ -1,12 +1,13 @@
 """A decision is current only for the exact document and version shown."""
 
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models.account import Membership, Person
+from app.models.account import Account, Membership, Person
 from app.models.base import utcnow
 from app.models.privacy import AgentPermission, Consent
 from app.models.scene import Scene
@@ -15,6 +16,7 @@ from app.services.errors import ConflictError, ForbiddenError
 
 PROVIDER = "Anthropic"
 RECORDING = "Recording"
+Purpose = Literal["modeling", "alerts"]
 
 
 def current(db: Session, person: UUID | None, document: str, version: str) -> Consent | None:
@@ -68,7 +70,9 @@ def decide(
             for scene in db.scalars(
                 select(Scene)
                 .join(AgentPermission)
-                .where(AgentPermission.consent_id == previous.id)
+                .where(
+                    AgentPermission.consent_id == previous.id, AgentPermission.purpose == "modeling"
+                )
                 .with_for_update()
             ):
                 scene.agent_enabled = False
@@ -82,7 +86,9 @@ def decide(
         audit.record(db, org, "consent.given", row.id)
 
 
-def permitted(db: Session, settings: Settings, scene_id: UUID) -> bool:
+def permitted(
+    db: Session, settings: Settings, scene_id: UUID, *, purpose: Purpose = "modeling"
+) -> bool:
     if not settings.rights:
         return True
     actor = db.info.get("audit") or {}
@@ -96,6 +102,7 @@ def permitted(db: Session, settings: Settings, scene_id: UUID) -> bool:
             select(Consent.id)
             .join(AgentPermission)
             .join(Scene)
+            .join(Account, Account.id == Scene.owner_id)
             .join(Person, Person.id == Consent.person_id)
             .join(
                 Membership,
@@ -103,6 +110,10 @@ def permitted(db: Session, settings: Settings, scene_id: UUID) -> bool:
             )
             .where(
                 Scene.id == scene_id,
+                AgentPermission.purpose == purpose,
+                Account.deleted_at.is_(None),
+                Account.suspended_at.is_(None),
+                Scene.deleted_at.is_(None),
                 Consent.withdrawn_at.is_(None),
                 Consent.version == settings.provider_version,
                 Consent.document == PROVIDER,
@@ -113,11 +124,21 @@ def permitted(db: Session, settings: Settings, scene_id: UUID) -> bool:
     )
 
 
-def bind(db: Session, settings: Settings, person: UUID | None, scene_id: UUID) -> None:
+def bind(
+    db: Session,
+    settings: Settings,
+    person: UUID | None,
+    scene_id: UUID,
+    *,
+    purpose: Purpose = "modeling",
+) -> None:
     consent = current(db, person, PROVIDER, settings.provider_version)
     if not consent:
         raise ForbiddenError("Provider consent required.")
-    db.merge(AgentPermission(scene_id=scene_id, consent_id=consent.id))
+    db.merge(AgentPermission(scene_id=scene_id, purpose=purpose, consent_id=consent.id))
+    db.flush()
+    if not permitted(db, settings, scene_id, purpose=purpose):
+        raise ForbiddenError("Provider unavailable.")
 
 
 def record_guest(db: Session, settings: Settings, scene: UUID, surface: str) -> None:
