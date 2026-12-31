@@ -89,6 +89,7 @@ class Caller:
     suspended: bool = False
     shared_place: uuid.UUID | None = None
     auth_time: int | None = None
+    subject: str = field(default="", repr=False)
 
     @property
     def founder(self) -> bool:
@@ -602,6 +603,27 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
             selected = request.headers.getlist("x-organization")
             if len(selected) > 1:
                 raise NotFoundError("organization", "")
+            if settings.rights:
+                from app.models.account import Person
+                from app.models.privacy import AccountErasure, ExpiredPrincipal
+
+                principal = identity.principal_id(str(claims["iss"]), str(claims["sub"]))
+                if db.get(ExpiredPrincipal, principal):
+                    raise UnauthorizedError("Sign in again.")
+                pending = db.scalar(
+                    select(AccountErasure).join(Person).where(Person.principal_id == principal)
+                )
+                if pending:
+                    if (request.method, request.url.path) not in {
+                        ("GET", V1 + "/privacy/pending"),
+                        ("POST", V1 + "/privacy/cancel"),
+                    }:
+                        raise UnauthorizedError("Deletion pending.")
+                    if selected and _uuid(selected[0]) != pending.account_id:
+                        raise NotFoundError("organization", "")
+                    return Caller(
+                        "customer", pending.account_id, person_id=pending.person_id, role="owner"
+                    )
             person, org, role, email = organizations.resolve(
                 db,
                 settings,
@@ -621,6 +643,7 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
                     or org.id == FOUNDER_ACCOUNT_ID
                 ),
                 person_id=person.id,
+                subject=str(claims["sub"]),
                 email=email,
                 role=role,
                 suspended=org.suspended_at is not None,
@@ -686,6 +709,7 @@ def service_of(settings: Settings, supplied: str) -> str | None:
 LINK_PREFIX = "tv_view_"
 RANK = {"owner": 4, "admin": 3, "editor": 2, "viewer": 1}
 PRIVACY_ROUTES = {
+    ("POST", V1 + "/privacy/cancel"): "viewer",
     ("GET", V1 + "/privacy"): "viewer",
     ("POST", V1 + "/privacy"): "viewer",
     ("GET", V1 + "/privacy/pending"): "viewer",
@@ -909,6 +933,7 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
                 and operation
                 not in {
                     ("GET", V1 + "/privacy/pending"),
+                    ("POST", V1 + "/privacy/cancel"),
                     ("POST", V1 + "/privacy/agree"),
                     ("GET", V1 + "/me"),
                     ("POST", V1 + "/me/age"),

@@ -13,11 +13,13 @@ from sqlalchemy.orm import Session
 from app.api.deps import DbSession, SettingsDep, Storage
 from app.api.gate import lock_member
 from app.api.v1.account import SignedIn, own_place
+from app.api.v1.organizations import require_fresh_sign_in
 from app.models.account import AccessLog, Account, Person, SupportGrant
 from app.models.base import utcnow
+from app.models.privacy import AccountErasure
 from app.models.scene import Scene
 from app.schemas.organizations import Email, Model
-from app.services import audit, consents
+from app.services import account_deletion, audit, consents, place_retention
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError
 
 router = APIRouter(prefix="/privacy", tags=["privacy"])
@@ -51,6 +53,17 @@ class Support(Model):
     hours: Literal[24, 72]
 
 
+class DeleteAccount(Model):
+    type: Literal["delete"]
+
+
+@router.post("/cancel", status_code=204)
+def cancel(db: DbSession, caller: SignedIn) -> None:
+    assert caller.person_id
+    account_deletion.cancel(db, caller.person_id)
+    db.commit()
+
+
 class Revoke(Model):
     type: Literal["revoke"]
     id: UUID
@@ -59,6 +72,9 @@ class Revoke(Model):
 @router.get("/pending")
 def pending(db: DbSession, settings: SettingsDep, caller: SignedIn) -> dict[str, Any]:
     assert caller.person_id
+    ticket = db.scalar(select(AccountErasure).where(AccountErasure.person_id == caller.person_id))
+    if ticket:
+        return {"terms": [], "deletionAt": ticket.requested_at + place_retention.RETENTION}
     return {"terms": consents.pending(db, settings, caller.person_id)}
 
 
@@ -132,6 +148,12 @@ def privacy(db: DbSession, settings: SettingsDep, caller: SignedIn) -> dict[str,
         ),
         "retention": org.settings.get("rawDays"),
     }
+    if (
+        person
+        and not caller.suspended
+        and (impact := account_deletion.impact(db, db.get_one(Person, person)))
+    ):
+        result["deletion"] = impact
     if settings.provider_version:
         result["provider"] = {
             "name": consents.PROVIDER,
@@ -146,12 +168,19 @@ def privacy(db: DbSession, settings: SettingsDep, caller: SignedIn) -> dict[str,
 
 @router.post("", status_code=204)
 def change(
-    value: Annotated[Choice | Retention | Support | Revoke, Body(discriminator="type")],
+    value: Annotated[
+        Choice | Retention | Support | Revoke | DeleteAccount, Body(discriminator="type")
+    ],
     db: DbSession,
     settings: SettingsDep,
     caller: SignedIn,
 ) -> None:
     assert caller.person_id
+    if isinstance(value, DeleteAccount):
+        require_fresh_sign_in(caller)
+        account_deletion.schedule(db, caller.person_id, caller.subject, caller.email)
+        db.commit()
+        return
     org = lock_member(db, caller)
     person = locked_person(db, caller.person_id)
     if isinstance(value, Choice):

@@ -29,10 +29,21 @@ from botocore.exceptions import ClientError
 from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from app.config import Settings
-from app.models import Artifact, BundleSegment, Capture, CaptureFile, Job, JobStep, Report
+from app.config import Settings, get_settings
+from app.models import (
+    Artifact,
+    Asset,
+    BundleSegment,
+    Capture,
+    CaptureFile,
+    Job,
+    JobStep,
+    Report,
+    Site,
+)
 from app.models.account import (
     GUEST_ACCOUNT_ID,
+    AccessLog,
     Account,
     DeletionReceipt,
     InviteDelivery,
@@ -47,10 +58,11 @@ from app.models.agent_run import AgentRun
 from app.models.base import utcnow
 from app.models.draw import DrawView
 from app.models.enums import CaptureKind, CaptureStatus, RunStatus, UploadStatus
+from app.models.privacy import AccountErasure, ExpiredPrincipal, Notice
 from app.models.scan_request import ScanRequest
 from app.models.scene import Scene, SceneEvent, ScenePreview, SceneScan
 from app.models.scene_library import LibraryEntry
-from app.services import audit, browser_scan, draw, jobs, live_build
+from app.services import audit, browser_scan, draw, jobs, live_build, sign_in_erasure
 from app.services.bundle_segments import bundle_of
 from app.services.db_backup import KEEP_DAILY, KEEP_WEEKLY
 from app.services.errors import ConflictError
@@ -439,6 +451,8 @@ def purge_requests(
     person: Person | None,
     addresses: set[str],
     stores: Sequence[ObjectStorage],
+    *,
+    receipts: bool = False,
 ) -> dict[str, int] | None:
     """Keep the rows for a retry until the private upload is gone, including its parts."""
     owned = ScanRequest.owner_id == account.id
@@ -458,7 +472,9 @@ def purge_requests(
             .execution_options(populate_existing=True)
         )
     )
-    return erase_requests(db, rows, stores, account.id)
+    return erase_requests(
+        db, rows, stores[:1] if receipts else stores, account.id, receipts=receipts
+    )
 
 
 def erase_requests(
@@ -603,8 +619,76 @@ def expire_raw(
     return result
 
 
+def lock_erasures(db: Session) -> None:
+    # Cancel takes the same lock, before locking the home or any place.
+    db.scalars(
+        select(AccountErasure.account_id).order_by(AccountErasure.account_id).with_for_update()
+    ).all()
+
+
+def erase_home(
+    db: Session,
+    account: Account,
+    person: Person,
+    ticket: AccountErasure,
+    stores: Sequence[ObjectStorage],
+    now: datetime,
+    eraser: sign_in_erasure.Eraser,
+) -> dict[str, int] | None:
+    """What remains after place purge, including uploads with no associated visit."""
+    captures = list(db.scalars(select(Capture).where(Capture.owner_id == account.id)))
+    if not quiet(db, captures, now):
+        return None
+    sites = list(db.scalars(select(Site.id).where(Site.owner_id == account.id).with_for_update()))
+    keys, prefixes = object_keys(db, captures)
+    prefixes.update(f"sites/{site}/" for site in sites)
+    for asset in db.scalars(select(Asset.id).where(Asset.site_id.in_(sites))):
+        prefixes.add(f"staging/assets/{asset}/")
+    prefixes.add(f"exports/{person.id}/")
+    if person.photo_key:
+        if not person.photo_key.startswith(f"people/{person.id}/"):
+            raise ConflictError("Unexpected profile location.")
+        keys.add(person.photo_key)
+    prefixes.add(f"people/{person.id}/")
+    counts = Counter(
+        places=0, uploads=len(captures), sites=len(sites), objects=0, objectsRemaining=0
+    )
+    for row in db.scalars(
+        select(DeletionReceipt).where(
+            DeletionReceipt.owner_id == account.id,
+            DeletionReceipt.subject.in_(("place", "scan")),
+            DeletionReceipt.purged_at >= ticket.requested_at,
+        )
+    ):
+        counts["places"] += int(row.subject == "place")
+        for key in ("uploads", "objects", "objectsRemaining"):
+            counts[key] += row.counts.get(key, 0)
+    for store in stores:
+        gone, left = _sweep(store, keys, prefixes)
+        counts["objects"] += gone
+        counts["objectsRemaining"] += left
+    if counts["objectsRemaining"]:
+        raise ConflictError("Storage cleanup incomplete.")
+    _drop_uploads(db, captures, (), stores)
+    for capture in captures:
+        db.delete(capture)
+    db.flush()
+    db.execute(delete(Site).where(Site.owner_id == account.id))
+    db.execute(delete(AccessLog).where(AccessLog.owner_id == account.id))
+    counts["signInRows"] = eraser.erase(db, ticket.subject)
+    db.add(ExpiredPrincipal(principal_id=person.principal_id, until_at=now + timedelta(minutes=16)))
+    if ticket.email:
+        db.add(Notice(email=ticket.email, event="done"))
+    return dict(counts)
+
+
 def finish_accounts(
-    db: Session, now: datetime | None = None, *, stores: Sequence[ObjectStorage] = ()
+    db: Session,
+    now: datetime | None = None,
+    *,
+    stores: Sequence[ObjectStorage] = (),
+    settings: Settings | None = None,
+    eraser: sign_in_erasure.Eraser | None = None,
 ) -> int:
     """Accounts deleted by their owner whose places are all purged: forget who they were
     and write the account's receipt. The row stays as a tombstone for the receipts."""
@@ -612,6 +696,10 @@ def finish_accounts(
     done = 0
     from app.services import place_keys, place_retention
 
+    settings = settings or get_settings()
+    lock_erasures(db)
+    if settings.rights:
+        db.execute(delete(ExpiredPrincipal).where(ExpiredPrincipal.until_at <= now))
     pending = (
         select(Account)
         .where(
@@ -625,7 +713,16 @@ def finish_accounts(
         )
         .with_for_update()
     )
-    for account in db.scalars(pending):
+    for account in db.scalars(
+        pending.order_by(Account.kind.desc(), Account.id).execution_options(populate_existing=True)
+    ):
+        ticket = db.get(AccountErasure, account.id)
+        if ticket and (
+            not settings.rights
+            or not stores
+            or now < ticket.requested_at + place_retention.RETENTION
+        ):
+            continue
         if db.scalar(select(Scene.id).where(Scene.owner_id == account.id).limit(1)):
             continue
         person = None
@@ -639,9 +736,33 @@ def finish_accounts(
                 for email in (account.email, person.email if person else None)
                 if email
             }
-        counts = purge_requests(db, account, person, addresses, stores)
+        if ticket:
+            if (
+                not person
+                or ticket.person_id != person.id
+                or person.deleted_at != ticket.requested_at
+                or account.deleted_at != ticket.requested_at
+            ):
+                raise ConflictError("Deletion state changed.")
+            addresses = {ticket.email} if ticket.email else set()
+        counts = purge_requests(db, account, person, addresses, stores, receipts=bool(ticket))
         if counts is None:
             continue
+        if ticket and person:
+            extra = erase_home(
+                db,
+                account,
+                person,
+                ticket,
+                stores,
+                now,
+                eraser or sign_in_erasure.configured(settings),
+            )
+            if extra is None:
+                continue
+            counts["reports"] = erase_reports(db, addresses)
+            for kind, total in extra.items():
+                counts[kind] = counts.get(kind, 0) + total
         if account.kind == "team":
             db.execute(delete(Membership).where(Membership.account_id == account.id))
             db.execute(
@@ -677,6 +798,8 @@ def finish_accounts(
                     audit.record(db, tenant, "membership.removed", person.id)
                 db.delete(person)
             audit.record(db, account.id, "account.purged", account.id)
+        if ticket:
+            db.delete(account)
         account.settings = {}
         account.name = "Deleted"
         account.suspension_reason = None

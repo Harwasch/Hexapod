@@ -1,0 +1,258 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Barrier
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.config import Settings
+from app.models import Capture, CaptureKind, Report, ScanRequest, Site
+from app.models.account import Account, DeletionReceipt, Membership, Person
+from app.models.base import utcnow
+from app.models.privacy import AccountErasure, Notice
+from app.models.scene import Scene
+from app.services import full_delete, place_retention
+from app.storage import S3Storage
+from tests.test_organizations import login, profile, team
+from tests.test_privacy import P, V, fresh, home
+from tests.test_privacy import rights as rights
+from tests.test_privacy import settings as settings
+from tests.test_rights_records import EMAIL, submission
+
+
+def test_freshness(rights: TestClient) -> None:
+    api = rights
+    for h in (login(api, "missing"), fresh(api, "old", 301), fresh(api, "future", -90)):
+        assert api.post(P, headers=h, json={"type": "delete"}).status_code == 403
+        assert api.delete(V + "/me", headers=h).status_code == 403
+
+
+def test_delete_permission(rights: TestClient, db: Session, settings: Settings) -> None:
+    api = rights
+    owner = fresh(api)
+    org = home(api, owner)
+    place = Scene(owner_id=org, name="Room")
+    gone = Scene(owner_id=org, name="Gone", deleted_at=utcnow() - timedelta(days=1))
+    db.add_all([place, gone])
+    db.commit()
+    info = api.get(P, headers=owner).json()["deletion"]
+    assert info["items"] and info["eraseAt"]
+    t = team(api, owner)
+    assert "deletion" not in api.get(P, headers=t).json()
+    assert api.post(P, headers=owner, json={"type": "delete"}).status_code == 409
+    assert api.delete(V + "/organization", headers=t).is_success
+    assert api.post(P, headers=owner, json={"type": "delete"}).status_code == 204
+    assert full_delete.finish_accounts(db, utcnow() + timedelta(days=6)) == 0
+    db.rollback()
+    assert db.get_one(Scene, place.id).deleted_at
+    settings.legal_live = True
+    pending = api.get(P + "/pending", headers=owner)
+    assert pending.json()["deletionAt"] and pending.json()["terms"] == []
+    for path in ("/me", "/scenes", "/organizations", "/privacy"):
+        assert api.get(V + path, headers=owner).status_code == 401
+    assert api.post(V + "/organization/cancel-deletion", headers=t).status_code == 401
+    assert api.post(P + "/cancel", headers=owner, json={}).status_code == 204
+    db.expire_all()
+    assert not place.deleted_at and gone.deleted_at
+    assert list(
+        db.scalars(
+            select(Notice.event).where(Notice.email == "one@example.com").order_by(Notice.id)
+        )
+    ) == ["requested", "cancelled"]
+    assert api.get(V + "/me", headers=owner).is_success
+    assert not api.post(P + "/cancel", headers=owner, json={}).is_success
+
+
+def test_empty_delete_cancel_race(
+    rights: TestClient,
+    db: Session,
+    sessions: sessionmaker[Session],
+    storage: S3Storage,
+    settings: Settings,
+) -> None:
+    h = fresh(rights, "empty")
+    org = home(rights, h)
+    assert rights.delete(V + "/me", headers=h).status_code == 202
+    assert full_delete.finish_accounts(db, stores=[storage]) == 0
+    db.commit()
+    person = db.get_one(AccountErasure, org).person_id
+    db.commit()
+    barrier = Barrier(2)
+
+    def erase() -> int:
+        with sessions() as tx:
+            barrier.wait(timeout=30)
+            result = full_delete.finish_accounts(
+                tx, utcnow() + timedelta(days=8), stores=[storage], settings=settings, eraser=Fake()
+            )
+            tx.commit()
+            return result
+
+    def cancel() -> bool:
+        barrier.wait(timeout=30)
+        return rights.post(P + "/cancel", headers=h, json={}).is_success
+
+    with ThreadPoolExecutor(2) as pool:
+        purge, restore = pool.submit(erase), pool.submit(cancel)
+        assert purge.result() + restore.result() == 1
+    db.expire_all()
+    assert bool(db.get(Person, person)) == restore.result()
+
+
+class Fake:
+    def erase(self, db: Session, subject: str) -> int:
+        assert subject
+        return 4
+
+
+def test_erase(rights: TestClient, settings: Settings, db: Session, storage: S3Storage) -> None:
+    h = fresh(rights, "visitor")
+    other = fresh(rights, "other")
+    org = home(rights, h)
+    away = home(rights, other)
+    person = UUID(profile(rights, h)["id"])
+    other_id = UUID(profile(rights, other)["id"])
+    team_org = Account(kind="team", name="Keep")
+    db.add(team_org)
+    db.flush()
+    db.add_all(
+        [Membership(account_id=team_org.id, person_id=p, role="owner") for p in [person, other_id]]
+    )
+    team_scene = Scene(owner_id=team_org.id, name="Keep")
+    place = Scene(name="Erase", owner_id=org)
+    upload = Capture(owner_id=org, slug=uuid4().hex, name="Recording", kind=CaptureKind.VIDEO)
+    site = Site(
+        owner_id=org,
+        slug=uuid4().hex,
+        name="Site",
+        boundary="SRID=4326;MULTIPOLYGON(((0 0,0 1,1 1,1 0,0 0)))",
+        centroid="SRID=4326;POINT(0.5 0.5)",
+    )
+    report = Report(email=EMAIL.upper(), reason="Erase")
+    request = submission(db, storage)
+    keep = ScanRequest(owner_id=away, requested_by=other_id, email=EMAIL, name="Keep")
+    db.add_all([keep, place, team_scene, site, upload, report])
+    db.commit()
+    for key in [
+        f"captures/{upload.id}/raw",
+        f"places/{place.id}/photo",
+        f"scenes/{place.id}/mesh",
+        f"sites/{site.id}/file",
+    ]:
+        storage.put_object(key, b"erase", "image/jpeg")
+    assert rights.post(P, headers=h, json={"type": "delete"}).status_code == 204
+    deadline = db.get_one(AccountErasure, org).requested_at + timedelta(days=7)
+    assert (
+        full_delete.finish_accounts(
+            db, deadline - timedelta(seconds=1), stores=[storage], settings=settings, eraser=Fake()
+        )
+        == 0
+    )
+    db.rollback()
+    ids = [org, person, upload.id, site.id, place.id, request.id, report.id]
+    counts = place_retention.purge(
+        db,
+        deadline + timedelta(seconds=1),
+        write=True,
+        stores=[storage],
+        settings=settings,
+        eraser=Fake(),
+    )
+    db.commit()
+    assert counts["accounts"] == 1
+    db.expire_all()
+    assert db.get(Scene, team_scene.id) and db.get(ScanRequest, keep.id)
+    assert not db.get(Person, person) and not db.get(Account, org)
+    assert not db.scalar(select(Report))
+    assert not storage.list_objects("").objects
+    receipt = db.scalars(
+        select(DeletionReceipt).where(
+            DeletionReceipt.subject == "account", DeletionReceipt.owner_id == org
+        )
+    ).one()
+    assert {
+        k: receipt.counts[k]
+        for k in ("signInRows", "places", "sites", "uploads", "objectsRemaining")
+    } == dict(signInRows=4, places=1, sites=1, uploads=1, objectsRemaining=0)
+    assert db.scalar(select(Notice).where(Notice.email == EMAIL, Notice.event == "done"))
+    assert rights.get(V + "/me", headers=h).status_code == 401
+    from tests.test_data_inventory import assert_erased
+
+    assert_erased(db, [storage], ids)
+
+
+def test_neon_adapter(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.sign_in_erasure import Neon
+
+    db.execute(text("CREATE SCHEMA neon_auth"))
+    db.execute(text('CREATE TABLE neon_auth."user" (id text PRIMARY KEY)'))
+    db.execute(text('CREATE TABLE neon_auth.session ("userId" text)'))
+    db.execute(
+        text(
+            'CREATE TABLE neon_auth.account ("userId" text, "providerId" text, "refreshToken" text, "accessToken" text)'
+        )
+    )
+    for who in ["one", "other"]:
+        for table in ['"user"', "session"]:
+            db.execute(text(f"INSERT INTO neon_auth.{table} VALUES (:id)"), {"id": who})
+        db.execute(
+            text(
+                "INSERT INTO neon_auth.account VALUES (:id,'apple',:sample,NULL),(:id,'google',NULL,NULL)"
+            ),
+            {"id": who, "sample": uuid4().hex},
+        )
+    calls = []
+    with pytest.raises(RuntimeError):
+        Neon(lambda value, hint: (_ for _ in ()).throw(RuntimeError())).erase(db, "one")
+    assert Neon(lambda value, hint: calls.append(hint)).erase(db, "one") == 4
+    assert calls == ["refresh_token"]
+    for table in ['"user"', "session", "account"]:
+        assert set(db.scalars(text(f"SELECT * FROM neon_auth.{table}"))) == {"other"}
+    db.rollback()
+
+
+def test_notices(db: Session, settings: Settings) -> None:
+    from sqlalchemy import delete
+
+    from app.services import account_deletion
+
+    db.execute(delete(Notice))
+    db.add_all(Notice(event=name, email=EMAIL) for name in ("requested", "cancelled", "done"))
+    db.commit()
+    calls: list[str] = []
+
+    def fail(address: str, notice: str) -> None:
+        raise RuntimeError("offline")
+
+    with pytest.raises(RuntimeError):
+        account_deletion.deliver(db, settings, fail)
+    db.rollback()
+    assert len(list(db.scalars(select(Notice)))) == 3
+    for expected in ("requested", "cancelled", "done"):
+        assert account_deletion.deliver(db, settings, lambda address, notice: calls.append(notice))
+        assert expected in calls[-1]
+    assert not db.scalar(select(Notice))
+
+
+def test_expired_or_unverified(
+    rights: TestClient, db: Session, storage: S3Storage, settings: Settings
+) -> None:
+    h = fresh(rights, "visitor", verified=False)
+    org = home(rights, h)
+    db.add(Report(email=EMAIL, reason="Keep"))
+    row = submission(db, storage)
+    db.commit()
+    assert rights.post(P, headers=h, json={"type": "delete"}).status_code == 204
+    ticket = db.get_one(AccountErasure, org)
+    account = db.get_one(Account, org)
+    person = db.get_one(Person, ticket.person_id)
+    ticket.requested_at = account.deleted_at = person.deleted_at = utcnow() - timedelta(days=8)
+    db.commit()
+    assert rights.post(P + "/cancel", headers=h, json={}).status_code == 410
+    assert full_delete.finish_accounts(db, stores=[storage], settings=settings, eraser=Fake()) == 1
+    db.commit()
+    assert db.get(ScanRequest, row.id) and db.scalar(select(Report))
+    assert not db.scalar(select(Notice).where(Notice.email == EMAIL))

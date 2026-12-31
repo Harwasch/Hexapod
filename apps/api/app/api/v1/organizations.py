@@ -256,12 +256,17 @@ def change(
             select(Membership.person_id).where(
                 Membership.account_id == org.id,
                 Membership.person_id != person_id,
+                Membership.person_id.in_(select(Person.id).where(Person.deleted_at.is_(None)))
+                if settings.rights
+                else True,
                 Membership.role == "owner",
             )
         )
     ):
         raise ConflictError("Keep at least one Owner.")
     person = db.get_one(Person, person_id, with_for_update=True)
+    if settings.rights and person.deleted_at:
+        raise ConflictError("Account unavailable.")
     if role == "owner" and row.role != "owner" and org.kind == "team":
         usage.admit_owner(db, settings, person_id)
     if not role or RANK[role] < RANK[row.role]:

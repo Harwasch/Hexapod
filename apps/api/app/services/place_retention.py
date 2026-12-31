@@ -13,11 +13,14 @@ from uuid import UUID
 from sqlalchemy import and_, delete, func, or_, select, tuple_, update
 from sqlalchemy.orm import Session
 
+from app.config import Settings, get_settings
 from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import utcnow
+from app.models.privacy import AccountErasure
 from app.models.scene import Element, Revision, Scene, SceneEvent, SceneScan, Sensor
 from app.services import agent_runs, audit, blob_store, full_delete
 from app.services.errors import ConflictError, GoneError
+from app.services.sign_in_erasure import Eraser
 from app.storage import ObjectStorage
 
 RETENTION = timedelta(days=7)
@@ -128,6 +131,8 @@ def purge(
     write: bool = False,
     stores: Sequence[ObjectStorage] = (),
     keep_owner: UUID | None = None,
+    settings: Settings | None = None,
+    eraser: Eraser | None = None,
 ) -> dict[str, int]:
     """Remove places and visits deleted more than RETENTION ago.
 
@@ -145,6 +150,9 @@ def purge(
     next pass (counted as `waiting`). `keep_owner` leaves one account's deleted places
     and visits alone, however old.
     """
+    settings = settings or get_settings()
+    if write:
+        full_delete.lock_erasures(db)
     cutoff = (now or utcnow()) - RETENTION
     # A cascade must never shorten a child's own recovery window, even
     # if a legacy writer added a visit after the place was marked.
@@ -153,6 +161,8 @@ def purge(
         or_(SceneScan.deleted_at.is_(None), SceneScan.deleted_at >= cutoff),
     )
     heads = select(Scene).where(Scene.deleted_at < cutoff, ~protected.exists())
+    if not settings.rights or not stores:
+        heads = heads.where(Scene.owner_id.not_in(select(AccountErasure.account_id)))
     if keep_owner is not None:
         heads = heads.where(Scene.owner_id != keep_owner)
     places = list(db.scalars(heads.with_for_update() if write else heads))
@@ -160,6 +170,12 @@ def purge(
         SceneScan.deleted_at < cutoff,
         SceneScan.scene_id.not_in([p.id for p in places]),
     )
+    if not settings.rights or not stores:
+        visits = visits.where(
+            SceneScan.scene_id.not_in(
+                select(Scene.id).where(Scene.owner_id.in_(select(AccountErasure.account_id)))
+            )
+        )
     if keep_owner is not None:
         kept = select(Scene.id).where(Scene.owner_id == keep_owner)
         visits = visits.where(SceneScan.scene_id.not_in(kept))
@@ -232,10 +248,14 @@ def purge(
             for name in ("objects", "objectsRemaining"):
                 swept = sum(r.counts.get(name, 0) for r in receipts)
                 counts[name] = counts.get(name, 0) + swept
+        if settings.rights and counts.get("objectsRemaining"):
+            raise ConflictError("Storage cleanup incomplete.")
         for place in places:
             db.delete(place)
         db.flush()
-        counts["accounts"] = full_delete.finish_accounts(db, now, stores=stores)
+        counts["accounts"] = full_delete.finish_accounts(
+            db, now, stores=stores, settings=settings, eraser=eraser
+        )
     return counts
 
 

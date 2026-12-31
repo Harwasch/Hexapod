@@ -38,6 +38,9 @@ def settings() -> Settings:
 def rights(
     settings: Settings, engine: Engine, db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[TestClient]:
+    from app.models.privacy import Notice
+
+    db.execute(delete(Notice))
     db.execute(delete(Person))
     db.commit()
     app = create_app(settings)

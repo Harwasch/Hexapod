@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-from pydantic import Field, ValidationInfo, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -214,6 +214,8 @@ class Settings(BaseSettings):
     data_export: bool = False
     recording_version: str = Field(default="", max_length=64)
     provider_version: str = Field(default="", max_length=64)
+    apple_client_id: str | None = None
+    apple_client_secret: SecretStr | None = Field(default=None, repr=False)
     terms_version: str = Field(default="", max_length=64)
     privacy_version: str = Field(default="", max_length=64)
     request_retention_days: int | None = Field(default=None, ge=1, le=3650)

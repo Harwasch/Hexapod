@@ -20,19 +20,24 @@ class SMTP:
         self.host, self.port, self.origin, self.site = host, port, origin, site
 
     def send(self, email: str, secret: str) -> None:
+        from app.services.errors import ConflictError
+
+        if not self.site.startswith("https://"):
+            raise ConflictError("Invite delivery unavailable.")
+        self.message(email, "Teloverse invitation", f"{self.site.rstrip('/')}/#invite={secret}")
+
+    def message(self, email: str, subject: str, body: str) -> None:
         import smtplib
         import ssl
         from email.message import EmailMessage
 
         from app.services.errors import ConflictError
 
-        if not self.site.startswith("https://"):
-            raise ConflictError("Invite delivery unavailable.")
         msg = EmailMessage()
         msg["From"] = self.origin
         msg["To"] = email
-        msg["Subject"] = "Teloverse invitation"
-        msg.set_content(f"{self.site.rstrip('/')}/#invite={secret}")
+        msg["Subject"] = subject
+        msg.set_content(body)
         try:
             with smtplib.SMTP_SSL(
                 self.host, self.port, context=ssl.create_default_context(), timeout=10

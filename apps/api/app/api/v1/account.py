@@ -216,11 +216,19 @@ def confirm_age(
 
 
 @router.delete("/me", status_code=202)
-def delete_me(db: DbSession, caller: SignedIn) -> dict[str, str]:
+def delete_me(db: DbSession, caller: SignedIn, settings: SettingsDep) -> dict[str, str]:
     """Delete the account: every place goes at once, files and rows are purged after the
     restore window, and a receipt records it (services/account_deletion.py)."""
     if caller.kind != "customer" or caller.owner_id == FOUNDER_ACCOUNT_ID:
         raise ForbiddenError("The founder account can't be deleted from here.")
+    if settings.rights:
+        from app.api.v1.organizations import require_fresh_sign_in
+
+        require_fresh_sign_in(caller)
+        assert caller.person_id
+        when = account_deletion.schedule(db, caller.person_id, caller.subject, caller.email)
+        db.commit()
+        return {"purgeAfter": when.isoformat()}
     if caller.person_id:
         org = lock_member(db, caller)
         person = db.get_one(Person, caller.person_id, with_for_update=True)
