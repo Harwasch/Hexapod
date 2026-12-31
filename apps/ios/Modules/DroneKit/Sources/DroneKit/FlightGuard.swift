@@ -68,6 +68,7 @@ public struct FlightGuardCore: Sendable {
   private var airborne = false
   private var unsafeSince: Double?
   private var holdingTurn = false
+  private var turnBudget: TurnBudget?
   private var exhaustion = Double.infinity
   private var seeking: Reason?
   private var landing: Reason?
@@ -148,6 +149,7 @@ public struct FlightGuardCore: Sendable {
     let priorMotion = lastMotion, priorPose = lastPose
     let motion = fresh(t.receivedAt)
       && (lastMotion == nil || t.newer(than: lastMotion!) || t == lastMotion)
+    turnBudget?.observe(time, yaw: motion ? t.attitude?.y : nil)
     if motion {
       lastMotion = t
       if t.flight == .flying || t.flight == .landing || (start == nil && t.motorsOn == true) {
@@ -381,7 +383,7 @@ public struct FlightGuardCore: Sendable {
     // Keep a restricted turn slow even if the next frame opens up more room.
     holdingTurn = flying && profile.simulated && !coarse && seeking == nil
       && wish.phase == .turn && wish.turn != 0
-      && (holdingTurn || free == 0)
+      && (holdingTurn || turnBudget != nil || free == 0)
     var blocked = !agrees || !mapCeiling.isFinite || cap <= 0 || (free <= 0 && !holdingTurn)
     if coarse && (velocity.y < 0 || turning) { blocked = true }
     if launching, let pads = mission?.launches, !pads.isEmpty,
@@ -471,6 +473,16 @@ public struct FlightGuardCore: Sendable {
     guard flying else { return Decision(reason: .takingOff) }
     launch = home
 
+    if let budget = turnBudget, !coarse {
+      // A different wish, a younger fix or a smaller bound is not new air.
+      // Require a commanded move and disjoint fixes, or positive evidence
+      // for the original failed probe after the restricted turn has ended.
+      let moved = budget.translated && (position - budget.origin).length
+        > budget.bound + pose.positionBound(age: age)
+      if moved || (!holdingTurn && free > 0 && budget.gainedAir(in: space)) {
+        turnBudget = nil
+      }
+    }
     if holdingTurn {
       // Each nonzero measured velocity already proved a complete stop starting
       // here. At rest, prove the current yaw-invariant box itself. FreeSpace
@@ -491,6 +503,15 @@ public struct FlightGuardCore: Sendable {
       let rate = min(0.04, max(-0.04, wish.turn))
       var sticks = Sticks.neutral
       sticks.turn = min(1, max(-1, rate / full.turn)) * pose.confidence
+      if turnBudget == nil {
+        let extra = max(0, proofRadius(limit) + 0.08 - margin)
+        let probeBox = envelope + SIMD3(repeating: extra)
+        turnBudget = TurnBudget(origin: position, bound: pose.positionBound(age: age),
+          probe: probeBox, time: time, yaw: yaw, space: space)
+      }
+      guard turnBudget?.spend(abs(sticks.turn) * full.turn) == true else {
+        return Decision(reason: .blocked)
+      }
       return Decision(reason: .explorer, sticks: sticks)
     }
 
@@ -498,10 +519,12 @@ public struct FlightGuardCore: Sendable {
     // when a single body axis saturates.
     let allowed = pose.motionLimit(age: age, clearance: proofRadius(free), travel: free,
       braking: brake, cap: cap, wind: profile.wind)
+    if speed > 0 && allowed > 0 { turnBudget?.translated = true }
     let bodyMotion = body.rotation.boundedVelocity(direction, speed: min(speed, allowed))
     let scaled = bodyMotion / SIMD3(full.right, full.up, full.forward)
     let axes = scaled / max(1, scaled.max(), -scaled.min())
-    let turn = coarse || seeking != nil || wish.phase == .hover ? 0 : min(1, max(-1, wish.turn / full.turn)) * pose.confidence
+    let turn = coarse || seeking != nil || wish.phase == .hover || turnBudget != nil
+      ? 0 : min(1, max(-1, wish.turn / full.turn)) * pose.confidence
     let pitch = wish.gimbalPitch.map { min(profile.gimbalRange.upperBound, max(profile.gimbalRange.lowerBound, $0)) }
     return Decision(reason: seeking ?? .explorer,
       sticks: Sticks(right: axes.x, up: axes.y, forward: -axes.z, turn: turn),
@@ -582,6 +605,56 @@ public struct FlightGuardCore: Sendable {
       lastLand = now
     }
     return decision
+  }
+}
+
+/// Count absolute angle across reversals, neutral ticks, stale fixes and repeated
+/// requests. Neither a frozen heading nor a guide that alternates signs buys time.
+private struct TurnBudget: Sendable {
+  let origin: SIMD3<Double>
+  let bound: Double
+  var translated = false
+  private let missing: SIMD3<Double>?
+  private var time: Double
+  private var yaw: Double
+  private var rate = 0.0
+  private var commanded = 0.0
+  private var measured = 0.0
+
+  init(origin: SIMD3<Double>, bound: Double, probe: SIMD3<Double>, time: Double,
+    yaw: Double, space: any FreeSpace)
+  {
+    self.origin = origin
+    self.bound = bound
+    self.time = time
+    self.yaw = yaw
+    missing = space.freeTravel(from: origin, along: [0, 1, 0],
+      halfExtents: probe, limit: 0.001) == 0 ? probe : nil
+  }
+
+  func gainedAir(in space: any FreeSpace) -> Bool {
+    guard let missing else { return false }
+    return space.freeTravel(from: origin, along: [0, 1, 0],
+      halfExtents: missing, limit: 0.001) == 0.001
+  }
+
+  mutating func observe(_ now: Double, yaw next: Double?) {
+    commanded += rate * min(now - time, 0.25)
+    time = now
+    rate = 0
+    if let next, next.isFinite {
+      measured += abs((next - yaw).remainder(dividingBy: 2 * .pi))
+      yaw = next
+    }
+  }
+
+  mutating func spend(_ next: Double) -> Bool {
+    // Reserve the last possible sample age, stick timeout and both simulated
+    // lag integrals before issuing another command, even if updates then stop.
+    let reserve = 0.05 * (0.5 + 0.25 + 0.075 + 0.12)
+    guard max(commanded, measured) + reserve <= 2 * Double.pi else { return false }
+    rate = next
+    return true
   }
 }
 

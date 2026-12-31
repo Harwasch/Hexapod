@@ -142,6 +142,7 @@ private func turning() -> Hold {
     #expect(d.sticks.forward == 0 && d.sticks.up == 0 && d.sticks.right == 0)
   }
   #expect(h.flight.core.mission == mission)
+  #expect(h.step(501.72).sticks == .neutral) // a frozen heading cannot buy another turn
   let deadline = h.step(501.8)
   #expect(deadline == hover.step(501.8))
   #expect(deadline.action == .land && deadline.reason == .battery)
@@ -302,4 +303,47 @@ private func turning() -> Hold {
   #expect(commanded > 6.2 && commanded <= 2 * Double.pi)
   h.flight.wish = .init(phase: .turn, turn: 1)
   #expect(h.step(491).sticks == .neutral)
+
+  // Prove a vertical move without widening the original horizontal pinch.
+  var moving = h
+  moving.space.half.y = 3
+  moving.flight.wish = .init(phase: .explore, velocity: [0, 0.1, 0], turn: 0.01)
+  moving.flight.telemetry.velocity = [0, 0.1, 0]
+  moving.flight.pose.velocity = moving.flight.telemetry.velocity
+  for i in 1...50 {
+    moving.flight.pose.body?.position.y += 0.01
+    moving.flight.telemetry.height? += 0.01
+    let d = moving.step(491 + 0.1 * Double(i), age: 0.02)
+    #expect(d.sticks.up > 0)
+    if i == 2 { #expect(d.sticks.turn == 0) }
+    if i == 50 { #expect(d.sticks.turn > 0) }
+  }
+
+  // A younger picture may fit but proves no additional air.
+  h.flight.wish = .init(phase: .hover)
+  _ = h.step(491.1, age: 0.1)
+  h.flight.wish = .init(phase: .turn, turn: 1)
+  let retry = h.step(491.2, age: 0.1)
+  #expect(retry.reason == .blocked && retry.sticks == .neutral)
+  h.flight.wish = .init(phase: .explore, turn: 0.9)
+  #expect(h.step(491.25, age: 0.1).sticks == .neutral)
+  h.flight.wish = .init(phase: .hover)
+  h.space.half = SIMD3(repeating: 3)
+  _ = h.step(491.3)
+  h.space = Pocket()
+  h.flight.wish = .init(phase: .turn, turn: 1)
+  #expect(h.step(491.4).sticks.turn > 0)
+}
+
+@Test func hoverTurnCountsMeasuredAngleEvenWithTinyRequests() {
+  var h = Hold()
+  h.flight.wish = .init(phase: .turn, turn: 0.001)
+  for tick in 0...1600 {
+    let yaw = 0.004 * Double(tick)
+    h.flight.telemetry.attitude?.y = atan2(sin(yaw), cos(yaw))
+    h.flight.pose.body?.rotation = [0, sin(-yaw / 2), 0, cos(yaw / 2)]
+    let d = h.step(281 + Double(tick) / 10)
+    if tick == 0 { #expect(d.sticks.turn > 0) }
+    if tick == 1600 { #expect(d.sticks == .neutral && !d.landing) }
+  }
 }
