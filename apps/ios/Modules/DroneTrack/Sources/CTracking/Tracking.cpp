@@ -13,6 +13,7 @@ struct DTState {
   Chain chain;
   std::optional<Registration> search;
   Local local;
+  bool retry = false;
   bool mapped = false;
   double lastAnchor = -1e10;
   bool ephemeral = false;
@@ -40,6 +41,7 @@ static void loseTracks(DTState *s) {
 // the independent telemetry prediction available for subsequent search.
 void dt_reset(DTState *s) {
   s->guide = {};
+  s->retry = false;
   s->chain = {};
   s->search.reset();
   s->pair.reset();
@@ -74,8 +76,21 @@ Fit localize(DTState &s, const Image &frame, double time) {
     else if (!std::isfinite(s.guide.previous.yaw))
       budget = 12; // Leave room for visual rotation and dense verification.
   }
-  if (!s.search->advance(s.spin, budget))
+  if (s.search->cursor == 0 && !s.retry && !s.chain.connected &&
+      std::isfinite(s.guide.previous.yaw) && s.spin.size() > 8)
+    s.search->paired = budget / 2;
+  if (!s.search->advance(s.spin, budget)) {
+    // While acquiring with heading, prefer a new exposure to spending
+    // several more frames on a strong but ambiguous provisional match.
+    // Always complete the next sweep so an early mirror cannot starve
+    // a stronger correct view later in a large spin.
+    if (s.search->paired && s.search->blocked()) {
+      s.search.reset();
+      s.retry = true;
+    }
     return {};
+  }
+  s.retry = false;
   auto fit = s.search->finish(s.spin, frame, s.guide.previous, time);
   s.search.reset();
   return fit;
@@ -174,6 +189,11 @@ Fit update(DTState &s, const Image &frame, double time, double &error, Predictio
       // A single narrow overlap through a doorway can shift a good
       // track along the optical axis. Reject a correction outside both
       // the calibrated motion and the local landmark constraints.
+      // A glimpse of a distant wall during a pan can fit a displaced
+      // camera even with many inliers. While the recent chain is live,
+      // wait for local corroboration before accepting a large correction.
+      if (s.chain.bridge(time) && !s.local.fit.support() && norm(offset) > .07)
+        return {};
       if (s.local.metric >= 15 && s.local.fit.cells >= 5 && norm(offset) > .07 &&
           (norm(fixed.pose.p - s.local.fit.pose.p) > .06 + 2 * s.chain.sigma() ||
            (s.local.metric >= 40 && s.local.fit.bearings >= 80 &&

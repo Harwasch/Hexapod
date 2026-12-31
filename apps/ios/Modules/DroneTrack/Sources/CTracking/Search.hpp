@@ -12,6 +12,7 @@ struct Registration {
   DTPrior prior;
   double time;
   size_t cursor = 0;
+  size_t paired = 0;
   std::vector<Fit> fits;
   size_t best = 0;
   int winner = -1, reflected = 0, support = 0;
@@ -23,15 +24,24 @@ struct Registration {
     if (live.size() < 20)
       return true;
     while (cursor < 2 * spin.size() && budget-- > 0) {
-      if (cursor == spin.size()) {
-        if (winner < 0)
-          return true;
+      // Interleave the two orientations. A strong reflected match
+      // can veto a query before a quick turn has left its neighbourhood.
+      // Only rejection is allowed early. Acceptance still checks every
+      // reference and every possible reflected competitor.
+      // After the first slice, finish the direct pass first. When
+      // it has no candidates, there is no need for more mirror work.
+      if (cursor == spin.size() + paired && winner < 0)
+        return true;
+      bool early = cursor < 2 * paired;
+      bool reverse = early ? cursor % 2 == 1 : cursor >= spin.size() + paired;
+      size_t index = early ? cursor / 2 : cursor - (reverse ? spin.size() : paired);
+      cursor++;
+      if (reverse && mirror.empty()) {
         mirror = query.corners(true);
         for (auto &f : mirror)
           f.pixel.x = flipped.w - 1 - f.pixel.x;
       }
-      bool reverse = cursor >= spin.size();
-      auto &ref = spin[cursor++ % spin.size()];
+      auto &ref = spin[index];
       auto m = associate(ref, reverse ? mirror : live);
       if (reverse && int(m.size()) * 2 < support)
         continue;
@@ -44,13 +54,16 @@ struct Registration {
       if (fit.count() < 10 || fit.cells < 4 || fit.count() * 3 < int(m.size()))
         continue;
       if (fit.count() > support) {
-        best = cursor - 1;
+        best = index;
         support = fit.count();
         winner = int(fits.size());
       }
       fits.push_back(std::move(fit));
     }
     return cursor >= 2 * spin.size();
+  }
+  bool blocked() const {
+    return support >= 40 && 2 * reflected >= support;
   }
   Fit finish(const std::vector<Reference> &spin, const Image &frame, DTPrior packet,
              double now) const {

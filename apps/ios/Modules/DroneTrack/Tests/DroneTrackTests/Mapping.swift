@@ -143,3 +143,22 @@ private func verifyOpening(_ tracker: isolated DroneTracker, sky: Bool) throws {
     #expect(log.percentile(distant, 0.5) < log.percentile(claims, 0.5))
   }
 }
+
+@Test func repeatedSweepsWithHeadingStillRejectTwins() async throws {
+  let tracker = DroneTracker()
+  let key = Room.view(Room.pose(), 0)
+  var twin = key
+  twin.depth.camera.position.x += 6
+  try await tracker.begin(
+    scan: Room.scan(Array(repeating: key, count: 19) + [twin]), profile: Room.profile)
+  for i in 0..<12 {
+    let time = Double(i) * 0.1
+    let yaw = time * 0.08
+    let frame = Room.view(Room.pose(yaw: -yaw), time).picture
+    let info = Telemetry(
+      receivedAt: time, flight: .flying, height: 1.3,
+      velocity: .zero, attitude: XYZ(0, yaw + 0.47, 0), gimbalPitch: 0)
+    let value = await tracker.track(frame, telemetry: info)
+    #expect(value.state == .searching && !value.usableLock && value.camera == nil)
+  }
+}
