@@ -72,6 +72,7 @@ enum CameraPass: Equatable {
   case strip(Point)
   case home
   case pad
+  case sampling
 }
 
 struct PassCamera {

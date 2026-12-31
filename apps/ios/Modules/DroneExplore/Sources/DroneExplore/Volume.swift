@@ -521,7 +521,7 @@ struct Survey: Sendable {
       }
     }
     for (k, s) in supports {
-      volume.support[k] = s
+      volume.support[k] = spin ? s : s.paired(with: volume.support[k])
       // Only follow gently connected support out from the launch elevation.
       // A shelf or table must never raise the floor beneath an emergency descent.
       let distance = (k.centre.flat - volume.launch.flat)

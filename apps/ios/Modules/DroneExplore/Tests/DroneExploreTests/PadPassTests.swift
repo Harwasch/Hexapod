@@ -1,0 +1,65 @@
+import DroneKit
+import DroneSimulated
+import Foundation
+import Testing
+
+@testable import DroneExplore
+
+@Test func padPassIsBoundedAndNeedsARealBaseline() {
+  var pass = PadPass()
+  let p = Point(0, 1.26, 0)
+  #expect(pass.start(at: 0, position: p, home: p, yaw: 0, final: false))
+  #expect(pass.destination(at: 2, position: p, home: p).x > 0.18)
+  #expect(pass.destination(at: 3, position: p + Point(0.21, 0, 0), home: p).x < -0.18)
+  #expect(pass.destination(at: 7, position: p, home: p) == p)
+  #expect(pass.expired(at: 8))
+  pass.finish()
+  #expect(!pass.start(at: 9, position: p, home: p, yaw: 0, final: false))
+  pass.rearm(away: 1.4, station: 1)
+  #expect(!pass.start(at: 10, position: p + Point(1, 0, 0), home: p, yaw: 0, final: false))
+  #expect(pass.start(at: 11, position: p, home: p, yaw: 0, final: false))
+  #expect(pass.start(at: 13, position: p, home: p, yaw: 0, final: true))
+  #expect(!pass.expired(at: 26.99))
+  #expect(pass.expired(at: 27))
+}
+
+@Test func freshDirectSamplesCannotBeRecycledOrHideMotion() {
+  func sample(_ t: Double, _ y: Double = 0, _ error: Double = 0.02) -> Support {
+    var s = Support(seen: t)
+    s.add(y, sigma: error)
+    return s
+  }
+  let a = sample(1)
+  let b = sample(1.2, 0.01).paired(with: a)
+  #expect(b.count == 2 && b.seen == 1)
+  #expect(sample(1.25).paired(with: b).count == 1)
+  #expect(sample(1.41).paired(with: a).count == 1)
+  #expect(sample(1).paired(with: a).count == 1)
+  #expect(sample(1.1, 0.12).paired(with: a).count == 1)
+  #expect(sample(1.1, 0, 0.06).paired(with: a).count == 1)
+  #expect(sample(0.1).paired(with: sample(-1)).count == 1)
+}
+
+@Test func descentStepNeedsLiveReturnsAndClearReverse() {
+  let w = SimulatedWorld()
+  var map = Volume(space: w.space, launch: w.launch.position)
+  let p = Point(0.08, 1.26, 0.08)
+  let box = Point(repeating: 0.3)
+  for x: Int32 in -4...4 {
+    for z: Int32 in -4...4 {
+      for y: Int32 in 2...14 { map.mark(Key(x, y, z), solid: false) }
+    }
+  }
+  #expect(map.sampleLower(from: p, box: box, now: 2) == nil)
+  let k = Key(p).column
+  var s = Support(seen: 1.9)
+  s.add(0.01, sigma: 0.06)
+  map.support[k] = s
+  map.terrain[k] = 0
+  #expect(map.sampleLower(from: p, box: box, now: 2) != nil)
+  #expect(map.sampleLower(from: p, box: box, now: 3) == nil)
+  #expect(map.sampleLower(from: p, box: box, now: 1) == nil)
+  map.mark(Key(Point(0.08, 0.88, 0.08)), solid: true)
+  #expect(map.sampleLower(from: p, box: box, now: 2) == nil)
+  #expect(map.landingShaft(at: p, halfExtents: box) != .clear(surfaceHeight: 0, seenAt: 1.9))
+}
