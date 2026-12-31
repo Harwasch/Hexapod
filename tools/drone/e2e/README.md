@@ -526,3 +526,40 @@ The four-way direction run is historical. To score a stopped run use
 `python3 tools/drone/e2e/direction_report.py "$out/direction" --finished-only`
 with the comparison environment. Completed flights appear individually,
 and only complete groups of four enter the paired comparison.
+
+## Doorway and surface air
+
+A and G can pass `try world.withDoorwayDraught(startingAt: 4, velocity: [0.45, 0, 0])`
+to `SimulatedDrone(world:)`. Time is on the aircraft clock in seconds.
+Use the virtual clock for reproducibility. The scheduled trial removes
+background wind and jitter. The jet is confined to an open doorway’s
+12 cm wall thickness and closes with the door. Velocity is in world m/s.
+`doorwayDraught(at:time:)` and `rotorWash(at:)` expose the two components
+to simulation tests. The assumed wash rises linearly from zero at 47 cm
+centre distance, at 0.25 per second. Multiple nearby surfaces share the
+nearest surface’s allowance. The body uses A’s guarded Neo 2 dimensions
+with a 5 mm installation tolerance per face.
+
+## Simulated GPS comparison
+
+Run `python3 tools/drone/e2e/batch.py "$out" survey:1-20 --gps --jobs 4`
+in the batch container. Each seed gets camera and GPS columns with identical
+motion calibration, geodetic tie, optics, delivery and telemetry. Only the GPS
+arm receives fixes. Without the switch the original camera test is unchanged.
+A mismatch invalidates the comparison. The integrated Telemetry type has no
+GPS storage. A timestamped Telemetry.Satellite accompanies the motion sample.
+Only validated WGS84 measurements go through C’s observeGPS. The residual
+in ticks.jsonl is computed separately for scoring. C gates fixes itself.
+
+All receiver parameters are assumptions. At 5 Hz a stationary Gaussian
+process combines two independent components with exponential correlation
+times of 45 s and 1.5 s, weighted 0.8 and 0.6. Horizontal sigma per axis is
+1.2 m in open air, increasing linearly to 5 m within 8 m of a wall, roof or
+tree taller than 2 m. Vertical sigma is 1.6 times horizontal. A two-state
+outage process uses exponential transition probabilities. Mean clear times
+range from 120 s in open air to 8 s at obstruction, with outages lasting
+1.2 to 5 s on average. The receiver and motion sample share a timestamp.
+There is no independent satellite latency. These are simulated stress cases.
+C’s Outdoor.swift provides the assumed surveyed tie (43°, −115°, 500 m,
+0.36 rad bearing, 0.1 m horizontal, 0.2 m vertical and 0.003 rad bearing
+uncertainty) and motion noise settings. The motion sensor remains idealized.

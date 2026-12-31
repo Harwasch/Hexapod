@@ -62,7 +62,7 @@ def fly(out, key, seconds):
     site, seed = key.split(":")
     if not re.fullmatch(r"[a-z][a-z-]*", site) or not seed.isdecimal():
         raise ValueError("Invalid flight name")
-    survey = site == "survey"
+    survey = site in ("survey", "survey-camera", "survey-gps")
     folder = out / f"{site}-{seed}"
     if (folder / "outcome.json").exists():
         if (
@@ -76,6 +76,7 @@ def fly(out, key, seconds):
     env = dict(
         os.environ,
         SORTIE_DIRECTION="1",
+        SORTIE_CUE=site.partition("-")[2] if site.startswith("survey-") else "none",
         SORTIE_SECONDS=str(seconds),
         SORTIE_SEED=seed,
         SORTIE_MODE="phone",
@@ -139,7 +140,10 @@ def score(folder):
 
 
 def report(out, keys, stall):
-    if all(key.startswith("survey:") for key in keys):
+    if all(
+        key.partition(":")[0] in ("survey", "survey-camera", "survey-gps")
+        for key in keys
+    ):
         from survey_report import report as survey_report
 
         return survey_report(out, keys)
@@ -217,6 +221,11 @@ def main():
         "--stall", type=float, default=0.5, help="most idle share of a flight"
     )
     parser.add_argument("--seconds", type=int)
+    parser.add_argument(
+        "--gps",
+        action="store_true",
+        help="pair each survey with and without simulated GPS",
+    )
     args = parser.parse_args()
     keys = []
     for item in args.flights:
@@ -232,6 +241,16 @@ def main():
     survey = keys[0].startswith("survey:")
     if any(key.startswith("survey:") != survey for key in keys):
         parser.error("Run tracker surveys separately from guarded batteries")
+    if any(k.startswith("survey-") for k in keys):
+        parser.error("Use survey:seed --gps for paired trials")
+    if args.gps:
+        if not survey:
+            parser.error("--gps is only available for tracker surveys")
+        keys = [
+            k.replace("survey:", f"survey-{cue}:")
+            for k in keys
+            for cue in ("camera", "gps")
+        ]
     limit = 720 if survey else 750
     if args.seconds is None:
         args.seconds = limit

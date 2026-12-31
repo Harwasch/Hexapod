@@ -75,6 +75,7 @@ public struct SimulatedWorld: Sendable {
   public let seed: UInt64
   public internal(set) var slope = 0.0
   public internal(set) var wind = SIMD3<Double>.zero
+  var draught: (start: Double, velocity: V)?
   public internal(set) var launch = Pose(position: .init(0, SimulatedWorld.profile.halfExtents.y, 0), rotation: .init(0, 0, 0, 1))
   public let space: ScanSpace
   public let doorway: SIMD3<Double>?

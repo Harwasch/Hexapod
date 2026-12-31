@@ -98,6 +98,9 @@ private struct SurveyFrame: Encodable {
   let time: Double
   let body, camera: Pose
   let telemetry: Telemetry?
+  let satellite: Telemetry.Satellite?
+  let source: PoseEstimate.Source?
+  let gpsResidual: P?
   let link: LinkBudget
   let delivered: Bool
   let estimate: Pose?
@@ -113,11 +116,28 @@ private struct SurveyResult: Encodable {
   let wind: P
   let landingError: Double
   let replay: Bool
+  let cue: String
 }
 
-func survey(
+func survey(_ site: Site, directory: String, python: String, script: String) async throws {
+  let cue = ProcessInfo.processInfo.environment["SORTIE_CUE"] ?? "none"
+  guard ["none", "camera", "gps"].contains(cue) else {
+    throw DroneFailure.refused("Unknown survey cue")
+  }
+  let receiver = try SatelliteReceiver(site.world)
+  // Both paired arms have identical calibration. Only one receives fixes.
+  let tracker =
+    cue == "none"
+    ? DroneTracker()
+    : DroneTracker(globeTie: receiver.tie, motionNoise: receiver.noise)
+  try await flySurvey(
+    site, directory: directory, python: python, script: script, cue: cue, receiver: receiver,
+    tracker: tracker)
+}
+
+private func flySurvey(
   _ site: Site, directory: String, python: String, script: String,
-  tracker: isolated DroneTracker = DroneTracker()
+  cue: String, receiver: SatelliteReceiver, tracker: isolated DroneTracker
 ) throws {
   let env = ProcessInfo.processInfo.environment
   guard let seconds = Int(env["SORTIE_SECONDS"] ?? "720"), (1...720).contains(seconds),
@@ -134,6 +154,7 @@ func survey(
   } else {
     replay = nil
   }
+  var receiver = receiver
   var optics = try VirtualCamera(seed: site.world.seed)
   var seed = site.world.seed
   try tracker.begin(scan: site.spin().padSpin, profile: SimulatedWorld.profile)
@@ -164,6 +185,11 @@ func survey(
     let (picture, sensor) = try optics.expose(frame, outdoor: true)
     let (bytes, decoded) = try codec.roundtrip(picture)
     let link = LinkBudget(bytes: bytes, seed: &seed)
+    let packet =
+      cue == "gps" && i.isMultiple(of: 2)
+      ? try receiver.sample(at: p, time: sample.time, world: site.world) : nil
+    let fix = sample.telemetry?.satelliteFix(packet)
+    if let fix { tracker.observeGPS(fix) }
     var pose: PoseEstimate?
     // G's trace fixes the actual delivery mask and timestamp. Never use its pose.
     let receipt =
@@ -181,7 +207,9 @@ func survey(
     let lock = pose?.usableLock == true
     let row = SurveyFrame(
       n: i, leg: route.point(time).leg, time: sample.time, body: sample.body, camera: sample.camera,
-      telemetry: sample.telemetry, link: sample.link ?? link, delivered: pose != nil,
+      telemetry: sample.telemetry, satellite: packet, source: lock ? pose?.source : nil,
+      gpsResidual: fix.flatMap(receiver.tie.locate).map { $0.position - p },
+      link: sample.link ?? link, delivered: pose != nil,
       estimate: lock ? pose?.body : nil,
       bound: lock ? pose?.positionBound(age: 0) : nil, sensor: sensor)
     var data = try encoder.encode(row)
@@ -194,7 +222,7 @@ func survey(
   let outcome = SurveyResult(
     seed: site.world.seed, shape: route.shape, seconds: seconds,
     wind: site.world.wind, landingError: (last - site.world.launch.position).norm,
-    replay: replay != nil)
+    replay: replay != nil, cue: cue)
   try encoder.encode(outcome).write(
     to: URL(fileURLWithPath: directory + "/outcome.json"), options: .atomic)
 }

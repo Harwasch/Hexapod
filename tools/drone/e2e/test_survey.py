@@ -103,3 +103,43 @@ def test_full_return_can_pass_but_locks_only_on_pad_cannot(tmp_path):
                 print(json.dumps(row), file=file)
         assert report(tmp_path, ["survey:2"]) is not moving
         assert f"| {expected} |" in (tmp_path / "summary.md").read_text()
+
+
+def test_navigation_precision_is_reported_separately_from_moving_locks():
+    data = [picture(i) for i in range(4)]
+    for sample, bound in zip(data, [0.29, 0.30, 0.50, 1.0], strict=True):
+        sample["bound"] = bound
+    rows = list(error_rows(data))
+    assert stats(rows)[-2:] == [1, "0.400"]
+    assert stats([])[-2:] == [0, "—"]
+
+
+def test_satellite_pair_has_the_same_motion_and_delivery(tmp_path):
+    from survey_report import paired_inputs
+
+    base = picture(0) | {
+        "camera": {},
+        "telemetry": {"receivedAt": 0.25},
+        "sensor": {},
+        "link": {},
+    }
+    folder = tmp_path / "survey-camera-1"
+    folder.mkdir()
+    (folder / "ticks.jsonl").write_text(json.dumps(base))
+    partner = tmp_path / "survey-gps-1"
+    packet = {
+        "time": 0.25,
+        "horizontalError": 1.2,
+        "verticalError": 1.92,
+        "obstruction": 0,
+    }
+    lost = base | {"satellite": packet}
+    paired_inputs(partner, [lost])
+    for corrupt in [
+        base,
+        lost | {"link": {"lost": 1}},
+        lost | {"satellite": packet | {"time": 0.1}},
+        lost | {"satellite": packet | {"horizontalError": math.nan}},
+    ]:
+        with pytest.raises(ValueError):
+            paired_inputs(partner, [corrupt])

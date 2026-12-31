@@ -12,6 +12,14 @@ import Testing
   let pose = PoseEstimate(
     time: 1, state: .locked, body: site.world.launch, camera: site.world.launch, error: 0.08,
     confidence: 0.9)
+  // A navigation lock may be too broad for mapping even if it has a camera.
+  var broad = pose
+  broad.error = 0.10
+  #expect(FlightSample.registered(broad, frame: frame.picture))
+  #expect(FlightSample.registeredDepth(frame.depth, pose: broad, frame: frame.picture) == nil)
+  broad = pose
+  broad.source = .gps
+  #expect(FlightSample.registeredDepth(frame.depth, pose: broad, frame: frame.picture) == nil)
   var d = frame.depth
   d.positionBound = nil
   let stamped = try #require(FlightSample.registeredDepth(d, pose: pose, frame: frame.picture))
