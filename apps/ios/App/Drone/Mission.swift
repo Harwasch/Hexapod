@@ -436,9 +436,15 @@ actor DroneMission {
         return
       }
       pose = estimate
-      depth =
-        view?.usable == true && view?.time == frame.time
-          && view?.camera == estimate.camera && view?.lens == frame.lens ? view : nil
+      guard var view, view.usable, view.time == frame.time, view.camera == estimate.camera,
+        view.lens == frame.lens
+      else {
+        depth = nil
+        return
+      }
+      // The map only trusts depth that says how far off its camera may be.
+      view.positionBound = max(view.positionBound ?? 0, estimate.positionBound(age: 0))
+      depth = view
     }
   }
 
@@ -466,27 +472,34 @@ actor DroneMission {
     return Observation(frame, t, pose, await tracking.takeDepth())
   }
 
+  /// The explorer's wish, by reference for the same reason as Observation.
+  private final class Order: Sendable {
+    let wish: FlightWish
+    init(_ wish: FlightWish) { self.wish = wish }
+  }
+
+  private func ask(_ observation: Observation) async -> Order {
+    guard !cancelled.withLock({ $0 }), observation.pose.state == .locked,
+      observation.telemetry.flight == .flying
+    else { return Order(FlightWish(phase: .hover)) }
+    return Order(
+      await explorer.wish(
+        pose: observation.pose, telemetry: observation.telemetry, now: clock()))
+  }
+
   private func guide(_ observation: Observation) async {
     guard prepared else { return }
     let space = await explorer.freeSpace()
     let home = await explorer.returnBudget()
-    // Last, so that its velocity crosses no other await (see Observation).
-    let wish: FlightWish
-    let stopped = cancelled.withLock { $0 }
-    if !stopped && observation.pose.state == .locked && observation.telemetry.flight == .flying {
-      wish = await explorer.wish(
-        pose: observation.pose, telemetry: observation.telemetry, now: clock())
-    } else {
-      wish = FlightWish(phase: .hover)
-    }
+    let order = await ask(observation)
     let now = clock()
     guard prepared, DroneFlow.fresh(observation.frame.time, at: now),
       DroneFlow.fresh(observation.telemetry.receivedAt, at: now)
     else { return }
-    record(observation, phase: wish.phase, now: now)
+    record(observation, phase: order.wish.phase, now: now)
     // After Stop the guard still needs the pose and the ground below, but no more wishes.
     await safety.steer(
-      cancelled.withLock({ $0 }) ? FlightWish(phase: .hover) : wish, pose: observation.pose,
+      cancelled.withLock({ $0 }) ? FlightWish(phase: .hover) : order.wish, pose: observation.pose,
       at: observation.frame.time, space: space, home: home)
     sendPreview(observation, now: now)
     let progress = await explorer.progress()
