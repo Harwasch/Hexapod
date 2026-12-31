@@ -392,7 +392,9 @@ public actor DroneTracker: DroneTracking {
     result.velocityError = speedSigma
     // Use the second moment of the actual fused velocity. A short
     // exposure interval can make the raw inter-frame estimate too slow.
-    if let fused = result.velocity {
+    // A fresh registration has no visual derivative. Its timestamp
+    // still carries the measured motion and the full clock uncertainty.
+    if let fused = result.velocity ?? packet {
       let rmsSpeed = hypot(sqrt((fused * fused).sum()), result.velocityError)
       // Common residual video jitter and uncertainty in aligning the
       // motion integral are distinct. Without speed there is no offset

@@ -39,6 +39,9 @@ def report(directory):
             if mode == "realistic":
                 print("Simulated slow speed", site)
                 slow_flight(locks)
+                times = sorted(r["ms"] for r in rows)
+                print("Simulated", site, "p95/max ms, >25", round(times[int(.95*len(times))], 2),
+                      round(times[-1], 2), sum(t > 25 for t in times))
             misses = [0, 0]
             for r in locks:
                 for i, (err, bound) in enumerate([("error", "bound"), ("dv", "velocityBound")]):
