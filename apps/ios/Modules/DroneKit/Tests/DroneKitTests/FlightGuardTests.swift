@@ -3,6 +3,8 @@ import Testing
 
 struct Corridor: FreeSpace {
   var distance: Double = 10
+  var speed = 0.5
+  func speedLimit(at: SIMD3<Double>, along: SIMD3<Double>) -> Double { speed }
   var ceiling: Double? = 10
   var seen = 0.0
   var shaft: LandingShaft?
@@ -27,7 +29,8 @@ let testProfile = DroneProfile(model: "Test", simulated: true, halfExtents: SIMD
   fullStick: StickCalibration(right: 1, up: 1, forward: 1, turn: 1, braking: 0.6, takeOffExcursion: 1.2), flightSeconds: 200)
 
 struct Fixture {
-  var core = FlightGuardCore(profile: testProfile)
+  var core: FlightGuardCore
+  init(core: FlightGuardCore = testCore()) { self.core = core }
   var telemetry = Telemetry(receivedAt: 0, flight: .flying, motorsOn: true, batteryPercent: 90, height: 1, velocity: .zero, attitude: .zero)
   var pose = PoseEstimate(time: 0, state: .locked,
     body: Pose(position: .zero, rotation: SIMD4(0, 0, 0, 1)), error: 0.01, confidence: 1)
@@ -196,7 +199,8 @@ struct Fixture {
   full.up = 2
   full.turn = 2
   profile.fullStick = full
-  var f = Fixture(core: FlightGuardCore(profile: profile, outdoors: true))
+  var f = Fixture(core: testCore(profile))
+  f.space.speed = 1.5
   f.prime()
   f.wish.velocity = SIMD3(3, 4, 0)
   let s = f.step(0).sticks
@@ -255,7 +259,7 @@ struct Fixture {
   p.fullStick?.takeOffExcursion = .nan
   #expect(!FlightGuardCore.eligible(p))
   p.fullStick?.takeOffExcursion = 2.5
-  var f = Fixture(core: .init(profile: p))
+  var f = Fixture(core: testCore(p))
   f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90, height: 0, velocity: .zero, attitude: .zero)
   f.space.distance = 2
   _ = f.step(0.75)
@@ -460,4 +464,27 @@ struct Fixture {
   f.core.landAccepted(at: 3.01)
   f.telemetry.confirmationRequestedAt = 4
   #expect(f.step(3).action == .confirmLanding)
+}
+
+@Test func reorderedTouchdownDoesNotRefreshOrEraseGroundEvidence() {
+  var proof = Touchdown()
+  var t = Telemetry(receivedAt: 1, flight: .grounded, motorsOn: false, height: 0, velocity: .zero)
+  func observe(_ time: Double) -> Bool {
+    t.sourceOrder = (t.sourceOrder ?? 0) + 1
+    t.receivedAt = time
+    return proof.observe(t)
+  }
+  #expect(!observe(1))
+  #expect(!observe(1.3))
+  #expect(!observe(1.2))
+  #expect(observe(1.5))
+  #expect(observe(1.45))
+  t.motorsOn = true
+  #expect(!observe(1.4))
+  t.motorsOn = false
+  #expect(!observe(1.6))
+  #expect(!observe(1.7))
+  #expect(!observe(2.25))
+  #expect(!observe(2.5))
+  #expect(observe(2.75))
 }

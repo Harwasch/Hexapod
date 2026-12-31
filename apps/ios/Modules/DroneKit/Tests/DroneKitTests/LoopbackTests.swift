@@ -6,6 +6,7 @@ import Testing
 
 /// One connected loopback socket per channel. GATT notification chunks travel on a distinct port.
 private actor Socket: Neo2BLE, Neo2UDP {
+  private(set) var sentForce = false
   var fd: Int32 = -1
   var task: Task<Void, Never>?
 
@@ -50,6 +51,13 @@ private actor Socket: Neo2BLE, Neo2UDP {
   func send(_ data: Data) throws {
     let n = data.withUnsafeBytes { Glibc.send(fd, $0.baseAddress, $0.count, 0) }
     if n != data.count { throw DroneFailure.notConnected }
+    // Capture actual socket submission. Polling the latest decision can miss a single tick.
+    // Each QoS datagram ends in a length-prefixed DUML frame. An action has one body byte.
+    if data.count >= 24, data[6] == 4, data.suffix(16).prefix(2).elementsEqual([14, 0]),
+      let packet = DUML.decode(Bytes(data.suffix(14))),
+      packet == .action(.forceLand, packet.seq) {
+      sentForce = true
+    }
   }
 
   func close() {
@@ -69,7 +77,6 @@ private actor Reports {
   var critical = false
   var landed = false
   var tookOff = false
-  var force = false
 
   func consume(_ event: DroneEvent, guard pilot: FlightGuard) async {
     switch event {
@@ -109,7 +116,6 @@ private actor Reports {
         let wish = FlightWish(phase: sample.flight == .flying ? .explore : .hover,
           velocity: SIMD3(0, 0, -0.35), gimbalPitch: -Double.pi / 18)
         await pilot.update(wish: wish, pose: pose, pictureAt: video.receivedAt, space: Corridor(seen: video.receivedAt), returnBudget: .seconds(5))
-        if await pilot.decision?.action == .forceLand { force = true }
       }
       try? await Task.sleep(for: .milliseconds(30))
     }
@@ -118,8 +124,13 @@ private actor Reports {
 
 @Test(.enabled(if: scenario != nil))
 func isolatedNeoFlight() async throws {
-  let aircraft = Neo2Drone(loopbackBLE: Socket(), loopbackUDP: Socket())
-  let pilot = FlightGuard(drone: aircraft)
+  let radio = Socket()
+  let aircraft = Neo2Drone(loopbackBLE: Socket(), loopbackUDP: radio)
+  let controls = MissionControls(aircraftCeiling: 10, legalCeiling: 10, tieError: 0)
+  let pilot = FlightGuard(drone: aircraft, controls: controls)
+  let draft = testDraft()
+  let preview = try #require(await pilot.previewMission(draft))
+  _ = try #require(await pilot.confirmByPersonPress(preview, current: draft, using: controls))
   let events = await aircraft.connect()
   let reports = Reports()
   let observer = Task { for await event in events { await reports.consume(event, guard: pilot) } }
@@ -160,7 +171,8 @@ func isolatedNeoFlight() async throws {
     try await Task.sleep(for: .milliseconds(30))
   }
   #expect(await pilot.decision?.landed == true)
-  if scenario == "stall" || scenario == "protected" { #expect(await reports.force) }
+  let shouldForce = scenario == "stall" || scenario == "protected"
+  #expect(await radio.sentForce == shouldForce)
   try await aircraft.disconnect()
 }
 

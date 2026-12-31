@@ -7,34 +7,71 @@ struct Volume: FreeSpace {
   let space: ScanSpace
   let launch: Point
   // Negative = solid. Three distinct observations through it to re-open.
-  var evidence: [Key: Int8] = [:]
+  var evidence = Tiles()
+  var mission: Mission?
+  var limit = Double.infinity
+  var weak: Set<Key> = []
+  var firstRange: [Key: Point] = [:]
+  var support: [Key: Support] = [:]
+  var recent = Set<Key>()
+  var observation = -Double.infinity
+  var poles: [Flat] = []
+  var invalidPoles = false
   var floorReturns: Set<Key> = []
   var pad: Set<Key> = []
   var padObstacle: Set<Key> = []
   var lintels: Set<Key> = []
   var allowed: [Key: Bool] = [:]
-  var exhausted = false
   var ground = true
+  var padHeight: Double { measuredPad ?? space.floor }
+  var measuredPad: Double?
+  var terrain = [Key: Double]()
 
   func state(_ key: Key) -> State {
-    guard let n = evidence[key] else { return .unknown }
+    let n = evidence[key]
+    guard n != 0 else { return .unknown }
     return n > 0 ? .free : .solid
   }
 
   mutating func mark(_ key: Key, solid: Bool) {
-    if evidence.count >= 350_000 {
-      exhausted = true
-      return
+    if !solid, allowed[key.column] == nil {
+      allowed[key.column] = space.allows(key.centre.flat, margin: Key.size / sqrt(2))
     }
-    let p = key.centre
+    evidence.vote(key, solid: solid)
     if solid {
-      evidence[key] = -3
-    } else {
-      if allowed[key.column] == nil {
-        allowed[key.column] = space.allows(p.flat, margin: Key.size / sqrt(2))
-      }
-      if let n = evidence[key], n < -1 { evidence[key] = n + 1 } else { evidence[key] = 1 }
+      firstRange.removeValue(forKey: key)
+      weak.remove(key)
     }
+  }
+
+  mutating func agree(_ key: Key, from position: Point) {
+    guard state(key) == .unknown else { return }
+    if let first = firstRange[key] {
+      if (first - position).length >= 0.18 {
+        mark(key, solid: false)
+        weak.insert(key)
+        firstRange.removeValue(forKey: key)
+      }
+    } else {
+      firstRange[key] = position
+    }
+  }
+
+  func permitted(_ a: Point, _ b: Point, _ h: Point) -> Bool {
+    guard !invalidPoles, mission?.allows(from: a, to: b, halfExtents: h) != false else {
+      return false
+    }
+    for i in poles.indices {
+      for j in i..<poles.count {
+        let u = poles[j] - poles[i]
+        let t = a.flat - poles[i]
+        let delta = t - u * max(0, min(1, (u * t).sum() / max(1e-10, (u * u).sum())))
+        if (delta * delta).sum().squareRoot() <= 2 + hypot(h.x, h.z) + (a - b).length {
+          return false
+        }
+      }
+    }
+    return true
   }
 
   // A lintel needs a measured surface below the ceiling. Projecting the
@@ -53,7 +90,7 @@ struct Volume: FreeSpace {
     for vertex in scan.vertices {
       let p = Point(vertex)
       guard p.sane else { throw DroneFailure.refused("Vertex") }
-      if p.y > space.floor + 0.04 && p.y < space.floor + Key.size + 0.04 {
+      if p.y > padHeight + 0.04 && p.y < padHeight + Key.size + 0.04 {
         padObstacle.insert(Key(p).column)
       }
       overhead(p, uncertainty: 0)
@@ -84,9 +121,9 @@ struct Volume: FreeSpace {
   /// The floor is a support surface only for a supervised vertical lift at the
   /// measured pad. A pad column needs a range return at floor height and free
   /// evidence all the way up. Never waive an obstacle in the same column.
-  private func open(_ key: Key, lifting: Bool) -> Bool {
+  func open(_ key: Key, lifting: Bool) -> Bool {
     guard allowed[key.column] == true, !lintels.contains(key.column) else { return false }
-    if lifting && key.y <= Key(Point(0, space.floor + 0.04, 0)).y {
+    if lifting && key.y <= Key(Point(0, padHeight + 0.04, 0)).y {
       return pad.contains(key.column) && !padObstacle.contains(key.column)
     }
     return evidence[key] == 1
@@ -98,7 +135,7 @@ struct Volume: FreeSpace {
     guard fits(p, box) else { return false }
     let low = Key(p - box)
     let high = Key(p + box)
-    let bottom = Key(Point(0, space.floor + Key.size + 0.04, 0)).y
+    let bottom = Key(Point(0, padHeight + Key.size + 0.04, 0)).y
     guard bottom <= high.y else { return false }
     for x in low.x...high.x {
       for z in low.z...high.z {
@@ -119,7 +156,12 @@ struct Volume: FreeSpace {
     for x in lo.x...hi.x {
       for z in lo.z...hi.z {
         if let (a, b) = leaving, x >= a.x, x <= b.x, z >= a.z, z <= b.z { continue }
-        for y in bottom..<lo.y where state(Key(x, y, z)) == .solid { return true }
+        var start = bottom
+        if let level = terrain[Key(x, 0, z)] {
+          start = max(start, Key(Point(0, level + 0.04, 0)).y + 1)
+        }
+        if start >= lo.y { continue }
+        for y in start..<lo.y where state(Key(x, y, z)) == .solid { return true }
       }
     }
     return false
@@ -128,7 +170,7 @@ struct Volume: FreeSpace {
   func fits(_ p: Point, _ h: Point, checkBelow: Bool = true) -> Bool {
     let lo = Key(p - h)
     let hi = Key(p + h)
-    guard !exhausted, p.y - h.y > space.floor, p.y + h.y < space.ceiling,
+    guard permitted(p, p, h), p.y - h.y > space.floor, p.y + h.y < min(limit, space.ceiling),
       !checkBelow || !hazardBelow(lo, hi)
     else { return false }
     for x in lo.x...hi.x {
@@ -142,7 +184,7 @@ struct Volume: FreeSpace {
   /// Sweep the entire box, including corners. Each subdivision tests its
   /// enclosing prism, hence can stop early but can never skip a touched voxel.
   func freeTravel(from p: Point, along v: Point, halfExtents h: Point, limit: Double) -> Double {
-    guard !exhausted, p.sane, abs(v.length - 1) < 1e-5, h.sane, h.min() >= 0, h.max() <= 2,
+    guard p.sane, abs(v.length - 1) < 1e-5, h.sane, h.min() >= 0, h.max() <= 2,
       limit > 0, limit <= 100
     else { return 0 }
     let lift = ground && (p - launch).length < 0.04 && v.y > 0.999999
@@ -153,7 +195,11 @@ struct Volume: FreeSpace {
       let b = p + v * next
       let l = Point(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z)) - h
       let r = Point(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z)) + h
-      if (!lift && l.y <= space.floor) || r.y >= space.ceiling { return d }
+      if (!lift && l.y <= space.floor) || r.y >= min(space.ceiling, self.limit)
+        || !permitted(a, b, h)
+      {
+        return d
+      }
       let lo = Key(l)
       let hi = Key(r)
       // If a new obstacle appears below us, retain the ability to turn
@@ -189,6 +235,7 @@ struct Sight: Sendable, Codable {
 struct Survey: Sendable {
   var volume: Volume
   var sightings: [Key: Sight] = [:]
+  var texture: [Key: Double] = [:]
   var covered = 0
   var last = -Double.infinity
   var coverage: Double { Double(covered) / Double(max(1, sightings.count)) }
@@ -207,6 +254,34 @@ struct Survey: Sendable {
     else { return }
     if !spin { last = view.time }
     let p = view.camera.position
+    if let quality = view.texture, (0...1).contains(quality) {
+      texture[Key(p).tile] = quality
+    }
+    if !spin {
+      volume.observation = view.time
+      volume.recent.removeAll(keepingCapacity: true)
+    }
+    if view.poles.count > 32 {
+      volume.invalidPoles = true
+      return
+    }
+    for pole in view.poles {
+      guard (pole * pole).sum() < 1e8 else {
+        volume.invalidPoles = true
+        return
+      }
+      if !volume.poles.contains(pole) {
+        guard volume.poles.count < 32 else {
+          volume.invalidPoles = true
+          return
+        }
+        volume.poles.append(pole)
+      }
+    }
+    var supports = [Key: Support]()
+    let ranges = view.clearRanges
+    let hasRanges = ranges?.metres.count == w * h && ranges?.confidence.count == w * h
+    var candidates = Set<Key>()
     let dx = view.camera.rotate(.init(1, 0, 0))
     let dy = view.camera.rotate(.init(0, -1, 0))
     let axis = view.camera.rotate(.init(0, 0, -1))
@@ -217,25 +292,44 @@ struct Survey: Sendable {
       let row = axis + dy * (((Double(y) + 0.5) / Double(h) - lens.cy) / lens.fy)
       for x in stride(from: 0, to: w, by: step) {
         let z = Double(view.metres[y * w + x])
+        let direction = row + dx * (((Double(x) + 0.5) / Double(w) - lens.cx) / lens.fx)
+        if z == 0, hasRanges, let ranges, (0.85...1).contains(ranges.confidence[y * w + x]) {
+          let d = Double(ranges.metres[y * w + x])
+          if d.isFinite && d > 0 {
+            let length = direction.length
+            let far = min(6, d * length * (1 - 2 * view.relativeError))
+            var r = 0.0
+            while r + Key.size < far {
+              candidates.insert(Key(p + direction * (r / length)))
+              r += Key.size * 0.65
+            }
+          }
+        }
         guard z > 0, z <= 12 else { continue }
-        let ray = (row + dx * (((Double(x) + 0.5) / Double(w) - lens.cx) / lens.fx)) * z
+        let ray = direction * z
         let distance = ray.length
         guard distance <= 12 else { continue }
         let unit = ray / distance
         let edge = distance * (1 - 2 * view.relativeError)
         let end = p + ray
         let hit = Key(end)
+        if unit.y < -0.55 {
+          supports[hit.column, default: Support(seen: spin ? -1 : view.time)].add(
+            end.y, sigma: view.relativeError * distance)
+        }
         volume.overhead(end, uncertainty: 2 * view.relativeError * distance)
-        if abs(end.y - volume.space.floor) < 0.04 {
+        if abs(end.y - volume.padHeight) < 0.04 {
           volume.floorReturns.insert(hit.column)
           if spin { volume.pad.insert(hit.column) }
         }
-        if volume.ground && end.y > volume.space.floor + 0.04
-          && end.y < volume.space.floor + Key.size + 0.04
+        if volume.ground && end.y > volume.padHeight + 0.04
+          && end.y < volume.padHeight + Key.size + 0.04
         {
           volume.padObstacle.insert(hit.column)
         }
-        if !spin && distance >= 0.35 && distance <= 5 && view.relativeError <= 0.10 {
+        if !spin && distance >= 0.35 && distance <= 5 && view.relativeError <= 0.10
+          && volume.scans(end)
+        {
           if var sight = sightings[hit] {
             if !sight.covered {
               sight.see(unit)
@@ -261,7 +355,33 @@ struct Survey: Sendable {
         }
       }
     }
-    for key in free where !blocked.contains(key) { volume.mark(key, solid: false) }
+    if spin, let c = supports[Key(volume.launch).column], c.count >= 3,
+      abs(c.height - volume.launch.y) <= 0.15
+    {
+      volume.measuredPad = c.height
+      for (k, s) in supports where abs(s.height - c.height) < 0.04 {
+        volume.pad.insert(k)
+        volume.floorReturns.insert(k)
+      }
+    }
+    for (k, s) in supports {
+      volume.support[k] = s
+      // Only follow gently connected support out from the launch elevation.
+      // A shelf or table must never raise the floor beneath an emergency descent.
+      let distance = (k.centre.flat - volume.launch.flat)
+      let radius = (distance * distance).sum().squareRoot()
+      let base = volume.padHeight
+      if abs(s.height - base) <= 0.05 + min(0.2, radius * 0.05), s.high - s.low < 0.16 {
+        volume.terrain[k] = min(volume.terrain[k] ?? .infinity, s.height)
+      }
+      if !spin { volume.recent.insert(k) }
+    }
+    for key in free where !blocked.contains(key) {
+      volume.mark(key, solid: false)
+      volume.weak.remove(key)
+    }
+    for key in candidates where !blocked.contains(key) { volume.agree(key, from: p) }
     for key in blocked { volume.mark(key, solid: true) }
+    volume.evidence.focus(near: p)
   }
 }

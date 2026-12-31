@@ -263,6 +263,9 @@ public actor Neo2Drone: Drone, MotionRevoking, ProtectedDescent {
           unresolved = nil
         }
         if sample.motorsOn == true { lifted = true }
+        // The guard sees a coalesced stream and can miss a contradiction that reached
+        // the adapter. Do not expose touchdown before the complete stream proves it.
+        if unresolved != nil && sample.flight == .grounded { sample.flight = .unknown }
         events?.yield(.telemetry(sample))
       }
     }

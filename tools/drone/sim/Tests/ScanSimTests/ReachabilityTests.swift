@@ -1,0 +1,30 @@
+import DroneKit
+import DroneSimulated
+import Testing
+@testable import ScanSim
+
+@Test func floodThroughBarnOpeningOnlyWhenOpen() {
+  var world = SimulatedWorld(site: .barn)
+  let k = SIMD3<Int>(0,0,-8)
+  let before = Reachability(world)
+  #expect(before.occupied[before.index(k)] == 1)
+  world.closeDoor()
+  let after = Reachability(world)
+  #expect(after.occupied[after.index(k)] != 1)
+}
+
+@Test func simulatedSkyIsNeverRangeEvidence() async {
+  let drone = SimulatedDrone(world: .init(site: .courtyard))
+  _ = await drone.connect()
+  try? await drone.takeOff()
+  try? await drone.setGimbal(pitch: 1.05)
+  let state = await drone.advance(by: 4)
+  var model = NoiseModel(seed: 1)
+  let video = state.video!
+  let truth = video.world.depth(camera: video.camera,width: 48,height: 27)
+  let noisy = model.view(video,estimate: video.camera)
+  #expect(truth.metres.contains(0))
+  for i in truth.metres.indices where truth.metres[i] == 0 {
+    #expect(noisy.clearRanges?.metres[i] == 0)
+  }
+}
