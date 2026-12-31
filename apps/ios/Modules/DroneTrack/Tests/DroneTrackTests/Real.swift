@@ -105,5 +105,6 @@ private struct DepthScore {
       "views over", over, "worst", worst)
     #expect(maps > 0 && usable > 0 && count > 0)
     #expect(actual <= claimed)
+    #expect(over == 0)
   }
 }

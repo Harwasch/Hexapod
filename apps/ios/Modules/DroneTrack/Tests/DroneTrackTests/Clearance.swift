@@ -73,6 +73,11 @@ private func surveyPrefix(_ tracker: isolated DroneTracker) throws {
       gimbalPitch: pitch, sourceOrder: UInt64(i))
     readings.enqueue(packet)
     let fix = tracker.track(f, telemetry: readings.receive(at: f.time))
+    if ProcessInfo.processInfo.environment["TRACK_DIAGNOSTICS"] != nil, let a = tracker.mapStats {
+      print(
+        "grass", i, fix.state.rawValue, fix.error, fix.confidence, a.anchored, a.metric, a.bearings,
+        a.keyframes, a.path)
+    }
     let z = tracker.takeDepth()
     if (101...107).contains(i) { #expect(!fix.usableLock && z == nil) }
     if fix.usableLock {

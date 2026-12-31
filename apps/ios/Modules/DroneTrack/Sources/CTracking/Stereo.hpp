@@ -400,7 +400,31 @@ struct Window {
           ++consistent;
           if (!publish || (!extra && !interior(texture, p, now.pose.q * r, field)))
             continue;
-          variance += var;
+          // Challenge the centre estimate on each side of a possible
+          // occlusion. A strong edge elsewhere in a patch can move with
+          // a roof while its middle sees a different surface. Refit the
+          // shoulders on the long baseline, perpendicular to the edge.
+          int u0 = int(p.x + .5), v0 = int(p.y + .5);
+          if (!texture.k.inside(p, 12))
+            continue;
+          auto centre = texture.pixels.data() + v0 * texture.k.w + u0;
+          int dx = std::abs(centre[-3] - centre[3]);
+          int dy = std::abs(centre[-3 * texture.k.w] - centre[3 * texture.k.w]);
+          int support = 0;
+          double spread = 0;
+          for (int side : {-4, 4}) {
+            Pixel q{p.x + (dx > dy ? side : 0), p.y + (dx > dy ? 0 : side)};
+            Epipolar test(*far, now.pose, k.ray(q));
+            double uncertainty = 0;
+            auto value = test.triangulate(Patch(now.image, q), u, uncertainty);
+            if (value > 0) {
+              ++support;
+              spread = std::max(spread, std::abs(value / u - 1));
+            }
+          }
+          if (!support || spread > .12)
+            continue;
+          variance += var + spread * spread;
           out[y * width + x] = float(z);
           returns.push_back(y * width + x);
           count++;
@@ -435,9 +459,24 @@ struct Window {
       return 0;
     }
     // A split range distribution is evidence for a depth boundary.
-    // Reserve one mixed pixel at a 2:1 foreground/background edge.
-    if (edge)
-      variance += .25;
+    // A foreground pixel assigned to the farther surface incurs
+    // (far/near - 1) relative error, not (1 - near/far). Reserve one
+    // such return at the observed range contrast. If this alone would
+    // exhaust the view budget, the grid cannot prove clear air.
+    if (edge) {
+      double lo = 1e10, hi = 0;
+      for (int i : returns)
+        if (out[i] > 0) {
+          lo = std::min(lo, double(out[i]));
+          hi = std::max(hi, double(out[i]));
+        }
+      double contrast = std::max(.5, hi / lo - 1);
+      variance += contrast * contrast;
+    }
+    if (!(variance < kept)) {
+      reason = uncertain;
+      return 0;
+    }
     count = kept;
     reason = measured;
     // Keep the working baseline while it still resolves this surface.

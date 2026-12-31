@@ -553,7 +553,8 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
   auto armOffset = flip(prior.offset);
   auto oldCentre = s->guide.centre.p - s->guide.centre.q * armOffset;
   auto guess = s->guide.advance(prior, time);
-  if (s->last && time - s->last->time <= .24 && s->interval > 0 && !prior.grounded && s->chain.connected) {
+  if (s->last && time - s->last->time <= .24 && s->interval > 0 && !prior.grounded &&
+      s->chain.connected) {
     const Pose &prev = s->last->pose;
     const double dt = time - s->last->time;
     Pose optical = prev;
@@ -600,9 +601,8 @@ DTResult dt_track(DTState *s, DTLens l, const uint8_t *y, double time, DTPrior p
     V correction = fit.pose.p - guess.camera.p;
     bool predicted = guess.valid && !incompatible(fit.pose, guess.camera);
     double dt = time - s->proposedTime;
-    bool continuous = dt > 0 && dt <= .35 &&
-                      norm(fit.pose.p-s->proposal.p) < .045 + dt * 1.5 &&
-                      norm((fit.pose.q.inverse()*s->proposal.q).v) < .025 + dt;
+    bool continuous = dt > 0 && dt <= .35 && norm(fit.pose.p - s->proposal.p) < .045 + dt * 1.5 &&
+                      norm((fit.pose.q.inverse() * s->proposal.q).v) < .025 + dt;
     bool repeated = predicted && time - s->candidateTime <= .35 &&
                     norm(correction - s->candidateCorrection) < .035;
     if (fit.cells < 6 || fit.count() < 32 || fit.rms > 1.25) {
@@ -950,8 +950,8 @@ void dt_commit(DTState *s, double time, double sigma, int trusted) {
   // Extend the rolling window onto previously unseen walls even while
   // the phone is still in view. Never add stereo points to the archived
   // control. Check the final absolute fit before accepting each ray.
-  if (fixed && !c.recent.empty() && c.recent.back().time == time &&
-      s->local.metric >= 15 && norm(s->local.fit.pose.p - s->last->pose.p) < .025) {
+  if (fixed && !c.recent.empty() && c.recent.back().time == time && s->local.metric >= 15 &&
+      norm(s->local.fit.pose.p - s->last->pose.p) < .025) {
     auto &v = c.recent.back();
     for (auto m : s->local.landmarks) {
       if (m.scaleSigma == 0)

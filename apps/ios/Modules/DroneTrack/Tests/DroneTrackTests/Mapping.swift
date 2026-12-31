@@ -67,6 +67,11 @@ private func chainBeyondTheFirstView(_ tracker: isolated DroneTracker) throws {
     let result = tracker.track(view.picture, telemetry: readings.sample(info))
     let snapshot = tracker.mapStats
     let stats = try #require(snapshot)
+    if ProcessInfo.processInfo.environment["TRACK_DIAGNOSTICS"] != nil {
+      print(
+        "turn", i, result.state.rawValue, result.error, result.confidence, stats.anchored,
+        stats.metric, stats.bearings, stats.keyframes, stats.path)
+    }
     if s > 4.2 {
       #expect(stats.anchored == 0)
       let viewMap = tracker.forecast(camera: view.depth.camera, lens: Room.lens)
