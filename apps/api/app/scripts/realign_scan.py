@@ -66,6 +66,8 @@ def main(argv: list[str] | None = None) -> None:
             summary = place_graph.apply_plan(db, plan)
             db.commit()
             say(f"  moved {len(summary['moves'])}, batch {summary['batch']}\n")
+            if plan.held_by_cameras:
+                say("  held: fixed cameras were placed after this scan began\n")
     say(DONE + "\n")
 
 

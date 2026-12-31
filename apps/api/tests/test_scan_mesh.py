@@ -834,6 +834,58 @@ def test_a_link_made_before_the_path_was_checked_says_so(
     assert row.sigma_m == pytest.approx(0.211, abs=0.001)
 
 
+@pytest.mark.parametrize(
+    ("placed", "kind", "registration", "moves"),
+    [
+        (None, "tapo", "registered", True),
+        (2, "tapo", "registered", False),
+        (2, "tapo", "lost", True),
+        (2, "phone", "registered", True),
+        (0, "tapo", "registered", True),
+    ],
+)
+def test_a_scan_fixed_cameras_may_stand_on_does_not_move(
+    db: Session, placed: int | None, kind: str, registration: str, moves: bool
+) -> None:
+    """A camera's saved position doesn't follow a scan, so the scan waits for a person."""
+    from app.models.scene import Calibration
+    from app.services import place_graph
+
+    head, (first, scan) = realign_place(db, 1)
+    for x in (first, scan):
+        x.scene_group, x.placement = first.id, "locked"
+    if placed is not None:
+        camera = Sensor(
+            id=uuid.uuid4(),
+            scene_id=head.id,
+            name="Camera",
+            kind=kind,
+            simulated=False,
+            calibration_version=1,
+        )
+        db.add(camera)
+        db.flush()
+        db.add(
+            Calibration(
+                sensor_id=camera.id,
+                version=1,
+                created_at=STARTED + timedelta(minutes=placed),
+                data={"registration": registration},
+            )
+        )
+    db.commit()
+    plan = place_graph.Comparison(
+        head.id, scan.id, [], {x.id: list(x.pose) for x in (first, scan)}, again=True
+    )
+    aside = np.eye(4)
+    aside[0, 3] = 0.15
+    plan.candidates = [place_graph.Candidate(first.id, aside, (0.02, 0.5), {"inliers": 50})]
+    place_graph.apply_plan(db, plan)
+    db.commit()
+    assert scan.pose[0] == pytest.approx(0.15 if moves else 0.0)
+    assert plan.held_by_cameras == (set() if moves else {scan.id})
+
+
 def test_apply_plan_rechecks_under_the_lock(db: Session) -> None:
     from app.models.scene import PlaceLink
     from app.services import place_graph

@@ -34,12 +34,13 @@ from uuid import UUID, uuid4
 
 import cv2
 import numpy as np
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models.base import utcnow
 from app.models.scene import (
+    Calibration,
     PlaceLink,
     Revision,
     Scene,
@@ -1257,6 +1258,8 @@ class Comparison:
     contradictions: dict[UUID, list[list[int]]] = field(default_factory=dict)
     #: The scan's path was put right since: pairs already linked were measured again.
     again: bool = False
+    #: Set by `apply_plan`: scans it left standing for the fixed cameras placed on them.
+    held_by_cameras: set[UUID] = field(default_factory=set)
 
 
 def _refused_and_existing(
@@ -1594,6 +1597,11 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
         movers = measured
     else:
         movers = {k for k in measured if by_id[k].placement == "relocalized"}
+    # Moving a scan would leave the cameras placed on it behind, without anyone noticing.
+    plan.held_by_cameras = movers & watched(db, head.id, scans)
+    movers = movers - plan.held_by_cameras
+    if plan.held_by_cameras:
+        log.info("Not moved, fixed cameras may stand on them: %d scans", len(plan.held_by_cameras))
     if held:
         try:
             with db.begin_nested():
@@ -1627,6 +1635,24 @@ def realign(db: Session, place_id: UUID, scan_id: UUID) -> dict[str, Any]:
     every scan it verifiably overlaps and settle the place (`apply_plan`). The caller
     commits. The comparison takes no lock; only the write holds the place."""
     return apply_plan(db, compare(db, place_id, scan_id))
+
+
+def watched(db: Session, place: UUID, scans: list[SceneScan]) -> set[UUID]:
+    """The scans a fixed camera may have been placed on: those that began before the newest
+    saved position of one. A camera's position doesn't say which scan it was found on, and
+    doesn't follow a scan that moves."""
+    newest = db.scalar(
+        select(func.max(Calibration.created_at))
+        .join(Sensor, Sensor.id == Calibration.sensor_id)
+        .where(
+            Sensor.scene_id == place,
+            Sensor.kind != "phone",
+            Sensor.retired.is_(False),
+            Calibration.version == Sensor.calibration_version,
+            Calibration.data["registration"].as_string() == "registered",
+        )
+    )
+    return {x.id for x in scans if newest is not None and x.started_at <= newest}
 
 
 def replace_link(db: Session, scan: SceneScan, other: SceneScan, now: datetime) -> None:
