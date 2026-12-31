@@ -132,3 +132,29 @@ extension AccountHomesTests {
     }
   }
 }
+
+extension AccountHomesTests {
+  @Test func pendingTermsCannotConvertGuestsToLegacyOwners() throws {
+    defer { try? fm.removeItem(at: support) }
+    let homes = RecordingHomes(support: support)
+    try seed(support, id: "guest")
+    var temporary = legacy
+    temporary.pending = PendingPrivacy(terms: [.init(document: "Terms", version: "2", path: "/terms")], deletionAt: nil)
+    temporary.guestAtSignIn = true
+    try homes.activate(previous: temporary, current: current)
+    #expect(try homes.guestList().ids == ["guest"])
+    #expect(try CaptureInventory.list(at: homes.root(for: current), forPlaces: true).isEmpty)
+  }
+
+  @Test func homeIsIndependentOfSelectedTeam() throws {
+    defer { try? fm.removeItem(at: support) }
+    let homes = RecordingHomes(support: support)
+    var selected = current
+    selected.profile = PhoneProfile(id: person, name: "Example", homeOrganizationId: org,
+      organization: .init(id: UUID(), name: "Team", role: .editor, suspended: false, plan: "test"))
+    try seed(support, id: "personal")
+    try homes.activate(previous: legacy, current: selected)
+    #expect(try CaptureInventory.list(at: homes.root(for: selected), forPlaces: true).isEmpty)
+    #expect(try CaptureInventory.list(at: homes.root(for: current), forPlaces: true).map(\.id) == ["personal"])
+  }
+}

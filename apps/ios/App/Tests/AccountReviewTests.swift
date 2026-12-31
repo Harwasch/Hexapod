@@ -235,3 +235,38 @@ extension AccountReviewTests {
     #expect(choices.compactMap { $0?["version"] as? String } == ["r2", "p3"])
   }
 }
+
+extension AccountReviewTests {
+  @Test func releasedUploadRequestAndQueueMatchWhenOff() async throws {
+    let api = web.appendingPathComponent("api/v1/captures/bundles")
+    let device = PhoneInstance(store: MemoryInstances())
+    let server = PhoneServer([(503, "{}"), (503, "{}")])
+    let released = PhoneHistory.UploadTransport(inner: server, phone: device)
+    let keeper = AccountKeeper(store: ReviewStore())
+    let original = AccountSession(cookies: [:], jwt: jwt(4_000_000_000), email: "a@example.com")
+    try keeper.set(original)
+    let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let capture = LocalCapture(directory: support.appendingPathComponent("Captures/one"), upload: nil)
+    let queue = CaptureUploadQueue(fixtureAPI: nil, scoped: true)
+    let root = try RecordingHomes(support: support).root(for: original)
+    queue.activeRoot = { root }
+    #expect(queue.owns(capture))
+    #expect(queue.passRoot(root).path == support.appendingPathComponent("Captures").path)
+    let bound = AccountUploadTransport(inner: released, directory: capture.uploadDirectory,
+      binding: keeper.scope, keeper: keeper)
+    var request = URLRequest(url: api.appendingPathComponent(UUID().uuidString))
+    request.httpMethod = "PUT"
+    request.httpBody = Data("{}".utf8)
+    request.setValue("Bearer " + original.jwt, forHTTPHeaderField: "Authorization")
+    let first = try await released.data(for: request)
+    let next = try await bound.data(for: request)
+    #expect(first.1.statusCode == next.1.statusCode)
+    let calls = await server.requests
+    #expect(calls.count == 2)
+    #expect(calls.first?.url == calls.last?.url)
+    #expect(calls.first?.httpMethod == calls.last?.httpMethod)
+    #expect(calls.first?.httpBody == calls.last?.httpBody)
+    #expect(calls.first?.allHTTPHeaderFields == calls.last?.allHTTPHeaderFields)
+    #expect(UploadRetryBook.load(capture.uploadDirectory) == nil)
+  }
+}

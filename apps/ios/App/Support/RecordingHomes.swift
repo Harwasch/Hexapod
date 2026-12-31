@@ -51,6 +51,7 @@ struct RecordingHomes: Sendable {
     try Self.lock.withLock {
       try recover()
       let home = profile.id.uuidString + "/" + profile.homeOrganizationId.uuidString
+      let previous = previous?.guestAtSignIn == true ? nil : previous
       let same = previous?.principal != nil && previous?.principal == current.principal
       let former = same ? previous?.legacyScope : current.legacyScope
       let initial = !fm.fileExists(atPath: layout.path)

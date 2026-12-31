@@ -22,6 +22,7 @@ struct AccountSession: Codable, Equatable, Sendable {
   var lapsed = false
 
   var hosted: Bool?
+  var guestAtSignIn: Bool?
   var profile: PhoneProfile?
   var pending: PendingPrivacy?
   var privacy: PhonePrivacy?
@@ -614,6 +615,7 @@ final class AccountKeeper: @unchecked Sendable {
       } else {
         next.lapsed = true
       }
+      next.guestAtSignIn = session.guestAtSignIn
       next.profile = session.profile
       next.pending = session.pending
       next.privacy = session.privacy
@@ -717,6 +719,7 @@ final class AccountKeeper: @unchecked Sendable {
     if discover {
       do { session.pending = try await portal(session).pending() }
       catch AccountError.refused(403) { needsAge = true }
+      if session.pending?.blocked == true, keeper.session == nil { session.guestAtSignIn = true }
       if session.pending?.deletionAt != nil {
         try checkAdmission(attempt)
         session.profile = nil
