@@ -8,7 +8,6 @@ struct WidePass {
   var lanes: [Flat] = []
   var breadcrumb: [Point]
   var returning = false
-  var done = false
   var closest = Double.infinity
   var advanced = 0.0
   var strips = [Strip]()
@@ -38,7 +37,7 @@ struct WidePass {
   var length = 0.0
   var turnUntil = 0.0
   var remembered = -Double.infinity
-  var countdown = 12.0
+  var countdown = FlightBudget.touchdown
   var desiredHeight: Double
 
   init(mission: Mission, home: Point, ceiling: Double) {
@@ -46,6 +45,27 @@ struct WidePass {
     breadcrumb = [home]
     desiredHeight = home.y
     replace(with: mission, ceiling: ceiling)
+  }
+
+  func atPad(_ p: Point) -> Bool {
+    returning && hypot(p.x - home.x, p.z - home.z) < 0.10 && abs(p.y - home.y) < 0.4
+  }
+
+  // Preserve the survey and its outstanding strips. A failed first
+  // connector should not send the next pass to the same endpoint.
+  mutating func resume(at p: Point, now: Double) {
+    returning = false
+    lanes = []
+    breadcrumb = [home]
+    closest = .infinity
+    advanced = now
+    lastMotion = now
+    previous = p
+    weakSince = nil
+    searchingYaw = false
+    blockedSide = nil
+    dwellGoal = nil
+    countdown = FlightBudget.touchdown + FlightBudget.travel(from: p, path: [home])
   }
 
   mutating func replace(with mission: Mission, ceiling: Double) {
@@ -225,7 +245,9 @@ struct WidePass {
       choose(from: p, speed: pace, field: field, lens: profile.lens)
       advanced = now
     }
-    countdown = distance / pace + 12 + abs(deltaHome.y) / 0.4 + Double(breadcrumb.count) * 0.5
+    countdown =
+      distance / pace + FlightBudget.touchdown + abs(deltaHome.y) / 0.4 + Double(breadcrumb.count)
+      * 0.5
     let searching = weakSince.map { now - $0 } ?? 0
     if !returning
       && (remaining < countdown + 32 || lanes.isEmpty || now - advanced > 7 || now - lastMotion > 13
@@ -235,15 +257,9 @@ struct WidePass {
       advanced = now
       closest = .infinity
     }
-    if returning && deltaHome.length < 0.12 {
-      if pose.forApproach(at: now),
-        case .clear = map.landingShaft(at: p, halfExtents: nominal + pose.positionBound(age: age))
-      {
-        done = true
-        return .init(phase: .land)
-      }
-      return .init(phase: .hover, gimbalPitch: profile.gimbalRange.lowerBound)
-    }
+    // DroneExplorer inspects this column with the same bounded stereo
+    // approach and fresh footprint as every other launch.
+    if atPad(p) { return hover }
 
     // Take the longest independently clear shortcut to a recorded
     // breadcrumb. A blocked corner never grants a straight-line return.

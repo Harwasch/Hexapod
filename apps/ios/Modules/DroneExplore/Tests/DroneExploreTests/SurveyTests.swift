@@ -259,3 +259,24 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   #expect(!map.clear(p, target, hull + cruise))
   #expect(!map.clear(p, target, hull + old))
 }
+
+@Test func wideReturnInspectsTheActualPadAndCanResumeWithTimeToSpare() throws {
+  let world = SimulatedWorld(site: .property)
+  let proposal = AreaProposal(
+    id: "lot", name: "Lot", source: .plan, outline: world.space.outline, error: 0.1)
+  let area = try #require(proposal.confirmedByPersonPress(shown: proposal, at: 1))
+  let mission = Mission(scan: [area], mayFly: [area], detail: .standard, heightLimit: 12)
+  let home = world.launch.position + Point(0, 1.2, 0)
+  var pass = WidePass(mission: mission, home: home, ceiling: 12)
+  pass.returning = true
+  pass.lanes = [.init(0, -12)]
+  pass.breadcrumb.append(Point(0, 3, -4))
+  #expect(!pass.atPad(home + Point(0.15, 0, 0)))
+  #expect(!pass.atPad(home + Point(0, 2, 0)))
+  #expect(pass.atPad(home + Point(0, 0.18, 0)))
+  let saved = pass.strips.count
+  pass.resume(at: home, now: 42)
+  #expect(!pass.returning && pass.lanes.isEmpty && pass.strips.count == saved)
+  #expect(pass.breadcrumb == [home] && pass.lastMotion == 42 && pass.advanced == 42)
+  #expect(pass.countdown >= FlightBudget.touchdown)
+}

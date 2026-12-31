@@ -159,9 +159,7 @@ public actor DroneExplorer: DroneExploring {
       fresh.volume.atlas = SurveyGrid(space)
       pass = WidePass(
         mission: plan.mission,
-        home: scan.launch.position
-          + Point(
-            0, min(2.06, (min(space.ceiling, plan.ceiling) - scan.launch.position.y) * 0.5), 0),
+        home: scan.launch.position + Point(0, 1.2, 0),
         ceiling: min(space.ceiling, plan.ceiling))
     }
     for f in scan.keyframes {
@@ -343,7 +341,10 @@ public actor DroneExplorer: DroneExploring {
       padTimeouts += 1
       // Never manufacture a clear shaft. While there is time, spend
       // another pass collecting different views, then come back.
-      if (budget ?? 0) > returnSeconds + 70, !routeHome.isEmpty {
+      if (budget ?? 0) > returnSeconds + 70, !routeHome.isEmpty,
+        pose.forApproach(at: now), pass?.strips.isEmpty != true
+      {
+        pass?.resume(at: p, now: now)
         return anotherView(from: body, now: now)
       }
       // LAND is a request to FlightGuard to seek a verified site. Only
@@ -598,8 +599,8 @@ public actor DroneExplorer: DroneExploring {
   private func cameraPass(at point: Point, wish: FlightWish, profile: DroneProfile)
     -> (pass: CameraPass, pitch: Double)?
   {
-    guard let goal = goalPosition else { return nil }
     if levelUntil > 0 { return (.level, 0) }
+    guard let goal = goalPosition else { return nil }
     if padPass.active && !padPass.final { return (.sampling, padPass.pitch) }
     if inspectingPad
       || (pass?.returning == true
@@ -769,7 +770,10 @@ public actor DroneExplorer: DroneExploring {
       self.pass = pass
       returnSeconds = pass.countdown
       routeHome = Array(pass.breadcrumb.reversed())
-      if pass.done { return land() }
+      if inspectingPad || pass.atPad(p) {
+        inspectingPad = true
+        return inspectPad(map, pose: pose, body: body, profile: profile, telemetry: t, now: now)
+      }
       return result
     }
     // Follow a checked polyline, including intermediate turns. Revalidate
