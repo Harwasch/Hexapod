@@ -36,7 +36,7 @@ original bound and 10, 5 and 3 cm/s as sensitivities.
 
 Distances are cm per side except the forward stop. The measured transverse
 drift is zero. The finite columns diagnose the approach only. For age a,
-the unchanged outdoor envelope uses T = a + 0.35 + v/0.9. Stop is
+the outdoor envelope uses T = a + 0.35 + v/0.9. Stop is
 v(a + 0.35) + v²/1.8. Spread is stop × sin(0.15 + 0.1(a + 0.63)),
 including receipt lag and both yaw tails. After a faster turn use its peak
 rate in place of 0.1, with the projection saturating at a right angle.
@@ -135,6 +135,34 @@ may be invisible to both sensors. Real autonomy needs the new
 [`draught` bench evidence](../../../../docs/drone/BENCH.md#required-evidence-for-draught)
 as well as all previous keys. Hardware keeps at least 0.45 m/s residual.
 
+## Observed limits in simulation
+
+- With a forced start centred in a 146 cm doorway, a 2 m/s step at k = 1/s
+  reached the jamb after 1.28 s at 0.809 m/s with the simulated controller.
+  Giving the entire brake to the lateral axis after the sender and delivery
+  interval gave contact after 1.128 s at 0.827 m/s, about 0.055 J of
+  lateral kinetic energy. A separate 650 ms pulse missed in both plants.
+- In the ideal full-brake grid with 0.01/s increments and 600 s of continued
+  flow, the largest k without contact was 2/s for a 0.45 m/s change and
+  1/s for a reversal. Those equality cases lack positive holding margin.
+  A single-step reserve sized at 1/s failed all eight rate and age cases
+  when forced at 3/s. The seeded 2,400-case force attack issued no crossing
+  commands. Forced crossings gave 862 contacts. Of the 823 comparisons with
+  a finite individual force bound, none exceeded that bound.
+- At a single wall 1.5 m away the independent plant could move away in
+  still air. An imposed 0.45 m/s residual defeated retreat and produced
+  contact at 3.15 s. The 1,600 paired trials granted zero marked openings.
+  Without the opening, 382 isolated-limit cases were permitted. All 382
+  cleared the brake checkpoint and crossed a limit under eight seconds of
+  continuous imposed drift without further control. This remains an
+  **unresolved safety failure** for unbounded residuals outside openings.
+  The test reports these crossings separately. A passing software test
+  does not certify containment or authorise a flight.
+- In the original 1,600 closed-loop cases with calm air or brief pulses,
+  there were zero contacts. The count of moving commands dropped from
+  29,014 to 353. The metre exclusion and latched refusal have a substantial
+  cost. The tests measure decisions on simulated inputs, not scan coverage.
+
 ## Reproduce in the cloud container
 
 From the repository root on the pushed branch, in a Swift 6.2 Linux container,
@@ -144,3 +172,8 @@ deliberate passage tests with one command.
 ```sh
 DRONE_FULL_DRAUGHT=1 swift test --package-path apps/ios/Modules/DroneKit -c release --jobs 2 --disable-sandbox --no-parallel --scratch-path "$PWD/.swift-scratch/DroneKit" --filter 'fullDraftHalfway|reviewClosedLoop|reviewDraft|reviewSingleWall|[Dd]raught|draftChange|infiniteStop|forceLaw|pushAtEither|shorterSender|noPassageWhen|excessiveHover|explicitOpening|sustainedPush|deliberateDoor'
 ```
+
+Run individual safety mutations from the repository root with
+`~/.cache/drone-scan/bin/compile timeout 285 python3 apps/ios/Modules/DroneKit/draught_mutations.py`.
+The script compiles a temporary copy for each change and checks the named
+test fails at an assertion.
