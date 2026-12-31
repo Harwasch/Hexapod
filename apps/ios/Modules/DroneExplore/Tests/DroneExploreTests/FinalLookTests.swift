@@ -60,3 +60,34 @@ private func checkLowClimb(_ e: isolated DroneExplorer) throws {
   let pending = e.awaitingGuardLanding
   #expect(!pending)
 }
+
+@Test func publicExplorerHoldsOneRequestUntilLockFailsOrAircraftTakesOver() async throws {
+  try await checkFinalSequence(DroneExplorer())
+}
+
+private func checkFinalSequence(_ e: isolated DroneExplorer) throws {
+  let world = SimulatedWorld()
+  try e.begin(scan: world.spinScan(rgb: false, extended: true), space: world.space,
+    profile: SimulatedWorld.profile, resume: nil)
+  let body = SimulatedWorld.pose(at: [0, 1.45, 0], yaw: 0)
+  for i in 0...22 {
+    let now = 1 + Double(i) * 0.1
+    let pitch = (2...9).contains(i) ? -1.48 : PadView.pitch
+    let camera = SimulatedWorld.pose(at: body.position, yaw: 0, pitch: pitch)
+    let fix = PoseEstimate(time: now, state: i == 20 ? .lost : .locked,
+      body: body, camera: camera, velocity: .zero,
+      error: 0.01, confidence: 1, velocityError: 0.01)
+    let t = Telemetry(receivedAt: now, flight: .flying, motorsOn: true,
+      batteryPercent: 23, height: 1.45 - world.launch.position.y,
+      velocity: .zero, gimbalPitch: pitch, landingDemanded: i == 22)
+    let request = e.wish(pose: fix, telemetry: t, now: now)
+    if i < 20 {
+      #expect(request.phase == .land && request.gimbalPitch == PadView.pitch)
+    } else if i < 22 {
+      #expect(request.phase == .hover && request.velocity == .zero)
+      if i == 20 { #expect(request.gimbalPitch == 0) }
+    } else {
+      #expect(request.phase == .land)
+    }
+  }
+}
