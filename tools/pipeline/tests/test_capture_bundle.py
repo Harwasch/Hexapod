@@ -1148,7 +1148,7 @@ def test_a_failed_path_correction_leaves_the_phones_path(
     assert len(meta["arkit"]) == 10 and "phoneTransform" not in meta["arkit"][0]
 
 
-@pytest.mark.parametrize("wrong", [None, "matches", "crash"])
+@pytest.mark.parametrize("wrong", [None, "matches", "crash", "refused", "refused twice"])
 def test_the_pose_step_refines_both_paths_and_keeps_the_one_the_photos_bear_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrong: str | None
 ) -> None:
@@ -1170,20 +1170,27 @@ def test_the_pose_step_refines_both_paths_and_keeps_the_one_the_photos_bear_out(
     def run(argv: Any) -> None:
         (tmp_path / "arkit.db").touch()
 
-    def refined(ctx: Any, rows: Any, out: Path, *_: Any) -> Any:
+    tries: list[tuple[bool, bool]] = []
+
+    def refined(ctx: Any, rows: Any, out: Path, *_: Any, held: bool = False) -> Any:
         last = rows[-1]["transform"][3]
+        tries.append((last > 2, held))
         if wrong == "crash" and last > 2:
             raise ValueError("no usable points")
         (out / "points3D.bin").write_text(str(last))
         model = SimpleNamespace(
             registered=12, points3d=1, mean_reprojection_error=1.0, cameras=[], images=[]
         )
-        return model, arkit_refine.empty_report("disabled")
+        refused = last > 2 and (wrong == "refused twice" or (wrong == "refused" and not held))
+        return model, arkit_refine.empty_report("fallback" if refused else "disabled")
 
     def against(poses: Path, lidar: Any) -> Any:
         # Which path these cameras stand on; before they are refined, nothing is asked.
         true = float((poses / "points3D.bin").read_text()) > 2
-        return {"observations": 60 if true and wrong else 100, "off": 0.01 if true else 0.1}
+        return {
+            "observations": 60 if true and wrong == "matches" else 100,
+            "off": 0.01 if true else 0.1,
+        }
 
     ctx.run = run
     monkeypatch.setattr(arkit_ingest, "_against_lidar", against)
@@ -1192,6 +1199,10 @@ def test_the_pose_step_refines_both_paths_and_keeps_the_one_the_photos_bear_out(
     monkeypatch.setattr("sfm.vocab_tree_path", lambda: None)
     outcome = arkit_ingest.pose(ctx)
     path = json.loads(str(outcome.metrics["truePath"]))
-    assert path["corrected"] is (wrong is None)
+    corrected = wrong in (None, "refused")
+    assert path["corrected"] is corrected
+    # Only a refused refinement is tried again, once, with the phone's headings held.
+    again = [(True, True)] if wrong in ("refused", "refused twice") else []
+    assert sorted(tries[:2]) == [(False, False), (True, False)] and tries[2:] == again
     kept = float((tmp_path / "poses" / "points3D.bin").read_text())
-    assert kept == pytest.approx(11 * (0.1 if wrong else 0.2))
+    assert kept == pytest.approx(11 * (0.2 if corrected else 0.1))

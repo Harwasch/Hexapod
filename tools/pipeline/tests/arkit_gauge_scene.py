@@ -108,8 +108,28 @@ def run(root: Path, *, lens: bool, seed: int) -> None:
         < np.mean([arkit_refine.angle(i.rotation) for i in initial.images]) * 0.7
     )
     assert {p.name: p.read_bytes() for p in source.iterdir()} == original_bytes
-    if not lens:
+    if lens:
+        # Seed 120's headings are wrong enough that holding them is refused (over 15 cm).
+        held_headings(root, pycolmap, source, database, frames)
+    else:
         rejected_cases(root, pycolmap, source, database, frames)
+
+
+def held_headings(root: Path, pycolmap: Any, source: Path, database: Path, frames: Path) -> None:
+    """Held, no camera turns against another; their positions still move."""
+    work = root / "held"
+    work.mkdir()
+    report = arkit_refine.refine(
+        pycolmap, source, database, frames, work / "model", lens=True, held=True
+    )
+    assert report["rotationsHeld"] and report["status"] == "accepted", report["fallbackReason"]
+    before = sfm.read_model(source).by_name()
+    after = sfm.read_model(work / "model").images
+    first = after[0]
+    for image in after:
+        was = before[image.name].rotation @ before[first.name].rotation.T
+        assert arkit_refine.angle(image.rotation @ first.rotation.T @ was.T) < 1e-3
+    assert max(np.linalg.norm(i.centre - before[i.name].centre) for i in after) > 1e-3
 
 
 def rejected_cases(root: Path, pycolmap: Any, source: Path, database: Path, frames: Path) -> None:
