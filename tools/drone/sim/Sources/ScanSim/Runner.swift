@@ -147,8 +147,10 @@ private final class Pilot {
   }
 
   func start(_ explorer: isolated DroneExplorer, checkpoint: Data?) throws {
-    var scan = world.spinScan(rgb: false, extended: true)
-    stereo.sweep(world, scan: &scan)
+    // In the direct arm both consumers must see the same handheld scan.
+    // Synthetic stereo pairs belong only to the fitted simulation.
+    var scan = camera == nil ? world.spinScan(rgb: false, extended: true) : CameraControl.scan(world)
+    if camera == nil { stereo.sweep(world, scan: &scan) }
     breakdown.spin = Double(scan.keyframes.count) * 0.5
     try explorer.begin(scan: scan, space: world.space, profile: profile, resume: checkpoint)
   }
@@ -229,7 +231,8 @@ private final class Pilot {
         wind: profile.wind)
       let h = P(0.278, 0.14, 0.278) + bound
       print(
-        "Launch", decision.reason, h,
+        "Launch", decision.reason, "fix", pose.body?.position as Any, "sigma", pose.error,
+        "age", state.now - pose.time, "box", h,
         map.freeTravel(from: world.launch.position, along: P(0, 1, 0), halfExtents: h, limit: 1.32),
         map.freeTravel(
           from: world.launch.position, along: P(0, 1, 0), halfExtents: P(0.318, 0.18, 0.318),
