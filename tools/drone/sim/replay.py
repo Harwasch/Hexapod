@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import shutil
 import subprocess
 import tempfile
 from functools import lru_cache
@@ -81,14 +82,24 @@ class Replay:
         pen.text((795, 94), "Simulated", font=font(18), fill=INK, anchor="mm")
         pen.text((730, 163), TITLES[index], font=font(44), fill=INK, anchor="lm")
         pen.line((733, 591, 1213, 591), "#2d3030", 1)
+        self.marks = iter(scene.get("marks", []))
+        self.mark = next(self.marks, None)
         self.detail = []
         if self.scale < 10:
             # Show sub-metre changes even on the hundred-metre plan.
             left, right = min(x for x, _ in self.path), max(x for x, _ in self.path)
             top, bottom = min(y for _, y in self.path), max(y for _, y in self.path)
             factor = min(6, 174 / max(1, right-left), 58 / max(1, bottom-top))
-            self.detail = [(1110 + factor*(x-(left+right)/2), 161 + factor*(y-(top+bottom)/2))
-                           for x, y in self.path]
+            if factor > 1:
+                self.detail = [(1110 + factor*(x-(left+right)/2), 161 + factor*(y-(top+bottom)/2))
+                               for x, y in self.path]
+            else:
+                # Altitude profile for flights that already fill the plan.
+                heights = [p["position"][1] for p in self.poses]
+                extent = max(1, max(heights) - min(heights))
+                self.detail = [(1021 + 178*i/max(1, len(heights)-1),
+                                188 - 54*(height-min(heights))/extent)
+                               for i, height in enumerate(heights)]
             pen.rounded_rectangle((1005, 121, 1213, 201), 15, fill="#161a1a")
             for v in range(1018, 1210, 12):
                 for u in range(132, 195, 12):
@@ -107,6 +118,13 @@ class Replay:
                     fill=fill, outline=outline, width=2)
 
     def draw(self, i, picture):
+        if self.mark:
+            ink = ImageDraw.Draw(self.base, "RGBA")
+            while self.mark and self.mark[2] <= 0.25 + i*self.period:
+                u, v = self.project((self.mark[0], 0, self.mark[1]))
+                r = 0.15 * self.scale
+                ink.rectangle((u-r, v-r, u+r, v+r), (69, 175, 162, 48))
+                self.mark = next(self.marks, None)
         frame = self.base.copy()
         pen = ImageDraw.Draw(frame, "RGBA")
         x, y = self.path[i]
@@ -117,7 +135,7 @@ class Replay:
                 pen.line(self.detail[:i+1], fill=TEAL, width=2, joint="curve")
             self.ring(pen, self.detail[0], 4, "#121616", INK)
             self.ring(pen, self.detail[i], 4, TEAL, INK)
-        radius = min(94, int(5*self.scale))
+        radius = min(94, int(max(5, self.poses[i]["position"][1])*self.scale))
         for r in range(radius, 0, -max(1, radius//18)):
             pen.pieslice((x-r, y-r, x+r, y+r), math.degrees(angle)-132,
                          math.degrees(angle)-48, fill=(63, 208, 201, 6))
@@ -174,7 +192,7 @@ def render(out, binary, index, video):
 def render_frames(out, binary, folder, index, view, indices, video):
     camera = subprocess.Popen([binary, folder, "--replay", str(index)], stdout=subprocess.PIPE)
     if video:
-        ffmpeg = next((Path.home() / ".cache/ms-playwright").glob("ffmpeg-*/ffmpeg-linux"))
+        ffmpeg = shutil.which("ffmpeg") or next((Path.home() / ".cache/ms-playwright").glob("ffmpeg-*/ffmpeg-linux"))
         writer = subprocess.Popen([
             ffmpeg, "-loglevel", "error", "-y", "-f", "image2pipe", "-framerate", "24",
             "-vcodec", "mjpeg", "-threads", "1", "-i", "pipe:0", "-an", "-threads", "2",
@@ -190,7 +208,7 @@ def render_frames(out, binary, folder, index, view, indices, video):
         pitch = abs(2 * (a*d - b*c))
         if video:
             frame = view.draw(i, picture)
-            frame.save(writer.stdin, "JPEG", quality=92)
+            frame.save(writer.stdin, "JPEG", quality=95, subsampling=0)
             if i in (len(view.poses)//4, len(view.poses)//2):
                 frame.save(out / f"sample-{index}-{i}.png")
         if pitch < 0.5 and pose["position"][1] > 0.8:
@@ -215,6 +233,6 @@ if __name__ == "__main__":
     parser.add_argument("--video", type=int, action="append")
     parser.add_argument("--only", type=int, action="append")
     options = parser.parse_args()
-    for home in sorted(options.only or range(12), key=lambda i: i in (options.video or [8, 10])):
+    for home in sorted(options.only or range(12), key=lambda i: i in (options.video or [8, 9])):
         if (options.out / f"run-{home}.json").exists():
-            render(options.out, options.binary, home, home in (options.video or [8, 10]))
+            render(options.out, options.binary, home, home in (options.video or [8, 9]))

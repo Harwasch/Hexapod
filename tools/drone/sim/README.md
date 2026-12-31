@@ -1,43 +1,78 @@
 # Simulated survey
 
-Run at the repository root. Keep queued runs short and give each series its own output folder.
+## Portable shards
+
+Run from the checkout root in a Linux Swift 6.2 container. The batch uses
+Bash, SwiftPM, Foundation and three packages in this checkout. It needs
+no network, device, renderer, Python packages or machine-specific wrapper.
+Give each container its own writable checkout or set `SWIFT_SCRATCH` to a
+private writable build directory. Share the output parent across shards.
 
 ```bash
-export HEAVY_CPUS=4
-C=$HOME/.cache/drone-scan/bin/compile
-O=$HOME/.cache/drone-scan/out/g
-"$C" swift build --package-path tools/drone/sim --jobs 2 --disable-sandbox \
-  --scratch-path "$PWD/.swift-scratch/sim" -c release
-B=.swift-scratch/sim/release/ScanSim
-"$C" "$B" "$O/homes" 8 0
-"$C" "$B" "$O/mixed" 4 0 --mixed
-"$C" "$B" "$O/faults" 0 0 --faults
-"$C" "$B" "$O/sections" 1 0 --mixed --batteries 2
-"$C" python3 tools/drone/sim/replay.py "$O/homes"
-"$C" python3 tools/drone/sim/replay.py "$O/mixed"
+tools/drone/sim/batch indoor 1 20 results
+tools/drone/sim/batch outdoor 1 10 results
 ```
 
-The two numbers are count and first index. Seed is index plus one.
-The original series cycles through eight homes including the garden.
-`--mixed` cycles through factory, property, barn and courtyard. The factory
-is 110 × 66 m. The property is two acres on a 3.2% grade. Use `--trace`
-for launch, phase changes and missed surface area.
+Both seed bounds are inclusive. Continue indoor with 21–40 through 181–200
+and outdoor with 11–20 through 91–100. Shards can run independently.
+Each creates a new subdirectory such as `results/outdoor-1-10`. Existing
+shards are protected from overwrite. Each flight atomically updates
+`results-<zero-based-start>.json`. To run inside a clean image from a
+host checkout, for example, use
 
-Each series writes `results-<first>.json` after each landing or refusal.
-`--batteries N` keeps a cumulative surface score for each seed. The two
-large sites have multiple launch spots. An open doorway also lets the
-simulated person offer a pad on the other side for the second battery. Each battery uses fresh ground
-evidence, a separate guard and a new simulated person confirmation.
-The runner never credits a refused launch or a fault that was not injected.
-Check landing error separately. A protected or emergency landing away from
-launch fails the normal homecoming target.
+```bash
+docker run --rm --cpus=4 -v "$PWD:/repo" -w /repo swift:6.2 tools/drone/sim/batch outdoor 1 10 results
+```
+
+Summarise the combined parent after the shards complete.
+
+```bash
+tools/drone/sim/batch summary indoor 1 200 results
+tools/drone/sim/batch summary outdoor 1 100 results
+```
+
+Expect 25 flights per world, 200 across worlds 0–7 (including the yard)
+and 100 across 8–11 (factory, ranch, barn and courtyard). These are
+planned counts. The portable batch has not been run at that scale here.
+Summary prints worst percentages, largest mean step time per world,
+process peak RSS in KiB and invisible wire length in metres. It exits
+nonzero for missing or repeated results, contact, failure to land, home
+error above 1 m, a first battery below 30% factory or 50% ranch, or
+a final score below 90%. A one-battery run can meet its first-pass mark
+and still fail the final goal.
+
+Append the same battery count to both commands for a separate multibattery
+series. Each battery gets a fresh guard, air map, launch sweep and simulated
+confirmation. Detail sightings persist across launches. The scorer keeps
+the same denominator and accumulates unique observations. A safety
+failure stops that seed early and the summary reports the missing rows.
+
+```bash
+tools/drone/sim/batch outdoor 1 2 campaign 3
+tools/drone/sim/batch summary outdoor 1 2 campaign 3
+```
+
+## Individual runs and replay
+
+After a default batch build, use the executable directly for diagnostics.
+Here the numbers are count and zero-based starting index. Seed is index
+plus one. A refused launch or fault that never fired fails the landing
+check. Use separate output directories per series.
+
+```bash
+B=tools/drone/sim/.build/release/ScanSim
+"$B" pilot 2 0 --mixed --trace
+"$B" stress 2 0 --mixed --tracker-stress
+"$B" faults 0 0 --faults
+python3 tools/drone/sim/replay.py pilot --binary "$B" --video 8 --video 9
+```
 
 The first cycle records `run-<world>.json` for replay. Replay uses Pillow,
 Ubuntu fonts and Playwright's FFmpeg. The still combines the final path
 with a camera highlight. The silent video uses recorded camera poses
 sampled every 0.7 s with intermediate poses rendered at 0.35 s intervals
 and replayed at 24 Hz. Choose individual worlds with
-`--only 8 --only 10` and video with `--video 8 --video 10`.
+`--only 8 --only 9` and video with `--video 8 --video 9`.
 
 ## Integration
 
@@ -76,7 +111,8 @@ and replayed at 24 Hz. Choose individual worlds with
   bills detours and sends a ReturnBudget with each wish. Pass that budget
   to the guard on every tick, including takeoff. Keep supervising after a
   landing request until touchdown is confirmed.
-- DepthView may carry texture, pole positions and independent positive
+- Stamp `DepthView.positionBound` in metres at capture. Missing bounds
+  cannot open air. DepthView may carry texture, pole positions and independent positive
   clear ranges. Absent or invalid evidence never opens a cell. New
   clear-range evidence needs agreement after at least 18 cm of movement.
   Fine 16 cm cells collapse into 64 cm clear blocks only when every child
@@ -86,7 +122,19 @@ and replayed at 24 Hz. Choose individual worlds with
 
 ## What the numbers mean
 
-Reachability uses a separate 40 cm truth lattice with swept collision checks.
+For the factory and ranch the primary score is `coarse`. It covers the
+full horizontal footprint, 7,260 m² and 8,093.71 m² respectively. Each
+sample represents a cell at most 30 cm across. The highest upward face
+below the flight ceiling counts once, including roofs and equipment.
+At 4 Hz the scorer checks the true camera frustum, occlusion, glare,
+two viewing directions at least 15° apart and ground sampling distance.
+The 3840-pixel image width gives 2112 focal pixels. Distance squared
+divided by focal pixels and normal distance must be at most 1 cm/pixel
+for `coarse`, 2.5 mm/pixel for `close`. These are simulated photographic
+coverage estimates. They do not certify reconstructed geometry.
+
+`facesAtFiveMetres` retains the earlier reachable all-face measure.
+It remains the primary score for the smaller sites. Reachability uses a separate 40 cm truth lattice with swept collision checks.
 Divide every face into patches no wider than 20 cm along its horizontal
 or vertical axes. Count a patch when reachable camera positions see its
 centre with unobstructed rays separated by at least 15°, at 0.35–5 m range
@@ -97,11 +145,18 @@ The slope contributes its inclined surface area. The 80 m wire is scored
 separately by length and included in contact checks. Thin occluders and
 grazing angles remain sampling approximations.
 
-The simulated tracker has about 100–160 ms picture lag, smooth position
-and heading errors, 2.5% depth noise, 10% dropout and a 5 m optical depth
-cutoff. A distant visible return below 25 m can supply a conservative
-range bound. Open sky cannot. Glare increases dropout. The model does
-not establish that a real camera can recover these bounds. Timing includes
+The synthetic tracker observes delayed frames with smooth bias. On long
+strips its error grows with range from launch, weak texture and glare.
+It assumes continued visual tracking. The optional stress case loses
+camera lock beyond 3 m horizontally, as seen on C’s early site routes.
+Neither is a replay of the production tracker. Stereo uses a 96 × 54
+grid of simulated feature matches, a 0.75-pixel disparity uncertainty
+at 4K and 15 mm baseline error. It needs a previously observed surface
+and transverse travel. The extended handheld sweep adds paired baselines
+before takeoff. The strip map requires two positions at least 38 cm apart
+and erodes every projected box by capture uncertainty. Sky alone supplies
+no range. The original short-range model for smaller sites and pad checks
+uses 2.5% noise, dropout and a 5 m direct range. Timing includes
 depth synthesis on mapping ticks, explorer and guard. Peak RSS covers the
 whole process, including truth geometry and the independent surface scorer.
 Minimum gap is sampled at 100 Hz, with continuous segment contact checks
