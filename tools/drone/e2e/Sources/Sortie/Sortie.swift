@@ -18,6 +18,9 @@ import Foundation
     let args = CommandLine.arguments
     let site = try Site(args[2])
     switch args[1] {
+    case "wall": try await replayWall(site, directory: args[3])
+    case "loss":
+      try await LossFlight(site, directory: args[3], python: args[4], script: args[5]).run()
     case "spin": try exportSpin(site)
     case "originals": try originals(site.world)
     case "world": try await simulate(site.world)
@@ -46,6 +49,7 @@ extension WebAnswer {
 }
 
 struct Sample: Encodable {
+  let tracker = "DroneTracker"
   let id: String
   let telemetry: Telemetry
   let time: Double

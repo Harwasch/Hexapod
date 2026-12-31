@@ -171,3 +171,28 @@ func editedTargetStaysInTheDisplayedParcel(name: String) throws {
   window.observe(Telemetry(receivedAt: 3, flight: .flying, motorsOn: true, recording: false))
   #expect(!window.includes(3.1))
 }
+
+@Test func linkSchedulesAreSeededAndFIFO() {
+  var seed: UInt64 = 2
+  var replay: UInt64 = 2
+  var previous = 0
+  var losses = 0
+  for i in 0..<7200 {
+    let a = LinkBudget(bytes: 25001, seed: &seed)
+    let b = LinkBudget(bytes: 25001, seed: &replay)
+    #expect(a == b && a.packets == 21)
+    #expect(a.received > 50 && a.received < 100)
+    #expect(a.complete + i * 100 > previous)
+    previous = a.complete + i * 100
+    losses += a.lost
+  }
+  #expect(losses > 0 && losses < 7200)
+}
+
+@Test func factoryUsesTheSimulatedSite() throws {
+  let factory = try Site("factory")
+  #expect(factory.world.home == 8)
+  #expect(factory.world.seed == 2)
+  #expect(factory.lot.outline == factory.world.space.outline)
+  #expect(factory.lot.outline[2] - factory.lot.outline[0] == [110, 66])
+}

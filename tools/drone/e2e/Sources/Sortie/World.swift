@@ -24,6 +24,7 @@ struct Site {
   init(_ name: String, pad: SIMD2<Double> = [20, 32.5]) throws {
     switch name {
     case "home": world = SimulatedWorld(home: 1, seed: 2)
+    case "factory": world = SimulatedWorld(site: .factory, seed: 2)
     case "ranch":
       // Start beside the east barn, with a facade in LiDAR range.
       world = try SimulatedWorld(site: .property, seed: 2).launching(at: pad)

@@ -35,6 +35,7 @@ def score(timeline, samples):
     final = timeline[-1]
     return {
         "images": len(images),
+        "tracker": "DroneTracker",
         "missing": len(images) - len(samples),
         "unusable": len(samples) - len(ratios),
         "usable": len(ratios),
