@@ -2080,3 +2080,9 @@ footer a:hover {
     bottom: var(--eyes);
   }
 }
+
+.kinds li:not(.node) canvas {
+  pointer-events: auto;
+  touch-action: pan-y;
+  cursor: grab;
+}

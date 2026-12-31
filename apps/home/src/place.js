@@ -95,7 +95,9 @@
       float o=step(b,far(d,u+vec2(t,t)))+step(b,far(d,u+vec2(-t,t)))+step(b,far(d,u+vec2(t,-t)))+step(b,far(d,u-vec2(t,t))); return e.x*e.y*o*.25*(1.-smoothstep(k*8.5-.6,k*8.5,q.w)); }`;
   const VS = `precision highp float; attribute vec3 p; attribute vec2 t; uniform mat4 vp; uniform vec3 lo,sz,off; uniform vec4 wind; varying vec2 uv; varying vec3 w;
     void main(){ w=lo+p*sz; uv=t; vec3 o=off; if(wind.x>0.){ float h=max(w.z-wind.z-.08,0.); h=h*h/(h+.35); o+=wind.x*h*vec3(sin(wind.y*1.7+w.x*2.3+w.y*1.7)+.4*sin(wind.y*4.3+w.y*9.),.7*cos(wind.y*1.4+w.x*1.9+w.z*2.),0.); } gl_Position=vp*vec4(w+o,1.); }`;
-  const FS = `#extension GL_OES_standard_derivatives : enable
+  const FS = (
+    derivatives,
+  ) => `${derivatives ? "#extension GL_OES_standard_derivatives : enable" : ""}
     precision highp float; varying vec2 uv; varying vec3 w; uniform sampler2D tex,cov; uniform float useCov,cut,dir,rag,lift,ghost,soft,pov,eve,live,dim; uniform mat4 ca,cb; uniform sampler2D tex2,da,db; uniform vec2 ck; uniform vec4 hide; ${NOISE} ${SEES}
     void main(){
       float cap=0.,stub=0.; { float q=w.z>1.45?.52:0.; bool X=w.x<hide.x+q,Y=w.y>hide.y-q; if((X&&w.z>hide.z)||(Y&&w.z>hide.w)) discard; if(X||Y) stub=step(.012,w.z); if(X) cap=smoothstep(.028,.018,hide.z-w.z); if(Y) cap=max(cap,smoothstep(.028,.018,hide.w-w.z)); } // a wall in the way sinks to a low edge
@@ -108,7 +110,7 @@
       if(useCov>0.){
         vec2 k=texture2D(cov,uv).rg; const float e_=.0011; k=max(k,max(max(texture2D(cov,uv+vec2(e_,0.)).rg,texture2D(cov,uv-vec2(e_,0.)).rg),max(texture2D(cov,uv+vec2(0.,e_)).rg,texture2D(cov,uv-vec2(0.,e_)).rg))); float seen=max(pov,smoothstep(.02,.5,k.r+(n-.5)*.35*step(.001,k.r))), done=k.g+(n-.5)*.16*step(.002,k.g)*step(k.g,.995);
         float l=dot(c,vec3(.2126,.7152,.0722)); vec3 grey=vec3(.075+.44*pow(l,.8))*vec3(.96,.99,1.)*(1.-dim);
-        float need=mix(1.-smoothstep(.42,.58,done),1.-k.g,soft); float fw=max(fwidth(done),.004); float edge=(1.-smoothstep(.6,1.8,abs(done-.5)/fw))*step(.02,k.g)*(1.-smoothstep(.02,.12,fw));
+        float need=mix(1.-smoothstep(.42,.58,done),1.-k.g,soft); float fw=${derivatives ? "max(fwidth(done),.004)" : ".004"}; float edge=(1.-smoothstep(.6,1.8,abs(done-.5)/fw))*step(.02,k.g)*(1.-smoothstep(.02,.12,fw));
         c=mix(c,grey,need*useCov); c=mix(c,vec3(1.),edge*.6*useCov*(1.-soft));
         a=mix(1.,seen,useCov); if(a<.03) discard; c=mix(vec3(.055,.059,.059),c,a);
       }
@@ -130,9 +132,10 @@
       this.views = [];
       this.covs = {};
       gl.getExtension("OES_element_index_uint");
-      gl.getExtension("OES_standard_derivatives");
+      const derivatives = gl.getExtension("OES_standard_derivatives");
       this.aniso = gl.getExtension("EXT_texture_filter_anisotropic");
-      this.main = this.prog(VS, FS);
+      // Without derivatives there is still a complete legacy kit path.
+      this.main = this.prog(VS, FS(derivatives));
       this.paintP = this.prog(PV, PF);
       this.line = this.prog(LV, LF);
       this.shadow = this.prog(SV, SF);
@@ -313,7 +316,8 @@
       gl.bindTexture(gl.TEXTURE_2D, this.eve || this.white);
       gl.uniform1i(P.u.tex2, 4);
       gl.activeTexture(gl.TEXTURE0);
-      gl.uniform1f(P.u.eve, this.eve && state === "dec" ? o.eve || 0 : 0);
+      this.evening = this.eve && state === "dec" ? o.eve || 0 : 0;
+      gl.uniform1f(P.u.eve, this.evening);
       gl.uniform1f(P.u.live, o.live ? o.live.mix : 0);
       this.eyes(P, o.live);
       gl.uniform1f(P.u.useCov, o.cov ? (o.covMix == null ? 1 : o.covMix) : 0);
