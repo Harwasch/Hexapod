@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Run through the project compile queue. Emit whole-module IR one target at a time.
+# With FRAMES_OUT set, only write the IR there for a machine that has Python to check.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d "${TMPDIR:?}/drone-frames.XXXXXXXX")
@@ -44,6 +45,11 @@ for config in "$@"; do
       fi
     done
   done
+  if [[ -n "${FRAMES_OUT:-}" ]]; then
+    mkdir -p "$FRAMES_OUT"
+    mv "$dir"/*.ll "$FRAMES_OUT/"
+    continue
+  fi
   python3 tools/drone/frames.py "$dir/$config-"*.ll || failed=1
   if [[ $config == release ]]; then
     python3 tools/drone/frames.py "$dir/arm-"*.ll || failed=1

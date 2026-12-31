@@ -12,6 +12,11 @@ private func found(_ id: String = "shed", x: Double = 4, coverage: Double = 0) -
 private let flight = Mission(scan: [press(found("hall", x: 2).area)],
   mayFly: [press(proposal())], heightLimit: 4)
 
+private func granted(_ m: Mission, _ area: Area) -> Mission {
+  Mission(scan: m.scan + [area], mayFly: m.mayFly + [area], avoid: m.avoid, launches: m.launches,
+    detail: m.detail, heightLimit: m.heightLimit, order: m.order)
+}
+
 private func start() -> MissionGuide {
   var g = MissionGuide(mission: flight, halfExtents: h)
   g.update(phase: .flying, areas: [found(),found("loft", x: 6)], batteryPercent: 40, now: 0)
@@ -46,12 +51,30 @@ private func start() -> MissionGuide {
   var g = start()
   g.observe(.adjacent("shed"), now: 0, online: false)
   let q = try #require(g.question)
-  let accepted = g.personPressed(.init(questionID: q.id, choice: .scan), now: 1)
-  #expect(accepted)
+  // A yes without the guard's mission, or with one that says anything else, is no yes.
+  let bare = g.personPressed(.init(questionID: q.id, choice: .scan), now: 1)
+  #expect(!bare && g.mission == flight && g.question == q)
+  let area = press(found().area)
+  let given = granted(flight, area)
+  let forged = [
+    Mission(scan: given.scan, mayFly: given.mayFly, heightLimit: 5),
+    Mission(scan: given.scan, mayFly: flight.mayFly, heightLimit: 4),
+    Mission(scan: given.scan, mayFly: given.mayFly + [press(proposal("more"))], heightLimit: 4),
+    Mission(scan: given.scan, mayFly: [press(proposal(error: 0)), area], heightLimit: 4),
+    granted(flight, press(found("shed", x: 4.5).area)),
+    granted(flight, Area(found().area)),
+    flight,
+  ]
+  for other in forged {
+    let taken = g.personPressed(.init(questionID: q.id, choice: .scan), confirmed: other, now: 1)
+    #expect(!taken && g.mission == flight)
+  }
+  let accepted = g.personPressed(.init(questionID: q.id, choice: .scan), confirmed: given, now: 1)
+  #expect(accepted && g.mission == given)
   let repeated = g.personPressed(.init(questionID: q.id, choice: .notNow), now: 2)
   #expect(!repeated)
   #expect(g.mission.scan.last?.confirmedAt == 1)
-  #expect(g.mission.mayFly == flight.mayFly && g.mission.heightLimit == flight.heightLimit)
+  #expect(g.mission.heightLimit == flight.heightLimit)
   g.observe(.finished("hall"), now: 3, online: false)
   #expect(g.plan.next == ["shed"])
   g.dontAsk()
@@ -103,8 +126,12 @@ private func start() -> MissionGuide {
   g.update(phase: .landed, areas: [revised], batteryPercent: 0, now: 61)
   let retry = try #require(g.question)
   #expect(retry.target == revised && retry.id != original.id)
+  var yes = g
+  let accepted = yes.personPressed(.init(questionID: retry.id, choice: .scan), now: 62)
+  #expect(accepted && yes.mission == flight && yes.added == [revised.area])
+  #expect(yes.plan.next == ["hall", "shed"])
   g.tick(now: 121)
-  #expect(g.question == nil)
+  #expect(g.question == nil && g.added.isEmpty)
 }
 
 private let profile = DroneProfile(model: "Simulated", simulated: true, halfExtents: h,

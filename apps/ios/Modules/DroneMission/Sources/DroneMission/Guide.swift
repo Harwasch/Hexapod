@@ -20,7 +20,10 @@ public struct MissionGuide: Sendable {
     public let next: [String]
   }
 
+  /// As the flight guard holds it. Only a mission the guard returned ever replaces this.
   public private(set) var mission: Mission
+  /// Areas a person said yes to after landing. The next battery's guard asks about them again.
+  public private(set) var added: [AreaProposal] = []
   public private(set) var phase: Phase = .takingOff
   public private(set) var question: MissionQuestion?
   public private(set) var pending: Request?
@@ -36,9 +39,12 @@ public struct MissionGuide: Sendable {
   private var battery = 0.0
   private var landingStarted = false
   private let halfExtents: SIMD3<Double>
+  private let property: [AreaProposal]
 
-  public init(mission: Mission, halfExtents: SIMD3<Double>) {
+  /// `property` holds the lines the phone knows of. No question ever reaches past them.
+  public init(mission: Mission, halfExtents: SIMD3<Double>, property: [AreaProposal] = []) {
     self.mission = mission
+    self.property = property
     self.halfExtents = halfExtents
     let ids = mission.scan.map(\.id)
     var seen = Set<String>()
@@ -175,24 +181,38 @@ public struct MissionGuide: Sendable {
   }
 
   /// Invoke only from the local controls or the authenticated winning answer.
-  /// A yes adds a scan objective. Permission, exclusions and altitude never change.
+  /// In flight a yes counts only with `confirmed`, the mission the flight guard returned for it: what
+  /// is held here plus exactly the area shown. On the ground it only sets up the next battery.
   @discardableResult
-  public mutating func personPressed(_ answer: MissionAnswer, now: Double) -> Bool {
+  public mutating func personPressed(_ answer: MissionAnswer, confirmed: Mission? = nil,
+    now: Double) -> Bool
+  {
     guard advance(now), let q = question, q.id == answer.questionID,
       now - q.askedAt < 30, eligible(q.target)
     else { return false }
-    question = nil
     switch answer.choice {
     case .dontAsk: dontAsk()
-    case .notNow: break
+    case .notNow: question = nil
     case .scan:
-      guard let area = current[q.target.id]?.area.confirmedByPersonPress(shown: q.target.area, at: now)
-      else { return false }
-      order.append(area.id)
-      mission = Mission(scan: mission.scan + [area], mayFly: mission.mayFly, avoid: mission.avoid,
-        launches: mission.launches, detail: mission.detail, heightLimit: mission.heightLimit, order: order)
+      if phase == .landed {
+        added.append(q.target.area)
+      } else {
+        guard let confirmed, adds(q.target.area, confirmed) else { return false }
+        mission = confirmed
+      }
+      question = nil
+      order.append(q.target.id)
     }
     return true
+  }
+
+  private func adds(_ area: AreaProposal, _ next: Mission) -> Bool {
+    let draft = mission.proposingAddition(area)
+    return next.isConfirmed && next.scan.dropLast() == mission.scan[...]
+      && next.mayFly.dropLast() == mission.mayFly[...] && next.scan.last?.proposal == area
+      && next.mayFly.last?.proposal == area && next.avoid == draft.avoid
+      && next.launches == draft.launches && next.detail == draft.detail
+      && next.heightLimit == draft.heightLimit && next.order == draft.order
   }
 
   private mutating func advance(_ now: Double) -> Bool {
@@ -219,6 +239,7 @@ public struct MissionGuide: Sendable {
       latest.batteryPercent <= (phase == .landed ? 100 : battery)
     else { return false }
     return mission.containsTarget(target.area, halfExtents: halfExtents)
+      || mission.canPropose(target.area, halfExtents: halfExtents, property: property)
   }
 
   private func canAsk(_ area: FoundArea, _ now: Double) -> Bool {

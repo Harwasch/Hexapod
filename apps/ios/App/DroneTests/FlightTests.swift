@@ -44,6 +44,7 @@ actor CoreGuard: MissionGuard {
     if holdYes { await withCheckedContinuation { held = $0 } }
     return mission
   }
+  var mission: Mission? { core.mission }
   /// Presses the guard accepted, and what was taken back.
   private(set) var confirms = 0
   private(set) var withdrawn = [String]()

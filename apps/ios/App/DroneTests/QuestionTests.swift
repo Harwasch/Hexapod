@@ -6,18 +6,27 @@ import Testing
 
 @testable import DroneSupport
 
-/// The left side of the room, found while only the right side is planned.
+/// The left side of the room, found while only the right side is planned. Or, `beyond` the walls, a
+/// passage of one cell and the room it leads to.
 final class TestMap: MissionMap, Sendable {
   let step = 0.2
-  let columns = Mutex(-5..<0)
+  let columns: Mutex<Range<Int>>
+  private let beyond: Bool
+  init(beyond: Bool = false) {
+    self.beyond = beyond
+    columns = Mutex(beyond ? 15..<25 : -5..<0)
+  }
   let coverage = Mutex(0.0)
   var cells: [MissionCell] {
     let seen = coverage.withLock { $0 }
     let found = columns.withLock { $0 }.flatMap { x in
-      (-3..<3).map { z in
+      (beyond ? -5..<5 : -3..<3).map { z in
         MissionCell(
           x: x, z: z, lower: 1, upper: 2, roof: true, coverage: 0, batteryPercent: 0.1)
       }
+    }
+    let passage = (beyond ? 6..<15 : 6..<6).map { x in
+      MissionCell(x: x, z: 0, lower: 1, upper: 2, roof: true, coverage: 0, batteryPercent: 0.1)
     }
     // The planned side, with one empty column in between so it stays an area of its own.
     let planned = (1..<6).flatMap { x in
@@ -26,7 +35,7 @@ final class TestMap: MissionMap, Sendable {
           x: x, z: z, lower: 1, upper: 2, roof: true, coverage: seen, batteryPercent: 0.1)
       }
     }
-    return found + planned
+    return found + passage + planned
   }
 }
 
@@ -49,16 +58,29 @@ private actor Web: DronePreview {
   private(set) var boards = [FlightBoard]()
   private var change: (@Sendable (WebAnswer) -> WebAnswer)?
   private(set) var answers = 0
+  /// What the phone said it had decided.
+  private(set) var outcomes = [WebAnswer]()
+  private var paused = false
+  private var waiting: CheckedContinuation<Void, Never>?
+  var held: Bool { waiting != nil }
+  func pause() { paused = true }
+  func resume() {
+    paused = false
+    waiting?.resume()
+    waiting = nil
+  }
+  func decided(_ outcome: WebAnswer) { outcomes.append(outcome) }
   init(_ change: (@Sendable (WebAnswer) -> WebAnswer)?) { self.change = change }
   func send(
     frame: CameraFrame, depth: DepthView?, pose: PoseEstimate, telemetry: Telemetry, leg: Int,
     board: FlightBoard?
-  ) -> WebAnswer? {
+  ) async -> WebAnswer? {
     guard let board else { return nil }
     boards.append(board)
     guard let change, let q = board.question, let shown = board.found.first(where: { $0.id == q.target })
     else { return nil }
     answers += 1
+    if paused { await withCheckedContinuation { waiting = $0 } }
     return change(WebAnswer(leg: leg, questionId: q.id, choice: .scan, shown: shown))
   }
 }
@@ -84,12 +106,25 @@ private func asked(
 
 extension Stage {
   /// Everything the drone may do: nothing here may change without a person.
-  fileprivate func unchanged(_ line: Int = #line) async {
+  fileprivate func unchanged(_ line: Int = #line) async throws {
+    let held = try #require(await guardian.mission)
+    let first = Mission(
+      scan: Array(held.scan.prefix(1)), mayFly: Array(held.mayFly.prefix(1)), avoid: [],
+      launches: [], heightLimit: held.heightLimit, order: ["mine"])
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    let bytes = try (encoder.encode(held), encoder.encode(first))
     let where_ = SourceLocation(fileID: #fileID, filePath: #filePath, line: line, column: 1)
+    #expect(bytes.0 == bytes.1, sourceLocation: where_)
     #expect(await guardian.confirms == 1, sourceLocation: where_)
     #expect(await aircraft.area?.scan.map(\.id) == ["mine"], sourceLocation: where_)
     #expect(await aircraft.area?.mayFly.map(\.id) == ["room"], sourceLocation: where_)
   }
+}
+
+/// Not inside the tests: they await, and a World may not live across that.
+private func allows(_ mission: Mission, _ x: Double, _ y: Double, _ z: Double) -> Bool {
+  mission.allows(World(x, y, z), halfExtents: World(0.3, 0.2, 0.3))
 }
 
 private func scan(_ offer: FlightOffer) -> MissionAnswer {
@@ -101,15 +136,16 @@ private func scan(_ offer: FlightOffer) -> MissionAnswer {
   let area = offer.question.target.area
   // The card and the guard hold the same outline, and asking alone changed nothing.
   #expect(offer.shown?.draft.mayFly.last?.proposal == area)
-  await s.unchanged()
+  try await s.unchanged()
   #expect(await s.mission.answer(scan(offer), seen: area))
   #expect(await s.guardian.confirms == 2)
   try await s.pump { await s.aircraft.area?.scan.count == 2 }
   let mission = try #require(await s.aircraft.area)
   #expect(mission.isConfirmed)
   #expect(mission.scan.last?.proposal == area)
-  // It was inside the room the person already allowed, so there is nowhere new to fly.
-  #expect(mission.mayFly.map(\.id) == ["room"])
+  // The explorer has the guard's own mission, not one put together on the way.
+  #expect(await s.guardian.mission?.mayFly == mission.mayFly)
+  #expect(mission.mayFly.map(\.id) == ["room", area.id])
   // The same yes again, later and twice.
   #expect(await s.mission.answer(scan(offer), seen: area) == false)
   try await s.pump(for: 1)
@@ -119,9 +155,64 @@ private func scan(_ offer: FlightOffer) -> MissionAnswer {
   try await s.land()
 }
 
-@Test(arguments: [MissionAnswer.Choice.notNow, .dontAsk, nil])
-func anythingButYesChangesNothing(choice: MissionAnswer.Choice?) async throws {
-  let (s, offer) = try await asked()
+@Test func aYesBeyondTheRoomOpensExactlyWhatWasShown() async throws {
+  let map = TestMap(beyond: true)
+  let (s, offer) = try await asked(map: map)
+  let area = offer.question.target.area
+  let room = try #require(await s.guardian.mission)
+  // It starts inside the room, goes through the passage, and ends past the walls at 2 m.
+  let xs = area.outline.map(\.x)
+  #expect(xs.min()! < 1.5 && xs.max()! > 4.8)
+  #expect(offer.shown?.draft == room.proposingAddition(area))
+  #expect(!allows(room, 4, 1.5, 0))
+  try await s.unchanged()
+  #expect(await s.mission.answer(scan(offer), seen: area))
+  let mission = try #require(await s.guardian.mission)
+  #expect(mission.mayFly.map(\.proposal) == room.mayFly.map(\.proposal) + [area])
+  #expect(allows(mission, 4, 1.5, 0))
+  for (x, y, z) in [
+    (4, 1.5, 2), (4, 1.5, -2), (6, 1.5, 0), (2.4, 1.5, 1), (4, 2.6, 0), (-3, 1.5, 0.0),
+  ] {
+    #expect(!allows(mission, x, y, z))
+  }
+  try await s.pump { await s.aircraft.area?.mayFly.count == 2 }
+  #expect(await s.aircraft.area?.mayFly == mission.mayFly)
+  #expect(await s.mission.answer(scan(offer), seen: area) == false)
+  #expect(await s.guardian.mission == mission)
+
+  // The next battery keeps that ground, as a proposal that needs its own yes.
+  map.coverage.withLock { $0 = 1 }
+  s.mission.stop()
+  await s.aircraft.ground()
+  try await s.pump { await s.screen.last?.next != nil }
+  let next = try #require(await s.screen.last?.next)
+  let id = "leg0:" + area.id
+  #expect(next.site.mayFly.map(\.id) == ["room", id] && next.scan.contains { $0.id == id })
+  #expect(next.draft.mayFly.allSatisfy { $0.confirmedAt == nil })
+  #expect(next.site.mayFly.last?.outline == area.outline)
+  try await s.mission.close()
+}
+
+@Test func thePropertyLineOnThePhoneHoldsForQuestionsToo() async throws {
+  var place = FlightSite.room(try testRoom())
+  place.held.append(
+    AreaProposal(
+      id: "lot", name: "Lot", source: .parcel, outline: [[-9, -9], [3.5, -9], [3.5, 9], [-9, 9]],
+      error: 0.05))
+  var plan = FlightPlan(place)
+  let fits = plan.outline([[0.1, -1], [1.4, -1], [1.4, 1], [0.1, 1]], source: .drawn)
+  #expect(fits)
+  let s = try await flying(plan: plan, map: TestMap(beyond: true))
+  try await s.pump(for: 4)
+  #expect(await s.screen.last?.offer == nil)
+  try await s.unchanged()
+  s.mission.stop()
+  try await s.land()
+}
+
+@Test(arguments: [MissionAnswer.Choice.notNow, .dontAsk, nil], [false, true])
+func anythingButYesChangesNothing(choice: MissionAnswer.Choice?, beyond: Bool) async throws {
+  let (s, offer) = try await asked(map: TestMap(beyond: beyond))
   if let choice {
     let answer = MissionAnswer(questionID: offer.question.id, choice: choice)
     #expect(await s.mission.answer(answer, seen: offer.question.target.area))
@@ -130,7 +221,7 @@ func anythingButYesChangesNothing(choice: MissionAnswer.Choice?) async throws {
   try await s.pump { await s.screen.last?.offer == nil }
   #expect(await s.mission.answer(scan(offer), seen: offer.question.target.area) == false)
   try await s.pump(for: 2)
-  await s.unchanged()
+  try await s.unchanged()
   s.mission.stop()
   try await s.land()
 }
@@ -139,10 +230,10 @@ func anythingButYesChangesNothing(choice: MissionAnswer.Choice?) async throws {
   #"{"action":"ask","ids":["area-1"],"outline":[[-9,-9],[9,-9],[9,9]]}"#,
   #"{"action":"scan","ids":["area-1"]}"#, #"{"action":"ask","ids":["next-door"]}"#,
   #"{"action":"ask","ids":["area-1"]}"#, #"{"action":"nothing","ids":[]}"#,
-])
-func theGuideAloneAddsNothing(reply: String) async throws {
+], [false, true])
+func theGuideAloneAddsNothing(reply: String, beyond: Bool) async throws {
   let guide = Guide(reply)
-  let s = try await flying(plan: rightSide(), advisor: guide, map: TestMap())
+  let s = try await flying(plan: rightSide(), advisor: guide, map: TestMap(beyond: beyond))
   try await s.pump { await !guide.requests.isEmpty }
   try await s.pump(for: 4)
   // Whatever it sent, a question can only show an outline of the phone's own map.
@@ -150,7 +241,7 @@ func theGuideAloneAddsNothing(reply: String) async throws {
     let known = await guide.requests.first?.areas.map(\.area) ?? []
     #expect(known.contains(offer.question.target.area))
   }
-  await s.unchanged()
+  try await s.unchanged()
   s.mission.stop()
   try await s.land()
 }
@@ -158,7 +249,21 @@ func theGuideAloneAddsNothing(reply: String) async throws {
 @Test func aSilentGuideLeavesItToThePhone() async throws {
   let (s, offer) = try await asked(advisor: Guide(never: true))
   #expect(offer.question.text == "Scan this area too?")
-  await s.unchanged()
+  try await s.unchanged()
+  s.mission.stop()
+  try await s.land()
+}
+
+@Test func aChangedOutlineBeyondTheRoomIsNoYesEither() async throws {
+  let map = TestMap(beyond: true)
+  let (s, offer) = try await asked(map: map)
+  let area = offer.question.target.area
+  let wider = area.with(outline: area.outline.map { $0 * 1.01 })
+  #expect(await s.mission.answer(scan(offer), seen: wider) == false)
+  map.columns.withLock { $0 = 15..<20 }
+  try await eventually { await s.screen.last?.offer == nil }
+  #expect(await s.mission.answer(scan(offer), seen: area) == false)
+  try await s.unchanged()
   s.mission.stop()
   try await s.land()
 }
@@ -177,7 +282,7 @@ func theGuideAloneAddsNothing(reply: String) async throws {
   map.columns.withLock { $0 = -3..<0 }
   try await eventually { await s.screen.last?.offer == nil }
   #expect(await s.mission.answer(scan(offer), seen: area) == false)
-  await s.unchanged()
+  try await s.unchanged()
   s.mission.stop()
   try await s.land()
 }
@@ -214,8 +319,9 @@ func theGuideAloneAddsNothing(reply: String) async throws {
   try await s.land()
 }
 
-@Test func anAnswerDuringTheReturnOrAfterLandingAddsNothing() async throws {
-  let (s, offer) = try await asked()
+@Test(arguments: [false, true])
+func anAnswerDuringTheReturnOrAfterLandingAddsNothing(beyond: Bool) async throws {
+  let (s, offer) = try await asked(map: TestMap(beyond: beyond))
   let area = offer.question.target.area
   s.mission.stop()
   #expect(await s.mission.answer(scan(offer), seen: area) == false)
@@ -224,7 +330,7 @@ func theGuideAloneAddsNothing(reply: String) async throws {
   await s.aircraft.ground()
   try await s.pump { await s.screen.stage == .swap }
   #expect(await s.mission.answer(scan(offer), seen: area) == false)
-  await s.unchanged()
+  try await s.unchanged()
   // Asked again on the ground, a yes only goes into the next battery's plan.
   for _ in 0..<1600 { s.clock.advance() }
   try await eventually { await s.screen.last?.offer != nil }
@@ -232,7 +338,8 @@ func theGuideAloneAddsNothing(reply: String) async throws {
   #expect(again.question.id != offer.question.id && again.shown == nil)
   #expect(await s.mission.answer(scan(again), seen: area))
   try await eventually { await s.screen.last?.next?.scan.count == 2 }
-  await s.unchanged()
+  #expect(await s.screen.last?.next?.site.mayFly.count == (beyond ? 2 : 1))
+  try await s.unchanged()
   try await s.mission.close()
 }
 
@@ -241,7 +348,13 @@ func theGuideAloneAddsNothing(reply: String) async throws {
   let s = try await flying(plan: rightSide(), preview: web, map: TestMap())
   try await s.pump { await s.aircraft.area?.scan.count == 2 }
   #expect(await s.guardian.confirms == 2)
-  #expect(await web.boards.last?.mayFly.map(\.id) == ["room"])
+  // The server hears what the phone decided, and the next map no longer asks.
+  try await s.pump { await web.outcomes.count == 1 }
+  let outcome = try #require(await web.outcomes.first)
+  #expect(outcome.choice == .scan && outcome.shown.id == "area-1")
+  try await s.pump { await web.boards.last?.scan.count == 2 }
+  #expect(await web.boards.last?.question == nil)
+  #expect(await web.boards.last?.mayFly.map(\.id) == ["room", "area-1"])
   s.mission.stop()
   try await s.land()
 }
@@ -256,12 +369,32 @@ private let hostile: [@Sendable (WebAnswer) -> WebAnswer] = [
   },
 ]
 
-@Test(arguments: hostile.indices) func aWrongWebAnswerAddsNothing(index: Int) async throws {
+@Test(arguments: hostile.indices, [false, true])
+func aWrongWebAnswerAddsNothing(index: Int, beyond: Bool) async throws {
   let web = Web(hostile[index])
-  let s = try await flying(plan: rightSide(), preview: web, map: TestMap())
+  let s = try await flying(plan: rightSide(), preview: web, map: TestMap(beyond: beyond))
   try await s.pump { await web.answers > 0 }
   try await s.pump(for: 1)
-  await s.unchanged()
+  try await s.unchanged()
+  #expect(await web.outcomes.isEmpty)
+  s.mission.stop()
+  try await s.land()
+}
+
+@Test func thePhoneFirstAndThenTheWeb() async throws {
+  // The page's yes is on its way while the person at the phone says no.
+  let web = Web { $0 }
+  await web.pause()
+  let s = try await flying(plan: rightSide(), preview: web, map: TestMap())
+  try await s.pump { await s.screen.last?.offer != nil }
+  let offer = try #require(await s.screen.last?.offer)
+  try await s.pump { await web.held }
+  let area = offer.question.target.area
+  #expect(await s.mission.answer(.init(questionID: offer.question.id, choice: .notNow), seen: area))
+  await web.resume()
+  try await s.pump(for: 1)
+  try await s.unchanged()
+  #expect(await web.outcomes.map(\.choice) == [.notNow])
   s.mission.stop()
   try await s.land()
 }

@@ -84,6 +84,7 @@ public actor DroneExplorer: DroneExploring {
     }
     plan = next
     survey?.volume.mission = mission
+    survey?.volume.open(mission)
     survey?.volume.parcel = next.parcel
     survey?.volume.limit = next.ceiling
     survey?.recount()
@@ -113,6 +114,7 @@ public actor DroneExplorer: DroneExploring {
     else { throw DroneFailure.refused("Scan limits") }
     var fresh = Survey(volume: Volume(space: space, launch: scan.launch.position))
     fresh.volume.mission = plan?.mission
+    fresh.volume.open(plan?.mission)
     fresh.volume.parcel = plan?.parcel
     fresh.volume.limit = plan?.ceiling ?? space.ceiling
     fresh.volume.speedCap = profile.speedCap

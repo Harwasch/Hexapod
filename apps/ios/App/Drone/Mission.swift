@@ -11,6 +11,8 @@ protocol DronePreview: Sendable {
   func send(
     frame: CameraFrame, depth: DepthView?, pose: PoseEstimate,
     telemetry: Telemetry, leg: Int, board: FlightBoard?) async -> WebAnswer?
+  /// What this phone has already decided. The server only hears of it.
+  func decided(_ outcome: WebAnswer) async
 }
 
 /// The guard's word on the landing. Nothing else may call a flight over.
@@ -101,7 +103,7 @@ actor DroneMission {
   private var latest: Observation?
   private let advisor: (any MissionAdvisor)?
   private let map: (@Sendable () async -> (any MissionMap & Sendable)?)?
-  private let watch = AreaWatch()
+  private let watch: AreaWatch
   private var areas = [FoundArea]()
   private var talk: FlightTalk?
   /// The mission as the guard holds it, with every area it was asked to add.
@@ -149,6 +151,7 @@ actor DroneMission {
   ) {
     self.aircraft = aircraft
     profile = aircraft.profile
+    watch = AreaWatch(halfExtents: aircraft.profile.halfExtents)
     // Without a measured room the guard can only land. The outline and the drone share the spin's
     // own coordinates, so nothing is lost tying one to the other.
     controls = ceiling.map { MissionControls(aircraftCeiling: $0, legalCeiling: $0, tieError: 0) }
@@ -169,10 +172,13 @@ actor DroneMission {
 
   func connect() {
     guard watching == nil, !hasStarted, !closed else { return }
-    if display.flow.stage.needsStop { stop() } else { display.flow.pair() }
+    let landing = display.flow.stage.needsStop
+    if !landing { display.flow.pair() }
     publish()
     watching = Task { [weak self, aircraft] in
+      // The guard gives out an old flight's receipt only before it starts on that landing.
       await self?.claim()
+      if landing { self?.stop() }
       while !Task.isCancelled {
         for await event in await aircraft.connect() {
           guard !Task.isCancelled else { return }
@@ -268,7 +274,9 @@ actor DroneMission {
     }
     approvedAt = now
     approved = mission
-    talk = FlightTalk(mission, halfExtents: profile.halfExtents)
+    talk = FlightTalk(
+      mission, halfExtents: profile.halfExtents,
+      property: plan?.site.held.filter { $0.source == .parcel } ?? [])
     return true
   }
 
@@ -660,12 +668,11 @@ actor DroneMission {
   }
 
   private func survey(once ended: DroneStage?) async {
-    guard talk != nil else { return }
-    let scan = talk?.guide.mission.scan.map(\.proposal) ?? []
+    guard let mission = talk?.guide.mission else { return }
     if let map = await map?() {
-      let found = await watch.areas(map, scan: scan)
+      let found = await watch.areas(map, mission: mission)
       // An answer may have come in meanwhile. Then these are areas of an older mission.
-      if talk?.guide.mission.scan.count == scan.count { areas = found }
+      if talk?.guide.mission == mission { areas = found }
     }
     let home = await explorer.returnBudget()
     guard var talk else { return }
@@ -710,7 +717,8 @@ actor DroneMission {
     defer { publish() }
     guard let question, let approved else { return }
     let landed = display.flow.stage.step == 5
-    guard landed || flying else { return }
+    // An area the guard took back stays in its own mission, so nothing can be added to it any more.
+    guard landed || (flying && approved == talk?.guide.mission) else { return }
     var shown: ShownMission?
     if !landed {
       shown = await safety.previewMission(approved.proposingAddition(question.target.area))
@@ -747,14 +755,20 @@ actor DroneMission {
       else { return false }
       self.approved = mission
       // Stop, a landing or a changed map may have come in while the guard answered.
-      guard flying, talk?.press(answer, now: clock()) == true else {
+      guard flying, talk?.press(answer, confirmed: mission, now: clock()) == true else {
         await safety.withdrawArea(seen.id)
         return false
       }
     } else if talk?.press(answer, now: clock()) != true {
       return false
     }
-    if landed { summarise() }
+    if landed {
+      summarise()
+    } else if let preview {
+      let outcome = WebAnswer(
+        leg: display.flow.leg, questionId: answer.questionID, choice: answer.choice, shown: seen)
+      Task { await preview.decided(outcome) }
+    }
     await redirect()
     publish()
     return true
@@ -781,11 +795,11 @@ actor DroneMission {
     guard let guide = talk?.guide, let plan else { return }
     let left = guide.plan
     display.missing = left.missing.compactMap { id in
-      guide.mission.scan.first { $0.id == id }?.name
+      (guide.mission.scan.map(\.proposal) + guide.added).first { $0.id == id }?.name
     }
     // A later battery's mission already names its own take-off spot.
     let first = guide.mission.launches.isEmpty ? ground?.scan.launch.position : nil
     display.next = FlightPlan(
-      after: guide.mission, next: left.next, site: plan.site, leg: display.flow.leg, launch: first)
+      after: guide.mission, next: left.next, added: guide.added, site: plan.site, leg: display.flow.leg, launch: first)
   }
 }

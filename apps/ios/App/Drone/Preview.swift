@@ -107,6 +107,9 @@ actor PreviewSender: DronePreview {
   private var busy = false
   private var slowUntil = 0.0
   private var published: FlightBoard?
+  private var outcome: (answer: WebAnswer, until: Double)?
+  private var tries = 0
+  private var telling: Task<Void, Never>?
   init(
     start: PreviewStart, transport: any MissionWire,
     weak: @escaping @Sendable () -> Bool, jpeg: @escaping JPEG
@@ -116,10 +119,41 @@ actor PreviewSender: DronePreview {
     self.weak = weak
     self.jpeg = jpeg
   }
+  private var address: String { "/mission/" + start.scanId.uuidString.lowercased() }
+
+  /// The phone's own decision, sent for the web to show. The server's reply is not read: whoever it
+  /// thinks was first, the phone has already acted.
+  func decided(_ answer: WebAnswer) async {
+    outcome = (answer, ProcessInfo.processInfo.systemUptime + 30)
+    tries = 0
+    await tell()
+  }
+
+  /// Once at once, then with the next pictures, and never after the question's own half minute.
+  private func tell() async {
+    if let telling { return await telling.value }
+    let task = Task { await deliver() }
+    telling = task
+    await task.value
+    telling = nil
+  }
+
+  private func deliver() async {
+    guard let (answer, until) = outcome else { return }
+    tries += 1
+    let sent: Data? =
+      if let body = try? JSONEncoder().encode(answer) {
+        try? await transport.send("POST", path: address + "/answer", body: body, seconds: 3)
+      } else { nil }
+    guard outcome?.answer == answer else { return }
+    if sent != nil || tries >= 4 || ProcessInfo.processInfo.systemUptime >= until { outcome = nil }
+  }
+
   func send(
     frame: CameraFrame, depth: DepthView?, pose: PoseEstimate, telemetry: Telemetry, leg: Int,
     board: FlightBoard?
   ) async -> WebAnswer? {
+    if let old = outcome?.answer, old.leg != leg || telemetry.flight != .flying { outcome = nil }
     guard !busy else { return nil }
     busy = true
     defer { busy = false }
@@ -154,12 +188,16 @@ actor PreviewSender: DronePreview {
     guard var board, pose.state == .locked, telemetry.flight == .flying,
       board.question != nil || board != published
     else { return nil }
+    // The server takes an answer only while it still shows the question, so that goes first. If it
+    // never gets through, the next map simply no longer asks.
+    if outcome != nil { await tell() }
+    guard outcome == nil else { return nil }
     let plain = board
     board.leg = leg
     board.sequence = sequence - 1
     guard let body = try? JSONEncoder().encode(board),
       let data = try? await transport.send(
-        "PUT", path: "/mission/" + start.scanId.uuidString.lowercased(), body: body, seconds: 3)
+        "PUT", path: address, body: body, seconds: 3)
     else { return nil }
     published = plain
     let answer = try? JSONDecoder().decode(WebAnswer.Board.self, from: data).answer

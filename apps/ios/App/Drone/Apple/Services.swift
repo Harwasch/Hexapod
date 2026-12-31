@@ -1,4 +1,5 @@
 #if os(iOS) && canImport(ARKit)
+  import DroneExplore
   import DroneKit
   import DroneMission
   import Foundation
@@ -16,7 +17,9 @@
       map:
         @escaping @MainActor (any DroneExploring) -> (
           @Sendable () async -> (any MissionMap & Sendable)?
-        )? = { _ in nil },
+        )? = { explorer in
+          (explorer as? DroneExplorer).map { explorer in { await explorer.missionMap() } }
+        },
       voice: (any VoiceInput)? = SpeechVoice(),
       recordingLens: Lens, api: URL, root: URL,
       weak: @escaping @Sendable () -> Bool,

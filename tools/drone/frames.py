@@ -7,6 +7,7 @@ the Tu descriptor. It must cover two pointers plus the aligned frame layout.
 from functools import cache
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -70,7 +71,9 @@ def check(path):
         checked += 1
         if needed > declared:
             bad += 1
-            name = subprocess.check_output(["swift-demangle", "-compact", symbol], text=True)
+            name = symbol
+            if shutil.which("swift-demangle"):
+                name = subprocess.check_output(["swift-demangle", "-compact", symbol], text=True)
             print("  BAD declared", declared, "needs", needed, name.strip())
     print(path.name, "checked", checked, "bad", bad)
     return checked, bad

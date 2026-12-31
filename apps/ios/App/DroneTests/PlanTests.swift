@@ -184,9 +184,11 @@ private func service(_ wire: Wire, patience: Double = 8) -> MissionService {
   let id = UUID().uuidString.lowercased()
   #expect(PreviewHTTP.limit("POST", "/mission") == 1_000_000)
   #expect(PreviewHTTP.limit("PUT", "/mission/" + id) != nil)
+  #expect(PreviewHTTP.limit("POST", "/mission/" + id + "/answer") != nil)
   for (method, path) in [
     ("PUT", "/mission"), ("PUT", "/mission/x"), ("PUT", "/mission/\(id)/answer"),
-    ("POST", "/mission/" + id), ("DELETE", "/drone"), ("POST", "/drone/../x"),
+    ("POST", "/mission/" + id), ("POST", "/mission/x/answer"),
+    ("POST", "/mission/\(id)/answer/x"), ("DELETE", "/drone"), ("POST", "/drone/../x"),
   ] { #expect(PreviewHTTP.limit(method, path) == nil) }
 }
 
