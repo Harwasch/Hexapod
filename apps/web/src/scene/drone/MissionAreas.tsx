@@ -1,45 +1,20 @@
 import { useId, useLayoutEffect, useRef } from "react";
-import { Group, Matrix4 } from "three";
+import { Group, Matrix4, type Vector3 } from "three";
 import type { join } from "../room";
 import { kinds, project, uncertainty, type place } from "./areas";
+import { badge, type Label } from "./badges";
 import type { framing } from "./framing";
 
 type Placed = ReturnType<typeof place>;
-interface Pixel {
-  x: number;
-  y: number;
-}
-type Label = Pixel & { half: number };
-
-// Put each badge on one of its own edges, rear first. Prefer dropping
-// a badge over covering another area’s measurement while orbiting.
-function badge(points: Pixel[], width: number, height: number, half: number, taken: Label[]) {
-  const edges = points.flatMap((p, i) => {
-    const q = points[(i + 1) % points.length];
-    if (!q) return [];
-    return [{ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 }];
-  });
-  // Prefer the rear edge. The camera and its trail tend to sit along
-  // the near edge while approaching a discovery.
-  edges.sort((a, b) => a.y - b.y);
-  for (const { x: anchor, y } of edges) {
-    if (anchor < 8 || anchor > width - 8 || y < 18 || y > height - 18 || width < half * 2 + 12)
-      continue;
-    const x = Math.min(width - half - 6, Math.max(half + 6, anchor));
-    if (taken.some((l) => Math.abs(l.x - x) < l.half + half + 4 && Math.abs(l.y - y) < 28))
-      continue;
-    taken.push({ x, y, half });
-    return `translate(${Math.round(x)} ${Math.round(y)})`;
-  }
-}
-
 export function Areas({
+  position,
   rows,
   lit,
   onView,
   session,
   fit,
 }: {
+  position: Vector3;
   rows: Placed;
   lit?: string;
   onView: (id?: string) => void;
@@ -55,6 +30,10 @@ export function Areas({
     const paths = svg.querySelectorAll("polygon");
     const labels = svg.querySelectorAll<SVGGElement>("[data-badge]");
     const sizes = Array.from(labels, (l) => Math.ceil(l.getBBox().width / 2));
+    // Place the question first even if an exclusion is painted above it.
+    const order = rows.map((_, i) => i).reverse();
+    const target = rows.findIndex((row) => row.zone.kind === "found" && row.zone.id === lit);
+    if (target >= 0) order.unshift(...order.splice(order.indexOf(target), 1));
     const last = new Matrix4();
     const current = new Matrix4();
     let size = "";
@@ -76,12 +55,15 @@ export function Areas({
           ? card.getBoundingClientRect().top - svg.getBoundingClientRect().top
           : h;
         current.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-        if (current.equals(last) && size === `${w}x${h}:${bottom}`) return;
-        size = `${w}x${h}:${bottom}`;
+        const drone = project([position], camera, w, h)[0];
+        const spot = drone ? [Math.round(drone.x / 6), Math.round(drone.y / 6)].join(",") : "";
+        const layout = `${w}x${h}:${bottom}:${spot}`;
+        if (current.equals(last) && size === layout) return;
+        size = layout;
         last.copy(current);
         const taken: Label[] = [];
-        // Reverse painting order so the proposed area always gets first choice.
-        for (let i = rows.length - 1; i >= 0; i--) {
+        if (drone) taken.push({ ...drone, half: 30, rise: 26 });
+        for (const i of order) {
           const row = rows[i],
             label = labels[i];
           if (!row || !label) continue;
@@ -93,7 +75,7 @@ export function Areas({
               pixels.every((p) => !p.clipped && p.x >= 0 && p.x <= w && p.y >= 0 && p.y <= bottom);
             onView(shown ? lit : undefined);
           }
-          const at = badge(pixels, w, bottom, sizes[i] ?? 60, taken);
+          const at = badge(pixels, w, bottom, sizes[i] ?? 60, taken, row.zone.kind);
           label.style.visibility = at ? "" : "hidden";
           if (at) label.setAttribute("transform", at);
         }
@@ -105,7 +87,7 @@ export function Areas({
       overlay.remove();
       fit.set([], false);
     };
-  }, [rows, lit, session, fit, onView]);
+  }, [position, rows, lit, session, fit, onView]);
   return (
     <svg className="mission-areas" ref={ref} aria-label="Mission" role="img">
       <defs>

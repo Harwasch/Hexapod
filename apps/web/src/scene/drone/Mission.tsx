@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import type { Vector3 } from "three";
 import { createPortal } from "react-dom";
 import type { join } from "../room";
 import type { Flight } from "./flight";
@@ -16,6 +17,7 @@ export function Mission({
   host,
   session,
   fit,
+  position,
   flight,
   simulated,
 }: {
@@ -23,6 +25,7 @@ export function Mission({
   host: HTMLElement;
   session: ReturnType<typeof join>;
   fit: ReturnType<typeof framing>;
+  position: Vector3;
   flight: Flight;
   simulated: boolean;
 }) {
@@ -44,7 +47,14 @@ export function Mission({
   if (!board || board.scan !== id || !rows.length) return null;
   return createPortal(
     <>
-      <Areas rows={rows} session={session} fit={fit} lit={q?.area.id} onView={setShown} />
+      <Areas
+        position={position}
+        rows={rows}
+        session={session}
+        fit={fit}
+        lit={q?.area.id}
+        onView={setShown}
+      />
       {q ? (
         <Question
           key={q.id}

@@ -153,6 +153,7 @@ export function marker(
   }
   return {
     group,
+    position: craft.position,
     frame(head: number) {
       group.visible = head === Infinity && surfaces().some((o) => o.visible);
       if (!group.visible) return;

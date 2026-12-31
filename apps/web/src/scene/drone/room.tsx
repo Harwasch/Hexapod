@@ -84,6 +84,7 @@ function follow(session: Session, scene: string, id: string, changed: () => void
   void poll();
   return {
     flight,
+    position: attachment.layer.position,
     online,
     dispose() {
       clearInterval(timer);
@@ -134,6 +135,7 @@ export function join(...[host, initial, update, failed]: Parameters<typeof conne
                 scene={initial.scene.id}
                 session={session}
                 fit={fit}
+                position={live.position}
                 flight={flight}
                 simulated={s.simulated}
               />
