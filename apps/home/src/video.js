@@ -79,7 +79,7 @@ $("file").onchange = () => {
   $("shot").src = URL.createObjectURL(video);
   void $("shot")
     .play()
-    .catch(() => {});
+    .catch(() => undefined);
   void go();
 };
 $("again").onclick = go;
