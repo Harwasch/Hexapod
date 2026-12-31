@@ -122,12 +122,3 @@ struct PassCamera {
     return value
   }
 }
-
-extension Recovery {
-  /// Keep an interrupted goal through at most eight seconds of recovery
-  /// including the first 1.5 s. A weak fix still cannot restart the leg.
-  static func canKeepGoal(now: Double, firstDeadline: Double, spare: Double) -> Bool {
-    now.isFinite && firstDeadline > 0 && (0..<6.5).contains(now - firstDeadline)
-      && spare.isFinite && spare > 50
-  }
-}

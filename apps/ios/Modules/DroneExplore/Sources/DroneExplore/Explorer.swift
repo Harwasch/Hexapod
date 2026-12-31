@@ -812,14 +812,6 @@ public actor DroneExplorer: DroneExploring {
       return inspectPad(map, pose: pose, body: body, profile: profile, telemetry: t, now: now)
     }
     if trackerAware && pose.camera != nil && !pose.forApproach(at: now) {
-      if !returning && Recovery.canKeepGoal(
-        now: now, firstDeadline: reacquireUntil, spare: remaining - returnSeconds)
-      {
-        // VisualGuidance may request the already checked retreat. No
-        // approach, yaw or gimbal change on the weak observation itself.
-        sinceProgress = now
-        return .init(phase: .turn)
-      }
       headHome()
     } else if !pose.forApproach(at: now) {
       if reacquireUntil == 0 { reacquireUntil = now + 1.5 }
