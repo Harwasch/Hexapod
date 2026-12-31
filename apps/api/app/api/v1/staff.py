@@ -67,7 +67,8 @@ class Operation:
 
 
 def operation(request: Request, db: DbSession) -> Operation:
-    person = caller_of(request).person_id
+    caller = caller_of(request)
+    person = caller.person_id
     if not person:
         raise ForbiddenError("Sign in.")
     action = request.scope["route"].path_format.rsplit("/", 1)[-1]
@@ -75,6 +76,7 @@ def operation(request: Request, db: DbSession) -> Operation:
         staff.serialize(db)
     else:
         db.execute(text("SELECT pg_advisory_xact_lock_shared(hashtextextended('staff', 1))"))
+    staff.check_session(db, person, caller.signin_session, caller.signin_method)
     role = staff.authorize(db, person, action)
     db.info["audit"]["actor_kind"] = "staff"
     return Operation(db, person, role, action)

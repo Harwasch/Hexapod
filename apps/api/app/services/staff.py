@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models.account import FOUNDER_ACCOUNT_ID, Person, Staff
+from app.models.signin import SigninLink, SigninSession
 from app.services import audit
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError
 
@@ -34,6 +35,27 @@ def authorize(db: Session, person: UUID, action: str) -> str:
     if not role or not allowed(role, action):
         raise ForbiddenError("Staff access required.")
     return role
+
+
+def check_session(db: Session, person: UUID, sid: str | None, method: str) -> None:
+    # A role edit can wait on another administrator. The session that
+    # brought us through the gate must still belong to this person.
+    current = db.scalar(
+        select(SigninSession.sid)
+        .join(SigninLink, SigninLink.subject == SigninSession.subject)
+        .join(Person, Person.id == SigninLink.person_id)
+        .where(
+            SigninLink.hosted,
+            ~SigninLink.revoked,
+            Person.id == person,
+            Person.deleted_at.is_(None),
+            SigninSession.sid == sid,
+            SigninSession.method == method,
+            SigninSession.expires_at > func.statement_timestamp(),
+        )
+    )
+    if not current:
+        raise ForbiddenError("Sign in again.")
 
 
 def require_customer(db: Session, person: UUID) -> None:

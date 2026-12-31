@@ -488,3 +488,191 @@ def test_adjustments(api: TestClient, db: Session) -> None:
     ]
     del state.staff_billing
     assert api.post(S + "refund", headers=h, json=value).status_code == 409
+
+
+def test_prerequisites() -> None:
+    for switch in ("organizations", "auth_self_hosted"):
+        settings = config()
+        settings.staff_login = True
+        setattr(settings, switch, False)
+        with pytest.raises(RuntimeError, match="STAFF_LOGIN"):
+            create_app(settings)
+
+
+def test_unknown_route(api: TestClient, db: Session) -> None:
+    h, _, _ = person(api, db, "admin")
+    for path, method in (("unexpected", "POST"), ("new/customer", "POST"), ("session", "GET")):
+        api.app.add_api_route(S + path, lambda: None, methods=[method])  # type: ignore[attr-defined]
+        assert api.request(method, S + path, headers=h, json=WHY).status_code == 403
+
+
+def test_live_checks(api: TestClient, db: Session) -> None:
+    from app.models.signin import SigninLink
+
+    h, actor, _ = person(api, db, "admin")
+    row = db.scalar(
+        select(SigninSession)
+        .join(SigninLink, SigninLink.subject == SigninSession.subject)
+        .where(SigninLink.person_id == actor)
+    )
+    assert row
+    unverified = bearer(
+        token(
+            row.subject,
+            email="person@example.com",
+            iss=SITE,
+            aud=SITE,
+            sid=row.sid,
+            emailVerified=False,
+        )
+    )
+    assert api.post(S + "session", headers=unverified, json=WHY).status_code == 403
+    row.login_at = utcnow() - timedelta(minutes=6)
+    db.commit()
+    _, who, org = person(api, db)
+    value = dict(**WHY, organizationId=str(org), personId=str(who))
+    for action in ("assign", "retire"):
+        assert api.post(S + action, headers=h, json=value).status_code == 403
+    target = db.get_one(Person, who)
+    target.deleted_at = utcnow()
+    db.commit()
+    assert (
+        api.post(
+            S + "role", headers=h, json={**WHY, "role": "admin", "personId": str(who)}
+        ).status_code
+        == 404
+    )
+    from app.models.account import Account
+
+    original = db.get_one(Person, actor)
+    original.age_confirmed_at = None
+    db.get_one(Account, original.legacy_account_id).age_confirmed_at = None
+    db.commit()
+    assert api.post(S + "session", headers=h, json=WHY).status_code == 403
+    assert not events(db, actor)
+
+
+@pytest.mark.parametrize("revoke", ["role", "session"])
+def test_staff_lock(db: Session, api: TestClient, engine: Engine, revoke: str) -> None:
+    from threading import Event
+
+    from sqlalchemy import event
+
+    from app.services import staff
+
+    h, actor, _ = person(api, db, "admin")
+    _, who, _ = person(api, db)
+    requested = Event()
+
+    def watch(conn: object, cursor: object, query: str, *args: object) -> None:
+        if "staff" in query and "advisory" in query:
+            requested.set()
+
+    staff.serialize(db)
+    event.listen(engine, "before_cursor_execute", watch)
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            task = pool.submit(
+                api.post, S + "role", headers=h, json={**WHY, "role": "admin", "personId": str(who)}
+            )
+            try:
+                assert requested.wait(5)
+                if revoke == "role":
+                    db.execute(
+                        text("UPDATE staff SET role='support' WHERE person_id=:id"), {"id": actor}
+                    )
+                else:
+                    db.execute(
+                        text(
+                            "DELETE FROM signin_sessions WHERE subject IN "
+                            "(SELECT subject FROM signin_links WHERE person_id=:id)"
+                        ),
+                        {"id": actor},
+                    )
+                db.commit()
+            finally:
+                db.rollback()
+            assert task.result().status_code == 403
+    finally:
+        event.remove(engine, "before_cursor_execute", watch)
+
+
+def test_resend_limits(api: TestClient, db: Session, sent: list[str]) -> None:
+    from app.models.account import Membership, OrganizationInvite
+    from app.models.signin import SigninLink
+
+    h, actor, _ = person(api, db, "support")
+    owner, who, org = person(api, db)
+    invite = api.post(
+        V + "/invites", headers=owner, json={"email": "sample@example.com", "role": "owner"}
+    ).json()
+    value = dict(**WHY, organizationId=str(org), inviteId=invite["id"])
+    row = db.scalar(
+        select(SigninSession)
+        .join(SigninLink, SigninLink.subject == SigninSession.subject)
+        .where(SigninLink.person_id == actor)
+    )
+    assert row
+    row.login_at = utcnow() - timedelta(hours=1)
+    db.commit()
+    assert api.post(S + "resend", headers=h, json=value).status_code == 403
+    row.login_at = utcnow()
+    member = db.get_one(Membership, (org, who))
+    member.role = "admin"
+    db.commit()
+    assert api.post(S + "resend", headers=h, json=value).status_code == 404
+    db.get_one(OrganizationInvite, UUID(invite["id"])).role = "viewer"
+    member.role = "editor"
+    db.commit()
+    assert api.post(S + "resend", headers=h, json=value).status_code == 404
+    member.role = "owner"
+    db.commit()
+    api.app.state.settings.invite_address_per_day = 1  # type: ignore[attr-defined]
+    assert api.post(S + "resend", headers=h, json=value).status_code == 429
+    assert len(sent) == 1
+
+
+def test_scope(api: TestClient, db: Session) -> None:
+    from app.models.account import FOUNDER_ACCOUNT_ID, GUEST_ACCOUNT_ID, Account, SupportGrant
+    from app.models.scene import Scene
+
+    h, _, _ = person(api, db, "admin")
+    _, _, org = person(api, db)
+    _, _, other = person(api, db)
+    for target in (FOUNDER_ACCOUNT_ID, GUEST_ACCOUNT_ID, uuid4()):
+        assert (
+            api.post(
+                S + "customer", headers=h, json={**WHY, "organizationId": str(target)}
+            ).status_code
+            == 404
+        )
+    scene = Scene(name="Sample", owner_id=org)
+    db.add(scene)
+    db.flush()
+    grant = SupportGrant(
+        owner_id=other,
+        scene_id=scene.id,
+        reason="support",
+        expires_at=utcnow() + timedelta(hours=24),
+    )
+    db.add(grant)
+    db.commit()
+    value = dict(**WHY, organizationId=str(org), placeId=str(scene.id))
+    assert api.post(S + "visit", headers=h, json=value).status_code == 404
+    assert (
+        api.post(S + "visit", headers=h, json=value | {"organizationId": str(other)}).status_code
+        == 404
+    )
+    grant.owner_id = org
+    scene.deleted_at = utcnow()
+    db.commit()
+    assert api.post(S + "visit", headers=h, json=value).status_code == 404
+    scene.deleted_at = None
+    customer = db.get_one(Account, org)
+    customer.suspended_at = utcnow()
+    db.commit()
+    assert api.post(S + "visit", headers=h, json=value).status_code == 403
+    customer.suspended_at = None
+    customer.deleted_at = utcnow()
+    db.commit()
+    assert api.post(S + "visit", headers=h, json=value).status_code == 404

@@ -243,6 +243,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # First: without it the INFO lines below and every `twin.api` line after them went
     # nowhere (see app/observability.py). Sentry before the app is built, which is when
     # its FastAPI integration has to be in place.
+    if settings.staff_login and not (settings.organizations and settings.auth_self_hosted):
+        raise RuntimeError("STAFF_LOGIN requires ORGANIZATIONS and AUTH_SELF_HOSTED.")
     configure_logging(settings)
     init_sentry(settings)
     # Fail at startup, not at the first unauthenticated POST. An unset API_WRITE_TOKEN

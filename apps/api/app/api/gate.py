@@ -59,6 +59,7 @@ from app.services import (
     organizations,
     phone_key,
     place_keys,
+    staff,
     usage,
 )
 from app.services.errors import ForbiddenError, NotFoundError, UnauthorizedError
@@ -931,14 +932,14 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
         # Only the hosted issuer can supply a signed sid. resolve() binds
         # that subject and session to the live method and person.
         if (
-            not settings.auth_self_hosted
+            method != "POST"
             or not caller.person_id
             or not caller.age_confirmed
             or not caller.email
-            or not caller.signin_session
             or caller.signin_method.partition(":")[0] not in {"totp", "backup"}
         ):
             raise ForbiddenError("Two-step staff sign-in required.")
+        staff.authorize(lazy(), caller.person_id, path.removeprefix(V1 + "/staff/"))
         return
     if settings.organizations:
         # Use the matched route template. A literal child must never inherit the
