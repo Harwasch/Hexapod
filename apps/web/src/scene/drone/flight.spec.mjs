@@ -42,6 +42,14 @@ async function flight(page, args, check) {
   }
 }
 
+async function receipt(page, text) {
+  const status = page.locator(".mission-receipt");
+  await expect(status).toHaveText(text);
+  // Removing the card reframes the room. The receipt stays hidden until
+  // the next projected frame, even when its text is already in the DOM.
+  await expect(status).toBeVisible();
+}
+
 // Only the simulated sender and this native client know the phone's UUID.
 async function decide(page, request, questionId) {
   const url = new URL(request.url());
@@ -207,11 +215,14 @@ for (const phone of [false, true]) {
           }
           const tap = page.waitForRequest("**/answer");
           await pick.click();
-          await expect(page.locator(".mission-receipt")).toHaveText("Sent · " + choice);
+          await receipt(page, "Sent · " + choice);
           const suffix = phone ? "-phone.png" : ".png";
-          if (out && site === "studio") await page.screenshot({ path: out + "/sent" + suffix });
+          if (out && site === "studio") {
+            await expect(page.locator("[data-badge]:visible")).toHaveCount(5);
+            await page.screenshot({ path: out + "/sent" + suffix });
+          }
           await decide(page, await tap, phoneId);
-          await expect(page.locator(".mission-receipt")).toHaveText("Phone decided · Not now");
+          await receipt(page, "Phone decided · Not now");
           if (out && site === "studio")
             await page.screenshot({ path: out + "/phone-decided" + suffix });
           await expect(card(page)).toHaveCount(0);
@@ -244,11 +255,11 @@ test.describe("two owners", () => {
           const [first, second] = site === "factory" ? [phone, page] : [page, phone];
           const tap = first.waitForRequest("**/answer");
           await button(first, choice).click();
-          await expect(first.locator(".mission-receipt")).toHaveText("Sent · " + choice);
-          await expect(second.locator(".mission-receipt")).toHaveText("Sent · " + choice);
+          await receipt(first, "Sent · " + choice);
+          await receipt(second, "Sent · " + choice);
           await decide(first, await tap, phoneId);
           for (const tab of [page, phone]) {
-            await expect(tab.locator(".mission-receipt")).toHaveText("Phone decided · Not now");
+            await receipt(tab, "Phone decided · Not now");
             await expect(card(tab)).toHaveCount(0);
             await expect(tab.locator("[data-area=found]")).toHaveCount(1);
           }
