@@ -145,3 +145,10 @@ def test_startup_recovery_does_not_queue_probes(monkeypatch: pytest.MonkeyPatch)
             release.set()
         assert first.result().status_code == 200
         assert calls == 2
+
+
+def test_default_startup_preserves_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = create_app(Settings(_env_file=None, organizations=True))
+    monkeypatch.setattr("app.services.organizations.check_sync", Mock(side_effect=TimeoutError()))
+    with pytest.raises(TimeoutError), TestClient(app):
+        pass

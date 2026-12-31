@@ -64,7 +64,7 @@ export function prepare(dir, site, env) {
   if (line) {
     const path = join(dir, "_headers");
     const original = readFileSync(path, "utf8");
-    if (!original.includes("/*\n") || original.includes("default-src") || line.length > 1950)
+    if (!/^\/\*\n/m.test(original) || original.includes("default-src") || line.length > 1950)
       throw new Error("Review headers on a fresh bundle");
     writeFileSync(path, original.replace(/^\/\*\n/m, "/*\n  " + line + "\n"));
   }

@@ -36,6 +36,21 @@ test("off leaves a build alone, enforcement is explicit", () => {
   ]) {
     assert.throws(() => policy("web", { CSP_MODE: "report", CSP_ORIGINS: value }));
   }
+  assert.throws(() => policy("web", { CSP_MODE: "report", OPS_API: "wss://example.com" }));
+  assert.throws(() => policy("web", { CSP_MODE: "report", CSP_ORIGINS: "https://*.example.com" }));
+  assert.throws(() => prepare(dir, "unknown", {}));
+  assert.throws(() => prepare(dir, "web", { OUTAGE_PAGE: "true" }));
+  writeFileSync(join(dir, "index.html"), "<title>Test</title>");
+  prepare(dir, "web", { OUTAGE_PAGE: "true" });
+  assert.throws(() => prepare(dir, "web", { OUTAGE_PAGE: "true" }));
+  writeFileSync(join(dir, "_headers"), "/docs/*\n");
+  assert.throws(() => prepare(dir, "web", { CSP_MODE: "report" }));
+  writeFileSync(join(dir, "_headers"), "/*\n");
+  assert.throws(() =>
+    prepare(dir, "web", { CSP_MODE: "report", CSP_ORIGINS: Array(100).fill(api).join(",") }),
+  );
+  prepare(dir, "web", { CSP_MODE: "report" });
+  assert.throws(() => prepare(dir, "web", { CSP_MODE: "report" }));
   for (const mode of ["report", "enforce"]) {
     const line = policy("web", {
       CSP_MODE: mode,
@@ -133,7 +148,7 @@ print(json.dumps(results))
         );
         prepare(dir, site, { CSP_MODE: mode, OUTAGE_PAGE: "true" });
         const header = readFileSync(join(dir, "_headers"), "utf8").match(
-          /^\/\*\n  (Content-Security-Policy[^:]*): (.*)$/m,
+          /^\/\*\n {2}(Content-Security-Policy[^:]*): (.*)$/m,
         );
         assert(header);
         for (const file of files) {
@@ -223,7 +238,18 @@ test("outage handling only claims our retryable database response", async () => 
       },
     },
     getElementById: () => document.dialog,
-    createElement: () => ({ setAttribute() {}, append() {}, style: {}, showModal() {} }),
+    createElement: () => ({
+      setAttribute(name, value) {
+        this[name] = value;
+      },
+      append(...children) {
+        this.children = children;
+      },
+      style: {},
+      showModal() {
+        this.open = true;
+      },
+    }),
   };
   let response;
   const window = { fetch: async () => response };
@@ -251,6 +277,9 @@ test("outage handling only claims our retryable database response", async () => 
   assert.equal(await window.fetch("sample"), correct);
   assert.equal(document.dialog.id, "availability");
   const shown = document.dialog;
+  assert(shown.open);
+  assert.equal(shown["aria-labelledby"], shown.children[0].id);
+  assert.equal(shown.children[0].textContent, "Temporarily unavailable");
   await window.fetch("sample");
   assert.equal(document.dialog, shown);
 });
