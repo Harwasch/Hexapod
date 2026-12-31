@@ -156,3 +156,22 @@ extension AccountUploadTests {
     #expect(await server.requests.map { $0.value(forHTTPHeaderField: PhoneHistory.header) } == [original, original])
   }
 }
+
+extension AccountUploadTests {
+  @Test func signOutDropsDownloadedViewsOnlyAfterStorage() throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    for stored in [false, true] {
+      let directory = root.appendingPathComponent("Captures/" + UUID().uuidString)
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      let sidecars = ScanSidecars(capture: directory)
+      try FileManager.default.createDirectory(at: sidecars.directory, withIntermediateDirectories: true)
+      try Data([1]).write(to: sidecars.splatCache)
+      if stored {
+        let receipt = StoredScan(captureID: UUID(), bytes: 1)
+        try JSONEncoder().encode(receipt).write(to: directory.appendingPathComponent(StoredScan.file))
+      }
+      AccountCache.clear(base: root, cache: root)
+      #expect(FileManager.default.fileExists(atPath: sidecars.splatCache.path) == !stored)
+    }
+  }
+}

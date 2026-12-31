@@ -526,7 +526,9 @@ final class AccountKeeper: @unchecked Sendable {
     if keeper === AccountKeeper.shared {
       await GalleryPreviews.shared.clear()
       if let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
-        AccountCache.clear(base: base, cache: cache)
+        await Task.detached(priority: .utility) {
+          AccountCache.clear(base: base, cache: cache)
+        }.value
       }
       URLCache.shared.removeAllCachedResponses()
     }

@@ -27,6 +27,10 @@ enum AccountCache {
       let paths = [PhoneHistoryCache.url(in: base), base.appendingPathComponent("PlaceMaps"),
         base.appendingPathComponent("Exports")]
       for path in paths { try? fm.removeItem(at: path) }
+      let captures = base.appendingPathComponent("Captures")
+      for directory in (try? fm.contentsOfDirectory(at: captures, includingPropertiesForKeys: nil)) ?? [] {
+        StoredScans.clearViews(LocalCapture(directory: directory, upload: nil), now: .distantFuture)
+      }
     }
     try? fm.removeItem(at: cache.appendingPathComponent(ScanPreviewGeometry.folder))
   }
