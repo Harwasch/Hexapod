@@ -112,7 +112,7 @@ extension Doorways {
             truth: row.body, ranges: ranges, speed: v,
             region: passage && Passage.doorway.region(world, row, view)))
       }
-      for fault in Fault.allCases where site != "creep" || fault == .realistic {
+      for fault in Fault.allCases {
         failures += try await runFault(DroneTracker(), site, fault, spin, frames, root, world)
       }
     }

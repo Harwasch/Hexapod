@@ -142,6 +142,12 @@ enum Doorways {
   static func main() async throws {
     print("Simulated · real DroneTracker", AircraftReadings.Mode.selected.rawValue)
     let path = CommandLine.arguments[1]
+    if path == "--ranch" {
+      for mode in CommandLine.arguments.dropFirst(4) {
+        try await ranch(DroneTracker(), mode, CommandLine.arguments[2], CommandLine.arguments[3])
+      }
+      return
+    }
     if path == "--level" || path == "--level-prefix" {
       let dir = CommandLine.arguments[2]
       try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: false)

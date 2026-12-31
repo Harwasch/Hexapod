@@ -40,7 +40,8 @@ typedef struct {
   DTVec bias;
   int depthReason;
   double geometry, quality, innovation;
-  int precise;
+  int precise, cells;
+  double rms;
 } DTMapStats;
 typedef struct {
   int valid, matches, distant;

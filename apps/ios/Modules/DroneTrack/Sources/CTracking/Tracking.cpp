@@ -1042,7 +1042,7 @@ DTMapStats dt_stats(const DTState *s) {
           s->guide.scale,    s->guide.zero,
           s->window.reason,  s->geometry,
           s->qualityPenalty, s->disagreement,
-          int(s->precise)};
+          int(s->precise), s->local.fit.cells, s->local.fit.rms};
 }
 
 DTField dt_field(DTState *s, DTLens l, const uint8_t *y, double time, DTPose pose,

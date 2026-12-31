@@ -7,27 +7,28 @@ import Foundation
 // Simulated. Isolate the height question from F's climbing survey.
 // The scorer knows the terrain. Neither map nor altitude above the
 // surface is passed to the tracker. The aircraft gauge is launch-relative.
-private struct Level {
+struct Level {
   let world: SimulatedWorld
+  var height = 5.0, climb = 10.0, travel = 36.0
 
   func state(_ t: Double) -> (p: P, yaw: Double, pitch: Double) {
-    let a = min(t, 104 - t)
+    let a = min(t, 2 * (climb + travel + 6) - t)
     func smooth(_ start: Double, _ duration: Double) -> Double {
       let u = min(1, max(0, (a - start) / duration))
       return u * u * (3 - 2 * u)
     }
     let launch = world.launch.position
-    let x = launch.x - 24 * smooth(15, 36)
+    let x = launch.x - 24 * smooth(climb + 5, travel)
     let h = SimulatedWorld.profile.halfExtents.y
-    let p = P(x, world.groundHeight(x: x) + h + (5 - h) * smooth(1, 10), launch.z)
-    return (p, -.pi / 2 * smooth(11, 4), -1.04 * smooth(6, 9))
+    let p = P(x, world.groundHeight(x: x) + h + (height - h) * smooth(1, climb), launch.z)
+    return (p, -.pi / 2 * smooth(climb + 1, 4), -1.04 * smooth(climb - 4, 9))
   }
 
   func source(_ t: Double) -> Telemetry {
     let (p, yaw, pitch) = state(t)
     let v = (p - state(t - 0.05).p) / 0.05
     let phase: Telemetry.Flight =
-      t <= 1 || t >= 103 ? .grounded : t < 11 ? .takingOff : t >= 93 ? .landing : .flying
+      t <= 1 || t >= 103 ? .grounded : t < climb + 1 ? .takingOff : t >= 93 ? .landing : .flying
     return Telemetry(
       receivedAt: t + 0.25, flight: phase, motorsOn: phase != .grounded,
       height: p.y - world.launch.position.y, velocity: P(v.x * cos(yaw), v.y, -v.x * sin(yaw)),

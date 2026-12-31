@@ -21,7 +21,7 @@ def report(directory):
           "position/velocity misses, maps")
     empty = False
     for site, count in SITES.items():
-        for mode in (("realistic",) if site == "creep" else MODES):
+        for mode in MODES:
             name = f"{site}-{mode}"
             rows = read(directory / f"{name}.csv")
             if not rows or any(not 0 <= r["i"] < count for r in rows):
