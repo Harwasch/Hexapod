@@ -17,7 +17,8 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
-from sqlalchemy import CursorResult, select, update
+from sqlalchemy import CursorResult, select, text, update
+from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep, limit_pairing
 from app.api.gate import Caller, caller_of, lock_member
@@ -42,6 +43,7 @@ from app.services import (
     invite_mail,
     organizations,
     place_keys,
+    signin,
 )
 from app.services.errors import ForbiddenError, NotFoundError, UnauthorizedError
 
@@ -139,9 +141,13 @@ def own_place(db: DbSession, caller: Caller, scene_id: UUID) -> Scene:
 @router.get("/me")
 def me(db: DbSession, settings: SettingsDep, caller: SignedIn) -> Me:
     account = db.get(Account, caller.owner_id)
-    places = db.scalars(
-        select(Scene.id).where(Scene.owner_id == caller.owner_id, Scene.deleted_at.is_(None))
-    ).all()
+    places = (
+        []
+        if caller.missing_policy
+        else db.scalars(
+            select(Scene.id).where(Scene.owner_id == caller.owner_id, Scene.deleted_at.is_(None))
+        ).all()
+    )
     confirmed = caller.age_confirmed
     return Me(
         account_id=caller.owner_id,
@@ -157,7 +163,7 @@ def me(db: DbSession, settings: SettingsDep, caller: SignedIn) -> Me:
 def link_founder(value: FounderLink, db: DbSession, settings: SettingsDep, caller: SignedIn) -> Me:
     """Tie this sign-in to the founder account, for someone who also holds the operator
     token: the places made before sign-in then open on any device they sign in on."""
-    expected = settings.api_write_token
+    expected = None if settings.staff_login else settings.api_write_token
     if (
         caller.kind != "customer"
         or not expected
@@ -228,10 +234,23 @@ def confirm_age(
     return me(db, settings, caller)
 
 
-def require_fresh_sign_in(caller: SignedIn) -> None:
-    """Use the verified authentication time. Refreshing a token does not refresh sign-in."""
-    if caller.auth_time is None or not -10 <= utcnow().timestamp() - caller.auth_time <= 300:
-        raise ForbiddenError("Sign in again. A recent sign-in must be verified.")
+def require_fresh_sign_in(
+    caller: Caller, db: Session | None = None, request: Request | None = None
+) -> None:
+    if caller.signin_session is None:
+        if caller.auth_time is None or not -10 <= utcnow().timestamp() - caller.auth_time <= 300:
+            raise ForbiddenError("Sign in again. A recent sign-in must be verified.")
+        return
+    if db is None or request is None:
+        raise ForbiddenError("Sign in again.")
+    action = "delete" if request.method == "DELETE" else "transfer"
+    signin.fresh(
+        db,
+        caller.signin_session,
+        action,
+        team=not request.url.path.endswith("/me"),
+        legacy_time=caller.auth_time,
+    )
 
 
 legacy_deletion = APIRouter()
@@ -266,7 +285,11 @@ def delete_me(
     account_id = caller.owner_id
     mail: list[UUID] = []
     if caller.person_id:
-        require_fresh_sign_in(caller)
+        if settings.staff_login:
+            from app.services.staff import require_customer
+
+            require_customer(db, caller.person_id)
+        require_fresh_sign_in(caller, db, request)
         plan = account_deletion.plan_exit(
             db, settings, account_id, caller.person_id, value or schema.DeletePerson()
         )
@@ -274,6 +297,8 @@ def delete_me(
             return JSONResponse(plan.model_dump(mode="json", by_alias=True), status_code=409)
         home, mail = plan
         account_id = home.id
+        if caller.signin_session is not None:
+            db.execute(text("SELECT auth.end_sessions(:person)"), {"person": caller.person_id})
     when = account_deletion.request(db, account_id)
     db.commit()
     billing.after_deletion(db)

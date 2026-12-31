@@ -6,6 +6,7 @@ repository root. Secrets are never defaulted to real values.
 
 from __future__ import annotations
 
+import json
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
@@ -67,6 +68,33 @@ class BillingPlan(BaseModel):
     owned_teams: Quota | None = Field(default=None, alias="ownedTeams")
     sso: bool = False
     activity_log: bool = Field(default=True, alias="activityLog")
+
+
+class AuthIssuer(BaseModel):
+    issuer: str
+    audience: str
+    jwks: str
+    hosted: bool = False
+
+    @field_validator("issuer", "jwks")
+    @classmethod
+    def public_endpoint(cls, value: str) -> str:
+        from urllib.parse import urlsplit
+
+        u = urlsplit(value)
+        if (
+            not u.hostname
+            or u.username
+            or u.password
+            or u.fragment
+            or u.query
+            or not (
+                u.scheme == "https"
+                or (u.scheme == "http" and u.hostname in {"localhost", "127.0.0.1"})
+            )
+        ):
+            raise ValueError("Invalid sign-in endpoint")
+        return value
 
 
 class Settings(BaseSettings):
@@ -251,6 +279,13 @@ class Settings(BaseSettings):
     invite_smtp_port: int = Field(default=465, ge=1, le=65535)
     invite_from: str | None = None
     auth_self_hosted: bool = False
+    auth_issuers: list[AuthIssuer] = Field(default_factory=list)
+
+    @field_validator("auth_issuers", mode="before")
+    @classmethod
+    def issuer_list(cls, value: object) -> object:
+        return json.loads(value) if isinstance(value, str) else value
+
     data_export: bool = False
     billing: Literal["off", "test", "live"] = "off"
     billing_live: bool = False

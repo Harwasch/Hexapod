@@ -26,7 +26,7 @@ from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
 from botocore.exceptions import ClientError
-from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from app.models import Artifact, BundleSegment, Capture, CaptureFile, Job, JobStep
@@ -630,10 +630,12 @@ def finish_accounts(
     and write the account's receipt. The row stays as a tombstone for the receipts."""
     now = now or utcnow()
     done = 0
+    from app.config import get_settings
     from app.services import place_retention
 
     if blocked is None:
         blocked = retire_billing(db, now - place_retention.RETENTION)
+    hosted = get_settings().auth_self_hosted
     if audit.enabled(db):
         from app.services.account_deletion import schedule_empty_teams
 
@@ -661,6 +663,8 @@ def finish_accounts(
     )
     for account in db.scalars(pending.execution_options(populate_existing=True)):
         if account.id in blocked or account.billing_state:
+            continue
+        if hosted and account.deleted_at and account.deleted_at > now - place_retention.RETENTION:
             continue
         if db.scalar(select(Scene.id).where(Scene.owner_id == account.id).limit(1)):
             continue
@@ -695,6 +699,8 @@ def finish_accounts(
             db.execute(delete(InviteDelivery).where(InviteDelivery.account_id == account.id))
             audit.record(db, account.id, "organization.purged", account.id)
         else:
+            if hosted and person:
+                db.execute(text("SELECT auth.erase_user(:person)"), {"person": person.id})
             if person:
                 audit.record(db, account.id, "person.purged", person.id)
             erase_identity(db, person, addresses)

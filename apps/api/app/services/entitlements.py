@@ -135,7 +135,9 @@ def erase(db: Session, org: Account) -> None:
         )
 
 
-def limits(settings: Settings, plan: str = "default") -> Entitlements:
+def limits(
+    settings: Settings, plan: str = "default", *, company_configured: bool = False
+) -> Entitlements:
     overrides = settings.organization_plans.get(plan, {}) if settings.organizations else {}
     configured = settings.billing_plans.get(plan) if settings.billing != "off" else None
     if configured:
@@ -151,7 +153,9 @@ def limits(settings: Settings, plan: str = "default") -> Entitlements:
         daily_builds=overrides.get("dailyBuilds", settings.customer_daily_builds),
         daily_scans=overrides.get("dailyScans", settings.customer_daily_scans),
         places=overrides.get("places", settings.customer_max_places),
-        sso=bool(settings.sso and configured and configured.sso),
+        sso=bool(settings.sso and configured and configured.sso)
+        if settings.billing != "off"
+        else settings.auth_self_hosted and settings.sso and company_configured,
         activity_log=settings.organizations and (not configured or configured.activity_log),
     )
 

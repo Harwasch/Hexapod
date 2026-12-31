@@ -2,9 +2,10 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, false, select, text, update
+from sqlalchemy import Select, and_, delete, false, func, literal, or_, select, text, update
 from sqlalchemy.orm import Session, aliased
 
 from app.config import Settings
@@ -19,7 +20,8 @@ from app.models.account import (
     PlaceShare,
 )
 from app.models.base import utcnow
-from app.services import audit, customer_auth
+from app.models.signin import SigninLink, SigninSession
+from app.services import audit, customer_auth, signin
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError, UnauthorizedError
 from app.services.identity import principal_id
 
@@ -298,8 +300,10 @@ def resolve(
     selected: str | None,
     admit: Callable[[], None],
     *,
+    personal: bool = False,
+    deleting: bool = False,
     allow_deleted: bool = False,
-) -> tuple[Person, Account, str, str | None]:
+) -> tuple[Person, Account, str, str | None, str, str | None]:
     principal = principal_id(str(claims["iss"]), str(claims["sub"]))
     raw = claims.get("email")
     email = (
@@ -319,12 +323,57 @@ def resolve(
     active = Account.id == Membership.account_id
     if not allow_deleted:
         active = active & Account.deleted_at.is_(None)
+    # Anchor on the verified principal so a missing person can be distinguished
+    # from a missing session. Resolve aliases, session, role and policy together.
+    query: Select[tuple[Any, ...]] = select(Person, legacy, Account, Membership.role)
+    hosted = "sid" in claims
+    if settings.auth_self_hosted:
+        missing = func.signin_requirement(
+            Account.id,
+            Membership.role,
+            SigninSession.method if hosted else literal("legacy"),
+            email,
+        )
+        if deleting and not requested:
+            query = query.order_by((Account.kind == "personal").desc().nulls_last())
+        query = query.order_by(Account.id.is_(None), missing.is_not(None))
+        subject = select(literal(principal).label("principal")).subquery()
+        moved = aliased(SigninLink)
+        method = SigninSession.method if hosted else literal("legacy")
+        query = (
+            query.select_from(subject)
+            .outerjoin(SigninLink, SigninLink.principal_id == subject.c.principal)
+            .outerjoin(
+                Person,
+                or_(
+                    Person.id == SigninLink.person_id,
+                    and_(
+                        SigninLink.person_id.is_(None), Person.principal_id == subject.c.principal
+                    ),
+                ),
+            )
+            .outerjoin(moved, and_(moved.person_id == Person.id, moved.hosted))
+            .outerjoin(
+                SigninSession,
+                and_(
+                    SigninSession.sid == claims.get("sid"),
+                    SigninSession.subject == claims["sub"],
+                    SigninSession.expires_at > func.statement_timestamp(),
+                ),
+            )
+            .add_columns(
+                SigninLink,
+                method,
+                moved.principal_id,
+                missing,
+            )
+        )
+    else:
+        query = query.select_from(Person).where(Person.principal_id == principal)
     query = (
-        select(Person, legacy, Account, Membership.role)
-        .outerjoin(legacy, legacy.principal_id == Person.principal_id)
-        .outerjoin(Membership, join)
-        .outerjoin(Account, active)
-        .where(Person.principal_id == principal)
+        query.outerjoin_from(Person, legacy, legacy.principal_id == Person.principal_id)
+        .outerjoin_from(Person, Membership, join)
+        .outerjoin_from(Membership, Account, active)
         .order_by(
             Account.id.is_(None),
             (Account.id == Person.last_account_id).desc(),
@@ -334,25 +383,50 @@ def resolve(
         .limit(1)
         .execution_options(populate_existing=True)
     )
-    row = db.execute(query).first()
-    if row and not email and row[0].founder_granted:
-        configured = True
-    if (
-        not row
-        or drift(row[0], row[1], configured)
-        or (requested is None and row[2] is None and not row[0].deleted_at)
-    ):
+    for attempt in range(2):
+        row = db.execute(query).first()
+        person, home, org, role = row[:4] if row else (None, None, None, None)
+        requirement = None
+        link, login = None, ""
+        if settings.auth_self_hosted:
+            if not row or not row[5]:
+                raise UnauthorizedError("Sign in again.")
+            link, login, moved_key, requirement = row[4:]
+            if not hosted and not person:
+                raise ForbiddenError("Join on the web.", code="join_on_web")
+            if link and (
+                link.revoked or link.subject != claims["sub"] or link.hosted != hosted or not person
+            ):
+                raise UnauthorizedError("Sign in again.")
+            if person and not hosted and moved_key and email != person.email:
+                email = None
+            if person:
+                principal = person.principal_id
+                configured = customer_auth.is_founder(settings, principal, email)
+            if org and requirement and not personal:
+                raise ForbiddenError("Use your organization's sign-in method.", code=requirement)
+
+        if person and not email and person.founder_granted:
+            configured = True
+        if (
+            person
+            and not drift(person, home, configured)
+            and not (requested is None and org is None and not person.deleted_at)
+        ):
+            break
+        if attempt:
+            raise UnauthorizedError("Identity unavailable.")
         reconcile(db, settings, principal, email, admit)
         db.commit()
-        row = db.execute(query).first()
-        if row is None:
-            raise UnauthorizedError("This account was deleted.")
-    person, _, org, role = row
+    assert person
     if person.deleted_at:
         raise UnauthorizedError("This account was deleted.")
     if org is None or role is None:
         raise NotFoundError("organization", "")
-    if not allow_deleted and person.last_account_id != org.id:
+    bind = settings.auth_self_hosted and link is None
+    if bind:
+        signin.bind(db, principal, person.id, claims)
+    if not allow_deleted and not requirement and person.last_account_id != org.id:
         person.last_account_id = org.id
     if email and person.email != email:
         person.email = email
@@ -364,9 +438,9 @@ def resolve(
     ):
         person.age_confirmed_at = utcnow()
         audit.record(db, org.id, "person.age", person.id, person=person.id)
-    if db.dirty or db.new:
+    if bind or db.dirty or db.new:
         db.commit()
-    return person, org, role, email
+    return person, org, role, email, login, requirement
 
 
 def locked(

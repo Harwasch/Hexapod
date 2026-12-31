@@ -49,6 +49,7 @@ from app.services.errors import (
     ForbiddenError,
     GoneError,
     InvalidInputError,
+    KeysUnavailableError,
     NotFoundError,
     UnauthorizedError,
 )
@@ -244,6 +245,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # First: without it the INFO lines below and every `twin.api` line after them went
     # nowhere (see app/observability.py). Sentry before the app is built, which is when
     # its FastAPI integration has to be in place.
+    if settings.staff_login and not (settings.organizations and settings.auth_self_hosted):
+        raise RuntimeError("STAFF_LOGIN requires ORGANIZATIONS and AUTH_SELF_HOSTED.")
     configure_logging(settings)
     init_sentry(settings)
     # Fail at startup, not at the first unauthenticated POST. An unset API_WRITE_TOKEN
@@ -451,7 +454,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(ForbiddenError)
     async def forbidden_handler(_: Request, exc: ForbiddenError) -> JSONResponse:
-        return _problem(status.HTTP_403_FORBIDDEN, "Forbidden", str(exc))
+        return _problem(status.HTTP_403_FORBIDDEN, "Forbidden", str(exc), code=exc.code)
+
+    @app.exception_handler(KeysUnavailableError)
+    async def unavailable_keys(_: Request, exc: KeysUnavailableError) -> JSONResponse:
+        response = _problem(
+            503, "Service unavailable", "Retry sign-in shortly.", code="retry_sign_in"
+        )
+        response.headers["Retry-After"] = "15"
+        return response
 
     @app.exception_handler(UnauthorizedError)
     async def unauthorized_handler(_: Request, exc: UnauthorizedError) -> JSONResponse:
@@ -547,6 +558,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         app.state.billing_client = StripeClient(settings)
         app.include_router(billing_router, prefix=api_v1.prefix)
+    if settings.staff_login:
+        from app.api.v1.staff import router as staff_router
+
+        app.include_router(staff_router, prefix=api_v1.prefix)
     app.include_router(scenes_router, prefix="/v1", include_in_schema=False)
     app.include_router(places_router, prefix="/v1", include_in_schema=False)
     app.include_router(ask_router, prefix="/v1", include_in_schema=False)

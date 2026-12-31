@@ -40,6 +40,14 @@ class GoneError(Exception):
 class ForbiddenError(Exception):
     """An authenticated credential does not grant this operation."""
 
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class KeysUnavailableError(Exception):
+    """No usable signing keys during a transient fetch failure."""
+
 
 class UnauthorizedError(Exception):
     """Missing or rejected credentials. Clients may act on an explicit reason code."""

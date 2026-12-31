@@ -11,6 +11,7 @@ declare global {
   }
 
   interface ImportMetaEnv {
+    readonly VITE_STAFF_LOGIN?: string;
     readonly VITE_ENABLE_LAND_EXPLORATION?: string;
     readonly VITE_LAND_OIDC_AUTHORITY?: string;
     readonly VITE_LAND_OIDC_CLIENT_ID?: string;

@@ -34425,6 +34425,713 @@
         "title": "StacSource",
         "type": "object"
       },
+      "StaffAdjustment": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 99999999.0,
+            "title": "Amount",
+            "type": "integer"
+          },
+          "organizationId": {
+            "format": "uuid",
+            "title": "Organizationid",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "support",
+              "billing",
+              "abuse",
+              "recovery",
+              "scim",
+              "suspension",
+              "privacy",
+              "access",
+              "customer_request"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "reference": {
+            "format": "uuid",
+            "title": "Reference",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "organizationId",
+          "amount",
+          "reference"
+        ],
+        "title": "StaffAdjustment",
+        "type": "object"
+      },
+      "StaffBuild": {
+        "additionalProperties": false,
+        "properties": {
+          "costUsd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Costusd"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "recipe": {
+            "title": "Recipe",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "recipe",
+          "status",
+          "createdAt",
+          "costUsd"
+        ],
+        "title": "StaffBuild",
+        "type": "object"
+      },
+      "StaffCustomer": {
+        "additionalProperties": false,
+        "properties": {
+          "adjustments": {
+            "title": "Adjustments",
+            "type": "boolean"
+          },
+          "builds": {
+            "items": {
+              "$ref": "#/components/schemas/StaffBuild"
+            },
+            "title": "Builds",
+            "type": "array"
+          },
+          "dailyBuilds": {
+            "title": "Dailybuilds",
+            "type": "integer"
+          },
+          "dailyScans": {
+            "title": "Dailyscans",
+            "type": "integer"
+          },
+          "deletedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deletedat"
+          },
+          "generatedBytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generatedbytes"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "invites": {
+            "items": {
+              "$ref": "#/components/schemas/OrganizationInviteRead"
+            },
+            "title": "Invites",
+            "type": "array"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "ownerRequired": {
+            "title": "Ownerrequired",
+            "type": "boolean"
+          },
+          "people": {
+            "items": {
+              "$ref": "#/components/schemas/StaffPerson"
+            },
+            "title": "People",
+            "type": "array"
+          },
+          "places": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Places",
+            "type": "array"
+          },
+          "plan": {
+            "title": "Plan",
+            "type": "string"
+          },
+          "storageBytes": {
+            "title": "Storagebytes",
+            "type": "integer"
+          },
+          "suspendedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suspendedat"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "suspendedAt",
+          "deletedAt",
+          "ownerRequired",
+          "people",
+          "invites",
+          "places",
+          "plan",
+          "dailyBuilds",
+          "dailyScans",
+          "storageBytes",
+          "generatedBytes",
+          "builds",
+          "adjustments"
+        ],
+        "title": "StaffCustomer",
+        "type": "object"
+      },
+      "StaffInvite": {
+        "additionalProperties": false,
+        "properties": {
+          "inviteId": {
+            "format": "uuid",
+            "title": "Inviteid",
+            "type": "string"
+          },
+          "organizationId": {
+            "format": "uuid",
+            "title": "Organizationid",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "support",
+              "billing",
+              "abuse",
+              "recovery",
+              "scim",
+              "suspension",
+              "privacy",
+              "access",
+              "customer_request"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "organizationId",
+          "inviteId"
+        ],
+        "title": "StaffInvite",
+        "type": "object"
+      },
+      "StaffMember": {
+        "additionalProperties": false,
+        "properties": {
+          "organizationId": {
+            "format": "uuid",
+            "title": "Organizationid",
+            "type": "string"
+          },
+          "personId": {
+            "format": "uuid",
+            "title": "Personid",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "support",
+              "billing",
+              "abuse",
+              "recovery",
+              "scim",
+              "suspension",
+              "privacy",
+              "access",
+              "customer_request"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "organizationId",
+          "personId"
+        ],
+        "title": "StaffMember",
+        "type": "object"
+      },
+      "StaffOrganization": {
+        "additionalProperties": false,
+        "properties": {
+          "organizationId": {
+            "format": "uuid",
+            "title": "Organizationid",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "support",
+              "billing",
+              "abuse",
+              "recovery",
+              "scim",
+              "suspension",
+              "privacy",
+              "access",
+              "customer_request"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "organizationId"
+        ],
+        "title": "StaffOrganization",
+        "type": "object"
+      },
+      "StaffPage": {
+        "additionalProperties": false,
+        "properties": {
+          "offset": {
+            "default": 0,
+            "maximum": 1000000.0,
+            "minimum": 0.0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "reason": {
+            "enum": [
+              "support",
+              "billing",
+              "abuse",
+              "recovery",
+              "scim",
+              "suspension",
+              "privacy",
+              "access",
+              "customer_request"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "StaffPage",
+        "type": "object"
+      },
+      "StaffPerson": {
+        "additionalProperties": false,
+        "properties": {
+          "deletedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deletedat"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "email",
+          "role",
+          "deletedAt"
+        ],
+        "title": "StaffPerson",
+        "type": "object"
+      },
+      "StaffPlace": {
+        "additionalProperties": false,
+        "properties": {
+          "scene": {
+            "$ref": "#/components/schemas/SceneRead"
+          },
+          "thumbnail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thumbnail"
+          }
+        },
+        "required": [
+          "scene",
+          "thumbnail"
+        ],
+        "title": "StaffPlace",
+        "type": "object"
+      },
+      "StaffReason": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "enum": [
+              "support",
+              "billing",
+              "abuse",
+              "recovery",
+              "scim",
+              "suspension",
+              "privacy",
+              "access",
+              "customer_request"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "StaffReason",
+        "type": "object"
+      },
+      "StaffRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "notes": {
+            "title": "Notes",
+            "type": "string"
+          },
+          "videoReceivedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Videoreceivedat"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "email",
+          "notes",
+          "createdAt",
+          "videoReceivedAt"
+        ],
+        "title": "StaffRequest",
+        "type": "object"
+      },
+      "StaffRoleChange": {
+        "additionalProperties": false,
+        "properties": {
+          "personId": {
+            "format": "uuid",
+            "title": "Personid",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "support",
+              "billing",
+              "abuse",
+              "recovery",
+              "scim",
+              "suspension",
+              "privacy",
+              "access",
+              "customer_request"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "support",
+                  "operator",
+                  "admin"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          }
+        },
+        "required": [
+          "reason",
+          "personId",
+          "role"
+        ],
+        "title": "StaffRoleChange",
+        "type": "object"
+      },
+      "StaffSearch": {
+        "additionalProperties": false,
+        "properties": {
+          "offset": {
+            "default": 0,
+            "maximum": 1000000.0,
+            "minimum": 0.0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "query": {
+            "maxLength": 320,
+            "minLength": 1,
+            "title": "Query",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "support",
+              "billing",
+              "abuse",
+              "recovery",
+              "scim",
+              "suspension",
+              "privacy",
+              "access",
+              "customer_request"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "query"
+        ],
+        "title": "StaffSearch",
+        "type": "object"
+      },
+      "StaffSession": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "personId": {
+            "format": "uuid",
+            "title": "Personid",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "personId",
+          "role",
+          "actions"
+        ],
+        "title": "StaffSession",
+        "type": "object"
+      },
+      "StaffSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "deletedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deletedat"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "ownerRequired": {
+            "title": "Ownerrequired",
+            "type": "boolean"
+          },
+          "suspendedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suspendedat"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "suspendedAt",
+          "deletedAt",
+          "ownerRequired"
+        ],
+        "title": "StaffSummary",
+        "type": "object"
+      },
+      "StaffVisit": {
+        "additionalProperties": false,
+        "properties": {
+          "organizationId": {
+            "format": "uuid",
+            "title": "Organizationid",
+            "type": "string"
+          },
+          "placeId": {
+            "format": "uuid",
+            "title": "Placeid",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "support",
+              "billing",
+              "abuse",
+              "recovery",
+              "scim",
+              "suspension",
+              "privacy",
+              "access",
+              "customer_request"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "organizationId",
+          "placeId"
+        ],
+        "title": "StaffVisit",
+        "type": "object"
+      },
       "StatedAccuracy": {
         "additionalProperties": false,
         "description": "How far positions may be off, and on whose word.\n\nmeasured-fit: control points measured against the image (a land's own alignment).\nstated-by-source: the record's own sentence, quoted in `basis`. standard: the published\nstandard the source was made to, if the sheet states compliance. not-stated: the record says\nnothing, and nothing is borrowed from another year or product.",
@@ -71852,6 +72559,621 @@
         "summary": "Upload a site thumbnail",
         "tags": [
           "sites"
+        ]
+      }
+    },
+    "/api/v1/staff/assign": {
+      "post": {
+        "operationId": "recover_api_v1_staff_assign_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffMember"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Recover",
+        "tags": [
+          "staff"
+        ]
+      }
+    },
+    "/api/v1/staff/credit": {
+      "post": {
+        "operationId": "adjust_api_v1_staff_credit_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffAdjustment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Adjust",
+        "tags": [
+          "staff"
+        ]
+      }
+    },
+    "/api/v1/staff/customer": {
+      "post": {
+        "operationId": "customer_api_v1_staff_customer_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffOrganization"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaffCustomer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Customer",
+        "tags": [
+          "staff"
+        ]
+      }
+    },
+    "/api/v1/staff/directory": {
+      "post": {
+        "operationId": "directory_api_v1_staff_directory_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffReason"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/StaffPerson"
+                  },
+                  "title": "Response Directory Api V1 Staff Directory Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Directory",
+        "tags": [
+          "staff"
+        ]
+      }
+    },
+    "/api/v1/staff/find": {
+      "post": {
+        "operationId": "find_api_v1_staff_find_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffSearch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/StaffSummary"
+                  },
+                  "title": "Response Find Api V1 Staff Find Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Find",
+        "tags": [
+          "staff"
+        ]
+      }
+    },
+    "/api/v1/staff/refund": {
+      "post": {
+        "operationId": "adjust_api_v1_staff_refund_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffAdjustment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Adjust",
+        "tags": [
+          "staff"
+        ]
+      }
+    },
+    "/api/v1/staff/reports": {
+      "post": {
+        "operationId": "reports_api_v1_staff_reports_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffPage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ReportRead"
+                  },
+                  "title": "Response Reports Api V1 Staff Reports Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reports",
+        "tags": [
+          "staff"
+        ]
+      }
+    },
+    "/api/v1/staff/requests": {
+      "post": {
+        "operationId": "requests_api_v1_staff_requests_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffPage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/StaffRequest"
+                  },
+                  "title": "Response Requests Api V1 Staff Requests Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Requests",
+        "tags": [
+          "staff"
+        ]
+      }
+    },
+    "/api/v1/staff/resend": {
+      "post": {
+        "operationId": "resend_api_v1_staff_resend_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffInvite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resend",
+        "tags": [
+          "staff"
+        ]
+      }
+    },
+    "/api/v1/staff/restore": {
+      "post": {
+        "operationId": "suspension_api_v1_staff_restore_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffOrganization"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Suspension",
+        "tags": [
+          "staff"
+        ]
+      }
+    },
+    "/api/v1/staff/retire": {
+      "post": {
+        "operationId": "recover_api_v1_staff_retire_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffMember"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Recover",
+        "tags": [
+          "staff"
+        ]
+      }
+    },
+    "/api/v1/staff/role": {
+      "post": {
+        "operationId": "role_api_v1_staff_role_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffRoleChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Role",
+        "tags": [
+          "staff"
+        ]
+      }
+    },
+    "/api/v1/staff/session": {
+      "post": {
+        "operationId": "session_api_v1_staff_session_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffReason"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaffSession"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Session",
+        "tags": [
+          "staff"
+        ]
+      }
+    },
+    "/api/v1/staff/suspend": {
+      "post": {
+        "operationId": "suspension_api_v1_staff_suspend_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffOrganization"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Suspension",
+        "tags": [
+          "staff"
+        ]
+      }
+    },
+    "/api/v1/staff/visit": {
+      "post": {
+        "operationId": "visit_api_v1_staff_visit_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffVisit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaffPlace"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Visit",
+        "tags": [
+          "staff"
         ]
       }
     },

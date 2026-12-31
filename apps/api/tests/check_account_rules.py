@@ -160,12 +160,13 @@ def run() -> None:
                     module = sys.modules.get(".".join(path.with_suffix("").parts))
                     loaded = module and module.__file__ == str(target)
                     if path.parts[0] == "alembic":
-                        # test_tenant_upgrade opens this copy relative to the application package.
+                        # Upgrade tests load the copy relative to the application package.
                         loaded = (
                             node
                             in {
                                 "tests/test_account_contract.py::test_tenant_upgrade",
                                 "tests/test_billing_rules.py::test_billing_schema",
+                                "tests/test_staff.py::test_staff_upgrade",
                             }
                             and target.is_file()
                         )

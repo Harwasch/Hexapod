@@ -1,0 +1,203 @@
+.staff {
+  font:
+    400 15px/1.45 "Instrument Sans",
+    sans-serif;
+  max-width: 1200px;
+  --spacing: 16px;
+  gap: var(--spacing);
+  padding: clamp(12px, 3vw, 36px);
+  overflow-wrap: anywhere;
+}
+.staff .product-bar__brand {
+  font-family: inherit;
+}
+.staff .product-bar__mark {
+  background: var(--text-primary);
+  border-radius: 50%;
+}
+.staff .product-bar {
+  padding: 8px 12px;
+}
+.staff h1,
+.staff h2,
+.staff p,
+.staff dl,
+.staff dd {
+  margin: 0;
+}
+.staff h1 {
+  font-size: 21px;
+  letter-spacing: -0.03em;
+}
+.staff h2 {
+  font-size: 18px;
+  letter-spacing: -0.02em;
+}
+.staff :is(button, input, select) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid var(--glass-border);
+  background: var(--control-bg);
+  color: inherit;
+  font: inherit;
+  min-height: 44px;
+  min-width: 0;
+  padding: 8px 14px;
+  border-radius: 12px;
+}
+.staff select {
+  color-scheme: dark;
+}
+.staff option {
+  background: var(--ink);
+}
+.staff button {
+  cursor: pointer;
+  font-weight: 600;
+}
+.staff button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.staff button:is(:hover, [aria-pressed="true"]) {
+  background: var(--control-bg-hover);
+}
+.staff button.primary {
+  background: #fafafa;
+  color: #111;
+}
+.staff button.primary:hover {
+  background: #ddd;
+}
+.staff svg {
+  width: 16px;
+  height: 16px;
+}
+.staff :focus-visible {
+  outline: 2px solid white;
+  outline-offset: 2px;
+}
+.staff fieldset {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  margin: 0;
+}
+.staff :is(fieldset, .admin-card, form, label) {
+  display: grid;
+  gap: var(--spacing);
+}
+.staff label {
+  gap: 6px;
+}
+.staff .admin-card {
+  padding: clamp(14px, 2vw, 24px);
+  align-content: start;
+  min-width: 0;
+}
+.staff .staff-login,
+.staff dialog {
+  width: min(410px, 100%);
+  margin: clamp(24px, 12vh, 140px) auto 0;
+}
+.staff dialog {
+  margin: auto;
+  width: min(410px, calc(100% - 32px));
+  color: inherit;
+  background: var(--ink);
+}
+.staff dialog:not([open]) {
+  display: none;
+}
+.staff dialog::backdrop {
+  background: #000a;
+}
+.staff :is(.staff-line, .staff-row) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.staff-row {
+  border-top: 1px solid var(--glass-border);
+  padding-top: 14px;
+}
+.staff .staff-grow {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.staff .staff-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: var(--spacing);
+  margin-top: var(--spacing);
+}
+.staff code,
+.staff dt {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.staff code {
+  font:
+    400 12px/1.6 "Azeret Mono",
+    monospace;
+}
+.staff dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 16px;
+}
+.staff dd {
+  font-size: 19px;
+  font-variant-numeric: tabular-nums;
+}
+.staff img {
+  max-width: 100%;
+  border-radius: 8px;
+}
+.staff [role="alert"] {
+  font-weight: 600;
+}
+@media (max-width: 600px) {
+  .staff {
+    --spacing: 12px;
+  }
+  .staff .admin__bar {
+    position: static;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    padding: 12px;
+    gap: 8px;
+  }
+  .staff .admin__bar h1 {
+    grid-column: 1/-1;
+  }
+  .staff .admin__bar button {
+    padding-inline: 6px;
+  }
+  .staff :is(input, select) {
+    font-size: 16px;
+  }
+}
+
+.staff .product-bar .staff-grow {
+  flex-basis: auto;
+  color: var(--text-secondary);
+  text-transform: capitalize;
+}
+
+@media (max-width: 600px) {
+  .staff .staff-row .staff-grow,
+  .staff .admin-card .staff-line .staff-grow {
+    flex-basis: 100%;
+  }
+  .staff .product-bar {
+    gap: 8px;
+  }
+  .staff .product-bar button {
+    padding-inline: 10px;
+  }
+}

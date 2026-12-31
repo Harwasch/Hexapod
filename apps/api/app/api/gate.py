@@ -32,7 +32,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, Request
 from fastapi.security.utils import get_authorization_scheme_param
-from sqlalchemy import select, update
+from sqlalchemy import func, literal, select, update
 from sqlalchemy.orm import Session
 from starlette.routing import compile_path
 
@@ -60,6 +60,7 @@ from app.services import (
     organizations,
     phone_key,
     place_keys,
+    staff,
     usage,
 )
 from app.services.errors import ForbiddenError, NotFoundError, UnauthorizedError
@@ -92,6 +93,9 @@ class Caller:
     read_only: bool = False
     allow_suspended: bool = False
     shared_place: uuid.UUID | None = None
+    signin_session: str | None = None
+    signin_method: str = ""
+    missing_policy: str | None = None
     auth_time: int | None = None
 
     @property
@@ -587,6 +591,10 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
         return Caller("anonymous", None)
     token = settings.api_write_token
     if token and hmac.compare_digest(supplied.encode(), token.encode()):
+        if settings.staff_login and (
+            "origin" in request.headers or "sec-fetch-mode" in request.headers
+        ):
+            raise ForbiddenError("Use staff sign-in.")
         return Caller("operator", FOUNDER_ACCOUNT_ID)
     service = service_of(settings, supplied)
     if service is not None:
@@ -606,12 +614,14 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
             selected = request.headers.getlist("x-organization")
             if len(selected) > 1:
                 raise NotFoundError("organization", "")
-            person, org, role, email = organizations.resolve(
+            person, org, role, email, login, missing = organizations.resolve(
                 db,
                 settings,
                 claims,
                 selected[0] if selected else None,
                 lambda: _admit(request, settings, db),
+                personal=(request.method, request.url.path) in PERSONAL_ROUTES,
+                deleting=request.method == "DELETE" and request.url.path == V1 + "/me",
                 allow_deleted=bool(selected)
                 and (
                     request.url.path == V1 + "/organization/cancel-deletion"
@@ -633,6 +643,9 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
                 activity_log=entitlements.limits(
                     settings, entitlements.plan_for(settings, org)
                 ).activity_log,
+                signin_session=str(claims.get("sid", "")) if settings.auth_self_hosted else None,
+                signin_method=login,
+                missing_policy=missing,
                 auth_time=stamp if type(stamp := claims.get("auth_time")) is int else None,
             )
         customer = customer_auth.account_for(
@@ -694,6 +707,15 @@ def service_of(settings: Settings, supplied: str) -> str | None:
 
 LINK_PREFIX = "tv_view_"
 RANK = {"owner": 4, "admin": 3, "editor": 2, "viewer": 1}
+PERSONAL_ROUTES = {
+    ("GET", V1 + "/me"),
+    ("GET", V1 + "/people/me"),
+    ("GET", V1 + "/organizations"),
+    ("POST", V1 + "/me/age"),
+    ("DELETE", V1 + "/me"),
+    ("POST", V1 + "/organization/leave"),
+}
+
 ORGANIZATION_ROUTES = {
     ("POST", V1 + "/shares/open"): "viewer",
     ("GET", V1 + "/people/me"): "viewer",
@@ -854,7 +876,15 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
             if not share_role or not caller.email or "x-organization" in request.headers:
                 raise NotFoundError("place", place)
             match = db.execute(
-                select(PlaceShare, Account)
+                select(
+                    PlaceShare,
+                    Account,
+                    func.signin_requirement(
+                        Account.id, "viewer", caller.signin_method, caller.email
+                    ).label("signin_allowed_after")
+                    if caller.signin_session is not None
+                    else literal(None),
+                )
                 .join(Account, Account.id == PlaceShare.account_id)
                 .join(Scene, Scene.id == PlaceShare.scene_id)
                 .where(
@@ -866,7 +896,7 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
             ).first()
             if not match:
                 raise NotFoundError("place", place)
-            grant, org = match
+            grant, org, required_step = match
             if (
                 grant.person_id not in (None, caller.person_id)
                 or RANK[grant.role] < RANK[share_role]
@@ -878,6 +908,8 @@ def _authorize(request: Request, caller: Caller, operation: tuple[str, str], laz
                 else org.suspended_at and operation[0] != "GET"
             ):
                 raise NotFoundError("place", place)
+            if required_step:
+                raise ForbiddenError("Use your organization's sign-in method.", code=required_step)
             if grant.person_id is None:
                 claimed = db.scalar(
                     update(PlaceShare)
@@ -975,6 +1007,19 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
     if path.startswith("/v1/"):  # the unpublished alias of the same handlers (main.py)
         path = "/api" + path
     operation = (method, path)
+    if settings.staff_login and path.startswith(V1 + "/staff/"):
+        # Only the hosted issuer can supply a signed sid. resolve() binds
+        # that subject and session to the live method and person.
+        if (
+            method != "POST"
+            or not caller.person_id
+            or not caller.age_confirmed
+            or not caller.email
+            or caller.signin_method.partition(":")[0] not in {"totp", "backup"}
+        ):
+            raise ForbiddenError("Two-step staff sign-in required.")
+        staff.authorize(lazy(), caller.person_id, path.removeprefix(V1 + "/staff/"))
+        return
     if settings.organizations:
         # Use the matched route template. A literal child must never inherit the
         # permissions of a path parameter that would match the same text.
@@ -1064,7 +1109,12 @@ def _judge(request: Request, settings: Settings, lazy: LazyDb) -> None:
         if settings.organizations and caller.founder:
             audit.context(lazy(), request)
         _check_owners(
-            lazy(), caller, params, method, path, allow_support=not (owner_only or placement)
+            lazy(),
+            caller,
+            params,
+            method,
+            path,
+            allow_support=not (settings.staff_login or owner_only or placement),
         )
     # The founder's own sign-in builds without a cap, like the founder's keys.
     exempt = caller.owner_id == FOUNDER_ACCOUNT_ID and (
@@ -1169,7 +1219,9 @@ def visible_owners(request: Request, db: Session) -> tuple[list[uuid.UUID], list
         return [], list(_all_live_places(db))
     if caller.owner_id is None:
         return [], []
-    if not caller.founder or caller.kind == "agent":  # an anonymous reader is never the founder
+    if (
+        request.app.state.settings.staff_login or not caller.founder or caller.kind == "agent"
+    ):  # an anonymous reader is never the founder
         return [caller.owner_id], []
     now = utcnow()
     granted = list(

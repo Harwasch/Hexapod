@@ -14,6 +14,7 @@ from tests.test_place_migration import load
 def test_upgrade_keeps_owners_and_backfills_people(engine: Engine) -> None:
     migration = load("alembic/versions/0077_organizations.py")
     with engine.connect() as db, Operations.context(MigrationContext.configure(db)):
+        load("alembic/versions/0081_staff.py").downgrade()
         migration.downgrade()
         db.execute(
             text("""UPDATE accounts SET principal_id=repeat('a',64), email='owner@example.com',
@@ -73,9 +74,13 @@ def test_single_organization_head() -> None:
     from alembic.script import ScriptDirectory
 
     graph = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert graph.get_heads() == ["0080_billing"]
+    assert graph.get_heads() == ["0081_staff"]
+    staff = graph.get_revision("0081_staff")
+    assert staff and staff.down_revision == "0080_billing"
     billing = graph.get_revision("0080_billing")
-    assert billing and billing.down_revision == "0077_organizations"
+    assert billing and billing.down_revision == "0078_signin"
+    signin = graph.get_revision("0078_signin")
+    assert signin and signin.down_revision == "0077_organizations"
     head = graph.get_revision("0077_organizations")
     assert head and head.down_revision == "0091_photo_poses"
 
@@ -105,10 +110,15 @@ def test_upgrade_from_video_release(alembic_config: Config, engine: Engine) -> N
                         repeat('a', 64), 'sample/video.mp4', 17, now())"""),
                 {"id": request_id},
             )
+        command.upgrade(alembic_config, "0077_organizations")
+        with engine.begin() as db:
+            assert (
+                db.scalar(text("SELECT version_num FROM alembic_version")) == "0077_organizations"
+            )
     finally:
         command.upgrade(alembic_config, "head")
     with engine.begin() as db:
-        assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0080_billing"
+        assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0081_staff"
         assert (
             db.scalar(
                 text("""SELECT m.role FROM memberships m JOIN people p ON p.id=m.person_id

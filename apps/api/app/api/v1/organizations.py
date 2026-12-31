@@ -11,12 +11,13 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import AwareDatetime
-from sqlalchemy import Select, delete, or_, select
+from sqlalchemy import Select, delete, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep
 from app.api.gate import LINK_PREFIX, RANK, lock_member
-from app.api.v1.account import SignedIn, own_place, require_fresh_sign_in
+from app.api.v1 import account
+from app.api.v1.account import SignedIn, own_place
 from app.models.account import (
     FOUNDER_ACCOUNT_ID,
     Account,
@@ -30,6 +31,7 @@ from app.models.account import (
 )
 from app.models.base import utcnow
 from app.models.scene import Scene
+from app.models.signin import SigninPolicy
 from app.schemas import organizations as schema
 from app.services import (
     account_deletion,
@@ -38,6 +40,7 @@ from app.services import (
     invite_mail,
     place_keys,
     place_retention,
+    signin,
     usage,
 )
 from app.services import organizations as teams
@@ -62,6 +65,10 @@ def describe(org: Account, role: str, settings: SettingsDep) -> schema.Organizat
             plan=plan_for(settings, org),
         )
     )
+
+
+def require_fresh_sign_in(caller: SignedIn, db: DbSession, request: Request) -> None:
+    account.require_fresh_sign_in(caller, db, request)
 
 
 @router.get("/people/me")
@@ -112,7 +119,7 @@ def create_team(
     settings: SettingsDep,
     request: Request,
 ) -> schema.OrganizationRead:
-    require_fresh_sign_in(caller)
+    require_fresh_sign_in(caller, db, request)
     person = db.get_one(Person, caller.person_id, with_for_update=True)
     if person.deleted_at:
         raise ForbiddenError("Account unavailable.")
@@ -138,6 +145,8 @@ def transfer(
     recipient = db.get(Membership, (org.id, value.person_id))
     if not recipient or db.get_one(Person, value.person_id, with_for_update=True).deleted_at:
         raise NotFoundError("member", value.person_id)
+    if caller.signin_session is not None:
+        signin.check_recovery(db, org.id, value.person_id)
     if recipient.role != "owner":
         usage.admit_owner(db, settings, value.person_id)
         recipient.role = "owner"
@@ -269,6 +278,8 @@ def change(
     if not row:
         raise NotFoundError("member", person_id)
     check_role(caller, row.role)
+    if role == "owner" or row.role == "owner":
+        signin.fresh(db, caller.signin_session, "transfer", legacy_time=caller.auth_time)
     person = db.get_one(Person, person_id, with_for_update=True)
     if person.deleted_at:
         raise NotFoundError("member", person_id)
@@ -297,6 +308,8 @@ def change(
         )
     ):
         raise ConflictError("Keep at least one Owner.")
+    if caller.signin_session is not None and role == "owner":
+        signin.check_recovery(db, org.id, person.id)
     if role == "owner" and row.role != "owner":
         usage.admit_owner(db, settings, person_id)
     if not role or RANK[role] < RANK[row.role]:
@@ -381,6 +394,8 @@ def invite(
 ) -> schema.OrganizationInviteRead:
     org = lock_member(db, caller)
     check_role(caller, value.role)
+    if value.role == "owner":
+        signin.fresh(db, caller.signin_session, "transfer", legacy_time=caller.auth_time)
     row = db.scalar(
         select(OrganizationInvite).where(
             OrganizationInvite.account_id == org.id, OrganizationInvite.email == value.email
@@ -408,7 +423,10 @@ def pending(db: Session, caller: SignedIn, invite_id: UUID) -> OrganizationInvit
 def resend(
     caller: SignedIn, invite_id: UUID, db: DbSession, request: Request
 ) -> schema.OrganizationInviteRead:
-    return send(request, db, pending(db, caller, invite_id))
+    row = pending(db, caller, invite_id)
+    if row.role == "owner":
+        signin.fresh(db, caller.signin_session, "transfer", legacy_time=caller.auth_time)
+    return send(request, db, row)
 
 
 @router.delete("/invites/{invite_id}", status_code=204)
@@ -450,6 +468,15 @@ def accept_invite(
     if inviter not in ("admin", "owner") or (row.role == "owner" and inviter != "owner"):
         raise NotFoundError("invitation", "")
     person = db.get_one(Person, caller.person_id, with_for_update=True)
+    if caller.signin_session is not None:
+        if row.role == "owner":
+            signin.fresh(db, caller.signin_session, "transfer", legacy_time=caller.auth_time)
+            signin.check_recovery(db, org.id, person.id)
+        if db.scalar(
+            text("SELECT 1 FROM signin_removed WHERE account_id=:org AND person_id=:person"),
+            {"org": org.id, "person": person.id},
+        ):
+            raise NotFoundError("invitation", "")
     if person.deleted_at or person.email != caller.email:
         raise NotFoundError("invitation", "")
     if db.get(Membership, (org.id, person.id)):
@@ -680,4 +707,19 @@ def activity_csv(
 
 @router.get("/entitlements")
 def entitlements(caller: SignedIn, db: DbSession, settings: SettingsDep) -> schema.Entitlements:
-    return limits(settings, plan_for(settings, db.get_one(Account, caller.owner_id)))
+    if not (settings.auth_self_hosted and settings.sso):
+        return limits(settings, plan_for(settings, db.get_one(Account, caller.owner_id)))
+    configured = (
+        select(SigninPolicy.account_id)
+        .where(
+            SigninPolicy.account_id == Account.id,
+            SigninPolicy.provider.is_not(None),
+            SigninPolicy.verified_domain.is_not(None),
+            SigninPolicy.entitled_plan == Account.plan,
+        )
+        .exists()
+    )
+    org, enabled = db.execute(
+        select(Account, configured).where(Account.id == caller.owner_id)
+    ).one()
+    return limits(settings, plan_for(settings, org), company_configured=enabled)

@@ -227,6 +227,7 @@ export default defineConfig({
     ...(site ? [siteFiles(site)] : []),
   ],
   define: {
+    ...(process.env.STAFF_LOGIN === "true" ? { "import.meta.env.VITE_STAFF_LOGIN": '"true"' } : {}),
     CESIUM_BASE_URL: JSON.stringify(CESIUM_BASE_URL),
     ...(embedded ? { "import.meta.url": "document.baseURI" } : {}),
   },

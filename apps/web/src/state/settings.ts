@@ -1,3 +1,4 @@
+import { staffLogin } from "./browserAccess";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
@@ -154,6 +155,12 @@ const defaults = {
   navigation: "map" as SettingsState["navigation"],
 };
 
+function forBrowser(state: SettingsState): SettingsState {
+  return staffLogin && !state.writeToken?.startsWith("hex_browser_")
+    ? { ...state, writeToken: "" }
+    : state;
+}
+
 export const useSettings = create<SettingsState>()(
   persist(
     (set) => ({
@@ -161,6 +168,7 @@ export const useSettings = create<SettingsState>()(
       set: (patch) => {
         // A renderer chosen in the app replaces whatever the page address chose.
         if (patch.splatRenderer !== undefined) useRendererOverride.setState({ renderer: null });
+        if (staffLogin && patch.writeToken && !patch.writeToken.startsWith("hex_browser_")) return;
         set(patch);
       },
       reset: () => {
@@ -171,6 +179,8 @@ export const useSettings = create<SettingsState>()(
     {
       name: "twin.settings.v1",
       version: 3,
+      partialize: forBrowser,
+      merge: (saved, current) => forBrowser({ ...current, ...(saved as Partial<SettingsState>) }),
       // v2 switched the default world to Google Photorealistic, v3 the default splat renderer
       // to PlayCanvas; stored settings still carried the old defaults, so they are moved along
       // once.

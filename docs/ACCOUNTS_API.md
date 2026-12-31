@@ -34,8 +34,9 @@ insufficient role, 404 for unavailable resources, 409 for conflicts and 429 for 
 - A team Owner can `POST /organization/transfer` with `{personId}` to promote
   another member and become Admin atomically. A team Owner can also
   `DELETE /organization`. Both require a sign-in within five minutes.
-  The dependency `require_fresh_sign_in` in `app/api/v1/account.py` checks
-  the verified integer `auth_time` in Unix seconds. Missing or stale proof gives 403.
+  The dependency `require_fresh_sign_in` uses the original session login time
+  with hosted auth. With Neon alone it uses the verified integer `auth_time`
+  in Unix seconds. Missing or stale proof gives 403.
 - Deletion returns 202 with `{purgeAfter}`. Use `GET /organizations` from an active
   membership to find pending teams as Owner. Send the pending team's header to
   `POST /organization/cancel-deletion` within seven days. This restores the places

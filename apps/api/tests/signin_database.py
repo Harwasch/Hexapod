@@ -1,0 +1,503 @@
+"""Checks for the disposable local sign-in database, always rolled back."""
+
+import os
+import sys
+from typing import Any
+from urllib.parse import urlsplit
+
+import psycopg
+
+from tests.check_account_rules import mutate
+
+
+def database_authority(rows: list[dict[str, Any]]) -> None:
+    url = os.environ["AUTH_TEST_DATABASE_URL"]
+    target = urlsplit(url)
+    if (
+        target.hostname != "127.0.0.1"
+        or not target.path.startswith("/signin_test_")
+        or target.query
+        or target.fragment
+    ):
+        raise ValueError("Use an isolated loopback sign-in test database")
+    with psycopg.connect(url, autocommit=True) as db:
+        exercises(db, rows)
+
+
+def exercises(db: psycopg.Connection[Any], rows: list[dict[str, Any]]) -> None:
+    def q(statement: str) -> Any:
+        return db.execute(statement)
+
+    def val(statement: str) -> Any:
+        return q(statement).fetchone()[0]
+
+    def locks() -> None:
+        # Each path must acquire its own transaction lock even when there is no prior session.
+        for path, expr in [
+            ("select auth.remove_key('absent','absent')", "hashtext('auth.recovery')::bigint"),
+            (
+                "select auth.security_info('absent',gen_random_uuid(),'requireTwoStep',true)",
+                "hashtext('auth.recovery')::bigint",
+            ),
+        ]:
+            with db.transaction(force_rollback=True):
+                q(path)
+                assert val(f"""SELECT EXISTS(SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory'
+        AND objid::bigint=(({expr}) & 4294967295))""")
+
+    def suite() -> None:
+        locks()
+
+        def check(expr: str, expected: object = True) -> None:
+            assert val("select " + expr) == expected, expr
+
+        def fails(stmt: str, error: type[Exception] = psycopg.errors.RaiseException) -> None:
+            try:
+                with db.transaction(force_rollback=True):
+                    q(stmt)
+            except error:
+                return
+            raise AssertionError(stmt)
+
+        org, who, alt, friend, scene = [str(val("select gen_random_uuid()")) for i in range(5)]
+        q(f"""
+     INSERT INTO public.accounts(id,created_at,kind) VALUES('{org}',now(),'team'),('{alt}',now(),'team');
+     INSERT INTO public.people(id,principal_id,email,created_at,age_confirmed_at) VALUES
+     ('{who}','first','first@example.com',now(),now()),('{friend}','second','second@example.com',now(),now());
+     INSERT INTO public.signin_links VALUES('first','{who}','a',true,false),('second','{friend}','b',
+            true,false),('legacy','{who}','alias',false,false);
+     INSERT INTO public.memberships VALUES('{org}','{who}','owner',now());
+     INSERT INTO public.signin_policy(account_id,verified_domain,provider,directory,entitled_plan)
+     VALUES('{org}','example.com','office','company','default');
+     INSERT INTO auth."user"(id,name,email,"emailVerified") VALUES('a','first','first@example.com',
+            true),('b','second','second@example.com',true);
+     INSERT INTO auth."session"(id,"userId",token,"loginAt",method,"expiresAt","updatedAt")
+     VALUES('one','a','fixture',now(),'primary',now()+interval '1 hour',now());
+     """)
+
+        check("(signin_directory_scope('company','alias')->>'member')::boolean", False)
+
+        def context(
+            suffix: str = "", sid: str = "one", account: str = org, func: str = "signin_context"
+        ) -> Any:
+            return val(f"select {func}('{sid}','{account}'{suffix})")
+
+        def security(suffix: str = "") -> Any:
+            return context(suffix, func="auth.security_info")
+
+        # Check individual decisions in the authorization routines, including
+        # callers that don't use the HTTP adapter.
+        assert security()["policy"].get("unlinkedMembers") == 1
+        with db.transaction(force_rollback=True):
+            q("""INSERT INTO auth.account(id,"userId","providerId","accountId","updatedAt")
+          VALUES ('proof','a','office','sample',now())""")
+            assert security()["policy"].get("unlinkedMembers") == 0
+            q(f"INSERT INTO memberships VALUES('{org}','{friend}','viewer',now())")
+            assert security()["policy"].get("unlinkedMembers") == 1
+            q("UPDATE signin_links SET revoked=true WHERE subject='a'")
+            check("(auth.directory_scope('company','a')->>'member')::boolean", False)
+        check("(auth.directory_scope('company','a')->>'member')::boolean")
+        check("(auth.directory_scope('company','b')->>'member')::boolean", False)
+        check("auth.directory_scope('unknown','a') IS NULL")
+        with db.transaction(force_rollback=True):
+            q("UPDATE people SET deleted_at=now()")
+            check("(auth.directory_scope('company','a')->>'member')::boolean", False)
+        with db.transaction(force_rollback=True):
+            q("UPDATE signin_policy SET require_company=true")
+            q("UPDATE accounts SET plan='other'")
+            assert context().get("provider") is None
+        with db.transaction(force_rollback=True):
+            q("UPDATE accounts SET plan='other'")
+            assert "provider" not in context()
+        with db.transaction(force_rollback=True):
+            q(f"UPDATE accounts SET principal_id='first' WHERE id='{org}'")
+            q(f"UPDATE people SET legacy_account_id='{org}' WHERE id='{who}'")
+            q("SELECT signin_remove('company','a')")
+            check(
+                f"owner_required AND kind='team' AND principal_id IS NULL FROM accounts WHERE id='{org}'"
+            )
+            check(
+                f"""exists(SELECT FROM people p JOIN accounts a ON a.id=p.legacy_account_id JOIN
+            memberships m ON a.id=m.account_id AND p.id=m.person_id WHERE p.id='{who}' AND
+            a.kind='personal' AND m.role='owner' AND a.principal_id=p.principal_id)"""
+            )
+        with db.transaction(force_rollback=True):
+            q(
+                """INSERT INTO auth.verification VALUES('v','sign-in-otp-first@example.com','fixture',
+            now(),now(),now())"""
+            )
+            q("""UPDATE auth."user" SET email='changed@example.com' WHERE id='a'""")
+            check("exists(select from auth.verification where id='v')", False)
+        # Simulate existing people by writing their last update in a separate subtransaction.
+        source = """INSERT INTO auth."scimUser" VALUES('test','company','company','b','scope',
+            'second@example.com','index','second@example.com','w','e','display','format',NULL,NULL,
+            '[]',NULL,NULL,NULL,true,'id',now(),now())"""
+        for member, verified in [(False, True), (True, False)]:
+            with db.transaction(force_rollback=True):
+                if member:
+                    q(f"INSERT INTO memberships VALUES('{org}','{friend}','viewer',now())")
+                q(f"""UPDATE auth."user" SET "emailVerified"={verified} WHERE id='b'""")
+                fails(source)
+        with db.transaction(force_rollback=True):
+            q("""UPDATE accounts SET suspended_at=now()""")
+            fails(source)
+        with db.transaction(force_rollback=True):
+            q(f"INSERT INTO memberships VALUES('{org}','{friend}','viewer',now())")
+            q("""UPDATE auth."user" SET email='second@sub.example.com' WHERE id='b'""")
+            fails(source.replace("second@example.com", "second@sub.example.com"))
+        with db.transaction(force_rollback=True):
+            q(
+                """INSERT INTO auth.verification VALUES('v','example','first@example.com',now(),now(),now())"""
+            )
+            q("""UPDATE auth."user" SET email='new@example.com' WHERE id='a'""")
+            check("exists(select from auth.verification where id='v')", False)
+
+        q(
+            """INSERT INTO auth."user"(id,name,email,"emailVerified") VALUES('pending','Sample',
+        'pending@example.com',false)"""
+        )
+        with db.transaction(force_rollback=True):
+            q(
+                """INSERT INTO auth."scimUser" VALUES('d','company','company','pending','scoped',
+            'pending@example.com','index','pending@example.com','w','e','display','format',NULL,NULL,
+            '[]',NULL,NULL,NULL,true,'id',now(),now())"""
+            )
+            q("""INSERT INTO auth."scimSubject" VALUES ('profile','pending','d',1,now(),now())""")
+            check(""""profileSourceId" IS NULL FROM auth."scimSubject" WHERE id='profile' """)
+            check("auth.first_company('pending@example.com','office')='pending'")
+            for address, provider in [
+                ("first@example.com", "office"),
+                ("pending@example.com", "other"),
+            ]:
+                check(f"auth.first_company('{address}','{provider}') IS NULL")
+            with db.transaction(force_rollback=True):
+                q("""UPDATE auth."user" SET email='after@example.com' WHERE id='pending'""")
+                check("auth.first_company('after@example.com','office') IS NULL")
+            # Recreate a stale marker to check eligibility independently of trigger cleanup.
+            for update in [
+                """UPDATE auth."scimUser" SET active=false WHERE id='d'""",
+                """INSERT INTO auth."session"(id,"userId",token,"loginAt",method,"expiresAt",
+                    "updatedAt") VALUES('temp','pending','temporary',now(),'primary',now()+interval '1 hour',now())""",
+            ]:
+                with db.transaction(force_rollback=True):
+                    q(update)
+                    q(
+                        "INSERT INTO auth.pending_company VALUES('pending','d') ON CONFLICT DO NOTHING"
+                    )
+                    check("auth.first_company('pending@example.com','office') IS NULL")
+            for update in [
+                """UPDATE auth."user" SET "emailVerified"=true WHERE id='pending' """,
+                """UPDATE auth."user" SET "twoFactorEnabled"=true WHERE id='pending' """,
+                """UPDATE accounts SET suspended_at=now()""",
+                """INSERT INTO auth.account(id,"userId","providerId","accountId","updatedAt") VALUES
+            ('local','pending','credential','pending',now())""",
+                """INSERT INTO auth.passkey(id,"userId","publicKey","credentialID",counter,
+            "deviceType","backedUp") VALUES ('local','pending','test','sample',0,'test',false)""",
+                """UPDATE auth."scimUser" SET active=false WHERE id='d'""",
+            ]:
+                with db.transaction(force_rollback=True):
+                    q(update)
+                    check("auth.first_company('pending@example.com','office') IS NULL")
+            for update in [
+                """"userName"='other@example.com' """,
+                """"primaryEmail"='other@example.com' """,
+                """"serializedEmails"='[{"value":"other@sub.example.com"}]' """,
+            ]:
+                fails('UPDATE auth."scimUser" SET ' + update)
+            with db.transaction(force_rollback=True):
+                q(
+                    """INSERT INTO auth."session"(id,"userId",token,"loginAt",method,"expiresAt",
+            "updatedAt") VALUES('temp','pending','temporary',now(),'primary',now()+interval '1 hour',now())"""
+                )
+                q("""DELETE FROM auth."session" WHERE id='temp'""")
+                check("auth.first_company('pending@example.com','office') IS NULL")
+            q(
+                """INSERT INTO auth.account(id,"userId","providerId","accountId","updatedAt") VALUES
+            ('sso','pending','office','pending',now())"""
+            )
+            check(""""emailVerified" FROM auth."user" WHERE id='pending' """)
+            check("exists(select from auth.pending_company where uid='pending')", False)
+
+        check("auth.fresh('password','one')")
+        check(
+            """exists(select from pg_locks where pid=pg_backend_pid() and locktype='advisory' and
+            objid::bigint=(hashtextextended('a',1) & 4294967295))"""
+        )
+        fails(
+            f"insert into public.signin_links values('other','{who}','c',true,false)",
+            psycopg.errors.UniqueViolation,
+        )
+        fails(
+            "insert into public.signin_links values('other',gen_random_uuid(),'a',true,false)",
+            psycopg.errors.UniqueViolation,
+        )
+        with db.transaction(force_rollback=True):
+            q(f"select auth.end_sessions('{friend}')")
+            check(
+                """exists(select from pg_locks where pid=pg_backend_pid() and locktype='advisory' and
+            objid::bigint=(hashtextextended('b',1) & 4294967295))"""
+            )
+
+        check("auth.fresh('unknown','one')", False)
+        check("auth.fresh('delete','missing')", False)
+        check("signin_fresh('delete',null,extract(epoch from now())::bigint-1)")
+        check("signin_fresh('delete','missing',extract(epoch from now())::bigint-1)", False)
+        check("signin_fresh('delete',null,extract(epoch from now())::bigint+10)", False)
+        check("signin_fresh('delete',null,extract(epoch from now())::bigint-310)", False)
+        for upd in [
+            "method='changed'",
+            "\"loginAt\"=now()+interval '1 minute'",
+            "\"userId\"='b'",
+            "id='other'",
+        ]:
+            fails('UPDATE auth."session" SET ' + upd)
+
+        def stale(edit: str) -> None:
+            with db.transaction(force_rollback=True):
+                q(edit)
+                assert not context(), edit
+
+        assert not context(sid="other")
+        assert not context(account=alt)
+        assert context()["owner"] and context()["person"] == who
+        assert not security()["policy"]["recoveryReady"]
+        assert security(",'requireTwoStep',true").get("conflict")
+        assert context(",'other',true").get("denied")
+        stale("UPDATE signin_links SET revoked=true")
+        stale("UPDATE signin_links SET hosted=false")
+        stale("UPDATE people SET deleted_at=now()")
+        stale("UPDATE accounts SET deleted_at=now()")
+        stale("UPDATE people SET age_confirmed_at=null")
+        stale("DELETE FROM memberships")
+        with db.transaction(force_rollback=True):
+            q('UPDATE auth."session" SET "expiresAt"=now()-interval \'1 minute\'')
+            check("auth.fresh('delete','one')", False)
+            assert not context()
+        with db.transaction(force_rollback=True):
+            q("UPDATE public.signin_sessions SET login_at=now()-interval '5 minutes'")
+            assert context(",'requireTwoStep',true").get("denied")
+            check("auth.fresh('disable','one')", False)
+        with db.transaction(force_rollback=True):
+            q("UPDATE memberships SET role='viewer'")
+            q(f"INSERT INTO public.memberships VALUES('{org}','{friend}','owner',now())")
+            assert "policy" not in context()
+            assert context(",'requireTwoStep',true").get("denied")
+            assert security(",'requireTwoStep',true").get("denied")
+        check("auth.directory_enabled('company')")
+        check("auth.directory_enabled('missing')", False)
+        check("auth.provider_enabled('office','example.com')")
+        check("auth.provider_enabled('other','example.com')", False)
+        check("auth.provider_enabled('office','other.example.com')", False)
+        for update in ["plan='other'", "deleted_at=now()", "suspended_at=now()"]:
+            with db.transaction(force_rollback=True):
+                q("UPDATE public.accounts SET " + update)
+                check("auth.directory_enabled('company')", False)
+                check("auth.provider_enabled('office','example.com')", False)
+                q("UPDATE memberships SET role='viewer'")
+                with db.transaction(force_rollback=True):
+                    q("select signin_remove('company','a')")
+                    check("exists(select from memberships where role='viewer')", False)
+                q("UPDATE memberships SET role='owner'")
+                if "suspended" in update:
+                    assert context(",'requireTwoStep',true").get("denied")
+                if "plan" in update:
+                    assert (
+                        "company" not in context()["policy"]
+                        and "directory" not in context()["policy"]
+                    )
+                    assert context(",'requireCompany',true").get("denied")
+        with db.transaction(force_rollback=True):
+            q("UPDATE memberships SET role='viewer'")
+            fails("select signin_remove('missing','a')", psycopg.errors.NoDataFound)
+        with db.transaction(force_rollback=True):
+            q("UPDATE signin_policy SET require_company=true")
+            assert context().get("missing") == "company_login_required"
+            assert context(",'requireCompany',false").get("denied")
+
+            def allowed(
+                method: str, role: str = "viewer", address: str = "first@example.com"
+            ) -> Any:
+                return val(f"select signin_allowed('{org}','{role}','{method}','{address}')")
+
+            assert allowed("sso:office")
+            assert not allowed("primary", "owner")
+            assert not allowed("passkey")
+            assert allowed("passkey", "owner")
+            assert not allowed("sso:office", address="first@other.example.com")
+            assert not allowed("sso:other")
+            check(f"signin_allowed('{org}','viewer','sso:office',null)", False)
+            q("UPDATE signin_policy SET require_two=true")
+            assert not allowed("sso:office")
+            assert allowed("totp:sso:office") and allowed("backup:sso:office")
+            q("UPDATE public.accounts SET plan='other'")
+            assert not allowed("totp:sso:office")
+        q("""INSERT INTO auth.passkey(id,"userId","publicKey","credentialID",counter,"deviceType","backedUp")
+     VALUES ('k','a','test','k',0,'test',false),('foreign','b','test','other',0,'test',false)""")
+        check("auth.remove_key('a','k')", False)
+        check("auth.remove_key('a','foreign')", False)
+        assert security(",'requireCompany',true").get("conflict")
+        q("UPDATE auth.passkey SET counter=counter WHERE id='k'")
+        check("tested FROM auth.passkey WHERE id='k'")
+        assert security()["policy"]["recoveryReady"]
+        with db.transaction(force_rollback=True):
+            q(f"insert into memberships values('{org}','{friend}','owner',now())")
+            assert security(",'requireCompany',true").get("conflict")
+            q("update signin_links set revoked=true where subject='b'")
+            q("update auth.passkey set counter=counter where id='foreign'")
+            assert security(",'requireCompany',true").get("conflict")
+        with db.transaction(force_rollback=True):
+            assert security(",'requireCompany',true")["policy"]["requireCompany"]
+            check("require_company from signin_policy")
+        q("""INSERT INTO auth.passkey(id,"userId","publicKey","credentialID",counter,"deviceType","backedUp")
+     VALUES ('k2','a','test','k2',0,'test',false)""")
+        check("auth.remove_key('a','k')", False)
+        check("auth.remove_key('a','foreign')", False)
+        check("auth.remove_key('a','k2')")
+        check("exists(select from signin_recovery where subject='a')")
+        with db.transaction(force_rollback=True):
+            q("delete from auth.passkey where id='k'")
+            check("exists(select from signin_recovery where subject='a')", False)
+        with db.transaction(force_rollback=True):
+            q("set local role app_runtime")
+            check(f"auth.end_sessions('{who}')", 1)
+            q("reset role")
+            check("exists(select from signin_sessions where subject='a')", False)
+            check("revoked from signin_links where subject='alias'")
+            check("revoked from signin_links where subject='a'", False)
+        for days in [None, 6, 8]:
+            with db.transaction(force_rollback=True):
+                if days:
+                    q(f"UPDATE people SET deleted_at=now()-interval '{days} days'")
+                stmt = f"select auth.erase_user('{who}')"
+                if days != 8:
+                    fails(stmt)
+                else:
+                    assert val(stmt) == 1
+                    check("revoked from signin_links where subject='a'")
+                    check("exists(select from signin_sessions where subject='a')", False)
+        q(
+            """INSERT INTO auth."scimUser" VALUES('scim','company','company','a','c',
+            'first@example.com','key','first@example.com','w','e','display','format',NULL,NULL,'[]',
+            NULL,NULL,NULL,true,'order',now(),now())"""
+        )
+        with db.transaction(force_rollback=True):
+            q("""UPDATE auth."scimUser" SET active=false""")
+            check(f"owner_required FROM accounts WHERE id='{org}'")
+            check("exists(SELECT FROM audit_events WHERE action='organization.owner_required')")
+        q("""INSERT INTO auth."session"(id,"userId",token,"loginAt",method,"expiresAt","updatedAt")
+          VALUES ('work','a','work',now(),'sso:office',now()+interval '1 hour',now())""")
+        q(f"""INSERT INTO public.memberships VALUES('{org}','{friend}','owner',now()),('{alt}','{who}','owner',now());
+     INSERT INTO scenes(id,name,created_at,version,phone_owned,keep_improving,owner_id)
+            VALUES('{scene}','Example',now(),0,false,false,'{org}');
+     INSERT INTO public.place_keys(id,owner_id,issued_by,scene_id,key_hash,label,scopes,created_at,expires_at)
+     VALUES(gen_random_uuid(),'{org}','{who}','{scene}','example','test','{{}}',now(),now()+interval '1 day');
+     INSERT INTO public.organization_invites VALUES
+     (gen_random_uuid(),'{org}','first@example.com','viewer','{friend}','1',now()),
+     (gen_random_uuid(),'{org}','other@example.com','viewer','{who}','2',now());
+     INSERT INTO public.place_shares(id,scene_id,account_id,email,person_id,role) VALUES
+     (gen_random_uuid(),'{scene}','{org}','first@example.com',NULL,'viewer'),
+     (gen_random_uuid(),'{scene}','{org}','old@example.com','{who}','viewer')""")
+        q("""UPDATE auth."scimUser" SET active=true""")
+        check("exists(select from signin_sessions where sid='work')")
+        check(f"exists(select from memberships where person_id='{who}' and account_id='{org}')")
+        q("""UPDATE auth."scimUser" SET active=false""")
+        check("revoked from signin_links where subject='alias'", False)
+        check("revoked from signin_links where subject='a'", False)
+        check("exists(select from signin_sessions where sid='one')")
+        check("exists(select from signin_sessions where sid='work')", False)
+        check(f"owner_required FROM accounts WHERE id='{org}'", False)
+        for relation in [
+            "organization_invites",
+            "place_shares",
+            "place_keys where revoked_at is null",
+            f"memberships where account_id='{org}' and person_id='{who}'",
+        ]:
+            check("exists(select from " + relation + ")", False)
+        for relation in [
+            "scenes",
+            f"signin_removed where account_id='{org}' and person_id='{who}'",
+            f"memberships where account_id='{org}' and person_id='{friend}'",
+            f"memberships where account_id='{alt}' and person_id='{who}'",
+        ]:
+            check("exists(select from " + relation + ")")
+        fails(
+            """INSERT INTO auth."session"(id,"userId",token,"loginAt",method,"expiresAt","updatedAt")
+            VALUES('next','a','next',now(),'sso:office',now()+interval '1 hour',now())"""
+        )
+        for role, _grant, stmt in grants:
+            with db.transaction(force_rollback=True):
+                q("set local role " + role)
+                fails(stmt, psycopg.errors.InsufficientPrivilege)
+
+    grants: list[tuple[str, str, str]] = []
+    for role, table in [
+        ("signin_runtime", "public.people"),
+        ("signin_runtime", "public.accounts"),
+        ("signin_runtime", "public.memberships"),
+        ("signin_runtime", "public.signin_links"),
+        ("signin_runtime", "public.signin_sessions"),
+        ("signin_runtime", "auth.imported"),
+        ("app_runtime", 'auth."user"'),
+        ("app_runtime", "auth.account"),
+        ("app_runtime", 'auth."session"'),
+        ("app_runtime", "auth.passkey"),
+        ("app_runtime", "auth.jwks"),
+        ("app_runtime", 'auth."twoFactor"'),
+    ]:
+        grants.append((role, "SELECT ON " + table, "SELECT * FROM " + table))
+    for role in ["app_runtime", "signin_runtime"]:
+        grants.append((role, "CREATE ON SCHEMA auth", "create table auth.forbidden(x int)"))
+    for table in ["auth.passkey", 'auth."user"', "auth.jwks"]:
+        grants.append(
+            ("signin_runtime", "DELETE ON " + table, "delete from " + table + " where false")
+        )
+    grants.extend(
+        [
+            (
+                "signin_runtime",
+                "UPDATE(tested) ON auth.passkey",
+                "update auth.passkey set tested=true where false",
+            ),
+            (
+                "signin_runtime",
+                'UPDATE("userId") ON auth.passkey',
+                "update auth.passkey set \"userId\"='b' where false",
+            ),
+            (
+                "signin_runtime",
+                "EXECUTE ON FUNCTION public.signin_remove(text,text)",
+                "select public.signin_remove('company','a')",
+            ),
+            (
+                "signin_runtime",
+                "EXECUTE ON FUNCTION auth.end_sessions(uuid)",
+                "select auth.end_sessions(null)",
+            ),
+            (
+                "app_runtime",
+                "EXECUTE ON FUNCTION auth.security_info(text,uuid,text,boolean)",
+                "select auth.security_info('one',null)",
+            ),
+        ]
+    )
+
+    with db.transaction(force_rollback=True):
+        suite()
+    for row in rows:
+        if row["path"] == "database":
+            statement = row["new"]
+        else:
+            definition = db.execute(
+                "SELECT pg_get_functiondef(to_regproc(%s))", (row["path"],)
+            ).fetchone()
+            if not definition or not definition[0]:
+                raise ValueError(row["id"])
+            statement = mutate(row, definition[0])
+        with db.transaction(force_rollback=True):
+            q(statement)
+            try:
+                suite()
+            except AssertionError:
+                sys.stdout.write(f"{row['id']} caught database_authority\n")
+            else:
+                raise AssertionError(row["id"])

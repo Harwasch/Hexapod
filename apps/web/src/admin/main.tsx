@@ -12,7 +12,7 @@ import { createRoot } from "react-dom/client";
 import "./admin.css";
 import "@/shared/product.css";
 
-import { AdminApp } from "./AdminApp";
+import "@/state/browserAccess";
 
 import { startErrorReporting } from "@/lib/errorReport";
 
@@ -21,8 +21,22 @@ startErrorReporting();
 const container = document.getElementById("root");
 if (!container) throw new Error("#root element missing");
 
-createRoot(container).render(
-  <StrictMode>
-    <AdminApp />
-  </StrictMode>,
-);
+const root = createRoot(container);
+const staffLogin = import.meta.env.VITE_STAFF_LOGIN === "true";
+if (staffLogin) {
+  void import("./StaffConsole").then(({ StaffConsole }) =>
+    root.render(
+      <StrictMode>
+        <StaffConsole />
+      </StrictMode>,
+    ),
+  );
+} else {
+  void import("./AdminApp").then(({ AdminApp }) =>
+    root.render(
+      <StrictMode>
+        <AdminApp />
+      </StrictMode>,
+    ),
+  );
+}
