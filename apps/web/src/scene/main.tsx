@@ -4,7 +4,8 @@ import { ArrowLeft, ScanLine, WifiOff } from "lucide-react";
 import { ProductHeader } from "@/shared/ProductHeader";
 import { useSettings } from "@/state/settings";
 import { ageNeeded, customerToken, linkOffered, restore, resumeBridge } from "./account";
-import { AccountMenu } from "./AccountMenu";
+// Accounts mount. Import before routing to consume one-time fragments.
+import { AccountEntry as AccountMenu, AccountRoot } from "../account";
 import { accountHeaders, failure, setPlaceKey, type Failure } from "./api";
 import { forgetGuest, guestOf } from "./guest";
 import { loadRoomView, openSnapshot, prefetchLod, warmSplats } from "./prefetch";
@@ -165,12 +166,14 @@ export function App() {
   const [attempt, setAttempt] = useState(0);
   const requestId = /^bridge\/([A-Za-z0-9_-]{43})$/.exec(hash)?.[1] ?? "";
   return (
-    <Route
-      requestId={requestId}
-      key={hash + ":" + String(attempt)}
-      id={requestId ? "" : hash}
-      retry={() => setAttempt(attempt + 1)}
-    />
+    <AccountRoot changed={() => setAttempt((n) => n + 1)}>
+      <Route
+        requestId={requestId}
+        key={hash + ":" + String(attempt)}
+        id={requestId ? "" : hash}
+        retry={() => setAttempt(attempt + 1)}
+      />
+    </AccountRoot>
   );
 }
 
