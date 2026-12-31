@@ -57,7 +57,7 @@ class RenderTests(unittest.TestCase):
         for key in ("processes", "vm", "restart", "deploy", "build", "kill_timeout"):
             self.assertEqual(self.api[key], self.prod[key], key)
         changed = {k for k in self.prod["env"] if self.api["env"].get(k) != self.prod["env"][k]}
-        self.assertEqual(changed, {"APP_ENV", "WORLD_API_MAY_SLEEP", "API_PHONE_KEY_HASH", "BACKUP_TO_STORAGE", "GLOBE_SITE_ORIGIN", "HOME_SITE_ORIGIN"})
+        self.assertEqual(changed, {"APP_ENV", "WORLD_API_MAY_SLEEP", "API_PHONE_KEY_HASH", "BACKUP_TO_STORAGE", "GLOBE_SITE_ORIGIN", "HOME_SITE_ORIGIN", "DESIGN_SITE_ORIGIN"})
 
     def test_a_production_change_that_breaks_a_pattern_fails_the_render(self) -> None:
         source = self.dir / "fly.toml"

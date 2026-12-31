@@ -13,6 +13,7 @@ vi.mock("./session", () => ({
 }));
 vi.mock("./access", () => ({
   takeAccess: () => ({ placeId: crypto.randomUUID(), key: null }),
+  knownPlace: (access: object) => Promise.resolve(access),
   handheld: () => false,
 }));
 

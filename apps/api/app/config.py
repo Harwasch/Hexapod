@@ -94,6 +94,8 @@ class Settings(BaseSettings):
     # The public home page (apps/home). It sends scan requests and their videos from the browser,
     # so that each visitor has a rate limit of their own.
     home_site_origin: str = ""
+    # A preview of the whole web app on its own address. Not the agent tools, as above.
+    design_site_origin: str = ""
     # When false, user-supplied URLs that resolve to loopback/private hosts are rejected.
     allow_private_urls: bool = True
 

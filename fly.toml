@@ -106,6 +106,8 @@ kill_timeout = "30s"
   GLOBE_SITE_ORIGIN = "https://globe.twin-web-f57.pages.dev"
   # The public home page sends scan requests here from the browser (apps/home/src/api.js).
   HOME_SITE_ORIGIN = "https://home.twin-web-f57.pages.dev"
+  # The preview of the new website (deploy.yml, target new-design). Remove with the preview.
+  DESIGN_SITE_ORIGIN = "https://new-design.twin-web-f57.pages.dev"
   # Customer sign-in (Neon Auth). Public; deploy.yml builds the web app with the same URL.
   CUSTOMER_AUTH_BASE_URL = "https://ep-dawn-sunset-b5g9uhqo.neonauth.c-7.us-east-2.aws.neon.tech/neondb/auth"
   # Personal-testing Worlds ledger: one API machine, on its own persistent volume.
