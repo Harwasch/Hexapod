@@ -39,6 +39,15 @@ def exercises(db: psycopg.Connection[Any], rows: list[dict[str, Any]]) -> None:
                 "select auth.security_info('absent',gen_random_uuid(),'requireTwoStep',true)",
                 "hashtext('auth.recovery')::bigint",
             ),
+            (
+                # The two-step check takes the same lock, so look at this one without it.
+                """ALTER TABLE auth."session" DISABLE TRIGGER second_step_check;
+                INSERT INTO auth."user"(id,name,email,"emailVerified")
+                    VALUES('a','first','first@example.com',true);
+                INSERT INTO auth."session"(id,"userId",token,"loginAt",method,"expiresAt","updatedAt")
+                VALUES('locked','a','locked',now(),'primary',now()+interval '1 hour',now())""",
+                "hashtextextended('a',1)",
+            ),
         ]:
             with db.transaction(force_rollback=True):
                 q(path)
@@ -268,6 +277,13 @@ def exercises(db: psycopg.Connection[Any], rows: list[dict[str, Any]]) -> None:
                 =ARRAY['{org}:{who}','{alt}:{friend}']"""
             )
             check(f"exists(SELECT FROM memberships WHERE person_id='{friend}')", False)
+            # Invited again while the directory keeps them off: the team, not the company login.
+            q("""UPDATE auth."scimUser" SET active=false WHERE id='again'""")
+            q(f"INSERT INTO memberships VALUES('{org}','{friend}','viewer',now())")
+            check("signin_company('b','office')")
+            fails(login.format("b", "sso:office"))
+            q("""UPDATE auth."scimUser" SET active=true WHERE id='again'""")
+            q(login.format("b", "sso:office"))
         q("""INSERT INTO auth."user"(id,name,email,"emailVerified")
             VALUES('unused','Sample','unused@example.com',false)""")
         q(entry.format("first", "company", "unused", "unused"))
@@ -307,13 +323,13 @@ def exercises(db: psycopg.Connection[Any], rows: list[dict[str, Any]]) -> None:
             q("""INSERT INTO auth.account(id,"userId","providerId","accountId","updatedAt")
                 VALUES('a','a','credential','a',now())""")
 
-            def ended() -> Any:
+            def closed() -> Any:
                 return val("""SELECT coalesce(string_agg(subject,' ' ORDER BY subject),'') FROM
                     public.signin_links WHERE revoked""") + val(
                     "SELECT '/'||string_agg(digest,' ' ORDER BY digest) FROM auth.known_browser"
                 )
 
-            assert ended() == "/kept live other"
+            assert closed() == "/kept live other"
             for change, closes in [
                 ("""UPDATE auth.account SET password='x' WHERE id='a'""", True),
                 (
@@ -334,7 +350,9 @@ def exercises(db: psycopg.Connection[Any], rows: list[dict[str, Any]]) -> None:
                     if "'other','n'" in change:
                         q("ALTER TABLE auth.account DISABLE TRIGGER company_member")
                     q(change)
-                    assert ended() == ("alias/live other" if closes else "/kept live other"), change
+                    assert closed() == ("alias/live other" if closes else "/kept live other"), (
+                        change
+                    )
         # A known browser is revoked with its login, and stays known after one ran out.
         with db.transaction(force_rollback=True):
             q("""INSERT INTO auth.known_browser VALUES('live','a','one',now()+interval '1 day'),
@@ -379,6 +397,17 @@ def exercises(db: psycopg.Connection[Any], rows: list[dict[str, Any]]) -> None:
             with db.transaction(force_rollback=True):
                 q("""UPDATE auth."user" SET email='after@example.com' WHERE id='pending'""")
                 check("auth.first_company('after@example.com','office') IS NULL")
+            # Someone who came by company login and never opened the app loses only that.
+            with db.transaction(force_rollback=True):
+                q("""UPDATE auth."user" SET "twoFactorEnabled"=true WHERE id='pending'""")
+                q("""INSERT INTO auth."twoFactor"(id,secret,"backupCodes","userId",verified)
+                    VALUES('p','test','test','pending',true)""")
+                for method in ["primary", "sso:office", "totp:sso:office"]:
+                    q(login.format("pending", method))
+                q("""UPDATE auth."scimUser" SET active=false WHERE id='d'""")
+                check(
+                    """array_agg(method)=ARRAY['primary'] FROM auth."session" WHERE "userId"='pending'"""
+                )
             # Recreate a stale marker to check eligibility independently of trigger cleanup.
             for update in [
                 """UPDATE auth."scimUser" SET active=false WHERE id='d'""",

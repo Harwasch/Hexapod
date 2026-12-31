@@ -139,11 +139,11 @@
 {"id": "D58", "path": "auth.mirror_session", "rule": "mirror_session", "old": "WHERE sid=NEW.id", "new": "WHERE false", "nth": 1, "test": "database_authority"}
 {"id": "D59", "path": "auth.check_directory", "rule": "check_directory", "old": "AND NOT d.active", "new": "AND false", "nth": 1, "test": "database_authority"}
 {"id": "D60", "path": "auth.end_sessions", "rule": "end_sessions", "old": "DELETE FROM auth.\"session\" WHERE", "new": "DELETE FROM auth.\"session\" WHERE false AND", "nth": 1, "test": "database_authority"}
-{"id": "D61", "path": "auth.directory_change", "rule": "directory_change", "old": "DELETE FROM auth.\"session\" WHERE", "new": "DELETE FROM auth.\"session\" WHERE false AND", "nth": 1, "test": "database_authority"}
+{"id": "D61", "path": "auth.directory_change", "rule": "a deactivated entry ends company access before the app was opened", "old": "PERFORM auth.end_company(OLD.\"userId\",pid);", "new": "", "nth": 1, "test": "database_authority"}
 {"id": "D62", "path": "auth.directory_change", "rule": "directory_change", "old": "PERFORM public.signin_remove(OLD.\"connectionId\",OLD.\"userId\");", "new": "", "nth": 1, "test": "database_authority"}
 {"id": "D63", "path": "auth.directory_change", "rule": "directory_change", "old": " OR NEW.active", "new": "", "nth": 1, "test": "database_authority"}
 {"id": "D64", "path": "public.signin_remove", "rule": "signin_remove", "old": "IF EXISTS(SELECT FROM public.memberships", "new": "IF false AND EXISTS(SELECT FROM public.memberships", "nth": 1, "test": "database_authority"}
-{"id": "D65", "path": "public.signin_remove", "rule": "signin_remove", "old": "INSERT INTO public.signin_removed VALUES(org,person) ON CONFLICT DO NOTHING;", "new": "", "nth": 1, "test": "database_authority"}
+{"id": "D65", "path": "public.signin_remove", "rule": "signin_remove", "old": "INSERT INTO public.signin_removed VALUES(org,person)\n", "new": "INSERT INTO public.signin_removed SELECT org,person WHERE false\n", "nth": 1, "test": "database_authority"}
 {"id": "D66", "path": "public.signin_remove", "rule": "signin_remove", "old": "DELETE FROM public.memberships WHERE account_id=org AND person_id=person", "new": "DELETE FROM public.memberships WHERE false", "nth": 1, "test": "database_authority"}
 {"id": "D67", "path": "public.signin_remove", "rule": "signin_remove", "old": "DELETE FROM public.memberships WHERE account_id=org AND person_id=person", "new": "DELETE FROM public.memberships WHERE account_id=org", "nth": 1, "test": "database_authority"}
 {"id": "D68", "path": "public.signin_remove", "rule": "signin_remove", "old": "DELETE FROM public.memberships WHERE account_id=org AND person_id=person", "new": "DELETE FROM public.memberships WHERE person_id=person", "nth": 1, "test": "database_authority"}
@@ -155,7 +155,7 @@
 {"id": "D74", "path": "auth.remove_key", "rule": "remove_key", "old": "PERFORM pg_advisory_xact_lock(hashtext('auth.recovery'))", "new": "PERFORM 1", "nth": 1, "test": "database_authority"}
 {"id": "D75", "path": "auth.security_info", "rule": "security_info", "old": "PERFORM pg_advisory_xact_lock(hashtext('auth.recovery'))", "new": "PERFORM 1", "nth": 1, "test": "database_authority"}
 {"id": "D76", "path": "auth.check_directory", "rule": "check_directory", "old": "PERFORM pg_advisory_xact_lock(hashtextextended(NEW.\"userId\",1))", "new": "PERFORM 1", "nth": 1, "test": "database_authority"}
-{"id": "D77", "path": "auth.end_sessions", "rule": "end_sessions", "old": "PERFORM pg_advisory_xact_lock(hashtextextended(uid,1))", "new": "PERFORM 1", "nth": 1, "test": "database_authority"}
+{"id": "D77", "path": "auth.end_sessions", "rule": "end_sessions", "old": "PERFORM pg_advisory_xact_lock(hashtextextended(who,1))", "new": "PERFORM 1", "nth": 1, "test": "database_authority"}
 {"id": "D78", "path": "public.signin_directory_scope", "rule": "signin_directory_scope", "old": "l.hosted AND ", "new": "", "nth": 1, "test": "database_authority"}
 {"id": "D79", "path": "public.signin_directory_scope", "rule": "signin_directory_scope", "old": "AND NOT l.revoked", "new": "", "nth": 1, "test": "database_authority"}
 {"id": "D80", "path": "public.signin_directory_scope", "rule": "signin_directory_scope", "old": "AND p.deleted_at IS NULL", "new": "", "nth": 1, "test": "database_authority"}
@@ -165,7 +165,7 @@
 {"id": "D84", "path": "public.signin_remove", "rule": "signin_remove", "old": "kind='team'", "new": "kind='personal'", "nth": 1, "test": "database_authority"}
 {"id": "D85", "path": "public.signin_remove", "rule": "signin_remove", "old": "IF FOUND AND", "new": "IF false AND", "nth": 1, "test": "database_authority"}
 {"id": "D86", "path": "public.signin_remove", "rule": "signin_remove", "old": "AND NOT EXISTS(SELECT FROM public.memberships", "new": "AND false AND NOT EXISTS(SELECT FROM public.memberships", "nth": 1, "test": "database_authority"}
-{"id": "D87", "path": "auth.directory_change", "rule": "directory_change", "old": "AND split_part(method,'sso:',2)=pid", "new": "", "nth": 1, "test": "database_authority"}
+{"id": "D87", "path": "auth.end_company", "rule": "departure ends company sessions with a second step too", "old": "split_part(method,'sso:',2)=pid", "new": "method='sso:'||pid", "nth": 1, "test": "database_authority"}
 {"id": "D88", "path": "auth.forget_address", "rule": "forget_address", "old": "strpos(lower(identifier),lower(OLD.email))>0", "new": "false", "nth": 1, "test": "database_authority"}
 {"id": "D89", "path": "auth.security_info", "rule": "security_info", "old": "{policy,unlinkedMembers}", "new": "{policy,missingCount}", "nth": 1, "test": "database_authority"}
 {"id": "D90", "path": "auth.security_info", "rule": "security_info", "old": "a.\"providerId\"=info->>'provider'", "new": "false", "nth": 1, "test": "database_authority"}
@@ -207,8 +207,8 @@
 {"id": "D126", "path": "database", "rule": "app_runtime EXECUTE ON FUNCTION auth.security_info(text,uuid,text,boolean)", "old": "", "new": "GRANT EXECUTE ON FUNCTION auth.security_info(text,uuid,text,boolean) TO app_runtime", "nth": 1, "test": "database_authority"}
 {"id": "D127", "path": "database", "rule": "public signin_one_person", "old": "", "new": "DROP INDEX public.signin_one_person", "nth": 1, "test": "database_authority"}
 {"id": "D128", "path": "database", "rule": "public signin_one_user", "old": "", "new": "DROP INDEX public.signin_one_user", "nth": 1, "test": "database_authority"}
-{"id": "D129", "rule": "bind_directory", "path": "auth.bind_directory", "old": "verified AND (scope->>'member')::boolean", "new": "verified", "nth": 1, "test": "database_authority"}
-{"id": "D130", "rule": "bind_directory", "path": "auth.bind_directory", "old": "verified AND (scope->>'member')::boolean", "new": "(scope->>'member')::boolean", "nth": 1, "test": "database_authority"}
+{"id": "D129", "rule": "bind_directory", "path": "auth.bind_directory", "old": "verified AND ((scope->>'member')::boolean OR (scope->>'returning')::boolean)", "new": "verified", "nth": 1, "test": "database_authority"}
+{"id": "D130", "rule": "bind_directory", "path": "auth.bind_directory", "old": "verified AND ((scope->>'member')::boolean OR (scope->>'returning')::boolean)", "new": "((scope->>'member')::boolean OR (scope->>'returning')::boolean)", "nth": 1, "test": "database_authority"}
 {"id": "D131", "rule": "bind_directory", "path": "auth.bind_directory", "old": "created_here THEN", "new": "true THEN", "nth": 1, "test": "database_authority"}
 {"id": "D132", "rule": "bind_directory", "path": "auth.bind_directory", "old": "NOT public.signin_directory(NEW.\"connectionId\")", "new": "false", "nth": 1, "test": "database_authority"}
 {"id": "D133", "rule": "bind_directory", "path": "auth.bind_directory", "old": "split_part(address,'@',2)<>lower(scope->>'domain')", "new": "false", "nth": 1, "test": "database_authority"}
