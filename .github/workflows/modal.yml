@@ -144,6 +144,9 @@ jobs:
               print("CALL finished")
           except BaseException as error:
               print("CALL", type(error).__module__, type(error).__name__, str(error)[:120])
+              if isinstance(error, TimeoutError):
+                  call.cancel(terminate_containers=True)
+                  print("CALL cancel sent")
           PY
           uv run --no-project --with modal==1.5.5 python call.py
           cat > ping.py <<'PY'
