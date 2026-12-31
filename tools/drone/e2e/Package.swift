@@ -8,9 +8,10 @@ let package = Package(
     .package(path: modules + $0)
   },
   targets: [
+    .target(name: "COptics"),
     .executableTarget(name: "Sortie", dependencies: [
-      "DroneKit", "DroneTrack", "DroneExplore", "DroneMission", "Capture", "LiveSplat",
+      "COptics", "DroneKit", "DroneTrack", "DroneExplore", "DroneMission", "Capture", "LiveSplat",
       .product(name: "DroneSimulated", package: "DroneKit"),
     ]),
     .testTarget(name: "SortieTests", dependencies: ["Sortie"]),
-  ])
+  ], cxxLanguageStandard: .cxx17)

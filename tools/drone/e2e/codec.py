@@ -1,5 +1,6 @@
 """Single-frame HEVC loop, matching the pretend Neo 2. No timer or network."""
 
+import os
 import sys
 from fractions import Fraction
 from pathlib import Path
@@ -20,7 +21,8 @@ def main(out):
     }
     decoder = av.CodecContext.create("hevc", "r")
     decoder.thread_count = 1
-    with (out / "decoded.gray").open("xb") as frames:
+    sink = Path(os.devnull) if out == Path("-") else out / "decoded.gray"
+    with sink.open("wb" if out == Path("-") else "xb") as frames:
         n = 0
         while data := sys.stdin.buffer.read(480 * 270 * 3):
             rgb = np.frombuffer(data, np.uint8).reshape(270, 480, 3)

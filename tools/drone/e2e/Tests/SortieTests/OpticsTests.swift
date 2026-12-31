@@ -1,0 +1,87 @@
+import DroneKit
+import DroneSimulated
+import Foundation
+import Testing
+
+@testable import Sortie
+
+private func target(time: Double, yaw: Double = 0) -> SpinScan.Keyframe {
+  let world = SimulatedWorld(home: 1, seed: 2)
+  return world.render(
+    camera: SimulatedWorld.pose(at: [0, 1, 0], yaw: yaw), width: 96, height: 54, time: time)
+}
+
+@Test func reproducibleReadoutAndIndependentSwitches() throws {
+  let a = target(time: 0)
+  let b = target(time: 0.1, yaw: 0.2)
+  func photograph(_ without: String, seed: UInt64 = 2) throws -> (CameraFrame, SensorReading) {
+    var sensor = try VirtualCamera(seed: seed, without: without)
+    _ = try sensor.expose(a)
+    return try sensor.expose(b)
+  }
+  let (frame, stats) = try photograph("")
+  #expect(try photograph("").0 == frame)
+  #expect(try photograph("", seed: 3).0 != frame)
+  #expect(stats.smearPixels > 0 && stats.skewPixels > 0 && stats.gain != 1 && stats.noise)
+  for effect in Effect.allCases {
+    let (other, reading) = try photograph(effect.rawValue)
+    #expect(other.luma != frame.luma)
+    #expect((reading.smearPixels == 0) == (effect == .blur))
+    #expect((reading.skewPixels == 0) == (effect == .rolling))
+    #expect((reading.gain == 1) == (effect == .exposure))
+    #expect(reading.noise == (effect != .noise))
+  }
+  let neutral = try photograph("noise,exposure,blur,rolling").0
+  #expect(neutral.rgb == b.picture.rgb)
+}
+
+@Test func cameraRejectsHostileSamples() throws {
+  #expect(throws: (any Error).self) { try VirtualCamera(seed: 2, without: "alll") }
+  var sensor = try VirtualCamera(seed: 2)
+  let key = target(time: 1)
+  _ = try sensor.expose(key)
+  #expect(throws: (any Error).self) { try sensor.expose(key) }
+  for invalid in [Double.nan, .infinity, -1] {
+    var image = target(time: 2)
+    image.depth.metres[0] = Float(invalid)
+    #expect(throws: (any Error).self) { try sensor.expose(image) }
+  }
+  var bad = target(time: 2)
+  bad.picture.rgb = []
+  #expect(throws: (any Error).self) { try sensor.expose(bad) }
+}
+
+@Test func shutterFollowsLightingAndMotion() throws {
+  let x = target(time: 0)
+  let y = target(time: 0.1, yaw: 0.1)
+  var sensor = try VirtualCamera(seed: 2)
+  let still = try sensor.expose(x).1
+  let dim = try sensor.expose(y, dim: true).1
+  var sunlight = try VirtualCamera(seed: 2)
+  _ = try sunlight.expose(x, outdoor: true)
+  let bright = try sunlight.expose(y, outdoor: true).1
+  #expect(still.smearPixels < 0.001 && still.skewPixels < 0.001)
+  #expect(dim.shutterMS > still.shutterMS && still.shutterMS > bright.shutterMS)
+  #expect(dim.smearPixels > bright.smearPixels && dim.mean < bright.mean)
+}
+
+@Test func prescribedCameraFlightsExerciseTheIntendedRegion() throws {
+  for passage in Passage.allCases {
+    let site = try passage.site
+    let world = site.world
+    if passage == .doorway {
+      let door = try #require(world.doorway)
+      #expect(site.spin().vertices.allSatisfy { Double($0.z) > door.z - 0.12 })
+      #expect(passage.view(world, at: 14).position.z < door.z - 2)
+    }
+    var seen = false
+    for n in stride(from: 30, through: 149, by: 5) {
+      let s = passage.sample(world, n: n)
+      let frame = world.render(camera: s.camera, width: 96, height: 54, time: s.time)
+      if passage.region(world, s, frame) { seen = true }
+      #expect(
+        world.clearance(at: s.body.position, halfExtents: SimulatedWorld.profile.halfExtents) > 0)
+    }
+    #expect(seen)
+  }
+}

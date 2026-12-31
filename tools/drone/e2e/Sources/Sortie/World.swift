@@ -15,6 +15,7 @@ extension SpinScan {
 
 struct Site {
   let world: SimulatedWorld
+  let passage: Passage?
   // The spin frame has no geodetic reference. The simulated compass puts the
   // east-west boundary of the south pasture through the east barn approach.
   var north: SIMD2<Double> { world.home == 9 ? SIMD2(13, -8) / sqrt(233.0) : [0, -1] }
@@ -22,8 +23,10 @@ struct Site {
   let avoid: [AreaProposal]
 
   init(_ name: String, pad: SIMD2<Double> = [20, 32.5]) throws {
+    passage = Passage(rawValue: name)
     switch name {
-    case "home": world = SimulatedWorld(home: 1, seed: 2)
+    case "glass": world = SimulatedWorld(home: 4, seed: 2)
+    case "home", "doorway", "lowlight": world = SimulatedWorld(home: 1, seed: 2)
     case "factory-centre": world = SimulatedWorld(site: .factory, seed: 2)
     case "factory":
       // Clear aisle facing the first machine within the phone's 5 m range.
@@ -60,6 +63,8 @@ struct Site {
   }
 
   func spin() -> SpinScan {
+    var world = self.world
+    if passage == .doorway { world.closeDoor() }
     var scan = world.spinScan(extended: true)
     if world.home == 9 {
       // Overlapping handheld pairs looking back across the pad. Use ScanSim's

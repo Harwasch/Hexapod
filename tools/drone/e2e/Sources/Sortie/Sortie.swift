@@ -18,6 +18,8 @@ import Foundation
     let args = CommandLine.arguments
     let site = try Site(args[2])
     switch args[1] {
+    case "control":
+      try await control(site, scenario: site.passage, input: args[3], without: args[4])
     case "wall": try await replayWall(site, directory: args[3])
     case "loss":
       try await LossFlight(site, directory: args[3], python: args[4], script: args[5]).run()
@@ -386,4 +388,37 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
   if !launched { throw DroneFailure.refused("Launch never became ready") }
   await pilot.stop()
   throw DroneFailure.timedOut
+}
+
+// Retrospective control for legacy wall-clock runs. Preserve the exact camera
+// path, frame intervals and HEVC bytes. Supply every IDR once, without a queue.
+func replayWall(_ site: Site, directory: String) async throws {
+  struct Row: Decodable {
+    let id: String?
+    let index: Int?
+    let time: Double
+    let telemetry: Telemetry
+  }
+  struct Result: Encodable {
+    let id: String
+    let lock: Bool
+  }
+  let tracker = DroneTracker()
+  try await tracker.begin(scan: site.spin().padSpin, profile: SimulatedWorld.profile)
+  let decoder = try Decoder()
+  defer { try? decoder.input.fileHandleForWriting.close() }
+  let root = URL(fileURLWithPath: directory)
+  let lines = try String(contentsOf: root.appendingPathComponent("truth.jsonl"), encoding: .utf8)
+  for line in lines.split(separator: "\n") {
+    let row = try JSONDecoder().decode(Row.self, from: Data(line.utf8))
+    guard let index = row.index else { continue }
+    let path = root.appendingPathComponent(String(format: "%05d.hevc", index))
+    let unit = VideoUnit(
+      codec: .hevc, receivedAt: row.time, keyframe: true, annexB: try Data(contentsOf: path))
+    let (id, picture) = try decoder.read(unit)
+    guard id == row.id else { throw DroneFailure.refused("Wrong exposure") }
+    let pose = await tracker.track(picture, telemetry: row.telemetry)
+    _ = await tracker.takeDepth()
+    try emit(Result(id: id, lock: pose.usableLock))
+  }
 }

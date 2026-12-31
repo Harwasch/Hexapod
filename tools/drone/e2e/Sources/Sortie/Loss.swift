@@ -25,15 +25,19 @@ struct LinkBudget: Codable, Equatable {
   }
 }
 
-private final class Codec {
+final class Codec {
   let child = Process(), send = Pipe(), receive = Pipe()
-  let original: FileHandle
+  let original: FileHandle?
   init(_ directory: String, _ python: String, _ script: String) throws {
-    let path = directory + "/raw.gray"
-    guard FileManager.default.createFile(atPath: path, contents: nil) else {
-      throw DroneFailure.unsupported
+    if directory == "-" {
+      original = nil
+    } else {
+      let path = directory + "/raw.gray"
+      guard FileManager.default.createFile(atPath: path, contents: nil) else {
+        throw DroneFailure.unsupported
+      }
+      original = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
     }
-    original = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
     child.executableURL = URL(fileURLWithPath: python)
     child.arguments = [script, directory]
     child.standardInput = send
@@ -55,7 +59,7 @@ private final class Codec {
   }
 
   func roundtrip(_ frame: CameraFrame) throws -> (Int, CameraFrame?) {
-    try original.write(contentsOf: Data(frame.luma))
+    try original?.write(contentsOf: Data(frame.luma))
     try send.fileHandleForWriting.write(contentsOf: Data(frame.rgb!))
     let header = try read(5)
     let size = Int(
@@ -68,15 +72,49 @@ private final class Codec {
   }
 
   func finish() throws {
-    try original.close()
+    try original?.close()
     try send.fileHandleForWriting.close()
     child.waitUntilExit()
     guard child.terminationStatus == 0 else { throw DroneFailure.notConnected }
   }
 }
 
+private final class Observation: Sendable {
+  let pose: PoseEstimate
+  let landmarks: Int?
+  let depth: DepthView?
+  init(_ pose: PoseEstimate, _ count: Int?, _ depth: DepthView?) {
+    self.pose = pose
+    self.landmarks = count
+    self.depth = depth
+  }
+}
+
+private final class Snapshot: Sendable {
+  let state: SimulationState
+  init(_ state: SimulationState) { self.state = state }
+}
+
+extension SimulatedDrone {
+  @inline(never)
+  fileprivate func stepSnapshot(_ dt: Double) -> Snapshot { Snapshot(advance(by: dt)) }
+}
+
+private final class InputFrame: Sendable {
+  let frame: CameraFrame
+  let telemetry: Telemetry?
+  init(_ frame: CameraFrame, _ telemetry: Telemetry?) {
+    self.frame = frame
+    self.telemetry = telemetry
+  }
+}
+
 extension DroneTracker {
-  fileprivate var landmarkCount: Int? { mapStats.map { Int($0.landmarks) } }
+  @inline(never)
+  fileprivate func observe(_ input: InputFrame) -> Observation {
+    let pose = track(input.frame, telemetry: input.telemetry)
+    return Observation(pose, mapStats.map { Int($0.landmarks) }, takeDepth())
+  }
 }
 
 private struct Fix: Encodable {
@@ -102,6 +140,7 @@ private struct Fix: Encodable {
 
 private struct Picture: Encodable {
   let n: Int
+  let sensor: SensorReading
   let time: Double
   let body, camera: Pose
   let flight: Telemetry.Flight
@@ -109,7 +148,7 @@ private struct Picture: Encodable {
   let link: LinkBudget
   let bytes: Int
   let decoded: Bool
-  let direct: Fix
+  var direct: Fix?
   let rawTelemetry: Telemetry
   var telemetry: Telemetry?
   var fix: Fix?
@@ -122,7 +161,14 @@ private struct Picture: Encodable {
   var landing: Bool?
 }
 
-private struct Pending {
+// Keep the aligned pose and telemetry payload off Swift 6.2 suspension frames.
+private final class Pending {
+  init(row: Picture, frame: CameraFrame?, exposure: Exposure, due: Int) {
+    self.row = row
+    self.frame = frame
+    self.exposure = exposure
+    self.due = due
+  }
   var row: Picture
   var frame: CameraFrame?
   let exposure: Exposure
@@ -139,6 +185,7 @@ private struct Outcome: Encodable {
   let coarse, close, landingError: Double
   let surface: Double?
   let last: String
+  let truncated: Bool
 }
 
 // No timestamps from the host. A complete tick and both tracker calls finish before
@@ -146,7 +193,7 @@ private struct Outcome: Encodable {
 final class LossFlight {
   private let site: Site, directory: String
   private let codec: Codec
-  private var sensor = Sensor()
+  private var sensor: VirtualCamera
   private var seed: UInt64
   private let main = DroneTracker(), raw = DroneTracker()
   private let drone: SimulatedDrone
@@ -162,6 +209,8 @@ final class LossFlight {
   init(_ site: Site, directory: String, python: String, script: String) throws {
     self.site = site
     self.directory = directory
+    sensor = try VirtualCamera(
+      seed: site.world.seed, without: ProcessInfo.processInfo.environment["SORTIE_WITHOUT"] ?? "")
     codec = try Codec(directory, python, script)
     seed = site.world.seed
     drone = SimulatedDrone(world: site.world, clock: .virtual)
@@ -183,29 +232,19 @@ final class LossFlight {
     return mission
   }
 
-  private func capture(_ state: SimulationState, tick: Int, on: isolated DroneExplorer) async throws
-  {
+  @inline(never)
+  private func capture(_ tick: Int) throws -> InputFrame {
+    let state = snapshot.state
     let exposure = state.truth
-    var original = exposure.picture().picture
-    // Both arms see the same noisy sensor exposure, before encoding.
-    let rgb = sensor.expose(original.rgb!, channels: 3)
-    original.rgb = rgb
-    for i in original.luma.indices {
-      let j = i * 3
-      let red = 0.299 * Double(rgb[j])
-      let green = 0.587 * Double(rgb[j + 1])
-      original.luma[i] = UInt8(red + green + 0.114 * Double(rgb[j + 2]))
-    }
+    let (original, reading) = try sensor.expose(
+      exposure.picture(), outdoor: site.world.wind != .zero)
     let (bytes, decoded) = try codec.roundtrip(original)
     let link = LinkBudget(bytes: bytes, seed: &seed)
-    let estimate = await raw.track(original, telemetry: state.telemetry)
-    _ = await raw.takeDepth()
-    let fix = Fix(estimate, exposure, await raw.landmarkCount)
     let row = Picture(
-      n: tick / 2, time: state.now, body: exposure.body, camera: exposure.camera,
+      n: tick / 2, sensor: reading, time: state.now, body: exposure.body, camera: exposure.camera,
       flight: state.flight, glare: exposure.glare, link: link, bytes: bytes,
       decoded: decoded != nil,
-      direct: fix, rawTelemetry: state.telemetry)
+      direct: nil, rawTelemetry: state.telemetry)
     var frame = link.lost == 0 ? decoded : nil
     frame?.time = state.now + Double(link.received) / 1000
     pending.append(
@@ -214,6 +253,7 @@ final class LossFlight {
       plan.observe(exposure)
       surface?.observe(exposure)
     }
+    return InputFrame(original, state.telemetry)
   }
 
   // A read-only geometry diagnostic after a refusal. Never feed a different
@@ -234,18 +274,25 @@ final class LossFlight {
     return fits(box) && !fits(box + uncertainty)
   }
 
-  private func tick(_ state: SimulationState, _ i: Int, _ explorer: isolated DroneExplorer)
-    async throws -> FlightGuardCore.Decision
+  @inline(never)
+  private func delivery(_ i: Int) -> InputFrame? {
+    if i % 2 == 1 && !pending.isEmpty {
+      pending[pending.count - 1].row.telemetry = snapshot.state.telemetry
+    }
+    guard let item = pending.first, item.due == i, let frame = item.frame else { return nil }
+    return InputFrame(frame, item.row.telemetry)
+  }
+
+  @inline(never)
+  private func tick(_ i: Int, result: Observation?, explorer: isolated DroneExplorer)
+    throws -> FlightGuardCore.Decision
   {
-    var arriving: Picture?
-    if let due = pending.first?.due, due == i {
-      var item = pending.removeFirst()
-      if let frame = item.frame {
-        latest = await main.track(frame, telemetry: item.row.telemetry)
-        if let depth = await main.takeDepth() { explorer.observe(depth) }
-        item.row.fix = Fix(latest, item.exposure, await main.landmarkCount)
-      }
-      arriving = item.row
+    let state = snapshot.state
+    let arriving = pending.first?.due == i ? pending.removeFirst() : nil
+    if let result, let item = arriving {
+      latest = result.pose
+      if let depth = result.depth { explorer.observe(depth) }
+      item.row.fix = Fix(latest, item.exposure, result.landmarks)
     }
     let wish = explorer.wish(pose: latest, telemetry: state.telemetry, now: state.now)
     let map = explorer.freeSpace()
@@ -254,7 +301,7 @@ final class LossFlight {
       pictureAt: latest.time, space: map, appAt: state.now,
       command: launch == nil && i >= 20 && latest.usableLock ? .takeOff : .none,
       returnBudget: explorer.currentReturnBudget)
-    if var row = arriving {
+    if var row = arriving?.row {
       row.phase = wish.phase.rawValue
       row.reason = String(describing: decision.reason)
       row.action = String(describing: decision.action)
@@ -293,6 +340,15 @@ final class LossFlight {
     await drone.setSticks(decision.sticks)
   }
 
+  // Swift 6.2 can under-allocate a suspension frame containing SimulationState
+  // and an inout update to Picture. Keep both on the heap across suspension.
+  private var snapshot: Snapshot!
+
+  @inline(never)
+  private func record(_ result: Observation) {
+    pending.last?.row.direct = Fix(result.pose, snapshot.state.truth, result.landmarks)
+  }
+
   func run(explorer: isolated DroneExplorer = DroneExplorer()) async throws {
     let mission = try confirm()
     let scan = site.spin()
@@ -301,65 +357,46 @@ final class LossFlight {
     try await explorer.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
     try explorer.begin(scan: scan, space: site.world.space, profile: drone.profile, resume: nil)
     _ = await drone.connect()
-    var state = await drone.advance(by: 0.25)
+    snapshot = await drone.stepSnapshot(0.25)
     var airborne = false
     var last = ""
-    for i in 0..<15_000 {
-      let done = airborne && state.flight == .grounded || launch == nil && i >= 200
-      if !done && i % 2 == 0 { try await capture(state, tick: i, on: explorer) }
-      if i % 2 == 1 && !pending.isEmpty {
-        pending[pending.count - 1].row.telemetry = state.telemetry
+    let limit = ProcessInfo.processInfo.environment["SORTIE_SECONDS"].flatMap(Int.init) ?? 750
+    guard (1...750).contains(limit) else { throw DroneFailure.refused("Observation length") }
+    var truncated = false
+    for i in 0..<(limit * 20 + 3) {
+      let finished = airborne && snapshot.state.flight == .grounded || launch == nil && i >= 200
+      truncated = truncated || (!finished && i >= limit * 20)
+      let done = finished || truncated
+      if !done && i % 2 == 0 {
+        let original = try capture(i)
+        let result = await raw.observe(original)
+        record(result)
       }
-      let decision = try await tick(state, i, explorer)
+      var result: Observation?
+      if let input = delivery(i) { result = await main.observe(input) }
+      let decision = try tick(i, result: result, explorer: explorer)
       if !done {
         last = String(describing: decision.reason)
-        try await drive(decision, at: state.now, on: explorer)
+        try await drive(decision, at: snapshot.state.now, on: explorer)
       } else if pending.isEmpty {
         break
       }
-      state = await drone.advance(by: 0.05)
-      airborne = airborne || state.flight != .grounded
+      snapshot = await drone.stepSnapshot(0.05)
+      airborne = airborne || snapshot.state.flight != .grounded
     }
+    try finish(airborne: airborne, last: last, truncated: truncated)
+  }
+
+  @inline(never)
+  private func finish(airborne: Bool, last: String, truncated: Bool) throws {
+    let state = snapshot.state
     try codec.finish()
     let outcome = Outcome(
       seed: site.world.seed, launch: launch, time: state.now,
       landed: airborne && state.flight == .grounded, contact: state.contact,
       remaining: state.telemetry.batteryPercent, coarse: plan.coarse, close: plan.close,
       landingError: (state.truth.body.position - site.world.launch.position).norm,
-      surface: surface?.coverage, last: last)
+      surface: surface?.coverage, last: last, truncated: truncated)
     try encoder.encode(outcome).write(to: URL(fileURLWithPath: directory + "/outcome.json"))
-  }
-}
-
-// Retrospective control for legacy wall-clock runs. Preserve the exact camera
-// path, frame intervals and HEVC bytes. Supply every IDR once, without a queue.
-func replayWall(_ site: Site, directory: String) async throws {
-  struct Row: Decodable {
-    let id: String?
-    let index: Int?
-    let time: Double
-    let telemetry: Telemetry
-  }
-  struct Result: Encodable {
-    let id: String
-    let lock: Bool
-  }
-  let tracker = DroneTracker()
-  try await tracker.begin(scan: site.spin().padSpin, profile: SimulatedWorld.profile)
-  let decoder = try Decoder()
-  defer { try? decoder.input.fileHandleForWriting.close() }
-  let root = URL(fileURLWithPath: directory)
-  let lines = try String(contentsOf: root.appendingPathComponent("truth.jsonl"), encoding: .utf8)
-  for line in lines.split(separator: "\n") {
-    let row = try JSONDecoder().decode(Row.self, from: Data(line.utf8))
-    guard let index = row.index else { continue }
-    let path = root.appendingPathComponent(String(format: "%05d.hevc", index))
-    let unit = VideoUnit(
-      codec: .hevc, receivedAt: row.time, keyframe: true, annexB: try Data(contentsOf: path))
-    let (id, picture) = try decoder.read(unit)
-    guard id == row.id else { throw DroneFailure.refused("Wrong exposure") }
-    let pose = await tracker.track(picture, telemetry: row.telemetry)
-    _ = await tracker.takeDepth()
-    try emit(Result(id: id, lock: pose.usableLock))
   }
 }
