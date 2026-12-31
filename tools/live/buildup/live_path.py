@@ -36,6 +36,11 @@ POINTS, FEWEST = 400, 50
 REACH = (0.25, 0.12, 0.06)
 #: One LiDAR comparison's error, and how many neighbouring pixels err together.
 SIGMA_M, ALIKE = 0.012, 25.0
+#: The error a whole LiDAR frame shares, which more of its pixels do not average away: metres
+#: for its place, and between two frames for the distance walked from one to the other.
+SHARED_M, APART_M = 0.01, 0.02
+#: Metres to walk before the same pair of frames says something new about the factor.
+NEW_M = 0.05
 #: The factor against 1, and the walked metres after which old evidence counts half.
 LOOSE, HALF_M = 0.3, 0.3
 LEAST, MOST = 0.6, 1.9
@@ -209,8 +214,12 @@ class LivePath:
                 evidence = float((weight * lever**2).sum())
                 add = float((weight * lever * (lever * factor - off)).sum())
                 factor = float(np.clip((self.sum + add) / (self.evidence + evidence), LEAST, MOST))
-            self.evidence += evidence
-            self.sum += add
+            # Two frames can be no surer than what each shares, and a phone held still keeps
+            # asking the same pair.
+            surest = float(step @ step) / APART_M**2
+            share = min(1.0, walked / NEW_M) * surest / (surest + evidence)
+            self.evidence += share * evidence
+            self.sum += share * add
 
     def _settle(
         self, frame: Seen, guess: F64, others: list[Seen], walked: float, turned: float
@@ -222,8 +231,7 @@ class LivePath:
             + [1 / (TURN_RAD + TURN_SHARE * turned) ** 2] * 3
         )
         for reach in (*REACH[1:], REACH[-1]):
-            left = sure.copy()
-            right = -sure @ np.concatenate([centre - guess, by])
+            left, right = np.zeros((6, 6)), np.zeros(6)
             moved = replace(frame, turn=_turned(by) @ turn)
             for old in others:
                 found = compare(moved, centre, old, reach)
@@ -234,6 +242,12 @@ class LivePath:
                 weight = _weight(off, reach)[:, None]
                 left += (lever * weight).T @ lever
                 right -= (lever * weight * off[:, None]).sum(0)
+            # An unknown shift the whole frame shares, taken out of what its pixels say.
+            shift = np.linalg.solve(left[:3, :3] + np.eye(3) / SHARED_M**2, np.eye(3))
+            taken = left[:, :3] @ shift
+            left, right = left - taken @ left[:3], right - taken @ right[:3]
+            left += sure
+            right -= sure @ np.concatenate([centre - guess, by])
             change = np.linalg.solve(left, right)
             centre, by = centre + change[:3], by + change[3:]
         return _turned(by), centre
