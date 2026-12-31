@@ -1,5 +1,29 @@
 # Simulated survey
 
+## Joined guard and real tracker
+
+Run the cloud batch from F’s checkout at `b212b96a0`. Fetch the other
+revisions first. Use a fresh output directory for each pilot. Replace
+`G` with the explorer commit to test and set `OUT` to an existing directory.
+
+```sh
+git show "$G:tools/drone/sim/linked_batch.py" > "$OUT/linked_batch.py"
+python3 "$OUT/linked_batch.py" "$OUT/home-$G" home:1-8 --guard 70fe4e803 --simulator 70fe4e803 --tracker 69b179876 --explorer "$G" --jobs 4 --stall 0.35
+python3 "$OUT/linked_batch.py" "$OUT/ranch-$G" ranch:1-10 --guard 70fe4e803 --simulator 70fe4e803 --tracker 69b179876 --explorer "$G" --jobs 4 --stall 0.35
+```
+
+The wrapper adds fields to the private build copy of F’s tick logger.
+It preserves F’s scoring and exit status. Check travel against the stricter
+goals separately, over 40 m for each home and at least 100 m on each ranch
+flight. The summary counts completed local photographic sweeps or strip
+endpoints per minute in the flying state. A path bend, aborted view or
+return is never a completed viewpoint. Settling time counts requested
+translations held by the velocity controller, including failed motion
+proofs. The number of direct hover ↔ explore changes is independent of
+those seconds. Inspect `returnReason`, `searchReason`, `routeIssue` and
+`padWaitReason` in `ticks.jsonl`. A return route obstruction can be repaired
+on the same picture. F’s `shaft` field records per-column evidence.
+
 ## Tracker validation
 
 ScanSim runs a fitted tracker model. The recorded replay test below runs
@@ -167,9 +191,20 @@ two distinct pictures and telemetry updates spanning at least 90 ms of
 picture time. After 0.3 s a rolling start can follow drift toward the goal
 if the two measured directions permit it. After 0.5 s a correction toward
 the hold point can use up to 5 cm/s under the same direction checks.
-At the first decision after 2 s of unsuccessful settling the explorer
-drops the survey leg and rechecks the route home. FlightGuard still
-decides whether a move or landing can proceed.
+The controller keeps the last accepted heading across bearing jitter of
+up to 0.24 rad, subject to the same two measured cones and fresh stop
+proofs. A larger change requires braking. At 2 s of unsuccessful settling
+the local planner defers the station for 18 s. A wide pass has up to two
+retries between measured advances. FlightGuard still decides whether a
+move or landing can proceed.
+
+An empty station search triggers a look around and a fresh search every
+3 s for at least 30 s and eight attempts, subject to the return budget.
+Try intermediate heights and shorter baselines with positive expected gain.
+A return to a pad with over 70 s spare can start another sector. A final
+alignment within 80 cm requests at most 16 cm/s for up to 12 s, with both
+sweeps proved. Inspection takes up to 14 s. A timed-out inspection cannot
+authorize descent.
 
 Crossings request up to 0.62 m/s. With 6 cm/s of cross drift that gives
 an angle of 0.0965 rad. The image motion budget, braking sweep, map, pose
