@@ -108,12 +108,12 @@
 {"id": "R107", "rule": "request completion", "path": "app/services/privacy_records.py", "old": "row.video_received_at", "new": "False", "test": "rights_records::test_video_scope", "nth": 1}
 {"id": "R108", "rule": "request file path", "path": "app/services/privacy_records.py", "old": "not row.video_key.startswith(prefix)", "new": "False", "test": "rights_records::test_video_scope", "nth": 1}
 {"id": "R109", "rule": "request erase prefix", "path": "app/services/full_delete.py", "old": "not row.video_key.startswith(prefix)", "new": "False", "test": "rights_records::test_video_scope", "nth": 1}
-{"id": "R110", "rule": "request storage", "path": "app/services/full_delete.py", "old": "not stores", "new": "False", "test": "rights_records::test_video_scope", "nth": 1}
+{"id": "R110", "rule": "request storage", "path": "app/services/full_delete.py", "old": "not stores", "new": "False", "test": "rights_records::test_video_scope", "nth": 3}
 {"id": "R111", "rule": "raw upload prefix", "path": "app/services/full_delete.py", "old": "any(not k.startswith(f\"captures/{capture.id}/\") for k in keys)", "new": "False", "test": "rights_records::test_raw_safety", "nth": 1}
 {"id": "R112", "rule": "raw date", "path": "app/services/full_delete.py", "old": "Capture.created_at <= cutoff,", "new": "", "test": "rights_records::test_raw_safety", "nth": 1}
 {"id": "R113", "rule": "raw new file", "path": "app/services/full_delete.py", "old": "CaptureFile.created_at > cutoff", "new": "False", "test": "rights_records::test_raw_safety", "nth": 1}
 {"id": "R114", "rule": "raw incomplete", "path": "app/services/full_delete.py", "old": "CaptureFile.status != UploadStatus.COMPLETE,", "new": "", "test": "rights_recovery::test_filter_before_lock", "nth": 1}
-{"id": "R115", "rule": "raw verification", "path": "app/services/full_delete.py", "old": "_sweep(store, keys, prefixes, multipart=True)[1]", "new": "False", "test": "rights_records::test_raw_safety", "nth": 1}
+{"id": "R115", "rule": "raw verification", "path": "app/services/full_delete.py", "old": "_sweep(store, keys, prefixes, multipart=True)[1]", "new": "False", "test": "rights_records::test_raw_safety", "nth": 2}
 {"id": "R116", "rule": "home storage verified", "path": "app/services/full_delete.py", "old": "if counts[\"objectsRemaining\"]:", "new": "if False:", "test": "rights_deletion::test_incomplete_purge", "nth": 1}
 {"id": "R117", "rule": "place storage verified", "path": "app/services/place_retention.py", "old": "settings.rights and counts.get(\"objectsRemaining\")", "new": "False", "test": "rights_deletion::test_place_storage", "nth": 1}
 {"id": "R118", "rule": "hold places", "path": "app/services/place_retention.py", "old": "if not stores:", "new": "if False:", "test": "rights_deletion::test_incomplete_purge", "nth": 1}
@@ -276,7 +276,7 @@
 {"id": "R275", "rule": "hide unconfigured World Labs prompt", "path": "app/api/v1/privacy.py", "old": "settings.draw_provider_version", "new": "False", "test": "rights_evidence::test_draw_choice", "nth": 1}
 {"id": "R276", "rule": "limit World Labs changes to the founder", "path": "app/api/v1/privacy.py", "old": "org.id != FOUNDER_ACCOUNT_ID", "new": "False", "test": "rights_evidence::test_draw_choice", "nth": 1}
 {"id": "R277", "rule": "World Labs only", "path": "app/services/consents.py", "old": "DRAW_PROVIDER = \"World Labs\"", "new": "DRAW_PROVIDER = \"Anthropic\"", "test": "rights_evidence::test_draw_choice", "nth": 1}
-{"id": "R278", "rule": "suppress unavailable Atlas", "path": "app/api/v1/draw.py", "old": "settings.rights", "new": "False", "test": "rights_evidence::test_draw_choice", "nth": 1}
+{"id": "R278", "rule": "suppress unavailable Atlas", "path": "app/api/v1/draw.py", "old": "settings.rights", "new": "False", "test": "rights_evidence::test_draw_choice", "nth": 2}
 {"id": "R279", "rule": "require Atlas consent on booking", "path": "app/api/v1/draw.py", "old": "settings.rights and value.model == \"atlas\"", "new": "False", "test": "rights_evidence::test_draw_choice", "nth": 1}
 {"id": "R280", "rule": "record original World Labs decision", "path": "app/api/v1/draw.py", "old": "str(decision.id)", "new": "None", "test": "rights_evidence::test_draw_choice", "nth": 1}
 {"id": "R281", "rule": "allow Atlas claims only while authorized", "path": "app/api/v1/draw.py", "old": "not consents.draw_allowed(db, settings, scene_id, row.request)", "new": "False", "test": "rights_evidence::test_draw_choice", "nth": 1}
@@ -343,9 +343,9 @@
 {"id": "R342", "rule": "advisory writer fence", "path": "app/services/data_export.py", "old": "if not claim_writer(db, job_id):", "new": "if False:", "test": "rights_followup::test_busy_writer_skipped", "nth": 1}
 {"id": "R343", "rule": "erasure waits for active writer", "path": "app/services/full_delete.py", "old": "if job and not data_export.claim_writer(db, job):", "new": "if False:", "test": "rights_followup::test_lease_overrun", "nth": 1}
 {"id": "R344", "rule": "legal exception (\"GET\", V1 + \"/privacy\")", "path": "app/api/gate.py", "old": "(\"GET\", V1 + \"/privacy\"),", "new": "", "test": "rights_followup::test_access[terms]", "nth": 1}
-{"id": "R345", "rule": "legal exception (\"POST\", V1 + \"/privacy\")", "path": "app/api/gate.py", "old": "(\"POST\", V1 + \"/privacy\"),", "new": "", "test": "rights_followup::test_access[terms]", "nth": 1}
+{"id": "R345", "rule": "legal exception (\"POST\", V1 + \"/privacy\")", "path": "app/api/gate.py", "old": "(\"POST\", V1 + \"/privacy\"),", "new": "", "test": "rights_followup::test_access[terms]", "nth": 2}
 {"id": "R346", "rule": "legal exception (\"GET\", V1 + \"/privacy/export/{part}\")", "path": "app/api/gate.py", "old": "(\"GET\", V1 + \"/privacy/export/{part}\"),", "new": "", "test": "rights_followup::test_access[terms]", "nth": 1}
-{"id": "R347", "rule": "legal exception (\"DELETE\", V1 + \"/me\")", "path": "app/api/gate.py", "old": "(\"DELETE\", V1 + \"/me\"),", "new": "", "test": "rights_followup::test_access[terms]", "nth": 3}
+{"id": "R347", "rule": "legal exception (\"DELETE\", V1 + \"/me\")", "path": "app/api/gate.py", "old": "(\"DELETE\", V1 + \"/me\"),", "new": "", "test": "rights_followup::test_access[terms]", "nth": 5}
 {"id": "R348", "rule": "other agreement changes", "path": "app/api/v1/privacy.py", "old": "not leaving and consents.pending(db, settings, person.id)", "new": "False", "test": "rights_followup::test_access[terms]", "nth": 1}
 {"id": "R349", "rule": "suspension exception", "path": "app/api/v1/privacy.py", "old": "leaving=leaving", "new": "leaving=False", "test": "rights_followup::test_access[suspended]", "nth": 1}
 {"id": "R350", "rule": "suspended export", "path": "app/services/data_export.py", "old": "Account.id == person.legacy_account_id,", "new": "Account.suspended_at.is_(None),", "test": "rights_followup::test_access[suspended]", "nth": 1}
@@ -448,3 +448,6 @@
 {"id": "R447", "rule": "Count the import against the scan budget", "path": "app/api/v1/phone_import.py", "old": "usage.spend(db, settings, org.id, \"scan\")", "new": "pass", "test": "phone_import::test_locked", "nth": 1}
 {"id": "R448", "rule": "Count existing uploads against storage before accepting a transfer", "path": "app/api/v1/phone_import.py", "old": "usage.admit_storage(db, org.id, 0)", "new": "pass", "test": "phone_import::test_import_storage", "nth": 1}
 {"id": "R449", "rule": "Remove shared phone control from the imported recording", "path": "app/api/v1/phone_import.py", "old": "del meta[\"origin\"]", "new": "pass", "test": "phone_import::test_import_storage", "nth": 1}
+{"id": "R450", "rule": "drain needs storage", "path": "app/services/full_delete.py", "old": "not stores", "new": "False", "test": "billing_retirement::test_storage_retries", "nth": 1}
+{"id": "R451", "rule": "live rounds need storage", "path": "app/services/full_delete.py", "old": "not stores", "new": "False", "test": "rights_recovery::test_rounds_are_independent", "nth": 2}
+{"id": "R452", "rule": "verify round cleanup", "path": "app/services/full_delete.py", "old": "_sweep(store, keys, prefixes, multipart=True)[1]", "new": "False", "test": "rights_recovery::test_rounds_are_independent", "nth": 1}

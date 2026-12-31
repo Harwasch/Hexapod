@@ -211,6 +211,9 @@ def test_storage_retries(db: Session) -> None:
     db.commit()
     assert b.name == "Deleted"
     receipt = db.scalars(select(DeletionReceipt).filter_by(owner_id=a.id)).one()
+    full_delete.drain_storage(db, [])
+    db.refresh(receipt)
+    assert receipt.pending_storage
     full_delete.drain_storage(db, [store])
     db.refresh(receipt)
     assert receipt.pending_storage

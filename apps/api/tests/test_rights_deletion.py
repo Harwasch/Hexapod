@@ -410,7 +410,8 @@ def test_incomplete_purge(
         )
         db.commit()
         db.expire_all()
-        assert place.deleted_at and scan.deleted_at
+        # A purged row is detached and keeps its old values, so ask the database.
+        assert db.scalar(select(SceneScan.id).where(SceneScan.scene_id == place.id))
     for key in [f"places/{place.id}/left", f"people/{who.id}/left"]:
         storage.put_object(key, b"remain", "image/jpeg")
         with monkeypatch.context() as patch:

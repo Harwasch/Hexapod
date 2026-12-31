@@ -638,6 +638,8 @@ def test_rounds_are_independent(
             raise RuntimeError("offline")
         real(key)
 
+    assert full_delete.purge_rounds(db, [], settings=settings) == 0
+    assert db.get(Capture, ids[0]) and db.get(Capture, ids[1])
     counts: dict[str, int] = {}
     with monkeypatch.context() as patch:
         patch.setattr(storage, "delete_object", fail)
