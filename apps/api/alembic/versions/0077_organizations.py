@@ -29,7 +29,9 @@ def upgrade() -> None:
             age_minimum smallint,
             created_at timestamptz NOT NULL,
             deleted_at timestamptz,
-            last_account_id uuid REFERENCES accounts ON DELETE SET NULL
+            last_account_id uuid REFERENCES accounts ON DELETE SET NULL,
+            legacy_account_id uuid,
+            founder_checked boolean NOT NULL DEFAULT false
         )
     """)
     op.execute("""
@@ -43,8 +45,8 @@ def upgrade() -> None:
     """)
     op.create_index("ix_memberships_person_id", "memberships", ["person_id"])
     op.execute("""
-        INSERT INTO people (id,principal_id,email,age_confirmed_at,age_minimum,created_at,deleted_at,last_account_id)
-        SELECT gen_random_uuid(),principal_id,email,age_confirmed_at,age_minimum,created_at,deleted_at,id
+        INSERT INTO people (id,principal_id,email,age_confirmed_at,age_minimum,created_at,deleted_at,last_account_id,legacy_account_id,founder_checked)
+        SELECT gen_random_uuid(),principal_id,email,age_confirmed_at,age_minimum,created_at,deleted_at,id,id,id='00000000-0000-0000-0000-00000000f001'
           FROM accounts WHERE principal_id IS NOT NULL
     """)
     op.execute("""

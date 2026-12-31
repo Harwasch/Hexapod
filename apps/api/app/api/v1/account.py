@@ -168,7 +168,9 @@ def link_founder(value: FounderLink, db: DbSession, settings: SettingsDep, calle
             db.flush()
             organizations.new_home(db, previous)
         person.age_confirmed_at = utcnow()
-        organizations.add_owner(db, founder, person)
+        person.legacy_account_id = founder.id
+        person.founder_checked = True
+        organizations.ensure_owner(db, founder, person)
         audit.record(db, founder.id, "founder.linked", person.id)
     else:
         customer_auth.link_founder(db, caller.owner_id)  # type: ignore[arg-type]

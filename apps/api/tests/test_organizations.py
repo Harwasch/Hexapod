@@ -56,6 +56,12 @@ def api(engine: Engine, db: Session, monkeypatch: pytest.MonkeyPatch) -> Iterato
         with Session(engine, expire_on_commit=False) as made:
             yield made
 
+    # The common fixture preserves founder and guest accounts. Isolate identities
+    # as well so that each startup checks just this test's legacy bindings.
+    from sqlalchemy import delete
+
+    db.execute(delete(Person))
+    db.commit()
     app.dependency_overrides[_db] = session
     with TestClient(app) as client:
         yield client

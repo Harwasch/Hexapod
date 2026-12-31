@@ -159,6 +159,9 @@ class RetentionPass(Base):
 
 class Person(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "people"
+    # Last reconciled legacy binding. It must survive deletion of that account.
+    legacy_account_id: Mapped[uuid.UUID | None]
+    founder_checked: Mapped[bool] = mapped_column(server_default="false")
     principal_id: Mapped[str] = mapped_column(String(64), unique=True)
     email: Mapped[str | None] = mapped_column(String(320))
     name: Mapped[str] = mapped_column(String(100), server_default="")

@@ -4,10 +4,15 @@ from collections.abc import Callable
 from uuid import UUID
 
 from sqlalchemy import select, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.config import Settings
-from app.models.account import FOUNDER_ACCOUNT_ID, Account, Membership, Person
+from app.models.account import (
+    FOUNDER_ACCOUNT_ID,
+    Account,
+    Membership,
+    Person,
+)
 from app.models.base import utcnow
 from app.services import audit, customer_auth
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError, UnauthorizedError
@@ -30,8 +35,129 @@ def new_home(db: Session, person: Person) -> None:
     )
     db.add(home)
     db.flush()
+    person.legacy_account_id = home.id
     add_owner(db, home, person)
     audit.record(db, home.id, "organization.created", home.id)
+
+
+def drift(person: Person, legacy: Account | None, configured: bool) -> bool:
+    if legacy is None:
+        return person.legacy_account_id is not None or (configured and not person.founder_checked)
+    return (
+        person.legacy_account_id != legacy.id
+        or (legacy.deleted_at is not None and person.deleted_at is None)
+        or (legacy.age_confirmed_at is not None and person.age_confirmed_at is None)
+        or (configured and not person.founder_checked)
+    )
+
+
+def reconcile(
+    db: Session,
+    settings: Settings,
+    principal: str,
+    email: str | None,
+    admit: Callable[[], None] | None,
+) -> None:
+    # Serialize the slow path only. Re-read after waiting for another first login.
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:principal,0))"),
+        {"principal": principal},
+    )
+    person = db.scalar(
+        select(Person)
+        .where(Person.principal_id == principal)
+        .execution_options(populate_existing=True)
+    )
+    home = db.scalar(
+        select(Account)
+        .where(Account.principal_id == principal)
+        .execution_options(populate_existing=True)
+    )
+    configured = customer_auth.is_founder(settings, principal, email)
+    if not person:
+        if home is None and not configured:
+            if admit is None:
+                return
+            admit()
+            home = Account(principal_id=principal, email=email)
+            db.add(home)
+            db.flush()
+        person = Person(
+            principal_id=principal,
+            email=email or (home.email if home else None),
+            created_at=home.created_at if home else utcnow(),
+        )
+        db.add(person)
+        db.flush()
+        audit.record(
+            db,
+            home.id if home else FOUNDER_ACCOUNT_ID,
+            "person.created",
+            person.id,
+            person=person.id,
+        )
+    if home:
+        if home.age_confirmed_at and not person.age_confirmed_at:
+            person.age_confirmed_at = home.age_confirmed_at
+            person.age_minimum = home.age_minimum
+            audit.record(db, home.id, "person.age", person.id, person=person.id)
+        if home.deleted_at and not person.deleted_at:
+            person.deleted_at = home.deleted_at
+            audit.record(db, home.id, "person.deleted", person.id, person=person.id)
+    # The legacy binding tracks identity changes, independently of role changes.
+    # Repeating a sync must never restore a deliberately removed membership.
+    if person.legacy_account_id and (not home or home.id != person.legacy_account_id):
+        stale = db.get(Membership, (person.legacy_account_id, person.id))
+        if stale:
+            db.delete(stale)
+            audit.record(db, stale.account_id, "membership.removed", person.id)
+        person.legacy_account_id = None
+        if not home and not person.deleted_at:
+            new_home(db, person)
+    if home and person.legacy_account_id != home.id:
+        person.legacy_account_id = home.id
+        ensure_owner(db, home, person)
+        if home.id == FOUNDER_ACCOUNT_ID:
+            person.founder_checked = True
+    if configured and not person.founder_checked and not person.deleted_at:
+        ensure_owner(db, db.get_one(Account, FOUNDER_ACCOUNT_ID), person)
+        person.founder_checked = True
+    db.flush()
+
+
+def ensure_owner(db: Session, org: Account, person: Person) -> None:
+    row = db.get(Membership, (org.id, person.id))
+    if row is None:
+        add_owner(db, org, person)
+    elif row.role != "owner":
+        row.role = "owner"
+        person.last_account_id = org.id
+        audit.record(db, org.id, "membership.role", person.id, role="owner")
+
+
+def sync(db: Session, settings: Settings, *, write: bool) -> int:
+    """Identify legacy changes, including principals displaced by an old writer."""
+    pending = []
+    for person, home in db.execute(
+        select(Person, Account).join(
+            Account, Account.principal_id == Person.principal_id, full=True
+        )
+    ):
+        principal = home.principal_id if home else person.principal_id
+        if not principal:
+            continue
+        email = home.email if home else person.email
+        if not person or drift(person, home, customer_auth.is_founder(settings, principal, email)):
+            pending.append((principal, email))
+    if write:
+        for principal, email in sorted(pending):
+            reconcile(db, settings, principal, email, None)
+    return len(pending)
+
+
+def check_sync(db: Session, settings: Settings) -> None:
+    if sync(db, settings, write=False):
+        raise RuntimeError("Run sync_organizations --apply before enabling ORGANIZATIONS.")
 
 
 def resolve(
@@ -40,6 +166,8 @@ def resolve(
     claims: dict[str, object],
     selected: str | None,
     admit: Callable[[], None],
+    *,
+    allow_deleted: bool = False,
 ) -> tuple[Person, Account, str, str | None]:
     principal = principal_id(str(claims["iss"]), str(claims["sub"]))
     raw = claims.get("email")
@@ -49,60 +177,43 @@ def resolve(
         else None
     )
     configured = customer_auth.is_founder(settings, principal, email)
-    query = select(Person).where(Person.principal_id == principal)
-    person = db.scalar(query)
-    if person is None:
-        # Concurrent first requests share the same signup transaction boundary.
-        db.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:principal,0))"),
-            {"principal": principal},
+    try:
+        requested = UUID(selected) if selected is not None else None
+    except ValueError:
+        raise NotFoundError("organization", "") from None
+    legacy = aliased(Account)
+    join = Membership.person_id == Person.id
+    if requested:
+        join = join & (Membership.account_id == requested)
+    active = Account.id == Membership.account_id
+    if not allow_deleted:
+        active = active & Account.deleted_at.is_(None)
+    query = (
+        select(Person, legacy, Account, Membership.role)
+        .outerjoin(legacy, legacy.principal_id == Person.principal_id)
+        .outerjoin(Membership, join)
+        .outerjoin(Account, active)
+        .where(Person.principal_id == principal)
+        .order_by(
+            Account.id.is_(None),
+            (Account.id == Person.last_account_id).desc(),
+            Membership.joined_at,
+            Account.id,
         )
-        person = db.scalar(query)
-    if person is None:
-        home = db.scalar(select(Account).where(Account.principal_id == principal))
-        if home is None and configured:
-            home = db.get_one(Account, FOUNDER_ACCOUNT_ID)
-        if home is None:
-            admit()
-            home = Account(principal_id=principal, email=email)
-            db.add(home)
-            db.flush()
-        person = Person(
-            principal_id=principal,
-            email=email or (home.email if home.principal_id == principal else None),
-            created_at=home.created_at,
-            deleted_at=home.deleted_at,
-            age_confirmed_at=home.age_confirmed_at,
-            age_minimum=home.age_minimum,
-        )
-        db.add(person)
-        db.flush()
-        audit.record(db, home.id, "person.created", person.id, person=person.id)
-        add_owner(db, home, person)
-        db.flush()
+        .limit(1)
+        .execution_options(populate_existing=True)
+    )
+    row = db.execute(query).first()
+    if not row or drift(row[0], row[1], configured):
+        reconcile(db, settings, principal, email, admit)
+        db.commit()
+        row = db.execute(query).one()
+    person, _, org, role = row
     if person.deleted_at:
         raise UnauthorizedError("This account was deleted.")
-    membership = (
-        select(Account, Membership.role)
-        .join(Membership)
-        .where(Membership.person_id == person.id, Account.deleted_at.is_(None))
-    )
-    if selected is not None:
-        try:
-            requested = UUID(selected)
-        except ValueError:
-            raise NotFoundError("organization", "") from None
-        result = db.execute(membership.where(Account.id == requested)).first()
-    else:
-        result = db.execute(
-            membership.order_by(
-                (Account.id == person.last_account_id).desc(), Membership.joined_at, Account.id
-            )
-        ).first()
-    if result is None:
+    if org is None or role is None:
         raise NotFoundError("organization", "")
-    org, role = result
-    if person.last_account_id != org.id:
+    if not allow_deleted and person.last_account_id != org.id:
         person.last_account_id = org.id
     if email and person.email != email:
         person.email = email
@@ -114,7 +225,8 @@ def resolve(
     ):
         person.age_confirmed_at = utcnow()
         audit.record(db, org.id, "person.age", person.id, person=person.id)
-    db.commit()
+    if db.dirty or db.new:
+        db.commit()
     return person, org, role, email
 
 

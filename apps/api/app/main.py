@@ -191,6 +191,15 @@ async def warm_routes(app: FastAPI) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    if app.state.settings.organizations:
+        from app.api.deps import _db
+        from app.services.organizations import check_sync
+
+        sessions = app.dependency_overrides.get(_db, _db)()
+        try:
+            check_sync(next(sessions), app.state.settings)
+        finally:
+            sessions.close()
     warm = app.state.settings.api_warm_start
     if warm:
         await warm_routes(app)
