@@ -112,3 +112,17 @@ import Testing
   #expect(map.cells.contains { $0.x == 0 && $0.z == 0 && $0.lower < 1.26 && $0.upper > 1.26 })
   #expect(!map.cells.contains { $0.x == 20 })
 }
+
+@Test func protectViewsBackThroughAChokePoint() {
+  let w = SimulatedWorld()
+  var map = Volume(space: w.space, launch: .zero)
+  let home = Point(0, 1.26, 1.5)
+  let far = Point(0, 1.26, -1.5)
+  let sideways = Point(2, 1.26, -1.5)
+  map.rangeError = 0.025
+  #expect(map.canSeePassage(from: sideways, through: .init(0, 1.26, 0), home: home))
+  for sign in [-1.0, 1.0] { map.mark(Key(Point(sign * 0.73, 1.26, 0)), solid: true) }
+  #expect(map.canSeePassage(from: far, through: .init(0, 1.26, 0), home: home))
+  #expect(!map.canSeePassage(from: sideways, through: .init(0, 1.26, 0), home: home))
+  #expect(map.canSeePassage(from: home, through: .init(0, 1.26, 0), home: home))
+}

@@ -365,7 +365,8 @@ public actor DroneExplorer: DroneExploring {
         let routes = Routes(map: map, box: box, from: p, home: home)
         path = []
         if let next = routes.best(
-          survey: survey, visited: visited, seconds: remaining - returnSeconds)
+          survey: survey, visited: visited, returnPath: routeHome,
+          seconds: remaining - returnSeconds)
         {
           target = next
           path = routes.path(to: next.position)

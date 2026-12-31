@@ -83,7 +83,9 @@ struct Routes {
   /// Score a stratified set of reachable poses by ray marching into the map.
   /// Unknown next to free is a frontier, never a translation target. Existing
   /// surfaces earn gain only for a fresh angle at a usable distance.
-  func best(survey: Survey, visited: [Point], seconds: Double = .infinity) -> Viewpoint? {
+  func best(survey: Survey, visited: [Point], returnPath: [Point], seconds: Double = .infinity)
+    -> Viewpoint?
+  {
     // First rank reachable neighbourhoods. Charge the checked path both
     // ways before spending time on yaw and gimbal search.
     var areas = [Key: Double]()
@@ -120,6 +122,13 @@ struct Routes {
       areas.keys.sorted {
         areas[$0] == areas[$1] ? $0 < $1 : areas[$0]! > areas[$1]!
       }.prefix(8))
+    var checkpoints = [Point]()
+    var a = start
+    for b in returnPath {
+      let steps = max(1, Int(ceil((b - a).length / Key.size)))
+      for i in 0..<steps { checkpoints.append(a + (b - a) * (Double(i) / Double(steps))) }
+      a = b
+    }
     var best: Viewpoint?
     for (index, k) in nodes.enumerated() where index % max(1, nodes.count / 128) == 0 {
       let p = point(k)
@@ -130,6 +139,22 @@ struct Routes {
       let floor = map.terrain[Key(p).column] ?? map.padHeight
       guard (p.y - floor) * 5 * map.rangeError <= 2 * Key.size else { continue }
       guard shortlist.contains(Key(p).tile), distance >= 1.05 * scale else { continue }
+      guard checkpoints.allSatisfy({ map.canSeePassage(from: p, through: $0, home: anchor) }) else {
+        continue
+      }
+      var ancestor = parents[k]
+      var safe = true
+      while let node = ancestor {
+        let q = point(node)
+        guard map.canSeePassage(from: p, through: q, home: anchor),
+          map.canSeePassage(from: p, through: (q + point(parents[node] ?? node)) / 2, home: anchor)
+        else {
+          safe = false
+          break
+        }
+        ancestor = parents[node]
+      }
+      guard safe else { continue }
       var total = 0.0
       var peak = 0.0
       var yaw = 0.0
@@ -237,6 +262,31 @@ struct StationIndex {
     let mask = (UInt64.max << (lo.y - base)) & (UInt64.max >> (63 - (hi.y - base)))
     for x in lo.x...hi.x {
       for z in lo.z...hi.z where clear(Key(x, 0, z)) & mask != mask { return false }
+    }
+    return true
+  }
+}
+
+extension Volume {
+  /// A wall viewed obliquely from the next room can put its depth
+  /// uncertainty across our only exit. With solids on both sides of a
+  /// narrow passage, keep the projected four-sigma spread within one
+  /// cell until we have come back through. This only vetoes new views.
+  func canSeePassage(from p: Point, through q: Point, home: Point) -> Bool {
+    for axis in [0, 2] {
+      let other = 2 - axis
+      guard (home[other] - q[other]) * (p[other] - q[other]) < 0,
+        4 * rangeError * abs(p[axis] - q[axis]) > Key.size
+      else { continue }
+      func wall(_ sign: Double) -> Bool {
+        for n in 2...7 {
+          var r = q
+          r[axis] += sign * Double(n) * Key.size
+          if state(Key(r)) == .solid { return true }
+        }
+        return false
+      }
+      if wall(-1) && wall(1) { return false }
     }
     return true
   }
