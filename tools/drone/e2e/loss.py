@@ -9,6 +9,7 @@ from collections import Counter
 from pathlib import Path
 from statistics import median
 
+from evidence import EFFECTS, controls, fmt, rows, scenarios
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -20,7 +21,8 @@ LABELS = {
     "late": "Delivered too late",
     "features": "Too few corners",
     "rotation": "Turn without translation",
-    "blur": "Blur or rolling shutter",
+    **EFFECTS,
+    "multiple": "Several camera effects",
     "room": "New room without landmarks",
     "texture": "Glass, glare or repeats",
     "unknown": "Other visual rejection",
@@ -28,10 +30,6 @@ LABELS = {
     "guard": "Guard · other",
     "usable": "Usable",
 }
-
-
-def rows(path):
-    return [json.loads(s) for s in path.read_text().splitlines()]
 
 
 def features(root, path, count):
@@ -59,6 +57,8 @@ def classify(row, direct=False):
             return "late"
     result = row["direct" if direct else "fix"]
     if not result["lock"]:
+        if not direct and row.get("rescued"):
+            return row["rescued"][0] if len(row["rescued"]) == 1 else "multiple"
         corners, periodic = row["rawFeatures" if direct else "features"]
         if periodic or row["glare"]:
             return "texture"
@@ -157,8 +157,10 @@ def loss_image(folder, row, key):
     return dest.name
 
 
-def fmt(count, size):
-    return f"{count} · {count / size:.1%} · {count / 10:.1f} s"
+def sampled(key, data, field):
+    if key in (*EFFECTS, "multiple"):
+        return field == "cause" and "rescued" in data[0]
+    return key != "room"
 
 
 def table(sites):
@@ -169,6 +171,8 @@ def table(sites):
     for k, label in LABELS.items():
         cells = [
             fmt(sum(r[key] == k for r in data), len(data))
+            if sampled(k, data, key)
+            else "—"
             for data in sites.values()
             for key in ("cause", "directCause")
         ]
@@ -297,7 +301,7 @@ def site_report(folder, data, result):
 
 
 def chart(root, sites):
-    canvas = Image.new("RGB", (1680, 1120), "#101719")
+    canvas = Image.new("RGB", (1680, 376 + 62 * len(LABELS)), "#101719")
     draw = ImageDraw.Draw(canvas)
 
     def text(x, y, value, size=25, color="#f5f4f0", anchor="lm"):
@@ -330,6 +334,9 @@ def chart(root, sites):
         for j, data in enumerate(sites.values()):
             for k, (arm, color) in enumerate((("cause", teal), ("directCause", rust))):
                 x = 540 + j * 550 + k * 268
+                if not sampled(key, data, arm):
+                    text(x + 231, y, "—", 23, light, "rm")
+                    continue
                 frac = sum(r[arm] == key for r in data) / len(data)
                 draw.rounded_rectangle((x, y - 7, x + 136, y + 7), 7, fill="#29373a")
                 if frac:
@@ -379,6 +386,8 @@ def main(root):
     sites = {}
     detail = []
     centre = root / "factory-centre"
+    disabled = root / "disabled.txt"
+    without = disabled.read_text().strip() if disabled.exists() else ""
     names = ["home", "factory"]
     if (centre / "outcome.json").exists():
         names.append("factory-centre")
@@ -386,10 +395,12 @@ def main(root):
         folder = root / name
         data = rows(folder / "trace.jsonl")
         outcome = json.loads((folder / "outcome.json").read_text())
-        if not data or len(data) >= 7500:
+        if not data or len(data) >= 7500 or outcome.get("truncated"):
             raise ValueError("Missing or incomplete flight")
         raw = features(root, folder / "raw.gray", len(data))
         decoded = features(root, folder / "decoded.gray", len(data))
+        if name == "home":
+            camera = controls(folder, data)
         annotate(data, raw, decoded)
         with (root / (name + ".jsonl")).open("w") as f:
             for row in data:
@@ -416,16 +427,18 @@ def main(root):
     lines = [
         "# Simulated · DroneTracker loss audit",
         "",
-        "Replay format — home.jsonl and factory.jsonl contain one exposure per line in order, seed 2. Read 129600 bytes at n × 129600 in SITE/raw.gray or SITE/decoded.gray (480×270, Y8, row major). Initialise DroneTracker with Site(name).spin().padSpin and SimulatedWorld.profile, lens SimulatedWorld.lens. For direct, pass time and rawTelemetry. For the chain, skip absent fix, pass fix.time and telemetry. Call takeDepth after each track. Never feed body or camera truth to tracking. World axes are right, up, back in metres, rotations xyzw. The link fields are milliseconds except packet counts. features and rawFeatures are pairs of corner count and periodicity flag. pitchStep is the absolute gimbal change in degrees since the preceding exposure. fix.error is Euclidean truth error at exposure, sigma the reported error and bound the age-zero position bound, in metres. reason and sticks are the guard decision at evaluated, not necessarily active at exposure.",
+        "Replay format — home.jsonl and factory.jsonl contain one exposure per line in order, seed 2. Read 129600 bytes at n × 129600 in SITE/raw.gray or SITE/decoded.gray (480×270, Y8, row major). Initialise DroneTracker with Site(name).spin().padSpin and SimulatedWorld.profile, lens SimulatedWorld.lens. For direct, pass time and rawTelemetry. For the chain, skip absent fix, pass fix.time and telemetry. Call takeDepth after each track. Never feed body or camera truth to tracking. World axes are right, up, back in metres, rotations xyzw. The link fields are milliseconds except packet counts. In paired runs, rescued and lostWithout name the disabled effects that gained or lost lock on this exposure. The matching home/without-EFFECT.jsonl rows use n and time, submitted for the delivery mask, and lock, state, error and bound as in fix. Ignore tracker fields when submitted is false. Passage files use the same schema with region for the tested condition and distance in metres to the nearest obstacle. features and rawFeatures are pairs of corner count and periodicity flag. pitchStep is the absolute gimbal change in degrees since the preceding exposure. fix.error is Euclidean truth error at exposure, sigma the reported error and bound the age-zero position bound, in metres. reason and sticks are the guard decision at evaluated, not necessarily active at exposure.",
         "",
-        f"Flight sources — {revision}.",
+        f"Flight sources — {revision}. Disabled camera effects — {without or 'none'}.",
         "",
         "![Simulated loss chart](loss.png)",
         "",
-        "Count · share of pictures · seconds at 10 Hz. Includes preflight and descent. Direct is an independent real tracker on identical raw exposures, without transport, codec or guard. Its usable count means lock only. Chain usability also requires guard acceptance. A zero in an unmodelled category supplies no evidence of robustness.",
+        "Count · share of pictures · seconds at 10 Hz. Includes preflight and descent. Direct is an independent real tracker on identical raw exposures, without transport, codec or guard. Its usable count means lock only. Chain usability also requires guard acceptance. A dash marks an untested condition. A zero counts no observed failures under this classification. See the separate prescribed passages for glass, a new room and low light.",
         "",
         *table(sites),
         "",
+        *camera,
+        *scenarios(root),
         "## Camera motion",
         "",
         "Flying exposures only, grouped by absolute gimbal pitch change per 100 ms. Chain excludes undelivered pictures. These are associations on one shared path, not controlled changes in speed.",
@@ -442,11 +455,13 @@ def main(root):
         "",
         "Both arms use the real tracker. Earlier ScanSim coverage came from a stand-in tracker. Here only the decoded arm drives the real explorer and FlightGuardCore. One full 720 s battery is available. The first landing ends the run, including early safety returns. The factory centre pad is at (0, 0). The separate aisle attempt starts at (2, −5) m, facing the first machine inside the 5 m spin range. No forced continuation. A preflight refusal is not a flight.",
         "",
-        "Assumptions, not iPhone measurements — 480×270 at 10 Hz as in the loopback fixture, capture plus encode 30 ms, radio 40 ±15 ms, phone decode 8 ms, phone tracking 32 ±8 ms. Uniform integer jitter, independent 0.1% residual loss per 1250-byte payload, one missing packet discards that IDR. Physical HEVC round-trip even for omitted frames, no predictive dependencies. Arrival supplies the picture timestamp as in the adapter. The guard sees results on its next 50 ms tick. SimulatedDrone provides 40 ms delayed telemetry. Host time contributes nothing. Read noise matches the loopback sensor.",
+        "Assumptions, not iPhone measurements — 480×270 at 10 Hz as in the loopback fixture, capture plus encode 30 ms, radio 40 ±15 ms, phone decode 8 ms, phone tracking 32 ±8 ms. Uniform integer jitter, independent 0.1% residual loss per 1250-byte payload, one missing packet discards that IDR. Physical HEVC round-trip even for omitted frames, no predictive dependencies. Arrival supplies the picture timestamp as in the adapter. The guard sees results on its next 50 ms tick. SimulatedDrone provides 40 ms delayed telemetry. Host time contributes nothing.",
+        "",
+        "Simulated camera assumptions, uncalibrated — 12 ms top-to-bottom readout, indoor shutter 1/120 s, outdoors 1/800 s, dim 1/30 s. Five midpoint samples in linear light over constant flow from consecutive rendered views. Gamma 2. Dim light provides 2% signal after shutter. Gain targets mean code 112 with 0.4 s adaptation, limited to 0.5–4×. Seeded shot and read noise assume 4096 electrons at white and 4 electrons RMS read. No occlusion fill or measured Neo 2 calibration. See sensor per exposure for shutterMS, readoutMS, gain, light, noise, mean and maximum smearPixels and skewPixels.",
         "",
         "Priority — missing packets, decode, guard age over 0.5 s, failed registration, clearance, other guard reason, usable. Grounded and takingOff with lock count as accepted. A stale decision alone does not imply lateness. Clearance is a diagnostic proxy for blocked decisions where the static body with the guard buffer fits 1 mm of map travel but its stationary uncertainty sweep does not. It cannot exclude simultaneous constraints.",
         "",
-        "Visual attribution is diagnostic, not causal proof. Check C's periodic detector and simulated glare, then at most 25 BRIEF corners (C requires confidence above 0.5, support divided by 50), then at least 3° of view rotation under 3 cm travel in the preceding 0.5 s. No blur or rolling shutter is rendered. Glass and doorway association are not independently identifiable. Remaining failures stay unresolved. A spell starts at the first missing lock after a lock, including a missing packet, and ends on the next lock. Yaw uses the same 3° window. Loss links show decoded luma, or raw for a missing picture. No pose means no measurable error.",
+        "Visual attribution is diagnostic. First check paired camera recoveries where measured. Then check C's periodic detector and simulated glare, then at most 25 BRIEF corners (C requires confidence above 0.5, support divided by 50), then at least 3° of view rotation under 3 cm travel in the preceding 0.5 s. Glass and doorway passages are tested separately. The autonomous texture row measures glare or periodicity only. Remaining failures stay unresolved. A spell starts at the first missing lock after a lock, including a missing packet, and ends on the next lock. Yaw uses the same 3° window. Loss links show decoded luma, or raw for a missing picture. No pose means no measurable error.",
         "",
     ]
     (root / "loss.md").write_text("\n".join(lines))

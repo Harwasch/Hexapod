@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
-out=${1:?usage: loss output-directory [home|factory|factory-centre|all|report]}
+out=${1:?usage: loss output-directory [home|factory|factory-centre|scenarios|all|report]}
 what=${2:-all}
-case $what in home|factory|factory-centre|all|report) ;; *) echo "Unknown mode" >&2; exit 2;; esac
+case $what in home|factory|factory-centre|scenarios|all|report) ;; *) echo "Unknown mode" >&2; exit 2;; esac
 mkdir -p "$out"
 out=$(realpath "$out")
 here=$PWD/tools/drone/e2e
@@ -23,16 +23,35 @@ if [[ $what != report ]]; then
     echo "Cannot combine flights from different revisions" >&2
     exit 1
   fi
+  if [[ -e $out/disabled.txt && $(cat "$out/disabled.txt") != "${SORTIE_WITHOUT:-}" ]]; then
+    echo "Cannot combine flights from different camera configurations" >&2
+    exit 1
+  fi
   echo "$revision" > "$out/source.txt"
+  echo "${SORTIE_WITHOUT:-}" > "$out/disabled.txt"
+  unset SORTIE_SECONDS
+  bin=.swift-scratch/Sortie/release/Sortie
   slot "$here/build"
-  slot uv sync --project apps/api --frozen --inexact
-  slot uv pip install --python "$python" av==16.0.1
+  if ! "$python" -c 'import av,numpy,PIL; assert av.__version__=="16.0.1"' 2>/dev/null; then
+    slot uv sync --project apps/api --frozen --inexact
+    slot uv pip install --python "$python" av==16.0.1
+  fi
   for site in home factory-centre factory; do
     if [[ $what == all || $what == "$site" ]]; then
       mkdir "$out/$site"
-      slot .swift-scratch/Sortie/release/Sortie loss "$site" "$out/$site" "$python" "$here/codec.py" >"$out/$site/trace.jsonl"
+      slot "$bin" loss "$site" "$out/$site" "$python" "$here/codec.py" >"$out/$site/trace.jsonl"
+      if [[ $site == home && -z ${SORTIE_WITHOUT:-} ]]; then
+        for effect in none blur rolling exposure noise; do
+          slot "$bin" control home "$out/home/trace.jsonl" "${effect/none/}" "$python" "$here/codec.py" >"$out/home/without-$effect.jsonl"
+        done
+      fi
     fi
   done
+  if [[ $what == all || $what == scenarios ]]; then
+    for passage in doorway glass lowlight; do
+      slot "$bin" control "$passage" - "${SORTIE_WITHOUT:-}" > "$out/$passage.jsonl"
+    done
+  fi
 fi
 if [[ $what == all || $what == report ]]; then
   c=apps/ios/Modules/DroneTrack/Sources/CTracking
