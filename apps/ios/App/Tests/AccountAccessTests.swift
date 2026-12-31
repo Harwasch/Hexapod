@@ -236,3 +236,20 @@ extension AccountAccessTests {
     #expect(keeper.session == nil && account.step == .signedOut)
   }
 }
+
+extension AccountAccessTests {
+  @Test func signOutOfflineRevokesOriginalSessionOnNextWake() async throws {
+    let server = PhoneServer([(200, #"{"required":false}"#), (200, "{}"), (200, "{}"), (200, signedIn),
+      (404, ""), (200, admitted), (404, ""), (503, ""), (204, "")])
+    let (account, keeper) = fixture(server)
+    try await account.sendCode("test@example.com")
+    try await account.verify("111111")
+    await account.signOut()
+    #expect(keeper.session == nil)
+    await account.refresh()
+    await account.refresh()
+    let calls = await server.requests.filter { $0.url?.path == "/auth/sign-out" }
+    #expect(calls.count == 2)
+    #expect(calls.allSatisfy { $0.value(forHTTPHeaderField: "Cookie")?.contains("fixture") == true })
+  }
+}

@@ -256,24 +256,34 @@ protocol AccountSessionStore: Sendable {
   func write(_ session: AccountSession?) throws
 }
 
+private struct Revocation: Codable, Equatable {
+  let cookies: [String: String]
+  let hosted: Bool
+}
+
 struct KeychainAccountStore: AccountSessionStore {
-  func read() -> AccountSession? {
+  var name = "session"
+
+  func read() -> AccountSession? { load(AccountSession.self) }
+  func write(_ session: AccountSession?) throws { try save(session) }
+
+  fileprivate func load<T: Decodable>(_ type: T.Type) -> T? {
     #if canImport(Security)
-      var query = Self.item
+      var query = item
       query[kSecReturnData as String] = true
       query[kSecMatchLimit as String] = kSecMatchLimitOne
       var result: CFTypeRef?
       guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
         let data = result as? Data else { return nil }
-      return try? JSONDecoder().decode(AccountSession.self, from: data)
+      return try? JSONDecoder().decode(type, from: data)
     #else
       return nil
     #endif
   }
-  func write(_ session: AccountSession?) throws {
+  fileprivate func save<T: Encodable>(_ session: T?) throws {
     #if canImport(Security)
       guard let session else {
-        let status = SecItemDelete(Self.item as CFDictionary)
+        let status = SecItemDelete(item as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
           throw APICredentials.CredentialError.keychain(status)
         }
@@ -283,18 +293,18 @@ struct KeychainAccountStore: AccountSessionStore {
         kSecValueData as String: try JSONEncoder().encode(session),
         kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
       ]
-      var status = SecItemUpdate(Self.item as CFDictionary, attributes as CFDictionary)
+      var status = SecItemUpdate(item as CFDictionary, attributes as CFDictionary)
       if status == errSecItemNotFound {
-        status = SecItemAdd(Self.item.merging(attributes) { _, new in new } as CFDictionary, nil)
+        status = SecItemAdd(item.merging(attributes) { _, new in new } as CFDictionary, nil)
       }
       guard status == errSecSuccess else { throw APICredentials.CredentialError.keychain(status) }
     #endif
   }
   #if canImport(Security)
-    private static var item: [String: Any] {
+    private var item: [String: Any] {
       [
         kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "hex.account", kSecAttrAccount as String: "session",
+        kSecAttrService as String: "hex.account", kSecAttrAccount as String: name,
       ]
     }
   #endif
@@ -377,6 +387,9 @@ final class AccountKeeper: @unchecked Sendable {
   @ObservationIgnored private var checkAfterAge = false
   @ObservationIgnored private var challenge: [String: String]?
   @ObservationIgnored private let discover: Bool
+  @ObservationIgnored private let outbox: KeychainAccountStore?
+  @ObservationIgnored private var waiting: [Revocation]
+  @ObservationIgnored private var ending = false
   @ObservationIgnored private let legacy: NeonAuth?
   private(set) var auth: NeonAuth?
   let web: URL?
@@ -386,6 +399,10 @@ final class AccountKeeper: @unchecked Sendable {
     transport: any APITransport = URLSessionAPITransport(), now: @escaping @Sendable () -> Date = Date.init,
     discover: Bool = false)
   {
+    let outbox = keeper === AccountKeeper.shared && !LaunchMode.current.isUITest
+      ? KeychainAccountStore(name: "revocations") : nil
+    self.outbox = outbox
+    waiting = outbox?.load([Revocation].self) ?? []
     self.keeper = keeper
     self.discover = discover
     web = configuration.webBaseURL
@@ -492,7 +509,11 @@ final class AccountKeeper: @unchecked Sendable {
     if case .age(let session, _) = step { cookies = session.cookies }
     generation = UUID()
     refreshing?.cancel()
-    let service = auth
+    if let cookies, !cookies.isEmpty {
+      let item = Revocation(cookies: cookies, hosted: auth?.hosted == true)
+      if !waiting.contains(item) { waiting.append(item) }
+      try? outbox?.save(waiting)
+    }
     let base = LaunchMode.current.captureRoot.deletingLastPathComponent()
     do { try keep(nil) } catch { return }
     challenged = false
@@ -505,7 +526,27 @@ final class AccountKeeper: @unchecked Sendable {
       }
       URLCache.shared.removeAllCachedResponses()
     }
-    if let service, let cookies { try? await service.signOut(cookies) }
+    await revoke()
+  }
+
+  /// Sign out locally even offline. Only the original cookies go back to their issuer.
+  private func revoke() async {
+    guard !ending, let legacy else { return }
+    ending = true
+    defer { ending = false }
+    for item in waiting {
+      var service = legacy
+      if item.hosted {
+        guard let web else { continue }
+        service = NeonAuth(base: web.appendingPathComponent("auth"), origin: legacy.origin,
+          transport: legacy.transport, hosted: true)
+      }
+      do { try await service.signOut(item.cookies) }
+      catch AccountError.refused(401) { /* Already ended. */ }
+      catch { continue }
+      waiting.removeAll { $0 == item }
+      try? outbox?.save(waiting.isEmpty ? nil : waiting)
+    }
   }
 
   func deleteAccount() async throws {
@@ -526,6 +567,7 @@ final class AccountKeeper: @unchecked Sendable {
 
   /// Renews the token when it has under five minutes left. Offline, the old one stays.
   func refresh() async {
+    if !waiting.isEmpty { await revoke() }
     if let refreshing { return await refreshing.value }
     guard let auth, let session = keeper.session, !session.lapsed,
       session.expires.timeIntervalSince(now()) < 5 * 60 else { return }
