@@ -15,7 +15,7 @@ public actor Neo2Drone: Drone, MotionRevoking, ProtectedDescent {
   private let ble: any Neo2BLE
   private let udp: any Neo2UDP
   private let identity = NeoIdentity()
-  private var events: AsyncStream<DroneEvent>.Continuation?
+  private var events: DroneEventBuffer?
   private var reader: Task<Void, Never>?
   private var timer: Task<Void, Never>?
   private var connection = UUID()
@@ -114,7 +114,8 @@ public actor Neo2Drone: Drone, MotionRevoking, ProtectedDescent {
       if claim == nil { RadioOwner.shared.release(owner) }
       return AsyncStream { $0.yield(.link(.lost("Recovery data"))); $0.finish() }
     }
-    let (stream, output) = AsyncStream.makeStream(of: DroneEvent.self, bufferingPolicy: .bufferingNewest(2))
+    let output = DroneEventBuffer()
+    let stream = output.stream
     events = output
     beginSession()
     return stream

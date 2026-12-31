@@ -52,6 +52,29 @@ private actor PhoneDrone: Drone {
   #expect(await drone.lands == 2)
 }
 
+@Test func pressChecksRadioEvenBetweenPictures() async throws {
+  let time = TestTime()
+  let pilot = FlightGuard(drone: PhoneDrone(), controls: testControls, clock: time.now)
+  let draft = testDraft()
+  let first = try #require(await pilot.previewMission(draft))
+  _ = try #require(await pilot.confirmByPersonPress(first, current: draft, using: testControls))
+  time.advance(61)
+  await pilot.observe(.init(receivedAt: time.now(), flight: .grounded, motorsOn: false,
+    batteryPercent: 90, height: 0, velocity: .zero))
+  let shown = try #require(await pilot.previewMission(draft))
+  time.advance(0.01)
+  await pilot.observe(.init(receivedAt: time.now(), flight: .unknown))
+  #expect(await pilot.confirmByPersonPress(shown, current: draft, using: testControls) == nil)
+  time.advance(0.01)
+  await pilot.observe(.init(receivedAt: time.now(), flight: .grounded, motorsOn: false,
+    batteryPercent: 90, height: 0, velocity: .zero))
+  #expect(await pilot.confirmByPersonPress(shown, current: draft, using: testControls) == nil)
+  let fresh = try #require(await pilot.previewMission(draft))
+  time.advance(0.01)
+  await pilot.observe(.init(receivedAt: time.now(), flight: .takingOff))
+  #expect(await pilot.confirmByPersonPress(fresh, current: draft, using: testControls) == nil)
+}
+
 @Test func helpExplainsTheSpecificLandingObstacle() {
   var f = Fixture()
   f.prime()
