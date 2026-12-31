@@ -98,7 +98,7 @@ def spin(site, root):
             # Keyframes for the browser. Keep the full spin for tracking.
             if i % 2:
                 continue
-            camera = place_pose(camera, row.get("origin", [0, 0]))
+            camera = place_pose(camera, row["origin"])
             element = {
                 "id": f"kf:{sid}:{i}",
                 "class": "keyframe",
@@ -123,7 +123,7 @@ def spin(site, root):
         raise RuntimeError("Spin failed")
     np.save(root / "spin.npy", np.vstack(samples).astype("float32"))
     api("POST", "/scenes/phone/" + uid + "/stop")
-    return path, uid, sid, row.get("origin", [0, 0])
+    return path, uid, sid, row["origin"]
 
 
 def prepare(site, root):
@@ -240,7 +240,7 @@ def publish(directory, config, phone, leg, mode):
     original = None
     path = config["path"]
     url = path + "/mission/" + config["start"]["scanId"]
-    limit = time.monotonic() + 55
+    limit = time.monotonic() + 85
     while phone.poll() is None and time.monotonic() < limit:
         time.sleep(0.04)
         if not paused and (directory / "suspend").exists():
@@ -537,6 +537,7 @@ def run(root, site, mode):
         if watcher:
             assert watcher.wait(timeout=30) == 0
             assert load(root / "web/result.json")["answered"]
+            assert load(root / "web/result.json")["shots"] > 0
             print(load(root / "web/result.json"))
         if not all(row["sent"] and row["answered"] for row in results):
             raise RuntimeError("Missing preview or answer")

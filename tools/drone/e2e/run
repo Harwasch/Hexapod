@@ -4,14 +4,17 @@ cd "$(dirname "$0")/../../.."
 here=$PWD/tools/drone/e2e
 out=${1:?usage: run output-directory [fast|all]}
 what=${2:-all}
+case $what in fast|all) ;; *) echo "Expected fast or all" >&2; exit 2;; esac
 mkdir -p "$out"
 out=$(realpath "$out")
 export HEAVY_CPUS=4 UV_CONCURRENT_INSTALLS=2 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 export TMPDIR=${TMPDIR:-"$HOME/.cache/drone-scan/tmp"}
 mkdir -p "$TMPDIR"
+cores=$(python3 -c 'import os; print(*sorted(os.sched_getaffinity(0))[:4], sep=",")')
 slot() {
   local compile="$HOME/.cache/drone-scan/bin/compile"
-  if [[ -x $compile ]]; then "$compile" timeout 265 "$@"; else timeout 265 "$@"; fi
+  local -a job=(timeout -k 5 265 taskset -c "$cores" "$@")
+  if [[ -x $compile ]]; then "$compile" "${job[@]}"; else "${job[@]}"; fi
 }
 slot "$here/build"
 slot uv sync --project apps/api --frozen
@@ -25,11 +28,21 @@ if [[ $what == fast ]]; then
 fi
 slot pnpm install --frozen-lockfile
 slot pnpm --filter @twin/web exec playwright install chromium
+# Preserve a failed site and keep collecting the independent evidence.
+failed=()
 for site in home ranch; do
-  slot "$here/local" "$out/$site" "$site" film
-  slot node "$here/screens.mjs" "$out/$site"
-  slot python3 "$here/film.py" "$out/$site"
+  slot "$here/local" "$out/$site" "$site" film || failed+=("$site")
+  if [[ -f $out/$site/finished.json && -f $out/$site/web/finished.jpg ]]; then
+    slot node "$here/screens.mjs" "$out/$site" &&
+      slot python3 "$here/film.py" "$out/$site" || failed+=("$site-film")
+  else
+    failed+=("$site-film")
+  fi
 done
 for mode in loss suspend reserve vehicle late hostile; do
-  slot "$here/local" "$out/$mode" home "$mode"
+  slot "$here/local" "$out/$mode" home "$mode" || failed+=("$mode")
 done
+if (( ${#failed[@]} )); then
+  printf 'Failed %s\n' "${failed[@]}" >&2
+  exit 1
+fi

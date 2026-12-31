@@ -284,7 +284,9 @@ func fly(_ site: Site, directory dir: URL, duration: Double) async throws {
       do {
         try await pilot.takeOff()
         launched = true
-        end = now() + duration + 20
+        // Allow a complete return turn, protected hover and descent before
+        // the harness gives up observing. FlightGuard owns every deadline.
+        end = now() + duration + 45
       } catch DroneFailure.refused(let reason) {
         await feed.refused()
         print("Guard refused", reason)
