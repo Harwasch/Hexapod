@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import DroneKit
 
@@ -32,6 +33,7 @@ import Testing
   var f = Fixture()
   f.prime()
   f.showPad = false
+  f.space.halfWidth = 2.0
   _ = f.step(0)
   f.pose.state = .lost
   _ = f.step(0.1)
@@ -66,7 +68,7 @@ import Testing
   var f = Fixture()
   f.prime()
   f.showPad = false
-  _ = f.step(-0.25)
+  _ = f.step(-0.2)
   f.telemetry.height = 1.3
   f.pose.body?.position.y = 0.3
   f.wish.phase = .land
@@ -283,5 +285,35 @@ import Testing
     _ = f.step(0)
     f.pose.state = .lost
     #expect(f.step(1).landing == (i != 3), "case \(i)")
+  }
+}
+
+@Test func actualPitchStopRequiresEnoughHeightForTheWholePad() {
+  var profile = testProfile
+  profile.lens.fx = 0.55
+  profile.lens.fy = 0.55 * 16 / 9
+  profile.gimbalRange = -1.48...1.05
+  profile.halfExtents = [0.14,0.06,0.14]
+  profile.wind = 0.45
+  for h in [1.2, 1.5] {
+    var f = Fixture(core: testCore(profile))
+    f.prime()
+    _ = f.step(0)
+    var image = PadImage(time: 1.5, position: [0,h-1,0])
+    image.camera.rotation = [-sin(0.74),0,0,cos(0.74)]
+    image.frame.lens = profile.lens
+    image.air = 2
+    image.width = 0.56
+    f.pose.time = 1.5
+    f.pose.body?.position.y = h - 1
+    f.pose.velocityError = 0.01
+    f.pose.camera = image.camera
+    f.telemetry.height = h
+    f.telemetry.receivedAt = 1.5
+    let d = f.core.step(now: 1.5, wish: .init(phase: .land), pose: f.pose,
+      telemetry: f.telemetry, pictureAt: 1.5, space: f.space, appAt: 1.5,
+      returnSeconds: 1, landingView: image.match())
+    #expect(d.landing == (h == 1.5))
+    #expect((d.action == .land) == (h == 1.5))
   }
 }
