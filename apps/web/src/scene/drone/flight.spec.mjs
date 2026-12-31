@@ -30,6 +30,8 @@ async function flight(page, args, check) {
     expect(title).toMatch(/^Simulated scene.html#/);
     await page.goto("/" + title.split(" ")[1]);
     await check();
+    // Release software rendering once the assertions and captures are complete.
+    if (!page.isClosed()) await page.close();
     expect(errors).toEqual([]);
     expect((await done)[0]).toBe(0);
   } finally {
