@@ -87,6 +87,26 @@ POLICIES = {
 }
 
 
+def sequences(c: Connection, *, grant: bool) -> None:
+    # Include serial and identity columns, even when a sequence was renamed.
+    names = c.scalars(
+        text("""
+        SELECT format('%I.%I', ns.nspname, seq.relname)
+        FROM pg_class AS seq JOIN pg_namespace ns ON ns.oid = seq.relnamespace
+        JOIN pg_depend d ON d.objid = seq.oid AND d.classid='pg_class'::regclass
+        JOIN pg_class t ON t.oid = d.refobjid AND d.refclassid='pg_class'::regclass
+        WHERE seq.relkind='S' AND d.deptype IN ('a','i') AND d.refobjsubid > 0
+          AND t.relnamespace='public'::regnamespace AND t.relname=ANY(:tables)
+    """),
+        dict(tables=list(POLICIES)),
+    )
+    for name in names:
+        if grant:
+            c.exec_driver_sql(f"GRANT USAGE ON SEQUENCE {name} TO teloverse_tenant")
+        else:
+            c.exec_driver_sql(f"REVOKE USAGE ON SEQUENCE {name} FROM teloverse_tenant")
+
+
 def install(c: Connection) -> None:
     safe = c.scalar(
         text("""SELECT NOT (rolsuper OR rolbypassrls OR rolcanlogin OR rolcreaterole
@@ -121,7 +141,7 @@ def install(c: Connection) -> None:
             f"CREATE POLICY scoped ON public.{table} USING (current_user <> 'teloverse_tenant' OR ({condition}))"
         )
         c.exec_driver_sql(f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY")
-    c.exec_driver_sql("GRANT USAGE ON SEQUENCE public.audit_events_id_seq TO teloverse_tenant")
+    sequences(c, grant=True)
 
 
 def uninstall(c: Connection) -> None:
@@ -129,7 +149,7 @@ def uninstall(c: Connection) -> None:
         c.exec_driver_sql(f"REVOKE ALL ON public.{table} FROM teloverse_tenant")
         c.exec_driver_sql(f"DROP POLICY scoped ON public.{table}")
         c.exec_driver_sql(f"ALTER TABLE public.{table} DISABLE ROW LEVEL SECURITY")
-    c.exec_driver_sql("REVOKE USAGE ON SEQUENCE public.audit_events_id_seq FROM teloverse_tenant")
+    sequences(c, grant=False)
 
 
 def main() -> None:

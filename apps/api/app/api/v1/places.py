@@ -13,6 +13,7 @@ import numpy as np
 from fastapi import APIRouter, Request, Response
 from PIL import Image
 from sqlalchemy import String, cast, func, select, union
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api import gate
@@ -678,7 +679,16 @@ def start_phone(
             device_hash=digest,
         )
         db.add(scan)
-        db.flush()
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            if (
+                settings.tenant_rls
+                and getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+                == "scene_scans_pkey"
+            ):
+                raise NotFoundError("scan", value.scan_id) from exc
+            raise
         # Kept from the start call: a provisional visit's match carries only keyframes.
         place_graph.remember_location(scan, value.location)
         place_graph.remember_session(db, scan, value)

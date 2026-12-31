@@ -242,6 +242,7 @@ def add_browser_recording(
                 "durationS": value.duration_s,
             },
         ),
+        owner=place.owner_id if settings.tenant_rls else FOUNDER_ACCOUNT_ID,
     )
     capture.owner_id = place.owner_id
     if settings.organizations:
