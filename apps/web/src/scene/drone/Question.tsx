@@ -69,7 +69,7 @@ export function Question({
           </div>
           <div className="mission-numbers">
             <span aria-label="Battery cost">
-              <BatteryMedium />−{cost}%
+              <BatteryMedium />−{Math.ceil(cost)}%
             </span>
             <span>{uncertainty(area.error)}</span>
             {area.floor != null && area.ceiling != null && (
