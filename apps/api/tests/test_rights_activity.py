@@ -4,7 +4,7 @@ from datetime import timedelta
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
@@ -31,16 +31,23 @@ def test_staff_activity(
     report = Report(email=EMAIL, reason="content")
     db.add(report)
     db.commit()
+    start = db.scalar(select(func.max(AuditEvent.id))) or 0
     url = P + "/records"
     for action in ["find", "export", "delete", "find"]:
         assert rights.post(
             url, headers=op, json={"action": action, "email": EMAIL, "reason": "Customer request"}
         ).is_success
-    events = db.scalars(select(AuditEvent).where(AuditEvent.actor_kind == "staff")).all()
+    events = db.scalars(
+        select(AuditEvent).where(AuditEvent.actor_kind == "staff", AuditEvent.id > start)
+    ).all()
     for action in ("find", "export", "delete", "purged"):
         assert any(e.action == "request." + action and e.target_id == row.id for e in events)
         assert any(e.action == "report." + action and e.target_id == report.id for e in events)
-    assert any(e.action == "records.find" and e.target_id is None for e in events)
+    assert {e.action for e in events if e.target_id is None} == {
+        "records.find",
+        "records.export",
+        "records.delete",
+    }
     assert all(e.detail == {} for e in events)
 
 

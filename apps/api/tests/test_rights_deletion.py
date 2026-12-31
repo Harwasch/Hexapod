@@ -651,3 +651,29 @@ def test_impact_and_lock(rights: TestClient, db: Session, sessions: sessionmaker
         )
     assert getattr(exc.value.orig, "sqlstate", None) == "55P03"
     db.rollback()
+
+
+@pytest.mark.parametrize("field", ["account", "person", "person_id"])
+def test_purge_state(
+    rights: TestClient, db: Session, settings: Settings, storage: S3Storage, field: str
+) -> None:
+    from app.services.errors import ConflictError
+
+    h = fresh(rights, "subject")
+    org = home(rights, h)
+    other = UUID(profile(rights, fresh(rights, "other"))["id"])
+    assert rights.post(P, headers=h, json={"type": "delete"}).is_success
+    ticket = db.get_one(AccountErasure, org)
+    if field == "person_id":
+        ticket.person_id = other
+    elif field == "person":
+        db.get_one(Person, ticket.person_id).deleted_at = ticket.requested_at + timedelta(seconds=2)
+    else:
+        db.get_one(Account, org).deleted_at = ticket.requested_at + timedelta(seconds=1)
+    db.commit()
+    with pytest.raises(ConflictError, match="Deletion state changed"):
+        full_delete.finish_accounts(
+            db, utcnow() + timedelta(days=8), stores=[storage], settings=settings, eraser=Fake()
+        )
+    db.rollback()
+    assert db.get(AccountErasure, org)
