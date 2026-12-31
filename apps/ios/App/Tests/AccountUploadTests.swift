@@ -19,8 +19,8 @@ struct AccountUploadTests {
     let saved = try #require(UploadRetryBook.load(root))
     #expect(saved.unavailable == true)
     let delay = try #require(saved.nextAttempt?.timeIntervalSince(saved.started))
-    #expect(delay >= 60 && delay <= 75)
-    #expect(saved.decide(now: saved.started + 50, manual: true) != .run)
+    #expect(delay == 60)
+    #expect(saved.decide(now: saved.started + 50, manual: true) == .run)
     #expect(saved.decide(now: saved.started + 80, manual: false) == .run)
     let restarted = AccountUploadTransport(inner: server, directory: root)
     await #expect(throws: UploadOutage.self) { try await restarted.data(for: request) }
@@ -112,7 +112,7 @@ extension AccountUploadTests {
     try JSONSerialization.data(withJSONObject: json).write(to: file)
     let server = PhoneServer([
       (200, #"{"id":"file","bytes":3,"uploadId":"one","status":"in_progress"}"#),
-      (503, "{}"), (200, #"{"id":"file","bytes":3,"status":"complete"}"#),
+      (503, #"{"code":"database_unavailable"}"#), (200, #"{"id":"file","bytes":3,"status":"complete"}"#),
     ])
     func restored() throws -> BundleUploader {
       try BundleUploader(directory: root, apiBase: api, token: { "fixture" },

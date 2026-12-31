@@ -103,3 +103,39 @@ extension AccountReviewTests {
     await #expect(throws: AccountError.refused(403)) { try await api.delete([], rights: false) }
   }
 }
+
+extension AccountReviewTests {
+  @Test func unmarkedBlipsKeepUploaderRetries() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let server = PhoneServer([(503, "{}"), (200, "{}")])
+    let transport = AccountUploadTransport(inner: server, directory: directory)
+    let request = URLRequest(url: web)
+    #expect(try await transport.data(for: request).1.statusCode == 503)
+    #expect(UploadRetryBook.load(directory) == nil)
+    #expect(try await transport.data(for: request).1.statusCode == 200)
+  }
+
+  @Test func shortAndCappedDeadlines() {
+    let start = Date()
+    for seconds in [5, 100_000] {
+      var book = UploadRetryBook(started: start)
+      book.failed(UploadOutage(seconds: seconds, database: false), now: start)
+      let due = start + min(Double(seconds), UploadRetryBook.cap)
+      #expect(book.nextAttempt == due)
+      #expect(book.decide(now: start, manual: false) == .wait(until: due))
+      #expect(book.decide(now: start, manual: true) == .run)
+    }
+  }
+
+  @Test func earliestDeadlineResumes() async throws {
+    let timer = UploadWake()
+    var count = 0
+    timer.schedule(Date() + 60) { count += 10 }
+    timer.schedule(Date()) { count += 1 }
+    timer.schedule(Date() + 60) { count += 100 }
+    for _ in 0..<100 where count == 0 { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(count == 1)
+    timer.cancel()
+  }
+}

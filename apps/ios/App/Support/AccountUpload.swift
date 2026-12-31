@@ -71,7 +71,7 @@ struct AccountUploadTransport: APITransport {
     }
     if let book = UploadRetryBook.load(directory), book.serverDelay == true,
       let until = book.nextAttempt, until > Date() {
-      throw UploadOutage(seconds: nil, database: book.unavailable == true)
+      throw UploadOutage(seconds: Int(ceil(until.timeIntervalSinceNow)), database: book.unavailable == true)
     }
     let (data, response) = try await inner.data(for: request)
     guard response.statusCode == 503 else { return (data, response) }
@@ -79,6 +79,7 @@ struct AccountUploadTransport: APITransport {
     let problem = try? JSONDecoder().decode(Problem.self, from: data)
     let outage = UploadOutage(seconds: response.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init),
       database: problem?.code == "database_unavailable")
+    guard outage.database || outage.seconds != nil else { return (data, response) }
     let now = Date()
     var book = UploadRetryBook.current(directory, now: now)
     book.failed(outage, now: now)

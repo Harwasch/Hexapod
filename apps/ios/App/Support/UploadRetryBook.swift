@@ -23,7 +23,6 @@ struct UploadRetryBook: Codable, Equatable, Sendable {
   init(started: Date) { self.started = started }
 
   func decide(now: Date, manual: Bool) -> Decision {
-    if serverDelay == true, let nextAttempt, nextAttempt > now { return .wait(until: nextAttempt) }
     if manual { return .run }
     if let gaveUp { return .failed(gaveUp) }
     if now.timeIntervalSince(started) > Self.maxAge { return .failed("expired") }
@@ -49,9 +48,9 @@ struct UploadRetryBook: Codable, Equatable, Sendable {
       if let outage = error as? UploadOutage {
         serverDelay = true
         unavailable = outage.database
-        let minimum = max(delay, Double(outage.seconds ?? 0))
-        let jitter = Double.random(in: 0...min(15, minimum / 4))
-        nextAttempt = now.addingTimeInterval(max(minimum, min(Self.cap, minimum + jitter)))
+        let jitter = Double.random(in: 0...min(15, delay / 4))
+        let seconds = outage.seconds.map { Double(max(0, $0)) } ?? (delay + jitter)
+        nextAttempt = now.addingTimeInterval(min(Self.cap, seconds))
       } else {
         nextAttempt = now.addingTimeInterval(delay)
       }
@@ -90,5 +89,30 @@ struct UploadRetryBook: Codable, Equatable, Sendable {
 
   static func clear(_ directory: URL) {
     try? FileManager.default.removeItem(at: directory.appendingPathComponent(file))
+  }
+}
+
+/// One wake per active account. A new pass rediscovers all later deadlines on disk.
+@MainActor final class UploadWake {
+  private var deadline: Date?
+  private var work: Task<Void, Never>?
+
+  func cancel() {
+    work?.cancel()
+    work = nil
+    deadline = nil
+  }
+
+  func schedule(_ date: Date, resume: @escaping @MainActor () async -> Void) {
+    if let deadline, deadline <= date { return }
+    cancel()
+    deadline = date
+    work = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow))) } catch { return }
+      guard !Task.isCancelled, let self else { return }
+      self.deadline = nil
+      self.work = nil
+      await resume()
+    }
   }
 }

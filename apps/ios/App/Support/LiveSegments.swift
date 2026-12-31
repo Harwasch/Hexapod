@@ -48,6 +48,7 @@ actor LiveSegments {
   nonisolated var photoRate: Double? { uplink.plan.sharp ? permission.withLock { $0 } : nil }
   nonisolated var acceptsPhotos: Bool { photoRate != nil }
   private var nextPhoto: (items: [Item], body: Data)?
+  private var holdUntil: ContinuousClock.Instant?
   private var photoFailures = 0
   private var windowStart: ContinuousClock.Instant?
   private var windowBytes = 0
@@ -275,6 +276,10 @@ actor LiveSegments {
       let stalled = job.progress.last.withLock { time - $0 >= .seconds(10) }
       if suspend || stalled { job.task.cancel() }
     }
+    if let holdUntil, holdUntil > time {
+      wakeAfter(time.duration(to: holdUntil))
+      return
+    }
     if !plan.sharp { nextPhoto = nil }
     guard !suspend, plan.depth else {
       if !pending.isEmpty { wakeAfter(.seconds(1)) }
@@ -395,6 +400,12 @@ actor LiveSegments {
         }
       }
       guard !Task.isCancelled else { return }
+      if let outage = error as? UploadOutage {
+        let seconds = min(UploadRetryBook.cap, Double(outage.seconds ?? 1))
+        holdUntil = now() + .seconds(max(1, seconds))
+        if let photo, nextPhoto == nil { nextPhoto = (batch, photo) }
+        return
+      }
       uplink.budget.withLock { $0.failed() }
       if photo != nil {
         photoFailures += 1

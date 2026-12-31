@@ -51,7 +51,15 @@ import Upload
       binding: scoped ? AccountKeeper.shared.scope : nil)
   }
 
+  private let wake = UploadWake()
+
+  private func schedule(_ book: UploadRetryBook) {
+    guard scoped, book.serverDelay == true, let deadline = book.nextAttempt else { return }
+    wake.schedule(deadline) { [weak self] in await self?.resumeQueued(models: .shared) }
+  }
+
   func leaveAccount() {
+    wake.cancel()
     for task in refinementTasks.values { task.cancel() }
     for task in starts.values { task.cancel() }
     for uploader in uploaders.values { Task { await uploader.abandon() } }
@@ -214,6 +222,7 @@ import Upload
       }
       return true
     case .wait:
+      schedule(book)
       if book.unavailable == true { issues[id] = "Temporarily unavailable" }
       // A cold processing wake during back-off must still schedule the next attempt.
       if states[id] == nil { states[id] = state }
@@ -235,10 +244,11 @@ import Upload
     var book = UploadRetryBook.current(capture.uploadDirectory, now: now())
     if let outage = error as? UploadOutage {
       if outage.database { issues[capture.id] = "Temporarily unavailable" }
-      if book.serverDelay == true { return }
+      if book.serverDelay == true { schedule(book); return }
     }
     book.failed(error, now: now())
     book.save(capture.uploadDirectory)
+    schedule(book)
     if book.gaveUp != nil {
       await stop(capture)
       preparationFailures.insert(capture.id)
@@ -430,8 +440,10 @@ import Upload
       if let next { report(next, for: capture) }
     }
     if !busy(capture.id), let state = states[capture.id] {
-      if state.paused == true, UploadRetryBook.load(capture.uploadDirectory)?.unavailable == true {
-        issues[capture.id] = "Temporarily unavailable"
+      if state.paused == true, let book = UploadRetryBook.load(capture.uploadDirectory),
+        book.serverDelay == true, let due = book.nextAttempt, due > now() {
+        schedule(book)
+        issues[capture.id] = book.unavailable == true ? "Temporarily unavailable" : "Retry upload"
         return
       }
       if state.lastError != nil || state.paused == true {

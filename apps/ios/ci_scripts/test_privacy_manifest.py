@@ -129,3 +129,10 @@ class ManifestTests(unittest.TestCase):
         self.assertIn("account.signOutFailed", (APP / "AccountSection.swift").read_text())
         account = (APP / "Support/PhoneAccount.swift").read_text()
         self.assertIn("AccountCache.clearPlaces()", account)
+
+    def test_upload_wakes(self):
+        queue = (APP / "Support/CaptureUploadQueue.swift").read_text()
+        self.assertIn("wake.schedule(deadline)", queue)
+        self.assertGreaterEqual(queue.count("schedule(book)"), 3)
+        self.assertIn("if let outage = error as? UploadOutage", (APP / "Support/LiveSegments.swift").read_text())
+        self.assertIn("await CaptureUploadQueue.shared.resumeQueued(models: .shared)", (APP / "HexApp.swift").read_text())
