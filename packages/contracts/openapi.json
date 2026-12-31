@@ -6719,6 +6719,27 @@
         "title": "ClarificationOption",
         "type": "object"
       },
+      "CloseTeam": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "delete",
+            "title": "Action",
+            "type": "string"
+          },
+          "organizationId": {
+            "format": "uuid",
+            "title": "Organizationid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "organizationId",
+          "action"
+        ],
+        "title": "CloseTeam",
+        "type": "object"
+      },
       "CoarseLocation": {
         "additionalProperties": false,
         "properties": {
@@ -7793,6 +7814,29 @@
         "title": "Decision",
         "type": "object"
       },
+      "DecisionsRequired": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "const": "ownership_required",
+            "default": "ownership_required",
+            "title": "Code",
+            "type": "string"
+          },
+          "teams": {
+            "items": {
+              "$ref": "#/components/schemas/TeamDecision"
+            },
+            "title": "Teams",
+            "type": "array"
+          }
+        },
+        "required": [
+          "teams"
+        ],
+        "title": "DecisionsRequired",
+        "type": "object"
+      },
       "DedupeRequest": {
         "additionalProperties": false,
         "properties": {
@@ -7813,6 +7857,27 @@
           "candidates"
         ],
         "title": "DedupeRequest",
+        "type": "object"
+      },
+      "DeletePerson": {
+        "additionalProperties": false,
+        "properties": {
+          "teams": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/HandOver"
+                },
+                {
+                  "$ref": "#/components/schemas/CloseTeam"
+                }
+              ]
+            },
+            "title": "Teams",
+            "type": "array"
+          }
+        },
+        "title": "DeletePerson",
         "type": "object"
       },
       "Deletion": {
@@ -12231,6 +12296,33 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HandOver": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "transfer",
+            "title": "Action",
+            "type": "string"
+          },
+          "organizationId": {
+            "format": "uuid",
+            "title": "Organizationid",
+            "type": "string"
+          },
+          "personId": {
+            "format": "uuid",
+            "title": "Personid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "organizationId",
+          "action",
+          "personId"
+        ],
+        "title": "HandOver",
         "type": "object"
       },
       "HealthStatus": {
@@ -34709,6 +34801,49 @@
         "title": "StoredQuery",
         "type": "object"
       },
+      "Successor": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "personId": {
+            "format": "uuid",
+            "title": "Personid",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "owner",
+              "admin",
+              "editor",
+              "viewer"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "personId",
+          "name",
+          "email",
+          "role"
+        ],
+        "title": "Successor",
+        "type": "object"
+      },
       "Suggestion": {
         "additionalProperties": false,
         "description": "A weak or ambiguous match. The phone shows it and asks Join or New.",
@@ -35554,6 +35689,34 @@
           "scientificName"
         ],
         "title": "TaxonQuery",
+        "type": "object"
+      },
+      "TeamDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/Successor"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "organizationId": {
+            "format": "uuid",
+            "title": "Organizationid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "organizationId",
+          "name",
+          "members"
+        ],
+        "title": "TeamDecision",
         "type": "object"
       },
       "TemporalExtent": {
@@ -53348,8 +53511,25 @@
     },
     "/api/v1/me": {
       "delete": {
-        "description": "Delete the account: every place goes at once, files and rows are purged after the\nrestore window, and a receipt records it (services/account_deletion.py).",
+        "description": "Resolve any last-Owner decisions and schedule deletion in one transaction.",
         "operationId": "delete_me_api_v1_me_delete",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DeletePerson"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Value"
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
             "content": {
@@ -53389,7 +53569,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem"
+                  "$ref": "#/components/schemas/DecisionsRequired"
                 }
               }
             },
@@ -53411,10 +53591,7 @@
             "customerSession": []
           }
         ],
-        "summary": "Delete Me",
-        "tags": [
-          "account"
-        ]
+        "summary": "Delete Me"
       },
       "get": {
         "operationId": "me_api_v1_me_get",

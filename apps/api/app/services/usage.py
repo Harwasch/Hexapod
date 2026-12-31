@@ -123,6 +123,7 @@ def admit_new_account(db: Session, settings: Settings) -> None:
     """The service-wide daily total, checked before a new account's row is made."""
     stmt = select(func.count()).where(Account.created_at > utcnow() - DAY)
     if settings.organizations:
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('new-accounts',0))"))
         stmt = stmt.where(Account.kind == "personal")
     made = db.scalar(stmt)
     if (made or 0) >= daily_signups(settings):
@@ -136,7 +137,13 @@ def admit_owner(db: Session, settings: Settings, person: uuid.UUID) -> None:
         select(func.count())
         .select_from(Membership)
         .join(Account)
-        .where(Membership.person_id == person, Membership.role == "owner", Account.kind == "team")
+        .where(
+            Membership.person_id == person,
+            Membership.role == "owner",
+            Account.principal_id.is_distinct_from(
+                select(Person.principal_id).where(Person.id == person).scalar_subquery()
+            ),
+        )
     )
     if (count or 0) >= limits(settings, plan).owned_teams:
         raise RateLimited(86400)

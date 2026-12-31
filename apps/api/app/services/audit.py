@@ -61,18 +61,21 @@ def record(
     *,
     role: str | None = None,
     person: UUID | None = None,
+    recovery: tuple[UUID, str] | None = None,
 ) -> None:
     if not enabled(db):
         return
     fields = db.info.get("audit", {"actor_kind": "system"}).copy()
     if person:
         fields.update(actor_kind="person", actor_id=person)
+    if recovery:
+        fields.update(actor_kind="staff", actor_id=recovery[0])
     db.add(
         AuditEvent(
             account_id=org,
             action=action,
             target_id=target,
-            detail={"role": role} if role else {},
+            detail={"reason": recovery[1]} if recovery else {"role": role} if role else {},
             **fields,
         )
     )

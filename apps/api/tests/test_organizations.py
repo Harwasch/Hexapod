@@ -75,6 +75,7 @@ def login(
             subject or str(uuid4()),
             email=f"{name}@example.com",
             emailVerified=verified,
+            auth_time=int(utcnow().timestamp()),
             iss="https://example.com",
             aud="https://example.com",
         )
@@ -95,7 +96,7 @@ def team(api: TestClient, h: Headers) -> Headers:
     return h | {"X-Organization": r.json()["id"]}
 
 
-def test_identity_selection_and_deletion(api: TestClient, db: Session) -> None:
+def test_identity_selection_and_deletion(api: TestClient, db: Session, sent: list[str]) -> None:
     a = login(api, "a")
     p = profile(api, a)
     home = p["organization"]["id"]
@@ -115,6 +116,8 @@ def test_identity_selection_and_deletion(api: TestClient, db: Session) -> None:
     assert api.delete(V + "/me", headers=t).status_code == 409
     assert api.get(V + "/me", headers=a | {"X-Organization": home}).status_code == 200
     assert profile(api, a)["organization"]["id"] == home
+    issue(api, t, "remaining")
+    assert accept(api, login(api, "remaining"), sent[-1]).is_success
     assert api.delete(V + "/me", headers=a).status_code == 409
     assert api.get(V + "/memberships", headers=t).json()[0]["id"] == p["id"]
     assert (

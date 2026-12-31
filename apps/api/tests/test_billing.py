@@ -448,6 +448,7 @@ def test_surface(paid: TestClient, api: TestClient, db: Session, stripe: Stripe)
     }
     h, org = customer(paid, db, stripe)
     p = place(db, org.id)
+    db.info["audit"] = {"actor_kind": "system"}
     _, key = place_keys.issue(
         db, owner_id=org.id, scene_id=p.id, label="Viewer", scopes=["place:view"]
     )

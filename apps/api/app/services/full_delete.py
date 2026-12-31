@@ -487,17 +487,27 @@ def finish_accounts(
     and write the account's receipt. The row stays as a tombstone for the receipts."""
     now = now or utcnow()
     done = 0
-    from app.services import place_keys, place_retention
+    from app.services import place_retention
 
     pending = (
         select(Account)
         .where(
             Account.deleted_at.is_not(None),
             or_(
-                Account.principal_id.is_not(None),
+                (
+                    Account.principal_id.is_not(None)
+                    & (
+                        (Account.deleted_at <= now - place_retention.RETENTION)
+                        | ~select(Person.id)
+                        .where(Person.principal_id == Account.principal_id)
+                        .exists()
+                    )
+                ),
                 (Account.kind == "team")
                 & (Account.deleted_at <= now - place_retention.RETENTION)
-                & select(Membership.person_id).where(Membership.account_id == Account.id).exists(),
+                & ~select(DeletionReceipt.id)
+                .where(DeletionReceipt.owner_id == Account.id, DeletionReceipt.subject == "account")
+                .exists(),
             ),
         )
         .with_for_update()
@@ -520,39 +530,22 @@ def finish_accounts(
         if counts is None:
             continue
         if account.kind == "team":
-            db.execute(delete(Membership).where(Membership.account_id == account.id))
-            db.execute(
-                delete(OrganizationInvite).where(OrganizationInvite.account_id == account.id)
-            )
+            for member in db.scalars(
+                delete(Membership)
+                .where(Membership.account_id == account.id)
+                .returning(Membership.person_id)
+            ):
+                audit.record(db, account.id, "membership.removed", member)
+            for invite in db.scalars(
+                delete(OrganizationInvite)
+                .where(OrganizationInvite.account_id == account.id)
+                .returning(OrganizationInvite.id)
+            ):
+                audit.record(db, account.id, "invite.revoked", invite)
             db.execute(delete(InviteDelivery).where(InviteDelivery.account_id == account.id))
             audit.record(db, account.id, "organization.purged", account.id)
         else:
-            for model, action in (
-                (OrganizationInvite, "invite.revoked"),
-                (PlaceShare, "share.revoked"),
-            ):
-                for tenant, key in db.execute(
-                    delete(model)
-                    .where(func.lower(model.email).in_(addresses))
-                    .returning(model.account_id, model.id)
-                ):
-                    audit.record(db, tenant, action, key)
-            db.execute(
-                delete(InviteDelivery).where(
-                    InviteDelivery.address_hash.in_(
-                        [place_keys.digest(email) for email in addresses]
-                    )
-                )
-            )
-            if person:
-                from app.services.organizations import revoke_issued
-
-                for tenant in db.scalars(
-                    select(Membership.account_id).where(Membership.person_id == person.id)
-                ):
-                    revoke_issued(db, tenant, person.id)
-                    audit.record(db, tenant, "membership.removed", person.id)
-                db.delete(person)
+            erase_identity(db, person, addresses)
             audit.record(db, account.id, "account.purged", account.id)
         from app.services.entitlements import erase
 
@@ -576,3 +569,33 @@ def finish_accounts(
         done += 1
     db.flush()
     return done
+
+
+def erase_identity(db: Session, person: Person | None, addresses: set[str]) -> None:
+    """Shared by the purge and the legacy writer reconciliation."""
+    from app.services import place_keys
+
+    for model, action in (
+        (OrganizationInvite, "invite.revoked"),
+        (PlaceShare, "share.revoked"),
+    ):
+        for tenant, key in db.execute(
+            delete(model)
+            .where(func.lower(model.email).in_(addresses))
+            .returning(model.account_id, model.id)
+        ):
+            audit.record(db, tenant, action, key)
+    db.execute(
+        delete(InviteDelivery).where(
+            InviteDelivery.address_hash.in_([place_keys.digest(email) for email in addresses])
+        )
+    )
+    if person:
+        from app.services.account_deletion import remove_involuntary
+
+        for tenant in db.scalars(
+            select(Membership.account_id).where(Membership.person_id == person.id)
+        ):
+            remove_involuntary(db, tenant, person.id)
+        db.flush()
+        db.delete(person)

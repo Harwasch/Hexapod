@@ -12,7 +12,8 @@ from datetime import timedelta
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
@@ -31,8 +32,16 @@ from app.models.account import (
 from app.models.base import utcnow
 from app.models.scan_request import ScanRequest
 from app.models.scene import Scene
-from app.services import account_deletion, audit, customer_auth, organizations, place_keys
-from app.services.errors import ConflictError, ForbiddenError, NotFoundError, UnauthorizedError
+from app.schemas import organizations as schema
+from app.services import (
+    account_deletion,
+    audit,
+    customer_auth,
+    invite_mail,
+    organizations,
+    place_keys,
+)
+from app.services.errors import ForbiddenError, NotFoundError, UnauthorizedError
 
 router = APIRouter(tags=["account"])
 
@@ -179,6 +188,7 @@ def link_founder(value: FounderLink, db: DbSession, settings: SettingsDep, calle
         person.age_confirmed_at = utcnow()
         person.legacy_account_id = founder.id
         person.founder_checked = True
+        person.founder_granted = False
         organizations.ensure_owner(db, founder, person)
         audit.record(db, founder.id, "founder.linked", person.id)
     else:
@@ -215,25 +225,57 @@ def confirm_age(
     return me(db, settings, caller)
 
 
-@router.delete("/me", status_code=202)
-def delete_me(db: DbSession, caller: SignedIn) -> dict[str, str]:
-    """Delete the account: every place goes at once, files and rows are purged after the
-    restore window, and a receipt records it (services/account_deletion.py)."""
+def require_fresh_sign_in(caller: SignedIn) -> None:
+    """Use the verified authentication time. Refreshing a token does not refresh sign-in."""
+    if caller.auth_time is None or not -10 <= utcnow().timestamp() - caller.auth_time <= 300:
+        raise ForbiddenError("Sign in again. A recent sign-in must be verified.")
+
+
+legacy_deletion = APIRouter()
+organization_deletion = APIRouter()
+
+
+@legacy_deletion.delete("/me", status_code=202, name="delete_me", response_model=dict[str, str])
+def legacy_delete_me(
+    db: DbSession, caller: SignedIn, request: Request, settings: SettingsDep
+) -> dict[str, str] | Response:
+    """Schedule the signed-in customer's account deletion."""
+    return delete_me(db, caller, request, settings)
+
+
+@organization_deletion.delete(
+    "/me",
+    status_code=202,
+    responses={409: {"model": schema.DecisionsRequired}},
+    response_model=dict[str, str],
+)
+def delete_me(
+    db: DbSession,
+    caller: SignedIn,
+    request: Request,
+    settings: SettingsDep,
+    value: schema.DeletePerson | None = None,
+) -> dict[str, str] | Response:
+    """Resolve any last-Owner decisions and schedule deletion in one transaction."""
     if caller.kind != "customer" or caller.owner_id == FOUNDER_ACCOUNT_ID:
         raise ForbiddenError("The founder account can't be deleted from here.")
+    assert caller.owner_id
+    account_id = caller.owner_id
+    mail = []
     if caller.person_id:
+        require_fresh_sign_in(caller)
         org = lock_member(db, caller)
-        person = db.get_one(Person, caller.person_id, with_for_update=True)
-        organizations.sole_personal(db, org, person)
-        if db.scalar(
-            select(Membership.account_id).where(
-                Membership.person_id == person.id, Membership.account_id != org.id
-            )
-        ):
-            raise ConflictError("Leave your teams first.")
-        person.deleted_at = utcnow()
-        audit.record(db, org.id, "person.deleted", person.id)
-    when = account_deletion.request(db, caller.owner_id)  # type: ignore[arg-type]
+        plan = account_deletion.plan_exit(
+            db, settings, org, caller.person_id, value or schema.DeletePerson()
+        )
+        if isinstance(plan, schema.DecisionsRequired):
+            return JSONResponse(plan.model_dump(mode="json", by_alias=True), status_code=409)
+        home, mail = plan
+        account_id = home.id
+    when = account_deletion.request(db, account_id)
+    db.flush()
+    for email, team_id in mail:
+        invite_mail.delivery(request).ownership(email, team_id)
     db.commit()
     return {"purgeAfter": when.isoformat()}
 
