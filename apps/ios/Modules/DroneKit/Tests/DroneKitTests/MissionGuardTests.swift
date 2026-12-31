@@ -316,3 +316,29 @@ private struct Generator {
   let sticks = f.step(0).sticks
   #expect(sticks.forward < 0 && sticks.forward >= -0.5)
 }
+
+@Test func expiredApprovalNeedsAnotherLiveGroundPress() throws {
+  var f = Fixture()
+  let draft = testDraft()
+  f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false, batteryPercent: 90,
+    height: 0, velocity: .zero, attitude: .zero)
+  _ = f.step(60)
+  #expect(f.core.previewMission(draft, at: 60) == nil)
+  #expect(f.core.previewMission(draft, at: 61) == nil) // no recent ground observation
+  #expect(f.step(61, .takeOff).action == .none)
+  let ticket = try required(f.core.previewMission(draft, at: 61))
+  #expect(f.core.confirmByPersonPress(ticket, current: testDraft(height: 11),
+    using: testControls, at: 61.01) == nil)
+  #expect(f.core.confirmByPersonPress(ticket, current: draft, using: testControls, at: 61.02) == nil)
+  let shown = try required(f.core.previewMission(draft, at: 61.03))
+  var stale = f
+  #expect(stale.core.confirmByPersonPress(shown, current: draft, using: testControls, at: 62) == nil)
+  let renewed = try required(f.core.confirmByPersonPress(shown, current: draft, using: testControls, at: 61.1))
+  #expect(renewed.mayFly.first?.confirmedAt == 61.1)
+  #expect(f.core.confirmByPersonPress(shown, current: draft, using: testControls, at: 61.2) == nil)
+  #expect(f.step(61.3, .takeOff).action == .takeOff)
+  f.telemetry.flight = .flying
+  f.telemetry.motorsOn = true
+  _ = f.step(62)
+  #expect(f.core.previewMission(draft, at: 122) == nil)
+}
