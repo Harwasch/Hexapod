@@ -1,5 +1,7 @@
 # Simulated Neo 2 doorway clearance
 
+Historical failed-hold model. See [station keeping](Hold.md) for the current room proof.
+
 **No finite door width passes the sustained draught proof.** An assumed
 0.45 m/s step at k = 3/s pushes at 1.35 m/s² at rest. Even spending the
 entire stressed 0.9 m/s² brake sideways leaves 0.45 m/s² of outward
