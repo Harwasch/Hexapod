@@ -681,11 +681,16 @@ private extension SIMD4 where Scalar == Double {
 final class LandingPermit: @unchecked Sendable {
   private let lock = NSLock()
   private var valid = true
-  private let until = ProcessInfo.processInfo.systemUptime + 0.05
+  private let clock: @Sendable () -> Double
+  private let until: Double
+  init(clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }) {
+    self.clock = clock
+    until = clock() + 0.05
+  }
   func revoke() { lock.withLock { valid = false } }
   func use(_ enqueue: () throws -> Void) throws {
     try lock.withLock {
-      guard valid, ProcessInfo.processInfo.systemUptime < until else { throw DroneFailure.timedOut }
+      guard valid, clock() < until else { throw DroneFailure.timedOut }
       valid = false
       try enqueue()
     }
@@ -700,6 +705,9 @@ protocol ProtectedDescent: Sendable {
 /// the watchdog. Keep the connection alive until decision.landed. Use a new guard for a new sortie.
 public actor FlightGuard {
   private let drone: any Drone
+  private let clock: @Sendable () -> Double
+  private let manual: Bool
+  private var pending: FlightGuardCore.Decision?
   private var core: FlightGuardCore
   private var telemetry = Telemetry(receivedAt: -.infinity, flight: .unknown)
   private var wish = FlightWish(phase: .hover)
@@ -719,7 +727,14 @@ public actor FlightGuard {
       limit: Double) -> Double { 0 }
   }
 
-  public init(drone: any Drone, controls: MissionControls? = nil) {
+  /// A simulated test rig can supply monotonic seconds and drive tick() explicitly.
+  /// Hardware always keeps the independent watchdog on system uptime.
+  public init(drone: any Drone, controls: MissionControls? = nil,
+    clock: (@Sendable () -> Double)? = nil)
+  {
+    manual = drone.profile.simulated && clock != nil
+    let uptime: @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }
+    self.clock = manual ? (clock ?? uptime) : uptime
     self.drone = drone
     core = FlightGuardCore(profile: drone.profile, controls: controls)
   }
@@ -727,14 +742,14 @@ public actor FlightGuard {
   public var mission: Mission? { core.mission }
 
   public func previewMission(_ draft: Mission) -> MissionPreview? {
-    core.previewMission(draft, at: ProcessInfo.processInfo.systemUptime)
+    core.previewMission(draft, at: clock())
   }
 
   public func confirmByPersonPress(_ shown: MissionPreview, current: Mission,
     using controls: MissionControls) -> Mission?
   {
     core.confirmByPersonPress(shown, current: current, using: controls,
-      at: ProcessInfo.processInfo.systemUptime)
+      at: clock())
   }
 
   public func withdrawArea(_ id: String) async {
@@ -752,7 +767,7 @@ public actor FlightGuard {
     let critical = sample.batteryCritical || telemetry.batteryCritical
     let demanded = telemetry.landingDemanded || sample.landingDemanded || sample.flight == .landing
       || sample.landingReason != nil
-    if sample.receivedAt.isFinite, sample.receivedAt <= ProcessInfo.processInfo.systemUptime {
+    if sample.receivedAt.isFinite, sample.receivedAt <= clock() {
       if sample.newer(than: telemetry) { telemetry = sample }
       else if sample.sourceOrder == telemetry.sourceOrder && sample.receivedAt == telemetry.receivedAt {
         telemetry.batteryPercent = sample.batteryPercent
@@ -765,7 +780,7 @@ public actor FlightGuard {
       || (sample.landingDemanded && decision?.landed != true)) {
       let result = decide(.none)
       supervise()
-      Task { await apply(result) }
+      schedule(result)
     }
   }
 
@@ -774,17 +789,17 @@ public actor FlightGuard {
   {
     permit?.revoke()
     // A queued mission update on resume must not erase a missed watchdog interval.
-    if running && ProcessInfo.processInfo.systemUptime - appAt >= 3 && decision?.landing != true {
+    if running && clock() - appAt >= 3 && decision?.landing != true {
       (drone as? any MotionRevoking)?.revokeMotion()
       let overdue = decide(.none)
-      Task { await apply(overdue) }
+      schedule(overdue)
     }
     self.wish = wish
     self.pose = pose
     self.pictureAt = pictureAt
     self.space = space
     self.returnBudget = returnSeconds.map(ReturnBudget.seconds) ?? returnBudget
-    appAt = ProcessInfo.processInfo.systemUptime
+    appAt = clock()
     if !running && telemetry.flight == .grounded && decision?.landed != true {
       _ = decide(.none)
     }
@@ -795,7 +810,7 @@ public actor FlightGuard {
   public var readyForTakeOff: Bool {
     guard !running else { return false }
     var probe = core
-    return probe.step(now: ProcessInfo.processInfo.systemUptime, wish: wish, pose: pose,
+    return probe.step(now: clock(), wish: wish, pose: pose,
       telemetry: telemetry, pictureAt: pictureAt, space: space, appAt: appAt, command: .takeOff,
       returnBudget: returnBudget).action == .takeOff
   }
@@ -826,7 +841,7 @@ public actor FlightGuard {
   public func setRecording(_ on: Bool) async throws {
     if on {
       guard running, decision?.landing == false, telemetry.flight == .flying,
-        telemetry.motorsOn == true, ProcessInfo.processInfo.systemUptime - telemetry.receivedAt <= 0.5
+        telemetry.motorsOn == true, clock() - telemetry.receivedAt <= 0.5
       else { throw DroneFailure.refused("Not airborne") }
     }
     try await drone.setRecording(on)
@@ -841,16 +856,30 @@ public actor FlightGuard {
 
   private func decide(_ command: FlightGuardCore.OperatorCommand) -> FlightGuardCore.Decision {
     permit?.revoke()
-    let value = core.step(now: ProcessInfo.processInfo.systemUptime, wish: wish, pose: pose,
+    let value = core.step(now: clock(), wish: wish, pose: pose,
       telemetry: telemetry, pictureAt: pictureAt, space: space, appAt: appAt, command: command,
       returnBudget: returnBudget)
     decision = value
     return value
   }
 
+  private func schedule(_ value: FlightGuardCore.Decision) {
+    if manual { pending = value }
+    else { Task { await apply(value) } }
+  }
+
+  /// Finish one virtual watchdog step, including actuator calls. No timer races.
+  public func tick() async {
+    guard manual, running else { return }
+    let result = pending ?? decide(.none)
+    pending = nil
+    await apply(result)
+  }
+
   private func supervise() {
     guard !running else { return }
     running = true
+    guard !manual else { return }
     // Retain the watchdog through app silence. A suspended ACK must never hold up the next tick.
     Task {
       let clock = ContinuousClock()
@@ -868,9 +897,9 @@ public actor FlightGuard {
   private func apply(_ result: FlightGuardCore.Decision) async {
     if result.landed { running = false }
     if result.action == .land || result.action == .forceLand || result.action == .confirmLanding {
-      let authorization = LandingPermit()
+      let authorization = LandingPermit(clock: clock)
       permit = authorization
-      Task {
+      let submission = Task {
         do {
           if result.action != .land, let adapter = drone as? any ProtectedDescent {
             try await adapter.descend(confirm: result.action == .confirmLanding, permit: authorization)
@@ -878,17 +907,19 @@ public actor FlightGuard {
           else if result.action == .forceLand { try await drone.forceLand() }
           else {
             try await drone.land()
-            core.landAccepted(at: ProcessInfo.processInfo.systemUptime)
+            core.landAccepted(at: clock())
           }
         } catch { failure = error as? DroneFailure ?? .notConnected }
       }
+      if manual { await submission.value }
     }
     if let pitch = result.gimbalPitch, pitch != lastPitch {
       lastPitch = pitch
-      Task {
+      let submission = Task {
         do { try await drone.setGimbal(pitch: pitch) }
         catch { failure = error as? DroneFailure ?? .notConnected }
       }
+      if manual { await submission.value }
     }
     await drone.setSticks(result.sticks)
   }
