@@ -53,6 +53,12 @@ def upgrade() -> None:
         INSERT INTO memberships (account_id,person_id,role,joined_at)
         SELECT last_account_id,id,'owner',created_at FROM people
     """)
+    # Earlier clients submit anonymous requests and need no new fields.
+    op.execute("""
+        ALTER TABLE scan_requests
+          ADD owner_id uuid REFERENCES accounts ON DELETE SET NULL,
+          ADD requested_by uuid REFERENCES people ON DELETE SET NULL
+    """)
     op.execute("""
         CREATE TABLE organization_invites (
             id uuid PRIMARY KEY,
@@ -142,6 +148,8 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_table("audit_events")
     op.execute("DROP FUNCTION protect_audit()")
+    op.drop_column("scan_requests", "requested_by")
+    op.drop_column("scan_requests", "owner_id")
     op.drop_table("invite_deliveries")
     op.drop_index("usage_person", table_name="usage_events")
     op.drop_column("usage_events", "person_id")

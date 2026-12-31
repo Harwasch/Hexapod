@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from geoalchemy2 import Geometry, WKBElement
-from sqlalchemy import BigInteger, Boolean, DateTime, Index, String, Text, false
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, String, Text, false
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -27,6 +28,9 @@ class ScanRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # indefinitely; the index also keeps a later prune by age cheap, should that change.
     __table_args__ = (Index("ix_scan_requests_created_at", "created_at"),)
 
+    # A visitor's contact address never establishes identity or organization access.
+    owner_id: Mapped[UUID | None] = mapped_column(ForeignKey("accounts.id", ondelete="SET NULL"))
+    requested_by: Mapped[UUID | None] = mapped_column(ForeignKey("people.id", ondelete="SET NULL"))
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     email: Mapped[str] = mapped_column(String(254), nullable=False)
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")

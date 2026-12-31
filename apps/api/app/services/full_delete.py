@@ -45,6 +45,7 @@ from app.models.agent_run import AgentRun
 from app.models.base import utcnow
 from app.models.draw import DrawView
 from app.models.enums import RunStatus
+from app.models.scan_request import ScanRequest
 from app.models.scene import Scene, SceneEvent, ScenePreview, SceneScan
 from app.models.scene_library import LibraryEntry
 from app.services import audit, browser_scan, draw, jobs, live_build
@@ -429,7 +430,59 @@ def purge_rounds(db: Session, stores: Sequence[ObjectStorage], now: datetime | N
     return len(rows)
 
 
-def finish_accounts(db: Session, now: datetime | None = None) -> int:
+def purge_requests(
+    db: Session,
+    account: Account,
+    person: Person | None,
+    addresses: set[str],
+    stores: Sequence[ObjectStorage],
+) -> dict[str, int] | None:
+    """Keep the rows for a retry until the private upload is gone, including its parts."""
+    owned = ScanRequest.owner_id == account.id
+    if person:
+        owned = owned | (ScanRequest.requested_by == person.id)
+    if addresses:
+        # Visitor forms were never an authenticated assertion of organization membership.
+        owned = owned | (
+            ScanRequest.owner_id.is_(None) & func.lower(ScanRequest.email).in_(addresses)
+        )
+    rows = list(
+        db.scalars(
+            select(ScanRequest)
+            .where(owned)
+            .order_by(ScanRequest.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    )
+    if not rows:
+        return {}
+    counts = {"scanRequests": len(rows), "objects": 0, "objectsRemaining": 0}
+    for row in rows:
+        if not row.video_key:
+            continue
+        if not stores:
+            return None
+        for store in stores:
+            if row.video_upload_id:
+                try:
+                    store.abort_multipart(row.video_key, row.video_upload_id)
+                except ClientError as exc:
+                    if exc.response["Error"]["Code"] != "NoSuchUpload":
+                        raise
+            removed, left = _sweep(store, {row.video_key}, {f"scan-requests/{row.id}/"})
+            if left:
+                return None
+            counts["objects"] += removed
+    for row in rows:
+        audit.record(db, row.owner_id or account.id, "request.purged", row.id)
+        db.delete(row)
+    return counts
+
+
+def finish_accounts(
+    db: Session, now: datetime | None = None, *, stores: Sequence[ObjectStorage] = ()
+) -> int:
     """Accounts deleted by their owner whose places are all purged: forget who they were
     and write the account's receipt. The row stays as a tombstone for the receipts."""
     now = now or utcnow()
@@ -452,14 +505,9 @@ def finish_accounts(db: Session, now: datetime | None = None) -> int:
     for account in db.scalars(pending):
         if db.scalar(select(Scene.id).where(Scene.owner_id == account.id).limit(1)):
             continue
-        if account.kind == "team":
-            db.execute(delete(Membership).where(Membership.account_id == account.id))
-            db.execute(
-                delete(OrganizationInvite).where(OrganizationInvite.account_id == account.id)
-            )
-            db.execute(delete(InviteDelivery).where(InviteDelivery.account_id == account.id))
-            audit.record(db, account.id, "organization.purged", account.id)
-        else:
+        person = None
+        addresses: set[str] = set()
+        if account.kind != "team":
             person = db.scalar(
                 select(Person).where(Person.principal_id == account.principal_id).with_for_update()
             )
@@ -468,6 +516,17 @@ def finish_accounts(db: Session, now: datetime | None = None) -> int:
                 for email in (account.email, person.email if person else None)
                 if email
             }
+        counts = purge_requests(db, account, person, addresses, stores)
+        if counts is None:
+            continue
+        if account.kind == "team":
+            db.execute(delete(Membership).where(Membership.account_id == account.id))
+            db.execute(
+                delete(OrganizationInvite).where(OrganizationInvite.account_id == account.id)
+            )
+            db.execute(delete(InviteDelivery).where(InviteDelivery.account_id == account.id))
+            audit.record(db, account.id, "organization.purged", account.id)
+        else:
             for model, action in (
                 (OrganizationInvite, "invite.revoked"),
                 (PlaceShare, "share.revoked"),
@@ -507,7 +566,7 @@ def finish_accounts(db: Session, now: datetime | None = None) -> int:
                 subject_id=account.id,
                 requested_at=account.deleted_at,
                 purged_at=now,
-                counts={},
+                counts=counts,
                 backups_clear_at=now + BACKUPS_KEEP,
             )
         )

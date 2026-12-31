@@ -29,6 +29,7 @@ from app.models.account import (
     SupportGrant,
 )
 from app.models.base import utcnow
+from app.models.scan_request import ScanRequest
 from app.models.scene import Scene
 from app.services import account_deletion, audit, customer_auth, organizations, place_keys
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError, UnauthorizedError
@@ -164,6 +165,13 @@ def link_founder(value: FounderLink, db: DbSession, settings: SettingsDep, calle
                 organizations.revoke_issued(db, founder.id, previous.id)
                 db.delete(old)
                 audit.record(db, founder.id, "membership.removed", previous.id)
+        for request_id in db.scalars(
+            update(ScanRequest)
+            .where(ScanRequest.owner_id == org.id)
+            .values(owner_id=founder.id)
+            .returning(ScanRequest.id)
+        ):
+            audit.record(db, founder.id, "request.transferred", request_id)
         customer_auth.link_founder(db, org.id)
         if previous and previous.id != person.id:
             db.flush()

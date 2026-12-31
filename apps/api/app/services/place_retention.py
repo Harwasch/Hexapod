@@ -235,7 +235,7 @@ def purge(
         for place in places:
             db.delete(place)
         db.flush()
-        counts["accounts"] = full_delete.finish_accounts(db, now)
+        counts["accounts"] = full_delete.finish_accounts(db, now, stores=stores)
     return counts
 
 

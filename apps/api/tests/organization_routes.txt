@@ -238,10 +238,10 @@ deny POST /api/v1/research/evidence/{evidence_id}/image/registrations
 deny POST /api/v1/research/evidence/{evidence_id}/image/registrations/preview
 deny POST /api/v1/research/investigations/{investigation_id}/runs
 deny POST /api/v1/research/runs/{run_id}/cancel
-deny POST /api/v1/scan-requests
-deny POST /api/v1/scan-requests/video
-deny POST /api/v1/scan-requests/video/finish
-deny POST /api/v1/scan-requests/video/status
+editor POST /api/v1/scan-requests
+editor POST /api/v1/scan-requests/video
+editor POST /api/v1/scan-requests/video/finish
+viewer POST /api/v1/scan-requests/video/status
 deny POST /api/v1/scenes
 deny POST /api/v1/scenes/{scene_id}/agent/claim
 deny POST /api/v1/scenes/{scene_id}/agent/runs/{run_id}/charges

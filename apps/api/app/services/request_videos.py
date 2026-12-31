@@ -13,12 +13,15 @@ import hashlib
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.orm import Session
 
+from app.models.account import GUEST_ACCOUNT_ID, Account, Person
 from app.models.scan_request import ScanRequest
 from app.schemas.scan_request import VideoStart, VideoUpload
+from app.services import audit
 from app.services.errors import ConflictError, GoneError, InvalidInputError, NotFoundError
 from app.storage import ObjectStorage
 from app.storage.base import MultipartPart
@@ -42,8 +45,19 @@ def digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def _request(db: Session, token: str, *, lock: bool = False) -> ScanRequest:
-    query = select(ScanRequest).where(ScanRequest.video_token_hash == digest(token))
+def available() -> ColumnElement[bool]:
+    """A phone can open its private link without an organization session."""
+    active = select(Account.id).where(Account.deleted_at.is_(None), Account.suspended_at.is_(None))
+    people = select(Person.id).where(Person.deleted_at.is_(None))
+    return (ScanRequest.owner_id.is_(None) | ScanRequest.owner_id.in_(active)) & (
+        ScanRequest.requested_by.is_(None) | ScanRequest.requested_by.in_(people)
+    )
+
+
+def _request(db: Session, token: str, *, selected: UUID | None, lock: bool = False) -> ScanRequest:
+    query = select(ScanRequest).where(ScanRequest.video_token_hash == digest(token), available())
+    if selected is not None:
+        query = query.where(ScanRequest.owner_id == selected)
     row = db.scalar(query.with_for_update() if lock else query)
     if row is None:
         raise NotFoundError("video link", "given")
@@ -52,8 +66,8 @@ def _request(db: Session, token: str, *, lock: bool = False) -> ScanRequest:
     return row
 
 
-def received(db: Session, token: str) -> bool:
-    return _request(db, token).video_received_at is not None
+def received(db: Session, token: str, *, selected: UUID | None = None) -> bool:
+    return _request(db, token, selected=selected).video_received_at is not None
 
 
 def _abandon(storage: ObjectStorage, row: ScanRequest) -> None:
@@ -66,9 +80,11 @@ def _abandon(storage: ObjectStorage, row: ScanRequest) -> None:
     row.video_upload_id = None
 
 
-def start(db: Session, storage: ObjectStorage, payload: VideoStart) -> VideoUpload:
+def start(
+    db: Session, storage: ObjectStorage, payload: VideoStart, *, selected: UUID | None = None
+) -> VideoUpload:
     """Opens the upload, or opens it afresh: a phone that starts again sends the whole video."""
-    row = _request(db, payload.token, lock=True)
+    row = _request(db, payload.token, selected=selected, lock=True)
     if row.video_received_at is not None:
         raise ConflictError("This request already has its video.")
     _abandon(storage, row)
@@ -86,12 +102,20 @@ def start(db: Session, storage: ObjectStorage, payload: VideoStart) -> VideoUplo
                 key, upload_id, number, content_length=length, expires_in=URL_LIFE_S
             )
         )
+    audit.record(db, row.owner_id or GUEST_ACCOUNT_ID, "request.video.started", row.id)
     db.commit()
     return VideoUpload(size=PART_BYTES, urls=urls)
 
 
-def finish(db: Session, storage: ObjectStorage, token: str, etags: list[str]) -> None:
-    row = _request(db, token, lock=True)
+def finish(
+    db: Session,
+    storage: ObjectStorage,
+    token: str,
+    etags: list[str],
+    *,
+    selected: UUID | None = None,
+) -> None:
+    row = _request(db, token, selected=selected, lock=True)
     if row.video_received_at is not None:
         return  # the answer to the first try was lost on the way
     if not row.video_key or not row.video_upload_id:
@@ -108,4 +132,5 @@ def finish(db: Session, storage: ObjectStorage, token: str, etags: list[str]) ->
         db.commit()
         raise InvalidInputError("The video did not arrive whole. Please send it again.")
     row.video_received_at = datetime.now(tz=UTC)
+    audit.record(db, row.owner_id or GUEST_ACCOUNT_ID, "request.video.received", row.id)
     db.commit()

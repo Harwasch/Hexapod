@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from psycopg.errors import QueryCanceled
 from pydantic import TypeAdapter, ValidationError
@@ -23,12 +23,16 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import DataError, DBAPIError
 from sqlalchemy.orm import Session
 
+from app.models.account import GUEST_ACCOUNT_ID
 from app.models.scan_request import ScanRequest
 from app.schemas.geojson import Footprint
 from app.schemas.scan_request import ScanRequestCreate, ScanRequestRead
-from app.services import request_videos
+from app.services import audit, request_videos
 from app.services.errors import InvalidInputError
 from app.storage import ObjectStorage
+
+if TYPE_CHECKING:
+    from app.api.gate import Caller
 
 FOOTPRINT: TypeAdapter[Footprint] = TypeAdapter(Footprint)
 
@@ -114,7 +118,12 @@ def stored_today(db: Session) -> int:
 
 
 def create_scan_request(
-    db: Session, payload: ScanRequestCreate, *, daily_cap: int, clean_timeout_ms: int
+    db: Session,
+    payload: ScanRequestCreate,
+    *,
+    daily_cap: int,
+    clean_timeout_ms: int,
+    caller: Caller | None = None,
 ) -> str:
     """Stores a request, or quietly drops one whose honeypot was filled in. Returns the token of
     its private video link either way; a dropped one's opens nothing."""
@@ -145,18 +154,28 @@ def create_scan_request(
         if stored_today(db) >= daily_cap:
             db.rollback()
             raise DailyCapReached
-        db.add(
-            ScanRequest(
-                name=payload.name,
-                email=payload.email,
-                notes=payload.notes.strip(),
-                boundary=boundary,
-                parcel_ids=payload.parcel_ids,
-                outline_unvalidated=raw is not None,
-                raw_outline=raw,
-                video_token_hash=request_videos.digest(token),
-            )
+        owner = person = None
+        if caller and caller.person_id:
+            from app.api.gate import lock_member
+
+            owner = lock_member(db, caller).id
+            person = caller.person_id
+        row = ScanRequest(
+            owner_id=owner,
+            requested_by=person,
+            name=payload.name,
+            email=payload.email,
+            notes=payload.notes.strip(),
+            boundary=boundary,
+            parcel_ids=payload.parcel_ids,
+            outline_unvalidated=raw is not None,
+            raw_outline=raw,
+            video_token_hash=request_videos.digest(token),
         )
+        db.add(row)
+        if audit.enabled(db):
+            db.flush()
+            audit.record(db, owner or GUEST_ACCOUNT_ID, "request.created", row.id)
         db.commit()
     except DataError as error:
         # Raised from the values themselves; its message (parameters hidden by the engine
@@ -177,6 +196,7 @@ def list_scan_requests(db: Session, storage: ObjectStorage, limit: int) -> list[
             func.ST_AsGeoJSON(ScanRequest.boundary),
             func.ST_Area(func.geography(ScanRequest.boundary)),
         )
+        .where(request_videos.available())
         .order_by(ScanRequest.created_at.desc(), ScanRequest.id)
         .limit(limit)
     ).all()
@@ -207,4 +227,7 @@ def list_scan_requests(db: Session, storage: ObjectStorage, limit: int) -> list[
                 else None,
             )
         )
+        audit.record(db, row.owner_id or GUEST_ACCOUNT_ID, "request.viewed", row.id)
+    if rows and audit.enabled(db):
+        db.commit()
     return result

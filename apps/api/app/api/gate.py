@@ -706,7 +706,14 @@ ORGANIZATION_ROUTES = {
     ("GET", V1 + "/activity.csv"): "admin",
     ("GET", V1 + "/entitlements"): "viewer",
 }
-CUSTOMER_ROUTES = [*_LEGACY_CUSTOMER_ROUTES, *ORGANIZATION_ROUTES]
+# Also public for visitors and the phone holding the separate upload link.
+_REQUEST_ROLES = {
+    ("POST", V1 + "/scan-requests"): "editor",
+    ("POST", V1 + "/scan-requests/video"): "editor",
+    ("POST", V1 + "/scan-requests/video/finish"): "editor",
+    ("POST", V1 + "/scan-requests/video/status"): "viewer",
+}
+CUSTOMER_ROUTES = [*_LEGACY_CUSTOMER_ROUTES, *ORGANIZATION_ROUTES, *_REQUEST_ROLES]
 _VIEW_POSTS = {
     _SCENE + "/token",
     V1 + "/me/age",
@@ -721,6 +728,7 @@ ROLE_TABLE = {
 ROLE_TABLE.update(
     {
         **ORGANIZATION_ROUTES,
+        **_REQUEST_ROLES,
         ("DELETE", V1 + "/me"): "owner",
         ("POST", V1 + "/me/founder"): "owner",
         ("GET", _PLACE + "/keys"): "editor",
