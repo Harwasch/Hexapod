@@ -223,6 +223,21 @@ def test_raw_safety(
     capture.created_at = now
     assert expire() == 0
     capture.created_at = old
+    capture.kind = CaptureKind.POINT_CLOUD
+    assert expire() == 0
+    capture.kind = CaptureKind.IMAGES
+    capture.status = CaptureStatus.IN_PROGRESS
+    assert expire() == 0
+    capture.status = CaptureStatus.COMPLETE
+    account.deleted_at = now
+    assert expire() == 0
+    account.deleted_at = None
+    from app.models import Job
+
+    job = Job(capture_id=capture.id, recipe="example", recipe_version="1")
+    db.add(job)
+    assert expire() == 0
+    db.delete(job)
     file.storage_key = f"captures/{uuid4()}/source/raw"
     with pytest.raises(ConflictError):
         expire()

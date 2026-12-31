@@ -39,7 +39,8 @@ def assert_erased(db: Session, stores: Sequence[ObjectStorage], ids: list[UUID])
         quoted = db.connection().dialect.identifier_preparer.quote(name)
         assert not db.scalar(
             text(
-                f"SELECT EXISTS(SELECT FROM public.{quoted} t WHERE (to_jsonb(t) - CAST(:proof AS text[]))::text ~ :pattern)"
+                f"SELECT EXISTS(SELECT FROM public.{quoted} t "
+                "WHERE (to_jsonb(t) - CAST(:proof AS text[]))::text ~ :pattern)"
             ),
             {"pattern": pattern, "proof": proof_ids.get(name, [])},
         ), name

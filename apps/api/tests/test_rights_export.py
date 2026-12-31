@@ -144,6 +144,7 @@ def test_export(rights: TestClient, db: Session, storage: S3Storage, settings: S
     job.expires_at = utcnow()
     db.commit()
     assert api.get(P + "/export/" + info["parts"][0], headers=h).status_code == 404
+    assert "export" not in api.get(P, headers=h).json()
     assert data_export.work(db, settings, [storage])
     assert not storage.list_objects("exports/").objects
     assert not db.scalar(select(DataExport))
@@ -401,16 +402,33 @@ def test_hidden_sources(
             "sensorId": str(camera.id),
         },
     )
-    db.add_all([raw, browser])
+    gone = Scene(owner_id=org, name="Gone", deleted_at=utcnow())
+    db.add(gone)
+    db.flush()
+    linked = Capture(owner_id=org, slug=uuid4().hex, name="Linked", kind=CaptureKind.VIDEO)
+    old = Capture(
+        owner_id=org,
+        slug=uuid4().hex,
+        name="Orphan",
+        kind=CaptureKind.VIDEO,
+        metadata_={"origin": browser_scan.ORIGIN, "sceneId": str(gone.id)},
+    )
+    db.add_all([raw, browser, linked, old])
     db.flush()
     db.add_all(
         [
             SceneScan(scene_id=place.id, capture_id=raw.id),
-            SceneScan(id=hidden_id, scene_id=place.id, sensor_id=camera.id, deleted_at=utcnow()),
+            SceneScan(
+                id=hidden_id,
+                scene_id=place.id,
+                sensor_id=camera.id,
+                capture_id=linked.id,
+                deleted_at=utcnow(),
+            ),
         ]
     )
     db.commit()
-    for capture in (raw, browser):
+    for capture in (raw, browser, linked, old):
         storage.put_object(f"captures/{capture.id}/source/raw", b"sensitive", "video/mp4")
     assert rights.post(P, headers=h, json={"type": "export"}).is_success
     assert data_export.work(db, settings, [storage])
@@ -419,7 +437,8 @@ def test_hidden_sources(
     with ZipFile(
         io.BytesIO(storage.get_object(data_export.prefix(job) + str(job.parts[0]) + ".zip"))
     ) as z:
-        assert all(str(raw.id) not in name and str(browser.id) not in name for name in z.namelist())
+        for capture in (raw, browser, linked, old):
+            assert all(str(capture.id) not in name for name in z.namelist())
 
 
 def test_inconsistent_preview(

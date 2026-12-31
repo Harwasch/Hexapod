@@ -199,6 +199,7 @@ def test_grants_and_policy(rights: TestClient, db: Session, settings: Settings) 
         revoke = {"type": "revoke", "id": str(g.id)}
         assert api.post(P, headers=other, json=revoke).status_code == 404
         assert api.post(P, headers=h, json=revoke).status_code == 204
+        assert api.post(P, headers=h, json=revoke).status_code == 404
         assert api.get(V + f"/scenes/{g.scene_id}", headers=op).status_code == 404
     person = UUID(profile(api, h)["id"])
     member = db.get_one(Membership, (org, person))
@@ -607,6 +608,11 @@ def test_conflicting_documents(rights: TestClient, settings: Settings, db: Sessi
     assert not rights.get(P, headers=h).json()["provider"]["enabled"]
     assert rights.post(P, headers=h, json={"type": "recording", "enabled": True}).is_success
     assert db.scalar(text("SELECT count(*) FROM consents")) == 1
+    assert db.scalar(
+        select(AuditEvent).where(
+            AuditEvent.action == "consent.given", AuditEvent.account_id == home(rights, h)
+        )
+    )
     assert rights.post(P, headers=h, json={"type": "recording", "enabled": False}).is_success
     assert not rights.get(P, headers=h).json()["recording"]
 

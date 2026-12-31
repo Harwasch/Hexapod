@@ -443,3 +443,41 @@ def test_erase_waits_for_export(
     )
     db.commit()
     assert not storage.head_object(key)
+
+
+def test_reconcile_stale(rights: TestClient, settings: Settings, db: Session) -> None:
+    from app.models.privacy import ExpiredPrincipal
+    from app.services import organizations
+    from app.services.errors import UnauthorizedError
+
+    h = login(rights, "closed")
+    person = db.scalars(select(Person)).one()
+    principal = person.principal_id
+    db.add(ExpiredPrincipal(principal_id=principal, until_at=utcnow() + timedelta(minutes=15)))
+    db.commit()
+    assert rights.get(V + "/me", headers=h).status_code == 401
+    with pytest.raises(UnauthorizedError):
+        organizations.reconcile(db, settings, principal, None, None)
+    db.rollback()
+    assert full_delete.finish_accounts(db, utcnow() + timedelta(minutes=17), settings=settings) == 0
+    assert not db.get(ExpiredPrincipal, principal)
+
+
+def test_personal_only(rights: TestClient, settings: Settings, db: Session) -> None:
+    from app.models.account import FOUNDER_ACCOUNT_ID
+
+    h = fresh(rights, "owner")
+    org = home(rights, h)
+    other = fresh(rights, "second")
+    second = UUID(profile(rights, other)["id"])
+    user = UUID(profile(rights, h)["id"])
+    member = Membership(account_id=org, person_id=second, role="editor")
+    db.add(member)
+    db.commit()
+    assert "deletion" not in rights.get(P, headers=h).json()
+    assert rights.post(P, headers=h, json={"type": "delete"}).status_code == 409
+    db.delete(member)
+    db.add(Membership(account_id=FOUNDER_ACCOUNT_ID, person_id=user, role="owner"))
+    db.commit()
+    assert "deletion" not in rights.get(P, headers=h).json()
+    assert rights.post(P, headers=h, json={"type": "delete"}).status_code == 409
