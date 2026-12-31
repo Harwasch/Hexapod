@@ -195,6 +195,9 @@ class Settings(BaseSettings):
     #: later: a cap the per-process rate limits cannot give, and a bound on how fast the table
     #: can grow (app/services/scan_requests.py).
     scan_requests_daily_cap: int = Field(default=200, ge=1)
+    #: Told of every new scan request (app/services/request_alerts.py): a Slack incoming webhook,
+    #: or an ntfy.sh topic. A secret, since whoever has it can post there. Empty: nobody is told.
+    scan_request_alert_url: str = ""
     #: Reports stored in any 24 hours, across all clients (app/services/reports.py).
     reports_daily_cap: int = Field(default=500, ge=1)
     #: How long dissolving a request's outline in PostGIS may take (ms) before it is refused.

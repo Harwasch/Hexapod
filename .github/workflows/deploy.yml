@@ -295,6 +295,16 @@ jobs:
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: flyctl scale count app=1 --yes
+      # Who is told of a new scan request (app/services/request_alerts.py). Without the
+      # repository secret the server keeps what it has, which may be nobody.
+      - name: Where scan request alerts go
+        if: inputs.target != 'preflight'
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          ALERT_URL: ${{ secrets.SCAN_REQUEST_ALERT_URL }}
+        run: |
+          [ -n "$ALERT_URL" ] || exit 0
+          printf 'SCAN_REQUEST_ALERT_URL=%s\n' "$ALERT_URL" | flyctl secrets import --stage > /dev/null
       # `--remote-only` builds on Fly's builder, so the 500 MB+ image is never pulled
       # through the runner. The build context is the repository root because that is
       # where fly.toml is: infra/api.Dockerfile copies tools/pipeline and tools/captures
@@ -491,6 +501,8 @@ jobs:
           mesh=$(cd "$RUNNER_TEMP/home" && ls assets/*.mesh | head -1)
           curl -sf "$site/$mesh" | cmp - "$RUNNER_TEMP/home/$mesh"
           curl -sfL "$site/video" | grep -q 'id="film"'
+          curl -sfI "$site/share.jpg" | grep -i '^content-type: image/jpeg'
+          [ "$(curl -s -o /dev/null -w '%{http_code}' "$site/no-such-page")" = 404 ]
       - name: The drone deposit answers
         env:
           WANT: ${{ vars.STRIPE_PUBLISHABLE_KEY }}

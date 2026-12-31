@@ -14,6 +14,7 @@ import time
 from collections.abc import Iterator
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from httpx2 import Response
@@ -516,3 +517,37 @@ def test_requests_can_be_pruned_by_age(engine_inspector: Any) -> None:
 @pytest.fixture
 def engine_inspector(db: Session) -> Any:
     return inspect(db.get_bind()).get_indexes("scan_requests")
+
+
+@pytest.mark.parametrize("url", ["https://hooks.example/secret", "https://ntfy.sh/secret"])
+def test_a_new_request_is_announced_without_who_sent_it(
+    db: Session, clock: Clock, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    told: list[tuple[str, str]] = []
+
+    def post(to: str, **sent: Any) -> httpx.Response:
+        told.append((to, str(sent.get("content") or sent["json"]["text"])))
+        return httpx.Response(200, request=httpx.Request("POST", to))
+
+    monkeypatch.setattr(httpx, "post", post)
+    with make_client(db, clock, scan_request_alert_url=url) as client:
+        assert send(client, request(website="a bot")).status_code == 202
+        assert told == []
+        assert send(client, request()).status_code == 202
+    assert [to for to, _ in told] == [url]
+    assert "scan request" in told[0][1]
+    assert "Ada" not in told[0][1] and "example.com" not in told[0][1]
+
+
+def test_an_alert_that_fails_costs_nothing_and_logs_no_address(
+    db: Session, clock: Clock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def post(to: str, **_: Any) -> httpx.Response:
+        return httpx.Response(500, request=httpx.Request("POST", to))
+
+    monkeypatch.setattr(httpx, "post", post)
+    with make_client(db, clock, scan_request_alert_url="https://hooks.example/secret") as client:
+        assert send(client, request()).status_code == 202
+    assert stored(db) == 1
+    assert "was not sent" in caplog.text
+    assert "hooks.example" not in caplog.text

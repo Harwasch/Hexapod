@@ -85,6 +85,10 @@ has it first). Its one function, `/deposit`, takes the refundable drone deposit 
 `STRIPE_SECRET_KEY` are set; the amount is in `apps/home/functions/price.js`. It says `noindex` in two
 places (`apps/home/index.html`, `infra/home/_headers`); take both out when it is promoted.
 
+To be told of each new scan request, save a Slack incoming webhook or a private `https://ntfy.sh/<topic>`
+address as the repository secret `SCAN_REQUEST_ALERT_URL` and deploy `api`. The message says only that a
+request came in.
+
 It is a **Direct Upload** Pages project, not a Git-integrated one: the build happens in the
 workflow, where the `VITE_*` values live as repository secrets and variables. There is
 therefore nothing to connect and no build command to configure, which is why
