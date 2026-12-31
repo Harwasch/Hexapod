@@ -243,3 +243,103 @@ test("import identifies all refused rows without addresses and supports explicit
     assert(!db.statements.some(([s]) => s.startsWith("INSERT")));
   }
 });
+test("the move accepts only a snapshot array, even for iterable lookalikes", async () => {
+  const db = fixture({ history: [], aliases: [] });
+  await assert.rejects(
+    move(db, { ...data, users: { length: 1, entries: () => [user].entries() } }, "dry-run"),
+  );
+  assert.equal(db.statements.length, 0);
+});
+test("return checks reject unproven or inconsistent identities and stale access", async () => {
+  async function run({
+    host = {},
+    prior = {},
+    target = {},
+    remaining = "",
+    home = true,
+    mode = "return-check",
+  } = {}) {
+    const calls = [];
+    const db = {
+      async query(sql, params) {
+        calls.push([sql, params]);
+        if (sql.startsWith("SELECT l.subject"))
+          return {
+            rows: [
+              {
+                ...links[1],
+                email: user.email,
+                verified: true,
+                principal: a,
+                legacy_account_id: "home",
+                ...host,
+              },
+            ],
+          };
+        if (sql.startsWith("SELECT person_id,subject"))
+          return { rows: prior ? [{ ...links[0], ...prior }] : [] };
+        if (sql.startsWith("SELECT email,"))
+          return { rows: target ? [{ email: user.email, verified: true, ...target }] : [] };
+        if (sql.includes("public.accounts")) return { rowCount: home ? 1 : 0 };
+        if (sql.startsWith("SELECT FROM neon_auth."))
+          return { rowCount: remaining && sql.includes(remaining) ? 1 : 0 };
+        return { rows: [] };
+      },
+    };
+    await move(db, { old, next }, mode);
+    return calls;
+  }
+  for (const changes of [
+    { host: { principal_id: a } },
+    { prior: { person_id: "other" } },
+    { prior: { hosted: true } },
+    { prior: { subject: "changed" } },
+    { prior: null, mode: "return", host: { principal: b } },
+    { prior: null },
+    { host: { revoked: true } },
+    { prior: { revoked: true } },
+    { host: { principal: "other" }, mode: "return" },
+    { host: { verified: false } },
+    { host: { email: null }, mode: "return" },
+    { host: { principal: b } },
+    { target: { email: "changed@example.com" } },
+    { target: { verified: false } },
+    { host: { deleted_at: new Date(), revoked: true }, prior: { revoked: true } },
+    { host: { deleted_at: new Date() }, prior: { revoked: true }, target: null },
+    { host: { deleted_at: new Date(), revoked: true }, target: null },
+    { remaining: "session" },
+    { remaining: "account" },
+    { home: false },
+    { home: false, mode: "return" },
+  ])
+    await assert.rejects(run(changes), /row 1:/);
+  for (const mode of ["return", "return-dry-run", "return-check"]) {
+    const calls = await run({ mode });
+    assert.equal(calls.at(-1)[0], mode === "return" ? "COMMIT" : "ROLLBACK");
+    if (mode === "return-check")
+      assert(!calls.some(([sql]) => /^(UPDATE|DELETE|INSERT)/.test(sql)));
+    else {
+      for (const table of ["session", "account", "verification"])
+        assert(
+          calls.some(([sql]) => sql.startsWith("DELETE FROM neon_auth.") && sql.includes(table)),
+        );
+      assert(
+        calls.some(
+          ([sql]) =>
+            sql.startsWith("UPDATE public.accounts") && sql.includes("AND principal_id=$4"),
+        ),
+      );
+      assert(calls.some(([sql]) => sql.includes('b."accountId"=a."accountId"')));
+    }
+  }
+  const removed = await run({ mode: "return", host: { revoked: true, principal: null } });
+  assert(removed.some(([sql]) => sql.startsWith('DELETE FROM neon_auth."user"')));
+  assert(
+    removed.some(([sql]) =>
+      sql.startsWith("UPDATE public.signin_links SET revoked=true WHERE person_id=$1"),
+    ),
+  );
+  const added = await run({ mode: "return", host: { principal: b }, prior: null, target: null });
+  assert(added.some(([sql]) => sql.startsWith("INSERT INTO public.signin_links")));
+  assert(added.some(([sql]) => sql.startsWith('INSERT INTO neon_auth."user"')));
+});

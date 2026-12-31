@@ -55,7 +55,7 @@ checks before accepting a renewed bearer. Never persist the bearer in the browse
   requiring company login.
 - `AUTH_DIRECTORY` is a JSON array of `id` and random bearer `token` pairs.
   Use `/auth/scim/v2/Users`. Provisioning alone grants no membership.
-  Transfer the last Owner before removal. Reinstatement needs review of the
+  Removal of the final Owner marks the team for staff. Reinstatement needs review of the
   `signin_removed` record and a new invitation.
 - API `AUTH_ISSUERS` is a JSON array of unique `issuer`, `audience`, `jwks`
   entries. Mark exactly one `hosted: true`. Its issuer and audience both equal
