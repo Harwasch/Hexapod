@@ -85,6 +85,11 @@ Chromium. Run `pnpm --filter @twin/auth integration node`, then repeat with
 mailbox and substitute local identity and password range responses. Keep them
 out of production bundles.
 
+`test/local.mjs` starts workerd with Wrangler's local trace store switched off
+(`X_LOCAL_OBSERVABILITY=false`). That store flushes to disk on the thread that
+answers, so a busy disk could hold every request past a flow's limit. Use the same
+setting for any other timing on a local workerd.
+
 ## Opt-in Pages build
 
 The standard Pages build is unchanged. It includes neither this service nor a Node
