@@ -32,6 +32,7 @@ struct FlightBudget {
 }
 
 public actor DroneExplorer: DroneExploring {
+  private var pass: WidePass?
   private var plan: MissionPlan?
   private var routeHome = [Point]()
   private var exhaustion = Double.infinity
@@ -103,6 +104,14 @@ public actor DroneExplorer: DroneExploring {
     fresh.volume.mission = plan?.mission
     fresh.volume.parcel = plan?.parcel
     fresh.volume.limit = plan?.ceiling ?? space.ceiling
+    fresh.volume.speedCap = profile.speedCap
+    pass = nil
+    if let plan, plan.mission.detail == .overview {
+      fresh.volume.atlas = SurveyGrid(space)
+      pass = WidePass(
+        mission: plan.mission, home: scan.launch.position + Point(0, 1.2, 0),
+        ceiling: min(space.ceiling, plan.ceiling))
+    }
     for f in scan.keyframes { fresh.observe(f.depth, spin: true) }
     try fresh.volume.mesh(scan)
     visited = []
@@ -163,6 +172,7 @@ public actor DroneExplorer: DroneExploring {
 
   public func simulatePageLoss(at p: SIMD3<Double>) {
     guard profile?.simulated == true, p.sane else { return }
+    survey?.volume.atlas?.failed = true
     survey?.volume.evidence.close(Key(p).tile)
   }
 
@@ -184,9 +194,11 @@ public actor DroneExplorer: DroneExploring {
     if lastTime.isFinite {
       guard depth.time >= lastTime - 0.55, depth.time <= lastTime + 0.5 else { return }
     }
+    if lastPose?.source == .gps { return }
     if let previous = lastPose, let camera = previous.camera ?? previous.body {
       let age = abs(depth.time - previous.time)
-      guard age < 0.75, (depth.camera.position - camera.position).length <= 0.25 + 2 * age,
+      guard age < 0.75,
+        (depth.camera.position - camera.position).length <= 0.25 + (profile?.speedCap ?? 1) * age,
         rejectedAt == nil
       else { return }
     }
@@ -242,7 +254,8 @@ public actor DroneExplorer: DroneExploring {
     guard let survey, let percent = t.batteryPercent, (0...100).contains(percent),
       (0...0.5).contains(now - pose.time), pose.usableLock,
       (0.5...1).contains(pose.confidence),
-      (0...0.12).contains(pose.error), let body = pose.body, body.sane,
+      pass != nil || (pose.source == .camera && (0...0.12).contains(pose.error)),
+      let body = pose.body, body.sane,
       pose.velocity?.sane != false
     else { return hover }
     let p = body.position
@@ -252,7 +265,8 @@ public actor DroneExplorer: DroneExploring {
       // A persistent jump cannot become credible just by waiting. Bound
       // the time horizon and hold until relocalised, then request landing.
       guard dt > 0 || old == pose,
-        (b.position - p).length <= 2 * min(0.5, dt) + old.error + pose.error + 0.05
+        (b.position - p).length <= max(2, profile.speedCap) * min(0.5, dt) + old.error + pose.error
+          + 0.05
       else {
         let first = rejectedAt ?? now
         rejectedAt = first
@@ -273,6 +287,15 @@ public actor DroneExplorer: DroneExploring {
     exhaustion = min(exhaustion, now + profile.flightSeconds * percent / 100)
     let remaining = exhaustion - now - reserve
     budget = max(0, remaining)
+    if var pass {
+      let result = pass.wish(
+        map: map, profile: profile, body: body, pose: pose, remaining: remaining, now: now)
+      self.pass = pass
+      returnSeconds = pass.countdown
+      routeHome = Array(pass.breadcrumb.reversed())
+      if pass.done { return land() }
+      return result
+    }
     // Follow a checked polyline, including intermediate turns. Revalidate
     // after every map change. A path to the nearer side of a door is not home.
     if routeHome.count > 1, (p - routeHome[0]).length < 0.11,
