@@ -134,8 +134,7 @@ export function watch(
         !q &&
         decision &&
         state.answer?.questionId === decision.id &&
-        offer &&
-        state.answer.leg === offer.leg &&
+        offer?.leg === state.answer.leg &&
         same(state.answer.shown, offer.shown)
       ) {
         if (sending !== decision) decision.settle(state.answer.choice, true, performance.now());
