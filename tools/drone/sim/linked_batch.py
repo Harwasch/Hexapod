@@ -40,10 +40,14 @@ def stage_readings(root, module, commit):
     )
     if not patch or b"readings.enqueue" not in patch:
         raise ValueError("Missing the pinned F receiver change")
-    subprocess.run(
-        ["git", "apply", "-p7", "-"], cwd=dst, input=patch, check=True,
-        env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
-    )
+    # A cloud TMPDIR can be inside the checkout. Avoid applying paths
+    # relative to that checkout or silently skipping every patch hunk.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_CEILING_DIRECTORIES"] = str(dst.resolve().parent)
+    subprocess.run(["git", "apply", "-p7", "-"], cwd=dst, input=patch, check=True, env=env)
+    staged = (dst / "SimulatedDrone.swift").read_text()
+    if "readings.enqueue(" not in staged or "readings.receive(at: now)" not in staged:
+        raise ValueError("Pilot does not contain both ends of the delayed receiver")
 
 
 def refusal_table(lines):

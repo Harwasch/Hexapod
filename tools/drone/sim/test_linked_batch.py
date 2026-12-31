@@ -41,3 +41,29 @@ class ActivityTests(unittest.TestCase):
         self.assertEqual(metrics, [10, 11, 10, 3])
         self.assertEqual(delta, [1] * 7 + [-7])
         self.assertEqual(failures, [8])
+
+    def test_private_copy_uses_receiver_and_unchanged_guard(self):
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from linked_batch import JOINED, stage_readings
+
+        source = "apps/ios/Modules/DroneKit/Sources"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for path in ["DroneKit/Neo2", "DroneSimulated"]:
+                (root / path).mkdir(parents=True)
+            guard = root / "DroneKit/FlightGuard.swift"
+            guard.write_text("unchanged")
+            aircraft = root / "DroneSimulated/SimulatedDrone.swift"
+            aircraft.write_bytes(subprocess.check_output([
+                "git", "show", f"{JOINED}:{source}/Simulated/SimulatedDrone.swift"
+            ]))
+            stage_readings(root, "DroneKit", JOINED)
+            stage_readings(root, "DroneSimulated", JOINED)
+            self.assertEqual(guard.read_text(), "unchanged")
+            self.assertIn("readings.enqueue(", aircraft.read_text())
+            self.assertIn("readings.receive(at: now)", aircraft.read_text())
+            self.assertTrue((root / "DroneKit/Neo2/SimulatedReceiver.swift").exists())
+            with self.assertRaises(ValueError):
+                stage_readings(root, "DroneKit", "HEAD")
