@@ -1,3 +1,4 @@
+import { recordingHeaders } from "@/account/choices";
 /** A visitor's own scan, before any sign-in.
  *
  * The API gives an empty place and one key for it, good for a day. This browser keeps the
@@ -61,7 +62,12 @@ async function post<T>(path: string, body: unknown, headers = {}, signal?: Abort
 
 /** A new empty place for this visitor. SceneError 404 or 429: visitors have to sign in. */
 export async function startGuest(signal?: AbortSignal): Promise<Guest> {
-  const made = await post<components["schemas"]["GuestScan"]>("/guest-scans", {}, {}, signal);
+  const made = await post<components["schemas"]["GuestScan"]>(
+    "/guest-scans",
+    {},
+    recordingHeaders(),
+    signal,
+  );
   const guest = { placeId: made.placeId, key: made.key, until: Date.parse(made.expiresAt) };
   keepGuest(guest);
   return guest;

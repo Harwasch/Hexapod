@@ -1,3 +1,4 @@
+import { consent } from "@/account/choices";
 import type { components } from "@twin/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { read, sceneBase, SceneError, sceneHeaders } from "../api";
@@ -76,6 +77,7 @@ export function useAlerts(place: string): Alerts {
     };
   }, [reload]);
   const change = async (path: string, method: string, body?: Schemas["AlertUpdate"]) => {
+    if (method === "POST") await consent(["provider"]);
     await send(path, method, body);
     await reload(new AbortController().signal);
   };

@@ -1,3 +1,4 @@
+import { consent } from "@/account/choices";
 import type { components } from "@twin/contracts";
 import { apiBase, sceneHeaders } from "./api";
 
@@ -28,6 +29,7 @@ export class PairingError extends Error {
 }
 
 async function post(path: string, body?: unknown): Promise<Pairing> {
+  await consent("recording");
   const response = await fetch(apiBase + path, {
     method: "POST",
     cache: "no-store",

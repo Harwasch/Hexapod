@@ -7,13 +7,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_storage
 from app.config import Settings
 from app.models.account import Account, Person
 from app.models.base import utcnow
 from app.models.privacy import DataExport
 from app.services import data_export
-from app.storage import S3Storage
+from app.storage import S3Storage, get_storage
 from tests.test_privacy import P, fresh, home
 from tests.test_privacy import rights as rights
 from tests.test_privacy import settings as settings
@@ -121,3 +120,61 @@ def test_company_plan(rights: TestClient, db: Session) -> None:
     assert decisions() == (True, True, True)
     org.billing_state = {"test": {"plan": "company", "cancel_at": 1}}
     assert decisions() == (False, False, False)
+
+
+def test_directory_during_export(
+    rights: TestClient,
+    db: Session,
+    storage: S3Storage,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    h = fresh(rights)
+    key = home(rights, h)
+    person = db.scalars(select(Person).where(Person.legacy_account_id == key)).one()
+    db.get_one(Account, key).plan = "company"
+    db.execute(
+        text("INSERT INTO signin_links VALUES(:d,:p,'managed',true,false)"),
+        dict(d=person.principal_id, p=person.id),
+    )
+    db.execute(
+        text("""INSERT INTO signin_policy(account_id,provider,directory,verified_domain,entitled_plan)
+     VALUES(:org,'company','sync','example.com','company')"""),
+        {"org": key},
+    )
+    db.commit()
+    assert rights.post(P, headers=h, json={"type": "export"}).status_code == 204
+    upload = storage.upload_file
+    removed = []
+
+    def during(*args: object, **kwargs: object) -> None:
+        upload(*args, **kwargs)  # type: ignore[arg-type]
+        with Session(db.get_bind()) as directory:
+            directory.execute(text("SELECT signin_remove('sync','managed')"))
+            directory.commit()
+            removed.append(True)
+
+    monkeypatch.setattr(storage, "upload_file", during)
+    assert data_export.work(db, settings, [storage])
+    assert removed == [True]
+    assert not storage.list_objects("exports/").objects
+    assert db.scalars(select(DataExport)).one().state == "Failed"
+
+
+def test_company_scope(rights: TestClient, db: Session) -> None:
+    key = home(rights, fresh(rights))
+    org = db.get_one(Account, key)
+    org.plan = "company"
+    org.billing_state = {"test": {"plan": "company", "status": "Cancelled"}}
+    db.execute(
+        text("""INSERT INTO signin_policy(account_id,provider,directory,verified_domain,entitled_plan)
+     VALUES(:org,'company','sync','example.com','company')"""),
+        {"org": key},
+    )
+    db.flush()
+    query = text(
+        """SELECT signin_directory_scope('sync','new') IS NOT NULL,signin_company('new','company')"""
+    )
+    assert db.execute(query).one() == (True, True)
+    db.execute(text("SET LOCAL teloverse.billing='test'"))
+    assert db.execute(query).one() == (False, False)

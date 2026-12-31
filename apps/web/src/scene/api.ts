@@ -1,3 +1,4 @@
+import { consent } from "@/account/choices";
 import type { components } from "@twin/contracts";
 import { useSettings } from "@/state/settings";
 import { accountReady, customerToken } from "./account";
@@ -67,6 +68,7 @@ export async function setAgentEnabled(
   signal?: AbortSignal,
   source?: AgentSwitch["source"],
 ) {
+  if (enabled) await consent(["provider", "openai"]);
   const response = await fetch(agentSwitch(id), {
     method: "PUT",
     signal,

@@ -1,3 +1,4 @@
+import { consent, recordingHeaders } from "@/account/choices";
 import {
   ConnectionState,
   LocalVideoTrack,
@@ -63,12 +64,17 @@ export function deviceId(storage: Storage | undefined = globalThis.localStorage)
 }
 
 export async function joinPlace(access: Access, signal?: AbortSignal): Promise<Joined> {
+  if (!access.key) await consent("recording");
   const response = await fetch(
     apiBase + "/places/" + encodeURIComponent(access.placeId) + "/browser-camera",
     {
       method: "POST",
       signal,
-      headers: { "Content-Type": "application/json", ...accessHeaders(access) },
+      headers: {
+        "Content-Type": "application/json",
+        ...accessHeaders(access),
+        ...(access.key && recordingHeaders()),
+      },
       body: JSON.stringify({ device: deviceId(), name: deviceName() }),
     },
   );

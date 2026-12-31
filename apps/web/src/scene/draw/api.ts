@@ -1,3 +1,4 @@
+import { consent } from "@/account/choices";
 import type { components } from "@twin/contracts";
 import { DrawPoll } from "./poll";
 import { accountReady } from "../account";
@@ -57,6 +58,7 @@ export function draws(
       return get(id);
     },
     start: async (request: Request) => {
+      if (request.model === "atlas") await consent(["drawProvider"]);
       const job = await save(base, "POST", request, signal);
       if (!signal.aborted && job.status === "queued") wake?.();
       return job;

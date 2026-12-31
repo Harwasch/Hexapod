@@ -10,6 +10,7 @@ from app.models.account import Account
 from app.models.base import utcnow
 from app.models.signin import SigninLink, SigninSession
 from app.storage import S3Storage
+from tests import test_staff
 from tests.test_billing import Stripe
 from tests.test_billing import paid as paid
 from tests.test_billing import stripe as stripe
@@ -19,10 +20,10 @@ from tests.test_scan_lockdown import bearer, token
 from tests.test_signin import SITE
 from tests.test_staff import end_sessions as end_sessions
 from tests.test_staff import person
-from tests.test_staff import api as staff_api  # noqa: F401
 from tests.test_team_exit import join, state
 
 P = V + "/privacy"
+staff_api = test_staff.api
 
 
 def test_paid_cancellation(paid: TestClient, db: Session, stripe: Stripe) -> None:

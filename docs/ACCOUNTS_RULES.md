@@ -225,3 +225,29 @@ and checks that adding a new host or SDK client changes the result.
 | Preserve the existing run when data rights are off.               | P8     | `test_count_reserve_stream_settle_then_responses` |
 
 See [operations rules](OPERATIONS_RULES.md) for section 9.
+
+## Joined service checks
+
+Run `tests/check_account_rules.py` with these IDs from the API directory.
+
+| ID  | Rule                                                                  | Test                                        |
+| --- | --------------------------------------------------------------------- | ------------------------------------------- |
+| J09 | Publish an archive only while the personal home still matches.        | `join_rights::test_directory_during_export` |
+| J10 | Refresh the person before publication to honor a concurrent deletion. | `join_rights::test_delete_during_export`    |
+| J11 | Include the requester’s staff role in their own archive.              | `join_rights::test_personal_archive`        |
+| J12 | Export the plan and status without provider identifiers.              | `join_rights::test_personal_archive`        |
+| J13 | Include hosted sign-in status in the personal archive.                | `join_rights::test_personal_archive`        |
+| J14 | Permit export and refuse new consent during read-only billing.        | `join_rights::test_read_only_export[False]` |
+| J15 | Use the same last Owner decisions in Privacy and Account.             | `join_deletion::test_paid_exit`             |
+| J16 | Erase the linked hosted sign-in when the hold ends.                   | `join_deletion::test_hosted_purge`          |
+
+| Rule | ID | Test |
+| --- | --- | --- |
+| Require a current session to cancel a hosted deletion. | J17 | `join_deletion::test_pending_requires_current_session` |
+
+| Rule | ID | Test |
+| --- | --- | --- |
+| Require guest permission before recording. | U40 | `does not start a recording or contact a provider before consent` |
+| Ask for each processor separately. | U41 | `asks each provider independently and posts only affirmative decisions` |
+| Retry completion on the original recording. | U42 | `retries completion on the original recording after a storage outage` |
+| Bind each Privacy change to its organization. | U43 | `binds independent decisions to the current sign-in and organization after new terms` |

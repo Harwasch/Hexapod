@@ -545,11 +545,11 @@ function PrivacyPage({
                 )}
               </>
             )}
-            {deletion && service.ownershipChoices && (
+            {service.ownershipChoices && (
               <DeleteAccount
                 workspace={workspace}
                 signIn={signIn}
-                impact={[...deletion.items, date(deletion.eraseAt)]}
+                {...(deletion && { impact: [...deletion.items, date(deletion.eraseAt)] })}
               />
             )}
             {!service.ownershipChoices && allowed.write && deletion && !ownsFounder() && (
