@@ -8,9 +8,14 @@ import Foundation
 final class DirectionLog {
   let folder: String
   private var alreadyReturning = false
-  let file: FileHandle
+  let file, veto: FileHandle
+  struct Geometry: Encodable {
+    let layout: Int
+    let thresholdZ: Double?
+    let doorX: Double?
+  }
   let encoder = JSONEncoder()
-  init?(_ directory: String) throws {
+  init?(_ directory: String, site: Site) throws {
     guard ProcessInfo.processInfo.environment["SORTIE_DIRECTION"] == "1" else { return nil }
     folder = directory
     let path = folder + "/ticks.jsonl"
@@ -18,7 +23,15 @@ final class DirectionLog {
       throw DroneFailure.unsupported
     }
     file = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+    let vetoPath = folder + "/veto.jsonl"
+    guard FileManager.default.createFile(atPath: vetoPath, contents: nil) else {
+      throw DroneFailure.unsupported
+    }
+    veto = try FileHandle(forWritingTo: URL(fileURLWithPath: vetoPath))
     encoder.outputFormatting = .sortedKeys
+    let geometry = Geometry(
+      layout: site.world.home, thresholdZ: site.world.doorway?.z, doorX: site.world.doorway?.x)
+    try encoder.encode(geometry).write(to: URL(fileURLWithPath: folder + "/site.json"))
   }
 
   // Block at a completed tick with the aircraft, pending frames, codec, tracker,
@@ -188,6 +201,12 @@ final class DirectionLog {
       groundCheck: input.groundCheck, visiblePad: input.visiblePad,
       lastClearSquare: input.lastClearSquare, minimumHeight: input.minimumHeight,
       lastClearAge: input.lastClearAge)
+    if decision.reason == .blocked {
+      let row = try Veto(i, input, wish, refusal)
+      var detail = try encoder.encode(row)
+      detail.append(10)
+      try veto.write(contentsOf: detail)
+    }
     var data = try encoder.encode(sample)
     data.append(10)
     try file.write(contentsOf: data)
@@ -354,6 +373,73 @@ struct LandingAudit: Encodable {
       evidence = "proved shaft"
     } else {
       evidence = "unknown"
+    }
+  }
+}
+
+/// Keep the selected inequality in its original units. A guard rejection
+/// before any map call is observable as a count, never as zero metres free.
+struct Veto: Encodable {
+  let i: Int
+  let cause, measure, unit: String
+  let value: Double
+  let limit: Double?
+  let sweep: Sweep?
+
+  static func direction(_ rate: P, _ wish: FlightWish) -> (String, Double, Double?) {
+    let speed = rate.norm
+    if abs(wish.turn) > 0.1 && wish.phase != .hover {
+      return ("turn speed", speed, 0.03)
+    }
+    guard wish.velocity.norm > 0 else { return ("speed", speed, nil) }
+    let dot = (rate * (wish.velocity / wish.velocity.norm)).sum()
+    return ("along wish", dot, speed * cos(0.1))
+  }
+
+  init(_ tick: Int, _ input: GuardInputs, _ wish: FlightWish, _ refusal: Refusal?) throws {
+    func measured<T>(_ number: T?) throws -> T {
+      guard let number else { throw DroneFailure.refused("Missing veto measurement") }
+      return number
+    }
+    i = tick
+    cause = refusal?.conditions.first ?? "unclassified"
+    sweep = refusal?.limitingProbe
+    if let sweep {
+      (measure, value, limit, unit) = ("proved travel", sweep.proved, sweep.limit, "m")
+      return
+    }
+    switch cause {
+    case "height mismatch":
+      (measure, value, limit, unit) = (
+        "height residual", try measured(refusal?.altitudeError),
+        0.1 + min(0.1, 2 * input.pose.error), "m"
+      )
+    case "heading mismatch":
+      (measure, value, limit, unit) = ("yaw residual", try measured(refusal?.yawError), 0.15, "rad")
+    case "pad mismatch":
+      (measure, value, limit, unit) = (
+        "pad distance", try measured(refusal?.padDistance), 0.05, "m"
+      )
+    case "speed limit":
+      (measure, value, limit, unit) = (
+        "speed cap", try measured(refusal?.queriedSpeedLimit), 0, "m/s"
+      )
+    case "visual direction", "FC direction":
+      let rate = try measured(cause == "FC direction" ? refusal?.controller : refusal?.visual)
+      (measure, value, limit) = Self.direction(rate, wish)
+      unit = "m/s"
+    case "brake outside envelope":
+      (measure, value, limit, unit) = (
+        "required stop before map", try measured(refusal?.rejectedStop), nil, "m"
+      )
+    case "missing ceiling":
+      (measure, value, limit, unit) = ("finite ceiling", 0, 1, "count")
+    case "outside envelope":
+      (measure, value, limit, unit) = ("request probes reaching map", 0, 1, "count")
+    default:
+      (measure, value, limit, unit) = (
+        "map queries, guard condition unavailable", Double(refusal?.sweeps.count ?? 0), nil, "count"
+      )
     }
   }
 }

@@ -89,13 +89,18 @@ def evidence(t, cause):
 
 
 def compare(item):
-    if "value" not in item:
-        return item.get("measure", "not recorded")
+    if (
+        type(item["i"]) is not int
+        or not item.get("unit")
+        or not item.get("measure")
+        or "value" not in item
+    ):
+        raise ValueError("Incomplete veto measurement")
     value = number(item["value"])
     limit = item.get("limit")
-    quantity = f"{value:.6f}"
+    quantity = f"{value:.9g}"
     if limit is not None:
-        quantity += f" / {number(limit):.6f}"
+        quantity += f" / {number(limit):.9g}"
     return f"{item['measure']} {quantity} {item['unit']}"
 
 

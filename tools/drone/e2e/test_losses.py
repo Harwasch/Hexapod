@@ -138,3 +138,36 @@ def test_fixed_path_counts_lost_exposures(tmp_path):
     (loss,) = analyze(folder).spells
     assert loss["found"] and loss["duration"] == pytest.approx(0.1)
     assert loss["pitch"] == pytest.approx(math.degrees(-0.5)) and loss["drift"] == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"i": 1},
+        {"cause": "FC direction"},
+        {"value": float("nan")},
+        {"value": None},
+        {"i": False},
+        {"unit": ""},
+    ],
+)
+def test_refuse_orphaned_or_invalid_probe(tmp_path, change):
+    folder = home(tmp_path, [tick(0, reason="blocked", causes=["visual brake"])])
+    veto = {
+        "i": 0,
+        "cause": "visual brake",
+        "measure": "proved travel",
+        "value": 0.0,
+        "limit": 0.02,
+        "unit": "m",
+        **change,
+    }
+    (folder / "veto.jsonl").write_text(json.dumps(veto))
+    with pytest.raises(ValueError):
+        analyze(folder)
+
+
+def test_recorded_layout_supersedes_historical_geometry(tmp_path):
+    folder = home(tmp_path, [tick(0, lock=False, z=-2)])
+    (folder / "site.json").write_text('{"layout":2,"thresholdZ":-1.9}')
+    assert analyze(folder).spells[0]["room"] == "next room"

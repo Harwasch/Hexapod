@@ -221,3 +221,22 @@ private func checkOrders(_ map: any FreeSpace) throws {
   #expect(throws: DroneFailure.self) { try mismatch.draft(site) }
   #expect(throws: DroneFailure.self) { try Site("home", seed: 7, layout: 8) }
 }
+
+@Test func directionEvidenceSeparatesSpeedFromItsProjection() throws {
+  let rate = P(0.08, 0, -0.06)
+  let move = FlightWish(phase: .explore, velocity: P(0, 0, -0.2))
+  let (_, along, cutoff) = Veto.direction(rate, move)
+  #expect(abs(along - 0.06) < 1e-12)
+  let limit = try #require(cutoff)
+  #expect(abs(limit - 0.1 * cos(0.1)) < 1e-12)
+  let (_, speed, maximum) = Veto.direction(rate, FlightWish(phase: .turn, turn: 0.2))
+  #expect(abs(speed - 0.1) < 1e-12 && maximum == 0.03)
+}
+
+@Test func rotatingHomesUseTheirActualThreshold() throws {
+  for seed in 1...8 {
+    let world = try Site("homes", seed: UInt64(seed)).world
+    #expect(world.home == seed % 8)
+    #expect((world.doorway != nil) == [1, 2, 3, 5, 6].contains(seed))
+  }
+}

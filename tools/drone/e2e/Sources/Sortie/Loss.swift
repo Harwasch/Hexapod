@@ -284,7 +284,7 @@ final class LossFlight {
     self.site = site
     self.directory = directory
     metre = try MetreLog(directory)
-    direction = try DirectionLog(directory)
+    direction = try DirectionLog(directory, site: site)
     sensor = try VirtualCamera(
       seed: site.world.seed, without: ProcessInfo.processInfo.environment["SORTIE_WITHOUT"] ?? "")
     #if SORTIE_GROUND
