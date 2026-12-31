@@ -208,6 +208,8 @@ public struct FlightGuardCore: Sendable {
     func fresh(_ value: Double, _ age: Double = 0.5) -> Bool {
       clockOK && value >= 0 && value <= time && time - value <= age
     }
+    let priorMotion = lastMotion
+    let priorPose = lastPose
     let motion = fresh(t.receivedAt)
       && (lastMotion == nil || t.newer(than: lastMotion!) || t == lastMotion)
     if motion {
@@ -643,9 +645,19 @@ public struct FlightGuardCore: Sendable {
     }
     if routeCost == nil && seeking == nil {
       var search = Decision(reason: .noWayHome, helpReason: .noWayHome)
-      if profile.simulated, flying, !blocked, !coarse, wish.phase == .turn, turning,
-        momentum <= 0.03 {
-        search.sticks.turn = max(-0.25, min(0.25, wish.turn)) * pose.confidence / max(1, full.turn)
+      // Match the simulated stationary turn limit. Require both independent
+      // angular histories and a full hover sweep. Never pass translation.
+      func slow(_ delta: Double, elapsed: Double) -> Bool {
+        elapsed > 0 && elapsed <= 0.5 && abs(atan2(sin(delta), cos(delta))) <= 0.05 * elapsed
+      }
+      if profile.simulated, flying, !blocked, !coarse, wish.phase == .turn,
+        wish.velocity == .zero, pose.velocity != nil, momentum <= 0.03,
+        let previous = priorMotion, let priorYaw = previous.attitude?.y,
+        let old = priorPose, let origin = old.body,
+        slow(yaw - priorYaw, elapsed: t.receivedAt - previous.receivedAt),
+        slow(body.rotation.heading - origin.rotation.heading, elapsed: pose.time - old.time),
+        (position - origin.position).length <= 0.03 * (pose.time - old.time) {
+        search.sticks.turn = max(-0.04, min(0.04, wish.turn)) * pose.confidence / max(1, full.turn)
       }
       return search
     }

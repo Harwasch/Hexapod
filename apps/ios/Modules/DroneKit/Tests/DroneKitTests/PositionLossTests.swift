@@ -48,9 +48,10 @@ import Testing
     f.showPad = false
     var old = f
     old.showPad = true
+    old.wish.phase = .hover
     old.view = PadImage(time: 2).match()
     old.space.shaft = .clear(surfaceHeight: -1, seenAt: 1.4999)
-    #expect((old.step(1).action == .land) == required)
+    #expect((old.step(1, .stop).action == .land) == required)
     var lost = f
     lost.pose.state = .weak
     #expect(lost.step(1).action == .none)
@@ -110,20 +111,24 @@ import Testing
 }
 
 @Test func confirmationOnlyWithinCommittedDescent() {
-  for scenario in 0...7 {
-    var f = Fixture()
+  for scenario in 0...9 {
+    var profile = testProfile
+    if scenario == 7 { profile.lens.fx = 0.4; profile.lens.fy = 0.4 }
+    var f = Fixture(core: testCore(profile))
     f.prime()
     f.pose.velocityError = 0.01
     f.showPad = false
     var image = PadImage(time: 1)
-    image.width = 0.46
+    image.frame.lens = profile.lens
+    image.width = scenario == 7 ? 1.0 : 0.46
     f.view = image.match()
     #expect(f.step(0, .stop).action == .land)
     if scenario != 1 { f.core.landAccepted(at: 1.01) }
     f.view = nil
     f.telemetry.flight = .landing
     var confirmed = false
-    for tick in 1...41 {
+    for tick in 1...52 {
+      if scenario == 8 && (5...10).contains(tick) { continue }
       let t = Double(tick) / 10
       let y = -min(scenario == 2 ? 0.6 : 0.7, t * 0.35)
       f.telemetry.height = y + 1
@@ -132,7 +137,8 @@ import Testing
       if scenario == 4 { f.pose.body?.position.x = 0.10 * t }
       if scenario == 5 && tick == 12 { f.pose.state = .lost } else { f.pose.state = .locked }
       if scenario == 6 { f.telemetry.velocity = [0.2,0,0] }
-      if tick == (scenario == 7 ? 41 : 21) { f.telemetry.confirmationRequestedAt = 1 + t }
+      if scenario == 9 && tick == 11 { f.space.shaft = .clear(surfaceHeight: -0.9, seenAt: t + 1) }
+      if tick >= (scenario == 7 ? 41 : 21) { f.telemetry.confirmationRequestedAt = 1 + t }
       if f.step(t).action == .confirmLanding { confirmed = true }
     }
     #expect(confirmed == (scenario == 0), "scenario \(scenario)")

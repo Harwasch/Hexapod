@@ -359,11 +359,24 @@ private func lateReturn() -> Fixture {
   var f = Fixture()
   f.prime()
   f.budget = nil
-  f.wish = .init(phase: .turn, velocity: [1,1,1], turn: 1)
-  let d = f.step(0)
+  f.pose.velocity = .zero
+  f.wish = .init(phase: .turn, turn: 1)
+  _ = f.step(0)
+  let d = f.step(0.05)
   #expect(d.reason == .noWayHome && d.needsHelp)
-  #expect(d.sticks.turn > 0 && d.sticks.turn <= 0.25)
+  #expect(d.sticks.turn > 0 && d.sticks.turn <= 0.04)
   #expect(d.sticks.up == 0 && d.sticks.right == 0 && d.sticks.forward == 0)
+  for i in 0...4 {
+    var bad = f
+    switch i {
+    case 0: bad.wish.velocity = [1,1,1]
+    case 1: bad.pose.velocity = nil
+    case 2: bad.telemetry.attitude?.y = 0.01
+    case 3: bad.pose.body?.rotation = [0,0.005,0,0.999987499921874]
+    default: bad.pose.body?.position.x = 0.005
+    }
+    #expect(bad.step(0.1).sticks == .neutral)
+  }
   var blocked = f
   blocked.space.distance = 0
   #expect(blocked.step(0.1).sticks == .neutral)
