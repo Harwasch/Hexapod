@@ -156,7 +156,8 @@ def test_draw_purge(
     )
     db.commit()
     db.expire_all()
-    assert db.get(DrawView, gone_id) is None and db.get(DrawView, keep_id)
+    assert db.get(DrawView, gone_id) is None
+    assert db.get(DrawView, keep_id) is not None
     assert not db.scalar(select(PhotoPose).where(PhotoPose.job_id == job_id))
     assert db.scalars(select(PhotoPose)).one().capture_id == outside.id
     assert {entry.key for entry in storage.list_objects("").objects} == {

@@ -459,9 +459,9 @@ def draw_progress(
     sensor_id = row.request["hidden_sensor_id"]
     hidden = sensor(db, scene_id, UUID(sensor_id)) if sensor_id else None
     if value.stage == "drawing":
-        room_source(db, scene_id)
         if not consents.draw_allowed(db, settings, scene_id, row.request):
             raise ForbiddenError("Draw unavailable.")
+        room_source(db, scene_id)
     draw.progress(db, settings, row, value, hidden)
     if value.stage == "drawing":
         audit.record(db, FOUNDER_ACCOUNT_ID, "draw.authorized", row.id)
