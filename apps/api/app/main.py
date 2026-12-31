@@ -345,7 +345,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if settings.drone_scans == "off":
                 return _problem(status.HTTP_404_NOT_FOUND, "Not found", None)
             cap = {"versions": 180_000, "match": 12 * 1024 * 1024}.get(drone[1], 2048)
-        if re.fullmatch(r"/api/v1/scenes/[^/]+/mission(?:/[^/]+(?:/answer)?)?/?", request.url.path):
+        if re.fullmatch(
+            r"/api/v1/scenes/[^/]+/mission(?:/[^/]+(?:/(?:answer|outline))?)?/?",
+            request.url.path,
+        ):
             if settings.drone_scans == "off":
                 return _problem(status.HTTP_404_NOT_FOUND, "Not found", None)
             cap = 1_000_000

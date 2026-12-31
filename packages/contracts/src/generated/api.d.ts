@@ -4659,6 +4659,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/mission/{scan_id}/outline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Outline */
+        get: operations["outline_api_v1_scenes__scene_id__mission__scan_id__outline_get"];
+        put?: never;
+        /** Review Outline */
+        post: operations["review_outline_api_v1_scenes__scene_id__mission__scan_id__outline_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/previews/{version}": {
         parameters: {
             query?: never;
@@ -14544,6 +14562,29 @@ export interface components {
             /** Width */
             width: number;
         };
+        /**
+         * OutlineReview
+         * @description Owner review only. Never a flight map, launch command or permission.
+         */
+        OutlineReview: {
+            /** Candidates */
+            candidates: components["schemas"]["Candidate"][];
+            /** Heightlimit */
+            heightLimit: number;
+            /** Phonenorth */
+            phoneNorth: number[] | null;
+            /**
+             * Reviewed
+             * @default false
+             */
+            reviewed?: boolean;
+            /**
+             * Revision
+             * Format: uuid
+             */
+            revision: string;
+            shown: components["schemas"]["Proposal"];
+        };
         /** OverviewRead */
         OverviewRead: {
             investigation: components["schemas"]["InvestigationRead"];
@@ -16336,6 +16377,15 @@ export interface components {
             /** Year */
             year: number;
         };
+        /** Review */
+        Review: {
+            /**
+             * Revision
+             * Format: uuid
+             */
+            revision: string;
+            shown: components["schemas"]["Proposal"];
+        };
         /** RevisionCreate */
         RevisionCreate: {
             /** Effectiveat */
@@ -17849,6 +17899,11 @@ export interface components {
         };
         /** Snapshot */
         Snapshot: {
+            /**
+             * Dronescans
+             * @default false
+             */
+            droneScans?: boolean;
             /** Elements */
             elements: components["schemas"]["ElementRead"][];
             /** Events */
@@ -19952,6 +20007,7 @@ export type SchemaOrphanObject = components['schemas']['OrphanObject'];
 export type SchemaOutline = components['schemas']['Outline'];
 export type SchemaOutlinePoint = components['schemas']['OutlinePoint'];
 export type SchemaOutlineRequest = components['schemas']['OutlineRequest'];
+export type SchemaOutlineReview = components['schemas']['OutlineReview'];
 export type SchemaOverviewRead = components['schemas']['OverviewRead'];
 export type SchemaOverviewRequest = components['schemas']['OverviewRequest'];
 export type SchemaPaired = components['schemas']['Paired'];
@@ -20048,6 +20104,7 @@ export type SchemaRestorationEcology = components['schemas']['RestorationEcology
 export type SchemaRestorationEcologyResult = components['schemas']['RestorationEcologyResult'];
 export type SchemaRestorationInputs = components['schemas']['RestorationInputs'];
 export type SchemaRestorationTreatment = components['schemas']['RestorationTreatment'];
+export type SchemaReview = components['schemas']['Review'];
 export type SchemaRevisionCreate = components['schemas']['RevisionCreate'];
 export type SchemaRevisionRead = components['schemas']['RevisionRead'];
 export type SchemaRouteOption = components['schemas']['RouteOption'];
@@ -39025,6 +39082,128 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DroneReceipt"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    outline_api_v1_scenes__scene_id__mission__scan_id__outline_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scan_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutlineReview"] | null;
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    review_outline_api_v1_scenes__scene_id__mission__scan_id__outline_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scan_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Review"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutlineReview"];
                 };
             };
             /** @description Missing or wrong write token */

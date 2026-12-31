@@ -11,13 +11,14 @@ from PIL import Image
 from pydantic import ValidationError
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.api.v1.drone_mission import OutlineReview, Review
 from app.config import get_settings
 from app.models.account import GUEST_ACCOUNT_ID
 from app.models.ask import AskRun
 from app.models.scene import Scene, SceneScan, Sensor
 from app.schemas.drone_mission import Advice, GuideRequest, Proposal
 from app.services import drone_mission as guide
-from app.services.errors import InvalidInputError
+from app.services.errors import ConflictError, InvalidInputError
 from app.services.ratelimit import RateLimited
 
 PLAN = dict(
@@ -43,6 +44,28 @@ MOMENT = dict(event="adjacent", target="shed", phase="flying", canAsk=True, batt
 
 def request(**kwargs: object) -> GuideRequest:
     return GuideRequest.model_validate({"scanId": str(uuid4()), **BODY, **kwargs})
+
+
+def test_review_binds_the_displayed_geometry_and_revision() -> None:
+    value = request()
+    proposal = guide.ground(value, EDIT)
+    assert isinstance(proposal, Proposal)
+    plan = OutlineReview(
+        revision=uuid4(),
+        shown=proposal,
+        candidates=value.candidates,
+        phone_north=value.phone_north,
+        height_limit=value.height_limit,
+    )
+    tap = Review(revision=plan.revision, shown=proposal)
+    altered = tap.model_copy(deep=True)
+    altered.shown.scan[0].outline[0][0] += 1
+    for changed in (altered, Review(revision=uuid4(), shown=proposal)):
+        with pytest.raises(ConflictError):
+            plan.confirm(changed)
+        assert not plan.reviewed
+    plan.confirm(Review.model_validate_json(tap.model_dump_json(by_alias=True)))
+    assert plan.reviewed
 
 
 def test_grounding() -> None:
@@ -175,6 +198,18 @@ def test_owner_only_and_bounded(
     assert response.json()["scan"][0]["id"] == "mill"
     entry = db.get(AskRun, f"drone-mission/{scan.id}", populate_existing=True)
     assert entry and entry.request == {"micros": [5000]} and not entry.events
+    outline = f"{url}/{scan.id}/outline"
+    plan = client.get(outline, headers=headers).json()
+    assert plan["shown"] == response.json() and not plan["reviewed"]
+    assert "instruction" not in plan and "pictures" not in plan
+    review = dict(revision=plan["revision"], shown=plan["shown"])
+    changed = review | {"shown": response.json() | {"heightLimit": 4}}
+    assert client.post(outline, headers=headers, json=changed).status_code == 409
+    assert client.post(outline, headers=headers, json=review).json()["reviewed"]
+    assert client.get(f"{url}/{scan.id}", headers=headers).json()["areas"] is None
+    assert client.post(url, headers=headers, json=body).is_success
+    assert client.post(outline, headers=headers, json=review).status_code == 409
+    assert not client.get(outline, headers=headers).json()["reviewed"]
     monkeypatch.setattr(guide, "call", lambda *_: ({"action": "land"}, 2000))
     assert client.post(url, headers=headers, json=body).status_code == 422
     head.owner_id = GUEST_ACCOUNT_ID

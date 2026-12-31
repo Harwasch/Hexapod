@@ -247,6 +247,7 @@ class RevisionRead(CamelModel):
 
 
 class Snapshot(CamelModel):
+    drone_scans: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     scans: list[ScanRead] = Field(default_factory=list)
     scene: SceneRead
     sensors: list[SensorRead]

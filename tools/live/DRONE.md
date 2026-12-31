@@ -65,6 +65,14 @@ The guide's `POST /scenes/{placeId}/mission` only proposes. The owner screens sh
 `/scenes/{placeId}/mission/{scanId}` for one registered drone. All coordinates are
 in the spin frame. Only the phone publishes its measured map.
 
+After the phone registers a scan and submits a plan, the owner can open the
+drone in the web camera picker. `GET /scenes/{placeId}/mission/{scanId}/outline`
+returns the held candidates, north, height limit and latest proposal. A new
+request uses those candidates with the same guide. A confirmation posts the
+displayed `revision` and `shown` proposal to `/outline`. A changed proposal
+requires fresh review. Review never changes the flight map or starts a flight.
+The phone still checks and confirms its flight boundary locally.
+
 1. `PUT` a DroneMap just after a locked flying frame. Include its `sequence`
    and `leg`, arrays of MissionOutline named `scan`, `mayFly`, `avoid` and
    `found`, and `done` as IDs from `scan`. Include `question` for an active

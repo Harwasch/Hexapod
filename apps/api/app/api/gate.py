@@ -173,6 +173,8 @@ _DRAW_OWNER = [
 ]
 _MISSION = ("POST", _SCENE + "/mission")
 _DRONE_OWNER = [
+    ("GET", _SCENE + "/mission/{scan_id}/outline"),
+    ("POST", _SCENE + "/mission/{scan_id}/outline"),
     ("GET", _SCENE + "/mission/{scan_id}"),
     ("PUT", _SCENE + "/mission/{scan_id}"),
     ("POST", _SCENE + "/mission/{scan_id}/answer"),

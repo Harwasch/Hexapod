@@ -655,9 +655,31 @@ def people_allowed(settings: Settings, place: Scene) -> bool:
     )
 
 
+def drone_owner(request: Request, settings: SettingsDep) -> UUID | None:
+    """Advertise the owner controls on the existing read, without a capability probe."""
+    caller = gate.caller_of(request)
+    if settings.drone_scans == "off":
+        return None
+    if caller.kind not in ("operator", "customer") and not (
+        caller.kind == "anonymous" and not settings.api_write_token
+    ):
+        return None
+    owner = gate.creator(request)
+    if settings.drone_scans == "owner" and owner != FOUNDER_ACCOUNT_ID:
+        return None
+    return owner
+
+
+DroneAccount = Annotated[UUID | None, Depends(drone_owner)]
+
+
 @router.get("/{scene_id}/sensors", dependencies=viewer)
 def sensors(
-    scene_id: UUID, db: DbSession, settings: SettingsDep, response: Response
+    scene_id: UUID,
+    db: DbSession,
+    settings: SettingsDep,
+    response: Response,
+    drone_account: DroneAccount,
 ) -> list[s.SensorRead]:
     place = scene(db, scene_id)
     response.headers["X-Live-People"] = "on" if people_allowed(settings, place) else "off"
@@ -672,6 +694,8 @@ def sensors(
         )
         .order_by(Sensor.name)
     )
+    if drone_account is None or drone_account != place.owner_id:
+        stmt = stmt.where(Sensor.kind != "drone")
     return [read(db, row) for row in db.scalars(stmt)]
 
 
@@ -1116,6 +1140,7 @@ def snapshot(
     db: SnapshotReader,
     at: AwareDatetime | None = None,
     as_believed_at: AwareDatetime | None = None,
+    drone_account: DroneAccount = None,
 ) -> s.Snapshot:
     head = scene(db, scene_id)
     result = describe(db, head)
@@ -1227,22 +1252,32 @@ def snapshot(
         result.capture_id = current.capture_id if current else None
         result.quality = current.quality if current else None
         result.build_job_id = current.build_job_id if current else None
+    enabled = drone_account is not None and drone_account == head.owner_id
+    elements = visible_elements(db, scene_id, instant, known)
+    if not enabled:
+        hidden = {sensor.id for sensor in roster if sensor.kind == "drone"}
+        roster = [sensor for sensor in roster if sensor.id not in hidden]
+        ordered = [scan for scan in ordered if scan.sensor_id not in hidden]
+        elements = [element for element in elements if not element.drone]
     return s.Snapshot(
+        drone_scans=enabled,
         scans=ordered,
         scene=result,
         sensors=[sensor for sensor in roster if sensor.id not in moved_later],
-        elements=visible_elements(db, scene_id, instant, known),
+        elements=elements,
         events=visible_events(db, scene_id, at, known),
     )
 
 
 @router.get("/{scene_id}/history", dependencies=viewer)
-def history(scene_id: UUID, db: SnapshotReader, at: AwareDatetime) -> s.History:
+def history(
+    scene_id: UUID, db: SnapshotReader, at: AwareDatetime, drone_account: DroneAccount = None
+) -> s.History:
     """The elements and sensors of a whole stretch of time around `at`, as known now.
 
     The timeline moves inside the stretch without asking again. `/snapshot?at=` answers one
     instant, so scrubbing with it read the whole place at every step."""
-    scene(db, scene_id)
+    head = scene(db, scene_id)
     start, end, rows = element_history(db, scene_id, at, utcnow())
     sensors = list(
         db.scalars(
@@ -1251,6 +1286,9 @@ def history(scene_id: UUID, db: SnapshotReader, at: AwareDatetime) -> s.History:
             .order_by(Sensor.registered_at.desc(), Sensor.id)
         )
     )
+    if drone_account is None or drone_account != head.owner_id:
+        rows = [row for row in rows if not row.drone]
+        sensors = [sensor for sensor in sensors if sensor.kind != "drone"]
     placed: dict[UUID, list[s.CalibrationRead]] = {}
     for cal in db.scalars(
         select(Calibration)

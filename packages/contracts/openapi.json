@@ -23505,6 +23505,65 @@
         "title": "OutlineRequest",
         "type": "object"
       },
+      "OutlineReview": {
+        "additionalProperties": false,
+        "description": "Owner review only. Never a flight map, launch command or permission.",
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/Candidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "heightLimit": {
+            "maximum": 1000000.0,
+            "minimum": -1000000.0,
+            "title": "Heightlimit",
+            "type": "number"
+          },
+          "phoneNorth": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 1000000.0,
+                  "minimum": -1000000.0,
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phonenorth"
+          },
+          "reviewed": {
+            "default": false,
+            "title": "Reviewed",
+            "type": "boolean"
+          },
+          "revision": {
+            "format": "uuid",
+            "title": "Revision",
+            "type": "string"
+          },
+          "shown": {
+            "$ref": "#/components/schemas/Proposal"
+          }
+        },
+        "required": [
+          "revision",
+          "shown",
+          "candidates",
+          "phoneNorth",
+          "heightLimit"
+        ],
+        "title": "OutlineReview",
+        "type": "object"
+      },
       "OverviewRead": {
         "additionalProperties": false,
         "properties": {
@@ -28653,6 +28712,25 @@
         "title": "RestorationTreatment",
         "type": "object"
       },
+      "Review": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "format": "uuid",
+            "title": "Revision",
+            "type": "string"
+          },
+          "shown": {
+            "$ref": "#/components/schemas/Proposal"
+          }
+        },
+        "required": [
+          "revision",
+          "shown"
+        ],
+        "title": "Review",
+        "type": "object"
+      },
       "RevisionCreate": {
         "additionalProperties": false,
         "properties": {
@@ -33205,6 +33283,11 @@
       "Snapshot": {
         "additionalProperties": false,
         "properties": {
+          "droneScans": {
+            "default": false,
+            "title": "Dronescans",
+            "type": "boolean"
+          },
           "elements": {
             "items": {
               "$ref": "#/components/schemas/ElementRead"
@@ -67381,6 +67464,198 @@
           }
         ],
         "summary": "Answer",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/mission/{scan_id}/outline": {
+      "get": {
+        "operationId": "outline_api_v1_scenes__scene_id__mission__scan_id__outline_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scan_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/OutlineReview"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Outline Api V1 Scenes  Scene Id  Mission  Scan Id  Outline Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Outline",
+        "tags": [
+          "scenes"
+        ]
+      },
+      "post": {
+        "operationId": "review_outline_api_v1_scenes__scene_id__mission__scan_id__outline_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scan_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Review"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutlineReview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Review Outline",
         "tags": [
           "scenes"
         ]

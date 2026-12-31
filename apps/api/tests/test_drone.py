@@ -83,18 +83,33 @@ def test_off_and_ownership(
     for mode in ("off", "owner"):
         monkeypatch.setattr(get_settings(), "drone_scans", mode)
         assert locked.post(path, json=payload, headers=world.alice).status_code == 404
+        response = locked.get(f"{ROOT}/{world.place}/snapshot", headers=world.alice)
+        assert response.is_success and "droneScans" not in response.json()
     monkeypatch.setattr(get_settings(), "drone_scans", "on")
     for headers in (world.bob, OPERATOR):
         assert locked.post(path, json=payload, headers=headers).status_code == 404
     row = locked.post(path, json=payload, headers=world.alice)
     assert row.is_success, row.text
     sid = row.json()["sensorId"]
+    snapshot = f"{ROOT}/{world.place}/snapshot"
+    assert locked.get(snapshot, headers=world.alice).json()["droneScans"] is True
     assert locked.post(path + "/versions", json=frame(sid), headers=world.alice).is_success
     assert locked.get(path + "/" + sid, headers=world.bob).status_code == 404
     assert locked.get(path + "/" + sid).status_code == 401
     monkeypatch.setattr(get_settings(), "drone_scans", "off")
     assert locked.get(path + "/" + sid, headers=world.alice).status_code == 404
     assert locked.post(path + "/versions", json=frame(sid), headers=world.alice).status_code == 404
+    hidden = locked.get(snapshot, headers=world.alice).json()
+    assert "droneScans" not in hidden
+    assert sid not in {sensor["id"] for sensor in hidden["sensors"]}
+    assert not any(e.get("drone") for e in hidden["elements"])
+    roster = locked.get(f"{ROOT}/{world.place}/sensors", headers=world.alice).json()
+    assert sid not in {sensor["id"] for sensor in roster}
+    past = locked.get(
+        f"{ROOT}/{world.place}/history", params={"at": utcnow().isoformat()}, headers=world.alice
+    ).json()
+    assert sid not in {sensor["id"] for sensor in past["sensors"]}
+    assert not any(e.get("drone") for e in past["elements"])
 
 
 def test_order_resume_and_snapshot(
