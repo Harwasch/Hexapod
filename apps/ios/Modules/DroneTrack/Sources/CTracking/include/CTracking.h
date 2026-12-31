@@ -22,7 +22,7 @@ typedef struct {
   DTVec offset;
   double altitude, pitch, gimbal, yaw;
   DTPose hint;
-  int hasHint;
+  int hasHint, grounded, landing;
 } DTPrior;
 typedef struct {
   DTPose pose;
@@ -38,17 +38,38 @@ typedef struct {
   int keyframes, landmarks, loops, bearings, metric, anchored;
   double path, sigma, speedScale;
   DTVec bias;
+  int depthReason;
 } DTMapStats;
 typedef struct {
   int valid, matches, distant;
   double yaw, angularError, relative;
+  int landmarks, inliers, cells;
+  double rms;
+  DTPose resection;
 } DTField;
 DTField dt_field(DTState *, DTLens, const uint8_t *, double, DTPose, double, double, double,
                  float *, int, int);
+double dt_floor(const DTState *);
+void dt_commit(DTState *, double, double, int);
+double dt_projected_bound(const DTState *, double, double);
+void dt_drop_bridge(DTState *, double);
+int dt_rotation(DTLens, const uint8_t *, const uint8_t *, double, double, double);
+typedef struct {
+  DTVec point, origin;
+  double minimum, maximum, quality, sigma;
+  int fixed;
+} DTLandmark;
+int dt_forecast(const DTState *, DTPose, DTLens, DTLandmark *, int, int *, int *);
 DTMapStats dt_stats(const DTState *);
 DTState *dt_create(void);
 void dt_free(DTState *);
-int dt_add(DTState *, DTLens, const uint8_t *, DTLens, const float *, DTPose, double);
+int dt_add(DTState *, DTLens, const uint8_t *, DTLens, const float *, DTPose, double, double,
+           double);
+typedef struct {
+  int lidar, near, middle, far, bearings, step;
+} DTSurvey;
+DTSurvey dt_survey(const DTState *);
+int dt_prepare(DTState *, DTPose, DTVec, DTLens);
 DTResult dt_track(DTState *, DTLens, const uint8_t *, double, DTPrior, float *, int, int);
 void dt_reset(DTState *);
 #ifdef __cplusplus

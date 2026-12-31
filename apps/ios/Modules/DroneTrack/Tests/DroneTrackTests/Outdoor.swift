@@ -82,10 +82,14 @@ private func illuminate(_ view: inout CameraFrame, _ time: Double) {
   view.luma = y
 }
 
-private func outdoorRun(_ site: SimulatedWorld.Site, _ out: String, high: Bool) async throws {
-  let world = SimulatedWorld(site: site, seed: 313)
+func outdoorRun(_ site: SimulatedWorld.Site, _ out: String, high: Bool, seed: UInt64? = nil)
+  async throws
+{
+  let world = SimulatedWorld(site: site, seed: seed ?? 313)
   let key = "\(high ? "high" : "site")-\(site.rawValue)"
-  let states = try samples(key)
+  let recorded = try samples(key)
+  let states = seed == nil ? recorded : Array(recorded.prefix(700))
+  let name = seed.map { "seed-\($0)-\(site.rawValue)" } ?? key
   let anchor = try #require(
     GPSMeasurement(
       time: 0, latitude: 43, longitude: -115, altitude: 500,
@@ -98,7 +102,7 @@ private func outdoorRun(_ site: SimulatedWorld.Site, _ out: String, high: Bool) 
     MotionNoise(
       speed: 0.03, bias: 0.001, scale: 0.005, height: 0.035,
       heading: 0.006, yawWalk: 0.0003))
-  try await score(DroneTracker(globeTie: tie, motionNoise: noise), world, key, out, tie, states)
+  try await score(DroneTracker(globeTie: tie, motionNoise: noise), world, name, out, tie, states)
 }
 
 private func score(
@@ -107,15 +111,21 @@ private func score(
 ) throws {
   try tracker.begin(scan: world.spinScan(rgb: false), profile: SimulatedWorld.profile)
   var csv =
-    "flight,t,x,y,z,px,py,pz,confidence,error,ms,rss,returning,speed,state,delay,depth,usable,far,textured,glare,jump,sky,keys,points,loops,rays,metric,anchor,path,sigma,gain,bx,bz,cue,bound,clearance,limit,age,field,distant,velocityError,stamp,cpuMS\n"
+    "flight,t,x,y,z,px,py,pz,confidence,error,ms,rss,returning,speed,state,delay,depth,usable,far,textured,glare,jump,sky,keys,points,loops,rays,metric,anchor,path,sigma,gain,bx,bz,cue,bound,clearance,limit,age,field,distant,velocityError,stamp,cpuMS,stereoPoints,stereoInliers\n"
+  var audit = BridgeAudit()
   var worst = 0.0
   var falseSky = 0
   var maps = 0
   var locked = 0
+  var counts: [String: Int] = [:]
   var glare = 0
   var depthErrors = [Double]()
   var depthClaims = [Double]()
   for (i, s) in states.enumerated() {
+    if key.hasPrefix("seed-") {
+      try #require(
+        world.clearance(at: s.body.position, halfExtents: SimulatedWorld.profile.halfExtents) > 0)
+    }
     if s.glare { glare += 1 }
     var view = world.render(camera: s.camera, time: s.exposure, rgb: false)
     view.picture.time = s.time
@@ -132,12 +142,19 @@ private func score(
     let p = s.body.position
     let q = pose.body?.position ?? XYZ(repeating: .nan)
     let e = distance(p - q)
+    if key.hasPrefix("seed-") { audit.observe(i, view.picture, s.telemetry, pose, p, depth) }
     let age = s.time - pose.time
     let bound = pose.positionBound(age: age)
     let (gap, limit) = clearance(world, pose, at: s.time)
     if pose.usableLock {
       #expect((pose.source == .camera) == (tracker.evidence == .camera))
       #expect(pose.source != .gps || (pose.camera == nil && bound.isFinite))
+      counts[tracker.evidence.rawValue, default: 0] += 1
+      if pose.source == .camera && tracker.stereoInliers > 0 {
+        #expect(tracker.stereoInliers >= 24 && pose.camera != nil && bound >= 1.5)
+        counts["stereo", default: 0] += 1
+      }
+      #expect(e <= bound, "\(key) frame \(i)")
       worst = max(worst, e)
       locked += 1
     }
@@ -152,6 +169,7 @@ private func score(
         let z = view.depth.metres[y * 480 + x]
         if z == 0 {
           sky += 1
+          if sky == 1 { print(key, "sky at frame", i, "pixel", x, y, "depth", d) }
         } else {
           depthErrors.append(Double(abs(z - d) / z))
           depthClaims.append(depth.relativeError)
@@ -161,18 +179,27 @@ private func score(
     falseSky += sky
     let stats = tracker.mapStats!
     csv +=
-      "0,\(s.time),\(p.x),\(p.y),\(p.z),\(q.x),\(q.y),\(q.z),\(pose.confidence),\(pose.error),\(ms),0,0,\(distance(s.speed)),\(pose.state.rawValue),\(s.time-s.exposure),\(depth == nil ? 0:1),\(pose.usableLock ? 1:0),\(distance(p)>5 ? 1:0),\(hasTexture(view.picture) ? 1:0),\(s.glare ? 1:0),\(s.jump ? 1:0),\(sky),\(stats.keyframes),\(stats.landmarks),\(stats.loops),\(stats.bearings),\(stats.metric),\(stats.anchored),\(stats.path),\(stats.sigma),\(stats.speedScale),\(stats.bias.x),\(stats.bias.z),\(tracker.evidence.rawValue),\(bound),\(gap),\(limit),\(age),\(tracker.fieldBearings),\(tracker.distantBearings),\(pose.velocityError),\(depth?.positionBound ?? -1),\(cpuMS)\n"
+      "0,\(s.time),\(p.x),\(p.y),\(p.z),\(q.x),\(q.y),\(q.z),\(pose.confidence),\(pose.error),\(ms),0,0,\(distance(s.speed)),\(pose.state.rawValue),\(s.time-s.exposure),\(depth == nil ? 0:1),\(pose.usableLock ? 1:0),\(distance(p)>5 ? 1:0),\(hasTexture(view.picture) ? 1:0),\(s.glare ? 1:0),\(s.jump ? 1:0),\(sky),\(stats.keyframes),\(stats.landmarks),\(stats.loops),\(stats.bearings),\(stats.metric),\(stats.anchored),\(stats.path),\(stats.sigma),\(stats.speedScale),\(stats.bias.x),\(stats.bias.z),\(tracker.evidence.rawValue),\(bound),\(gap),\(limit),\(age),\(tracker.fieldBearings),\(tracker.distantBearings),\(pose.velocityError),\(depth?.positionBound ?? -1),\(cpuMS),\(tracker.stereoPoints),\(tracker.stereoInliers)\n"
   }
   try csv.write(toFile: out + "/\(key).csv", atomically: true, encoding: .utf8)
   let log = FlightLog()
   print(
     "site", key, states.count, "lock", locked, "worst", worst, "maps", maps, "sky", falseSky,
     "depth", depthErrors.count, log.percentile(depthErrors, 0.5), log.percentile(depthClaims, 0.5))
+  print(
+    key, "camera", counts["camera", default: 0], "of", states.count, "coast",
+    counts["coast", default: 0], "gps", counts["gps", default: 0])
+  print(key, "of which stereo", counts["stereo", default: 0])
+  #expect(
+    counts["camera", default: 0] + counts["gps", default: 0] + counts["coast", default: 0] == locked
+  )
+  #expect(counts["camera", default: 0] > 0)
   #expect(locked > 0 && maps > 0)
   #expect(worst <= 0.2)
   #expect(log.percentile(depthErrors, 0.5) < log.percentile(depthClaims, 0.5))
   #expect(falseSky == 0)
   if world.home != SimulatedWorld.Site.factory.rawValue { #expect(glare > 0) }
+  try audit.write(out + "/" + key)
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["OUTDOOR_OUT"] != nil))
