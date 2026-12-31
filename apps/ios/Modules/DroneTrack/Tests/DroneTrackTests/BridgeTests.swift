@@ -8,9 +8,12 @@ import Testing
 // withheld. Keep natural and injected dropouts in separate rows.
 struct BridgeAudit {
   private var rows = "n,case,age,error,bound,ratio\n"
-  private var bridge = HoverBridge()
   private var recorded = HoverBridge()
   private var last: Telemetry?
+  // Keep each faulty sensor in the same mode on both ends of the
+  // exposure pair. Otherwise a stuck-zero stream can never establish
+  // an anchor on a moving flight, the most important case to test.
+  private var streams = [String: HoverBridge]()
 
   mutating func observe(
     _ n: Int, _ frame: CameraFrame, _ info: Telemetry?, _ fix: PoseEstimate,
@@ -22,6 +25,8 @@ struct BridgeAudit {
       let b = 3 * p.error
       rows += "\(n),\(name),\(frame.time-p.time),\(e),\(b),\(e/b)\n"
       #expect(!p.usableLock && p.state == .weak && p.camera == nil && p.confidence == 0)
+      #expect(p.positionBound(age: 0) == .infinity && p.velocity == nil)
+      #expect((0.001...0.35).contains(frame.time - p.time) && b <= 1)
       #expect(b.isFinite && e <= b, "Bridge \(name) frame \(n)")
     }
     if let original {
@@ -35,7 +40,7 @@ struct BridgeAudit {
     if var sample = info, let v = sample.velocity {
       let failure = PoseEstimate(time: frame.time, state: .lost)
       for name in ["nominal", "wrong", "stuck", "delayed", "quantised", "stale"] {
-        var trial = bridge
+        var trial = streams[name] ?? HoverBridge()
         sample = info!
         switch name {
         case "wrong": sample.velocity = -v + XYZ(0.04, 0, 0)
@@ -45,13 +50,15 @@ struct BridgeAudit {
         case "stale": sample.receivedAt = frame.time - 0.16
         default: break
         }
-        let candidate = trial.update(frame, sample, failure, allowed: true)
+        var missing = trial
+        let candidate = missing.update(frame, sample, failure, allowed: true)
+        _ = trial.update(frame, sample, fix, allowed: true)
+        streams[name] = trial
         if name == "stale" { #expect(candidate == nil) }
         check(candidate, name)
       }
     }
     last = info
-    _ = bridge.update(frame, info, fix, allowed: true)
   }
 
   func write(_ path: String) throws {
@@ -75,6 +82,12 @@ struct BridgeAudit {
   var old = key
   for i in 1...4 {
     let view = Room.view(Room.pose(yaw: -0.04 * Double(i)), Double(i) / 10).picture
+    for speed in [Double.nan, .infinity, 0.11] {
+      var corrupt = bridge
+      var info = sample(i)
+      info.velocity = [speed, 0, 0]
+      #expect(corrupt.update(view, info, loss, allowed: true) == nil)
+    }
     var frozen = bridge
     old.time = view.time
     #expect(frozen.update(old, sample(i), loss, allowed: true) == nil)
