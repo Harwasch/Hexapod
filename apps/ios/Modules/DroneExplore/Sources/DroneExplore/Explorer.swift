@@ -749,6 +749,7 @@ public actor DroneExplorer: DroneExploring {
           measured: (0...0.15).contains(now - measuredAt))
       {
         positioning = true
+        if request.phase == .hover { drift.measureAir() }
         routeHome = [home]
         returnSeconds = FlightBudget.travel(from: p, path: routeHome) + FlightBudget.touchdown
         sinceProgress = now
