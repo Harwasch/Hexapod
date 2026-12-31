@@ -155,8 +155,9 @@ struct Passage {
 struct VisualGuidance {
   struct Fix {
     let position: Point
-    let yaw, pitch: Double
+    let yaw: Double
   }
+  var bearing = BearingCommitment()
   var fix: Fix?
   var passage: Passage?
   var arcStart: Point?
@@ -207,7 +208,7 @@ struct VisualGuidance {
     guard d.length > 0.06, d.length <= 2, map.clear(p, fix.position, box) else { return nil }
     return .init(
       phase: .explore, velocity: d * min(1, 0.16 / d.length),
-      turn: max(-0.1, min(0.1, wrapped(fix.yaw - yaw))), gimbalPitch: fix.pitch)
+      turn: max(-0.1, min(0.1, wrapped(fix.yaw - yaw))))
   }
 
   mutating func guide(
@@ -224,23 +225,16 @@ struct VisualGuidance {
     let field = survey.landmarks
     let here = field.visible(from: p, yaw: yaw, pitch: pitch, lens: lens)
     if pose.confidence >= 0.75, pose.error <= 0.08, here.established {
-      fix = Fix(position: p, yaw: yaw, pitch: pitch)
+      fix = Fix(position: p, yaw: yaw)
     } else if canDetour, pose.confidence < 0.75 || pose.error > 0.08 {
       if var back = retreat(from: p, yaw: yaw, map: survey.volume, box: box) {
         let cap = Self.rate(
           lens: lens, interval: interval, lateral: back.velocity.length, depth: here.range)
         back.turn = min(cap, max(-cap, back.turn))
-        back.gimbalPitch = Self.tilt(back.gimbalPitch, from: pitch, interval: interval, lens: lens)
         return back
       }
-      // Do not switch the gimbal back and forth between the recovery
-      // and survey tilts on alternate frames. Hold the last good image.
-      if let fix {
-        return .init(
-          phase: .turn, turn: max(-0.1, min(0.1, wrapped(fix.yaw - yaw))),
-          gimbalPitch: Self.tilt(fix.pitch, from: pitch, interval: interval, lens: lens))
-      }
-      return .init(phase: .hover)
+      // A blocked retreat is a hold. Do not pivot at a stale bearing.
+      return .init(phase: .hover, gimbalPitch: pitch)
     }
     var output = wish
     let right = Point(cos(yaw), 0, sin(yaw))
@@ -249,14 +243,19 @@ struct VisualGuidance {
       let desired = yaw + wish.turn
       let tilt = wish.gimbalPitch ?? pitch
       var best = -Double.infinity
+      var candidate = desired
       for a in [desired, yaw, yaw - 0.6, yaw + 0.6, yaw + Double.pi] {
         let support = field.visible(from: step, yaw: a, pitch: tilt, lens: lens)
         let score = support.score - 0.15 * abs(wrapped(a - desired))
         if score > best {
           best = score
-          output.turn = wrapped(a - yaw)
+          candidate = a
         }
       }
+      let incumbent = bearing.yaw ?? candidate
+      let support = field.visible(from: step, yaw: incumbent, pitch: tilt, lens: lens)
+      let score = support.score - 0.15 * abs(wrapped(incumbent - desired))
+      output.turn = wrapped(bearing.choose(candidate, advantage: best - score, at: pose.time) - yaw)
       if canDetour {
         if passage == nil {
           passage = Passage.find(from: p, along: wish.velocity, map: survey.volume)
