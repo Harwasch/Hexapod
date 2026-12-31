@@ -55,6 +55,8 @@ private func looked(_ home: Int, each: (SimulatedWorld, Survey) throws -> Void =
   var mission: Mission?
   var asked = Set<String>()
   var time = 0.0
+  var beyond = 0.0
+  var shut = false
   _ = try looked(home) { world, survey in
     if mission == nil {
       let b = world.space.outline[2]
@@ -68,6 +70,16 @@ private func looked(_ home: Int, each: (SimulatedWorld, Survey) throws -> Void =
     time += 100
     let map = survey.topView(
       profile: indoors, home: survey.volume.launch + Point(0, 1.2, 0))
+    // Read from the map and the world themselves, not from what is being tested.
+    let line = world.doorway?.z ?? 0
+    beyond =
+      Double(map.cells.filter { (Double($0.z) + 1) * map.step <= line }.count) * map.step * map.step
+    if let door = world.doorway {
+      let middle = door - Point(0, 0, 0.06)
+      shut = world.boxes.contains { box in
+        (0..<3).allSatisfy { box.low[$0] <= middle[$0] && middle[$0] <= box.high[$0] }
+      }
+    }
     let areas = cutter.discover(
       map, mission: mission, halfExtents: profile.halfExtents, clearance: indoors.clearance)
     for event in events.changes(areas, mission: mission!, now: time, batteryPercent: 90) {
@@ -79,8 +91,14 @@ private func looked(_ home: Int, each: (SimulatedWorld, Survey) throws -> Void =
     }
   }
   #expect(asked.count <= 2)
-  // What is not asked about is known to be out of reach, not lost.
-  #expect(asked.count + cutter.closed.count >= 1)
+  // A panel fills the doorway of home 3, so there is no second room to see. Everywhere else the
+  // ground beyond is asked about or known to be out of reach, never lost.
+  #expect(shut == (home == 3))
+  if shut {
+    #expect(beyond == 0 && asked.isEmpty && cutter.closed.isEmpty)
+  } else {
+    #expect(beyond >= 1 && asked.count + cutter.closed.count >= 1)
+  }
 }
 
 /// Seconds from take-off to touchdown, the middle of each home's finished flights in the simulator.

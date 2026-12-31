@@ -91,15 +91,15 @@ actor CoreGuard: MissionGuard {
   func tick() async { if running { await run(.none) } }
   func setRecording(_ on: Bool) {}
   private var notice: FlightNotice?
-  private var held: FlightHelp?
+  private var lost: FlightHelp?
   /// As a guard that has no way home says it, before that guard is joined.
-  func lose(_ value: FlightHelp?) { held = value }
+  func lose(_ value: FlightHelp?) { lost = value }
   func warn(_ value: FlightNotice?) { notice = value }
   func status() -> GuardStatus {
     guard let decision else { return GuardStatus() }
     return GuardStatus(
       notice: notice, landing: decision.landing,
-      help: held ?? decision.helpReason.map(FlightHelp.init), landed: decision.landed)
+      help: lost ?? decision.helpReason.map(FlightHelp.init), landed: decision.landed)
   }
   private func decide(_ command: FlightGuardCore.OperatorCommand) -> FlightGuardCore.Decision {
     let value = core.step(
