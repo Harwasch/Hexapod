@@ -16,10 +16,10 @@ import cv2
 import httpx
 import numpy as np
 from buildup.geometry import Frame
+from preview import K, registered
 
 HERE = Path(__file__).resolve().parent
 BINARY = HERE.parents[2] / ".swift-scratch/Sortie/release/Sortie"
-from preview import K, registered
 
 cv2.setNumThreads(1)
 
@@ -51,7 +51,14 @@ def patch(item, rgb):
 
 def api(method, path, data=None):
     origin = f"http://127.0.0.1:{int(os.environ['DRONE_API_PORT'])}/api/v1"
-    r = httpx.request(method, origin + path, json=data, timeout=10, trust_env=False)
+    r = httpx.request(
+        method,
+        origin + path,
+        json=data,
+        headers={"Authorization": "Bearer " + os.environ["API_WRITE_TOKEN"]},
+        timeout=10,
+        trust_env=False,
+    )
     if not r.is_success:
         raise RuntimeError(f"{path} {r.status_code} {r.text[:320]}")
     return r.json() if r.content else None
@@ -85,6 +92,9 @@ def spin(site, root):
                 sid, 500 * i, np.array(camera), np.array(K), mm, rgb
             ).samples()
             samples.append(np.column_stack([points[:, :6], np.full(len(points), i)]))
+            # Keyframes for the browser. Keep the full spin for tracking.
+            if i % 2:
+                continue
             element = {
                 "id": f"kf:{sid}:{i}",
                 "class": "keyframe",
@@ -98,20 +108,25 @@ def spin(site, root):
             api(
                 "POST",
                 path + "/versions",
-                dict(op="upsert", element=element, previewBase64=data),
+                dict(
+                    op="upsert", element=element, previewBase64=data, expectedVersion=0
+                ),
             )
     if proc.returncode:
         raise RuntimeError("Spin failed")
     np.save(root / "spin.npy", np.vstack(samples).astype("float32"))
     api("POST", "/scenes/phone/" + uid + "/stop")
-    return path, uid
+    return path, uid, sid
 
 
 def prepare(site, root):
-    path, spin_id = spin(site, root)
+    path, spin_id, phone = spin(site, root)
     scan_id = str(uuid4())
     start = dict(scanId=scan_id, spinScanId=spin_id, name="Neo 2", simulated=True)
     sensor = api("POST", path + "/drone", start)["sensorId"]
+    # The spin recorder is now unplugged. Retire its live sensor, retaining
+    # its registered visit and keyframes. The remaining camera uses HTTPS.
+    api("DELETE", path + "/sensors/" + phone)
     sentence = (
         "Do the west half of the parcel"
         if site == "home"
@@ -286,6 +301,18 @@ def flight(root, config, leg, mode, seconds):
             api("POST", config["path"] + "/drone", config["start"])["sensorId"]
             == config["sensor"]
         )
+        previous = root / str(leg - 1)
+        save(
+            directory / "previous.json",
+            load(
+                previous
+                / (
+                    "answered.json"
+                    if (previous / "answered.json").exists()
+                    else "confirmed.json"
+                )
+            ),
+        )
         (directory / "resume").write_bytes(
             (root / str(leg - 1) / "checkpoint").read_bytes()
         )
@@ -342,7 +369,16 @@ def run(root, site, mode):
     if mode == "film":
         with (root / "web.log").open("w") as log:
             watcher = subprocess.Popen(
-                ["node", HERE / "watch.mjs", root], stdout=log, stderr=subprocess.STDOUT
+                [
+                    "taskset",
+                    "-c",
+                    str(max(os.sched_getaffinity(0))),
+                    "node",
+                    HERE / "watch.mjs",
+                    root,
+                ],
+                stdout=log,
+                stderr=subprocess.STDOUT,
             )
     try:
         if watcher:
@@ -354,7 +390,7 @@ def run(root, site, mode):
         modes = ["phone", "web"] if watcher else ["phone"] if mode == "fast" else [mode]
         results = []
         for leg, answer in enumerate(modes):
-            sent, status = flight(root, config, leg, answer, 14 if watcher else 6)
+            sent, status = flight(root, config, leg, answer, 9 if watcher else 6)
             directory = root / str(leg)
             timeline, samples = load_run(directory)
             row = score(timeline, samples)
@@ -391,6 +427,8 @@ def run(root, site, mode):
                 )
                 return
             if mode == "late":
+                # Wait for the last published picture to expire on the server.
+                time.sleep(3.1)
                 payload = load(directory / "board.json")
                 q = payload["question"]
                 url = (

@@ -18,6 +18,7 @@ initdb -U pilot -D "$dir/db" -A trust -E UTF8 --locale=C --no-sync >"$dir/setup"
 pg_ctl -D "$dir/db" -l "$dir/postgres" -o "-k $dir -h '' -F" -w start || { cat "$dir/postgres"; exit 1; }
 export DATABASE_URL="postgresql+psycopg://pilot@/postgres?host=$dir"
 export ALEMBIC_DATABASE_URL=$DATABASE_URL
+export API_WRITE_TOKEN=$(cat /proc/sys/kernel/random/uuid)
 export DRONE_SCANS=owner LIVEKIT_URL=ws://127.0.0.1:1
 export LIVEKIT_API_KEY=$(cat /proc/sys/kernel/random/uuid)
 export LIVEKIT_API_SECRET=$(cat /proc/sys/kernel/random/uuid)

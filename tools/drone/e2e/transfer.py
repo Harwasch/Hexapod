@@ -111,8 +111,15 @@ def upload(api, root, config, clips):
                     "http://127.0.0.1:" + os.environ["DRONE_API_PORT"] + "/part/"
                 ):
                     raise ValueError("Nonlocal upload")
-                reply = client.put(part["url"], content=src.read(window["partSize"]))
-                reply.raise_for_status()
+                reply = client.put(
+                    part["url"],
+                    headers={
+                        "Authorization": "Bearer " + os.environ["API_WRITE_TOKEN"]
+                    },
+                    content=src.read(window["partSize"]),
+                )
+                if not reply.is_success:
+                    raise RuntimeError(f"Local storage returned {reply.status_code}")
                 parts.append(
                     dict(partNumber=part["partNumber"], etag=reply.headers["etag"])
                 )

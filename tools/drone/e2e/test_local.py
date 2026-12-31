@@ -52,6 +52,7 @@ def test_storage_is_one_time_and_checks_the_bytes(tmp_path):
     [
         ("Do the west half of the parcel", [0, -1]),
         ("Cover the south side of the property", [1 / 26**0.5, -5 / 26**0.5]),
+        ("Cover the south side of the property", [13 / 233**0.5, -8 / 233**0.5]),
     ],
 )
 def test_half_parcel_is_grounded_in_this_place(instruction, north):

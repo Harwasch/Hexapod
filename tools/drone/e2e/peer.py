@@ -63,6 +63,17 @@ class WorldPeer(Aircraft):
         self.takeoff = self.land = False
         self.index = 0
 
+    def input(self, data, client):
+        if self.fault == "loss" and self.fault_time:
+            return
+        # The adapter opens a new connection after a watchdog interruption.
+        # Let fake_neo2 negotiate that session from scratch. Never transfer
+        # the old peer's motion or queued video into the new stream.
+        if self.complete and len(data) == 48 and data[6] == 0 and client != self.client:
+            self.dropped = True
+            self.axes = (0,) * 4
+        super().input(data, client)
+
     def command(self, packet, now):
         previous = self.flight
         super().command(packet, now)
@@ -82,12 +93,16 @@ class WorldPeer(Aircraft):
                 self.queue.clear()
             if self.fault == "suspend":
                 self.directory.joinpath("suspend").touch()
-        fault = self.fault if self.fault_time else ""
+        fault = (
+            self.fault if self.fault_time and self.fault not in ("phone", "web") else ""
+        )
         right, forward, up, turn = (
             self.axes if now - self.last_stick < 0.25 else (0,) * 4
         )
         image = (
             now >= self.next_video
+            # Leave space for telemetry and retransmissions on a busy link.
+            and len(self.sent) < 48
             and not self.dropped
             and not (fault == "suspend" and now - self.fault_time < 3.6)
         )
@@ -99,7 +114,7 @@ class WorldPeer(Aircraft):
             land=self.land,
             image=image,
             vehicle=self.land and fault == "vehicle",
-            loss=self.dropped,
+            loss=fault == "loss",
         )
         self.takeoff = self.land = False
         self.last = now
