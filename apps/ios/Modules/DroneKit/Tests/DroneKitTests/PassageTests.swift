@@ -2,6 +2,20 @@ import Foundation
 import Testing
 @testable import DroneKit
 
+private struct Jambs: FreeSpace {
+  var halfWidth: Double
+  var speed: Double
+  var ceiling: Double? { 1.12 }
+  func speedLimit(at: SIMD3<Double>, along: SIMD3<Double>) -> Double { speed }
+  func freeTravel(from p: SIMD3<Double>, along u: SIMD3<Double>,
+    halfExtents h: SIMD3<Double>, limit: Double) -> Double {
+    let q = p + u * limit
+    guard max(abs(p.x), abs(q.x)) + h.x < halfWidth,
+      max(abs(p.y), abs(q.y)) + h.y < 1.12 else { return 0 }
+    return limit
+  }
+}
+
 /// A square, steady approach to a centred opening, with no retained yaw,
 /// both speed readings aligned and a larger, separately confirmed mission.
 /// The nearest faces are the two jambs. The map certifies no air outside.
@@ -35,12 +49,15 @@ private struct PassageBudget {
     f.pose.velocity = [0,0,-speed]
     f.telemetry.velocity = f.pose.velocity
     f.wish = .init(phase: .explore, velocity: [0,0,-speed])
-    var door = TransitionRoom()
-    door.high.x = halfWidth
-    door.low.x = -halfWidth
-    door.low.y = -1.12
-    door.high.y = 1.12
-    return issueTransition(f, room: door, age: age).sticks.forward > 0
+    let now = 2.5
+    f.pose.time = now - age
+    f.telemetry.receivedAt = now
+    let decision = f.core.step(now: now, wish: f.wish, pose: f.pose, telemetry: f.telemetry,
+      pictureAt: f.pose.time, space: Jambs(halfWidth: halfWidth, speed: speed), appAt: now,
+      returnSeconds: 1)
+    // With the local cap set to the intended speed, shortening would leave
+    // insufficient room for the measured stop. Never count creeping as a pass.
+    return decision.sticks.forward == speed / 3
   }
 
   // Solve the behavioural threshold without using any model formula.
