@@ -25,9 +25,9 @@ ones. It does not establish provider contracts or deployment locations.
 
 ## Shared layout and security.txt
 
-- `shared#header` Draft status, version and date · `apps/web/scripts/legal.mjs:24#const label` `docs/legal/release.json:2#version` `docs/legal/release.json:3#date`
-- `shared#footer` Approval fields and navigation · `apps/web/scripts/legal.mjs:7#const titles` `docs/legal/release.json:5#COMPANY LEGAL NAME` `docs/legal/release.json:6#COMPANY ADDRESS` `docs/legal/release.json:7#CONTACT` `docs/legal/release.json:8#EFFECTIVE DATE`
-- `security.txt#fields` Version, date, contact and expiry · `apps/web/scripts/legal.mjs:57#Contact: mailto` `apps/web/scripts/legal.mjs:58#Expires:` `docs/legal/release.json:24#SECURITY EMAIL` `docs/legal/release.json:25#SECURITY EXPIRY`
+- `shared#header` Draft status, version and date · `apps/web/scripts/legal.mjs:25#const label` `docs/legal/release.json:2#version` `docs/legal/release.json:3#date`
+- `shared#footer` Approval fields and navigation · `apps/web/scripts/legal.mjs:8#const titles` `docs/legal/release.json:5#COMPANY LEGAL NAME` `docs/legal/release.json:6#COMPANY ADDRESS` `docs/legal/release.json:7#CONTACT` `docs/legal/release.json:8#EFFECTIVE DATE`
+- `security.txt#fields` Version, date, contact and expiry · `apps/web/scripts/legal.mjs:58#Contact: mailto` `apps/web/scripts/legal.mjs:59#Expires:` `docs/legal/release.json:24#SECURITY EMAIL` `docs/legal/release.json:25#SECURITY EXPIRY`
 
 ## privacy
 
@@ -41,7 +41,7 @@ ones. It does not establish provider contracts or deployment locations.
 - `privacy#choices (3)` Rights with RECORDING_VERSION and PROVIDER_VERSION · `rights@apps/api/app/api/gate.py:1002#Recording consent required` `rights@apps/api/app/services/consents.py:17#Anthropic` `rights@apps/api/app/services/consents.py:67#consent.withdrawn` `rights@apps/api/app/api/v1/privacy.py:157#consents.decide`
 - `privacy#modeling (3)` AGENT_CUSTOMERS hosted and customer routes · `apps/web/src/scene/agent/runs.ts:53#Anthropic keeps` `rights@docs/DATA_INVENTORY.md:96#Modeling agent instructions` `apps/web/src/scene/agent/runs.ts:54#your own account`
 - `privacy#billing (2)` Billing and optional home deposit · `apps/home/functions/deposit.js:4#straight to Stripe` `billing@apps/api/app/services/stripe.py:179#checkout/sessions` `billing@apps/api/app/services/billing.py:99#invoices=` `billing@docs/BILLING.md:4#subscription`
-- `privacy#recipients (2)` Navigation and approval · `apps/web/scripts/legal.mjs:7#const titles` `docs/legal/release.json:15#SALE SHARING AND TRAINING TERMS`
+- `privacy#recipients (2)` Navigation and approval · `apps/web/scripts/legal.mjs:8#const titles` `docs/legal/release.json:15#SALE SHARING AND TRAINING TERMS`
 - `privacy#raw (4)` Rights with rawDays · `rights@docs/DATA_INVENTORY.md:15#Only an Owner` `rights@apps/api/app/api/v1/privacy.py:46#Literal[30, 90, 365]` `rights@apps/api/app/services/full_delete.py:628#def expire_raw` `rights@apps/api/app/services/full_delete.py:176#jobs.ACTIVE_STATUSES`
 - `privacy#recovery (2)` Guest expiry and place retention · `rights@docs/DATA_INVENTORY.md:7#unclaimed guest` `apps/api/app/services/place_retention.py:23#RETENTION =` `apps/api/app/services/place_retention.py:47#def restorable`
 - `privacy#export (3)` Rights, personal exports · `rights@apps/api/app/services/data_export.py:414#profile.json` `rights@apps/api/app/services/data_export.py:432#consents.json` `rights@apps/api/app/services/data_export.py:450#activity.json` `rights@apps/api/app/services/data_export.py:344#def evidence` `rights@apps/api/app/services/data_export.py:56#class Parts` `rights@apps/api/app/services/data_export.py:212#def download` `rights@apps/api/app/services/data_export.py:40#LIFETIME =` `rights@apps/api/app/services/data_export.py:620#utcnow() + LIFETIME`
@@ -56,7 +56,7 @@ ones. It does not establish provider contracts or deployment locations.
 ## terms
 
 - `terms#contract (3)` Proposed parties and CUSTOMER_MIN_AGE · `docs/legal/QUESTIONS_FOR_THE_LAWYER.md:3#Who contracts` `apps/api/app/config.py:230#customer_min_age`
-- `terms#account (3)` Directions and links · `apps/web/scripts/legal.mjs:7#const titles` `docs/legal/QUESTIONS_FOR_THE_LAWYER.md:12#enforcement`
+- `terms#account (3)` Directions and links · `apps/web/scripts/legal.mjs:8#const titles` `docs/legal/QUESTIONS_FOR_THE_LAWYER.md:12#enforcement`
 - `terms#content (3)` Proposed licence · `docs/legal/QUESTIONS_FOR_THE_LAWYER.md:12#content licence`
 - `terms#team (3)` Teams · `rights@docs/DATA_INVENTORY.md:8#Team places` `apps/api/app/api/v1/organizations.py:529#def open_link` `apps/api/app/api/v1/organizations.py:517#def revoke_share`
 - `terms#reliance (2)` Proposed limits · `docs/legal/QUESTIONS_FOR_THE_LAWYER.md:12#warranties`
@@ -88,7 +88,7 @@ ones. It does not establish provider contracts or deployment locations.
 
 - `subprocessors#scope (2)` Approval · `docs/legal/release.json:18#PROVIDERS REGIONS AND RETENTION`
 - `subprocessors#cloud (3)` Hosted service · `rights@docs/DATA_INVENTORY.md:90#Cloudflare Pages` `rights@docs/DATA_INVENTORY.md:91#Fly.io` `rights@docs/DATA_INVENTORY.md:88#Neon and managed`
-- `subprocessors#backups (2)` Archive · `ops@docs/ACCOUNT_OPERATIONS.md:27#private S3 bucket` `ops@apps/api/app/scripts/archive.py:71#def recordings` `apps/web/scripts/legal.mjs:7#const titles`
+- `subprocessors#backups (2)` Archive · `ops@docs/ACCOUNT_OPERATIONS.md:27#private S3 bucket` `ops@apps/api/app/scripts/archive.py:71#def recordings` `apps/web/scripts/legal.mjs:8#const titles`
 - `subprocessors#monitoring (2)` SENTRY_DSN, check URLs and software builds · `rights@docs/DATA_INVENTORY.md:99#Sentry and Healthchecks.io` `rights@docs/DATA_INVENTORY.md:103#GitHub`
 - `subprocessors#identity (2)` Social providers, Auth with SSO or SCIM · `rights@docs/DATA_INVENTORY.md:89#Apple and Google` `auth@apps/auth/options.mjs:67#env.SSO` `auth@apps/auth/options.mjs:104#env.SCIM` `auth@apps/auth/options.mjs:108#directoryIdentity(`
 - `subprocessors#mail (2)` SMTP or Auth with AUTH_MAIL_URL and password writes · `rights@docs/DATA_INVENTORY.md:98#Configured SMTP` `auth@apps/auth/README.md:43#AUTH_MAIL_URL` `auth@apps/auth/README.md:47#password range` `auth@apps/auth/options.mjs:33#haveIBeenPwned()`
@@ -122,7 +122,7 @@ ones. It does not establish provider contracts or deployment locations.
 - `acceptable-use#review (3)` Teams link handling and directions · `apps/api/app/api/v1/organizations.py:529#def open_link` `apps/api/app/api/v1/organizations.py:517#def revoke_share`
 - `acceptable-use#harm (2)` Proposed privacy rules · `docs/legal/QUESTIONS_FOR_THE_LAWYER.md:4#bystanders`
 - `acceptable-use#limits (2)` Proposed access rules · `docs/legal/QUESTIONS_FOR_THE_LAWYER.md:12#enforcement`
-- `acceptable-use#report (3)` App report and directions · `apps/web/report.html:14#form id="report"` `apps/web/scripts/legal.mjs:7#const titles` `docs/legal/QUESTIONS_FOR_THE_LAWYER.md:11#security reporting`
+- `acceptable-use#report (3)` App report and directions · `apps/web/report.html:14#form id="report"` `apps/web/scripts/legal.mjs:8#const titles` `docs/legal/QUESTIONS_FOR_THE_LAWYER.md:11#security reporting`
 
 ## security
 

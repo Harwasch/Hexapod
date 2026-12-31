@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -64,14 +65,18 @@ function dateOnly(value) {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) && new Date(value).toISOString().startsWith(value);
 }
 
-export function legalPages(env, site, embedded) {
-  if (env.LEGAL_LIVE !== "true" || site === "globe" || embedded) return false;
+export function candidate(env) {
   const version = env.LEGAL_VERSION ?? "";
   if (!/^[\w.-]{1,64}$/.test(version) || /draft/i.test(version))
     throw new Error("Set LEGAL_VERSION");
-  const fields = JSON.parse(env.LEGAL_APPROVAL ?? "{}");
+  let fields;
+  try {
+    fields = JSON.parse(env.LEGAL_APPROVAL ?? "{}");
+  } catch {
+    throw new Error("Invalid LEGAL_APPROVAL");
+  }
   for (const name of Object.keys(draft.fields)) {
-    const value = fields[name];
+    const value = fields?.[name];
     if (typeof value !== "string" || !value.trim() || /[[\]\r\n]/.test(value))
       throw new Error("Fill " + name);
   }
@@ -84,6 +89,20 @@ export function legalPages(env, site, embedded) {
   )
     throw new Error("Check release dates");
   const files = render(version, fields);
+  const review = createHash("sha256").update(JSON.stringify(files)).digest("hex");
+  return { files, review };
+}
+
+/**
+ * @param {NodeJS.ProcessEnv} env
+ * @param {"app" | "globe" | null} site
+ * @param {boolean} embedded
+ * @returns {import("vite").Plugin | false}
+ */
+export function legalPages(env, site, embedded) {
+  if (env.LEGAL_LIVE !== "true" || site === "globe" || embedded) return false;
+  const { files, review } = candidate(env);
+  if (env.LEGAL_REVIEW !== review) throw new Error("Check LEGAL_REVIEW against the approved pages");
   return {
     name: "approved-legal-pages",
     apply: "build",

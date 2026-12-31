@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -11,11 +12,30 @@ const pages = ["privacy", "terms", "cookies", "subprocessors", "dpa", "acceptabl
 const read = (file) => readFileSync(file, "utf8");
 const approved = {
   ...Object.fromEntries(Object.keys(draft.fields).map((name) => [name, "Reviewed & agreed"])),
+  CONTACT: "Example <script>alert(1)</script>",
   "SECURITY EMAIL": "reports@example.com",
   "SECURITY EXPIRY": "2099-08-01",
   "EFFECTIVE DATE": "2027-01-01",
 };
-const env = { LEGAL_LIVE: "true", LEGAL_APPROVAL: JSON.stringify(approved), LEGAL_VERSION: "v2" };
+const env = {
+  LEGAL_LIVE: "true",
+  LEGAL_APPROVAL: JSON.stringify(approved),
+  LEGAL_VERSION: "v2",
+  LEGAL_REVIEW: createHash("sha256")
+    .update(JSON.stringify(render("v2", approved)))
+    .digest("hex"),
+};
+
+test("approval covers the exact release, including version and substitutions", () => {
+  for (const patch of [
+    { LEGAL_REVIEW: undefined },
+    { LEGAL_REVIEW: "old" },
+    { LEGAL_VERSION: "v3" },
+    { LEGAL_APPROVAL: JSON.stringify({ ...approved, CONTACT: "Other" }) },
+  ]) {
+    assert.throws(() => legalPages({ ...env, ...patch }, "app", false), /LEGAL_REVIEW/);
+  }
+});
 
 test("off and other sites never read approvals", () => {
   for (const value of [undefined, "", "false", "1", "TRUE"]) {
@@ -31,15 +51,26 @@ test("live requires approval and a release version", () => {
     { LEGAL_APPROVAL: "{" },
     { LEGAL_VERSION: "" },
     { LEGAL_VERSION: draft.version },
-    { LEGAL_VERSION: "v2\nDraft" },
+    { LEGAL_VERSION: "v2\nother" },
+    { LEGAL_VERSION: "v".repeat(65) },
   ]) {
-    assert.throws(() => legalPages({ ...env, ...patch }, "app", false));
+    assert.throws(
+      () => legalPages({ ...env, ...patch }, "app", false),
+      /Fill |LEGAL_VERSION|LEGAL_APPROVAL/,
+    );
   }
 });
 
 test("each blank blocks publication", () => {
   for (const name of Object.keys(approved)) {
-    for (const value of [undefined, "  ", "[UNFILLED]", "one\nContact: two"]) {
+    for (const value of [
+      undefined,
+      42,
+      "  ",
+      "[UNFILLED]",
+      "one\nContact: two",
+      "one\rContact: two",
+    ]) {
       assert.throws(
         () =>
           legalPages(
@@ -47,7 +78,7 @@ test("each blank blocks publication", () => {
             null,
             false,
           ),
-        name,
+        new RegExp("Fill " + name),
       );
     }
   }
@@ -61,12 +92,14 @@ test("only a valid contact and real dates can ship", () => {
     { "SECURITY EXPIRY": "2099-02-30" },
     { "EFFECTIVE DATE": "later" },
   ]) {
-    assert.throws(() =>
-      legalPages(
-        { ...env, LEGAL_APPROVAL: JSON.stringify({ ...approved, ...patch }) },
-        "app",
-        false,
-      ),
+    assert.throws(
+      () =>
+        legalPages(
+          { ...env, LEGAL_APPROVAL: JSON.stringify({ ...approved, ...patch }) },
+          "app",
+          false,
+        ),
+      /Check SECURITY EMAIL|Check release dates/,
     );
   }
 });
@@ -114,34 +147,40 @@ test("app build replaces placeholders only on approval and clears them again on 
     cpSync(join(web, "public", page), join(root, "public", page), { recursive: true });
   writeFileSync(join(root, "index.html"), "<!doctype html><title>Example</title>");
   const dist = join(root, "dist");
-  const config = read(join(web, "vite.config.ts"));
-  assert.ok(config.includes("legalPages(process.env, site, embedded)"));
-  const { config: settings } = await loadConfigFromFile(
-    { command: "build", mode: "production" },
-    join(web, "vite.config.ts"),
-  );
-  const run = (values) =>
-    build({
+  // node:test isolates this file in its own process.
+  const run = async (values) => {
+    Object.assign(process.env, { ...values, WEB_SITE: "app", GLOBE_EMBED: "0" });
+    const { config: settings } = await loadConfigFromFile(
+      { command: "build", mode: "production" },
+      join(web, "vite.config.ts"),
+    );
+    const plugins = settings.plugins.filter((plugin) => plugin?.name === "approved-legal-pages");
+    await build({
       root,
       configFile: false,
       envDir: false,
       logLevel: "silent",
-      plugins: [legalPages(values, "app", false)],
+      plugins,
       build: { license: settings.build.license },
     });
+    if (settings.build.license || existsSync(join(web, "public/404.html")))
+      assert.ok(existsSync(join(dist, "licences.txt")));
+  };
+  await assert.rejects(run({ ...env, LEGAL_APPROVAL: "{}" }), /Fill /);
+  assert.ok(!existsSync(dist));
   await run(env);
   for (const name of pages) {
     const html = read(join(dist, name, "index.html"));
     assert.ok(html.includes("v2") && html.includes("2027-01-01"));
     assert.doesNotMatch(html, /Draft|Coming soon|\[[A-Z ]+\]|<script/i);
     assert.match(html, /Reviewed &amp; agreed/);
+    assert.match(html, /&lt;script&gt;/);
   }
   assert.match(
     read(join(dist, ".well-known/security.txt")),
     /^# .*v2.*2027-01-01\nContact: mailto:reports@example.com\nExpires: 2099-08-01T00:00:00Z\n$/,
   );
-  if (settings.build.license) assert.ok(existsSync(join(dist, "licences.txt")));
-  await run({});
+  await run({ LEGAL_LIVE: "false" });
   for (const name of pages) {
     const output = join(dist, name, "index.html");
     if (["terms", "privacy"].includes(name))
