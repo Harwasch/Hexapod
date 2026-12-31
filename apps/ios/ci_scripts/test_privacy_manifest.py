@@ -136,3 +136,6 @@ class ManifestTests(unittest.TestCase):
         self.assertGreaterEqual(queue.count("schedule(book)"), 3)
         self.assertIn("if let outage = error as? UploadOutage", (APP / "Support/LiveSegments.swift").read_text())
         self.assertIn("await CaptureUploadQueue.shared.resumeQueued(models: .shared)", (APP / "HexApp.swift").read_text())
+        self.assertIn("let root = passRoot(requested)", queue)
+        self.assertIn("guard owns(capture), !capture.interrupted", queue)
+        self.assertIn("guard owns(capture), !capture.quarantined", queue)

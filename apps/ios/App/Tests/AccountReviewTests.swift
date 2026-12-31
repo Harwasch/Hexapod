@@ -139,3 +139,19 @@ extension AccountReviewTests {
     timer.cancel()
   }
 }
+
+extension AccountReviewTests {
+  @Test func nextPassUsesCurrentRoot() {
+    let first = web.appendingPathComponent("a")
+    let second = web.appendingPathComponent("b")
+    let queue = CaptureUploadQueue(fixtureAPI: nil, scoped: true)
+    queue.activeRoot = { first }
+    let previous = LocalCapture(directory: first.appendingPathComponent("recording"), upload: nil)
+    #expect(queue.passRoot(first) == first)
+    #expect(queue.owns(previous))
+    queue.activeRoot = { second }
+    #expect(queue.passRoot(first) == second)
+    #expect(!queue.owns(previous))
+    #expect(queue.owns(LocalCapture(directory: second.appendingPathComponent("recording"), upload: nil)))
+  }
+}

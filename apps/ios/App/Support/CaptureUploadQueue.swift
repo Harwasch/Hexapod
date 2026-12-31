@@ -33,8 +33,10 @@ import Upload
 @MainActor final class CaptureUploadQueue {
   static let shared = CaptureUploadQueue(scoped: true)
   private let scoped: Bool
-  private func owns(_ capture: LocalCapture) -> Bool {
-    !scoped || capture.belongs(to: LaunchMode.current.captureRoot)
+  var activeRoot: () -> URL = { LaunchMode.current.captureRoot }
+  func passRoot(_ requested: URL) -> URL { scoped ? activeRoot() : requested }
+  func owns(_ capture: LocalCapture) -> Bool {
+    !scoped || capture.belongs(to: activeRoot())
   }
 
   private func boundToken(_ capture: LocalCapture) -> @Sendable () -> String {
@@ -55,7 +57,9 @@ import Upload
 
   private func schedule(_ book: UploadRetryBook) {
     guard scoped, book.serverDelay == true, let deadline = book.nextAttempt else { return }
-    wake.schedule(deadline) { [weak self] in await self?.resumeQueued(models: .shared) }
+    #if os(iOS)
+      wake.schedule(deadline) { [weak self] in await self?.resumeQueued(models: .shared) }
+    #endif
   }
 
   func leaveAccount() {
@@ -74,7 +78,7 @@ import Upload
   #endif
   private(set) var offline = false
   private var resuming = false
-  private var resumeAgain = false
+  private var resumeAgain: URL?
   private var livePriority = false
 
   func setLivePriority(_ active: Bool) {
@@ -460,21 +464,23 @@ import Upload
     var recoveryReader: (any MovieSamples)?
   #endif
 
-  func resumeQueued(root: URL = LaunchMode.current.captureRoot, models: ModelQueue) async {
+  func resumeQueued(root requested: URL = LaunchMode.current.captureRoot, models: ModelQueue) async {
     guard !Task.isCancelled else { return }
     // Connectivity or the foreground may return during an offline pass.
-    guard !resuming else { resumeAgain = true; return }
+    guard !resuming else { resumeAgain = requested; return }
+    let root = passRoot(requested)
     resuming = true
     defer {
       resuming = false
-      if resumeAgain {
-        resumeAgain = false
-        Task { await resumeQueued(root: root, models: models) }
+      if let next = resumeAgain {
+        resumeAgain = nil
+        Task { await resumeQueued(root: next, models: models) }
       }
     }
     // Inventory excludes unfinished videos. Start the ready uploads while the
     // reader works, including on locked-phone background refreshes.
     let captures = await models.restore(root: root)
+    guard root == passRoot(root) else { return }
     uploadRevision += 1
     // Places must also see a failed repair, which has no upload events.
     defer { uploadRevision += 1 }
@@ -506,7 +512,7 @@ import Upload
       Task { @MainActor in
         while !Task.isCancelled, let capture = remaining.next() {
           await start(capture, siteName: nil, siteID: nil)
-          if Task.isCancelled { return }
+          if Task.isCancelled || !owns(capture) { return }
           if CloudRefineIntent.pending(for: capture) { monitorRefinement(capture) }
         }
       }
