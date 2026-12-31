@@ -58,9 +58,14 @@ test("Simulated drone paints the room, goes quiet and recovers", async ({ page }
     if (out) await page.screenshot({ path: out + "/flight.png" });
     await expect(panel.getByRole("status")).toHaveText("Flying");
     await paints(page);
+    // A busy software renderer can fall behind before the deliberate
+    // interruption. Assert the actual pause point before timing its loss.
+    await expect(stage).toHaveAttribute("data-keyframes", "22", { timeout: 25000 });
     await expect(panel.getByRole("status")).toHaveText("Stale", { timeout: 25000 });
     if (out) await page.screenshot({ path: out + "/stale.png" });
-    await expect(panel.getByRole("status")).toHaveText("Lost");
+    await expect
+      .poll(() => panel.getByRole("status").textContent(), { intervals: [100] })
+      .toBe("Lost");
     await expect(panel.getByRole("status")).toHaveText("Flying");
     await expect
       .poll(async () => Number(await stage.getAttribute("data-keyframes")))
