@@ -522,61 +522,9 @@ public struct FlightGuardCore: Sendable {
     let available = profile.flightSeconds * (battery / 100)
     let seconds = min(available, exhaustion - time)
     let returnSpeed = min(cap > 0 ? cap : 0.5, full.right, full.up, full.forward) * pose.confidence
-    // A missing path revokes motion. Keep counting down the direct return
-    // even while the explorer searches for a route.
-    let budget = max(routeCost ?? 0, (home - position).length / returnSpeed)
-    if returnOnly || seconds <= reserve + budget {
-      if down { return Decision(reason: .battery) }
-      // Crossing the planning threshold permanently rules out exploring.
-      // It need not strand us at a distant unverified site. Reprove the
-      // entire substitute route on every tick, even if the estimate recovers.
-      returnOnly = true
-      if profile.simulated, flying, seeking == nil,
-        hypot(position.x - home.x, position.z - home.z) > 0.1 {
-        if routeCost != nil, !coarse, tracked, agrees, mapCeiling.isFinite,
-          let sticks = homeward(homeRoute, from: position, home: home, pose: pose,
-            space: space, measured: measured, clearance: box + SIMD3(0, discrepancy, 0),
-            ceiling: ceiling, age: age, spare: seconds - reserve, full: full, brake: brake) {
-          return Decision(reason: .battery, sticks: sticks,
-            gimbalPitch: nearPad ? approach : nil)
-        }
-        if !clear {
-          return Decision(reason: .battery, gimbalPitch: inspectionPitch,
-            helpReason: .landingSiteUnverified)
-        }
-      }
-      landing = .battery
-      return descend(time, t, down: false, canPush: false, clear: clear)
-    }
     if let seeking, clear {
       landing = seeking
       return descend(time, t, down: down, canPush: flying, clear: true)
-    }
-    if routeCost == nil && seeking == nil {
-      return Decision(reason: .noWayHome, helpReason: .noWayHome)
-    }
-    if wantsPad {
-      // Charge the residual stop, including both horizontal half-bins of
-      // a rounded controller speed, to the actual verified footprint.
-      let brakingRadius = footprint.x + stop(momentum + hypot(0.05, 0.05))
-      let settled = padPicture == .required
-        ? landingView?.covers(position, radius: brakingRadius, since: start ?? time) == true
-        : momentum <= 0.1 && space.provesLanding(position, radius: brakingRadius, now: time)
-      if clear && settled {
-        landing = .explorer
-        return descend(time, t, down: false, canPush: flying, clear: true)
-      }
-      if let distance = lookDistance, !blocked, seconds > reserve + budget + 25,
-        stop(momentum) <= distance, travel(direction, distance) == distance {
-        let pace = pose.motionLimit(age: age, clearance: proofRadius(distance), travel: distance,
-          braking: brake, cap: min(speed, cap, full.right, full.forward, full.up), wind: profile.wind)
-        let v = body.rotation.boundedVelocity(direction, speed: pace)
-        return Decision(reason: .explorer, sticks: Sticks(right: v.x / full.right,
-          up: v.y / full.up, forward: -v.z / full.forward, turn: 0),
-          gimbalPitch: inspectionPitch, helpReason: .landingSiteUnverified)
-      }
-      return Decision(reason: .explorer, gimbalPitch: inspectionPitch,
-        helpReason: clear ? nil : .landingSiteUnverified)
     }
     let currentBox = box + SIMD3(0, discrepancy, 0)
     if flying && (!boundary.allows(position, position, box: currentBox) || high >= ceiling) {
@@ -608,7 +556,7 @@ public struct FlightGuardCore: Sendable {
         }
       }
       reentering = false
-      guard settled, clear else { return Decision(reason: .recovering, helpReason: .reentryBlocked) }
+      guard settled, clear, !wantsPad else { return Decision(reason: .recovering, helpReason: .reentryBlocked) }
       landing = .recovering
       return descend(time, t, down: false, canPush: flying, clear: true)
     }
@@ -616,6 +564,66 @@ public struct FlightGuardCore: Sendable {
       outsideAt = nil
       reentering = false
       inside = position
+    }
+    // Price the very same proved route at the threshold and at submission.
+    // Start early enough to absorb one late update and acceleration from hover.
+    let enRoute = profile.simulated && flying && seeking == nil
+      && hypot(position.x - home.x, position.z - home.z) > 0.1
+    let proved = enRoute && routeCost != nil && !coarse && tracked && agrees && mapCeiling.isFinite
+      ? homeward(homeRoute, from: position, home: home, pose: pose,
+        space: space, measured: measured, clearance: box + SIMD3(0, discrepancy, 0),
+        ceiling: ceiling, age: age, full: full, brake: brake) : nil
+    let budget = max(routeCost ?? 0, (home - position).length / returnSpeed,
+      proved.map { $0.price + 2 } ?? 0)
+    if returnOnly || seconds <= reserve + budget {
+      if down { return Decision(reason: .battery) }
+      // Crossing the planning threshold permanently rules out exploring.
+      // It need not strand us at a distant unverified site. Reprove the
+      // entire substitute route on every tick, even if the estimate recovers.
+      returnOnly = true
+      if enRoute {
+        if let proved, seconds - reserve > proved.price {
+          return Decision(reason: .battery, sticks: proved.sticks,
+            gimbalPitch: nearPad ? approach : nil)
+        }
+        if !clear {
+          return Decision(reason: .battery, gimbalPitch: inspectionPitch,
+            helpReason: .landingSiteUnverified)
+        }
+      }
+      landing = .battery
+      return descend(time, t, down: false, canPush: false, clear: clear)
+    }
+    if routeCost == nil && seeking == nil {
+      var search = Decision(reason: .noWayHome, helpReason: .noWayHome)
+      if profile.simulated, flying, !blocked, !coarse, wish.phase == .turn, turning,
+        momentum <= 0.03 {
+        search.sticks.turn = max(-0.25, min(0.25, wish.turn)) * pose.confidence / max(1, full.turn)
+      }
+      return search
+    }
+    if wantsPad {
+      // Charge the residual stop, including both horizontal half-bins of
+      // a rounded controller speed, to the actual verified footprint.
+      let brakingRadius = footprint.x + stop(momentum + hypot(0.05, 0.05))
+      let settled = padPicture == .required
+        ? landingView?.covers(position, radius: brakingRadius, since: start ?? time) == true
+        : momentum <= 0.1 && space.provesLanding(position, radius: brakingRadius, now: time)
+      if clear && settled {
+        landing = .explorer
+        return descend(time, t, down: false, canPush: flying, clear: true)
+      }
+      if let distance = lookDistance, !blocked, seconds > reserve + budget + 25,
+        stop(momentum) <= distance, travel(direction, distance) == distance {
+        let pace = pose.motionLimit(age: age, clearance: proofRadius(distance), travel: distance,
+          braking: brake, cap: min(speed, cap, full.right, full.forward, full.up), wind: profile.wind)
+        let v = body.rotation.boundedVelocity(direction, speed: pace)
+        return Decision(reason: .explorer, sticks: Sticks(right: v.x / full.right,
+          up: v.y / full.up, forward: -v.z / full.forward, turn: 0),
+          gimbalPitch: inspectionPitch, helpReason: .landingSiteUnverified)
+      }
+      return Decision(reason: .explorer, gimbalPitch: inspectionPitch,
+        helpReason: clear ? nil : .landingSiteUnverified)
     }
     if let seeking {
       guard let diversion, !blocked, seconds > reserve + diversion / returnSpeed + 3,
@@ -652,12 +660,17 @@ public struct FlightGuardCore: Sendable {
       gimbalPitch: seeking == nil ? pitch : nil, landing: seeking != nil)
   }
 
+  /// Simulated seconds before reserve. Travel includes settling on each leg.
+  public static func returnPrice(travel: Double, landing: Double) -> Double {
+    max(20, landing) + travel
+  }
+
   /// A scalar estimate gives no corridor. Without waypoints the only
   /// candidate we can independently construct is a level run to the pad.
   private func homeward(_ route: HomeRoute?, from position: SIMD3<Double>, home: SIMD3<Double>,
     pose: PoseEstimate, space: any FreeSpace, measured: [SIMD3<Double>],
-    clearance: SIMD3<Double>, ceiling: Double, age: Double, spare: Double,
-    full: StickCalibration, brake: Double) -> Sticks?
+    clearance: SIMD3<Double>, ceiling: Double, age: Double,
+    full: StickCalibration, brake: Double) -> (sticks: Sticks, price: Double)?
   {
     let path = route ?? HomeRoute(time: pose.time, points: [[home.x, position.y, home.z]],
       travelSeconds: 0, landingSeconds: 0)
@@ -667,7 +680,6 @@ public struct FlightGuardCore: Sendable {
       let end = path.points.last, end.x == home.x, end.z == home.z,
       (0.65...2.2).contains(end.y - home.y), let body = pose.body else { return nil }
     // Assumed simulated pad pass (14 s), descent (6 s), and 2 s per bend.
-    let landingTime = max(20, path.landingSeconds)
     var from = position, travelTime = 0.0
     var command: Sticks?
     let reaction = 0.35 + age
@@ -700,8 +712,8 @@ public struct FlightGuardCore: Sendable {
       }
       from = point
     }
-    guard spare > max(travelTime, path.travelSeconds) + landingTime else { return nil }
-    return command
+    let price = Self.returnPrice(travel: max(travelTime, path.travelSeconds), landing: path.landingSeconds)
+    return command.map { ($0, price) }
   }
 
   private func headingConsistent(_ body: Pose, _ yaw: Double) -> Bool {

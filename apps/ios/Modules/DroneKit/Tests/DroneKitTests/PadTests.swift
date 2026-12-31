@@ -343,3 +343,49 @@ private func lateReturn() -> Fixture {
   late.telemetry.velocity = [-1,0,0]
   #expect(late.step(1.5).sticks == .neutral)
 }
+
+@Test func sharedReturnPriceStartsBeforeTheOldExplorerDeadline() {
+  var f = lateReturn()
+  f.budget = 0.5 / 0.22 + 14
+  f.telemetry.batteryPercent = 33 // 26 s to reserve, old scalar would wait
+  f.wish.phase = .explore
+  f.wish.velocity = [0.5,0,0]
+  let d = f.step(1.5)
+  #expect(d.reason == .battery && d.sticks.right < 0)
+  #expect(FlightGuardCore.returnPrice(travel: 3, landing: 12) == 23)
+}
+
+@Test func missingRoutePermitsOnlyAProvedStationarySearch() {
+  var f = Fixture()
+  f.prime()
+  f.budget = nil
+  f.wish = .init(phase: .turn, velocity: [1,1,1], turn: 1)
+  let d = f.step(0)
+  #expect(d.reason == .noWayHome && d.needsHelp)
+  #expect(d.sticks.turn > 0 && d.sticks.turn <= 0.25)
+  #expect(d.sticks.up == 0 && d.sticks.right == 0 && d.sticks.forward == 0)
+  var blocked = f
+  blocked.space.distance = 0
+  #expect(blocked.step(0.1).sticks == .neutral)
+  f.telemetry.velocity = [0.1,0,0]
+  #expect(f.step(0.1).sticks == .neutral)
+  #expect(f.step(0.2, .stop).sticks == .neutral)
+}
+
+@Test func recoveryPrecedesRouteRefusalAndExplorerLanding() {
+  var f = Fixture(core: testCore(draft: testDraft(rectangle(x: -1...0.6))))
+  f.prime()
+  _ = f.step(0)
+  f.pose.body?.position.x = 0.5
+  f.telemetry.velocity = [0.4,0,0]
+  _ = f.step(0.4)
+  _ = f.step(0.5)
+  f.telemetry.velocity = .zero
+  for budget: Double? in [1, nil] {
+    var trial = f
+    trial.budget = budget
+    trial.wish.phase = .land
+    let d = trial.step(0.6)
+    #expect(d.reason == .recovering && d.sticks.right < 0 && d.action == .none)
+  }
+}

@@ -144,3 +144,12 @@ guard rechecks the whole path, including confirmed area and braking, and prices 
 most 0.22 m/s with two seconds plus reaction and braking time. Allow at least 20 s for pad
 inspection and landing. Arrival is within 10 cm horizontally, at 0.65–2.2 m above launch.
 These simulated assumptions earn no bench keys.
+
+**Explorer integration** — `WidePass.countdown` and `FlightBudget` must use
+`FlightGuardCore.returnPrice(travel:landing:)` in seconds. Sum each proved leg's
+distance divided by its guard-limited speed (at most 0.22 m/s), plus 2 s, 0.35 s,
+observation age and speed divided by braking. Supply at least this travel price
+and at least 20 s for inspection and descent. Start the return 2 s before the
+price reaches reserve. Supply points for detours. The guard uses the same proved
+price for both checks and rechecks before every movement. The old 12 s touchdown
+and observed survey pace in the pinned explorer underprice this return.
