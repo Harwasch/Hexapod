@@ -127,28 +127,30 @@ struct Stereo {
   /// position without an unobstructed walk to it in the simulated scene.
   mutating func sweep(_ world: SimulatedWorld, scan: inout SpinScan) {
     let room = min(world.space.outline[2].x, world.space.outline[2].y)
-    let radius = min(3.5, 0.48 * room)
-    for i in 0..<8 {
-      let yaw = Double(i) * Double.pi / 4
-      let forward = P(sin(yaw), 0, -cos(yaw))
-      let right = P(cos(yaw), 0, sin(yaw))
-      for pitch in [0.0, -0.54, 0.52] {
-        let offsets = radius < 2 ? [-0.45, 0.45] : [-1.5, -0.5, 0.5, 1.5]
-        for offset in offsets {
-          let p = world.launch.position + P(0, 1.97, 0) - radius * forward + offset * right
-          let head = world.launch.position + P(0, 1, 0)
-          guard
-            !world.boxes.dropFirst().contains(where: {
-              $0.intersects(from: head, to: p - P(0, 1, 0), halfExtents: P(0.32, 1, 0.32))
-            })
-          else { continue }
-          let pose = SimulatedWorld.pose(at: p, yaw: yaw, pitch: pitch)
-          let time = Double(scan.keyframes.count) * 0.5
-          let d = sample(
-            world, truth: pose, estimate: pose, bound: 0.04, time: time, handheld: true)
-          let picture = world.render(camera: pose, width: 96, height: 54, time: time, rgb: false)
-            .picture
-          scan.keyframes.append(.init(picture: picture, depth: d))
+    let radii = room > 14 ? [3.5, 11.0] : [min(3.5, 0.48 * room)]
+    for radius in radii {
+      for i in 0..<8 {
+        let yaw = Double(i) * Double.pi / 4
+        let forward = P(sin(yaw), 0, -cos(yaw))
+        let right = P(cos(yaw), 0, sin(yaw))
+        for pitch in radius > 4 ? [0.0] : [0.0, -0.54, 0.52] {
+          let offsets = radius < 2 ? [-0.45, 0.45] : [-1.5, -0.5, 0.5, 1.5]
+          for offset in offsets {
+            let p = world.launch.position + P(0, 1.97, 0) - radius * forward + offset * right
+            let head = world.launch.position + P(0, 1, 0)
+            guard abs(p.x) < world.space.outline[2].x, abs(p.z) < world.space.outline[2].y,
+              !world.boxes.dropFirst().contains(where: {
+                $0.intersects(from: head, to: p - P(0, 1, 0), halfExtents: P(0.32, 1, 0.32))
+              })
+            else { continue }
+            let pose = SimulatedWorld.pose(at: p, yaw: yaw, pitch: pitch)
+            let time = Double(scan.keyframes.count) * 0.5
+            let d = sample(
+              world, truth: pose, estimate: pose, bound: 0.04, time: time, handheld: true)
+            let picture = world.render(camera: pose, width: 96, height: 54, time: time, rgb: false)
+              .picture
+            scan.keyframes.append(.init(picture: picture, depth: d))
+          }
         }
       }
     }

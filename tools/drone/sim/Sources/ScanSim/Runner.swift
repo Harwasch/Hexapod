@@ -211,7 +211,7 @@ func run(
           + pose.sweepBound(
             age: state.now - pose.time, speed: 0.1, braking: 1.2, wind: drone.profile.wind)
         print(
-          "Air", h, dirs.map { map.freeTravel(from: p, along: $0, halfExtents: h, limit: 50) },
+          "Air", h, dirs.map { map.freeTravel(from: p, along: $0, halfExtents: h, limit: 4) },
           "shaft", map.landingShaft(at: p, halfExtents: P(repeating: h.x)))
       }
     }

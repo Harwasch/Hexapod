@@ -82,8 +82,13 @@ struct WidePass {
       var winner = 0
       for i in strips.indices where strips[i].near == near && strips[i].area == index {
         let result = strips[i].value(from: p, observed: observed, speed: speed)
-        if result.score > best {
-          best = result.score
+        guard let begin = result.waypoints.first else { continue }
+        let leg = begin - p.flat
+        // Charge the transit between strips separately. Avoid skipping
+        // the clear adjacent aisle to pursue a distant high-gain strip.
+        let cost = result.score / (1 + (leg * leg).sum() / 80)
+        if cost > best {
+          best = cost
           winner = i
           lanes = result.waypoints
         }
@@ -144,11 +149,14 @@ struct WidePass {
       $0 + ($1.0 - $1.1).length
     }
     let pace = min(1.2, max(0.25, length / max(1, now - start)))
-    if !returning && lanes.isEmpty { choose(from: p, speed: pace) }
+    if !returning && lanes.isEmpty {
+      choose(from: p, speed: pace)
+      advanced = now
+    }
     countdown = distance / pace + 12 + abs(deltaHome.y) / 0.4 + Double(breadcrumb.count) * 0.5
     let searching = weakSince.map { now - $0 } ?? 0
     if !returning
-      && (remaining < countdown + 32 || lanes.isEmpty || now - advanced > 9 || searching > 3)
+      && (remaining < countdown + 32 || lanes.isEmpty || now - advanced > 7 || searching > 3)
     {
       returning = true
       advanced = now
@@ -217,7 +225,7 @@ struct WidePass {
       var best = 0.0
       // The same stop and age model as the guard. Only quote a speed
       // when its uncertainty radius fits the entire stopping prism.
-      for requested in [profile.speedCap, 2.4, 1.8, 1.2, 0.8, 0.5, 0.3, 0.15, 0.06] {
+      for requested in [profile.speedCap, 2.4, 2.1, 1.8, 1.5, 1.2, 1.0, 0.8, 0.5, 0.3, 0.15, 0.06] {
         let clearance = pose.sweepBound(
           age: age, speed: requested, braking: brake, wind: profile.wind)
         let proof = min(
@@ -228,8 +236,8 @@ struct WidePass {
           best,
           pose.motionLimit(
             age: age, clearance: clearance, travel: free, braking: brake,
-            cap: min(profile.speedCap, requested), wind: profile.wind))
-        if best >= requested * pose.confidence { break }
+            cap: profile.speedCap, wind: profile.wind))
+        if best >= min(requested, profile.speedCap * pose.confidence) - 1e-6 { break }
       }
       return best
     }
@@ -241,6 +249,26 @@ struct WidePass {
       if other > speed {
         speed = other
         direction = v
+      }
+    }
+    if !returning, speed < 0.38, lanes.count == 2, now - advanced > 1.2 {
+      // Survey along the usable side of a blocked connector. Ignore
+      // a phantom diagonal through the next bank of equipment.
+      let across = lanes[1] - lanes[0]
+      let end = lanes[1]
+      let aim = abs(across.x) > abs(across.y) ? Flat(end.x, p.z) : Flat(p.x, end.y)
+      lanes = [aim]
+      closest = .infinity
+      advanced = now
+      return hover
+    }
+    if returning && speed < 0.1 && hypot(delta.x, delta.z) > 0.15 {
+      let level = Point(delta.x, 0, delta.z)
+      let horizontal = level / level.length
+      let alternative = limit(horizontal)
+      if alternative > speed {
+        direction = horizontal
+        speed = alternative
       }
     }
     if pose.source == .gps {
