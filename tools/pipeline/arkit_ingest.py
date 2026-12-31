@@ -24,6 +24,7 @@ import capture_bundle as bundle
 import colmap4
 import fill_depth
 import frame_meta
+import movie_check
 import sfm
 import tracked_pairs
 import true_path
@@ -168,6 +169,11 @@ def normalize(ctx: StageContext) -> StageOutcome:
     chosen = _phone_photos(ctx, capture, frames, told)
     photos = chosen is not None
     if chosen is None:
+        paired = movie_check.check(
+            capture.directory / "rgb.mov", [row["timestamp"] for row in capture.frames]
+        )
+        ctx.log("movie against the frame log: " + json.dumps(paired))
+        measured["movieFrames"] = json.dumps(paired)
         chosen, suffix = _video(ctx, capture, frames)
     else:
         suffix = ".jpg"
