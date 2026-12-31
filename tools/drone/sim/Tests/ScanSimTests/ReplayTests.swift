@@ -94,7 +94,25 @@ private func load(_ tracker: isolated DroneTracker, folder: URL) throws -> Tape 
   return tape
 }
 
-private func measure(_ explorer: isolated DroneExplorer, tape: Tape, baseline: Bool) throws
+// The control must issue the actual recorded commands. Disabling the new
+// steering alone still leaves today's map, return budget and pad logic.
+private protocol ReplayPilot: Actor {
+  func begin(scan: SpinScan, space: ScanSpace, profile: DroneProfile, resume: Data?) throws
+  func observe(_ depth: DepthView)
+  func wish(pose: PoseEstimate, telemetry: Telemetry, now: Double) -> FlightWish
+  var goalPosition: SIMD3<Double>? { get }
+  var seekingLock: Bool { get }
+}
+extension DroneExplore.DroneExplorer: ReplayPilot {}
+#if canImport(RecordedExplorer)
+  import RecordedExplorer
+  extension RecordedExplorer.DroneExplorer: ReplayPilot {}
+  private typealias Control = RecordedExplorer.DroneExplorer
+#else
+  private typealias Control = DroneExplore.DroneExplorer
+#endif
+
+private func measure(_ explorer: isolated some ReplayPilot, tape: Tape, baseline: Bool) throws
   -> MotionCounts
 {
   try explorer.begin(
@@ -137,14 +155,17 @@ func recordedHome() async throws {
   let depths = tape.rows.filter { $0.2 != nil }.count
   print("DroneTracker replay", tape.rows.count, "pictures", depths, "depth frames")
   #expect(tape.rows.count == 1675 && depths == 8)
-  var scores = [MotionCounts]()
-  for baseline in [true, false] {
-    let explorer = DroneExplorer(trackerAware: !baseline)
-    try await explorer.configure(mission: tape.mission(), aircraftCeiling: 15, legalCeiling: 12)
-    let counts = try await measure(explorer, tape: tape, baseline: baseline)
-    print("DroneTracker replay", baseline ? "baseline" : "landmarks", counts)
-    scores.append(counts)
-  }
+  let control = Control(trackerAware: false)
+  let current = DroneExplore.DroneExplorer()
+  let mission = try tape.mission()
+  try await control.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
+  try await current.configure(mission: mission, aircraftCeiling: 15, legalCeiling: 12)
+  let scores = [
+    try await measure(control, tape: tape, baseline: true),
+    try await measure(current, tape: tape, baseline: false),
+  ]
+  print("DroneTracker replay baseline", scores[0])
+  print("DroneTracker replay landmarks", scores[1])
   #expect(scores[0].flown == scores[1].flown)
   #expect(scores[0].turns == 1022 && scores[0].goalChanges == 294 && scores[0].reversals == 292)
   #expect(scores[1].turns < scores[0].turns && scores[1].goalChanges < scores[0].goalChanges)

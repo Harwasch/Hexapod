@@ -8,12 +8,19 @@ cd "$root"
 mkdir -p .swift-scratch
 stage=$(mktemp -d "$root/.swift-scratch/replay.XXXXXXXX")
 trap 'rm -r -- "$stage"' EXIT
-git archive 57b394d5f75362a09ecee524dba5ada39c832ded apps/ios/Modules/DroneTrack | tar -x -C "$stage"
+git archive 57b394d5f75362a09ecee524dba5ada39c832ded apps/ios/Modules/{DroneTrack,DroneExplore} | tar -x -C "$stage"
 mkdir -p "$stage/tools/drone"
+modules="$stage/apps/ios/Modules"
+mv "$modules/DroneExplore" "$modules/RecordedExplorer"
+mv "$modules/RecordedExplorer/Sources/"{DroneExplore,RecordedExplorer}
+mv "$modules/RecordedExplorer/Tests/"{DroneExploreTests,RecordedExplorerTests}
+sed -i 's/DroneExplore/RecordedExplorer/g' "$modules/RecordedExplorer/Package.swift"
 for package in DroneKit DroneMission DroneExplore; do
   ln -s "$root/apps/ios/Modules/$package" "$stage/apps/ios/Modules/$package"
 done
 mkdir "$stage/tools/drone/sim"
 cp -R tools/drone/sim/{Package.swift,Sources,Tests} "$stage/tools/drone/sim/"
+sed -i -e '/\.package(path: ".*DroneExplore"),/a\    .package(path: "../../../apps/ios/Modules/RecordedExplorer"),
+  s/"ScanSim", "DroneTrack"/"ScanSim", "DroneTrack", "RecordedExplorer"/' "$stage/tools/drone/sim/Package.swift"
 swift test --package-path "$stage/tools/drone/sim" --jobs 2 --disable-sandbox --no-parallel \
   --scratch-path "$stage/build" -c release --filter recordedHome

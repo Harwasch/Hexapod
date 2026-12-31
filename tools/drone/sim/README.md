@@ -107,7 +107,7 @@ linked flights before interpreting closed-loop comparisons as forecasts.
 
 ### Simulated home replay with DroneTracker
 
-This exact replay uses the real DroneTracker sources from commit
+This exact replay pins the real DroneTracker and the control explorer to commit
 `57b394d5f` with the original simulated body. The command needs that
 commit in the local Git history. It checks each recorded pose and loss
 before comparing the explorers. Later trackers can lock on previously
