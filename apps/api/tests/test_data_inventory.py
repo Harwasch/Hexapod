@@ -187,3 +187,27 @@ def test_source_roots() -> None:
     doc = DOC.read_text()
     assert set(source_roots() - NON_BUCKET) == set(re.findall(r"`([a-zA-Z0-9_-]+)/`", doc))
     assert f"`{CATALOG_KEY}`" in doc
+
+
+def test_rights_rules() -> None:
+    """Keep the prose, script targets and exact pytest cases in sync."""
+    from tests.check_account_rules import mutate, rules
+    from tests.test_account_rules import functions
+
+    inventory = rules(rights=True)
+    ids = {rule["id"] for rule in inventory}
+    assert len(ids) == len(inventory) and inventory
+    document = DOC.with_name("DATA_RIGHTS_RULES.md").read_text()
+    described = {
+        f"R{i}"
+        for first, last in re.findall(r"\bR(\d+)(?:\u2013R(\d+))?\b", document)
+        for i in range(int(first), int(last or first) + 1)
+    }
+    assert ids == described
+    for rule in inventory:
+        module, name = rule["test"].split("::")
+        assert name in functions(Path(f"tests/test_{module}.py")), rule["id"]
+        src = Path(rule["path"]).read_text()
+        changed = mutate(rule, src)
+        assert src != changed, rule["id"]
+        compile(changed, rule["path"], "exec")

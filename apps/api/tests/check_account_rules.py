@@ -9,8 +9,9 @@ from pathlib import Path
 from typing import Any
 
 
-def rules() -> list[dict[str, Any]]:
-    return [json.loads(line) for line in Path("tests/account_rules.jsonl").read_text().splitlines()]
+def rules(*, rights: bool = False) -> list[dict[str, Any]]:
+    name = "data_rights_rules" if rights else "account_rules"
+    return [json.loads(line) for line in Path(f"tests/{name}.jsonl").read_text().splitlines()]
 
 
 def mutate(rule: dict[str, Any], source: str) -> str:
@@ -85,7 +86,10 @@ def run() -> None:
     # Load native dependencies once, before forking an isolated interpreter per case.
     import importlib
 
-    listing = rules()
+    rights = sys.argv[1:2] == ["--rights"]
+    if rights:
+        del sys.argv[1]
+    listing = rules(rights=rights)
     if sys.argv[1:] == ["--list"]:
         for rule in listing:
             test = rule["test"].replace("::", ".py::")
