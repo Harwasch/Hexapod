@@ -301,3 +301,41 @@ extension AccountTransitionTests {
     #expect(!files.fm.fileExists(atPath: files.support.appendingPathComponent("Accounts").path))
   }
 }
+
+extension AccountTransitionTests {
+  @Test func identityCannotChangeProfileOnRenewedLogin() async throws {
+    for hosted in [true, false] {
+      let flow = AccountTransitionTests()
+      defer { flow.clean() }
+      let previous = try await flow.lapse(withProfile: true)
+      let replacement = flow.app(flow.login("first", issuer: hosted ? flow.next : flow.old, hosted: hosted)
+        + flow.admitted(UUID()))
+      await #expect(throws: AccountError.unavailable) { try await flow.verify(replacement) }
+      #expect(flow.keeper.session == previous)
+      #expect(try flow.ids(previous) == ["mine"])
+    }
+  }
+
+  @Test func cancelDuringReplacementAdmission() async throws {
+    defer { clean() }
+    let previous = try await lapse()
+    let server = PhoneServer(login("second", issuer: old, hosted: false) + [(200, pending), (200, ready)])
+    let web = URL(string: next)!
+    let base = URL(string: old + "/old")!
+    let b = PhoneAccount(keeper: keeper, configuration: .init(baseURL: web, webBaseURL: web, authBaseURL: base),
+      auth: NeonAuth(base: base, origin: next, transport: server), transport: server, discover: true, homes: homes)
+    await server.pause("me", method: "GET", after: 5)
+    let task = Task {
+      try? await verify(b)
+      await server.done()
+    }
+    try await server.waitForPause()
+    await b.signOut()
+    await server.release()
+    await task.value
+    #expect(keeper.session == previous)
+    #expect(try ids(previous) == ["mine"])
+    #expect(b.pending == nil)
+    #expect(try homes.root(for: previous).path == files.support.appendingPathComponent("Captures").path)
+  }
+}
