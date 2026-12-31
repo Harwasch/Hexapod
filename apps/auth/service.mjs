@@ -62,6 +62,25 @@ function json(body, status = 200, headers = privacy) {
     ? new Response(null, { status, headers })
     : Response.json(body, { status, headers });
 }
+// The browser sends its origin with the button's form only when the page may
+// name itself as the source. One short sentence answers, never raw data.
+function page(content, status = 200) {
+  return new Response(
+    '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width"><meta name="referrer" content="same-origin"><title>Confirm email</title>' +
+      content,
+    {
+      status,
+      headers: {
+        ...privacy,
+        "Referrer-Policy": "same-origin",
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy":
+          "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      },
+    },
+  );
+}
+const expired = () => page("<p>This link has expired.</p>", 401);
 function eligible(path, env, method) {
   if (env.SSO === "true") {
     if (path === "/sign-in/sso" || /^\/sso\/saml2\/sp\/acs\/[\w-]+$/.test(path))
@@ -411,44 +430,40 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
     const tokens = url.searchParams.getAll("token");
     if (tokens.length !== 1 || !tokens[0]) refuse(400);
     if (req.method === "GET")
-      return new Response(
-        '<!doctype html><meta name="referrer" content="no-referrer"><title>Confirm email</title><form method="post"><button>Confirm email</button></form>',
-        {
-          headers: {
-            ...privacy,
-            "Content-Type": "text/html; charset=utf-8",
-            "Content-Security-Policy":
-              "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-          },
-        },
-      );
+      return page('<form method="post"><button>Confirm email</button></form>');
     url.search = "";
     url.searchParams.set("token", tokens[0]);
     const {
       rows: [entry],
     } = await db.query(
-      "DELETE FROM email_change WHERE digest=$1 AND expires_at>now() RETURNING sid",
+      "DELETE FROM email_change WHERE digest=$1 AND expires_at>now() RETURNING sid,expires_at",
       [digest(tokens[0])],
     );
-    if (!entry) refuse(401);
-    await fresh(db, "email", entry.sid);
+    if (!entry) return expired();
+    // The request itself needed a fresh login. Its five minutes cover both
+    // mails, as long as the login that asked is still signed in.
     previous.confirming = entry.sid;
+    previous.deadline = entry.expires_at;
     previous.current = (
-      await db.query('SELECT id,"userId","loginAt",method FROM "session" WHERE id=$1', [entry.sid])
+      await db.query(
+        'SELECT id,"userId","loginAt",method FROM "session" WHERE id=$1 AND "expiresAt">now()',
+        [entry.sid],
+      )
     ).rows[0];
-    if (!previous.current) refuse(401);
+    if (!previous.current) return expired();
     headers.delete("cookie");
   }
   const send = transport.send ?? makeSender(env);
   async function deliver(message) {
     if (message.url) {
+      previous.forwarded = true;
       const sid = previous.confirming ?? previous.current?.id;
       if (!sid) refuse(403);
       const token = new URL(message.url).searchParams.get("token");
-      await db.query("INSERT INTO email_change VALUES($1,$2,now()+interval '5 minutes')", [
-        digest(token),
-        sid,
-      ]);
+      await db.query(
+        "INSERT INTO email_change VALUES($1,$2,coalesce($3,now()+interval '5 minutes'))",
+        [digest(token), sid, previous.deadline],
+      );
     }
     if (transport.after && !sends(path)) return transport.after(() => send(message));
     return send(message);
@@ -549,6 +564,10 @@ export async function handle(req, env, db, path, transport, createAuth = betterA
     return json({ success: true });
   }
   const result = await call(path, input);
+  if (confirm) {
+    if (!result.ok) return expired();
+    return page(previous.forwarded ? "<p>Check your new inbox.</p>" : "<p>Email changed.</p>");
+  }
   if (result.ok) await refund();
   return result;
 }

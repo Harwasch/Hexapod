@@ -58,10 +58,11 @@ lists what must still be rehearsed.
 
 ## Departures, recovery and outages
 
-| Rule                                                                                                                                                                          | Checks                         | Representative test                                     |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ | ------------------------------------------------------- |
-| A company login lasts as long as the membership behind it, and leaving by any path ends it in the same transaction. A person can disconnect their own login without the team. | D138–D153, J360–J363, F13, W55 | a company connection ends with membership on every path |
-| Turning two-step login off, or losing its last factor by any path, takes the proof away everywhere: other logins end and the current one keeps only its first proof.          | D154–D160, J364, J365, F14     | turning two-step off takes its proof away everywhere    |
+| Rule                                                                                                                                                                                          | Checks                         | Representative test                                                            |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------ |
+| A company login lasts as long as the membership behind it, and leaving by any path ends it in the same transaction. A person can disconnect their own login without the team.                 | D138–D153, J360–J363, F13, W55 | a company connection ends with membership on every path                        |
+| Turning two-step login off, or losing its last factor by any path, takes the proof away everywhere: other logins end and the current one keeps only its first proof.                          | D154–D160, J364, J365, F14     | turning two-step off takes its proof away everywhere                           |
+| The confirmation button works from a real browser and answers in one sentence. An address change has five minutes from its request, both mails together, while the login that asked is alive. | J366–J368, F15                 | the confirmation button works in Chromium and WebKit and answers in a sentence |
 
 ## Running the checks
 

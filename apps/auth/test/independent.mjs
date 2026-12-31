@@ -1,10 +1,12 @@
 // Independent flows: AUTH_FLOW runs any of them alone.
 import { randomUUID } from "node:crypto";
+import { chromium, webkit } from "playwright";
 import { URI } from "otpauth";
 import { samlResponse } from "./provider.mjs";
 
-export async function companyTests(kit) {
-  const { test, client, ensure, byCode, link, start, db, org, base, directory } = kit;
+export async function independentTests(kit) {
+  const { test, client, ensure, byCode, link, start, db, org, base, directory, delivered, mail } =
+    kit;
   const acs = "/sso/saml2/sp/acs/saml";
   const patch = (value) => ({
     schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
@@ -141,5 +143,74 @@ export async function companyTests(kit) {
       );
       ensure(rows.length === 1 && rows[0].method === "primary", "method");
     }
+  });
+  await test("the confirmation button works in Chromium and WebKit and answers in a sentence", async () => {
+    for (const engine of [chromium, webkit]) {
+      const address = engine.name() + "@example.com",
+        next = "next-" + address,
+        c = await byCode(address);
+      await link(c);
+      await c.ok("/security", { type: "email", email: next });
+      const browser = await engine.launch(
+        engine === chromium ? { args: ["--disable-background-networking"] } : {},
+      );
+      try {
+        const page = await browser.newPage();
+        async function press(url) {
+          await page.goto(url);
+          const [reply] = await Promise.all([
+            page.waitForResponse((r) => r.request().method() === "POST"),
+            page.getByRole("button").click(),
+          ]);
+          await page.waitForLoadState();
+          return [reply.status(), (await page.locator("body").innerText()).trim()].join(" ");
+        }
+        const first = await delivered(address);
+        let said = await press(first);
+        ensure(said === "200 Check your new inbox.", engine.name() + " first " + said);
+        said = await press(first);
+        ensure(said === "401 This link has expired.", engine.name() + " used " + said);
+        said = await press(await delivered(next));
+        ensure(said === "200 Email changed.", engine.name() + " second " + said);
+        ensure((await c.ok("/get-session")).user.email === next, "address");
+      } finally {
+        await browser.close();
+      }
+    }
+  });
+  await test("an address change is timed from its request", async () => {
+    const address = "timed@example.com",
+      c = await byCode(address);
+    await link(c);
+    const uid = (await c.ok("/get-session")).user.id;
+    const aged = (minutes) =>
+      db.query(
+        "UPDATE signin_sessions SET login_at=now()-make_interval(mins=>$2) WHERE subject=$1",
+        [uid, minutes],
+      );
+    const left = async () =>
+      +(
+        await db.query(
+          'SELECT extract(epoch FROM e.expires_at-now()) AS s FROM auth.email_change e JOIN auth."session" s ON s.id=e.sid WHERE s."userId"=$1',
+          [uid],
+        )
+      ).rows[0].s;
+    const press = async (box) =>
+      c.hit((await delivered(box)).slice(base.length), new URLSearchParams());
+    // Asked for in the last seconds of a fresh login, confirmed after it aged.
+    await aged(4);
+    await c.ok("/security", { type: "email", email: "late@example.com" });
+    await db.query("UPDATE auth.email_change SET expires_at=expires_at-interval '2 minutes'");
+    await aged(6);
+    ensure((await press(address)).status === 200, "first step");
+    ensure((await left()) < 181, "second step got new time");
+    ensure((await press("late@example.com")).status === 200, "second step");
+    ensure((await c.ok("/get-session")).user.email === "late@example.com", "address");
+    // Signing out withdraws the request.
+    await aged(0);
+    await c.ok("/security", { type: "email", email: "gone@example.com" });
+    await c.ok("/sign-out", {});
+    ensure((await press("late@example.com")).status === 401, "ended login");
+    mail.clear();
   });
 }

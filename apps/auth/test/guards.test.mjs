@@ -395,6 +395,7 @@ test("the library sees only the cookies and inputs for its operation", async () 
   const db = {
     query: async (q, params) => {
       calls.push([q, params]);
+      if (q.includes('FROM "session"')) return { rows: [] };
       if (q.includes("email_change") && params)
         return { rows: params[0] ? [{ sid: "original" }] : [] };
       return { rowCount: 1, rows: [{ ok: q.includes("provider_enabled") }] };
@@ -454,11 +455,11 @@ test("the library sees only the cookies and inputs for its operation", async () 
       { status: 401 },
     );
   await assert.rejects(run("/get-session", null, Response.json({ session: {} })), { status: 401 });
-  await assert.rejects(run("/verify-email", {}, null, "?token=sample"), {
-    status: 401,
-    code: "FRESH_SIGN_IN",
-  });
-  assert.deepEqual(calls.find(([q]) => q.includes("SELECT fresh"))[1], ["email", "original"]);
+  // The request was timed when it was made. Confirming needs its login to be alive.
+  assert.equal((await run("/verify-email", {}, null, "?token=sample")).status, 401);
+  const [asked, args] = calls.find(([q]) => q.includes('FROM "session"'));
+  assert.match(asked, /WHERE id=\$1 AND "expiresAt">now\(\)/);
+  assert.deepEqual(args, ["original"]);
   await assert.rejects(
     run("/callback/google", null, Response.redirect("https://other.example.com/")),
     { status: 403 },
@@ -578,6 +579,47 @@ test("policy writes carry the actual person, org, action and boolean into the da
       ["mine", org, "requireTwoStep", true],
     ],
   );
+});
+test("confirming answers in one sentence and never extends the request", async () => {
+  const deadline = new Date(Date.now() + 90000),
+    path = "/verify-email";
+  const run = async ({ entry = { sid: "sid", expires_at: deadline }, forward, ok = true } = {}) => {
+    const added = [];
+    const reply = await handle(
+      new Request(site + "/auth" + path + "?token=sample", {
+        method: "POST",
+        headers: { origin: site, "content-type": "application/x-www-form-urlencoded" },
+      }),
+      { AUTH_ORIGIN: site },
+      {
+        query: async (q, params) => {
+          if (q.startsWith("INSERT INTO email_change")) added.push(params);
+          if (q.startsWith("DELETE FROM email_change")) return { rows: entry ? [entry] : [] };
+          return { rowCount: 1, rows: [{ id: "sid", userId: "u" }] };
+        },
+      },
+      path,
+      { send: async () => undefined },
+      (settings) => ({
+        handler: async () => {
+          if (forward)
+            await settings.emailVerification.sendVerificationEmail({
+              user: { email: "next@example.com" },
+              url: site + "/auth/verify-email?token=next",
+            });
+          return Response.json({ status: ok, user: { id: "u" } }, { status: ok ? 200 : 400 });
+        },
+      }),
+    );
+    assert.equal(reply.headers.get("referrer-policy"), "same-origin");
+    assert.match(reply.headers.get("content-security-policy"), /default-src 'none'/);
+    const text = (await reply.text()).match(/<p>(.*)<\/p>/)[1];
+    return [reply.status, text, added.map((params) => params[2])];
+  };
+  assert.deepEqual(await run({ forward: true }), [200, "Check your new inbox.", [deadline]]);
+  assert.deepEqual(await run(), [200, "Email changed.", []]);
+  for (const refused of [{ entry: null }, { ok: false }])
+    assert.deepEqual(await run(refused), [401, "This link has expired.", []]);
 });
 test("email changes require a session before delivery", async () => {
   const request = new Request(site + "/auth/sign-in/email", {

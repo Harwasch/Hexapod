@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { randomUUID, createHash } from "node:crypto";
 import { URI } from "otpauth";
 import { samlResponse } from "./provider.mjs";
-import { companyTests } from "./company.mjs";
+import { independentTests } from "./independent.mjs";
 export async function tests({ origin, idp, mail, scim, restart, db, breached }) {
   const base = origin + "/auth",
     pw = randomBytes(18).toString("hex"),
@@ -41,7 +41,7 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
       console.info(
         "FAIL",
         name,
-        e.safe ?? "test exception",
+        e.safe ?? (process.env.AUTH_FLOW ? e.message : "test exception"),
         e.stack
           .split("\n")
           .find((l) => l.includes("flows.mjs:"))
@@ -1085,7 +1085,7 @@ export async function tests({ origin, idp, mail, scim, restart, db, breached }) 
     );
   });
   await db.query("UPDATE signin_policy SET require_company=false,require_two=false");
-  await companyTests({
+  await independentTests({
     test,
     client,
     ensure,
