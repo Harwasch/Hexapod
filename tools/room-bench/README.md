@@ -230,6 +230,10 @@ The login must cover the run plus 30 minutes, so a default run needs two hours
 remaining and a 10-minute dry run needs 40 minutes. Missing or malformed expiry
 data stops the run.
 
+A short-lived process stages the room and validates the scan fallback, then exits
+to release its memory before the judge starts. The fallback stays in the private
+job folder outside the training, judge and work directories.
+
 The builder clock starts after input validation and judge startup. Bubblewrap
 launch, every round and any retry delays count toward the same deadline.
 

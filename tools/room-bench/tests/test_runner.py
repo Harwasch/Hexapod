@@ -3,12 +3,13 @@
 import asyncio
 import base64
 import json
+import os
 import re
 import signal
 import sys
 import time
 from collections.abc import Coroutine, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,7 +18,7 @@ import pytest
 from conftest import scene_bytes
 from test_sandbox import require_bwrap
 
-from room_bench import bridge, runner, sandbox
+from room_bench import bridge, egress, inputs, model, runner, sandbox
 from room_bench.inputs import Route, Session, prepare
 from room_bench.judging import judging
 from room_bench.model import binary_chunk, load_glb
@@ -234,10 +235,13 @@ def test_guided_refusals(
     flags: list[str],
     reason: str,
 ) -> None:
-    def no_drafts(source: Path, dest: Path, route: Route, *, without_drafts: bool) -> Session:
-        return prepare(source, dest, route, without_drafts=True)
+    stage = runner.stage
 
-    monkeypatch.setattr(runner, "prepare", no_drafts)
+    async def no_drafts(*args: Any, **kwargs: Any) -> Session:
+        kwargs["without_drafts"] = True
+        return await stage(*args, **kwargs)
+
+    monkeypatch.setattr(runner, "stage", no_drafts)
     monkeypatch.setattr(sys, "argv", ["runner", "--guided", *flags, str(room), "--minutes", "2"])
     assert runner.main() == 1
     error = capsys.readouterr().err
@@ -312,7 +316,7 @@ def test_bad_expiry_refused_before_staging(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     fake.credentials.write_text(contents)
-    monkeypatch.setattr(runner, "prepare", lambda *a, **kw: pytest.fail("started staging"))
+    monkeypatch.setattr(runner, "stage", lambda *a, **kw: pytest.fail("started staging"))
     monkeypatch.setattr(
         sys, "argv", ["runner", "--route", "C", str(room), "--out", str(tmp_path / "out")]
     )
@@ -695,6 +699,133 @@ Path("room.glb").write_bytes(b"unfinished")
         == (folder / "version-1.glb").read_bytes()
         == scene_bytes()
     )
+
+
+@pytest.mark.parametrize(("route", "guided"), [("A", False), ("C", False), ("C", True)])
+def test_staged_job(
+    tmp_path: Path,
+    fake: sandbox.Claude,
+    monkeypatch: pytest.MonkeyPatch,
+    route: Route,
+    guided: bool,
+) -> None:
+    room = tmp_path / "simulated"
+    build(room)
+    expected = tmp_path / "expected"
+    job = prepare(room, expected, route)
+    fallback = runner.baseline((job.training / "scan.glb").read_bytes())
+
+    def files(root: Path) -> dict[Path, bytes]:
+        return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+    @contextmanager
+    def judge(private: Path) -> Iterator[Path]:
+        root = private.parent
+        actual = files(root)
+        (backup,) = root.glob("*.glb")
+        assert actual.pop(backup.relative_to(root)) == fallback
+        assert actual == files(expected)
+        if guided:
+            # A successful builder must not need the fallback again.
+            backup.rename(tmp_path / "unused.glb")
+        yield private / "unused.sock"
+        guards.undo()
+
+    async def build_room(
+        job: Session, *args: Any, **kwargs: Any
+    ) -> tuple[int, float, runner.Progress]:
+        if guided:
+            (job.work / "room.glb").write_bytes(scene_bytes())
+        return 0, 0.0, runner.Progress()
+
+    def premature(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("parent decoded the room before the builder finished")
+
+    monkeypatch.setattr(runner, "judging", judge)
+    monkeypatch.setattr(egress, "proxy", nullcontext)
+    monkeypatch.setattr(runner, "execute", build_room)
+    monkeypatch.chdir(tmp_path)
+    with monkeypatch.context() as guards:
+        for module in (runner, inputs, model):
+            guards.setattr(module, "load_glb", premature)
+        guards.setattr(inputs, "decode", premature)
+        folder, info = asyncio.run(runner.run(Path("simulated"), route, guided=guided))
+    assert info["saved"] == ("room.glb" if guided else "scan-fallback")
+    assert (folder / "room.glb").read_bytes() == (scene_bytes() if guided else fallback)
+
+
+@pytest.mark.parametrize("broken", ["drafts", "depth", "scan", "manifest", "jpeg"])
+def test_setup_error(
+    room: Path, tmp_path: Path, fake: sandbox.Claude, broken: str, capfd: pytest.CaptureFixture[str]
+) -> None:
+    if broken == "drafts":
+        (room / "drafts").rename(tmp_path / "drafts")
+    elif broken == "depth":
+        next(room.glob("*.raw")).write_bytes(b"bad")
+    elif broken == "scan":
+        (room / "scan.glb").write_bytes(b"broken")
+    elif broken == "manifest":
+        (room / "room.json").write_text("[]")
+    else:
+        jpeg = next(room.glob("*.jpg"))
+        jpeg.write_bytes(jpeg.read_bytes()[:-2])
+    with pytest.raises((ValueError, TypeError, OSError)) as expected:
+        prepare(room, tmp_path / "expected", "C")
+    with pytest.raises(type(expected.value)) as actual:
+        asyncio.run(runner.run(room, "C", minutes=2, out=tmp_path / "runs"))
+    assert type(actual.value) is type(expected.value)
+    assert str(actual.value) == str(expected.value)
+    assert "Traceback" not in capfd.readouterr().err
+
+
+def test_setup_key_error(
+    room: Path,
+    fake: sandbox.Claude,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    scan = room / "scan.glb"
+    data = scan.read_bytes()
+    doc = model.header(data)
+    del doc["meshes"][0]["primitives"][0]["attributes"]["POSITION"]
+    scan.write_bytes(model.pack_glb(doc, binary_chunk(data)))
+    monkeypatch.setattr(sys, "argv", ["runner", "--route", "A", str(room), "--minutes", "2"])
+    assert runner.main() == 1
+    assert capfd.readouterr().err == "runner: 'POSITION'\n"
+
+
+def test_setup_killed(
+    room: Path, tmp_path: Path, fake: sandbox.Claude, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    interpreter = tmp_path / "python"
+    interpreter.write_text("#!/bin/sh\nkill -KILL $$\n")
+    interpreter.chmod(0o700)
+    monkeypatch.setattr(sys, "executable", str(interpreter))
+    with pytest.raises(RuntimeError, match="room setup was killed by SIGKILL"):
+        asyncio.run(runner.run(room, "A", minutes=2, out=tmp_path / "runs"))
+
+
+def test_setup_cancelled(
+    room: Path, tmp_path: Path, fake: sandbox.Claude, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    interpreter = tmp_path / "python"
+    pid = tmp_path / "pid"
+    interpreter.write_text(f'#!/bin/sh\necho $$ > "{pid}"\nexec sleep 30\n')
+    interpreter.chmod(0o700)
+    monkeypatch.setattr(sys, "executable", str(interpreter))
+
+    async def cancel() -> None:
+        task = asyncio.create_task(runner.run(room, "A", minutes=2, out=tmp_path / "runs"))
+        async with asyncio.timeout(5):
+            while not pid.exists():
+                await asyncio.sleep(0.01)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid.read_text()), 0)
+
+    asyncio.run(cancel())
 
 
 def test_simulated(tmp_path: Path) -> None:

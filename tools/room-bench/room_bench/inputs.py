@@ -56,7 +56,7 @@ def prepare(source: Path, dest: Path, route: Route, *, without_drafts: bool = Fa
             jpeg = local(source, row.get("image")).read_bytes()
             depth = local(source, row.get("depth")).read_bytes()
             frame = decode(row, jpeg, depth)
-            _, measured = draw(frame)
+            measured = draw(frame)[1]
             median = float(np.nanmedian(depth_errors(frame, measured)))
             if not np.isfinite(median) or median > 100:
                 raise ValueError(
@@ -74,6 +74,7 @@ def prepare(source: Path, dest: Path, route: Route, *, without_drafts: bool = Fa
             (folder / item["image"]).write_bytes(jpeg)
             (folder / item["depth"]).write_bytes(depth)
             sides[folder].append(item)
+            del frame, measured, jpeg, depth
     del geometry, scan, draw
     for folder, items in sides.items():
         if not items:

@@ -5,12 +5,14 @@ import asyncio
 import json
 import math
 import os
+import pickle
 import signal
 import stat
 import sys
 import time
 import uuid
 from asyncio import wait_for
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,10 +22,11 @@ import trimesh
 
 from . import egress, sandbox
 from .bridge import MIN_ROUND, Stop
-from .inputs import Route, Session, local, prepare
-from .judging import judging
+from .inputs import Route, Session, local
+from .judging import ROOT, judging
 from .model import Model, Row, binary_chunk, header, load_glb, pack_glb, write_room
 
+RUN_ERRORS = (OSError, ValueError, TypeError, KeyError, RuntimeError)
 MODEL = "claude-opus-5-6"
 DEFAULT_MINUTES = 90.0
 TOOLS = "Bash,Read,Write,Edit,Glob,Grep"
@@ -111,13 +114,15 @@ proposal, otherwise your final room.glb. Keep improving until time expires.
 
 def baseline(data: bytes) -> bytes:
     """A labelled last resort for a deadline before the first valid checkpoint."""
-    try:
-        load_glb(data, final=True).geometry()
-        return data
-    except ValueError:
-        pass
-    model = load_glb(data)
     doc = header(data)
+    # An unlabelled scan cannot have a final shell. Skip a second full decode.
+    if any("mesh" in n and "collision" in n.get("extras", {}) for n in doc["nodes"]):
+        try:
+            load_glb(data, final=True).geometry()
+            return data
+        except ValueError:
+            pass
+    model = load_glb(data)
     names = [r["name"] for r in model.rows]
     shell = next((n for n in names if n.lower() in ("shell", "floor")), None)
     fixed = {
@@ -181,7 +186,7 @@ def read_choices(path: Path) -> tuple[str, bytes | None]:
     return "saved", data
 
 
-def select(job: Session, versions: list[Row], fallback: bytes) -> tuple[bytes, str, bytes | None]:
+def select(job: Session, versions: list[Row], fallback: Path) -> tuple[bytes, str, bytes | None]:
     last: bytes | None
     try:
         last = local(job.work, "room.glb").read_bytes()
@@ -193,7 +198,7 @@ def select(job: Session, versions: list[Row], fallback: bytes) -> tuple[bytes, s
             return local(job.judge, row["file"]).read_bytes(), row["file"], last
     if last is not None:
         return last, "room.glb", last
-    return fallback, "scan-fallback", None
+    return fallback.read_bytes(), "scan-fallback", None
 
 
 @dataclass
@@ -280,6 +285,13 @@ async def execute(
     return code, end - start, progress
 
 
+def signal_name(sig: int) -> str:
+    try:
+        return signal.Signals(sig).name
+    except ValueError:  # Real-time signals may have no Python enum name.
+        return f"signal {sig}"
+
+
 def outcome(progress: Progress, code: int, source: str) -> Row:
     """Only process status and fixed labels cross into the public report."""
     deadline = progress.stop == Stop.DEADLINE
@@ -288,11 +300,7 @@ def outcome(progress: Progress, code: int, source: str) -> Row:
     if code < 0 or (not deadline and progress.sig and code == 128 + progress.sig):
         sig = -code if code < 0 else code - 128
         phase = "sandbox" if code < 0 else "builder"
-        try:
-            name = signal.Signals(sig).name
-        except ValueError:  # Real-time signals may have no Python enum name.
-            name = f"signal {sig}"
-        reason = f"{phase} received {name} before deadline"
+        reason = f"{phase} received {signal_name(sig)} before deadline"
     elif code and progress.stop in (Stop.SHORT, Stop.RETRIES, Stop.TOO_LITTLE_TIME):
         reason = f"builder exited {code} before deadline"
     elif code == 126:
@@ -317,6 +325,44 @@ def outcome(progress: Progress, code: int, source: str) -> Row:
     }
 
 
+async def stage(
+    room: Path, dest: Path, route: Route, *, without_drafts: bool, guided: bool
+) -> Session:
+    """Reap the setup interpreter and its decoded textures before starting the judge."""
+    child = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-P",
+        "-m",
+        "room_bench.setup",
+        room.absolute(),
+        dest,
+        route,
+        *(["--without-drafts"] if without_drafts else []),
+        *(["--guided"] if guided else []),
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        stdin=asyncio.subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        code = await child.wait()
+    finally:
+        if child.returncode is None:
+            with suppress(ProcessLookupError):
+                child.kill()
+            await child.wait()
+    if code < 0:
+        hint = " (out of memory?)" if -code == signal.SIGKILL else ""
+        raise RuntimeError(f"room setup was killed by {signal_name(-code)}{hint}")
+    if code:
+        # Only our own child writes this private file, before any sandbox exists.
+        error = dest.parent / "setup.error"
+        if code == 1 and error.is_file():
+            raise pickle.loads(error.read_bytes())
+        raise RuntimeError(f"room setup exited with status {code}")
+    return Session(route, dest / "training", dest / "judge", dest / "work")
+
+
 async def run(
     room: Path,
     route: Route,
@@ -335,11 +381,8 @@ async def run(
     login = sandbox.Claude.installed()
     login.require_lifetime(minutes)
     with TemporaryDirectory() as scratch:
-        job = prepare(room, Path(scratch) / "job", route, without_drafts=without_drafts)
-        if guided and not any((job.training / "drafts").glob("*.glb")):
-            raise ValueError("--guided requires drafts in the prepared job's /training/drafts")
-        backup = baseline((job.training / "scan.glb").read_bytes())
-        load_glb(backup, final=True).geometry()
+        dest = Path(scratch) / "job"
+        job = await stage(room, dest, route, without_drafts=without_drafts, guided=guided)
         out.mkdir(parents=True, exist_ok=True)
         folder = out / f"{route}-{uuid.uuid4().hex}"
         if minutes * 60 < MIN_ROUND:
@@ -354,7 +397,7 @@ async def run(
                     )
         versions = records(job.judge / "versions.jsonl")
         logs = records(job.work / "tools.jsonl")
-        data, source, last = select(job, versions, backup)
+        data, source, last = select(job, versions, dest / "fallback.glb")
         info: Row = {
             "route": route,
             "model": MODEL,
@@ -404,7 +447,7 @@ def main() -> int:
                 guided=args.guided,
             )
         )
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+    except RUN_ERRORS as exc:
         print(f"runner: {exc}", file=sys.stderr)
         return 1
     print(json.dumps({"output": str(folder), **info}))
