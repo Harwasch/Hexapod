@@ -26,7 +26,15 @@ const offer: Offer = {
   cost: 6,
   expires: 5000,
 };
-const state = { now: 1, sequence: 1, zones: [zone], offer, leg: 0, answer: undefined };
+const state = {
+  phoneDecided: false,
+  now: 1,
+  sequence: 1,
+  zones: [zone],
+  offer,
+  leg: 0,
+  answer: undefined,
+};
 const flight = {
   signal: () => "live",
   latest: { drone: { leg: 0, flight: "flying", tracking: "locked" } },
@@ -51,13 +59,13 @@ afterEach(() => {
 it("binds the tap to the rendered offer and ignores a second click before a reply", async () => {
   await vi.advanceTimersByTimeAsync(1);
   const tap = board?.question?.answer;
-  send.mockResolvedValue({ choice: "notNow", other: true });
+  send.mockResolvedValue({ choice: "notNow", phoneDecided: true });
   tap?.("scan");
   tap?.("dontAsk");
   await vi.advanceTimersByTimeAsync(20);
   expect(send).toHaveBeenCalledTimes(1);
   expect(send).toHaveBeenCalledWith("place", "scan", offer, "scan", expect.any(AbortSignal));
-  expect(board?.receipt).toMatchObject({ choice: "notNow", other: true });
+  expect(board?.receipt).toMatchObject({ choice: "notNow", phoneDecided: true });
   expect(board?.question).toBeUndefined();
 });
 it("locks a changed outline with the same question ID, and ignores old click handlers", async () => {
@@ -84,10 +92,11 @@ it("does not queue an answer while offline or resurrect a phone decision", async
   read.mockResolvedValueOnce({
     ...state,
     now: 3001,
+    phoneDecided: true,
     offer: { ...offer, choice: "dontAsk" as const },
   });
   await vi.advanceTimersByTimeAsync(2000);
-  expect(board?.receipt).toMatchObject({ choice: "dontAsk", other: true });
+  expect(board?.receipt).toMatchObject({ choice: "dontAsk", phoneDecided: true });
   tap?.("scan");
   await vi.advanceTimersByTimeAsync(5000);
   expect(board?.receipt).toBeUndefined();
@@ -109,7 +118,7 @@ it("waits for the write receipt if a poll beats it back", async () => {
   let finish: (() => void) | undefined;
   send.mockReturnValue(
     new Promise((resolve) => {
-      finish = () => resolve({ choice: "scan", other: false });
+      finish = () => resolve({ choice: "scan", phoneDecided: false });
     }),
   );
   board?.question?.answer("scan");
@@ -118,7 +127,7 @@ it("waits for the write receipt if a poll beats it back", async () => {
   expect(board?.receipt).toBeUndefined();
   finish?.();
   await vi.advanceTimersByTimeAsync(10);
-  expect(board?.receipt).toMatchObject({ choice: "scan", other: false });
+  expect(board?.receipt).toMatchObject({ choice: "scan", phoneDecided: false });
 });
 it("does not renew an earlier map or accept a stale click on a replacement battery", async () => {
   const current = flight.latest!.drone;
@@ -167,9 +176,64 @@ it("keeps a recorded phone decision when the next map no longer asks", async () 
     now: 1001,
     sequence: 2,
     offer: undefined,
+    phoneDecided: true,
     answer: { questionId: offer.id, choice: "notNow" as const, shown: offer.shown, leg: 0 },
   });
   await vi.advanceTimersByTimeAsync(1100);
-  expect(board?.receipt).toMatchObject({ choice: "notNow", other: true });
+  expect(board?.receipt).toMatchObject({ choice: "notNow", phoneDecided: true });
   expect(board?.question).toBeUndefined();
+});
+it("keeps Sent through a disconnect and accepts a delayed outcome after closure", async () => {
+  await vi.advanceTimersByTimeAsync(1);
+  send.mockResolvedValue({ choice: "scan", phoneDecided: false });
+  board?.question?.answer("scan");
+  read.mockRejectedValue(Error("offline"));
+  await vi.advanceTimersByTimeAsync(6500);
+  expect(board?.receipt).toMatchObject({ choice: "scan", phoneDecided: false, status: "Offline" });
+  read.mockResolvedValue({
+    ...state,
+    now: 8001,
+    offer: undefined,
+    phoneDecided: true,
+    answer: { questionId: offer.id, choice: "notNow", shown: offer.shown, leg: 0 },
+  });
+  await vi.advanceTimersByTimeAsync(2200);
+  expect(board?.receipt).toMatchObject({ choice: "notNow", phoneDecided: true });
+  expect(send).toHaveBeenCalledTimes(1);
+});
+it("a phone result wins even while a web receipt is in flight", async () => {
+  await vi.advanceTimersByTimeAsync(1);
+  let finish: (() => void) | undefined;
+  send.mockReturnValue(
+    new Promise((resolve) => {
+      finish = () => resolve({ choice: "scan", phoneDecided: false });
+    }),
+  );
+  board?.question?.answer("scan");
+  read.mockResolvedValue({
+    ...state,
+    now: 1001,
+    offer: { ...offer, choice: "notNow" },
+    phoneDecided: true,
+  });
+  await vi.advanceTimersByTimeAsync(1050);
+  expect(board?.receipt).toMatchObject({ choice: "notNow", phoneDecided: true });
+  finish?.();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(board?.receipt).toMatchObject({ choice: "notNow", phoneDecided: true });
+});
+it("shows the outcome when a closed question's answer arrives separately", async () => {
+  await vi.advanceTimersByTimeAsync(1);
+  read.mockResolvedValueOnce({ ...state, now: 1001, offer: undefined });
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(board?.status).toBe("Closed");
+  read.mockResolvedValueOnce({
+    ...state,
+    now: 2001,
+    offer: undefined,
+    phoneDecided: true,
+    answer: { questionId: offer.id, choice: "scan", shown: offer.shown, leg: 0 },
+  });
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(board?.receipt).toMatchObject({ choice: "scan", phoneDecided: true });
 });

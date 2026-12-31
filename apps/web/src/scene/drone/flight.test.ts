@@ -184,7 +184,7 @@ describe("owner answer", () => {
     expect(q.take(1000, f, true)).toBe(false);
     q.settle("notNow", true, 1100);
     q.settle("scan", false, 1200);
-    expect(q.view(1200, f, true).receipt).toMatchObject({ choice: "notNow", other: true });
+    expect(q.view(1200, f, true).receipt).toMatchObject({ choice: "notNow", phoneDecided: true });
     expect(q.view(5600, f, true).hidden).toBe(true);
     expect(q.take(1200, f, true)).toBe(false);
   });

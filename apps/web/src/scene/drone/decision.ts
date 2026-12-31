@@ -2,13 +2,13 @@ import type { Flight } from "./flight";
 export const labels = { scan: "Scan it too", notNow: "Not now", dontAsk: "Don't ask" };
 export type Choice = keyof typeof labels;
 
-/** Local latch for one immutable question. The server alone arbitrates
- * simultaneous answers. A response lost in transit is never auto-resubmitted. */
+/** Local latch for one immutable question. The first web tap waits
+ * for the phone. A response lost in transit is never auto-resubmitted. */
 export class Decision {
   private deadline = Infinity;
   private checked = -Infinity;
   private sent = false;
-  private winner?: { choice: Choice; other: boolean; until: number };
+  private winner?: { choice: Choice; phoneDecided: boolean; until: number };
   private serverTime = -Infinity;
   constructor(
     readonly id: string,
@@ -29,8 +29,9 @@ export class Decision {
     this.deadline = Math.min(this.deadline, start + expires - serverTime);
     return true;
   }
-  settle(choice: Choice, other: boolean, now: number) {
-    this.winner ??= { choice, other, until: now + 4400 };
+  settle(choice: Choice, phoneDecided: boolean, now: number) {
+    if (!this.winner || (phoneDecided && !this.winner.phoneDecided))
+      this.winner = { choice, phoneDecided, until: phoneDecided ? now + 4400 : Infinity };
   }
   view(now: number, flight: Flight, online: boolean) {
     const seconds = Math.max(0, Math.ceil((this.deadline - now) / 1000));

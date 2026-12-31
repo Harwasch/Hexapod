@@ -47,8 +47,8 @@ it.each(["Offline", "Stale", "Expired", "Sending"])("allows no choice while %s",
   expect(answer).not.toHaveBeenCalled();
 });
 it("reports a decision on the other screen without implying that flight changed", () => {
-  render(<Receipt other choice="notNow" />);
-  expect(screen.getByRole("status")).toHaveTextContent("Already answered · Not now");
+  render(<Receipt phoneDecided choice="notNow" />);
+  expect(screen.getByRole("status")).toHaveTextContent("Phone decided · Not now");
   expect(screen.queryByRole("button")).toBeNull();
 });
 
