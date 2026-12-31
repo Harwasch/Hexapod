@@ -260,3 +260,26 @@ func measuredVelocitiesNeverProduceAnIllegalBend() throws {
   let next = step(22.11)
   #expect(next.velocity.x > 0)
 }
+
+@Test func noisyGoalBearingDoesNotStartANewLegUntilThereIsARealBend() {
+  var drift = DriftControl()
+  _ = step(&drift, time: 0)
+  #expect(step(&drift, time: 0.1).velocity.x > 0)
+  for i in 2...12 {
+    let tilt = i % 2 == 0 ? 0.14 : -0.14
+    let request = step(
+      &drift, time: Double(i) / 10, visual: east * 0.15, fc: east * 0.16,
+      aim: Point(cos(tilt), sin(tilt), 0))
+    #expect(request.phase == .explore && request.velocity.y == 0)
+    #expect(!drift.waitingForMotion)
+  }
+  let blocked = step(&drift, time: 1.3, visual: east * 0.15, fc: -east * 0.16)
+  #expect(blocked.phase == .hover && blocked.velocity == .zero)
+}
+
+@Test func continuingALegRequiresAnotherProofEvenOnTheSameBearing() {
+  var drift = DriftControl()
+  _ = step(&drift, time: 0)
+  #expect(step(&drift, time: 0.1).velocity.x > 0)
+  #expect(step(&drift, time: 0.2, aim: Point(cos(0.14), sin(0.14), 0), cap: 0).velocity == .zero)
+}
