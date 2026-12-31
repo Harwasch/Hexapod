@@ -62,6 +62,7 @@ public struct FlightGuardCore: Sendable {
   /// Local planning allowance only. Every emergency stop uses profile.wind.
   public var windAllowance: Double { air.bound ?? profile.wind }
 
+  public private(set) var rotorWashAllowance = 0.12
   private var peakYawRate = 0.0
   private var headingOffset: Double?
   private var reacquiring: Double?
@@ -144,6 +145,8 @@ public struct FlightGuardCore: Sendable {
     command: OperatorCommand = .none, returnSeconds: Double? = nil, returnBudget: ReturnBudget = .noKnownWayHome) -> Decision
   {
     let previousAir = air
+    let maxWash = !profile.simulated || profile.halfExtents == DroneProfile.neo2HalfExtents ? 0.12 : 0
+    rotorWashAllowance = maxWash
     air.reset() // every early return invalidates the estimate
     let clockOK = now.isFinite && now >= 0 && now >= lastTime
     let time = clockOK ? now : max(0, lastTime)
@@ -221,7 +224,9 @@ public struct FlightGuardCore: Sendable {
     }
     let margin = 0.08 + proofPose.sweepBound(age: age, speed: 0,
       braking: profile.fullStick?.braking ?? 0, wind: profile.wind)
-    let footprint = SIMD3(repeating: profile.halfExtents.length + margin)
+    let shaftMargin = 0.08 + proofPose.sweepBound(age: age, speed: 0,
+      braking: profile.fullStick?.braking ?? 0, wind: profile.wind + maxWash)
+    let footprint = SIMD3(repeating: profile.halfExtents.length + shaftMargin)
     func safeShaft(_ p: SIMD3<Double>) -> Bool {
       guard !needsVisualLock, pose.source == .camera, tracked, p.valid, footprint.valid,
         case let .clear(y, seen) = space.landingShaft(at: p, halfExtents: footprint)
@@ -335,9 +340,6 @@ public struct FlightGuardCore: Sendable {
     func stop(_ v: Double) -> Double { reaction * v + v * v / (2 * brake) }
     let measured = [pose.velocity, controller].compactMap { $0 }
     let momentum = measured.map(\.length).max() ?? 0
-    func uncertainty(_ speed: Double) -> Double {
-      proofPose.sweepBound(age: age, speed: max(momentum, speed), braking: brake, wind: profile.wind)
-    }
     func speedForStop(_ distance: Double) -> Double {
       let a = reaction * brake
       return max(0, sqrt(a * a + 2 * brake * distance) - a)
@@ -355,6 +357,21 @@ public struct FlightGuardCore: Sendable {
     let local = space.speedLimit(at: position, along: requested)
     let cap = local.isFinite && local > 0 ? min(cruise, local) : 0
     let limit = launching ? rise : speed > 0 ? stop(cap) : 0.001
+
+    // Bound the closest possible surface over both measured stops and the
+    // entire candidate stop. Assume maximum wash to avoid circular reasoning.
+    if maxWash > 0, flying, !launching, seeking == nil {
+      let peak = max(momentum, cap)
+      let path = stop(peak)
+      let radius = proofPose.sweepBound(age: age, speed: peak, braking: brake,
+        wind: profile.wind + maxWash)
+      let excursion = radius + drift + discrepancy + path * (1 + sin(0.15 + 0.1 * reaction))
+      rotorWashAllowance = Airflow.wash(at: position, excursion: excursion, in: space)
+    }
+    let emergencyWind = profile.wind + rotorWashAllowance
+    func uncertainty(_ speed: Double) -> Double {
+      proofPose.sweepBound(age: age, speed: max(momentum, speed), braking: brake, wind: emergencyWind)
+    }
 
     // Grow the proof with the candidate speed, not the cruise speed. A narrow
     // corridor can still allow slow travel if every side of the smaller sweep fits.
@@ -441,7 +458,8 @@ public struct FlightGuardCore: Sendable {
       guard let since = outsideAt, t.receivedAt > since, pose.time > since,
         settled || reentering else { return Decision(reason: .recovering) }
       let recoveryCap = min(0.25, cruise, full.right, full.forward, full.up)
-      let recoveryRadius = uncertainty(recoveryCap)
+      let recoveryRadius = proofPose.sweepBound(age: age, speed: max(momentum, recoveryCap),
+        braking: brake, wind: profile.wind + maxWash)
       let recoveryBox = currentBox + SIMD3(repeating: max(0, 0.08 + recoveryRadius - margin))
       if !coarse, seeking == nil, agrees, mapCeiling.isFinite, recoveryBox.valid,
         position.y + recoveryBox.y < ceiling,
@@ -450,7 +468,7 @@ public struct FlightGuardCore: Sendable {
         let inward = (end - position) / distance
         let localLimit = space.speedLimit(at: position, along: inward)
         let speed = proofPose.motionLimit(age: age, clearance: recoveryRadius, travel: distance,
-          braking: brake, cap: min(recoveryCap, localLimit), wind: profile.wind)
+          braking: brake, cap: min(recoveryCap, localLimit), wind: profile.wind + maxWash)
         if localLimit.isFinite, speed > 0, seconds > reserve + distance / speed + 3,
           measured.allSatisfy({ v in
             v.length <= 0.03 || ((v * inward).sum() >= v.length * cos(0.1) && stop(v.length) <= distance)
@@ -493,26 +511,24 @@ public struct FlightGuardCore: Sendable {
     // Invert reaction*v + v²/(2*a) <= free. A common scale preserves the checked direction
     // when a single body axis saturates.
     // Every sweep above, including both measured stops, used the full gust.
-    // Prove an additional metre of observed air on ALL sides of the whole
-    // path before giving any weight to the local hover measurement. A jamb,
-    // aperture to unknown air, floor, wall or ceiling revokes it immediately.
+    // Check the connected air around the whole path, independently of
+    // the surface term. The map cannot supply a wind value or a permission.
     if profile.simulated, profile.wind == 0.45, pose.velocity != nil,
       !coarse, seeking == nil, !turning, age <= 0.15 {
       let reach = max(free, stop(momentum))
       let side = 1 + sweptBody.max() + 0.08 + proofRadius(reach) + drift
         + discrepancy + reach * (1 + sin(0.15 + 0.1 * reaction))
-      let halo = SIMD3<Double>(repeating: side)
-      if side.isFinite, position.y + side < ceiling,
-        space.freeTravel(from: position, along: [1,0,0], halfExtents: halo, limit: 0.001) == 0.001 {
+      if Airflow.surveyed(at: position, radius: side, in: space) {
         air = previousAir
         air.observe(position: position, poseAt: pose.time, motionAt: t.receivedAt,
-          now: time, hovering: wish.phase == .hover, speed: momentum, error: 3 * proofPose.velocityError)
+          now: time, hovering: wish.phase == .hover, speed: momentum, error: 3 * proofPose.velocityError,
+          direction: speed > 0 ? direction : .zero)
       }
     }
     let emergency = proofPose.motionLimit(age: age, clearance: proofRadius(free), travel: free,
-      braking: brake, cap: cap, wind: profile.wind)
+      braking: brake, cap: cap, wind: emergencyWind)
     let allowed = air.bound == nil ? emergency : min(emergency, proofPose.motionLimit(age: age, clearance: proofRadius(free),
-      travel: free, braking: brake, cap: cap, wind: windAllowance))
+      travel: free, braking: brake, cap: cap, wind: windAllowance + rotorWashAllowance))
     let bodyMotion = body.rotation.boundedVelocity(direction, speed: min(speed, allowed))
     let scaled = bodyMotion / SIMD3(full.right, full.up, full.forward)
     let axes = scaled / max(1, scaled.max(), -scaled.min())
@@ -838,6 +854,7 @@ public actor FlightGuard {
 
   public var mission: Mission? { core.mission }
   public var windAllowance: Double { core.windAllowance }
+  public var rotorWashAllowance: Double { core.rotorWashAllowance }
 
   public func previewMission(_ draft: Mission) -> MissionPreview? {
     core.previewMission(draft, at: clock())

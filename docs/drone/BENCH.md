@@ -107,3 +107,18 @@ expiry and a 0.20 m/s planning floor. Compare with held-out measurements before 
 any of these. The 16 one-second hover maxima estimate average local disturbance. They cannot
 predict a draft confined to the doorway. Passing this test alone gives no permission to
 reduce the emergency allowance or the hardware floor.
+
+Test room air separately from rotor wash. Measure in line on the near side of an internal
+opening and behind a solid wall. Compare with an unseen room connected by an open window.
+Survey the entire connected volume, including gaps. The guard assumes a local influence
+radius of 1 m beyond the sweep and alignment within 5 cm. Test these with directional jets
+and a sudden 0.45 m/s residual starting halfway through the opening. Confirm full stopping
+space even if the estimate never updates.
+
+For rotor wash, measure still-air drift versus minimum centre separation d from each
+surface, including corners, opposed walls, a lintel and floor together. Subtract instrument
+bias only after independent calibration. Simulation assumes an aggregate upper bound of
+0.12 × max(0, 1 − d/0.47) m/s, rounding d down to 0, 0.20, 0.35 or 0.47 m. This shape
+comes from the simulated obstacle response and has no measured aerodynamic validation.
+Repeat with superimposed drafts, yaw and braking. Fail `airflow` on any exceedance of
+either bound or the combined envelope.

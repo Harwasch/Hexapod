@@ -87,3 +87,59 @@ private func measure(_ sigma: Double = 0.01) -> Fixture {
     pictureAt: now, space: door, appAt: now, returnSeconds: 1)
   #expect(result.sticks == .neutral && f.core.windAllowance == 0.45)
 }
+
+private struct Partition: AirflowSpace {
+  var opening = true
+  var outside = false
+  var ceiling: Double? { 3 }
+  func airCell(centre p: SIMD3<Double>, halfWidth h: Double) -> AirCell {
+    if p.z + h < -1 && outside { return .unknown }
+    if p.z + h < -0.1 && p.z - h > -1 && (!opening || abs(p.x) - h > 0.65) { return .sealed }
+    return .surveyed
+  }
+  func freeTravel(from p: SIMD3<Double>, along u: SIMD3<Double>,
+    halfExtents h: SIMD3<Double>, limit: Double) -> Double {
+    let end = p + limit * u
+    let entering = min(p.z, end.z) - h.z <= -0.1
+    if entering && (!opening || max(abs(p.x), abs(end.x)) + h.x >= 0.65) { return 0 }
+    return limit
+  }
+}
+
+@Test func wallShieldsUnknownButAnOpeningMustBeSurveyedAndMeasuredInLine() {
+  let outside = Partition(outside: true)
+  #expect(!Airflow.surveyed(at: .zero, radius: 2, in: outside))
+  #expect(Airflow.surveyed(at: .zero, radius: 2, in: Partition(opening: false, outside: true)))
+  var f = hovering()
+  func tick(_ frame: Int, _ room: Partition) {
+    let now = 1 + Double(frame) / 8
+    f.pose.time = now
+    f.telemetry.receivedAt = now
+    _ = f.core.step(now: now, wish: f.wish, pose: f.pose, telemetry: f.telemetry,
+      pictureAt: now, space: room, appAt: now, returnSeconds: 1)
+  }
+  for i in 0...128 { tick(i, Partition()) }
+  #expect(f.core.windAllowance == 0.20)
+  f.wish = .init(phase: .explore, velocity: [0,0,-0.1])
+  tick(129, Partition())
+  #expect(f.core.windAllowance == 0.20 && f.core.rotorWashAllowance == 0.12)
+  tick(130, outside)
+  #expect(f.core.windAllowance == 0.45)
+  var air = HoverAir()
+  for i in 0...129 {
+    let t = Double(i) / 8
+    air.observe(position: [i == 129 ? 0.06 : 0,0,0], poseAt: t, motionAt: t, now: t,
+      hovering: true, speed: 0, error: 0.01, direction: [0,0,-1])
+    if i == 128 { #expect(air.bound == 0.20) }
+  }
+  #expect(air.bound == nil)
+}
+
+@Test func surfaceWashUsesClosestPossiblePosition() {
+  var room = TransitionRoom()
+  for (distance, guaranteed) in [(0.68, 0.47), (0.66, 0.35), (0.54, 0.20), (0.39, 0.0)] {
+    room.low.y = -distance
+    let wash = Airflow.wash(at: .zero, excursion: 0.20, in: room)
+    #expect(abs(wash - 0.12 * (1 - guaranteed / 0.47)) < 1e-12)
+  }
+}

@@ -11,6 +11,10 @@ import Testing
   room.high.x = 0.385
   #expect(issueTransition(f, room: room).sticks == .neutral)
   room.high.x = 0.41
+  #expect(issueTransition(f, room: room).sticks == .neutral)
+  room.high.x = 0.426 // would pass without the speed-error floor
+  #expect(issueTransition(f, room: room).sticks == .neutral)
+  room.high.x = 0.439
   #expect(issueTransition(f, room: room).sticks.forward > 0)
   f.pose.velocity = nil
   #expect(issueTransition(f, room: room).sticks == .neutral)
