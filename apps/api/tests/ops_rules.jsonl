@@ -198,5 +198,5 @@
 {"id": "O197", "rule": "preserve the read-only snapshot", "path": "apps/api/app/services/tenant_scope.py", "old": "if snapshot:", "new": "if False:", "test": "ops_rls::test_snapshot_session", "nth": 1}
 {"id": "O198", "rule": "single scope for place update", "path": "apps/api/app/api/v1/place_records.py", "old": "if \"tenant_scope\" in db.info:", "new": "if False:", "test": "ops_rls::test_edit_cost", "nth": 1}
 {"id": "O199", "rule": "protect photo poses", "path": "apps/api/app/scripts/tenant_security.py", "old": "for table, condition in POLICIES.items():", "new": "for table, condition in POLICIES.items():\n        if table == \"photo_poses\": continue", "test": "ops_rls::test_coverage", "nth": 1}
-{"id": "O200", "rule": "check pose capture", "path": "apps/api/app/scripts/tenant_security.py", "old": "{CAPTURE} AND job_id", "new": "job_id", "test": "ops_rls::test_camera_parents", "nth": 1}
-{"id": "O201", "rule": "check pose job", "path": "apps/api/app/scripts/tenant_security.py", "old": "{CAPTURE} AND job_id IN (SELECT id FROM public.jobs)", "new": "{CAPTURE}", "test": "ops_rls::test_camera_parents", "nth": 1}
+{"id": "O200", "rule": "check pose capture", "path": "apps/api/app/scripts/tenant_security.py", "old": "{CAPTURE} AND {JOB}", "new": "{JOB}", "test": "ops_rls::test_camera_parents", "nth": 1}
+{"id": "O201", "rule": "check pose job", "path": "apps/api/app/scripts/tenant_security.py", "old": "{CAPTURE} AND {JOB}", "new": "{CAPTURE}", "test": "ops_rls::test_camera_parents", "nth": 1}

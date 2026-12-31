@@ -12,6 +12,7 @@ OWNER = f"owner_id = {TENANT}"
 ORG = f"account_id = {TENANT}"
 SCENE = "scene_id IN (SELECT id FROM public.scenes)"
 CAPTURE = "capture_id IN (SELECT id FROM public.captures)"
+JOB = "job_id IN (SELECT id FROM public.jobs)"
 SITE = "site_id IN (SELECT id FROM public.sites)"
 POLICIES = {
     "accounts": f"id = {TENANT}",
@@ -73,8 +74,8 @@ POLICIES = {
         "sensor_id IN (SELECT id FROM public.scene_sensors)",
     ),
     **dict.fromkeys(["capture_devices", "capture_files", "scan_entities", "jobs"], CAPTURE),
-    "job_steps": "job_id IN (SELECT id FROM public.jobs)",
-    "photo_poses": f"{CAPTURE} AND job_id IN (SELECT id FROM public.jobs)",
+    "job_steps": JOB,
+    "photo_poses": f"{CAPTURE} AND {JOB}",
     "artifacts": "job_step_id IN (SELECT id FROM public.job_steps)",
     "bundle_segments": """bundle_id IN (SELECT id FROM public.scene_scans) OR
         EXISTS (SELECT 1 FROM public.captures WHERE slug='hex-'||bundle_id::text)""",
