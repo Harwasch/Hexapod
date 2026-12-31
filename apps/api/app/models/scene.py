@@ -369,3 +369,25 @@ class PlacementAttempts(Base):
         ForeignKey("scene_sensors.id", ondelete="CASCADE"), primary_key=True
     )
     attempts: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+
+
+class PhotoPose(Base):
+    """Frame time is relative to the archive, device time to the phone clock."""
+
+    __tablename__ = "photo_poses"
+    job_id: Mapped[UUID] = mapped_column(
+        ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True
+    )
+    capture_id: Mapped[UUID] = mapped_column(
+        ForeignKey("captures.id", ondelete="CASCADE"), primary_key=True
+    )
+    frame_us: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    frame_index: Mapped[int]
+    device_ms: Mapped[int | None] = mapped_column(BigInteger)
+    element_id: Mapped[str | None]
+    first: Mapped[bool]
+    status: Mapped[str]
+    pose: Mapped[list[float] | None] = mapped_column(JSONB(none_as_null=True))
+    lens: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    # Scale and rigid difference on solved frames for a later full-resolution pass.
+    delta: Mapped[list[float] | None] = mapped_column(JSONB(none_as_null=True))

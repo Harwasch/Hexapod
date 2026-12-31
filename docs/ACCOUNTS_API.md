@@ -103,7 +103,7 @@ Team creation requires verified integer `auth_time` within five minutes. Until t
 sign-in service supplies it, creation, transfer and deletion return 403.
 Allow up to ten seconds of forward clock skew.
 
-From `apps/api`, migrate from 0090 to 0077 and follow the
+From `apps/api`, migrate from 0091 to 0077 and follow the
 [activity role setup](../apps/api/scripts/audit_roles.md). Stop legacy identity
 writes before the last sync. Run `uv run python -m app.scripts.sync_organizations --dry-run`,
 then `--apply`, and repeat the dry run. Startup with organizations enabled

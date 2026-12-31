@@ -415,6 +415,14 @@ def build(ctx: StageContext, target: str = "real") -> StageOutcome:
     focus_doc = None if focus is None else {"center": focus[0].tolist(), "radiusM": float(focus[1])}
     document = {"schema": SCHEMA, "frame": "capture", "focus": focus_doc, "lods": levels}
     (out / DOCUMENT).write_text(json.dumps(document))
+    if focus is None and ctx.recipe == "photo-mesh":
+        try:
+            import photo_poses
+
+            solved = ctx.input("poses") if target == "real" else None
+            photo_poses.write(out, ctx.input("frames_meta.json"), solved, size)
+        except Exception as error:
+            ctx.log(f"no photo poses: {error}")
     return StageOutcome(
         metrics={
             "lods": len(levels),

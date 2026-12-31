@@ -125,6 +125,7 @@ class Settings(BaseSettings):
     # Drawing is opt-in. List only models served by the live worker, comma separated.
     draw_view: Literal["off", "owner"] = "off"
     draw_models: tuple[Literal["atlas", "worldverse"], ...] = ()
+    draw_atlas_picture_cents: int = Field(default=4, ge=0)
     draw_request_cap_cents: int = Field(default=0, ge=0)
     draw_daily_cap_cents: int = Field(default=0, ge=0)
     draw_timeout_seconds: int = Field(default=600, gt=0, le=86400)

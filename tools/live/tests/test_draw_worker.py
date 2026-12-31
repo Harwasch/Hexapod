@@ -17,7 +17,7 @@ from draw import build, depth, frames, worker
 from draw.contract import Camera, DrawBundle, DrawError, render
 from draw.frames import Capture, Frame, Ring, collect
 from draw.room import Room
-from draw.scene import SceneCache, original_jpeg, read_scene
+from draw.scene import SceneCache, original_jpeg, placed_rows, read_scene
 from protocol import Packet
 from register.mesh import Mesh
 from sim.tapo import DIST
@@ -252,7 +252,7 @@ async def test_scan_without_a_measured_place_is_never_read(placement):
             {"sensorId": "loose", "placement": placement},
         ],
     )
-    rows = worker.placed_rows(task.client.get.return_value)
+    rows = placed_rows(task.client.get.return_value)
     assert [e["version"] for e in rows] == ([1] if placement == "approximate" else [1, 7, 8, 9])
     if placement == "approximate":
         await task.run()
@@ -319,6 +319,8 @@ async def test_glb_before_fused_texture_and_pose():
 
 def job(simulated=()):
     client = MagicMock(spec=worker.Client)
+    client.preload = worker.Preload(client)
+    client.cleanups = set()
     deadline = (datetime.now(UTC) + timedelta(seconds=30)).isoformat()
     claim = {
         "lease": "lease",
@@ -338,7 +340,7 @@ def job(simulated=()):
     held = placed().windows(single=True)[0]
     client.post.side_effect = [
         {"camera": WIRE | {"cx": held.cx, "cy": held.cy, "fx": held.fx, "fy": held.fy}},
-        {"stage": "drawing", "reservedUsd": 1, "deadline": deadline},
+        {"stage": "drawing", "reservedUsd": 1, "deadline": deadline, "cleanupPending": True},
         {},
     ]
     ring = Ring()
@@ -369,7 +371,9 @@ async def test_atlas_checks_live_scan_and_geometry_before_remote_depth(monkeypat
         task.client.preview.side_effect = lambda v: packet.encode() if v == 3 else patch_data()
     draw = AsyncMock(side_effect=DrawError("provider_error", billed=False))
     monkeypatch.setattr(worker.Atlas, "draw", draw)
+    task.client.post.side_effect = [*task.client.post.side_effect, {}]
     await task.run()
+    await asyncio.gather(*task.client.cleanups)
     if real is None:
         assert draw.await_args.args[0].simulated is True
         task.estimate.assert_awaited()
@@ -384,16 +388,21 @@ async def test_atlas_checks_live_scan_and_geometry_before_remote_depth(monkeypat
 @pytest.mark.parametrize("outcome", ["success", "failure", "cancel"])
 async def test_atlas_cleanup_outlives_draw_and_reports_on_same_lease(monkeypatch, outcome):
     task = job({"held", "other", "s"})
-    task.client.cleanups = set()
     prepare, authorize, success = task.client.post.side_effect
-    task.client.post.side_effect = [prepare, authorize, success, {}]
+    task.client.post.side_effect = [prepare, authorize, {}, success, {}]
     engine = worker.Atlas("job", datetime.fromisoformat(task.job["deadline"]))
     monkeypatch.setattr(worker, "adapter", lambda *_: engine)
     monkeypatch.setattr(engine, "estimate_usd", lambda bundle: 0.04)
     release = asyncio.Event()
 
     async def draw(bundle):
-        engine._assets.extend(["a", "b"])
+        assert task.client.post.await_args.args[1]["atlasFrames"] == len(bundle.photos)
+        await engine._remember("op_a", True)
+        task.client.post.assert_awaited_with(
+            "/jobs/job/progress",
+            {"lease": "lease", "stage": "operation", "operationId": "op_a", "terminal": True},
+        )
+        engine._assets.update(["a", "b"])
         if outcome == "failure":
             raise DrawError("provider_error", billed=False)
         if outcome == "cancel":
@@ -401,6 +410,7 @@ async def test_atlas_cleanup_outlives_draw_and_reports_on_same_lease(monkeypatch
         return await worker.Simulated("atlas").draw(bundle)
 
     async def retry():
+        assert task.client.post.await_args.args[0].endswith(("/finish", "/fail"))
         await release.wait()
         engine._assets.clear()
 
@@ -414,14 +424,15 @@ async def test_atlas_cleanup_outlives_draw_and_reports_on_same_lease(monkeypatch
             await task.run()
         path, body = task.client.post.await_args.args
         if outcome == "success":
-            assert path.endswith("/finish") and body["unconfirmedAssets"] == 2
+            assert path.endswith("/finish") and "unconfirmedAssets" not in body
         else:
             assert path.endswith("/fail")
         assert len(task.client.cleanups) == 1
         release.set()
         await asyncio.gather(*task.client.cleanups)
     task.client.post.assert_awaited_with(
-        "/jobs/job/progress", {"lease": "lease", "stage": "cleanup", "unconfirmedAssets": 0}
+        "/jobs/job/progress",
+        {"lease": "lease", "stage": "cleanup", "unconfirmedAssets": 0, "terminal": True},
     )
     assert not task.client.cleanups
 
@@ -560,7 +571,8 @@ def test_scan_prefers_missing_surface_over_duplicate():
     assert [f.frame.sensor for f in chosen] == ["new", "a"]
 
 
-def test_atlas_only_adds_unseen_scan_surfaces():
+@pytest.mark.parametrize("gap", [False, True], ids=["live-only", "unseen-corner"])
+def test_atlas_only_adds_unseen_scan_surfaces(gap):
     left = replace(TARGET_CAMERA, fy=800, cx=1280)
     right = replace(left, cx=0)
     live = replace(placed(), camera=left)
@@ -569,12 +581,14 @@ def test_atlas_only_adds_unseen_scan_surfaces():
     # This scan adds the unseen corner too, but also sees the old position.
     wide = replace(stale, sensor="wide", camera=replace(left, cx=640))
     points = np.array([[-0.5, 0.0, -2], [0.5, 0.0, -2]])
-    scans = [wide, stale, corner]
+    scans = [wide, stale, corner] if gap else [wide, stale]
     args = TARGET_CAMERA, [live], scans, wall()
     with patch("draw.frames.sharpness", wraps=frames.sharpness) as sharp:
         chosen, skipped = build.choose(*args, points, 16, strict_scans=True)
-    assert [id(c.args[0]) for c in sharp.call_args_list] == [id(live.rgb), id(corner.rgb)]
-    assert [c.frame.sensor for c in chosen] == ["corner", "a"]
+    assert [id(c.args[0]) for c in sharp.call_args_list] == (
+        [id(live.rgb), id(corner.rgb)] if gap else [id(live.rgb)]
+    )
+    assert [c.frame.sensor for c in chosen] == (["corner", "a"] if gap else ["a"])
     assert not skipped
     unknown, _ = build.choose(*args, points[:0], 16, strict_scans=True)
     assert [c.frame.sensor for c in unknown] == ["a"]
@@ -797,6 +811,7 @@ async def test_registry_ambiguous_billing_through_fail(monkeypatch, name, code):
     monkeypatch.setenv("ATLAS_REAL_PHOTOS", "on")
     task = job()
     task.job["model"] = name
+    task.client.post.side_effect = [*task.client.post.side_effect, {}]
     monkeypatch.setattr(worker, "read_scene", AsyncMock(return_value=([], wall(), set())))
     if name == "atlas":
         transport = AsyncMock(side_effect=AtlasError(code, None, "transport"))
@@ -814,6 +829,7 @@ async def test_registry_ambiguous_billing_through_fail(monkeypatch, name, code):
         "billed": True,
         "costUsd": None if name == "atlas" else 1,
     }
+    await asyncio.gather(*task.client.cleanups)
 
 
 async def test_boost_and_resolution_change_in_one_job():
@@ -1045,11 +1061,13 @@ async def test_parallel_read_capture_and_approved_depth(monkeypatch):
         return task.estimate.return_value
 
     task.client.thumbnail.side_effect = read
+    task.client.post.side_effect = [*task.client.post.side_effect, {}]
     task.client.evidence.side_effect = capture
     task.estimate.side_effect = estimate
     async with asyncio.timeout(5):
         await task.run()
     assert task.client.post.await_args.args[0].endswith("/finish")
+    await asyncio.gather(*task.client.cleanups)
     assert task.estimate.await_count == 2
     assert set(task.steps.seconds) == {
         "capture",
@@ -1158,7 +1176,7 @@ async def test_idle_asks_for_work_alone_and_a_claim_reads_who_is_there(monkeypat
             raise error
         return result
 
-    client = Mock()
+    client = Mock(warm_until=0)
     client.post = lambda path, body: step("claim", claims.pop(0))
     client.refresh = lambda: step("roster", error=aiohttp.ClientError() if broken else None)
     monkeypatch.setattr(worker, "Job", lambda *a: Mock(run=lambda: step("job")))
@@ -1167,3 +1185,396 @@ async def test_idle_asks_for_work_alone_and_a_claim_reads_who_is_there(monkeypat
         await worker.poll(client, AsyncMock(), False)
     assert calls == ["claim", "claim", "claim", "roster", "job"]
     assert worker.CLAIM_EVERY_S >= 4
+
+
+@pytest.mark.parametrize("model", ["atlas", "worldverse"])
+async def test_auto_photo_limit(model):
+    task = job()
+    task.client.prepared = {}
+    task.job.update(automatic=True, model=model, hiddenSensorId=None)
+    task.client.evidence.return_value = replace(
+        task.client.evidence.return_value, live=[placed(str(i)) for i in range(8)], held=None
+    )
+    bundle, _, _ = await task.prepare(worker.Simulated(model))
+    assert len(bundle.photos) == 6
+    assert task.estimate.await_count <= 6
+
+
+async def test_fixed_depth_reuses_only_unchanged_views_with_same_calibration():
+    cache = {}
+    estimate = AsyncMock(return_value=(np.ones((720, 1280), np.float32), 1.0))
+    frame = replace(placed(), rgb=RGB // 2)
+
+    async def prepare(f):
+        return (await build.live_inputs([(0, f, f.windows()[0])], estimate, cache))[0]
+
+    first = await prepare(frame)
+    same = await prepare(replace(frame, stamp=3100, rgb=frame.rgb + 20))
+    assert same[1] is first[1] and estimate.await_count == 1
+    assert (same[0] > first[0]).all()
+    identical = await prepare(replace(frame, stamp=3200, rgb=frame.rgb + 20))
+    assert identical[0] is same[0]
+    # Gradual change must accumulate against the original frame.
+    for offset in (8, 24):
+        rgb = frame.rgb.copy()
+        rgb[:, :80] += offset
+        await prepare(replace(frame, rgb=rgb))
+    assert estimate.await_count == 2
+    await prepare(replace(frame, rgb=rgb, version=2))
+    await prepare(replace(frame, rgb=rgb, version=2, moving=True))
+    assert estimate.await_count == 4 and not cache
+
+
+async def test_warm_claim_uses_ring_renews_and_cools(monkeypatch):
+    room = Room()
+    room.boost = AsyncMock()
+    client = worker.Client("", MagicMock(), room)
+    client.get = AsyncMock(return_value=[{"id": "a", "calibration": CAL}])
+    client.post = AsyncMock(side_effect=[{"job": {"automatic": True}}, None])
+    monkeypatch.setattr(worker, "Job", lambda *a: Mock(run=AsyncMock()))
+    monkeypatch.setattr(worker, "ms", lambda: 4000)
+    estimate = AsyncMock()
+    await worker.poll(client, estimate, False)
+    await asyncio.sleep(0)
+    assert room.until == 64000 and room.ring.budget == 192 << 20
+    assert room.boost.await_count == 1
+    for stamp in [1999, 3000, 4000]:
+        room.ring.add("a", replace(RAW, stamp=stamp), 4000)
+    assert list(room.ring.frames["a"]) == [3000, 4000]
+    await worker.poll(client, estimate, False)
+    client.post.assert_awaited_with("/claim", {"warm": True})
+    evidence = await client.evidence(3000, None)
+    assert evidence.live[0].stamp == 3000 and room.ring.used
+    estimate.assert_not_called()
+    await client.cool()
+    assert not room.until and not room.ring.used and client.renewal is None
+
+
+async def test_warm_timer_runs_from_completion_and_stops_renewing(monkeypatch):
+    now = 10_000
+    room = Room()
+    room.boost = AsyncMock()
+    client = worker.Client("", MagicMock(), room)
+    monkeypatch.setattr(worker, "ms", lambda: now)
+
+    async def tick(delay):
+        nonlocal now
+        now += round(delay * 1000)
+
+    monkeypatch.setattr(worker.asyncio, "sleep", tick)
+    client.warm(through=610_000)
+    assert room.until == 610_000
+    now += 90_000
+    client.warm()
+    assert room.until == 160_000
+    room.ring.add("a", replace(RAW, stamp=now), now)
+    await client.renewal
+    assert room.boost.await_count == 15
+    assert now == 160_000 and not room.until and not room.ring.used and not client.renewal
+
+
+async def test_claims_wake_once_and_keep_four_second_poll_when_warm(monkeypatch):
+    room = Room()
+    room.connection = Mock()
+    client = Mock(room=room, warm_until=10**15, renewal=Mock())
+    packet = Mock(topic="draw-ready", data=b"{}", participant=Mock(identity="viewer:test"))
+    for bad in (Mock(topic="unknown"), Mock(topic="draw-ready", data=b'{"job":1}')):
+        bad.participant = packet.participant
+        room.data(bad)
+    room.data(Mock(topic="draw-ready", data=b"{}", participant=Mock(identity="sensor:fake")))
+    assert not room.requested.is_set()
+
+    clock = 0.0
+    calls = []
+    monkeypatch.setattr(worker, "monotonic", lambda: clock)
+    listener = asyncio.Future()
+    waits = iter([0.25, 0.5, 4.0, 8.0])
+
+    async def wait(timeout):
+        nonlocal clock
+        target = next(waits)
+        assert clock + timeout == (4 if target <= 4 else 8)
+        clock = target
+        if target < 4:
+            for _ in range(20):
+                room.data(packet)
+        if target == 8:
+            listener.set_result(None)
+
+    async def claim(*_):
+        calls.append(clock)
+        return False
+
+    monkeypatch.setattr(worker, "poll", claim)
+    monkeypatch.setattr(room, "wait_for_draw", wait)
+    await worker.claims(client, AsyncMock(), False, listener)
+    # First poll, one extra claim for the burst, lost notice caught by fallback.
+    assert calls == [0, 0.25, 4]
+
+
+async def test_notices_during_job_wait_for_one_immediate_followup(monkeypatch):
+    room = Room()
+    room.connection = Mock()
+    listener = asyncio.Future()
+    release = asyncio.Event()
+    started = asyncio.Event()
+    calls = []
+
+    async def claim(*_):
+        calls.append(1)
+        if len(calls) == 1:
+            started.set()
+            await release.wait()
+            return True
+        assert not room.requested.is_set()
+        listener.set_result(None)
+        return False
+
+    monkeypatch.setattr(worker, "poll", claim)
+    task = asyncio.create_task(worker.claims(Mock(room=room), AsyncMock(), False, listener))
+    await started.wait()
+    for _ in range(20):
+        room.requested.set()
+        await asyncio.sleep(0)
+    assert len(calls) == 1
+    release.set()
+    await asyncio.wait_for(task, timeout=1)
+    assert len(calls) == 2
+
+
+async def test_lost_notice_runs_the_job_on_the_next_warm_poll(monkeypatch):
+    room = Room()
+    room.connection = Mock()
+    client = Mock(room=room, warm_until=10**15)
+    client.post = AsyncMock(side_effect=[None, {"job": {"automatic": True}}, None])
+    listener = asyncio.Future()
+    clock = 0.0
+    run_job = AsyncMock()
+    monkeypatch.setattr(worker, "Job", lambda *_: Mock(run=run_job))
+    monkeypatch.setattr(worker, "monotonic", lambda: clock)
+
+    async def wait(timeout):
+        nonlocal clock
+        assert timeout == 4 and not room.requested.is_set()
+        if clock:
+            listener.set_result(None)
+        clock += timeout
+
+    monkeypatch.setattr(room, "wait_for_draw", wait)
+    await worker.claims(client, AsyncMock(), False, listener)
+    run_job.assert_awaited_once()
+    assert client.post.await_count == 3
+    client.post.assert_awaited_with("/claim", {"warm": True})
+
+
+def test_automatic_bench_accounts_for_delivery_and_rounds_up_browser_reads():
+    from collections import Counter
+
+    from sim.draw_bench import auto_totals
+
+    times = {"to_bundle": 1, "to_finish": 6}
+    calls = Counter(claim=2, finish=1)
+    notice = auto_totals(times, calls, 0.05, online=True)
+    fallback = auto_totals(times, calls, 2, online=False)
+    assert notice["requested_to_bundle"] == 1.05
+    assert fallback["requested_to_finish"] == 8
+    assert notice["browser_requests"]["job"] == 2
+    assert fallback["browser_requests"]["job"] == 6
+    assert notice["worker_requests"] == fallback["worker_requests"] == calls
+
+
+async def test_auto_steps_only_logged_and_watch_renews_plain_lease(monkeypatch, capsys):
+    task = job()
+    task.job["automatic"] = True
+
+    async def work():
+        async with worker.step("capture"):
+            raise ValueError
+
+    monkeypatch.setattr(task, "work", work)
+    await task.run()
+    assert json.loads(capsys.readouterr().out)["step"] == "capture"
+    assert "capture" in task.steps.seconds
+    task.client.heartbeat.assert_not_awaited()
+    assert [c.args[0] for c in task.client.post.await_args_list] == ["/jobs/job/fail"]
+
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    task.client.post.side_effect = aiohttp.ClientResponseError(MagicMock(), (), status=409)
+    with pytest.raises(aiohttp.ClientResponseError):
+        await task.watch()
+    sleep.assert_awaited_once_with(10)
+    task.client.post.assert_awaited_with("/jobs/job/heartbeat", {"lease": "lease"})
+    task.client.heartbeat.assert_not_awaited()
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+@pytest.mark.parametrize("outcome", ["finish", "fail", "cancelled"])
+async def test_settled_notice_after_job_only(monkeypatch, automatic, outcome):
+    room = Room()
+    room.connection = MagicMock()
+    room.connection.remote_participants = {
+        "viewer:a": Mock(),
+        "sensor:b": Mock(),
+        "viewer:c": Mock(),
+    }
+    publish = AsyncMock()
+    room.connection.local_participant.publish_data = publish
+    client = Mock(room=room, warm_until=0, refresh=AsyncMock())
+    client.post = AsyncMock(
+        side_effect=[
+            None,
+            {
+                "lease": "lease",
+                "job": {
+                    "automatic": automatic,
+                    "id": "job",
+                    "model": "atlas",
+                    "deadline": (datetime.now(UTC) + timedelta(seconds=30)).isoformat(),
+                },
+            },
+            {},
+        ]
+    )
+
+    async def work(self):
+        publish.assert_not_awaited()
+        if outcome == "cancelled":
+            raise asyncio.CancelledError
+        if outcome == "fail":
+            raise ValueError
+        await self.send("finish")
+
+    monkeypatch.setattr(worker.Job, "work", work)
+    assert not await worker.poll(client, AsyncMock(), False)
+    publish.assert_not_awaited()
+    if outcome == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await worker.poll(client, AsyncMock(), False)
+    else:
+        assert await worker.poll(client, AsyncMock(), False)
+    assert client.post.await_args.args[0].endswith("/finish" if outcome == "finish" else "/fail")
+    publish.assert_awaited_once_with(
+        b"{}", topic="draw-settled", reliable=True, destination_identities=["viewer:a", "viewer:c"]
+    )
+
+
+async def test_restart_only_cleans_pending_operations(monkeypatch):
+    client = MagicMock(spec=worker.Client)
+    client.preload = worker.Preload(client)
+    client.get.return_value = [
+        {
+            "jobId": "old",
+            "lease": "original",
+            "operationId": None,
+            "camera": WIRE,
+            "start": 100,
+            "end": 200,
+            "frames": 3,
+        },
+        {
+            "jobId": "known",
+            "lease": "second",
+            "operationId": "op_b",
+            "camera": WIRE,
+            "start": 200,
+            "end": 300,
+            "frames": 1,
+        },
+    ]
+
+    async def cleanup(engine):
+        assert engine.leftover == 1
+        if not engine.operation:
+            assert engine._search[:2] == (100, 200) and engine._search[3] == 3
+            await engine._remember("op_a", False)
+        engine.terminal = True
+        engine._unresolved = engine.operation == "op_b"
+
+    monkeypatch.setattr(worker.Atlas, "retry_cleanup", cleanup)
+    await worker.recover(client)
+    client.get.assert_awaited_once_with("/draw/cleanup")
+    assert [call.args for call in client.post.await_args_list] == [
+        (
+            "/jobs/old/progress",
+            {"lease": "original", "stage": "operation", "operationId": "op_a", "terminal": False},
+        ),
+        (
+            "/jobs/old/progress",
+            {"lease": "original", "stage": "cleanup", "unconfirmedAssets": 0, "terminal": True},
+        ),
+        (
+            "/jobs/known/progress",
+            {"lease": "second", "stage": "cleanup", "unconfirmedAssets": 1, "terminal": True},
+        ),
+    ]
+
+
+async def test_two_places_wait_for_one_submission_slot(tmp_path, monkeypatch):
+    monkeypatch.setenv("LIVE_STATE", str(tmp_path))
+    first, second = job(), job()
+    with second.resources:
+        with first.resources:
+            await first.wait_for_slot()
+            waiting = asyncio.create_task(second.wait_for_slot())
+            await asyncio.sleep(0)
+            assert not waiting.done()
+        await asyncio.wait_for(waiting, 2)
+
+
+async def test_missing_durable_ack_never_sends(monkeypatch):
+    task = job({"held", "other", "s"})
+    engine = worker.Atlas("job", datetime.fromisoformat(task.job["deadline"]))
+    monkeypatch.setattr(worker, "adapter", lambda *_: engine)
+    monkeypatch.setattr(engine, "estimate_usd", lambda _: 0.04)
+    draw = AsyncMock()
+    monkeypatch.setattr(engine, "draw", draw)
+    prepare, authorize, failure = task.client.post.side_effect
+    authorize.pop("cleanupPending")
+    task.client.post.side_effect = [prepare, authorize, failure]
+    await task.run()
+    draw.assert_not_awaited()
+    path, body = task.client.post.await_args.args
+    assert path.endswith("/fail") and not body["billed"]
+
+
+async def test_solved_scan_lens_scales_and_invalidates_cached_depth():
+    row = element("s")
+    row["lens"] = {
+        "model": "PINHOLE",
+        "width": 1280,
+        "height": 720,
+        "params": {"fx": 800, "fy": 816, "cx": 608, "cy": 352},
+    }
+    cache = SceneCache()
+    read = AsyncMock(return_value=patch_data())
+    scans, _, _ = await read_scene([row], read, None, cache=cache)
+    camera = scans[0].camera
+    assert camera.size == (160, 90)
+    assert (camera.fx, camera.fy, camera.cx, camera.cy) == pytest.approx((100, 102, 76, 44))
+    p = row["lens"]["params"]
+    row["lens"]["model"] = "OPENCV"
+    p.update(k1=0.08, k2=-0.01, p1=0.007, p2=-0.004)
+    scans, _, _ = await read_scene([row], read, None, cache=cache)
+    assert read.await_count == 2
+    frame = scans[0]
+    # A tangential lens must turn along with the JPEG. Compare against OpenCV's projection.
+    pixels = np.array([[0.35, 0.2, 1.0], [-0.2, 0.3, 1.0]])
+    k = np.array([[100.0, 0, 76], [0, 102, 44], [0, 0, 1]])
+    uv, _ = cv2.projectPoints(
+        pixels, np.zeros(3), np.zeros(3), k, np.array([0.08, -0.01, 0.007, -0.004])
+    )
+    u, v = pixels[:, :2].T
+    assert frame.scan_lens
+    x, y = frame.scan_lens.turned().pixels(v, -u)
+    np.testing.assert_allclose(np.column_stack([160 * (1 - y), 90 * x]), uv[:, 0])
+    xyz = build.surface(frame.camera, frame.depth, frame.scan_lens)
+    ray = xyz[0] / 1.25
+    uv = frame.scan_lens.pixels(ray[0], -ray[1])
+    np.testing.assert_allclose(uv, [0.25, 0.5])
+    # Without rendered depth, visibility samples the native depth grid.
+    depth = np.zeros((90, 160), "f")
+    depth[22, 38] = 2
+    point = build.surface(frame.camera, depth, frame.scan_lens)
+    ids, _ = build.scan_projection(replace(frame, mesh_depth=None, depth=depth), point, None)
+    assert ids.tolist() == [0]

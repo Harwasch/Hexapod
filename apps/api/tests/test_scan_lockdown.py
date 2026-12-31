@@ -879,6 +879,13 @@ def test_owner_pairs_and_places_while_pc_stays_signed_out(
         ).status_code
         == 409
     )
+    # Only the owner hands a camera back to the automatic search.
+    retry = dict(pose, method="T2/retry", registration="lost", quality=0)
+    ignored = locked.put(edit + "?expectedVersion=2", headers=service, json=retry)
+    assert ignored.json()["method"] == "manual" and ignored.json()["version"] == 2
+    assert locked.put(edit + "?expectedVersion=2", headers=world.bob, json=retry).status_code == 404
+    released = locked.put(edit + "?expectedVersion=2", headers=owner, json=retry).json()
+    assert released["method"] == "T2/retry" and released["version"] == 3
     assert locked.delete(manage, headers=owner).status_code == 204
     forbidden(bridge, 401)
     for method, action in (("GET", "status"), ("POST", "lease"), ("POST", "publish")):

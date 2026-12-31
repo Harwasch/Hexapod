@@ -206,6 +206,18 @@ test("dispose releases all owned resources and late callbacks cannot schedule mo
   expect(invalidate).not.toHaveBeenCalled();
 });
 
+test("manual lens scales with the stream but cannot project a different crop", () => {
+  const { layer, attach, source, draw, render } = fixture();
+  attach("a", false);
+  source.calibration!.resolution = [480, 640];
+  draw();
+  expect(render).not.toHaveBeenCalled();
+  source.calibration!.resolution = [1280, 720];
+  draw();
+  expect(render).toHaveBeenCalledOnce();
+  layer.dispose();
+});
+
 test.each(["lost", "drift", "uncalibrated", "stale"] as const)(
   "a %s feed cannot contribute pixels to another camera's pass",
   (reason) => {

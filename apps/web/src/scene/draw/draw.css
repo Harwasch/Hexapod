@@ -202,3 +202,63 @@ main:has(.stage canvas[inert]) .reset {
     color: #e9edf2;
   }
 }
+.draw-toggle button[aria-pressed="true"] {
+  background: #213552;
+  color: #aaceff;
+  box-shadow: inset 0 0 0 1px #4389ff;
+}
+.draw-toggle span {
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .draw-auto img + img {
+    animation: draw-fade 300ms ease-in;
+  }
+}
+@keyframes draw-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Changes to scores, progress or the history strip must never resize the
+   stage and trigger another paid request. */
+.draw-bar[data-auto="true"] {
+  height: 64px;
+  flex-wrap: nowrap;
+  justify-content: start;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.draw-bar[data-auto="true"] > * {
+  flex-shrink: 0;
+}
+.draw-bar[data-auto="true"] .draw-history {
+  flex: 1 0 84px;
+  justify-content: safe end;
+}
+
+@media (max-width: 760px) {
+  .draw-bar > .segments[aria-label="Model"] {
+    flex-basis: 100%;
+    justify-content: center;
+  }
+  .draw-bar[data-auto="true"] {
+    height: 114px;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-content: center;
+  }
+  .draw-bar[data-auto="true"] .draw-history {
+    flex-basis: 100%;
+    justify-content: safe center;
+  }
+  .draw-bar[data-auto="true"] .segments svg {
+    display: none;
+  }
+}

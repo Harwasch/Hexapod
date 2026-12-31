@@ -7,10 +7,11 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import aliased
 
 from app.api.deps import DbSession, RequireWriteToken, SettingsDep, Storage
 from app.api.gate import caller_of
-from app.api.v1.scenes import scene, sensor
+from app.api.v1.scenes import SnapshotReader, scene, sensor, snapshot
 from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import utcnow
 from app.models.draw import DrawView
@@ -18,6 +19,7 @@ from app.models.scene import Calibration, Sensor
 from app.schemas import draw as s
 from app.services import alert_spend, draw, live_wake
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError
+from app.services.photo_poses import draw_snapshot
 from app.services.scene_history import deleted_sensors
 
 
@@ -48,6 +50,11 @@ worker = [Depends(live)]
 one = "/jobs/{draw_id}"
 
 
+@router.get("/snapshot", dependencies=worker)
+def scan_snapshot(scene_id: UUID, db: SnapshotReader) -> dict[str, Any]:
+    return draw_snapshot(db, snapshot(scene_id, db))
+
+
 def find(db: DbSession, scene_id: UUID, draw_id: UUID, *, lock: bool = False) -> DrawView:
     stmt = select(DrawView).where(DrawView.id == draw_id, DrawView.scene_id == scene_id)
     row = db.scalar(stmt.with_for_update() if lock else stmt)
@@ -70,11 +77,30 @@ def find_shown(db: DbSession, scene_id: UUID, draw_id: UUID, *, lock: bool = Fal
 
 
 def leased(
-    db: DbSession, scene_id: UUID, draw_id: UUID, lease: UUID, *, settling: bool = False
+    db: DbSession,
+    scene_id: UUID,
+    draw_id: UUID,
+    lease: UUID,
+    *,
+    settling: bool = False,
+    refused: bool = False,
 ) -> DrawView:
     row = find(db, scene_id, draw_id, lock=True)
-    if settling and row.lease == lease and row.status == "done":
-        return row
+    if settling and row.lease == lease:
+        if row.status == "done":
+            return row
+        # A definitive 429 can cross expiry. Only the original worker may
+        # release a timed-out reservation with no known operation.
+        record = row.request.get("atlas_cleanup")
+        if (
+            refused
+            and record
+            and not record.get("operation_id")
+            and (
+                row.status == "drawing" or (row.status == "failed" and row.error_code == "timeout")
+            )
+        ):
+            return row
     if (
         row.status not in ("collecting", "drawing")
         or row.lease != lease
@@ -112,6 +138,7 @@ def draw_status(scene_id: UUID, settings: SettingsDep, db: DbSession) -> s.DrawS
         daily_limit_usd=settings.draw_daily_cap_cents / 100,
         remaining_usd=balances[models[0]] if models else 0,
         remaining_by_model_usd=balances,
+        picture_usd={m: draw.picture_usd(db, settings, now, m) for m in models},
         resets_at=alert_spend.renews(now),
         sensors=[
             s.DrawSensor.model_validate(row)
@@ -136,6 +163,11 @@ def request_draw(
 def cancel_draw(scene_id: UUID, draw_id: UUID, db: DbSession) -> s.DrawJob:
     draw.expire(db, utcnow(), scene_id)
     row = find(db, scene_id, draw_id, lock=True)
+    # An automatic cancellation can race authorization. Let an authorized
+    # worker settle normally even when the viewer has already moved on.
+    if row.status == "drawing" and row.request.get("automatic"):
+        db.commit()
+        return draw.job(row)
     if row.status in draw.ACTIVE:
         row.cost_micros = row.reserved_micros if row.status == "drawing" else 0
         row.status = "failed"
@@ -157,9 +189,14 @@ def list_draws(scene_id: UUID, db: DbSession) -> list[s.DrawJob]:
 
 @router.get(one, dependencies=owner)
 def get_draw(scene_id: UUID, draw_id: UUID, db: DbSession) -> s.DrawJob:
-    draw.expire(db, utcnow(), scene_id)
-    db.commit()
-    return draw.job(find_shown(db, scene_id, draw_id))
+    row = find_shown(db, scene_id, draw_id)
+    now = utcnow()
+    if draw.overdue(row, now):
+        # Recheck in SQL in case a concurrent claim or finish won the race.
+        draw.expire(db, now, scene_id)
+        db.commit()
+        db.refresh(row)
+    return draw.job(row)
 
 
 @router.put(one + "/score", dependencies=owner)
@@ -209,15 +246,32 @@ def draw_phones(scene_id: UUID, db: DbSession) -> list[UUID]:
 
 
 @router.post("/claim", dependencies=worker)
-def claim_draw(scene_id: UUID, db: DbSession) -> s.DrawClaim | None:
+def claim_draw(
+    scene_id: UUID, db: DbSession, value: s.DrawClaimRequest | None = None
+) -> s.DrawClaim | None:
     now = utcnow()
     draw.expire(db, now, scene_id)
+    # The one queued row is locked by the winning claim. While it is in
+    # flight, another worker can only reclaim that same expired lease.
+    other = aliased(DrawView)
+    busy = (
+        select(other.id)
+        .where(
+            other.scene_id == scene_id,
+            other.status.in_(("collecting", "drawing")),
+            other.request["automatic"].astext == "true",
+        )
+        .exists()
+    )
     row = db.scalar(
         select(DrawView)
         .where(
             DrawView.scene_id == scene_id,
             or_(
-                DrawView.status == "queued",
+                and_(
+                    DrawView.status == "queued",
+                    or_(DrawView.request["automatic"].astext.is_distinct_from("true"), ~busy),
+                ),
                 and_(
                     DrawView.status == "collecting",
                     DrawView.heartbeat < now - timedelta(seconds=30),
@@ -233,6 +287,8 @@ def claim_draw(scene_id: UUID, db: DbSession) -> s.DrawClaim | None:
         return None
     if "diagnostics" in row.request:
         row.request = {k: v for k, v in row.request.items() if k != "diagnostics"}
+    lead = draw.WARM_LEAD_MS if value and value.warm else draw.CAPTURE_LEAD_MS
+    row.request = {**row.request, "lead_ms": lead}
     row.lease = uuid4()
     row.status = row.stage = "collecting"
     row.started_at = row.heartbeat = now
@@ -250,16 +306,42 @@ def draw_heartbeat(scene_id: UUID, draw_id: UUID, value: s.DrawLease, db: DbSess
     db.commit()
 
 
+@router.get("/cleanup", dependencies=worker)
+def open_deletions(scene_id: UUID, db: DbSession) -> list[s.DrawRecovery]:
+    rows = db.scalars(
+        select(DrawView).where(
+            DrawView.scene_id == scene_id,
+            DrawView.request["atlas_cleanup"].is_not(None),
+        )
+    )
+    result = []
+    for row in rows:
+        record = row.request["atlas_cleanup"]
+        assert row.lease is not None
+        result.append(
+            s.DrawRecovery(
+                job_id=row.id,
+                lease=row.lease,
+                camera=s.DrawCamera.model_validate(row.camera),
+                operation_id=record.get("operation_id"),
+                frames=record["frames"],
+                start=record["start"],
+                end=min(row.finished_at or row.deadline, row.deadline).timestamp(),
+            )
+        )
+    return result
+
+
 @router.post(one + "/progress", dependencies=worker)
 def draw_progress(
     scene_id: UUID,
     draw_id: UUID,
-    value: s.DrawProgress | s.DrawCleanup,
+    value: s.DrawProgress | s.DrawCleanup | s.DrawOperation,
     db: DbSession,
     settings: SettingsDep,
     storage: Storage,
 ) -> s.DrawJob:
-    if isinstance(value, s.DrawCleanup):
+    if isinstance(value, (s.DrawCleanup, s.DrawOperation)):
         # Only the original Atlas lease may report deletion after cancellation or settlement.
         row = find(db, scene_id, draw_id, lock=True)
         if (
@@ -268,7 +350,23 @@ def draw_progress(
             or row.status not in ("drawing", "done", "failed")
         ):
             raise ConflictError("Inactive draw lease", code="lease_lost")
-        row.request = {**row.request, "unconfirmed_assets": value.unconfirmed_assets}
+        data = row.request.copy()
+        record = data.get("atlas_cleanup")
+        if isinstance(value, s.DrawOperation):
+            if not record or record.get("operation_id", value.operation_id) != value.operation_id:
+                raise ConflictError("Unexpected operation")
+            data["atlas_cleanup"] = dict(
+                record,
+                operation_id=value.operation_id,
+                running=record["running"] and not value.terminal,
+            )
+        else:
+            data["unconfirmed_assets"] = value.unconfirmed_assets
+            if not value.unconfirmed_assets:
+                data.pop("atlas_cleanup", None)
+            elif record and value.terminal:
+                data["atlas_cleanup"] = dict(record, running=False)
+        row.request = data
         db.commit()
         return draw.job(row)
     row = leased(db, scene_id, draw_id, value.lease)
@@ -295,7 +393,7 @@ def finish_draw(
 
 @router.post(one + "/fail", dependencies=worker)
 def fail_draw(scene_id: UUID, draw_id: UUID, value: s.DrawFail, db: DbSession) -> s.DrawJob:
-    row = leased(db, scene_id, draw_id, value.lease, settling=True)
+    row = leased(db, scene_id, draw_id, value.lease, settling=True, refused=not value.billed)
     if row.status != "done":
         draw.fail(row, value)
     db.commit()

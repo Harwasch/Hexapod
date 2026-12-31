@@ -94,7 +94,7 @@ kill_timeout = "30s"
   ALERTS_DAILY_CAP_CENTS = "500"
   # Draw this view (docs/DRAW_VIEW.md): off or owner (the founder's places only). Harrison
   # chose $5 a day per model. A picture reserves up to 69 cents until its real cost is known.
-  DRAW_MODELS = "worldverse"
+  DRAW_MODELS = "atlas,worldverse"
   DRAW_REQUEST_CAP_CENTS = "69"
   DRAW_DAILY_CAP_CENTS = "500"
   DRAW_VIEW = "owner"
