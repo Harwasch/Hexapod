@@ -19,13 +19,13 @@ struct Routes {
   var costs: [Key: Int] = [:]
   static let spacing = Key.size * 2
 
-  init(map: Volume, box: Point, from start: Point, home: Point) {
+  init(map: Volume, box: Point, from start: Point, home: Point, heightOffset: Double = 0) {
     self.map = map
     self.box = box
     self.start = start
-    anchor = home
+    anchor = home + Point(0, heightOffset, 0)
     guard map.fits(start, box, checkBelow: false) else { return }
-    let offset = ((start - home) / Self.spacing).rounded(.toNearestOrAwayFromZero)
+    let offset = ((start - anchor) / Self.spacing).rounded(.toNearestOrAwayFromZero)
     let first = Key(Int32(offset.x), Int32(offset.y), Int32(offset.z))
     var seen = Set<Key>()
     for k in [first] + Key.neighbours.map({ first + $0 }) {
@@ -86,7 +86,8 @@ struct Routes {
   func best(
     survey: Survey, visited: [Point], returnPath: [Point], seconds: Double = .infinity,
     infill: Bool = false, lens: Lens? = nil, currentBound: Double = 0,
-    deferred: DeferredDoors = DeferredDoors(), now: Double = 0
+    deferred: DeferredDoors = DeferredDoors(), now: Double = 0,
+    search: StationSearch = StationSearch()
   )
     -> Viewpoint?
   {
@@ -125,7 +126,7 @@ struct Routes {
     let shortlist = Set(
       areas.keys.sorted {
         areas[$0] == areas[$1] ? $0 < $1 : areas[$0]! > areas[$1]!
-      }.prefix(8))
+      }.prefix(search.widened ? 32 : 8))
     var checkpoints = [Point]()
     var a = start
     for b in returnPath {
@@ -213,6 +214,7 @@ struct Routes {
       }
       guard
         distance >= 1.05 * scale
+          || (search.widened && total > 0 && distance >= Self.spacing)
           || (measuredParallax && distance >= Self.spacing * (infill ? 1 : 2))
       else {
         continue
