@@ -125,3 +125,24 @@ private func exercise(_ state: SimulationState) {
     try Trace(linked: spec, root: file.deletingLastPathComponent())
   }
 }
+
+@Test func bothExplorerTrackingModesSeeOnlyReceivedVelocity() async throws {
+  for mode in [AircraftReadings.Mode.realistic, .missing] {
+    let drone = SimulatedDrone(readings: mode)
+    _ = await drone.connect()
+    try await drone.takeOff()
+    let state = await drone.advance(by: 1.13)
+    let packet = try #require(await drone.controllerPacket)
+    #expect(state.telemetry.receivedAt == packet.receivedAt)
+    #expect(packet.sampledAt < packet.receivedAt && packet.receivedAt < state.now)
+    let actual = try #require(state.video).velocity
+    #expect(actual.y > 0)
+    var fitted = ModelTracker(world: state.truth.world, model: model(camera: true))
+    var legacy: any SimTracking = StandIn(survey: false)
+    for pose in [fitted.estimate(state), legacy.estimate(state)] {
+      #expect(pose.usableLock && pose.velocity == state.measuredVelocity)
+      #expect(pose.velocity != actual)
+      #expect((pose.velocity == nil) == (mode == .missing))
+    }
+  }
+}
