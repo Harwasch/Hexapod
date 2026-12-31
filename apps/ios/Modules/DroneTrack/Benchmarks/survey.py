@@ -6,7 +6,40 @@ import math
 from pathlib import Path
 
 
+def leg_lengths(ticks, rows):
+    # The F survey climbs and descends. A 5 m crossing does not prove a
+    # constant-height leg. Measure the first loss separately from a broad
+    # fix and include the tilt and acceleration ramps in the denominator.
+    heights = []
+    legs = {}
+    for tick, r in zip(ticks, rows, strict=True):
+        if tick["n"] != r["n"] or tick["leg"] != r["leg"]:
+            raise ValueError("Misaligned leg")
+        x, y, _ = tick["body"]["position"]
+        if abs(y - 0.032 * x - 5) <= 0.25:  # Simulated/Sites.swift
+            heights.append(r)
+        if 8.25 <= tick["time"] < 696.25:
+            legs.setdefault(r["leg"], []).append(r)
+    for leg, part in legs.items():
+        origin = part[0]["distance"]
+        end = part[-1]["distance"] - origin
+        def first(test):
+            item = next((r for r in part if test(r)), None)
+            return round(item["distance"] - origin, 2) if item else None
+        print("leg", leg, "length m", round(end, 2),
+              "first unavailable m", first(lambda r: not r["lock"]),
+              "first radius >=1 m", first(lambda r: r["lock"] and r["bound"] >= 1))
+    good = sum(r["lock"] and r["bound"] < 1 and r["ratio"] <= 1 for r in heights)
+    broad = sum(r["lock"] and r["bound"] >= 1 for r in heights)
+    print("4.75–5.25 m AGL", good, "/", len(heights), "sub-metre, broad", broad)
+    return bool(heights) and not broad and good >= .90 * len(heights)
+
+
 def assess(folder):
+    meta = json.loads((folder / "outcome.json").read_text())
+    if meta.get("readings") != "realistic":
+        raise ValueError(f"{folder} lacks realistic receiver evidence")
+    ticks = [json.loads(x) for x in (folder / "ticks.jsonl").read_text().splitlines()]
     records = [json.loads(x) for x in (folder / "errors.jsonl").read_text().splitlines()]
     if any(row["n"] != i for i, row in enumerate(records)):
         raise ValueError(f"{folder} missing or reordered pictures")
@@ -29,7 +62,8 @@ def assess(folder):
         "moving fix through m", round(farthest, 2), "worst ratio", worst,
         "return fixes", len(returned), "worst m", home,
     )
-    return full and not bad and count >= 0.90 * total and home <= 1
+    precision = leg_lengths(ticks, records)
+    return full and precision and not bad and count >= 0.90 * total and home <= 1
 
 
 if __name__ == "__main__":
@@ -37,5 +71,6 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("count", type=int, choices=(1, 2, 4, 20))
     args = parser.parse_args()
-    passed = [assess(args.root / f"survey-{n}") for n in range(1, args.count + 1)]
+    passed = [assess(args.root / f"survey-{cue}-{n}") for cue in ("camera", "gps")
+              for n in range(1, args.count + 1)]
     raise SystemExit(not all(passed))
