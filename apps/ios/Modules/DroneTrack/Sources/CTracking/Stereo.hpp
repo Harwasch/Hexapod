@@ -141,7 +141,7 @@ inline bool interior(const Image &image, Pixel p, V direction, bool field) {
 struct Window {
   std::deque<Observation> history;
   int nextPhase = 0;
-  double lastDepth = -1e10;
+  double lastDepth = -1e10, lastTracks = -1e10;
   unsigned attempts = 0;
   void append(const Observation &view, size_t capacity = 12) {
     if (!history.empty() && view.time - history.back().time < 0.12)
@@ -224,7 +224,9 @@ struct Window {
     // Pick two independent baselines with overlapping fields of view.
     // Broad views have fewer frames with usable parallax. Spend the
     // dense search budget on each fresh exposure up to 10 Hz.
-    if (now.time - lastDepth < (raw ? 0.10 : 0.30) - 1e-9)
+    const bool publish = now.time - lastDepth >= (raw ? 0.10 : 0.30) - 1e-9;
+    const bool augment = !raw && now.time - lastTracks >= 0.30 - 1e-9;
+    if (!publish && !augment)
       return 0;
     // Alternate working distances. A long baseline is useful for
     // distant ground, but the same motion can double the apparent
@@ -258,7 +260,8 @@ struct Window {
     // Interleave depth sites across updates. Keep the output grid and
     // mark untested sites unknown. Bound cost on dense, close surfaces.
     int phase = nextPhase;
-    nextPhase = (nextPhase + 1) % 2;
+    if (field || augment)
+      nextPhase = (nextPhase + 1) % 2;
 
     const Camera &k = now.image.k;
     int count = 0, tracked = 0;
@@ -269,11 +272,40 @@ struct Window {
     const double duration = now.time - far->time;
     const double translation = speedNoise * std::sqrt(0.1 * duration) / baseline;
     const double anglePixels = yawNoise * std::sqrt(duration) * k.fx;
-    // On a sparse first pass check the complementary sites too.
-    for (int pass = 0; pass < 2 && (field || tracked < 16); pass++)
+    // A silhouette can support optical flow even when no voxel can
+    // be cleared. Retry sparse maps on complementary pixels and fresh
+    // exposures, without feeding extra points into pose refinement.
+    for (int pass = 0; pass < 4; pass++) {
+      // On a turning camera a long baseline can strongly foreshorten
+      // a nearby surface. Keep the same disparity, uniqueness and sky
+      // tests on a shorter pair for unfilled pixels only. This pass
+      // never augments the tracker or changes the broad-view baselines.
+      const bool extra = pass >= 2;
+      if (pass == 2) {
+        if (field || !publish || count >= 16 || mid <= .10)
+          break;
+        far = near;
+        near = nullptr;
+        double best = .05;
+        for (auto &ref : history) {
+          double d = norm(ref.pose.p - now.pose.p);
+          if (d > best && d < mid * .78 && norm((ref.pose.q.inverse() * now.pose.q).v) < .18) {
+            best = d;
+            near = &ref;
+          }
+        }
+        if (!near)
+          break;
+      }
+      const bool addTracks = !extra && augment && tracked < 16;
+      if (!field && !addTracks && (!publish || count >= 16))
+        break;
       for (int y = 0; y < height; y++)
         for (int x = (y + phase + pass) % 2; x < width; x += 2) {
           Pixel p = {(x + 0.5) * k.w / width - 0.5, (y + 0.5) * k.h / height - 0.5};
+          if (extra &&
+              (out[y * width + x] > 0 || !interior(texture, p, now.pose.q * k.ray(p), false)))
+            continue;
           Patch patch(now.image, p);
           if (patch.energy < 3200 || !surrounded(texture, p))
             continue;
@@ -302,19 +334,20 @@ struct Window {
             // cannot clear the ray through its centre. Keep these two
             // uses separate. Never publish such a point in the grid.
             now.points.push_back({now.pose.world(r * z), p});
-          } else if (tracked++ % 2 == 0) {
+          } else if (addTracks && tracked++ % 2 == 0) {
             // Preserve the optical observations for the sliding window
             // independently of whether they can clear a voxel.
             now.points.push_back({now.pose.world(r * z), p});
           }
-          if (!interior(texture, p, now.pose.q * r, field))
+          if (!publish || (!extra && !interior(texture, p, now.pose.q * r, field)))
             continue;
           variance += var;
           out[y * width + x] = float(z);
           count++;
         }
-    if (!field && tracked >= 16)
-      lastDepth = now.time;
+    }
+    if (tracked >= 16)
+      lastTracks = now.time;
     if (count < 16)
       return 0;
     // Keep the working baseline while it still resolves this surface.
