@@ -174,7 +174,9 @@ public struct SimulatedWorld: Sendable {
 
   public mutating func closeDoor() {
     guard let p = doorway, door == nil else { return }
-    let panel = SimBox(p - V(0.73, 1, 0.1), p + V(0.73, 1.24, 0), .oak, 0x835537)
+    let width = home == Site.barn.rawValue ? 1.25 : 0.73
+    let height = home == Site.barn.rawValue ? 2.65 : 2.24
+    let panel = SimBox(p - V(width, 1, 0.1), p + V(width, height - 1, 0), .oak, 0x835537)
     door = panel
     boxes.append(panel)
   }
