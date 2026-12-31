@@ -405,7 +405,7 @@ public struct FlightGuardCore: Sendable {
     }
     var draughtBlocked = false
     func canStopInAir(_ unit: SIMD3<Double>, _ distance: Double, _ sweep: SIMD3<Double>) -> Bool {
-      guard profile.requiresDraughtProof, unit.x != 0 || unit.z != 0 else { return true }
+      guard profile.requiresDraughtProof, launching || unit.x != 0 || unit.z != 0 else { return true }
       guard !push.exceeded else { return false }
       guard Draught.exposed(in: space, at: position, along: unit, distance: distance,
         sweep: sweep) else { return true }
@@ -413,7 +413,8 @@ public struct FlightGuardCore: Sendable {
       // the total speed, so the brake is spent once across all axes.
       // Use capture at age zero as the rate error already spans the age.
       let radius = Draught.reserve(drift: max(momentum, cap), error: 3 * max(0.01, proofPose.velocityError) + maxWash,
-        reaction: PoseEstimate.captureLag + age + Draught.reaction, brake: min(0.9, brake))
+        reaction: PoseEstimate.captureLag + age + Draught.reaction, brake: min(0.9, brake),
+        residual: profile.wind)
       let fixed = sweptBody + SIMD3(0, discrepancy, 0)
         + SIMD3(repeating: 0.08 + proofPose.positionBound(age: 0))
       guard radius.isFinite, (sweep - fixed).min() > radius else {
