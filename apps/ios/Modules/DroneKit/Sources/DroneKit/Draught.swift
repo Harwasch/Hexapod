@@ -101,9 +101,10 @@ extension Draught {
   /// the room survey. Unknown and solid both count as possible jambs.
   /// This is a proximity test, not evidence of still air in an open space.
   static func exposed(in space: any FreeSpace, at p: SIMD3<Double>,
-    along u: SIMD3<Double>, distance: Double, sweep: SIMD3<Double>) -> Bool {
+    along u: SIMD3<Double>, distance: Double, sweep: SIMD3<Double>,
+    held: SIMD3<Double>) -> Bool {
     if let map = space as? any DraughtSpace,
-      map.crossesOpening(from: p, to: p + u * distance, halfExtents: sweep) { return true }
+      map.crossesOpening(from: p, to: p + u * distance, halfExtents: held) { return true }
     return space.freeTravel(from: p, along: u,
       halfExtents: sweep + SIMD3(1, 0, 1), limit: distance) != distance
   }

@@ -29,7 +29,7 @@ public struct FlightGuardCore: Sendable {
   }
 
   public static let requiredProof: Set<String> = [
-    "draught", "airflow", "outline", "transition", "open-air", "gps", "slope", "wires", "sections",
+    "station-hold", "draught", "airflow", "outline", "transition", "open-air", "gps", "slope", "wires", "sections",
     "link", "land", "link-loss", "lens", "sticks", "ring", "files", "track", "room",
   ]
 
@@ -64,6 +64,10 @@ public struct FlightGuardCore: Sendable {
   private var air = HoverAir()
   private var push = PushMonitor()
   private var lastNeutral = false
+  private var hold = HoldWitness()
+  private var settlingUntil = -Double.infinity
+  /// Upper envelope of observed hover speed, including measurement error.
+  public var lastingDrift: Double { hold.bound ?? profile.wind }
   /// Diagnostic only. The guard never spends a lower hover reading on motion.
   public var windAllowance: Double { air.bound ?? profile.wind }
 
@@ -220,6 +224,13 @@ public struct FlightGuardCore: Sendable {
     // Sample across neutral commands, including the tick requesting
     // departure. Neither a change of wish nor a frozen peer can mask
     // an excessive push. Feed each fresh stream independently.
+    let simulatedHold = profile.simulated && profile.model == "Simulated" && profile.wind == 0.45
+      && (profile.halfExtents == DroneProfile.neo2HalfExtents || profile.halfExtents == SIMD3(0.14, 0.06, 0.14))
+      && profile.fullStick?.right == 3 && profile.fullStick?.forward == 3
+      && profile.fullStick?.up == 0.8 && profile.fullStick?.turn == 1
+      && (profile.fullStick?.braking ?? 0) >= 0.9
+    if !wasNeutral && simulatedHold && airborne { settlingUntil = time + 0.70 }
+    let settledInput = wasNeutral && time >= settlingUntil
     if profile.requiresDraughtProof && airborne {
       if !wasNeutral { push.interrupt() }
       if wasNeutral {
@@ -227,6 +238,9 @@ public struct FlightGuardCore: Sendable {
           fc: motion && localized ? controller : nil, motionTime: t.receivedAt)
       }
     }
+    hold.observe(now: time, pose: pose, motion: t.receivedAt, controller: controller,
+      eligible: simulatedHold && flying && tracked && !coarse && !push.exceeded
+        && !t.landingDemanded && fresh(appAt, 0.25), neutral: settledInput)
     var proofPose = pose
     if pose.usableLock {
       if let visual = pose.velocity, let controller {
@@ -382,6 +396,12 @@ public struct FlightGuardCore: Sendable {
     let cap = local.isFinite && local > 0 ? min(cruise, local) : 0
     let limit = launching ? rise : speed > 0 ? stop(cap) : 0.001
 
+    let residual = lastingDrift
+    func extraHold(_ speed: Double) -> Double {
+      guard simulatedHold else { return 0 }
+      let duration = PoseEstimate.captureLag + age + 0.35 + max(momentum, speed) / brake
+      return max(0, StationHold.excursion(residual: residual) - profile.wind * duration)
+    }
     // Bound the closest possible surface over both measured stops and the
     // entire candidate stop. Assume maximum wash to avoid circular reasoning.
     if maxWash > 0, flying, !launching, seeking == nil {
@@ -389,7 +409,7 @@ public struct FlightGuardCore: Sendable {
       let path = stop(peak)
       let radius = proofPose.sweepBound(age: age, speed: peak, braking: brake,
         wind: profile.wind + maxWash)
-      let excursion = radius + drift + discrepancy + path * (1 + transverse)
+      let excursion = radius + extraHold(peak) + drift + discrepancy + path * (1 + transverse)
       rotorWashAllowance = Airflow.wash(at: position, excursion: excursion, in: space)
     }
     let emergencyWind = profile.wind + rotorWashAllowance
@@ -403,12 +423,27 @@ public struct FlightGuardCore: Sendable {
       if launching { return uncertainty(0) }
       return uncertainty(distance == stop(cap) ? cap : speedForStop(distance))
     }
+    // The old sweep already reserves wind throughout the stop. Cover the
+    // larger of that displacement and the hold transient, never add the
+    // same gust twice. Wash stays separate. Only simulation uses the model.
+    let roomHold = simulatedHold && (launching || hold.witnessed)
+    func heldBox(_ sweep: SIMD3<Double>, speed: Double) -> SIMD3<Double> {
+      let extra = extraHold(speed)
+      return sweep + SIMD3(extra, 0, extra)
+    }
     var draughtBlocked = false
     func canStopInAir(_ unit: SIMD3<Double>, _ distance: Double, _ sweep: SIMD3<Double>) -> Bool {
       guard profile.requiresDraughtProof, launching || unit.x != 0 || unit.z != 0 else { return true }
       guard !push.exceeded else { return false }
+      let held = heldBox(sweep, speed: launching ? 0 : speedForStop(distance))
+      if roomHold {
+        let ok = StationHold.room(in: space, at: position, along: unit, distance: distance,
+          sweep: sweep, held: held)
+        if !ok { draughtBlocked = true }
+        return ok
+      }
       guard Draught.exposed(in: space, at: position, along: unit, distance: distance,
-        sweep: sweep) else { return true }
+        sweep: sweep, held: held) else { return true }
       // Independent stop ball inside the already certified sweep. Bound
       // the total speed, so the brake is spent once across all axes.
       // Use capture at age zero as the rate error already spans the age.
@@ -432,16 +467,20 @@ public struct FlightGuardCore: Sendable {
         let extra = max(0, proofRadius(distance) + 0.08 - margin)
         let swept = envelope + SIMD3(spread + extra, extra, spread + extra)
         let end = position + unit * distance
-        guard swept.valid, position.y + swept.y + max(0, unit.y * distance) < ceiling,
-          boundary.allows(position, end, box: swept) else { return false }
+        let held = heldBox(swept, speed: launching ? 0 : speedForStop(distance))
+        guard held.valid, swept.valid, position.y + swept.y + max(0, unit.y * distance) < ceiling,
+          boundary.allows(position, end, box: held) else { return false }
         let d = space.freeTravel(from: position, along: unit, halfExtents: swept, limit: distance)
         guard d == distance, canStopInAir(unit, distance, swept) else { return false }
+        if held != swept && space.freeTravel(from: position, along: unit, halfExtents: held, limit: distance) != distance {
+          return false
+        }
         if coarse {
           guard let proof = visualProof, let mapped = space as? any CoarseFlightSpace,
             let previous = proof.map as? any CoarseFlightSpace,
-            previous.freeTravel(from: position, along: unit, halfExtents: swept, limit: distance) == distance,
-            previous.preservesClearance(from: position, to: end, halfExtents: swept, provedBy: proof.time),
-            mapped.preservesClearance(from: position, to: end, halfExtents: swept, provedBy: proof.time)
+            previous.freeTravel(from: position, along: unit, halfExtents: held, limit: distance) == distance,
+            previous.preservesClearance(from: position, to: end, halfExtents: held, provedBy: proof.time),
+            mapped.preservesClearance(from: position, to: end, halfExtents: held, provedBy: proof.time)
           else { return false }
         }
         return true
@@ -505,8 +544,8 @@ public struct FlightGuardCore: Sendable {
       let recoveryRadius = proofPose.sweepBound(age: age, speed: max(momentum, recoveryCap),
         braking: brake, wind: profile.wind + maxWash)
       let sideways = stop(max(momentum, recoveryCap)) * transverse
-      let recoveryBox = currentBox + SIMD3(repeating: max(0, 0.08 + recoveryRadius - margin))
-        + SIMD3(sideways, 0, sideways)
+      let recoveryBox = heldBox(currentBox + SIMD3(repeating: max(0, 0.08 + recoveryRadius - margin))
+        + SIMD3(sideways, 0, sideways), speed: recoveryCap)
       if !coarse, seeking == nil, agrees, mapCeiling.isFinite, recoveryBox.valid,
         position.y + recoveryBox.y < ceiling,
         let end = boundary.entry(from: position, box: recoveryBox, previous: inside, space: space) {
@@ -542,11 +581,28 @@ public struct FlightGuardCore: Sendable {
         return Decision(reason: seeking, landing: true, helpReason: .noSafeDiversion)
       }
     }
-    // Neutral cannot promise station keeping against a lasting residual.
+    // The controller can lose station keeping even with neutral sticks.
     // Ask for intervention when already drifting and unable to translate.
     let drifting = flying && profile.requiresDraughtProof && measured.contains { hypot($0.x, $0.z) > 0.03 }
-    if flying && push.exceeded {
+    if flying && (push.exceeded || hold.exceeded) {
       return Decision(reason: .strongDraught, helpReason: drifting ? .uncontrolledDrift : nil)
+    }
+    // Check the connected air around the whole path, independently of
+    // the surface term. The map cannot supply a wind value or a permission.
+    // A blocked neutral hover can still collect diagnostic data. It
+    // earns no clearance and cannot affect a later decision.
+    if flying, !blocked || wish.phase == .hover, profile.simulated, profile.wind == 0.45, pose.velocity != nil,
+      wish.phase == .hover || previousAir.bound != nil,
+      !coarse, seeking == nil, !turning, age <= 0.15 {
+      let reach = max(free, stop(momentum))
+      let side = 1 + sweptBody.max() + 0.08 + proofRadius(reach) + drift
+        + discrepancy + reach * (1 + transverse)
+      if Airflow.surveyed(at: position, radius: side, in: space) {
+        air = previousAir
+        air.observe(position: position, poseAt: pose.time, motionAt: t.receivedAt,
+          now: time, hovering: wish.phase == .hover, speed: momentum, error: 3 * proofPose.velocityError,
+          direction: speed > 0 ? direction : .zero, map: space, footprint: footprint)
+      }
     }
     if blocked {
       return Decision(reason: draughtBlocked ? .noDraughtStop : .blocked,
@@ -564,24 +620,8 @@ public struct FlightGuardCore: Sendable {
     guard flying else { return Decision(reason: .takingOff) }
     launch = home
 
-    // Invert reaction*v + v²/(2*a) <= free. A common scale preserves the checked direction
-    // when a single body axis saturates.
-    // Every sweep above, including both measured stops, used the full gust.
-    // Check the connected air around the whole path, independently of
-    // the surface term. The map cannot supply a wind value or a permission.
-    if profile.simulated, profile.wind == 0.45, pose.velocity != nil,
-      wish.phase == .hover || previousAir.bound != nil,
-      !coarse, seeking == nil, !turning, age <= 0.15 {
-      let reach = max(free, stop(momentum))
-      let side = 1 + sweptBody.max() + 0.08 + proofRadius(reach) + drift
-        + discrepancy + reach * (1 + transverse)
-      if Airflow.surveyed(at: position, radius: side, in: space) {
-        air = previousAir
-        air.observe(position: position, poseAt: pose.time, motionAt: t.receivedAt,
-          now: time, hovering: wish.phase == .hover, speed: momentum, error: 3 * proofPose.velocityError,
-          direction: speed > 0 ? direction : .zero, map: space, footprint: footprint)
-      }
-    }
+    // Invert the stopping inequality. A common scale preserves the
+    // checked direction when a single body axis saturates.
     let allowed = proofPose.motionLimit(age: age, clearance: proofRadius(free), travel: free,
       braking: brake, cap: cap, wind: emergencyWind)
     let bodyMotion = body.rotation.boundedVelocity(direction, speed: min(speed, allowed))

@@ -216,3 +216,33 @@ most 85 ms. Validate combined surface response at a bookcase, corners and
 intersecting surfaces. The simulated resultant is capped at 0.25 × max(0,
 0.47 − d) m/s using the nearest centre separation. Overlapping surfaces cannot
 each claim the entire wash budget. The real bound still needs measurement.
+
+### Station keeping (`station-hold`, unpassed)
+
+Retain the hardware 0.45 m/s minimum, the existing `draught` key and every
+earlier test. DJI's wind resistance and positioning accuracy are separate
+specifications. Neither certifies a transient, combined control authority
+or fault indication.
+
+On the instrumented restrained rig above, log the independent position,
+air vector, acceleration, tilt, controller status, sticks and both reported
+velocity streams on one clock. Measure onset to effective cancellation,
+peak excursion from every possible starting time, overshoot, recovery,
+and the continuing displacement through touchdown. Measure neutral stick
+braking separately. Repeat with simultaneous worst braking, sustained
+flow and a fan edge at every phase, including a reversal and the 2 m/s jet.
+Test still air and steady flow in open space and beside a wall, near floor
+and roof, over textured, dark and plain floors. Include changes of texture
+during motion, loss of light, low battery, blocked sensors and lost link.
+
+Require a measured upper bound including instrument error. Challenge the
+simulation's assumed 350 ms nominal and 700 ms worst response, at least
+3 m/s² available lateral compensation under load, and at most 63 cm
+excursion between arbitrary instants for flow within ±0.45 m/s. Separately
+verify the continuing trim excursion never exceeds 0.30 s times the guarded
+hover bound and the corresponding separate wash allowance. Record long
+tails and repeated transitions. A small average speed is insufficient.
+Require independently detected hold loss and safe containment until landing
+even if both reported velocities freeze. Verify the full 8 cm buffer,
+outline, ceiling and entire inward transient on a commanded retreat. Leave
+the key absent on any miss, unobserved failure or missing independent bound.
