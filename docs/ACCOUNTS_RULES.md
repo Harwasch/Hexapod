@@ -225,3 +225,4 @@ requires the simulator and a signed build.
 | Reserve the writer synchronously before waiting for camera readiness.                       | I211   | `test_camera_reserves_before_start`                        |
 | Release the reservation when camera startup is cancelled.                                   | I212   | `test_camera_reserves_before_start`                        |
 | Release the recording guard after saving.                                                   | I213   | `test_camera_reserves_before_start`                        |
+| A direct principal replacement isolates the saved queue even without a profile.             | I214   | `replacementWithoutProfilesStillProtectsSavedOwner`        |
