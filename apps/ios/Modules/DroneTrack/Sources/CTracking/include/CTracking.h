@@ -20,7 +20,7 @@ typedef struct {
 typedef struct {
   DTVec velocity;
   DTVec offset;
-  double altitude, pitch, gimbal, yaw;
+  double altitude, pitch, gimbal, yaw, lag;
   DTPose hint;
   int hasHint, grounded, landing;
 } DTPrior;
@@ -39,6 +39,8 @@ typedef struct {
   double path, sigma, speedScale;
   DTVec bias;
   int depthReason;
+  double geometry, quality, innovation;
+  int precise;
 } DTMapStats;
 typedef struct {
   int valid, matches, distant;

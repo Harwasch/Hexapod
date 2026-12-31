@@ -46,3 +46,25 @@ before crediting this key. Leave the key absent if trust or firmware behavior ca
 For `sticks`, record conservative braking and maximum take-off excursion in addition to full-scale
 speeds. For `land`, distinguish ordinary acceptance, a current confirmation request and a protected
 hover. Verify that obstruction beneath the entire footprint prevents an unattended override.
+
+## Picture and speed timing for the link and track checks
+
+Record per unit, firmware, stream mode and cold start. Use a flashing time
+code in the camera view and an external timestamped pose reference sharing
+that clock. Map both clocks to the phone monotonic clock with sync pulses at
+the start and end. Save clock fit residuals, exposure midpoint, image arrival
+before decoding, tracker delivery, speed packet order, arrival and values.
+Measure exposure-to-arrival separately from the relative speed offset.
+
+Use the supervised marked loop above with distinct starts, stops, climbs
+and changes of direction. Fit the time shift of the body speed against
+reference velocity, accounting for any averaging interval. Fit gain and
+bias separately. Positive offset means speed samples later than the image
+for equal arrival stamps. Report repeatability, drift, jitter, dropouts and
+tails by unit and flight, including poor links. Hover alone cannot identify it.
+
+Compare the online estimate and three-sigma interval against independent
+runs, including the uncalibrated start. Check the exposure-time position
+and velocity bounds on every usable picture. Retain the raw logs and
+worst misses. Leave autonomy locked if reference uncertainty prevents
+verification, a timing assumption fails or a bound is exceeded.
