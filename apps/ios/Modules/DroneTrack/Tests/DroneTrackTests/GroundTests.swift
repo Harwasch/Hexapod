@@ -105,3 +105,19 @@ private struct GroundTest {
     #expect(f.compare() == .unknown)
   }
 }
+
+@Test func registeredViewIsBoundToThisExposure() {
+  let f = GroundTest(shift: 1, seed: 11)
+  let s = LandingSurface(source: .spin, centre: [1.0 / 96, 0, 0], halfWidth: 0.25,
+    error: 0.04, slope: 0, relief: 0, clearThrough: 2, minimumReturns: 3)
+  func result(_ frame: CameraFrame) -> LandingView? {
+    LandingCheck.compare(frame, pose: f.pose, now: 1, reference: f.old, surface: s, drift: 0.01)
+  }
+  #expect(result(f.frame)?.time == 1)
+  var changed = f.frame
+  changed.luma[64 * 128 + 64] = 90
+  #expect(result(changed) == nil)
+  changed = f.frame
+  changed.time = 2
+  #expect(result(changed) == nil)
+}
