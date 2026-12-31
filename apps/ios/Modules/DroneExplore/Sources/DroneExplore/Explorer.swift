@@ -69,8 +69,6 @@ public actor DroneExplorer: DroneExploring {
   public private(set) var padTimeouts = 0
   public private(set) var awaitingGuardLanding = false
   private var inspectingPad = false
-  private var aligningUntil = 0.0
-  private var padWaitReason: String?
   private var regroup = false
   private var slowLeg = false
   private var reacquireUntil = 0.0
@@ -227,8 +225,6 @@ public actor DroneExplorer: DroneExploring {
     returnLooks = ReturnLooks()
     padTimeouts = 0
     awaitingGuardLanding = false
-    aligningUntil = 0
-    padWaitReason = nil
     inspectingPad = false
     slowLeg = false
     regroup = false
@@ -364,8 +360,6 @@ public actor DroneExplorer: DroneExploring {
 
   private func anotherView(from body: Pose, now: Double) -> FlightWish {
     levelUntil = now + 10
-    aligningUntil = 0
-    padWaitReason = nil
     inspectingPad = false
     returning = false
     regroup = false
@@ -844,18 +838,6 @@ public actor DroneExplorer: DroneExploring {
         routeHome = [home]
         returning = false
         sinceProgress = now
-      }
-    }
-    if returning, pose.camera != nil, pose.forApproach(at: now), crossed.isEmpty,
-      !inspectingPad || (Point(home.x, p.y, home.z) - p).length >= 0.10,
-      let move = map.alignPad(from: p, home: home, box: box)
-    {
-      if aligningUntil == 0 { aligningUntil = now + 12 }
-      if now < aligningUntil {
-        inspectingPad = false
-        padPass.finish()
-        padWaitReason = "aligning with pad"
-        return move
       }
     }
     if returning,
