@@ -27,6 +27,7 @@ struct Volume: FreeSpace {
   var padHeight: Double { measuredPad ?? space.floor }
   var measuredPad: Double?
   var terrain = [Key: Double]()
+  var terrainError = [Key: Double]()
 
   func state(_ key: Key) -> State {
     let n = evidence[key]
@@ -159,7 +160,10 @@ struct Volume: FreeSpace {
         if let (a, b) = leaving, x >= a.x, x <= b.x, z >= a.z, z <= b.z { continue }
         var start = bottom
         if let level = terrain[Key(x, 0, z)] {
-          start = max(start, Key(Point(0, level + 0.04, 0)).y + 1)
+          // Use the same two floor voxels as at the lowest point of the
+          // outline. Only this extra check below a cruise path uses them.
+          // Both the body sweep and the landing shaft still test occupancy.
+          start = max(start, Key(Point(0, level, 0)).y + 2)
         }
         if start >= lo.y { continue }
         for y in start..<lo.y where state(Key(x, y, z)) == .solid { return true }
@@ -394,7 +398,16 @@ struct Survey: Sendable {
       let radius = (distance * distance).sum().squareRoot()
       let base = volume.padHeight
       if abs(s.height - base) <= 0.05 + min(0.2, radius * 0.05), s.high - s.low < 0.16 {
-        volume.terrain[k] = min(volume.terrain[k] ?? .infinity, s.height)
+        // Keep the most precise ground reference. A running minimum
+        // drifts downwards as more noisy frames arrive. Never accept
+        // a step up from a previously established lower surface.
+        let error = max(s.error, (s.high - s.low) / 2)
+        if error < (volume.terrainError[k] ?? .infinity),
+          s.height <= (volume.terrain[k] ?? .infinity) + 0.04
+        {
+          volume.terrain[k] = s.height
+          volume.terrainError[k] = error
+        }
       }
       if !spin { volume.recent.insert(k) }
     }

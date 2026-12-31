@@ -155,3 +155,22 @@ import Testing
   }
   #expect(seen == 3)
 }
+
+@Test func slopedGroundIsLocalAndStillBlocksFurniture() {
+  let w = SimulatedWorld(site: .property)
+  var map = Volume(space: w.space, launch: w.launch.position)
+  let p = Point(0, 1.26, 0)
+  let box = Point(repeating: 0.32)
+  for x: Int32 in -3...3 {
+    for z: Int32 in -3...3 {
+      let col = Key(x, 0, z)
+      map.terrain[col] = w.groundHeight(x: col.centre.x)
+      // The upper uncertainty band covers the next voxel on the uphill side.
+      map.mark(Key(x, x >= 0 ? 1 : 0, z), solid: true)
+      for y: Int32 in 2...12 { map.mark(Key(x, y, z), solid: false) }
+    }
+  }
+  #expect(map.fits(p, box))
+  map.mark(Key(Point(0, 0.46, 0)), solid: true)
+  #expect(!map.fits(p, box))
+}
