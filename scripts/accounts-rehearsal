@@ -1,0 +1,821 @@
+#!/usr/bin/env python3
+"""Drill the first account release on one private, disposable database copy."""
+
+import asyncio
+import contextlib
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import secrets
+import socket
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+from pathlib import Path
+from urllib.parse import parse_qsl, unquote, urlsplit
+from uuid import UUID
+
+import psycopg
+from psycopg import sql
+from sqlalchemy.engine import URL, make_url
+
+JOIN = "f5bbc30db0aa7dda7a8fe11d03bc31769b147f02"
+BACK = "352d14516d0245c5179452a35ec36b338e32e7c5"
+START = "0091_photo_poses"
+HEAD = "0082_tenant_scope"
+LINE = [
+    START,
+    "0077_organizations",
+    "0078_signin",
+    "0079_data_rights",
+    "0080_billing",
+    "0081_staff",
+    HEAD,
+]
+LOOP = "127.0.0.1"
+GUARD = "scripts/test_loopback/sitecustomize.py"
+FILES = (
+    "apps/api/app",
+    "apps/api/alembic",
+    "apps/api/alembic.ini",
+    "tools/pipeline",
+    "tools/captures",
+)
+QUIET = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+
+
+def require(condition):
+    if not condition:
+        raise ValueError()
+
+
+def private_read(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "r") as f:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600)
+        require(info.st_uid == os.getuid() and info.st_size <= 2**20)
+        return f.read()
+
+
+def hostname(name):
+    if name == "::1":
+        return
+    require(
+        len(name) <= 253
+        and all(
+            re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+            for label in name.split(".")
+        )
+    )
+    require(not re.search("pooler|pgbouncer|(?:^|[.-])pool(?:[.-]|$)", name))
+
+
+def address():
+    uri = os.getenv("COPY_DATABASE_URL")
+    path = os.getenv("COPY_DATABASE_FILE")
+    require(bool(uri) != bool(path))
+    if path:
+        uri = private_read(path).removesuffix("\n")
+    require(uri and uri.isascii() and all(32 < ord(c) < 127 for c in uri))
+    require(not re.search(r"%(?![A-Fa-f0-9]{2})", uri))
+    u = urlsplit(uri)
+    require(u.scheme in {"postgres", "postgresql", "postgresql+psycopg"})
+    copy, live = os.environ["COPY_HOST"], os.environ["LIVE_HOST"]
+    hostname(copy)
+    hostname(live)
+    require(copy != live and u.hostname == copy and not u.fragment)
+    port = 5432 if u.port is None else u.port
+    authority = f"[{copy}]" if ":" in copy else copy
+    require(u.netloc.rsplit("@", 1)[-1] in {authority, f"{authority}:{port}"})
+    require(port and port not in (6432, 6543) and u.netloc.count("@") == 1)
+    require(u.username and re.fullmatch(r"/[a-zA-Z0-9_.-]+", u.path))
+    query = parse_qsl(u.query, strict_parsing=True, keep_blank_values=True)
+    options = dict(query)
+    require(
+        len(query) == len(options) and options.keys() <= {"sslmode", "channel_binding"}
+    )
+    local = copy in {"localhost", LOOP, "::1"}
+    require(not local or live not in {"localhost", LOOP, "::1"})
+    tls = {"require", "verify-ca", "verify-full"}
+    require(
+        options.get("sslmode") in (tls | {None, "disable", "prefer"} if local else tls)
+    )
+    require(options.get("channel_binding", "prefer") in {"prefer", "require"})
+    user = unquote(u.username, errors="strict")
+    password = unquote(u.password or "", errors="strict")
+    require(all(c.isprintable() for c in user + password))
+    return URL.create(
+        "postgresql+psycopg", user, password, copy, port, u.path[1:], options
+    )
+
+
+def sources(join, back, folder):
+    for source, pin, label in ((join, JOIN, "joined"), (back, BACK, "previous")):
+
+        def git(*args, source=source):
+            return subprocess.check_output(
+                ["git", "-C", str(source), *args], stderr=subprocess.DEVNULL
+            )
+
+        require(not git("rev-parse", "--show-prefix").strip())
+        ref = git("rev-parse", "HEAD").decode().strip()
+        files = list(FILES)
+        if pin == BACK:
+            require(ref == pin)
+        else:
+            files.append(GUARD)
+            git("merge-base", "--is-ancestor", pin, ref)
+            git("diff", "--quiet", pin, ref, "--", *files)
+        # Run the pinned files only. Exclude checkout configuration and local edits.
+        dest = folder / label
+        dest.mkdir()
+        with tempfile.TemporaryFile(dir=folder) as buf:
+            subprocess.run(
+                ["git", "-C", str(source), "archive", pin, *files],
+                stdout=buf,
+                stderr=subprocess.DEVNULL,
+                check=True,
+            )
+            buf.seek(0)
+            with tarfile.open(fileobj=buf) as archive:
+                archive.extractall(dest, filter="data")
+
+
+def connect(url):
+    end = time.monotonic() + 60
+    while True:
+        try:
+            # Pin libpq to the chosen address. Retain the hostname for TLS and routing.
+            for item in socket.getaddrinfo(url.host, url.port, type=socket.SOCK_STREAM):
+                ip = item[4][0]
+                if url.host == "localhost":
+                    require(ipaddress.ip_address(ip).is_loopback)
+                target = url.update_query_dict(
+                    {
+                        "hostaddr": ip,
+                        "connect_timeout": "5",
+                        "options": "-c search_path=public -c timezone=UTC",
+                    }
+                )
+                rendered = target.render_as_string(hide_password=False)
+                require(make_url(rendered) == target)
+                try:
+                    db = open_db(target)
+                    return db, target
+                except psycopg.OperationalError:
+                    if time.monotonic() + 5 >= end:
+                        raise
+        except (OSError, psycopg.OperationalError):
+            pass
+        require(time.monotonic() + 7 < end)
+        time.sleep(2)
+
+
+def check_server(db, target, checks, facts):
+    # The server can sit behind a routing gateway. Check the actual libpq
+    # destination, not the server's internal network interface.
+    facts["server_version"] = db.info.server_version
+    checks["connected_host"] = (
+        db.info.host == target.host
+        and db.info.port == target.port
+        and db.info.hostaddr == target.query["hostaddr"]
+    )
+    checks["tls"] = target.host in {"localhost", LOOP, "::1"} or bool(
+        db.pgconn.ssl_in_use
+    )
+    checks["version"] = db.info.server_version // 10000 == 18
+    require(checks["connected_host"] and checks["tls"] and checks["version"])
+
+
+def open_db(url):
+    return psycopg.connect(
+        **url.translate_connect_args(username="user", database="dbname"),
+        **url.query,
+        autocommit=True,
+    )
+
+
+def scalar(db, query, params=None):
+    return db.execute(query, params).fetchone()[0]
+
+
+def revision(db):
+    return scalar(
+        db,
+        "SELECT CASE WHEN count(*)=1 THEN min(version_num) END FROM public.alembic_version",
+    )
+
+
+# Read the original row keys only. Added columns must never change the baseline.
+TABLES = """
+SELECT n.nspname,c.relname,pg_total_relation_size(c.oid),
+       array_agg(a.attname ORDER BY a.attnum),
+       array_agg(a.attname ORDER BY a.attnum) FILTER (WHERE a.attnum=ANY(i.indkey))
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+LEFT JOIN pg_index i ON i.indrelid=c.oid AND i.indisprimary
+WHERE c.relkind IN ('r','p') AND NOT c.relispartition
+  AND n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+GROUP BY c.oid,n.nspname,c.relname ORDER BY 1,2
+"""
+
+
+def fingerprint(db, table, expected=None):
+    schema, name, keys, owners = (
+        table["schema"],
+        table["name"],
+        table["keys"],
+        table["owners"],
+    )
+
+    # Ordered SHA-256 of fixed-width row hashes. Group into buckets first so
+    # memory use stays bounded even for the largest histories.
+    def fields(names):
+        return sql.SQL(",").join(sql.Identifier("t", n) for n in names)
+
+    relation = sql.Identifier(schema, name)
+    if name == "alembic_version" and schema == "public":
+        return (
+            scalar(db, sql.SQL("SELECT count(*) FROM {}").format(relation)),
+            True,
+            True,
+        )
+    query = sql.SQL("""
+      WITH hashes AS (
+        SELECT sha256(convert_to(jsonb_build_array({keys})::text,'UTF8')) AS k,
+               sha256(convert_to(jsonb_build_array({owned})::text,'UTF8')) AS o
+        FROM {relation} t
+      ), buckets AS (
+        SELECT get_byte(k,0) AS b, count(*) AS n,
+          sha256(string_agg(k,''::bytea ORDER BY k)) AS keys,
+          sha256(string_agg(o,''::bytea ORDER BY o)) AS owners
+        FROM hashes GROUP BY 1
+      ), totals AS (
+        SELECT coalesce(sum(n),0)::bigint AS n,
+          coalesce(encode(sha256(string_agg(keys,''::bytea ORDER BY b)),'hex'),'') AS keys,
+          coalesce(encode(sha256(string_agg(owners,''::bytea ORDER BY b)),'hex'),'') AS owners
+        FROM buckets
+      ) SELECT n,{result} FROM totals
+    """).format(
+        keys=fields(keys),
+        owned=fields(keys + owners),
+        relation=relation,
+        result=sql.SQL("keys=%s,owners=%s" if expected else "keys,owners"),
+    )
+    return db.execute(query, expected).fetchone()
+
+
+def before(db, report):
+    facts = report["facts"]
+    facts["open_transaction_ms"] = scalar(
+        db,
+        """SELECT coalesce(max(
+        extract(epoch FROM clock_timestamp()-xact_start)*1000),0)::bigint
+        FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()""",
+    )
+    facts["duplicate_emails"] = scalar(
+        db,
+        """SELECT count(*) FROM
+        (SELECT lower(trim(email)) FROM accounts WHERE email IS NOT NULL GROUP BY 1 HAVING count(*)>1) d""",
+    )
+    facts["duplicate_signins"] = scalar(
+        db, """SELECT count(principal_id)-count(DISTINCT principal_id) FROM accounts"""
+    )
+    facts["signins"] = scalar(db, "SELECT count(principal_id) FROM accounts")
+    facts["empty_signins"] = scalar(
+        db, "SELECT count(*) FROM accounts WHERE trim(principal_id)=''"
+    )
+    facts["deleted_signins"] = scalar(
+        db,
+        "SELECT count(*) FROM accounts WHERE deleted_at IS NOT NULL AND principal_id IS NOT NULL",
+    )
+    facts["orphans"] = 0
+    tables = []
+    for schema, name, size, columns, primary in db.execute(TABLES).fetchall():
+        keys = primary or columns
+        owners = sorted(
+            (set(columns) - set(keys))
+            & {
+                "owner_id",
+                "account_id",
+                "principal_id",
+                "workspace_id",
+                "scene_id",
+                "site_id",
+                "capture_id",
+            }
+        )
+        t = {
+            "schema": schema,
+            "name": name,
+            "keys": keys,
+            "owners": owners,
+            "bytes": size,
+        }
+        t["rows"], t["key_hash"], t["owner_hash"] = fingerprint(db, t)
+        if "owner_id" in columns and schema == "public":
+            query = sql.SQL("""SELECT count(DISTINCT t.owner_id), count(t.owner_id),
+                count(*) FILTER(WHERE a.id IS NULL) FROM {} t
+                LEFT JOIN public.accounts a ON a.id=t.owner_id""").format(
+                sql.Identifier(schema, name)
+            )
+            t["owner_count"], t["owned"], t["orphans"] = db.execute(query).fetchone()
+            facts["orphans"] += t["orphans"]
+        tables.append(t)
+    return tables
+
+
+def verify(db, tables, report):
+    checks = report["checks"]
+    checks.update(counts=True, rows=True, owners=True)
+    for t in tables:
+        count, keys, owners = fingerprint(db, t, (t["key_hash"], t["owner_hash"]))
+        checks["counts"] &= count == t["rows"]
+        checks["rows"] &= keys
+        checks["owners"] &= owners
+    checks["identities"] = scalar(
+        db,
+        """
+      SELECT NOT EXISTS (
+        SELECT FROM accounts a
+        LEFT JOIN people p ON p.principal_id=a.principal_id
+        LEFT JOIN memberships m ON m.person_id=p.id AND m.account_id=a.id
+        WHERE a.principal_id IS NOT NULL AND
+          (p.legacy_account_id IS DISTINCT FROM a.id OR p.last_account_id IS DISTINCT FROM a.id
+           OR m.role IS DISTINCT FROM 'owner' OR p.email IS DISTINCT FROM a.email
+           OR p.deleted_at IS DISTINCT FROM a.deleted_at
+           OR p.age_confirmed_at IS DISTINCT FROM a.age_confirmed_at
+           OR p.age_minimum IS DISTINCT FROM a.age_minimum))
+      AND (SELECT count(*) FROM people)=(SELECT count(principal_id) FROM accounts)
+      AND (SELECT count(*) FROM memberships)=(SELECT count(*) FROM people)
+    """,
+    )
+    checks["indexes"] = scalar(
+        db,
+        "SELECT NOT EXISTS(SELECT FROM pg_index WHERE NOT indisvalid OR NOT indisready)",
+    )
+    checks["constraints"] = scalar(
+        db, "SELECT NOT EXISTS(SELECT FROM pg_constraint WHERE NOT convalidated)"
+    )
+    require(all(value for key, value in checks.items() if key != "probe"))
+
+
+def child_env(folder, url):
+    dead = "http://127.0.0.1:1"
+    return {
+        "HOME": str(folder),
+        "TMPDIR": str(folder),
+        "PGPASSFILE": str(folder / "unused"),
+        "PYTHONPATH": str(folder / "joined/scripts/test_loopback"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "DATABASE_URL": url.render_as_string(hide_password=False),
+        "ALEMBIC_DATABASE_URL": url.render_as_string(hide_password=False),
+        "APP_ENV": "development",
+        "API_WARM_START": "false",
+        "RETENTION_PURGE_EVERY_S": "0",
+        "WORLD_LIFECYCLE_ENABLED": "false",
+        "AWS_EC2_METADATA_DISABLED": "true",
+        "OBJECT_STORAGE_ENDPOINT_URL": dead,
+        "CESIUM_ION_API_BASE": dead,
+        "PUBLIC_API_BASE": dead,
+        "PUBLIC_WEB_BASE": dead,
+        "LIVE_SERVICES_APP": "",
+        "LIVE_ROOM_APP": "",
+        "LIVE_GPU_DAILY_SECONDS": "0",
+        "ASK_ANALYSIS_APP": "",
+        "ASK_REASONER": "mock",
+        "ASK_MODE": "replay",
+        "WORKER_MODAL_APP": "",
+        "BUILD_MODAL_APP": "",
+        "PLACE_CHECK": "false",
+        "LOG_LEVEL": "CRITICAL",
+    }
+
+
+def upgrade(source, env):
+    subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=source,
+        env=env,
+        timeout=900,
+        check=True,
+        **QUIET,
+    )
+
+
+def probe_upgrade(source, url, env, facts):
+    stop = threading.Event()
+    ready = threading.Event()
+    facts.update(reads=0, writes=0, read_ms=0, write_ms=0, probe_errors=0)
+
+    def probe():
+        try:
+            with open_db(url) as db:
+                check_server(db, url, {}, {})
+                db.execute("SET statement_timeout='10s'")
+                while not stop.is_set():
+                    start = time.monotonic()
+                    db.execute("SELECT id,owner_id FROM scenes LIMIT 1").fetchone()
+                    facts["read_ms"] = max(facts["read_ms"], elapsed(start))
+                    facts["reads"] += 1
+                    start = time.monotonic()
+                    with db.transaction(force_rollback=True):
+                        db.execute("""INSERT INTO scenes(id,name,phone_owned,keep_improving,version,created_at)
+                          VALUES(gen_random_uuid(),'Practice room',false,false,0,now())""")
+                    facts["write_ms"] = max(facts["write_ms"], elapsed(start))
+                    facts["writes"] += 1
+                    ready.set()
+                    stop.wait(0.1)
+        except (OSError, psycopg.Error, ValueError, TypeError):
+            facts["probe_errors"] += 1
+            ready.set()
+
+    thread = threading.Thread(target=probe)
+    thread.start()
+    try:
+        require(ready.wait(30) and facts["writes"])
+        upgrade(source, env)
+    finally:
+        stop.set()
+        thread.join()
+    require(facts["reads"] > 1 and facts["writes"] > 1 and not facts["probe_errors"])
+
+
+def api_child():
+    """Run real HTTP in the child. Every handler commit stays in a disposable transaction."""
+    import sitecustomize
+
+    require(hasattr(sitecustomize, "loopback"))
+    import httpx
+    import uvicorn
+    from app.config import Settings
+    from app.worlds.config import WorldsSettings
+    from sqlalchemy.orm import Session
+
+    Settings.model_config["env_file"] = WorldsSettings.model_config["env_file"] = None
+    from app.api.deps import _db
+    from app.db import get_engine
+    from app.main import app
+    from app.services import retention_schedule
+
+    settings = app.state.settings
+    require(
+        not settings.is_production
+        and not settings.backup_target
+        and not settings.retention_purge_every_s
+        and not settings.api_warm_start
+        and not settings.object_storage_configured
+        and not settings.livekit_url
+        and not settings.anthropic_api_key
+        and not settings.fly_api_token
+        and not settings.customer_auth_base_url
+        and not settings.api_write_token
+        and not getattr(settings, "rights", False)
+        and getattr(settings, "billing", "off") == "off"
+    )
+    # Fail even if a startup routine catches a denied attempt.
+    denied = []
+    start = threading.Thread.start
+
+    def checked_start(thread):
+        if type(thread).__module__ != "anyio._backends._asyncio":
+            denied.append(True)
+            raise RuntimeError()
+        return start(thread)
+
+    threading.Thread.start = checked_start
+
+    def guard(event, args):
+        if event in {"subprocess.Popen", "os.system", "os.fork", "os.posix_spawn"}:
+            denied.append(True)
+            raise RuntimeError()
+
+    sys.addaudithook(guard)
+    pending = {k for k in ("start", "start_privacy") if hasattr(retention_schedule, k)}
+
+    def monitor(name, fn):
+        def checked(*args, **kwargs):
+            require(fn(*args, **kwargs) is None)
+            pending.remove(name)
+
+        return checked
+
+    for name in pending:
+        setattr(
+            retention_schedule, name, monitor(name, getattr(retention_schedule, name))
+        )
+
+    # No other local client may reach the app, even while the socket is open.
+    nonce = secrets.token_hex(32)
+
+    async def isolated(scope, receive, send):
+        if (
+            scope["type"] == "http"
+            and (b"x-practice", nonce.encode()) not in scope["headers"]
+        ):
+            await send({"type": "http.response.start", "status": 404, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+            return
+        await app(scope, receive, send)
+
+    async def visit(sock):
+        config = uvicorn.Config(
+            isolated, log_config=None, access_log=False, lifespan="on", ws="none"
+        )
+        server = uvicorn.Server(config)
+        task = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            while not server.started:
+                require(not task.done())
+                await asyncio.sleep(0.02)
+            require(not pending and not app.state.worlds_settings.lifecycle_enabled)
+            base = f"http://{LOOP}:{sock.getsockname()[1]}/api/v1"
+            async with httpx.AsyncClient(
+                base_url=base,
+                trust_env=False,
+                timeout=25,
+                headers={"X-Practice": nonce},
+            ) as client:
+                require((await client.get("/health/live")).is_success)
+                response = await client.post("/scenes", json={"name": "Practice place"})
+                require(response.status_code == 201)
+                place = "/scenes/" + str(UUID(response.json()["id"]))
+                require((await client.get(place)).json()["name"] == "Practice place")
+                require((await client.get(place + "/events")).json() == [])
+                require((await client.delete(place)).status_code == 204)
+                require((await client.get(place)).status_code == 404)
+        finally:
+            server.should_exit = True
+            await task
+        require(not denied)
+
+    with get_engine().connect() as conn, socket.socket() as sock:
+        sock.bind((LOOP, 0))
+        outer = conn.begin()
+
+        def session():
+            with Session(
+                conn, join_transaction_mode="create_savepoint", expire_on_commit=False
+            ) as db:
+                yield db
+
+        app.dependency_overrides[_db] = session
+        try:
+            asyncio.run(visit(sock))
+            require(outer.is_active)
+        finally:
+            outer.rollback()
+
+
+def smoke(source, env):
+    code = "import runpy,sys;runpy.run_path(sys.argv[1])['api_child']()"
+    subprocess.run(
+        [sys.executable, "-c", code, str(Path(__file__).resolve())],
+        cwd=source,
+        env=env,
+        timeout=100,
+        check=True,
+        **QUIET,
+    )
+
+
+def elapsed(start):
+    return round((time.monotonic() - start) * 1000, 2)
+
+
+@contextlib.contextmanager
+def step(report, name):
+    start = time.monotonic()
+    item = report["steps"][name] = {"ok": False}
+    try:
+        yield
+        item["ok"] = True
+    finally:
+        item["ms"] = elapsed(start)
+        print(name, "yes" if item["ok"] else "no", item["ms"], "ms", flush=True)
+
+
+def checksum(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def save(path, data, fresh=False):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(json.dumps(dict(data, checksum=checksum(data))).encode())
+            f.flush()
+            os.fsync(f.fileno())
+            if fresh:
+                os.link(tmp, path)
+            else:
+                os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def snapshot(db):
+    db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+    db.execute("SET LOCAL row_security=off")
+
+
+def drill(args, folder, report):
+    checks, steps, facts = report["checks"], report["steps"], report["facts"]
+    with step(report, "address"):
+        checks["address"] = False
+        require(len(args) == 3 or (len(args) == 4 and args[3] == "--resume"))
+        join, back, state = map(Path, args[:3])
+        resume = len(args) == 4
+        url = address()
+        checks["address"] = True
+    with step(report, "sources"):
+        checks["sources"] = False
+        sources(join, back, folder)
+        checks["sources"] = True
+    new, old = (folder / d / "apps/api" for d in ("joined", "previous"))
+    with contextlib.ExitStack() as stack:
+        with step(report, "connect"):
+            db, target = connect(url)
+            stack.enter_context(db)
+            check_server(db, target, checks, facts)
+            require(scalar(db, "SELECT pg_try_advisory_lock(77107879808182)"))
+            env = child_env(folder, target)
+            identity = hashlib.sha256(
+                json.dumps(
+                    [
+                        JOIN,
+                        BACK,
+                        url.host,
+                        url.port,
+                        url.database,
+                        scalar(
+                            db,
+                            "SELECT oid FROM pg_database WHERE datname=current_database()",
+                        ),
+                    ]
+                ).encode()
+            ).hexdigest()
+        with step(report, "revision"):
+            checks["revision"] = False
+            current = revision(db)
+            if resume:
+                data = json.loads(private_read(state))
+                require(data.pop("checksum") == checksum(data))
+                require(data["copy"] == identity and current in LINE)
+                require(not data.get("upgraded") or current == HEAD)
+            else:
+                require(current == START and not state.exists())
+            checks["revision"] = True
+        with step(report, "before"):
+            if not resume:
+                with db.transaction():
+                    snapshot(db)
+                    tables = before(db, report)
+                data = {"copy": identity, "tables": tables, "facts": facts.copy()}
+                save(state, data, True)
+            else:
+                tables = data["tables"]
+                facts.update(data["facts"])
+            report["tables"] = {
+                t["schema"] + "." + t["name"]: {
+                    k: t[k]
+                    for k in ("rows", "bytes", "owned", "owner_count", "orphans")
+                    if k in t
+                }
+                for t in tables
+            }
+            checks["shape"] = not (
+                facts["orphans"] or facts["duplicate_signins"] or facts["empty_signins"]
+            )
+            require(checks["shape"])
+        with step(report, "upgrade"):
+            if data.get("upgraded"):
+                facts["upgrade_ms"] = data["upgrade_ms"]
+            else:
+                start = time.monotonic()
+                probe_upgrade(new, target, env, facts)
+                require(revision(db) == HEAD)
+                facts["upgrade_ms"] = elapsed(start)
+                data.update(
+                    upgraded=True,
+                    upgrade_ms=facts["upgrade_ms"],
+                    facts=facts.copy(),
+                    complete_probe=current == START,
+                )
+                save(state, data)
+            checks["probe"] = (
+                data["complete_probe"]
+                and max(facts["read_ms"], facts["write_ms"]) < 1000
+            )
+        with step(report, "after"), db.transaction():
+            snapshot(db)
+            verify(db, tables, report)
+        for label, source in (("way_back", old), ("forward", new)):
+            with step(report, label + "_install"):
+                upgrade(source, env)
+                require(revision(db) == HEAD)
+            with step(report, label + "_api"):
+                smoke(source, env)
+        facts["scheduled_jobs"] = 0
+        with step(report, "cleanup"), db.transaction():
+            snapshot(db)
+            code = (new / "app/services/full_delete.py").read_text()
+            cleanup = code.split('_RETURN_CLEANUP = text("""', 1)[1].split('""")', 1)[0]
+            require(
+                cleanup.startswith(
+                    "\nDELETE FROM people p USING accounts a, deletion_receipts r\n"
+                )
+            )
+            query = (
+                "SELECT count(DISTINCT p.id) FROM people p, accounts a, deletion_receipts r "
+                + cleanup[cleanup.index("WHERE ") :]
+            )
+            facts["cleanup"] = scalar(db, query)
+            checks["scratch_removed"] = scalar(
+                db, "SELECT count(*) FROM scenes"
+            ) == next(
+                t["rows"]
+                for t in tables
+                if (t["schema"], t["name"]) == ("public", "scenes")
+            )
+            require(checks["scratch_removed"])
+    require(all(s["ok"] for s in steps.values()) and all(checks.values()))
+
+
+def main(args):
+    report = {"passed": False, "steps": {}, "checks": {}, "facts": {}}
+    try:
+        os.umask(0o077)
+        with tempfile.TemporaryDirectory() as folder:
+            keep = {
+                k: v
+                for k, v in os.environ.items()
+                if k
+                in (
+                    "COPY_DATABASE_URL",
+                    "COPY_DATABASE_FILE",
+                    "COPY_HOST",
+                    "LIVE_HOST",
+                    "TMPDIR",
+                )
+            }
+            os.environ.clear()
+            os.environ.update(
+                keep,
+                HOME=folder,
+                PATH=os.defpath,
+                PGPASSFILE=str(Path(folder) / "unused"),
+                GIT_CONFIG_NOSYSTEM="1",
+                GIT_CONFIG_GLOBAL=os.devnull,
+                GIT_NO_REPLACE_OBJECTS="1",
+            )
+            drill(args, Path(folder), report)
+        report["passed"] = True
+    except BaseException:  # noqa: BLE001 - driver and child errors may contain connection details
+        report["passed"] = False
+    # Keep output closed even if a damaged checkpoint contains text.
+    try:
+        require(
+            all(
+                re.fullmatch("[a-z_]+", k) and type(v) in (int, float)
+                for k, v in report["facts"].items()
+            )
+        )
+        require(all(type(v) is bool for v in report["checks"].values()))
+        for name, fields in report.get("tables", {}).items():
+            require(
+                re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z_][a-zA-Z0-9_]*", name)
+            )
+            require(all(type(number) is int for number in fields.values()))
+    except (OSError, psycopg.Error, ValueError, TypeError):
+        report = {
+            "passed": False,
+            "steps": report["steps"],
+            "checks": {"output": False},
+            "facts": {},
+        }
+    print(
+        "checks",
+        *(k + "=" + ("yes" if v else "no") for k, v in report["checks"].items()),
+    )
+    print("measurements", *(k + "=" + str(v) for k, v in report["facts"].items()))
+    print("pass" if report["passed"] else "fail")
+    print(json.dumps(report, separators=(",", ":")))
+    return 0 if report["passed"] else 1
+
+
+if __name__ == "__main__":
+    with open(os.devnull, "w") as sink:
+        os.dup2(sink.fileno(), 2)
+    sys.exit(main(sys.argv[1:]))

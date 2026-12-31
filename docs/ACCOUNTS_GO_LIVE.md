@@ -8,6 +8,21 @@
 4. **What people see.** Sign-in, places and prices stay the same. No new menu, email challenge, consent prompt, staff console or legal pages. Nobody moves accounts. The database links accounts to their owners. Deleted visits can disappear from history, evidence and camera lists. The scene page downloads more code. The admin page loads less at first. Local comparisons covered seven pages and seven signed-in routes. They cannot establish the result on the live site or every phone.
 
 <details>
+<summary>Step 2 · Operator rehearsal</summary>
+
+Use a private PostgreSQL 18 restore at `0091_photo_poses`. Stop other clients and jobs. Use the joined checkout with its API environment and a separate return checkout at `352d14516`. The script checks the committed API and installer against `f5bbc30db` and the return commit. It ignores working edits.
+
+Set `COPY_HOST` and `LIVE_HOST` to the exact direct hostnames. Supply the copy’s PostgreSQL URL in `COPY_DATABASE_URL` or put it alone in a private file with mode 600 and set `COPY_DATABASE_FILE` to its path. Require TLS on remote connections. Set `WAY_BACK` to the return checkout and `STATE` to a new file path in a private directory outside the repository. From the joined checkout run
+
+```sh
+apps/api/.venv/bin/python -IB scripts/accounts-rehearsal . "$WAY_BACK" "$STATE"
+```
+
+The upgrade stays on the copy. The test places roll back. Cleanup only counts rows. Keep the final JSON line. Proceed only on a pass with no probe errors and both maximum pauses under one second. To continue after an interruption, repeat with `--resume` and the same state file. If the upgrade timing is incomplete, repeat on a fresh restore.
+
+</details>
+
+<details>
 <summary>Step 3 · Cleanup after a return</summary>
 
 Run as the database owner with writes paused. Keep the deletion receipts.
