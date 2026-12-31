@@ -234,9 +234,8 @@ def _publish(
                 removed.append(key)
     audit.record(db, head.owner_id, "scan.mesh.published", scan.id)
     db.flush()
-    if not focus and round_of is None:
-        if job and job.recipe == "photo-mesh":
-            photo_poses.publish(db, scan, job_id, first, directory)
+    if not focus and round_of is None and job and job.recipe == "photo-mesh":
+        photo_poses.publish(db, scan, job_id, first, directory)
     return {
         "scene": str(head.id),
         "version": head.version,
