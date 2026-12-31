@@ -876,12 +876,14 @@ extension PhoneAccount {
     if !automatic || list.ask { guestOffer = list }
   }
 
-  func decideGuests(add: Bool) async throws {
-    guard let homes, let current = keeper.session, let list = guestOffer, !recording() else { throw AccountError.unavailable }
+  func decideGuests(add: Bool, offer list: RecordingHomes.GuestList) async throws {
+    guard let homes, let current = keeper.session, guestOffer?.presentation == list.presentation,
+      !recording() else { throw AccountError.unavailable }
     let queue = CaptureUploadQueue.shared
     if add, keeper === AccountKeeper.shared { await queue.prepareMove() }
     defer { if add, keeper === AccountKeeper.shared { queue.finishMove() } }
-    guard keeper.session == current, !recording() else { throw CancellationError() }
+    guard keeper.session == current, guestOffer?.presentation == list.presentation,
+      !recording() else { throw CancellationError() }
     try homes.decide(list, add: add, session: current)
     guestOffer = nil
     hasGuestRecordings = !add || list.available.count < list.ids.count

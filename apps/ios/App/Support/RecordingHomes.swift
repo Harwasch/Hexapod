@@ -176,6 +176,7 @@ struct RecordingHomes: Sendable {
 
 extension RecordingHomes {
   struct GuestList: Sendable {
+    let presentation = UUID()
     let recordings: [LocalCapture]
     let ask: Bool
     let available: [String]

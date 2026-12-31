@@ -409,11 +409,12 @@ import SwiftUI
   }
 
   private func decide(_ add: Bool) {
+    guard let offer = account.guestOffer else { return }
     busy = true
     failed = false
     Task {
       defer { busy = false }
-      do { try await account.decideGuests(add: add) }
+      do { try await account.decideGuests(add: add, offer: offer) }
       catch { failed = true; account.showGuestRecordings(automatic: false) }
     }
   }

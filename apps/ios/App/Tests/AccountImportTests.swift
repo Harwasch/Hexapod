@@ -52,11 +52,12 @@ extension AccountTransitionTests {
     let offer = try #require(admitted.guestOffer)
     #expect(offer.available == [id.uuidString])
     #expect(try ids(keeper.session).isEmpty)
-    try await admitted.decideGuests(add: false)
+    try await admitted.decideGuests(add: false, offer: offer)
     #expect(try ids(keeper.session).isEmpty)
     #expect(try !homes.guestList().ask)
     admitted.showGuestRecordings(automatic: false)
-    try await admitted.decideGuests(add: true)
+    let later = try #require(admitted.guestOffer)
+    try await admitted.decideGuests(add: true, offer: later)
     let remaining = try homes.guestList()
     #expect(remaining.ids == [done.uuidString] && !remaining.ask)
     #expect(remaining.recordings.first?.upload == stored)
@@ -105,7 +106,8 @@ extension AccountTransitionTests {
     let a = app(login("first", issuer: next, hosted: true) + admitted(files.person) + [(204, "")])
     try await verify(a)
     #expect(a.guestOffer?.available == [id.uuidString])
-    try await a.decideGuests(add: false)
+    let shown = try #require(a.guestOffer)
+    try await a.decideGuests(add: false, offer: shown)
     await a.signOut()
     let b = app(login("second", issuer: next, hosted: true) + admitted(UUID()))
     try await verify(b)
@@ -125,7 +127,7 @@ extension AccountTransitionTests {
     try state.acknowledge(part: 2, etag: "last")
     state.storedInCloud = true
     try state.save(to: row.uploadDirectory.appendingPathComponent("upload.json"))
-    await #expect(throws: AccountError.unavailable) { try await a.decideGuests(add: true) }
+    await #expect(throws: AccountError.unavailable) { try await a.decideGuests(add: true, offer: shown) }
     #expect(try ids(keeper.session).isEmpty)
     #expect(try homes.guestList().recordings.first?.upload == state)
   }
@@ -166,5 +168,69 @@ extension AccountTransitionTests {
       #expect(!CloudRefineIntent.pending(for: added))
       if steps < cut { break }
     }
+  }
+}
+
+extension AccountTransitionTests {
+  @Test func noDeviceCredentialOffersTheWaitingScan() async throws {
+    defer { clean() }
+    let id = UUID()
+    let sample = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/bundles/yard-small/bundle")
+    let root = try homes.root(for: nil)
+    try files.fm.createDirectory(at: root, withIntermediateDirectories: true)
+    try files.fm.copyItem(at: sample, to: root.appendingPathComponent(id.uuidString))
+    let row = try #require(try CaptureInventory.list(at: root, forPlaces: true).first)
+    let queue = CaptureUploadQueue(fixtureAPI: nil)
+    queue.credential = { "" }
+    let server = PhoneServer()
+    queue.uploadTransport = server
+    await queue.enqueue(row)
+    #expect(queue.issues[row.id] == "Sign in")
+    #expect(await server.requests.isEmpty)
+    let a = app(login("first", issuer: next, hosted: true) + admitted(files.person))
+    try await verify(a)
+    let offer = try #require(a.guestOffer)
+    #expect(offer.ids == [id.uuidString] && offer.ask)
+    try await a.decideGuests(add: true, offer: offer)
+    let added = try ids(keeper.session)
+    #expect(added.count == 1 && added.first != id.uuidString)
+    #expect(try ids(nil).isEmpty)
+  }
+
+  @Test func addBelongsToThePresentedOffer() async throws {
+    defer { clean() }
+    let id = UUID()
+    _ = try partiallyUploaded(id)
+    let a = app(login("first", issuer: next, hosted: true) + admitted(files.person) + [(204, "")])
+    try await verify(a)
+    let old = try #require(a.guestOffer)
+    await a.signOut()
+    let b = app(login("second", issuer: next, hosted: true) + admitted(UUID()))
+    try await verify(b)
+    #expect(b.guestOffer != nil)
+    await #expect(throws: AccountError.unavailable) { try await b.decideGuests(add: true, offer: old) }
+    #expect(try ids(keeper.session).isEmpty)
+    #expect(try ids(nil) == [id.uuidString])
+  }
+
+  @Test func finishedOrUnreadableReceiptsStayVisible() async throws {
+    defer { clean() }
+    let stored = UUID(), damaged = UUID()
+    _ = try partiallyUploaded(stored)
+    _ = try partiallyUploaded(damaged)
+    let root = try homes.root(for: nil)
+    let folder = root.appendingPathComponent(stored.uuidString)
+    let copy = StoredScan(captureID: UUID(), bytes: 32)
+    try JSONEncoder().encode(copy).write(to: folder.appendingPathComponent(StoredScan.file))
+    let invalid = LocalCapture(directory: root.appendingPathComponent(damaged.uuidString), upload: nil)
+    try Data([0]).write(to: invalid.uploadDirectory.appendingPathComponent("upload.json"))
+    let a = app(login("first", issuer: next, hosted: true) + admitted(files.person))
+    try await verify(a)
+    #expect(a.guestOffer == nil && a.hasGuestRecordings)
+    a.showGuestRecordings(automatic: false)
+    let offer = try #require(a.guestOffer)
+    #expect(offer.available.isEmpty && offer.ids.count == 2)
+    #expect(try ids(keeper.session).isEmpty)
   }
 }
