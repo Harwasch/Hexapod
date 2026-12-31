@@ -195,10 +195,6 @@ for (const phone of [false, true]) {
 }
 
 test.describe("two owners", () => {
-  test.use({
-    deviceScaleFactor: 1,
-    video: out ? { mode: "on", size: { width: 1280, height: 800 } } : "off",
-  });
   for (const [site, choice] of [
     ["studio", "Scan it too"],
     ["factory", "Not now"],
