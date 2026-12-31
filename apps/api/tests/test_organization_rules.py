@@ -782,3 +782,57 @@ def test_unverified_link_is_not_an_email_share(api: TestClient, db: Session) -> 
     p = place(db, a["X-Organization"])
     assert api.post(V + f"/places/{p.id}/links", headers=a, json={}).is_success
     assert api.get(V + f"/scenes/{p.id}", headers=login(api, "b", False)).status_code == 404
+
+
+def test_personal_build_plan_follows_person(api: TestClient, db: Session) -> None:
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    settings.organization_plans = {"paused": {"dailyBuilds": 0}}
+    a = login(api, "a")
+    db.get_one(Account, UUID(profile(api, a)["organization"]["id"])).plan = "paused"
+    db.commit()
+    t = team(api, a)
+    p = place(db, t["X-Organization"])
+    assert api.post(V + f"/scenes/{p.id}/build", json={}, headers=t).status_code == 429
+
+
+@pytest.mark.parametrize("via_key", [False, True])
+def test_browser_build_budget(api: TestClient, db: Session, via_key: bool) -> None:
+    from unittest.mock import Mock
+
+    from app.models import Capture
+    from app.models.scene import Sensor
+    from app.services import browser_scan
+
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    settings.browser_camera = "on"
+    settings.customer_daily_builds = 1
+    h = login(api, "a")
+    t = team(api, h)
+    p = place(db, t["X-Organization"])
+    sen = Sensor(scene_id=p.id, name="Camera", kind="browser", simulated=False)
+    db.add(sen)
+    db.commit()
+    headers = t
+    if via_key:
+        key = api.post(
+            V + f"/places/{p.id}/keys",
+            headers=t,
+            json={"label": "camera", "scopes": ["sensor:publish"]},
+        )
+        assert key.is_success
+        headers = bearer(key.json()["key"])
+    r = api.post(
+        V + f"/places/{p.id}/browser-camera/{sen.id}/recordings",
+        headers=headers,
+        json={"startedAt": utcnow().isoformat(), "durationS": 1},
+    )
+    assert r.is_success, r.status_code
+    cap = db.get_one(Capture, UUID(r.json()["captureId"]))
+    scan = SceneScan(scene_id=p.id, sensor_id=sen.id, capture_id=cap.id, stopped_at=utcnow())
+    db.add(scan)
+    db.commit()
+    other = team(api, h)
+    q = place(db, other["X-Organization"])
+    assert api.post(V + f"/scenes/{q.id}/build", json={}, headers=other).status_code != 429
+    browser_scan.start_build(db, settings, p, scan, Mock())
+    assert scan.build_job_id is None

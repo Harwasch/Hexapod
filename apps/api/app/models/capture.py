@@ -52,6 +52,10 @@ class Capture(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         index=True,
         server_default=text(f"'{FOUNDER_ACCOUNT_ID}'::uuid"),
     )
+    # Attribute an asynchronous browser build without exposing the requester in upload metadata.
+    build_person_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("people.id", ondelete="SET NULL"), deferred=True, server_default=text("NULL")
+    )
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[CaptureStatus] = mapped_column(
         Enum(CaptureStatus, name="capture_status", values_callable=lambda e: [m.value for m in e]),

@@ -244,6 +244,10 @@ def add_browser_recording(
         ),
     )
     capture.owner_id = place.owner_id
+    if settings.organizations:
+        capture.build_person_id = (
+            caller.place_key.issued_by if caller.place_key else caller.person_id
+        )
     db.commit()
     token = handoff.issue(handoff.key_for(settings), capture.id, now=int(time.time()))
     return BrowserRecordingUpload(capture_id=capture.id, token=token)

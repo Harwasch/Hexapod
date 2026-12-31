@@ -226,9 +226,16 @@ def start_build(
     """Queue a stored recording's one build. Commits. A customer past their daily builds
     keeps the scan without it."""
     capture = db.get_one(Capture, scan.capture_id)
-    if place.owner_id != FOUNDER_ACCOUNT_ID:
+    person = capture.build_person_id if settings.organizations else None
+    exempt = place.owner_id == FOUNDER_ACCOUNT_ID
+    if exempt and person:
+        from app.models.account import Membership
+
+        membership = db.get(Membership, (place.owner_id, person))
+        exempt = membership is not None and membership.role == "owner"
+    if not exempt:
         try:
-            usage.spend(db, settings, place.owner_id, "build")
+            usage.spend(db, settings, place.owner_id, "build", person_id=person)
         except RateLimited:
             logger.info("Browser recording %s kept unbuilt: daily builds used", capture.id)
             db.commit()

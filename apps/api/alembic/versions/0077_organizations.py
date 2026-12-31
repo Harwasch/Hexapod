@@ -92,6 +92,9 @@ def upgrade() -> None:
         ALTER TABLE place_keys ADD issued_by uuid REFERENCES people ON DELETE SET NULL
     """)
     op.execute("""
+        ALTER TABLE captures ADD build_person_id uuid REFERENCES people ON DELETE SET NULL
+    """)
+    op.execute("""
         ALTER TABLE usage_events ADD person_id uuid REFERENCES people ON DELETE SET NULL
     """)
     op.create_index("usage_person", "usage_events", ["person_id", "kind", "at"])
@@ -142,6 +145,7 @@ def downgrade() -> None:
     op.drop_table("invite_deliveries")
     op.drop_index("usage_person", table_name="usage_events")
     op.drop_column("usage_events", "person_id")
+    op.drop_column("captures", "build_person_id")
     op.drop_column("place_keys", "issued_by")
     for table in (
         "share_sessions",

@@ -103,6 +103,7 @@ class PlaceGrant:
     owner_id: uuid.UUID
     scene_id: uuid.UUID
     scopes: tuple[str, ...]
+    issued_by: uuid.UUID | None = None
 
 
 def digest(key: str) -> str:
@@ -200,8 +201,9 @@ def authenticate(db: Session, key: str, *, organizations: bool = False) -> Place
         row = db.scalar(select(PlaceKey).where(PlaceKey.key_hash == digest(key)))
     if row is None or row.revoked_at is not None or row.expires_at <= now:
         raise UnauthorizedError("That key is not valid.")
+    grant = PlaceGrant(row.id, row.owner_id, row.scene_id, tuple(row.scopes), row.issued_by)
     if not heartbeat:
-        return PlaceGrant(row.id, row.owner_id, row.scene_id, tuple(row.scopes))
+        return grant
     # A stock client sends no beats. Claude's heartbeat is also its billing clock.
     activity = db.scalar(
         update(AgentRun)
@@ -219,7 +221,7 @@ def authenticate(db: Session, key: str, *, organizations: bool = False) -> Place
         db.execute(update(PlaceKey).where(PlaceKey.id == row.id).values(last_used_at=now))
     if touch or activity:
         db.commit()
-    return PlaceGrant(row.id, row.owner_id, row.scene_id, tuple(row.scopes))
+    return grant
 
 
 def allow(grant: PlaceGrant, method: str, path: str, params: dict[str, object]) -> None:

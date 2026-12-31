@@ -44,6 +44,17 @@ def _retry_after(db: Session, owner_id: uuid.UUID, kind: Kind) -> float:
     return max(60.0, ((oldest + DAY) - utcnow()).total_seconds()) if oldest else 60.0
 
 
+def personal_plan(db: Session, person_id: uuid.UUID) -> str:
+    return (
+        db.scalar(
+            select(Account.plan)
+            .join(Person, Person.principal_id == Account.principal_id)
+            .where(Person.id == person_id)
+        )
+        or "default"
+    )
+
+
 def spend(
     db: Session,
     settings: Settings,
@@ -69,7 +80,7 @@ def spend(
                     UsageEvent.at > utcnow() - DAY,
                 )
             )
-            if (total or 0) >= limit_of(settings, kind):
+            if (total or 0) >= limit_of(settings, kind, personal_plan(db, person_id)):
                 raise RateLimited(86400)
     used = db.scalar(
         select(func.count()).where(
@@ -106,18 +117,14 @@ def admit_new_account(db: Session, settings: Settings) -> None:
 
 def admit_owner(db: Session, settings: Settings, person: uuid.UUID) -> None:
     db.get_one(Person, person, with_for_update=True)
-    plan = db.scalar(
-        select(Account.plan)
-        .join(Person, Person.principal_id == Account.principal_id)
-        .where(Person.id == person)
-    )
+    plan = personal_plan(db, person)
     count = db.scalar(
         select(func.count())
         .select_from(Membership)
         .join(Account)
         .where(Membership.person_id == person, Membership.role == "owner", Account.kind == "team")
     )
-    if (count or 0) >= limits(settings, plan or "default").owned_teams:
+    if (count or 0) >= limits(settings, plan).owned_teams:
         raise RateLimited(86400)
 
 
