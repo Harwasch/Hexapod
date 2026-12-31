@@ -22,8 +22,10 @@ extension SimulatedWorld {
     for i in d.metres.indices {
       let u = ((Double(i % 96) + 0.5) / 96 - d.lens.cx) / d.lens.fx
       let v = ((Double(i / 96) + 0.5) / 54 - d.lens.cy) / d.lens.fy
-      let inRange = Double(d.metres[i]) * sqrt(1 + u * u + v * v) <= 5
+      let scale = sqrt(1 + u * u + v * v)
+      let inRange = Double(d.metres[i]) * scale <= 5
       d.metres[i] *= inRange && rng.sample() > -0.90 ? Float(1 + 0.012 * rng.sample()) : 0
+      if Double(d.metres[i]) * scale > 5 { d.metres[i] = 0 }
     }
     d.camera = phonePose(camera, time: time)
     d.relativeError = 0.012
@@ -85,6 +87,7 @@ extension SimulatedWorld {
               continue
             }
             let z = d * (1 + 0.012 * rng.sample())
+            guard z * (ray * ray).sum().squareRoot() <= min(5, range) else { continue }
             values[j] = Float(z)
             indices[j] = UInt32(scan.vertices.count)
             scan.vertices.append(SIMD3<Float>(cam.origin + ray * z))

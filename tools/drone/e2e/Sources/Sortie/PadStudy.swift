@@ -92,6 +92,7 @@ struct PadStudy {
           d.metres[j] = 0
         } else {
           d.metres[j] *= 1 + Float(Int(bits >> 24) - 128) / 8000
+          if Double(d.metres[j]) * hypot(1, hypot(u / phone.fx, v / phone.fy)) > 5 { d.metres[j] = 0 }
         }
       }
       let drift = 0.003 + t * 0.0007

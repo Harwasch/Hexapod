@@ -110,7 +110,8 @@ private func exercise(_ state: SimulationState) {
 @Test func linkedImportDoesNotFillPacketLossWithDirectLock() throws {
   let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: file) }
-  let pose = #"{"position":[0,0.06,0],"rotation":[0,0,0,1]}"#
+  let y = SimulatedWorld.profile.halfExtents.y
+  let pose = #"{"position":[0,\#(y),0],"rotation":[0,0,0,1]}"#
   let direct = #"{"lock":true,"state":"locked","confidence":0.8}"#
   let line = """
     {"n":0,"time":1,"evaluated":1.1,"body":\(pose),"camera":\(pose),"glare":false,"decoded":true,"link":{"packets":12,"lost":1},"direct":\(direct)}
