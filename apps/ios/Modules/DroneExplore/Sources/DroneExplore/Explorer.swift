@@ -710,7 +710,7 @@ public actor DroneExplorer: DroneExploring {
           if let next = routes.best(
             survey: survey, visited: visited, returnPath: routeHome,
             seconds: remaining - returnSeconds, infill: slow,
-            lens: trackerAware ? profile.lens : nil)
+            lens: trackerAware ? profile.lens : nil, currentBound: pose.positionBound(age: age))
           {
             path = routes.path(to: next.position)
             if !path.isEmpty {
