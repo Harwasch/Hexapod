@@ -12,6 +12,12 @@ enum PreviewHTTP {
         UUID(uuidString: String(parts[2])) != nil
       else { return nil }
       return 150_000
+    case ("POST", _):
+      let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+      guard parts.count == 4, parts[0].isEmpty, parts[1] == "mission", parts[3] == "answer",
+        UUID(uuidString: String(parts[2])) != nil
+      else { return nil }
+      return 150_000
     default: return nil
     }
   }

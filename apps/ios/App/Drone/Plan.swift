@@ -137,15 +137,25 @@ struct FlightPlan: Sendable, Equatable {
   }
 
   /// What is left after a flight, for the next battery. Every outline needs a new yes.
-  init(after flown: Mission, next: [String], site: FlightSite, leg: Int, launch: World?) {
-    self.init(site)
-    let left = next.compactMap { id in flown.scan.first { $0.id == id }?.proposal }
-    if !left.isEmpty {
-      // The next battery numbers what it finds from one again.
-      scan = left.map {
-        $0.source == .found && !$0.id.hasPrefix("leg") ? $0.with(id: "leg\(leg):\($0.id)") : $0
-      }
+  init(
+    after flown: Mission, next: [String], added: [AreaProposal], site: FlightSite, leg: Int,
+    launch: World?
+  ) {
+    // The next battery numbers what it finds from one again.
+    func kept(_ area: AreaProposal) -> AreaProposal {
+      area.source == .found && !area.id.hasPrefix("leg")
+        ? area.with(id: "leg\(leg):\(area.id)") : area
     }
+    // Ground a person added beyond the first outline is shown, and asked for, again.
+    var site = site
+    for area in flown.mayFly.map(\.proposal) + added
+    where !site.mayFly.contains(where: { $0.id == kept(area).id || $0.covers(area) }) {
+      site.mayFly.append(kept(area))
+    }
+    self.init(site)
+    let targets = flown.scan.map(\.proposal) + added
+    let left = next.compactMap { id in targets.first { $0.id == id } }
+    if !left.isEmpty { scan = left.map(kept) }
     avoid = flown.avoid.map(\.proposal)
     detail = flown.detail
     height = flown.heightLimit

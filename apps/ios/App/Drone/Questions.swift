@@ -13,14 +13,18 @@ struct FlightOffer: Sendable {
 /// Cuts the growing map into areas away from the flight's own actor, however long that takes.
 actor AreaWatch {
   private var cutter = AreaDiscovery()
+  private let halfExtents: World
+  init(halfExtents: World) { self.halfExtents = halfExtents }
 
-  func areas(_ map: any MissionMap & Sendable, scan: [AreaProposal]) -> [FoundArea] {
+  func areas(_ map: any MissionMap & Sendable, mission: Mission) -> [FoundArea] {
+    let scan = mission.scan.map(\.proposal)
     let step = map.step
     let cells = map.cells
     // The planned targets have no name in the map, so their coverage is read from its cells.
     let planned = scan.map { target -> FoundArea in
       var seen = 0.0
       var cost = 0.0
+      var travel = Double.infinity
       var count = 0.0
       for cell in cells {
         let centre = PlanPoint((Double(cell.x) + 0.5) * step, (Double(cell.z) + 0.5) * step)
@@ -30,13 +34,14 @@ actor AreaWatch {
         count += 1
         seen += cell.coverage
         cost += cell.batteryPercent
+        travel = min(travel, cell.travelPercent)
       }
       return FoundArea(
         area: target, kind: .room, coverage: count > 0 ? min(1, max(0, seen / count)) : 0,
-        batteryPercent: min(100, max(0, cost)))
+        batteryPercent: min(100, max(0, count > 0 ? cost + travel : 0)))
     }
     let known = Set(scan.map(\.id))
-    return planned + cutter.discover(map).filter { !known.contains($0.id) }
+    return planned + cutter.discover(map, mission: mission, halfExtents: halfExtents).filter { !known.contains($0.id) }
   }
 }
 
@@ -46,8 +51,8 @@ struct FlightTalk: Sendable {
   private var events = MissionEvents()
   private var waiting = [String]()
 
-  init(_ mission: Mission, halfExtents: World) {
-    guide = MissionGuide(mission: mission, halfExtents: halfExtents)
+  init(_ mission: Mission, halfExtents: World, property: [AreaProposal] = []) {
+    guide = MissionGuide(mission: mission, halfExtents: halfExtents, property: property)
   }
 
   static func phase(_ stage: DroneStage) -> MissionGuide.Phase {
@@ -100,8 +105,9 @@ struct FlightTalk: Sendable {
     guide.receive(data, for: id, now: now)
   }
 
-  mutating func press(_ answer: MissionAnswer, now: Double) -> Bool {
-    guide.personPressed(answer, now: now)
+  /// `confirmed` is the mission the guard returned for a yes in flight.
+  mutating func press(_ answer: MissionAnswer, confirmed: Mission? = nil, now: Double) -> Bool {
+    guide.personPressed(answer, confirmed: confirmed, now: now)
   }
 
   var finished: [String] {
@@ -143,7 +149,7 @@ struct FlightBoard: Encodable, Sendable, Equatable {
 
 /// The owner's tap on the web, with the outline their page showed. It counts as a press only after
 /// the phone has checked it against its own open question.
-struct WebAnswer: Decodable, Sendable, Equatable {
+struct WebAnswer: Codable, Sendable, Equatable {
   let leg: Int
   let questionId: String
   let choice: MissionAnswer.Choice
