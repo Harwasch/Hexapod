@@ -9,7 +9,7 @@ import av
 import numpy as np
 
 
-def main(out):
+def main(out, *, colour=False):
     encoder = av.CodecContext.create("libx265", "w")
     encoder.width, encoder.height = 480, 270
     encoder.pix_fmt = "yuv420p"
@@ -42,8 +42,10 @@ def main(out):
             else:
                 frames.write(plane)
                 sys.stdout.buffer.write(b"\1" + plane)
+                if colour:
+                    sys.stdout.buffer.write(image.to_ndarray(format="rgb24").tobytes())
             sys.stdout.buffer.flush()
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]), colour="--ground-rgb" in sys.argv[2:])

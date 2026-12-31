@@ -107,7 +107,7 @@ enum GroundStudy {
 
   static func run(_ split: String, python: String, script: String) throws {
     guard ["pilot", "tune", "unseen", "diagnose"].contains(split) else { throw DroneFailure.unsupported }
-    let codec = try Codec("-", python, script)
+    let codec = try Codec("-", python, script, colour: true)
     print("split,floor,height,pitch,reference,seed,object,hazard,error,matched,clear,rms,worst,peak,bias,broad,cpu,us,failure")
     for (f, floor) in floors.enumerated() {
       for (j, height) in [2.0, 1.0, 0.5, 0.3, 1.2].enumerated() {

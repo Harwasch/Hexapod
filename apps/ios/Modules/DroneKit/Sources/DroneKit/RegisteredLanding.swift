@@ -69,7 +69,10 @@ extension LandingView {
             block += e * e
           }
         }
-        guard high - low >= 12, block <= 14400 else { return nil }
+        guard block <= 14400 else { return nil }
+        if high - low < 12 {
+          guard picture.rgb?.count == w * h * 3, block <= 8100 else { return nil }
+        }
       }
     }
     self.surface = s

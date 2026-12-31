@@ -172,10 +172,12 @@ public struct LandingCheck: Sendable {
     var pixels = [UInt8](repeating: 0, count: frame.luma.count)
     let c = DTVec(x: s.centre.x, y: s.centre.y, z: s.centre.z)
     let origin = pad?.origin ?? .zero
+    let colour = frame.rgb?.count == frame.luma.count * 3 && old.rgb?.count == old.luma.count * 3
     let stats = dt_ground(live, camera.padPose, frame.luma, prior, d.camera.padPose, old.luma,
       grid, d.metres, bound, d.relativeError, c, s.halfWidth, s.relief + s.error + window, window,
       DTVec(x: origin.x, y: origin.y, z: origin.z), pad == nil ? 0 : Int32(SpinPad.side),
-      SpinPad.step, pad?.intervals ?? [], &pixels)
+      SpinPad.step, pad?.intervals ?? [], &pixels, frame.rgb ?? [], old.rgb ?? [],
+      colour ? 1 : 0)
     var result = Inspection(statistics: stats)
     guard stats.matched != 0 else { return result }
     var registered = [UInt8?](repeating: nil, count: pixels.count)

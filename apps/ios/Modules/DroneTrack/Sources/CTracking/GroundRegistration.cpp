@@ -17,7 +17,8 @@ double sample(const uint8_t *image, int w, Pixel p) {
 DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, DTPose old,
                    const uint8_t *base, DTLens grid, const float *ranges, double bound,
                    double relative, DTVec centre, double width, double vertical, double window,
-                   DTVec origin, int side, double step, const double *intervals, uint8_t *registered) {
+                   DTVec origin, int side, double step, const double *intervals, uint8_t *registered,
+                   const uint8_t *rgb, const uint8_t *priorRGB, int colour) {
   Camera k(lens), ref(prior), depth(grid);
   Pose now(pose), before(old);
   V c = flip(centre);
@@ -185,6 +186,9 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
   for (int edge = 0; edge < 4; ++edge)
     if (counts[edge] < 12) light[edge] = average;
   result = {l, t, r, b, 0, std::hypot(u, v)};
+  // Preserve the largest chroma difference per pixel for otherwise
+  // featureless regions. RGB comes from the decoder, never its input.
+  std::vector<uint8_t> chroma(colour ? w * h : 0);
   double energy = 0;
   bool exposed = true;
   for (int y = 0; y < h; ++y) {
@@ -223,6 +227,16 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
       double adjustment = average + .5 * (light[0] - light[1]) * std::clamp(point.x / width, -1., 1.)
         + .5 * (light[2] - light[3]) * std::clamp(point.z / width, -1., 1.);
       int predicted = int(priorValue + std::clamp(adjustment, -10., 10.) + .5);
+      if (colour) {
+        int old = 3 * (int(a.y + .5) * ref.w + int(a.x + .5));
+        int change = 0;
+        for (int channel : {0, 2}) {
+          int here = int(rgb[3 * index + channel]) - rgb[3 * index + 1];
+          int there = int(priorRGB[old + channel]) - priorRGB[old + 1];
+          change = std::max(change, std::abs(here - there));
+        }
+        chroma[y * w + x] = uint8_t(std::min(change, 255));
+      }
       registered[index] = uint8_t(predicted);
       int value = live[index], e = value - predicted;
       if (std::min(predicted, value) < 24 || std::max(predicted, value) > 231) exposed = false;
@@ -237,20 +251,35 @@ DTGround dt_ground(DTLens lens, DTPose pose, const uint8_t *live, DTLens prior, 
   for (int row = 0; row < h; row += 10)
     for (int col = 0; col < w; col += 10) {
       int index = (t + std::min(row, h - 10)) * k.w + l + std::min(col, w - 10);
+      int peak = 0, colourPeak = 0, edge = 0;
       int block = 0, gx = 0, gy = 0, rx = 0, ry = 0;
       for (int j = 0; j < 10; ++j)
         for (int i = 0; i < 10; ++i) {
           int a = index + j * k.w + i;
           int e = live[a] - registered[a];
           block += e * e;
+          peak = std::max(peak, std::abs(e));
+          if (colour) colourPeak = std::max(colourPeak, int(chroma[(a / k.w - t) * w + a % k.w - l]));
           int b = a + (i == 9 ? -1 : 1), c = a + (j == 9 ? -k.w : k.w);
+          for (int other : {b, c}) {
+            int before = std::abs(registered[a] - registered[other]);
+            int after = std::abs(live[a] - live[other]);
+            edge = std::max(edge, std::abs(before - after));
+          }
           gx += std::abs(live[a] - live[b]);
           gy += std::abs(live[a] - live[c]);
           rx += std::abs(registered[a] - registered[b]);
           ry += std::abs(registered[a] - registered[c]);
         }
       result.worstBlock = std::max(result.worstBlock, std::sqrt(block / 100.));
-      if (std::min({rx, ry, gx, gy}) < 400) detail = false;
+      if (std::min({rx, ry, gx, gy}) < 400) {
+        // A plain interior supplies only negative contrast evidence. It
+        // needs an independently located perimeter, decoded colour, and
+        // stricter residuals than a detailed patch. A newly visible edge
+        // or the disappearance of texture also vetoes the patch.
+        if (!colour || colourPeak > 18 || edge > 24 || peak > 28 || block > 8100 ||
+            gx * 2 + 150 < rx || gy * 2 + 150 < ry || rx * 2 + 150 < gx || ry * 2 + 150 < gy) detail = false;
+      }
     }
   // A thin wire or transparent rim can leave the RMS low while shifting
   // several neighbouring codes in the same direction. Check every 5x5

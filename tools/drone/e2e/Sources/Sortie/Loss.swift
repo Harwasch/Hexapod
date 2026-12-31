@@ -28,7 +28,9 @@ struct LinkBudget: Codable, Equatable {
 final class Codec {
   let child = Process(), send = Pipe(), receive = Pipe()
   let original: FileHandle?
-  init(_ directory: String, _ python: String, _ script: String) throws {
+  let colour: Bool
+  init(_ directory: String, _ python: String, _ script: String, colour: Bool = false) throws {
+    self.colour = colour
     if directory == "-" {
       original = nil
     } else {
@@ -39,7 +41,7 @@ final class Codec {
       original = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
     }
     child.executableURL = URL(fileURLWithPath: python)
-    child.arguments = [script, directory]
+    child.arguments = [script, directory] + (colour ? ["--ground-rgb"] : [])
     child.standardInput = send
     child.standardOutput = receive
     try child.run()
@@ -68,6 +70,7 @@ final class Codec {
     var decoded = frame
     decoded.rgb = nil
     decoded.luma = Array(try read(frame.width * frame.height))
+    if colour { decoded.rgb = Array(try read(frame.width * frame.height * 3)) }
     return (size, decoded)
   }
 
@@ -277,7 +280,11 @@ final class LossFlight {
     direction = try DirectionLog(directory)
     sensor = try VirtualCamera(
       seed: site.world.seed, without: ProcessInfo.processInfo.environment["SORTIE_WITHOUT"] ?? "")
-    codec = try Codec(direction == nil ? directory : "-", python, script)
+    #if SORTIE_REQUIRED_PAD
+      codec = try Codec(direction == nil ? directory : "-", python, script, colour: true)
+    #else
+      codec = try Codec(direction == nil ? directory : "-", python, script)
+    #endif
     seed = site.world.seed
     drone = SimulatedDrone(world: site.world, clock: .virtual)
     #if SORTIE_REQUIRED_PAD

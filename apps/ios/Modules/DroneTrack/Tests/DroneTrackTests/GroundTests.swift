@@ -391,3 +391,30 @@ private struct PadMap: FreeSpace {
   frame.luma = f.frame.luma.map { $0 + 18 }
   #expect(check(frame) == nil)
 }
+
+@Test func groundPlainNeedsIndependentSurroundingsAndDecodedColour() {
+  var f = GroundTest(shift: 1, seed: 11)
+  let s = LandingSurface(source: .spin, centre: [1.0 / 96, 0, 0], halfWidth: 0.2,
+    error: 0.04, slope: 0, relief: 0, clearThrough: 2, minimumReturns: 3)
+  for y in 42...85 {
+    for x in 42...85 {
+      f.frame.luma[y * 128 + x] = 120
+      f.old.picture.luma[y * 128 + x + 1] = 120
+    }
+  }
+  func check(_ f: GroundTest) -> LandingView? {
+    LandingCheck.compare(f.frame, pose: f.pose, now: 1, reference: f.old, surface: s, drift: 0.01)
+  }
+  #expect(check(f) == nil)
+  f.frame.rgb = f.frame.luma.flatMap { [$0, $0, $0] }
+  f.old.picture.rgb = f.old.picture.luma.flatMap { [$0, $0, $0] }
+  #expect(check(f) != nil)
+  var changed = f
+  changed.frame.rgb?[3 * (64 * 128 + 64)] = 175
+  #expect(check(changed) == nil)
+  changed = f
+  changed.frame.luma[64 * 128 + 64] += 26
+  #expect(check(changed) == nil)
+  f.frame.luma = Array(repeating: 120, count: 128 * 128)
+  #expect(check(f) == nil)
+}
