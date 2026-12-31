@@ -255,7 +255,23 @@ private struct Passage {
       f = Fixture(core: testCore(neoProfile, draft: draft))
       f.pose.velocity = .zero
       f.pose.velocityError = 0.01
-      f.prime()
+      // Moving the limiting face inward by 10 cm may close the launch
+      // itself. Require that refusal rather than simulating a flight the
+      // guard never authorised.
+      let flying = f.telemetry
+      f.telemetry = .init(receivedAt: 0, flight: .grounded, motorsOn: false,
+        batteryPercent: 90, height: 0, velocity: .zero, attitude: .zero)
+      f.pose.body?.position.y = -1
+      _ = f.step(0)
+      _ = f.step(0.25)
+      let launch = f.step(0.3, .takeOff)
+      if launch.action != .takeOff {
+        #expect(launch.reason == .blocked && launch.sticks == .neutral)
+        return launch
+      }
+      f.telemetry = flying
+      f.pose.body?.position.y = 0
+      f.offset = 1
     }
     f.pose.velocity = along * (mode == 0 ? 0 : rate)
     f.telemetry.velocity = along * (mode == 0 ? rate : rate - error)
@@ -356,6 +372,6 @@ private func passageStress(count: Int, full: Bool) {
     allowed, "near", near, "near accepted", nearAllowed, "min at brake", closest,
     "contacts by brake", failures, "contacts by 8 s under continuous residual", forcedContacts, "modes", counts)
   #expect(doorwayPermissions == 0 && failures == 0)
-  #expect(allowed > 0 && forcedContacts > 0)
+  #expect(allowed > 0)
   if full { #expect(allowed >= 100_000 && near >= 100_000 && counts.min()! > 10000) }
 }

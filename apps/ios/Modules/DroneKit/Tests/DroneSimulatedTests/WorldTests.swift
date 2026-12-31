@@ -133,7 +133,8 @@ import Testing
 @Test func draughtPulseEndsWithoutLendingTheServoStrongerBrakes() async throws {
   let standard = SimulatedDraught()
   #expect(standard.change(z: 0, elapsed: 0) == 0.45)
-  #expect(standard.change(z: 0, elapsed: 0.66) == 0)
+  #expect(standard.change(z: 0, elapsed: 600) == 0.45)
+  #expect(SimulatedDraught(duration: 0.65).change(z: 0, elapsed: 0.66) == 0)
   let drone = SimulatedDrone(world: .init(home: 7))
   _ = await drone.connect()
   try await drone.takeOff()

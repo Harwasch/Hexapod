@@ -195,3 +195,24 @@ runs. Use the actual mass, rotor area, guards, payload, low battery and firmware
 
 Do not award the key from a drag fit alone. Any failed trial, unknown bound
 or missing independent check keeps autonomy locked.
+
+### Sustained residual and single-wall recovery
+
+A limit on residual **speed** after station keeping cannot bound drift distance
+through hover. Require a measured upper bound on displacement until touchdown
+or independently verified position hold, including loss of both camera and link.
+Repeat with a single wall, corridor, shelf, floor, roof, opening, area boundary
+and ceiling. Keep the disturbing flow on after commanded speed reaches zero.
+Sweep the sign of both reported speeds, delayed reversals and overshoot.
+Check the entire reachable body from each interruption through the end of the
+test. Neither neutral nor the first instant at rest is a pass criterion.
+Measure the available sideways authority separately from neutral braking.
+Leave `draught` absent unless it exceeds the worst sustained push with margin
+and every permitted approach retains clearance and a proved escape or hold.
+Require the same results after a maximum-rate turn followed by straight travel.
+
+Include wind and wash during the full exposure-to-receipt delay, assumed at
+most 85 ms. Validate combined surface response at a bookcase, corners and
+intersecting surfaces. The simulated resultant is capped at 0.25 × max(0,
+0.47 − d) m/s using the nearest centre separation. Overlapping surfaces cannot
+each claim the entire wash budget. The real bound still needs measurement.

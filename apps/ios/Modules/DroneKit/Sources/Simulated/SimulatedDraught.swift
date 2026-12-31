@@ -8,7 +8,7 @@ public struct SimulatedDraught: Sendable {
 
   public init(k: Double = 1, near: Double = 0.45, far: Double = 0.45,
     plane: Double = 0, balanced: Double = 0, reverseAt: Double = .infinity,
-    duration: Double = 0.65) {
+    duration: Double = .infinity) {
     self.k = k.isFinite && k >= 0 ? k : Draught.upper
     self.near = near.isFinite ? near : Draught.airSpeed
     self.far = far.isFinite ? far : Draught.airSpeed

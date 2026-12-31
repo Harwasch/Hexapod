@@ -253,7 +253,7 @@ public actor SimulatedDrone: Drone {
       events?.yield(.link(.lost("Simulated")))
     case .lowBattery, .distantBattery: battery = 9
     // The fault injector represents an open window, beyond the internal-door limit.
-    case .gust: setDraught(.init(near: 2, far: 2))
+    case .gust: setDraught(.init(near: 2, far: 2, duration: 0.65))
     case .gpsJump, .tileFailure: break
     case .vehicle:
       enteredAt = now

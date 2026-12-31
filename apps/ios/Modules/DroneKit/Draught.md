@@ -34,30 +34,50 @@ capture allowance fixed, then using both P95 inputs together. These are
 marginal percentiles. The four speed-error columns treat 24 cm/s as the
 original bound and 10, 5 and 3 cm/s as sensitivities.
 
-Distances are cm per side except the forward stop. The finite columns
-diagnose the approach **only**. For age a, let R = a + 0.25 and T = R + v/0.9.
-Stop is vR + v²/1.8. Spread is stop × sin(0.15 + 0.1R). Wash uses the
-assumed maximum 12 cm/s over T. Each error column is its rate times T.
-The measured transverse speed is zero. Step and flip are alternatives,
-each an upper bound on the additional reaction travel ½ k ΔU R². They
-use k = 3/s and respectively 0.45 and 0.90 m/s change. The last two columns
-apply to **all four** speed-error choices. Continuing push defeats the brake
-in every row. A finite sum ending at neutral would miss that failure.
+Distances are cm per side except the forward stop. The measured transverse
+drift is zero. The finite columns diagnose the approach only. For age a,
+the unchanged outdoor envelope uses T = a + 0.35 + v/0.9. Stop is
+v(a + 0.35) + v²/1.8. Spread is stop × sin(0.15 + 0.1(a + 0.63)),
+including receipt lag and both yaw tails. After a faster turn use its peak
+rate in place of 0.1, with the projection saturating at a right angle.
+Air and wash act over T plus 85 ms of camera lag. This adds **4.845 cm**
+per side at the maximum combined 57 cm/s. Each speed-error column is its
+rate times T. Step and flip are separate **alternatives** to the air column.
+They diagnose reaction travel ½ k ΔU R² for k = 3/s, ΔU = 0.45 or
+0.90 m/s and R = 0.085 + a + 0.25. The final columns apply to all four
+speed errors. The sustained push decides every row.
 
-| Age ms | Capture | v m/s |  Stop |  Body | Buffer | Spread | Drift | Wash | Error 24 | Error 10 | Error 5 | Error 3 | Step |  Flip | Lateral brake | Min door |
-| -----: | ------: | ----: | ----: | ----: | -----: | -----: | ----: | ---: | -------: | -------: | ------: | ------: | ---: | ----: | ------------: | -------: |
-|     74 |   16.04 |  0.10 |  3.80 | 11.16 |   8.00 |   0.69 |  0.00 | 5.22 |    10.44 |     4.35 |    2.18 |    1.31 | 7.09 | 14.17 |             ∞ |   Closed |
-|     74 |   16.04 |  0.15 |  6.11 | 11.16 |   8.00 |   1.11 |  0.00 | 5.89 |    11.78 |     4.91 |    2.45 |    1.47 | 7.09 | 14.17 |             ∞ |   Closed |
-|     74 |   16.04 |  0.20 |  8.70 | 11.16 |   8.00 |   1.58 |  0.00 | 6.55 |    13.11 |     5.46 |    2.73 |    1.64 | 7.09 | 14.17 |             ∞ |   Closed |
-|     74 |   16.04 |  0.30 | 14.72 | 11.16 |   8.00 |   2.67 |  0.00 | 7.89 |    15.78 |     6.57 |    3.29 |    1.97 | 7.09 | 14.17 |             ∞ |   Closed |
-|     91 |   16.04 |  0.10 |  3.97 | 11.16 |   8.00 |   0.73 |  0.00 | 5.43 |    10.85 |     4.52 |    2.26 |    1.36 | 7.85 | 15.70 |             ∞ |   Closed |
-|     91 |   16.04 |  0.15 |  6.37 | 11.16 |   8.00 |   1.17 |  0.00 | 6.09 |    12.18 |     5.08 |    2.54 |    1.52 | 7.85 | 15.70 |             ∞ |   Closed |
-|     91 |   16.04 |  0.20 |  9.04 | 11.16 |   8.00 |   1.66 |  0.00 | 6.76 |    13.52 |     5.63 |    2.82 |    1.69 | 7.85 | 15.70 |             ∞ |   Closed |
-|     91 |   16.04 |  0.30 | 15.23 | 11.16 |   8.00 |   2.79 |  0.00 | 8.09 |    16.18 |     6.74 |    3.37 |    2.02 | 7.85 | 15.70 |             ∞ |   Closed |
-|     91 |   20.79 |  0.10 |  3.97 | 11.16 |   8.00 |   0.73 |  0.00 | 5.43 |    10.85 |     4.52 |    2.26 |    1.36 | 7.85 | 15.70 |             ∞ |   Closed |
-|     91 |   20.79 |  0.15 |  6.37 | 11.16 |   8.00 |   1.17 |  0.00 | 6.09 |    12.18 |     5.08 |    2.54 |    1.52 | 7.85 | 15.70 |             ∞ |   Closed |
-|     91 |   20.79 |  0.20 |  9.04 | 11.16 |   8.00 |   1.66 |  0.00 | 6.76 |    13.52 |     5.63 |    2.82 |    1.69 | 7.85 | 15.70 |             ∞ |   Closed |
-|     91 |   20.79 |  0.30 | 15.23 | 11.16 |   8.00 |   2.79 |  0.00 | 8.09 |    16.18 |     6.74 |    3.37 |    2.02 | 7.85 | 15.70 |             ∞ |   Closed |
+| Age ms | Capture | v m/s |  Stop |  Body | Buffer | Spread | Drift |   Air |  Wash | Error 24 | Error 10 | Error 5 | Error 3 |  Step |  Flip | Tail | Min door |
+| -----: | ------: | ----: | ----: | ----: | -----: | -----: | ----: | ----: | ----: | -------: | -------: | ------: | ------: | ----: | ----: | ---: | -------: |
+|     74 |   16.04 |  0.10 |  4.80 | 11.16 |   8.00 |   1.05 |  0.00 | 27.90 |  7.44 |    12.84 |     5.35 |    2.68 |    1.61 | 11.29 | 22.58 |    ∞ |     None |
+|     74 |   16.04 |  0.15 |  7.61 | 11.16 |   8.00 |   1.66 |  0.00 | 30.40 |  8.11 |    14.18 |     5.91 |    2.95 |    1.77 | 11.29 | 22.58 |    ∞ |     None |
+|     74 |   16.04 |  0.20 | 10.70 | 11.16 |   8.00 |   2.34 |  0.00 | 32.91 |  8.77 |    15.51 |     6.46 |    3.23 |    1.94 | 11.29 | 22.58 |    ∞ |     None |
+|     74 |   16.04 |  0.30 | 17.72 | 11.16 |   8.00 |   3.87 |  0.00 | 37.90 | 10.11 |    18.18 |     7.57 |    3.79 |    2.27 | 11.29 | 22.58 |    ∞ |     None |
+|     91 |   16.04 |  0.10 |  4.97 | 11.16 |   8.00 |   1.09 |  0.00 | 28.67 |  7.65 |    13.25 |     5.52 |    2.76 |    1.66 | 12.25 | 24.50 |    ∞ |     None |
+|     91 |   16.04 |  0.15 |  7.86 | 11.16 |   8.00 |   1.73 |  0.00 | 31.17 |  8.31 |    14.58 |     6.08 |    3.04 |    1.82 | 12.25 | 24.50 |    ∞ |     None |
+|     91 |   16.04 |  0.20 | 11.04 | 11.16 |   8.00 |   2.43 |  0.00 | 33.67 |  8.98 |    15.92 |     6.63 |    3.32 |    1.99 | 12.25 | 24.50 |    ∞ |     None |
+|     91 |   16.04 |  0.30 | 18.23 | 11.16 |   8.00 |   4.02 |  0.00 | 38.67 | 10.31 |    18.58 |     7.74 |    3.87 |    2.32 | 12.25 | 24.50 |    ∞ |     None |
+|     91 |   20.79 |  0.10 |  4.97 | 11.16 |   8.00 |   1.09 |  0.00 | 28.67 |  7.65 |    13.25 |     5.52 |    2.76 |    1.66 | 12.25 | 24.50 |    ∞ |     None |
+|     91 |   20.79 |  0.15 |  7.86 | 11.16 |   8.00 |   1.73 |  0.00 | 31.17 |  8.31 |    14.58 |     6.08 |    3.04 |    1.82 | 12.25 | 24.50 |    ∞ |     None |
+|     91 |   20.79 |  0.20 | 11.04 | 11.16 |   8.00 |   2.43 |  0.00 | 33.67 |  8.98 |    15.92 |     6.63 |    3.32 |    1.99 | 12.25 | 24.50 |    ∞ |     None |
+|     91 |   20.79 |  0.30 | 18.23 | 11.16 |   8.00 |   4.02 |  0.00 | 38.67 | 10.31 |    18.58 |     7.74 |    3.87 |    2.32 | 12.25 | 24.50 |    ∞ |     None |
+
+## Lasting residual after braking
+
+A constant residual speed w after station keeping adds w × t after
+the brake checkpoint. It has no finite displacement bound for unbounded
+time even with zero rotor drag. A pair of stuck zeros never earns clearance.
+The guard refuses exposed translations and launch. It keeps the old angle
+veto. An outward command cannot be proved against the stated maximum push,
+even with both signs correct, no overshoot and perfect sensors. The independent
+review plant also drifts at neutral. Losing the camera or link would remove
+any guarantee of continuing corrective commands.
+
+On 944f3550e the original 45 cm/s residual hit the 87, 100 and 120 cm frames at
+0.780, 0.925 and 1.145 seconds. At 30 and 15 cm/s it hit the 87 cm frame
+at 1.165 and 2.335 seconds. The new tests keep the residual active through
+the entire exposure. A forced mid-door start remains hazardous regardless
+of whether the guard would have allowed entry.
 
 ## Why braking decides
 
@@ -118,9 +138,9 @@ as well as all previous keys. Hardware keeps at least 0.45 m/s residual.
 ## Reproduce in the cloud container
 
 From the repository root on the pushed branch, in a Swift 6.2 Linux container,
-run the 240,000-case search, the brake grid, the controller check and the
+run the 240,000 force cases, 480,000 paired opening and isolated-limit cases, the brake grid and the
 deliberate passage tests with one command.
 
 ```sh
-DRONE_FULL_DRAUGHT=1 swift test --package-path apps/ios/Modules/DroneKit -c release --jobs 2 --disable-sandbox --no-parallel --scratch-path "$PWD/.swift-scratch/DroneKit" --filter 'Draught|draftChange|infiniteStop|forceLaw|pushAtEither|shorterSender|noPassageWhen|excessiveHover|explicitOpening|sustainedPush|deliberateDoor'
+DRONE_FULL_DRAUGHT=1 swift test --package-path apps/ios/Modules/DroneKit -c release --jobs 2 --disable-sandbox --no-parallel --scratch-path "$PWD/.swift-scratch/DroneKit" --filter 'fullDraftHalfway|reviewClosedLoop|reviewDraft|reviewSingleWall|[Dd]raught|draftChange|infiniteStop|forceLaw|pushAtEither|shorterSender|noPassageWhen|excessiveHover|explicitOpening|sustainedPush|deliberateDoor'
 ```
