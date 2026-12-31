@@ -1,3 +1,4 @@
+import { recordingHeaders } from "@/account/choices";
 /** After Stop: the full recording, and the device's own poses when it had them, go up as
  * one capture of the place, for the finished build. */
 import type { components } from "@twin/contracts";
@@ -111,19 +112,41 @@ class Uploader {
     void fetch(`${apiBase}/captures/${this.captureId}/upload-progress`, {
       method: "POST",
       signal: this.signal ?? null,
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + this.token },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + this.token,
+        ...recordingHeaders(),
+      },
       body: JSON.stringify({ confirmedBytes, bytesPerSecond, fraction }),
     }).catch(() => undefined);
   }
 
-  private async post<T>(path: string, body: unknown): Promise<T> {
+  private async post<T>(path: string, body: unknown, retry = true): Promise<T> {
     const response = await fetch(`${apiBase}/captures/${this.captureId}${path}`, {
       method: "POST",
       signal: this.signal ?? null,
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + this.token },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + this.token,
+        ...recordingHeaders(),
+      },
       body: JSON.stringify(body),
     });
     this.token = response.headers.get("x-handoff-token") ?? this.token;
+    const delay = response.headers.get("Retry-After");
+    if (
+      retry &&
+      response.status === 503 &&
+      delay &&
+      /^\d+$/.test(delay) &&
+      Number(delay) <= 60 &&
+      path.endsWith("/complete") &&
+      ["test", "live"].includes(String(import.meta.env.VITE_BILLING))
+    ) {
+      await new Promise<void>((resolve) => setTimeout(resolve, Number(delay) * 1000));
+      this.signal?.throwIfAborted();
+      return this.post<T>(path, body, false);
+    }
     if (!response.ok) throw Error(`Upload refused (${String(response.status)})`);
     return (await response.json()) as T;
   }
@@ -136,7 +159,11 @@ export async function uploadRecording(u: Upload): Promise<void> {
     {
       method: "POST",
       signal: u.signal ?? null,
-      headers: { "Content-Type": "application/json", ...accessHeaders(u.access) },
+      headers: {
+        "Content-Type": "application/json",
+        ...accessHeaders(u.access),
+        ...recordingHeaders(),
+      },
       body: JSON.stringify({
         startedAt: new Date(u.startedAt).toISOString(),
         durationS: u.duration,

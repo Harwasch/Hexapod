@@ -24,7 +24,7 @@ from app.schemas.scan_request import VideoStart, VideoUpload
 from app.services import audit, usage
 from app.services.errors import ConflictError, GoneError, InvalidInputError, NotFoundError
 from app.storage import ObjectStorage
-from app.storage.base import MultipartPart, invalid_multipart
+from app.storage.base import MultipartPart, finish_upload, invalid_multipart
 
 logger = logging.getLogger("twin.request_videos")
 
@@ -93,6 +93,11 @@ def start(
     extension = EXTENSIONS.get(payload.type, "mp4")
     kind = payload.type if payload.type in EXTENSIONS else "video/mp4"
     key = f"scan-requests/{row.id}/video.{extension}"
+    if usage.billing_settings(db) is not None:
+        # Starting over is distinct from retrying completion of this upload.
+        from uuid import uuid4
+
+        key = f"scan-requests/{row.id}/{uuid4()}/video.{extension}"
     try:
         upload_id = storage.create_multipart(key, kind)
         row.video_key, row.video_upload_id, row.video_bytes = key, upload_id, payload.size
@@ -133,7 +138,13 @@ def finish(
         usage.admit_storage(db, row.owner_id, row.video_bytes, video_id=row.id)
     parts = [MultipartPart(number, etag) for number, etag in enumerate(etags, 1)]
     try:
-        stored = storage.complete_multipart(row.video_key, row.video_upload_id, parts)
+        stored = finish_upload(
+            storage,
+            row.video_key,
+            row.video_upload_id,
+            parts,
+            retryable=usage.billing_settings(db) is not None,
+        )
     except Exception as error:
         if usage.billing_settings(db) is not None:
             if not invalid_multipart(error):

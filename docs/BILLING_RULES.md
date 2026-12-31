@@ -110,6 +110,25 @@ checks the substitutions and test names.
 | Stop adjustment delivery with staff login disabled.                                                                                                                                                                       | F349      | `test_retry_requires_original_authority`                   |
 | Keep test adjustment delivery separate from live.                                                                                                                                                                         | F350      | `test_retry_requires_original_authority`                   |
 | Recheck the customer at adjustment delivery.                                                                                                                                                                              | F351      | `test_retry_requires_original_authority`                   |
-| Hold stale adjustment requests for manual review.                                                                                                                                                                         | F352      | `test_retry_requires_original_authority`                   |
+| Look up stale adjustments before another attempt.                                                                                                                                                                         | F352      | `test_retry_requires_original_authority`                   |
 | Restoring a live customer discards pending test renewal work.                                                                                                                                                             | F353      | `test_no_test_renewal_after_live_restore`                  |
 | Wait for a provider status change even if the open balance reaches zero.                                                                                                                                                  | F354      | `test_unpaid_end`                                          |
+
+## Joined service checks
+
+Run `tests/check_account_rules.py --billing` with these IDs from the API directory.
+
+| ID   | Rule                                                      | Test                                               |
+| ---- | --------------------------------------------------------- | -------------------------------------------------- |
+| F355 | Look up a late adjustment before sending.                 | `staff_payments::test_lookup_before_late_delivery` |
+| F356 | Bind reconciliation to the same customer.                 | `staff_payments::test_lookup_before_late_delivery` |
+| F357 | Keep uncertainty visible while reconciliation is pending. | `staff_payments::test_lookup_before_late_delivery` |
+| F358 | Send a stable identifier for provider lookup.             | `staff_payments::test_lookup_before_late_delivery` |
+
+| Rule | ID | Test |
+| --- | --- | --- |
+| Retry completion of the original archive after storage interruption. | F359 | `join_upload::test_archive[False]` |
+| Retry completion of the original segment after storage interruption. | F360 | `join_upload::test_segment[False]` |
+| Retry completion of the original video after storage interruption. | F361 | `join_upload::test_video[False]` |
+| Reuse a completed object after its acknowledgement is lost. | F362 | `join_upload::test_archive[True]` |
+| Return the retry delay to the client. | F363 | `join_upload::test_video[False]` |

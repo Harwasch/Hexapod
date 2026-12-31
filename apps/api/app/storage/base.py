@@ -249,3 +249,39 @@ def invalid_multipart(error: Exception) -> bool:
         "InvalidPartOrder",
         "EntityTooSmall",
     }
+
+
+class RetryUploadError(TimeoutError):
+    """The same upload can be completed again without allocating a new recording."""
+
+
+def finish_upload(
+    storage: ObjectStorage,
+    key: str,
+    upload_id: str,
+    parts: Sequence[MultipartPart],
+    *,
+    retryable: bool,
+) -> StoredObject:
+    from botocore.exceptions import ClientError
+
+    try:
+        return storage.complete_multipart(key, upload_id, parts)
+    except Exception as error:
+        if not retryable:
+            raise
+        if (
+            isinstance(error, ClientError)
+            and error.response.get("Error", {}).get("Code") == "NoSuchUpload"
+        ):
+            # Complete may have succeeded before a timeout reading its response. Only
+            # consult the same database-owned object key. Callers still check its size.
+            try:
+                stored = storage.head_object(key)
+            except Exception:
+                raise RetryUploadError from None
+            if stored is not None:
+                return stored
+        if invalid_multipart(error):
+            raise
+        raise RetryUploadError from None

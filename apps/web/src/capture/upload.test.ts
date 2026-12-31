@@ -67,6 +67,39 @@ describe("a recording's upload", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  it("retries completion on the original recording after a storage outage", async () => {
+    const send = fetch;
+    const paths: string[] = [];
+    let unavailable = true;
+    vi.stubEnv("VITE_BILLING", "test");
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      paths.push(url);
+      if (url.endsWith("/complete") && unavailable) {
+        unavailable = false;
+        return new Response(null, { status: 503, headers: { "Retry-After": "0" } });
+      }
+      return send(url, init);
+    });
+    try {
+      await uploadRecording({
+        access: { placeId: "place", key: "wo_pk_x" },
+        sensorId: "sensor",
+        recording: new Blob(["video"], { type: "video/webm" }),
+        startedAt: 0,
+        duration: 3,
+        seeds: [],
+        width: 320,
+        height: 240,
+        onProgress: () => {},
+      });
+      expect(paths.filter((p) => p.endsWith("/recordings"))).toHaveLength(1);
+      expect(paths.filter((p) => p.endsWith("/complete"))).toHaveLength(2);
+      expect(paths.at(-1)).toBe(paths.at(-2));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("sends the recording last, in parts, with the key only where it is taken", async () => {
     const progress: number[] = [];
     await uploadRecording({

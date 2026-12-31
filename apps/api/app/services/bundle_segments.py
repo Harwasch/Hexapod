@@ -41,7 +41,7 @@ from app.schemas.scene import SegmentCreate, SegmentMember, SegmentRead, Segment
 from app.services import captures, upload_diff, usage
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.storage import DEFAULT_EXPIRES_IN, MultipartPart, ObjectStorage
-from app.storage.base import ObjectBody
+from app.storage.base import ObjectBody, finish_upload
 
 CONTENT_TYPE = "application/x-hex-capture-segment"
 #: One part each, so a segment is never larger than one multipart part.
@@ -298,7 +298,13 @@ def finish(
     if len(payload.parts) != 1 or payload.parts[0].part_number != 1:
         raise InvalidInputError("a live segment requires exactly part one")
     parts = [MultipartPart(part_number=p.part_number, etag=p.etag) for p in payload.parts]
-    stored = storage.complete_multipart(segment.storage_key, segment.upload_id, parts)
+    stored = finish_upload(
+        storage,
+        segment.storage_key,
+        segment.upload_id,
+        parts,
+        retryable=usage.billing_settings(db) is not None,
+    )
     segment.upload_id = None
     if stored.size != segment.bytes:
         # Never vouch for members the object does not hold at their declared size.

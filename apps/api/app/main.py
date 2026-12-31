@@ -66,6 +66,7 @@ from app.services.ratelimit import (
 from app.services.text_encoder import LazyTextEncoder, TextEncoderUnavailableError
 from app.services.urls import UrlValidationError
 from app.storage import StorageUnavailableError
+from app.storage.base import RetryUploadError
 from app.worlds.lifecycle import worlds_lifespan
 
 logger = logging.getLogger("twin.api")
@@ -594,6 +595,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(RateLimited)
     async def rate_limited_handler(_: Request, exc: RateLimited) -> JSONResponse:
         return _rate_limited(exc)
+
+    @app.exception_handler(RetryUploadError)
+    async def retry_upload(_: Request, exc: RetryUploadError) -> JSONResponse:
+        response = _problem(503, "Try again", code="retry_upload")
+        response.headers["Retry-After"] = "5"
+        return response
 
     @app.exception_handler(StorageUnavailableError)
     async def storage_handler(_: Request, exc: StorageUnavailableError) -> JSONResponse:

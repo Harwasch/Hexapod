@@ -45,7 +45,7 @@ from app.services import handoff, usage
 from app.services.errors import ConflictError, GoneError, InvalidInputError, NotFoundError
 from app.services.slugs import slugify
 from app.storage import DEFAULT_EXPIRES_IN, MultipartPart, ObjectStorage
-from app.storage.base import invalid_multipart
+from app.storage.base import finish_upload, invalid_multipart
 
 logger = logging.getLogger(__name__)
 # Production keeps INFO only for the twin.* loggers (app/observability.py APP_LOGGERS).
@@ -462,7 +462,13 @@ def complete_file(
         db, file.capture.owner_id, file.bytes, file_id=file.id
     )
     try:
-        stored = storage.complete_multipart(file.storage_key, file.upload_id, parts)
+        stored = finish_upload(
+            storage,
+            file.storage_key,
+            file.upload_id,
+            parts,
+            retryable=usage.billing_settings(db) is not None,
+        )
     except Exception as error:
         if usage.billing_settings(db) is None or not invalid_multipart(error):
             raise
