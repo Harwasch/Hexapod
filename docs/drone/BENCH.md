@@ -46,3 +46,33 @@ before crediting this key. Leave the key absent if trust or firmware behavior ca
 For `sticks`, record conservative braking and maximum take-off excursion in addition to full-scale
 speeds. For `land`, distinguish ordinary acceptance, a current confirmation request and a protected
 hover. Verify that obstruction beneath the entire footprint prevents an unattended override.
+
+## Required evidence for `transition`
+
+This key blocks all real autonomy until the following measurements have been reviewed.
+Passing it does not enable the simulator’s direction-change exception on hardware.
+
+All numbers here are **assumptions for simulation**, including the stress cases. In an enclosed
+test range with independent calibrated motion capture, time-sync exposure, telemetry generation
+and arrival, stick submission, actuator response and physical stop. Preserve the raw traces.
+Repeat on each axis, diagonals, full reversals and yaw while translating. Include maximum load,
+low battery, radio contention, a delayed or frozen speed report and video loss at every phase.
+
+- Verify upper bounds of 85 ms for image receipt, 40 ms for controller sample delay, 100 ms to
+  apply a stick and 250 ms to neutral. Measure end-to-end reaction separately, including a stop
+  requested during a direction change. Each reaction must fit 350 ms.
+- Measure acceleration, overshoot and distance remaining after neutral. Check the full trajectory
+  against 75 ms stick and 160 ms velocity response assumptions, including stored motion after
+  hover. Verify the 0.60 m/s envelope for slow inputs and automatic climb. Establish at least
+  1.2 m/s² equivalent braking from the stopping distance and measure time to rest independently.
+  The extra simulation stress at 0.9 m/s² gives no credit here.
+- Apply measured gusts in both directions and across the path. Verify residual motion stays
+  within 0.45 m/s including disturbances and position hold. Measure obstacle response onset and
+  effects in all directions, including multiple surfaces. The simulated onset is 0.47 m.
+- Compare both velocity vectors in the same frame with motion capture. Include delay, bias,
+  drift and yaw error. Verify the controller error fits 0.03 m/s and the visual velocity and
+  position errors fit their respective three-sigma bounds. Check every interrupted path plus its
+  remaining stop against the independently surveyed free space, outline and ceiling.
+
+Leave the key absent on an exceedance or missing evidence. Replace unsupported assumptions with
+reviewed measured bounds and repeat the tests before considering real direction changes.
