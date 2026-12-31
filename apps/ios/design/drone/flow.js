@@ -476,7 +476,7 @@ function draw(now) {
             ? 0.39
             : 0.51 -
               0.052 * follow -
-              focus * (h < 730 ? 0.145 : 0.104) -
+              focus * (h < 730 ? 0.165 : 0.104) -
               Math.min(0.065, distance * 0.06))
         : h * (state === "swap" ? 0.445 : 0.485);
     const cx = flying
