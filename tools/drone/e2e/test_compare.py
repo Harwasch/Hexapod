@@ -173,3 +173,15 @@ def test_staging_preserves_unchanged_sensor_files_but_replaces_obsolete_bytes(tm
     src.write_bytes(b"change")
     sensor_file(src, dst)
     assert dst.read_bytes() == b"change"
+
+
+def test_staged_flights_do_not_build_the_ground_study(tmp_path, monkeypatch):
+    from compare import prepare
+
+    monkeypatch.delenv("SORTIE_GROUND_STUDY", raising=False)
+    prepare(tmp_path / "flight")
+    study = "Sources/Compare/GroundStudy.swift"
+    assert not (tmp_path / "flight" / study).exists()
+    monkeypatch.setenv("SORTIE_GROUND_STUDY", "1")
+    prepare(tmp_path / "study")
+    assert (tmp_path / "study" / study).exists()

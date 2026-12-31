@@ -117,7 +117,8 @@ def prepare(work):
     dst.mkdir(parents=True)
     shutil.copy(HERE / "benchmark/Package.swift", work)
     shutil.copy(HERE / "benchmark/Entry.swift", dst)
-    shutil.copy(HERE / "benchmark/GroundStudy.swift", dst)
+    if os.environ.get("SORTIE_GROUND_STUDY") == "1":
+        shutil.copy(HERE / "benchmark/GroundStudy.swift", dst)
     for name in HARNESS:
         shutil.copy(HERE / f"Sources/Sortie/{name}.swift", dst)
     shutil.copytree(HERE / "Sources/COptics", root / "COptics")
@@ -216,6 +217,7 @@ def build(work, tracker, explorer, output, guard=None):
             ["git", "show", f"{tracker}:{MODULES}/DroneKit/Sources/{bridge}"]
         )
         (root / bridge).write_bytes(data)
+    study = (root / "Compare/GroundStudy.swift").exists()
     with (output / "build.log").open("w") as log:
         try:
             subprocess.run(
@@ -234,6 +236,7 @@ def build(work, tracker, explorer, output, guard=None):
                     "-Xswiftc",
                     "-enable-testing",
                     *feedback_flags(root),
+                    *(["-Xswiftc", "-DSORTIE_GROUND_STUDY"] if study else []),
                     *([] if ground else ["-Xswiftc", "-DSORTIE_NO_GROUND"]),
                 ],
                 stdout=log,

@@ -6,7 +6,7 @@ import Foundation
     guard let seed = UInt64(ProcessInfo.processInfo.environment["SORTIE_SEED"] ?? "2") else {
       exit(2)
     }
-    #if !SORTIE_NO_GROUND
+    #if SORTIE_GROUND_STUDY && !SORTIE_NO_GROUND
       if args[1] == "ground" {
         try GroundStudy.run(args[2], python: args[3], script: args[4])
         return

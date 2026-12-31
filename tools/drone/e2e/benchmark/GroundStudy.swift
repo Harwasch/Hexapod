@@ -1,4 +1,4 @@
-#if !SORTIE_NO_GROUND
+#if SORTIE_GROUND_STUDY && !SORTIE_NO_GROUND
 import DroneKit
 import DroneSimulated
 import Foundation
