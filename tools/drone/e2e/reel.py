@@ -207,7 +207,10 @@ class Place:
                 # Draw the far enclosing walls before their attached furniture.
                 b["high"][0] > self.lot[0][0] and b["high"][2] > self.lot[0][1],
                 b["low"][1] >= 0.9,
-                self.s * b["high"][0] + self.c * b["high"][2],
+                # A framed print has a smaller X extent than its frame but
+                # sits in front. Order by centre depth, never by the corner.
+                self.s * (b["low"][0] + b["high"][0])
+                + self.c * (b["low"][2] + b["high"][2]),
                 b["low"][1],
             ),
         )
