@@ -35,7 +35,7 @@ REACH = (0.25, 0.12, 0.06)
 #: One LiDAR comparison's error, and how many neighbouring pixels err together.
 SIGMA_M, ALIKE = 0.012, 25.0
 #: The factor against 1, and the walked metres after which old evidence counts half.
-LOOSE, HALF_M = 0.3, 1.5
+LOOSE, HALF_M = 0.3, 0.3
 LEAST, MOST = 0.6, 1.9
 #: How well a corrected step is known: metres, and a share of its length.
 STEP_M, STEP_SHARE = 0.002, 0.03
