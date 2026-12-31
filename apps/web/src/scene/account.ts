@@ -3,6 +3,14 @@
  * The API accepts the session's short-lived JWT (15 min) as a bearer. It lives in memory
  * only, refreshed before it expires: nothing long-lived is kept in localStorage. */
 
+import {
+  hosted,
+  bindSession,
+  clearSession,
+  connection,
+  authenticate,
+  identity,
+} from "../account/hosted";
 import { forgetCards } from "./cardCache";
 import { forgetPrefetched } from "./prefetch";
 import { useSettings } from "@/state/settings";
@@ -10,7 +18,7 @@ import { useSettings } from "@/state/settings";
 /** Production names a path on this site (functions/neon-auth/), so the session cookie is
  * this site's own: every iPhone browser drops cookies from another site. */
 const authUrl = import.meta.env.VITE_NEON_AUTH_URL?.trim() ?? "";
-export const customerSignIn = authUrl !== "";
+export const customerSignIn = hosted || authUrl !== "";
 
 type Client = Awaited<ReturnType<typeof load>>;
 let client: Promise<Client> | undefined;
@@ -93,6 +101,8 @@ const meUrl = (import.meta.env.VITE_API_BASE_URL ?? "") + "/api/v1/me";
 
 interface Me {
   ageConfirmed: boolean;
+  email?: string;
+  accountId?: string;
   minAge: number;
   founder?: boolean;
 }
@@ -111,6 +121,10 @@ async function me(token: string, change?: { path: string; body: object }): Promi
  * sign-in service or the API can't be reached. */
 export async function restore(): Promise<boolean> {
   if (!customerSignIn) return false;
+  if (hosted) {
+    if (!(await connection().resume())) await forget();
+    return !!jwt;
+  }
   // Past the client's own cache, which hands back the old JWT until it has all but expired.
   const client = await auth();
   const data = await answer(
@@ -207,6 +221,10 @@ export async function confirmAge(yes: boolean): Promise<void> {
   const token = pending.token;
   if (!token) throw new AuthError("Signed out", "", 401);
   await me(token, { path: "/age", body: { confirmed: true } });
+  if (hosted) {
+    await connection().restore();
+    return;
+  }
   pending = nothing;
   set(token);
 }
@@ -265,10 +283,12 @@ async function signedIn(): Promise<void> {
 }
 
 export async function sendCode(email: string): Promise<void> {
+  if (hosted) return connection().sendCode(email);
   await post("/email-otp/send-verification-otp", { email, type: "sign-in" });
 }
 
 export async function verifyCode(email: string, otp: string): Promise<void> {
+  if (hosted) return authenticate(email, { otp });
   await useCode("/sign-in/email-otp", email, otp);
   await signedIn();
 }
@@ -276,30 +296,51 @@ export async function verifyCode(email: string, otp: string): Promise<void> {
 /** Password sign-in. Throws AuthError code EMAIL_NOT_VERIFIED for an unverified address:
  * the caller then sends a code (sendVerification) and verifies it (verifyEmail). */
 export async function signInPassword(email: string, password: string): Promise<void> {
+  if (hosted) {
+    try {
+      return await authenticate(email, { password });
+    } catch (error) {
+      if (error instanceof Error && error.message === "EMAIL_NOT_VERIFIED")
+        throw new AuthError("Verify email", "EMAIL_NOT_VERIFIED");
+      throw error;
+    }
+  }
   await post("/sign-in/email", { email, password });
   await signedIn();
 }
 
 /** A new account with a password. Neon requires the address verified by code first. */
 export async function signUpPassword(email: string, password: string): Promise<void> {
+  if (hosted) return connection().register(email, password, email.split("@")[0] ?? email, false);
   await post("/sign-up/email", { email, password, name: email.split("@")[0] ?? email });
 }
 
 export async function sendVerification(email: string): Promise<void> {
+  if (hosted) return connection().sendVerification(email);
   await post("/email-otp/send-verification-otp", { email, type: "email-verification" });
 }
 
 /** Verifies the address, then signs in (with the password when verifying did not). */
 export async function verifyEmail(email: string, otp: string, password: string): Promise<void> {
+  if (hosted) {
+    await connection().verifyAddress(email, otp);
+    if (!(await connection().resume())) await signInPassword(email, password);
+    return;
+  }
   await useCode("/email-otp/verify-email", email, otp);
   if (!(await restore()) && !pending.token) await signInPassword(email, password);
 }
 
 export async function requestReset(email: string): Promise<void> {
+  if (hosted) return connection().requestPasswordReset(email);
   await post("/email-otp/request-password-reset", { email });
 }
 
 export async function resetPassword(email: string, otp: string, password: string): Promise<void> {
+  if (hosted) {
+    await connection().resetPassword(email, otp, password);
+    return signInPassword(email, password);
+  }
   await post("/email-otp/reset-password", { email, otp, password });
   await signInPassword(email, password);
 }
@@ -321,6 +362,7 @@ export function resumeBridge() {
 
 /** Leaves for Google and comes back here; restore() picks the session up on return. */
 export async function signInGoogle(): Promise<void> {
+  if (hosted) return connection().social("google");
   const callback = new URL(location.href);
   if (bridgeFragment.test(callback.hash)) {
     sessionStorage.setItem(BRIDGE_RETURN, callback.hash);
@@ -354,7 +396,47 @@ export async function deleteAccount(): Promise<void> {
   await signOut().catch(forget);
 }
 
+let generation = 0;
+if (hosted)
+  bindSession(async (token, expected) => {
+    const start = generation;
+    const info = await me(token);
+    if (start !== generation || expected !== identity()) throw Error();
+    if (
+      info.ageConfirmed === false &&
+      !expected &&
+      Number.isInteger(info.minAge) &&
+      info.minAge > 0
+    ) {
+      pending = { token, minAge: info.minAge, ageOwed: true, link: "" };
+      email = info.email ?? "";
+      set("");
+      return "";
+    }
+    if (info.ageConfirmed !== true) throw Error();
+    const response = await fetch((import.meta.env.VITE_API_BASE_URL ?? "") + "/api/v1/people/me", {
+      headers: { Authorization: "Bearer " + token },
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+    });
+    if (!response.ok) throw new AuthError("Account unavailable", "", response.status);
+    const profile = (await response.json()) as { id: string };
+    if (start !== generation || expected !== identity()) throw Error();
+    if (typeof profile.id !== "string" || !profile.id || (expected && profile.id !== expected)) {
+      await forget();
+      throw new AuthError("Account changed", "", 401);
+    }
+    founder = info.founder === true;
+    email = info.email ?? "";
+    pending = nothing;
+    set(token);
+    return profile.id;
+  });
+
 async function forget() {
+  generation++;
+  clearSession();
   pending = nothing;
   founder = false;
   email = accepted = "";
@@ -366,7 +448,8 @@ async function forget() {
 
 /** Rejects, still signed in, when the session couldn't be ended: a reload would restore it. */
 export async function signOut(): Promise<void> {
-  if (customerSignIn) {
+  if (hosted) await connection().signOut();
+  else if (customerSignIn) {
     const client = await auth();
     await answer(client.signOut()).catch(signedOut);
   }

@@ -1,6 +1,7 @@
 import type { components } from "@twin/contracts";
 import { Fragment, useEffect, useState, type ButtonHTMLAttributes } from "react";
 import { LoaderCircle, QrCode, RotateCw, Smartphone } from "lucide-react";
+import { hosted, challenging, security, connection, companyProviders } from "../account/hosted";
 import { staffLogin } from "@/state/browserAccess";
 import { useSettings } from "@/state/settings";
 import {
@@ -511,12 +512,16 @@ export function SignIn({
   /** Finished before the page is left for Google. */
   before?: () => Promise<void>;
 }) {
+  const hideToken = staffLogin || import.meta.env.VITE_ORGANIZATIONS === "true";
+  const [challenge, setChallenge] = useState(false);
+  const [backup, setBackup] = useState(false);
+  const extra = useAction();
   const [method, setMethod] = useState<Method>(() =>
-    !staffLogin && new URLSearchParams(location.search).has("token")
+    !hideToken && new URLSearchParams(location.search).has("token")
       ? "token"
       : customerSignIn
         ? "email"
-        : ownerOnly && !staffLogin
+        : ownerOnly && !hideToken
           ? "token"
           : "phone",
   );
@@ -525,6 +530,11 @@ export function SignIn({
   const [tooYoung, setTooYoung] = useState(0);
   /** To the next question, into the app, or back to signing in when the session is gone. */
   const done = () => {
+    if (hosted && challenging()) {
+      setChallenge(true);
+      return;
+    }
+    setChallenge(false);
     const owed = ageNeeded();
     const offered = linkOffered();
     setLink(offered);
@@ -535,7 +545,7 @@ export function SignIn({
   const others = (["email", "password", "phone", "token"] as const).filter(
     (m) =>
       m !== method &&
-      (!staffLogin || m !== "token") &&
+      (!hideToken || m !== "token") &&
       (!ownerOnly || m !== "phone") &&
       (!before || customer(m)) &&
       (customerSignIn || !customer(m)),
@@ -544,10 +554,34 @@ export function SignIn({
     email: "Use email code",
     password: "Use password",
     phone: "Use phone",
-    token: staffLogin ? "" : "Use token",
+    token: hideToken ? "" : "Use token",
   };
   // This browser already opens the founder's places with a saved key: one tap ties them to
   // the sign-in, so they open everywhere without it.
+  if (challenge)
+    return (
+      <section className="scene-prompt sign-in">
+        <h1>Two-step sign-in</h1>
+        <Step
+          key={String(backup)}
+          button="Verify"
+          submit={async (f) => {
+            await security.verify(field(f, "code"), backup);
+            done();
+          }}
+        >
+          <input
+            aria-label={backup ? "Backup code" : "App code"}
+            placeholder={backup ? "Backup code" : "App code"}
+            name="code"
+            autoComplete="one-time-code"
+            required
+          />
+        </Step>
+        <button onClick={() => setBackup(!backup)}>{backup ? "App code" : "Backup code"}</button>
+        <button onClick={() => setChallenge(false)}>Back</button>
+      </section>
+    );
   if (link)
     return (
       <Question
@@ -592,11 +626,52 @@ export function SignIn({
     <section className="scene-prompt sign-in">
       <h1>{title}</h1>
       {customerSignIn && customer(method) && <Google before={before} />}
+      {hosted && customer(method) && (
+        <>
+          <button
+            disabled={!!extra.busy}
+            onClick={() =>
+              extra.run("passkey", async () => {
+                await connection().passkey();
+                done();
+              })
+            }
+          >
+            Use passkey
+          </button>
+          <button
+            disabled={!!extra.busy}
+            onClick={() =>
+              extra.run("apple", async () => {
+                await before?.();
+                await connection().social("apple");
+              })
+            }
+          >
+            Continue with Apple
+          </button>
+          {companyProviders().map((p) => (
+            <button
+              key={p.id}
+              disabled={!!extra.busy}
+              onClick={() =>
+                extra.run("company", async () => {
+                  await before?.();
+                  await connection().company(p.id, p.origin);
+                })
+              }
+            >
+              {p.name}
+            </button>
+          ))}
+          {extra.alert}
+        </>
+      )}
       {method === "email" ? (
         <EmailCode done={done} />
       ) : method === "password" ? (
         <Password done={done} />
-      ) : !staffLogin && method === "token" ? (
+      ) : !hideToken && method === "token" ? (
         <Step
           button="Connect"
           submit={(form) => {

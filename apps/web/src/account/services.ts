@@ -4,6 +4,7 @@ export interface Security {
   verify(code: string, backup: boolean): Promise<void>;
   read(org: string): Promise<{
     twoStep: boolean;
+    provider?: string;
     passkeys: { id: string; name: string; removable?: boolean }[];
     sessions: { id: string; name: string; current: boolean }[];
     policy?: {
@@ -14,14 +15,19 @@ export interface Security {
       directory?: string;
     };
   }>;
-  enroll(): Promise<{ secret: string; uri: string; backupCodes: string[] }>;
+  link?(org: string, provider: string, unlink: boolean): Promise<void>;
+  enroll(
+    org?: string,
+    password?: string,
+  ): Promise<{ secret: string; uri: string; backupCodes: string[] }>;
   change(
     org: string,
     action:
       | { type: "email"; email: string }
       | { type: "password"; password: string; next: string }
       | { type: "enable"; code: string }
-      | { type: "disable" | "addPasskey" }
+      | { type: "disable"; password?: string }
+      | { type: "addPasskey" }
       | { type: "removePasskey" | "revokeSession"; id: string }
       | { type: "requireCompany" | "requireTwoStep"; enabled: boolean },
   ): Promise<void>;

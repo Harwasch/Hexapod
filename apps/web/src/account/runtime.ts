@@ -1,3 +1,5 @@
+import { plan } from "./plan";
+import { hosted, security } from "./hosted";
 import type { Services } from "./services";
 import { features } from "./access";
 import { receive } from "./api";
@@ -14,6 +16,10 @@ export const runtime: { env: Record<string, unknown>; services: Services } = {
   },
   services: {},
 };
+if (runtime.env.VITE_ORGANIZATIONS === "true") {
+  if (hosted) runtime.services.security = security;
+  if (["test", "live"].includes(String(runtime.env.VITE_BILLING))) runtime.services.plan = plan;
+}
 export function enabled() {
   const { security, privacy, plan } = runtime.services;
   return features(runtime.env, { security: !!security, privacy: !!privacy, plan: !!plan });

@@ -5,6 +5,7 @@ import { date, field, useAction } from "./actions";
 import type { Schema } from "./access";
 import { Email, Form, Load, Toggle } from "./Controls";
 import type { Workspace } from "./Organization";
+import { companyProviders } from "./hosted";
 import { enabled, runtime } from "./runtime";
 import type { Plan, Privacy, Security } from "./services";
 
@@ -87,6 +88,7 @@ function SecurityPage({ workspace, service }: { workspace: Workspace; service: S
   const org = profile.organization.id;
   const flags = enabled();
   const act = useAction();
+  const [password, setPassword] = useState("");
   const [setup, set] = useState<Awaited<ReturnType<Security["enroll"]>>>();
   const change = (action: Parameters<Security["change"]>[1], confirm?: string) =>
     act({
@@ -145,12 +147,57 @@ function SecurityPage({ workspace, service }: { workspace: Workspace; service: S
                 </details>
               </>
             )}
+            {allowed.write &&
+              service.link &&
+              [
+                "google",
+                ...companyProviders()
+                  .filter((p) => p.id === data.provider)
+                  .map((p) => p.id),
+              ].map((provider) => {
+                const name = provider === "google" ? "Google" : (policy?.company ?? "Company");
+                return (
+                  <div className="tv-row" key={provider}>
+                    <button onClick={() => act({ run: () => service.link!(org, provider, false) })}>
+                      Link {name}
+                    </button>
+                    <button
+                      onClick={() =>
+                        act({
+                          confirm: "Unlink " + name + "?",
+                          run: () => service.link!(org, provider, true),
+                        })
+                      }
+                    >
+                      Unlink {name}
+                    </button>
+                  </div>
+                );
+              })}
             <h2>Two-step login</h2>
+            {service.link && allowed.write && !setup && (
+              <label>
+                Password (if set)
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+              </label>
+            )}
             {data.twoStep ? (
               <div className="tv-row">
                 On
                 {allowed.write && !policy?.requireTwoStep && (
-                  <button onClick={() => change({ type: "disable" }, "Turn off two-step login?")}>
+                  <button
+                    onClick={() =>
+                      change(
+                        { type: "disable", ...(password ? { password } : {}) },
+                        "Turn off two-step login?",
+                      )
+                    }
+                  >
                     Turn off
                   </button>
                 )}
@@ -187,7 +234,8 @@ function SecurityPage({ workspace, service }: { workspace: Workspace; service: S
                 onClick={() =>
                   act({
                     run: async () => {
-                      const enrollment = await service.enroll();
+                      const enrollment = await service.enroll(org, password);
+                      setPassword("");
                       if (
                         !enrollment.uri.startsWith("otpauth://totp/") ||
                         enrollment.uri.length > 1024 ||

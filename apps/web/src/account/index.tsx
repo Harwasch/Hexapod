@@ -27,6 +27,8 @@ import { client, shared } from "./api";
 import { Load, Page, State } from "./Controls";
 import { Account, Activity, Organizations, Share, Team, type Workspace } from "./Organization";
 import { current, discard, enabled, subscribe } from "./runtime";
+import { DeleteAccount } from "./DeleteAccount";
+import { hosted } from "./hosted";
 import { Gate } from "./Gate";
 import { Optional } from "./Optional";
 import "./tokens.css";
@@ -164,11 +166,41 @@ function Receipt({
   );
 }
 
+// Resolve an invite or isolated view before the scene router starts any requests.
+export function AccountRoot({
+  children,
+  changed,
+}: {
+  children: React.ReactNode;
+  changed: () => void;
+}) {
+  if (!enabled().organizations) return children;
+  return <Boundary changed={changed}>{children}</Boundary>;
+}
+function Boundary({ children, changed }: { children: React.ReactNode; changed: () => void }) {
+  const session = useSyncExternalStore(onAccountChange, customerToken);
+  const receipt = useSyncExternalStore(subscribe, current);
+  const [signing, start] = useState<number>();
+  const [skipChallenge, skip] = useState(false);
+  const content =
+    receipt && (receipt.kind !== "invite" || session || signing !== receipt.id) ? (
+      <Session session={session} signIn={() => start(receipt.id)} changed={changed} />
+    ) : (
+      children
+    );
+  if (!session && skipChallenge) return content;
+  return (
+    <Gate signedIn={!!session} changed={changed} signIn={() => skip(true)}>
+      {content}
+    </Gate>
+  );
+}
+
 function Entry(props: Props) {
   const session = useSyncExternalStore(onAccountChange, customerToken);
   // A different session must never inherit a previous modal, including an outstanding confirmation.
   const [owner, setOwner] = useState({ session, version: 0 });
-  if (owner.session !== session) {
+  if (owner.session !== session && !(hosted && session && owner.session)) {
     setOwner({ session, version: owner.version + 1 });
     return null;
   }
@@ -192,6 +224,10 @@ function Session({ session, ...props }: Props & { session: string }) {
   const flags = enabled();
   const [screen, go] = useState<Screen>();
   const tenant = useRef<string>(undefined);
+  function signInAgain() {
+    go(undefined);
+    void Promise.resolve(signOut()).then(props.signIn, props.changed);
+  }
   async function select(id?: string) {
     if (id) await client(session, id).profile();
     tenant.current = id;
@@ -269,15 +305,14 @@ function Session({ session, ...props }: Props & { session: string }) {
                       {!pages[screen] ? (
                         <State state="Unavailable" />
                       ) : screen === "Account" ? (
-                        <Account workspace={workspace} choose={() => go("Choose organization")} />
+                        <>
+                          <Account workspace={workspace} choose={() => go("Choose organization")} />
+                          {flags.security && !flags.privacy && (
+                            <DeleteAccount workspace={workspace} signIn={signInAgain} />
+                          )}
+                        </>
                       ) : screen === "Team" ? (
-                        <Team
-                          workspace={workspace}
-                          signIn={() => {
-                            go(undefined);
-                            void Promise.resolve(signOut()).then(props.signIn, props.changed);
-                          }}
-                        />
+                        <Team workspace={workspace} signIn={signInAgain} />
                       ) : screen === "Choose organization" ? (
                         <Organizations workspace={workspace} />
                       ) : screen === "Share place" ? (

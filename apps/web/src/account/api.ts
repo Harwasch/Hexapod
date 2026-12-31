@@ -35,7 +35,8 @@ async function request(
     redirect: "error",
     signal: AbortSignal.timeout(30000),
   });
-  if (!response.ok) throw new Refused(response.status);
+  if (!response.ok && !(path === "/me" && method === "DELETE" && response.status === 409))
+    throw new Refused(response.status);
   return response;
 }
 
@@ -83,6 +84,34 @@ export function client(session: string, org?: string) {
         throw new Refused(404);
       return profile;
     },
+    async deletePerson(home: string, teams?: Schema["DeletePerson"]["teams"]) {
+      if (!home) throw new Refused(404);
+      const result = await call<Schema["DecisionsRequired"] | { purgeAfter: string }>(
+        "/me",
+        "DELETE",
+        teams ? { teams } : undefined,
+        home,
+      );
+      if ("purgeAfter" in result && Number.isFinite(Date.parse(result.purgeAfter))) return null;
+      if (
+        "code" in result &&
+        result.code === "ownership_required" &&
+        Array.isArray(result.teams) &&
+        result.teams.length &&
+        result.teams.every(
+          (t) =>
+            t.organizationId &&
+            typeof t.name === "string" &&
+            Array.isArray(t.members) &&
+            t.members.every((m) => m.personId && typeof m.name === "string"),
+        )
+      )
+        return result.teams;
+      throw new Refused(409);
+    },
+    billing: () => call<Schema["BillingRead"]>("/billing"),
+    openBilling: (body: Schema["OpenBilling"]) =>
+      call<Schema["Destination"]>("/billing/open", "POST", body),
     rename: (name: string) => call("/people/me", "PATCH", { name }),
     organizations: () => call<Schema["OrganizationRead"][]>("/organizations"),
     create: (name: string) => call<Schema["OrganizationRead"]>("/organizations", "POST", { name }),

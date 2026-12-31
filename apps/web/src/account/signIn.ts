@@ -7,6 +7,7 @@ interface Binding {
   restore(jwt: string): Promise<string>;
   reauthenticate(): Promise<string>;
   password?(): Promise<string>;
+  awaitingAge?(): boolean;
 }
 type Change =
   | { type: "enable"; code: string }
@@ -128,11 +129,15 @@ function transport(binding: Binding) {
       check((await b.reauthenticate()) === b.person);
       return request(path, body, true, false);
     }
+    if (path === "get-session" && r.status === 401) return null;
+    if (!r.ok && record(data).code === "EMAIL_NOT_VERIFIED") throw new Error("EMAIL_NOT_VERIFIED");
     check(r.ok);
     return data;
   }
-  async function restore() {
-    const result = record(await request("get-session"));
+  async function resume() {
+    const value = await request("get-session");
+    if (value === null) return false;
+    const result = record(value);
     const jwt = str(record(result.session).token);
     check(jwt.split(".").length === 3);
     const person = await b.restore(jwt).catch(async (error: unknown) => {
@@ -141,7 +146,12 @@ function transport(binding: Binding) {
       await new Promise((resolve) => setTimeout(resolve, 15_000));
       return b.restore(jwt);
     });
+    if (!person && !b.person && b.awaitingAge?.()) return true;
     check(person && (!b.person || person === b.person));
+    return true;
+  }
+  async function restore() {
+    check(await resume());
   }
   async function password() {
     return b.password ? { password: await b.password() } : {};
@@ -168,6 +178,7 @@ function transport(binding: Binding) {
   }
   return {
     restore,
+    resume,
     // The hint only offers a choice. An explicit action after sign-in starts
     // another provider proof, with the destination supplied by trusted settings.
     connection() {
@@ -189,9 +200,13 @@ function transport(binding: Binding) {
       await restore();
       return "signed-in";
     },
-    async register(email: string, password: string, name: string) {
-      await request("sign-up/email", { email, password, name });
+    async sendVerification(email: string) {
       await request("email-otp/send-verification-otp", { email, type: "email-verification" });
+    },
+    async register(email: string, password: string, name: string, send = true) {
+      await request("sign-up/email", { email, password, name });
+      if (send)
+        await request("email-otp/send-verification-otp", { email, type: "email-verification" });
     },
     async verifyAddress(email: string, otp: string) {
       await request("email-otp/verify-email", { email, otp });
