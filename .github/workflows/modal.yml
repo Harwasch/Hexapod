@@ -96,6 +96,20 @@ jobs:
           for name in ("run_stage_mesh_l4", "run_stage_mesh_cpu8"):
               print(name, modal.Function.from_name("twin-pipeline", name).get_current_stats())
           PY
+          cat > ping.py <<'PY'
+          import modal
+
+          app = modal.App("limit-ping")
+
+          @app.function(timeout=60)
+          def ping():
+              return "pong"
+
+          @app.local_entrypoint()
+          def main():
+              print("PING", ping.remote())
+          PY
+          timeout 90 uvx modal==1.5.5 run ping.py 2>&1 | grep -v "https://" || echo "PING failed"
           uvx modal==1.5.5 app history worldops-live-vision --json | jq -r '.[:2][] | [.version, .time_deployed] | @tsv'
   # A separate job: it needs no storage secret, and must never rebuild the training image.
   live-vision:
