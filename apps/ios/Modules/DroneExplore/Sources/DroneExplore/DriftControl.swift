@@ -16,10 +16,6 @@ struct DriftControl {
 
   func waited(at now: Double) -> Double { waiting.map { now - $0 } ?? 0 }
 
-  // A neutral air measurement ends the positioning move. Its 21 s
-  // duration cannot count toward the next two-second settling window.
-  mutating func measureAir() { self = DriftControl() }
-
   mutating func brake() {
     moving = nil
     quiet = nil
