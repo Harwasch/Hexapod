@@ -6,35 +6,38 @@ import Testing
 @testable import DroneExplore
 
 @Test func resumeAndReturn() async throws {
+  try await checkResumeAndReturn(DroneExplorer())
+}
+
+private func checkResumeAndReturn(_ explorer: isolated DroneExplorer) throws {
   let w = SimulatedWorld()
   let scan = w.spinScan()
-  let explorer = DroneExplorer()
   let profile = SimulatedWorld.profile
-  try await explorer.begin(scan: scan, space: w.space, profile: profile, resume: nil)
+  try explorer.begin(scan: scan, space: w.space, profile: profile, resume: nil)
   let a = SimulatedWorld.pose(at: Point(-0.7, 1.2, 0), yaw: 0)
   let b = SimulatedWorld.pose(at: Point(0.7, 1.2, 0), yaw: 0)
-  await explorer.observe(w.depth(camera: a, time: 1))
-  await explorer.observe(w.depth(camera: b, time: 2))
-  let share = await explorer.progress().coverage
+  explorer.observe(w.depth(camera: a, time: 1))
+  explorer.observe(w.depth(camera: b, time: 2))
+  let share = explorer.progress().coverage
   #expect(share > 0 && share < 1)
-  let saved = try await explorer.saved()
-  try await explorer.begin(scan: scan, space: w.space, profile: profile, resume: saved)
-  #expect(await explorer.progress().coverage == share)
+  let saved = try explorer.saved()
+  try explorer.begin(scan: scan, space: w.space, profile: profile, resume: saved)
+  #expect(explorer.progress().coverage == share)
   var t = Telemetry(receivedAt: 3, flight: .flying, motorsOn: true, batteryPercent: 90)
   var pose = PoseEstimate(time: 2.8, state: .locked, body: a, error: 0.02, confidence: 0.88)
-  #expect(await explorer.wish(pose: pose, telemetry: t, now: 3).phase == .turn)
+  #expect(explorer.wish(pose: pose, telemetry: t, now: 3).phase == .turn)
   t.batteryPercent = 23
-  #expect(await explorer.wish(pose: pose, telemetry: t, now: 3.1).phase == .goHome)
+  #expect(explorer.wish(pose: pose, telemetry: t, now: 3.1).phase == .goHome)
   pose.time = 2.5
-  #expect(await explorer.wish(pose: pose, telemetry: t, now: 3.2).phase == .hover)
+  #expect(explorer.wish(pose: pose, telemetry: t, now: 3.2).phase == .hover)
   // Keep this throw out of the async expectation macro. In Swift 6.2
   // release builds ASan reports an out-of-bounds write in that expansion.
   do {
-    try await explorer.begin(scan: scan, space: w.space, profile: profile, resume: Data([1, 2]))
+    try explorer.begin(scan: scan, space: w.space, profile: profile, resume: Data([1, 2]))
     Issue.record("Accepted a corrupt checkpoint")
   } catch is DecodingError {}
   #expect(
-    await explorer.freeSpace().freeTravel(
+    explorer.freeSpace().freeTravel(
       from: a.position, along: .init(1, 0, 0),
       halfExtents: .zero, limit: 1) == 0)
 }
