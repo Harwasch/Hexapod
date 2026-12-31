@@ -21,7 +21,10 @@ enum FlightSample {
   static func registeredDepth(_ view: DepthView?, pose: PoseEstimate, frame: CameraFrame)
     -> DepthView?
   {
+    // Mirror DroneTrack.preciseCameraLock across revisions predating that API.
+    // Keep broad navigation fixes in the error audit, never as camera evidence.
     guard var d = view, registered(pose, frame: frame),
+      pose.source == .camera, pose.positionBound(age: 0) < 0.30,
       let camera = pose.camera, d.camera == camera, d.time == frame.time, d.lens == frame.lens,
       (1...4096).contains(d.width), (1...4096).contains(d.height),
       d.metres.count == d.width * d.height, (0...1).contains(d.relativeError),
