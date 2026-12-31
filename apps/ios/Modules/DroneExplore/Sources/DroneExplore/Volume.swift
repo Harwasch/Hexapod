@@ -134,6 +134,7 @@ struct Volume: FreeSpace {
         padPeaks[col] = max(p.y, padPeaks[col] ?? -.infinity)
       }
       overhead(p, uncertainty: 0)
+      atlas?.obstruct(p)
       mark(Key(p), solid: true)
     }
     resolvePad()
@@ -153,7 +154,9 @@ struct Volume: FreeSpace {
       if n <= 1 { continue }
       for j in 0...n {
         for k in 0...(n - j) {
-          mark(Key(a + (b * Double(j) + c * Double(k)) / Double(n)), solid: true)
+          let sample = a + (b * Double(j) + c * Double(k)) / Double(n)
+          atlas?.obstruct(sample)
+          mark(Key(sample), solid: true)
         }
       }
     }
@@ -254,7 +257,7 @@ struct Volume: FreeSpace {
         let b = p + v * n
         let low = Point(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z)) - h
         let high = Point(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z)) + h
-        guard atlas.covers(low, high) else { return progress }
+        guard atlas.covers(low, high), evidence.intact(from: low, to: high) else { return progress }
         progress = n
       }
       return limit

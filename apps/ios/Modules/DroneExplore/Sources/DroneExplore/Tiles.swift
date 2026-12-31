@@ -101,6 +101,18 @@ struct Tiles: Sendable {
     return true
   }
 
+  func intact(from a: Point, to b: Point) -> Bool {
+    guard !cold.isEmpty || !failed.isEmpty else { return true }
+    let lo = Key(a).tile
+    let hi = Key(b).tile
+    for x in lo.x...hi.x {
+      for y in lo.y...hi.y {
+        for z in lo.z...hi.z where !intact(Key(x, y, z)) { return false }
+      }
+    }
+    return true
+  }
+
   mutating func close(_ id: Key) {
     hot[id] = nil
     cold[id] = nil

@@ -143,3 +143,28 @@ private func observation(_ x: Double, _ time: Double, _ error: Double?) -> Depth
   map.observe(observation(0, 4, 0.02))
   #expect(map.volume.captureBound == 0.06)
 }
+
+@Test func coarseSweepsCannotIgnoreMeshOrLostFinePages() throws {
+  let w = SimulatedWorld(site: .factory)
+  var map = Volume(space: w.space, launch: w.launch.position)
+  var grid = SurveyGrid(w.space)
+  for x in -5...12 {
+    for z in -5...5 {
+      grid.columns[SurveyGrid.id(x, z)] = SurveyGrid.Column(open: 0xffff)
+    }
+  }
+  map.atlas = grid
+  let p = Point(0, 2, 0)
+  let v = Point(1, 0, 0)
+  func travel(_ volume: Volume) -> Double {
+    volume.freeTravel(from: p, along: v, halfExtents: .init(repeating: 0.4), limit: 2)
+  }
+  #expect(travel(map) == 2)
+  var lost = map
+  lost.evidence.close(Key(p).tile)
+  #expect(travel(lost) == 0)
+  let obstacle = SpinScan(
+    vertices: [.init(1.4, 2, 0)], triangles: [], keyframes: [], launch: w.launch)
+  try map.mesh(obstacle)
+  #expect(travel(map) < 1.1)
+}

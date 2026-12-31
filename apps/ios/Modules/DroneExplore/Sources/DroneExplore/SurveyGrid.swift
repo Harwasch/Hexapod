@@ -45,6 +45,13 @@ struct SurveyGrid: Sendable {
     return true
   }
 
+  mutating func obstruct(_ p: Point) {
+    let y = Self.bin(p.y - base)
+    guard y >= 0, y < levels else { return }
+    let id = Self.id(Self.bin(p.x), Self.bin(p.z))
+    columns[id, default: Column()].blocked |= 1 << y
+  }
+
   mutating func observe(_ view: DepthView, spin: Bool) {
     let w = view.width
     let h = view.height
@@ -207,6 +214,7 @@ extension Volume: CoarseFlightSpace {
     // the intervening layers, also at negative and non-integral floors.
     let lo = max(bottom + 1, SurveyGrid.bin(start.y - h.y - r - grid.base))
     let hi = min(top - 1, SurveyGrid.bin(start.y + h.y + r - grid.base))
+    guard evidence.intact(from: a - h - r, to: b + h + r) else { return false }
     return grid.covers(
       Point(a.x - h.x - r, grid.base + (Double(lo) + 0.5) * cell, a.z - h.z - r),
       Point(b.x + h.x + r, grid.base + (Double(hi) + 0.5) * cell, b.z + h.z + r))
