@@ -7,13 +7,13 @@ from decimal import ROUND_CEILING, Decimal
 from uuid import UUID
 
 from PIL import Image
-from sqlalchemy import case, func, select, text, update
+from sqlalchemy import case, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models.base import utcnow
 from app.models.draw import DrawView
-from app.models.scene import Calibration, SceneScan, Sensor
+from app.models.scene import Calibration, Element, SceneScan, Sensor
 from app.schemas import draw as s
 from app.schemas.scene import CalibrationCreate
 from app.services import blob_store
@@ -148,11 +148,29 @@ def reserve(
     # (legacy clients), only an entirely approximate place is known to be
     # wrong. A place with no scans can still draw from fixed cameras alone.
     measured = SceneScan.placement != "approximate"
+    # History exposes unregistered approximate visits when they have elements.
+    # Match scene_history.publisher without counting a stopped, empty visit.
+    visible = (
+        select(Element.id)
+        .where(
+            Element.scene_id == scene_id,
+            Element.superseded_at.is_(None),
+            or_(
+                *(
+                    Element.id.like(func.concat(prefix, SceneScan.sensor_id, ":%"))
+                    for prefix in ("kf:", "mesh:", "real:", "tile:kf:")
+                )
+            ),
+        )
+        .exists()
+    )
     matches = select(func.bool_or(measured)).where(
         SceneScan.scene_id == scene_id,
         SceneScan.deleted_at.is_(None),
         SceneScan.sensor_id.is_not(None),
-        SceneScan.result.not_in(("pending", "unregistered")),
+        SceneScan.result != "pending",
+        (SceneScan.result != "unregistered")
+        | (~measured & (SceneScan.stopped_at.is_(None) | visible)),
     )
     if group is not None:
         matches = matches.where(func.coalesce(SceneScan.scene_group, SceneScan.id) == group)

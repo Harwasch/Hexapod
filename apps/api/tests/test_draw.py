@@ -697,8 +697,10 @@ def test_phone_placement_and_scan_purge(
         )
     )
     rows = []
+    requests = []
     for sid in [*phones[:2], previous]:
         value = s.DrawRequest.model_validate(payload(hiddenSensorId=str(phones[1])))
+        requests.append(value.model_dump(mode="json", by_alias=True))
         row = draw.reserve(db, get_settings(), place, value)
         db.flush()
         row.lease = uuid4()
@@ -730,6 +732,14 @@ def test_phone_placement_and_scan_purge(
         rows.append(row.id)
     place_retention.delete_scan(db, scan, now)
     db.commit()
+    history = locked.get(ready + "/jobs", headers=OPERATOR).json()
+    for i in (0, 2):
+        url = f"{ready}/jobs/{rows[i]}"
+        assert all(job["id"] != str(rows[i]) for job in history)
+        assert locked.get(url, headers=OPERATOR).status_code == 404
+        assert locked.post(url + "/cancel", headers=OPERATOR).status_code == 404
+        assert locked.post(ready, headers=OPERATOR, json=requests[i]).status_code == 404
+    assert locked.post(ready + "/claim", headers=WORKER).json() is None
     place_retention.purge(db, now + timedelta(days=8), write=True, stores=[storage])
     db.commit()
     db.expire_all()
@@ -1192,3 +1202,117 @@ def test_refuse_unknown_or_approximate_group_before_reservation(
     # Reservation lock and frame check share one statement.
     sql = str(db.execute.call_args_list[0].args[0])
     assert "pg_advisory_xact_lock" in sql and "scene_scans" in sql
+
+
+def test_draw_room_grant_only_marks_authorized_viewers(monkeypatch: pytest.MonkeyPatch) -> None:
+    import secrets
+
+    import jwt
+    from starlette.requests import Request
+
+    from app.api.v1 import scenes
+    from app.schemas.scene import GrantRequest
+    from app.services import live_wake
+    from app.services.place_keys import PlaceGrant
+
+    secret = secrets.token_hex(32)
+    settings = Settings(
+        draw_view="owner",
+        livekit_url="ws://localhost",
+        livekit_api_key="test",
+        livekit_api_secret=secret,
+    )
+    db = MagicMock(spec=Session)
+    founder = FOUNDER_ACCOUNT_ID
+    place = Scene(id=uuid4(), owner_id=founder)
+    db.get.return_value = place
+    sensor = Sensor(id=uuid4(), scene_id=place.id)
+    db.scalar.return_value = sensor
+    monkeypatch.setattr(live_wake.WAKER, "nudge", MagicMock())
+    owner = gate.Caller("customer", founder)
+    key = PlaceGrant(uuid4(), founder, place.id, ("place:view",))
+
+    def marked(caller: gate.Caller, grant: GrantRequest) -> bool:
+        request = Request({"type": "http", "state": {"caller": caller}})
+        token = scenes.room_grant(place.id, grant, db, settings, request).token
+        claims = jwt.decode(token, secret, algorithms=["HS256"])
+        assert claims["video"]["canUpdateOwnMetadata"] is False
+        return bool(claims["attributes"].get("draw") == "1")
+
+    viewer = GrantRequest(role="viewer")
+    assert marked(owner, viewer)
+    operator = gate.Caller("operator", founder)
+    assert marked(operator, viewer)
+    assert not marked(operator, GrantRequest(role="sensor", sensor_id=sensor.id))
+    for caller in (
+        gate.Caller("anonymous", None),
+        gate.Caller("browser", founder),
+        gate.Caller("place-key", founder, place_key=key),
+        gate.Caller("customer", uuid4()),
+        gate.Caller("service", founder, service="live"),
+    ):
+        assert not marked(caller, viewer)
+    settings.draw_view = "off"
+    assert not marked(owner, viewer)
+    settings.draw_view = "owner"
+    place.owner_id = uuid4()
+    assert not marked(owner, viewer)
+
+
+@pytest.mark.parametrize("replay", [True, False])
+def test_deleted_source_hidden_on_replay_and_cancel(replay: bool) -> None:
+    from app.api.v1 import draw as routes
+    from app.services.errors import NotFoundError
+
+    db = MagicMock(spec=Session)
+    value = s.DrawRequest.model_validate(payload())
+    source = uuid4()
+    row = DrawView(
+        id=uuid4(),
+        scene_id=uuid4(),
+        source_sensor_ids=[source],
+        request=value.model_dump(mode="json"),
+        camera=CAMERA,
+        status="done",
+        stage="done",
+        created_at=utcnow(),
+        deadline=utcnow(),
+        reserved_micros=500_000,
+        skipped=[],
+    )
+    db.scalar.return_value = row
+    db.scalars.return_value = [source]
+    with pytest.raises(NotFoundError):
+        if replay:
+            routes.request_draw(row.scene_id, value, Settings(), db)
+        else:
+            routes.cancel_draw(row.scene_id, row.id, db)
+    db.add.assert_not_called()
+
+
+def test_unregistered_approximate_keyframe_blocks_draw_without_anchor(
+    ready: str, locked: TestClient, db: Session
+) -> None:
+    from app.models.scene import Element
+
+    place = UUID(ready.split("/")[-2])
+    phone = Sensor(scene_id=place, kind="phone", name="Camera", simulated=False)
+    db.add(phone)
+    db.flush()
+    scan = SceneScan(
+        scene_id=place,
+        sensor_id=phone.id,
+        result="unregistered",
+        placement="approximate",
+        stopped_at=utcnow(),
+    )
+    db.add(scan)
+    db.add(Element(scene_id=place, id=f"kf:{phone.id}:42", version=1, created_at=utcnow(), data={}))
+    db.commit()
+    for automatic in [False, True]:
+        for params in [{}, {"sceneGroup": str(scan.id)}]:
+            response = locked.post(
+                ready, params=params, headers=OPERATOR, json=payload(automatic=automatic)
+            )
+            assert response.status_code == 409 and response.json()["code"] == "unplaced"
+    assert db.scalar(select(DrawView)) is None

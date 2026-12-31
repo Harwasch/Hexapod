@@ -204,3 +204,16 @@ test("mobile framing follows the first camera even when no element changed", () 
   state.cameraArrived();
   expect(look.mock.calls.at(-1)?.[1][0]).toBe(6);
 });
+
+test("a visible unregistered approximate scan needs an anchor for Draw", () => {
+  const loose = scan("c", 5, { ...apart, result: "unregistered" });
+  const visible = [row("kf:s-c:42", 1)];
+  for (const preferPlace of [true, false]) {
+    const shown = shownScenes([loose], visible, null, preferPlace);
+    expect(shown.aligned).toBe(false);
+    expect(shown.current).toBeNull();
+    expect(shown.hidden.size).toBe(0);
+    expect(shownScenes([loose], [], null, preferPlace).aligned).toBe(true);
+    expect(shownScenes([scans[0]!, loose], visible, null, preferPlace).aligned).toBe(true);
+  }
+});

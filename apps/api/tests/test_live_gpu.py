@@ -165,7 +165,18 @@ def test_background_yields_to_scans_and_leaves_the_last_reservation() -> None:
     now = datetime(2026, 12, 22, 12, tzinfo=UTC)
     row = LiveGpuDay(day=now.date(), seconds=0, calls=0)
     assert live_gpu.reserve(row, now, live_gpu.CALL_SECONDS, uuid4(), background=True) == "capped"
-    assert live_gpu.reserve(row, now, 7200, uuid4(), background=True) == "gpu"
+    optional = uuid4()
+    assert live_gpu.reserve(row, now, 7200, optional, background=True) == "gpu"
     assert live_gpu.reserve(row, now, 7200, uuid4(), background=True) == "busy"
-    assert live_gpu.reserve(row, now, 7200, uuid4()) == "gpu"
-    assert row.calls == 2
+    # The previous API uses plain UUID keys and parses each ISO expiry.
+    assert datetime.fromisoformat(row.reservations[str(optional)]) > now
+    legacy = LiveGpuDay(day=row.day, seconds=row.seconds, calls=1, reservations=row.reservations)
+    live_gpu.settle(legacy, optional, 12)
+    assert legacy.seconds == 12 and legacy.reservations == {}
+    for _ in range(live_gpu.MAX_CALLS):
+        assert live_gpu.reserve(row, now, 7200, uuid4()) == "gpu"
+    assert live_gpu.reserve(row, now, 7200, uuid4()) == "busy"
+    assert row.seconds == (live_gpu.MAX_CALLS + 1) * live_gpu.CALL_SECONDS
+    live_gpu.settle(row, optional, 12)
+    assert row.seconds == live_gpu.MAX_CALLS * live_gpu.CALL_SECONDS + 12
+    assert live_gpu.reserve(row, now, 7200, uuid4()) == "busy"

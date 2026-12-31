@@ -265,3 +265,99 @@ async def test_close_during_admission_returns_the_grant_without_starting_gpu():
     with pytest.raises(asyncio.CancelledError):
         await task
     assert sent[1] == {"settleId": sent[0]["reserveId"], "seconds": 0}
+
+
+@pytest.fixture
+def accelerator(monkeypatch):
+    modal = MagicMock()
+    invoke = AsyncMock(return_value=b"")
+    modal.Cls.from_name.return_value.return_value.window.remote.aio = invoke
+    monkeypatch.setitem(sys.modules, "modal", modal)
+    monkeypatch.setattr(worker, "os", MagicMock(getenv=lambda name, default: default))
+    send = AsyncMock(return_value={"state": "gpu"})
+    monkeypatch.setattr(worker, "Budget", lambda scene: Budget(scene, send))
+    monkeypatch.setattr(Lease, "IDLE_S", 0)
+    return invoke, send
+
+
+@pytest.mark.parametrize("dense,photos", [(True, []), (True, [b"real"]), (False, [b"live"])])
+@pytest.mark.parametrize("error", [TimeoutError, OSError, asyncio.CancelledError])
+async def test_ambiguous_dispatch_charges_call_limit_and_tail(accelerator, dense, photos, error):
+    invoke, send = accelerator
+    remote = await worker.modal_remote("local", dense=dense)()
+    invoke.side_effect = error
+    with pytest.raises((RuntimeError, asyncio.CancelledError)):
+        await remote(photos, True)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    reserve, settle = send.await_args_list
+    assert settle.args[1] == {"settleId": reserve.args[1]["reserveId"], "seconds": 90}
+
+
+@pytest.mark.parametrize("dispatched", [True, False])
+async def test_last_close_during_draw_stops_only_admission(accelerator, dispatched, monkeypatch):
+    from draw.room import Room
+    from draw.worker import Client
+
+    invoke, send = accelerator
+    blocked, release = asyncio.Event(), asyncio.Event()
+
+    async def pause(*args):
+        blocked.set()
+        await release.wait()
+        return {"state": "gpu"}
+
+    if dispatched:
+        monkeypatch.setattr(worker, "time", MagicMock(monotonic=MagicMock(side_effect=[10, 29.5])))
+        invoke.side_effect = pause
+    else:
+        send.side_effect = pause
+    client = Client("", MagicMock(), Room())
+    estimate = client.metric = depth.metric("local")
+    estimate.warm()
+    task = estimate.starting
+    await blocked.wait()
+    client.preload.drawing = True
+    client.closed()
+    if dispatched:
+        client.preload.drawing = False
+        client.closed()
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(task, return_exceptions=True)
+    assert invoke.await_count == int(dispatched)
+    assert task.cancelled() is not dispatched
+    reserve, settle = send.await_args_list
+    assert settle.args[1]["settleId"] == reserve.args[1]["reserveId"]
+    assert settle.args[1]["seconds"] == (49.5 if dispatched else 0)
+
+
+async def test_shutdown_cancels_outstanding_start_at_full_bound(accelerator):
+    from draw.room import Room
+    from draw.worker import Client
+
+    invoke, send = accelerator
+    started = asyncio.Event()
+
+    async def blocked(*args):
+        started.set()
+        await asyncio.Future()
+
+    invoke.side_effect = blocked
+    client = Client("", MagicMock(), Room())
+    client.metric = depth.metric("local")
+    client.metric.warm()
+    await started.wait()
+    client.closed()
+    await asyncio.wait_for(client.cool(), 1)
+    assert send.await_args_list[-1].args[1]["seconds"] == 90
+
+
+async def test_lost_reply_after_limit_charges_actual_duration(accelerator, monkeypatch):
+    invoke, send = accelerator
+    monkeypatch.setattr(worker, "time", MagicMock(monotonic=MagicMock(side_effect=[10, 80])))
+    invoke.side_effect = OSError
+    remote = await worker.modal_remote("local", dense=True)()
+    with pytest.raises(RuntimeError):
+        await remote([], True)
+    assert send.await_args_list[-1].args[1]["seconds"] == 100

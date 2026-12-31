@@ -18,6 +18,7 @@ class Metric:
         self.scene = scene
         self.remote: Remote | None = None
         self.single_only = False
+        self.dispatched = asyncio.Event()
         self.starting: asyncio.Task[None] | None = None
         self.next_start = 0.0
 
@@ -25,15 +26,16 @@ class Metric:
         if self.remote is None:
             # Constructing a handle does not start a GPU. Never block a real
             # request behind a slow speculative client initialization.
-            handle = await modal_remote(self.scene, dense=True)()
+            handle = await modal_remote(self.scene, dense=True, warm_dispatched=self.dispatched)()
             self.remote = self.remote or handle
         return self.remote
 
     def warm(self) -> None:
-        if self.starting or monotonic() < self.next_start:
+        if (self.starting and not self.starting.done()) or monotonic() < self.next_start:
             return
         # A viewer renews every 20 s. Coalesce renewals from other viewers.
         self.next_start = monotonic() + 18
+        self.dispatched.clear()
         self.starting = asyncio.create_task(self.start())
 
     async def start(self) -> None:
@@ -47,12 +49,12 @@ class Metric:
             if self.starting is asyncio.current_task():
                 self.starting = None
 
-    def stop(self) -> None:
+    def stop(self, *, shutdown: bool = False) -> None:
         if self.next_start == float("inf"):
             self.next_start = 0
-        if self.starting:
-            self.starting.cancel()
-            self.starting = None
+        task = self.starting
+        if task and not task.cancelling() and (shutdown or not self.dispatched.is_set()):
+            task.cancel()
 
     async def __call__(self, rgb: np.ndarray, camera: Camera) -> tuple[np.ndarray, float]:
         return (await self.many([(rgb, camera)]))[0]

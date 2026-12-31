@@ -475,7 +475,12 @@ async def modal_client() -> Any:
     return await modal.Client.from_credentials.aio(*token) if all(token) else None
 
 
-def modal_remote(scene: str, *, dense: bool = False) -> Callable[[], Awaitable[Remote]]:
+CALL_LIMIT_S = 60  # Vision.window timeout in infra/modal/live_vision.py
+
+
+def modal_remote(
+    scene: str, *, dense: bool = False, warm_dispatched: asyncio.Event | None = None
+) -> Callable[[], Awaitable[Remote]]:
     """The deployed L4 class (`modal deploy infra/modal/live_vision.py`), metered
     against the live GPU budget. Without the budget's yes no call is made."""
 
@@ -495,10 +500,15 @@ def modal_remote(scene: str, *, dense: bool = False) -> Callable[[], Awaitable[R
                     result: bytes = await vision.window.remote.aio(jpegs, metric, False, True)
                 else:
                     result = await vision.window.remote.aio(jpegs, metric, False)
-            except Exception as error:
+            except (Exception, asyncio.CancelledError) as error:
+                # Losing the reply doesn't stop the remote. Charge the whole
+                # possible run without crediting future calls for an unknown tail.
+                elapsed = time.monotonic() - began
+                active.spend(max(CALL_LIMIT_S, elapsed) + meter.scaledown)
+                if isinstance(error, asyncio.CancelledError):
+                    raise
                 raise RuntimeError("Vision accelerator unavailable") from error
-            finally:
-                active.spend(meter.finish(began, time.monotonic()))
+            active.spend(meter.finish(began, time.monotonic()))
             return result
 
         async def remote(jpegs: list[bytes], metric: bool) -> bytes:
@@ -511,7 +521,9 @@ def modal_remote(scene: str, *, dense: bool = False) -> Callable[[], Awaitable[R
                     if turn.locked() or meter.paid_until != paid:
                         return b""  # A draw got there first.
                     # Match Vision.window's timeout. Budget limits its own round trips.
-                    async with turn, asyncio.timeout(60):
+                    async with turn, asyncio.timeout(CALL_LIMIT_S):
+                        if warm_dispatched:
+                            warm_dispatched.set()
                         return await invoke(active, jpegs, metric)
             async with turn, lease:
                 return await invoke(lease, jpegs, metric)

@@ -21,7 +21,9 @@ both submission modes. A group change ends Auto. The browser sends the shown
 group as the optional `sceneGroup` query parameter on submission. Old APIs
 ignore it. The reservation lock query also checks the supplied group against
 current scans. A pose alone from an older client cannot
-identify a group. In that case refuse only if all placed scans are approximate.
+identify a group. Without a measured anchor, a visible approximate scan
+also blocks Draw when registration ended as `unregistered`. Fixed cameras
+alone still qualify.
 
 After a queued response the browser sends `{}` on the reliable
 `draw-ready` topic in the existing place room. Viewer grants already
@@ -50,6 +52,10 @@ frame still works. The worker drains video continuously, converting to RGB only
 from claim through instant + 1 second. It releases the 192 MiB ring after
 collection.
 
+Only viewer tokens with the API’s immutable `draw=1` attribute can start
+or renew preparation. It uses the same owner check as the Draw routes.
+Older tokens still support draws on demand.
+
 Opening the view starts the same bounded ring before a claim. It renews
 the six-second Watch boost every four seconds and keeps up to two seconds
 of frames in the same 192 MiB budget. A claim with `warm: true` puts the
@@ -61,6 +67,11 @@ two seconds before claiming. The warm window ends at claim, so a later
 exposure cannot be substituted. Follow the returned instant even if an
 older API ignores the hint. Workers without the hint still get +4 s.
 Without presence notices, Auto retains the previous 60 s cooldown.
+
+An unknown sensor joining or publishing video triggers a shared roster read.
+During selection the worker pauses the ring through calibration reads.
+It keeps raw planes and a sharpness score, converting on one separate
+thread and converting selected frames again for use.
 
 On either path the ring picks the nearest sharp frame
 within ±1 second, earlier on ties. It uses clock-corrected sender timestamps,
@@ -112,8 +123,11 @@ already paid through the next notice after a successful touch.
 Opening alone would leave the next change after 30 s cold. The notices
 do not distinguish movement from resting. Coalesce viewers within 18 s,
 skip during a draw or for 9 s after real depth, and stop on last close,
-disconnect, inactivity or 60 s notice expiry. A dispatched call can
-still incur its tail. No new browser requests or worker polling.
+disconnect, inactivity or 60 s notice expiry. Close returns a pending grant
+unused. An empty call already dispatched finishes and settles normally.
+For a lost reply, timeout or cancellation after dispatch, charge at least
+60 s from dispatch plus the 30 s tail, using elapsed time if longer.
+This applies to live 3D calls too.
 
 Require a recent RGB frame notice for a registered non-phone camera
 without depth in the existing roster and no local scan. The empty call
@@ -122,8 +136,8 @@ settles immediately, at most three pairs of budget writes per normal
 open minute. A refusal stops speculative requests until a reopen or real
 depth succeeds. The optional `background=true` query on `POST /live/gpu`
 makes admission yield to any outstanding reservation and protects the
-last 180 s of the daily allowance. Older APIs ignore it and still
-enforce the shared cap and slots. Deploy the API first for priority.
+last 180 s of the daily allowance. All four foreground slots remain available.
+Older APIs ignore `background=true` and count the start against the shared slots and cap.
 A draw joins the running GPU start for up to the deployed call limit
 of 60 s. It authorizes and settles independently, so it skips the
 speculative budget round trips (each limited to 5 s).
@@ -310,6 +324,8 @@ Use the returned camera for the held PNG, generation and overlay.
 collection or drawing and one waiting. A new automatic request replaces
 the waiter under the reservation lock and releases its reservation. A
 retry with the same key reads the original job, including on old rows.
+Deleting a source scan hides the picture from history, reads, cancellation
+and retries. The key stays reserved until purge.
 The API rejects automatic requests with a hidden camera. Cancellation
 before authorization costs zero. An authorized automatic draw finishes
 and settles normally even if its viewer leaves.
@@ -421,6 +437,7 @@ To undo, clear `DRAW_MODELS`, drain or cancel jobs, then set `DRAW_VIEW=off`.
 Restore the prior web and bridge builds and scene services image, remove
 draw-only worker settings, restore live vision and stop the new WorldVerse
 app. Remove its `<app name>-inbox` volume and keep the weights for rollback.
+Finish running pictures before undoing the API. Older versions can reject retries with saved context.
 Restore prior API settings and image.
 Leave the additive table in place to retain history. Downgrading past 0075
 drops it and requires a backup first.

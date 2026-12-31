@@ -200,10 +200,9 @@ async def test_eight_plus_sharp_scan_and_budgeted_metric(monkeypatch):
     live = [placed(str(i)) for i in range(9)]
     scan = replace(placed("scan"), depth=np.ones((4, 4), np.float32), version=None)
     blurry = replace(scan, rgb=RGB * 0, sensor="blur")
-    result = await build.build(
-        TARGET_CAMERA, 3000, live, [blurry, scan], [], None, 11, depth.metric("local")
-    )
-    factory.assert_called_once_with("local", dense=True)
+    estimate = depth.metric("local")
+    result = await build.build(TARGET_CAMERA, 3000, live, [blurry, scan], [], None, 11, estimate)
+    factory.assert_called_once_with("local", dense=True, warm_dispatched=estimate.dispatched)
     remote.assert_awaited_once()
     assert len(remote.await_args.args[0]) == 8
     p = result.photos[-1]
@@ -1005,7 +1004,7 @@ async def test_idle_stream_drains_and_phone_needs_its_own_notice(monkeypatch):
     held = (await client.evidence(3000, "a")).held
     http.get.assert_called_once_with("local/draw/phones")
     assert held.camera.fx == 96 and held.depth is None
-    convert.assert_called_once()
+    assert convert.call_count == 3  # One measurement and two selections.
 
 
 async def test_fixed_camera_keeps_the_colour_its_frame_arrived_with(monkeypatch):
@@ -1909,3 +1908,175 @@ async def test_cached_geometry_still_ranks_current_live_frames_and_checks_privac
         assert cached.captured_at == 3100 and cached.sensor_id == expected.sensor_id
         np.testing.assert_array_equal(cached.rgb, expected.rgb)
         np.testing.assert_array_equal(cached.depth, expected.depth)
+
+
+async def test_ring_retains_only_planes_and_measures_once(monkeypatch):
+    import weakref
+
+    client = viewer_client(monkeypatch)
+    monkeypatch.setattr(worker, "ms", lambda: 3000)
+    seen = []
+    planes = (RGB[..., 0].copy(), RGB[::2, ::2, 1].copy(), RGB[::2, ::2, 2].copy())
+
+    def convert(data):
+        rgb = RGB.copy() if data[0][0, 0] else np.zeros_like(RGB)
+        seen.append(weakref.ref(rgb))
+        return rgb
+
+    ring = client.room.ring = Ring(4 * sum(p.nbytes for p in planes))
+    for stamp in range(2997, 3001):
+        sample = tuple(p.copy() for p in planes)
+        sample[0][0, 0] = int(stamp == 2997)
+        ring.add("a", Capture(stamp, frames.Video(sample, convert), None), 3000)
+    measures = 0
+    sharpness = frames.sharpness
+
+    def measure(rgb):
+        nonlocal measures
+        measures += 1
+        return sharpness(rgb)
+
+    monkeypatch.setattr(frames, "sharpness", measure)
+    await client.ready()
+    assert len(seen) == 4
+    assert ring.used == ring.budget and all(ref() is None for ref in seen)
+    for _ in range(2):
+        chosen = (await client.match(ring, 3000, None)).live[0]
+        assert chosen.stamp == 2997 and chosen.sharp >= 12
+        del chosen
+        await asyncio.sleep(0)
+        assert all(ref() is None for ref in seen)
+    assert measures == 4
+    assert len(seen) == 6
+
+
+@pytest.mark.parametrize("ready", [True, False])
+async def test_slow_selection_allows_disconnect(monkeypatch, ready):
+    import threading
+
+    client = viewer_client(monkeypatch)
+    monkeypatch.setattr(worker, "ms", lambda: 3000)
+    loop = asyncio.get_running_loop()
+    disconnected = threading.Event()
+
+    def leave():
+        client.room.leave(Mock(identity="sensor:other"))
+        disconnected.set()
+
+    def convert(_):
+        loop.call_soon_threadsafe(leave)
+        assert disconnected.wait(1)
+        return RGB
+
+    ring = client.room.ring
+    video = frames.Video((RGB[..., 0],) * 3, convert)
+    ring.add("a", Capture(3000, video, CAL), 3000)
+    if ready:
+        await client.ready()
+    else:
+        assert (await client.match(ring, 3000, None)).live
+    assert disconnected.is_set()
+
+
+async def test_warm_window_survives_slow_roster_and_renewal(monkeypatch):
+    client = viewer_client(monkeypatch)
+    now = 11600
+    monkeypatch.setattr(worker, "ms", lambda: now)
+    room = client.room
+    client.warm()
+    for t in (10600, 11500):
+        room.ring.add("a", replace(RAW, stamp=t), now)
+
+    async def delayed(_):
+        nonlocal now
+        now = 14000
+        await asyncio.sleep(0)  # The independent renewal trims at the new time.
+        assert room.boost.await_count
+        return list(room.roster.values())
+
+    client.get.side_effect = delayed
+    evidence = await client.evidence(10600, "a")
+    await client.cool()
+    assert evidence.held and evidence.held.stamp == 10600
+
+
+@pytest.mark.parametrize("joined", [True, False])
+async def test_late_sensor_buffered_for_first_warm_claim(monkeypatch, joined):
+    client = viewer_client(monkeypatch)
+    client.metric = None
+    room = client.room
+    b = {"id": "b", "kind": "fixed", "calibration": CAL}
+    client.get.return_value.append(b)
+    monkeypatch.setattr(worker, "ms", lambda: 3000)
+    monkeypatch.setattr("draw.room.ms", lambda: 3000)
+    monkeypatch.setattr("draw.room.yuv_planes", lambda _: (RGB[..., 0],) * 3)
+    monkeypatch.setattr("draw.room.decoded_rgb", lambda *a, **kw: RGB)
+    room.colors.by_sensor["b"] = "bt709-full"
+    event = MagicMock()
+    event.metadata.user_timestamp = 3000
+    stream = MagicMock(aclose=AsyncMock())
+    stream.__aiter__.return_value = [event]
+    monkeypatch.setattr("draw.room.rtc.VideoStream", lambda *a, **kw: stream)
+    if joined:
+        room.connected(Mock(identity="sensor:a"))
+        assert not client.updating
+        room.connected(Mock(identity="sensor:b"))
+        assert client.updating
+    room.view("viewer:a", True)
+    await room.video("b", MagicMock())
+    client.get.assert_awaited_once_with("/sensors")
+    evidence = await client.evidence(3000, "b")
+    room.view("viewer:a", False)
+    assert evidence.held and evidence.held.sensor == "b"
+
+
+async def test_claim_response_crossing_renewal_keeps_original_frame(monkeypatch):
+    client = viewer_client(monkeypatch)
+    now = 4000
+    monkeypatch.setattr(worker, "ms", lambda: now)
+    client.warm()
+    client.room.ring.add("a", RAW, now)
+
+    async def claim(*args):
+        nonlocal now
+        now = 8500
+        await asyncio.sleep(0)
+        return {"job": {"automatic": True}}
+
+    async def capture():
+        evidence = await client.evidence(3000, "a")
+        assert evidence.held and evidence.held.stamp == 3000
+
+    client.post = claim
+    monkeypatch.setattr(worker, "Job", lambda *args: Mock(run=capture))
+    try:
+        await worker.poll(client, worker.unknown, True)
+    finally:
+        await client.cool()
+
+
+async def test_video_arriving_during_incomplete_join_read(monkeypatch):
+    client = viewer_client(monkeypatch)
+    room = client.room
+    pending, release = asyncio.Event(), asyncio.Event()
+    before = list(room.roster.values())
+
+    async def roster(_):
+        if not pending.is_set():
+            pending.set()
+            await release.wait()
+            return before
+        return [*before, {"id": "b", "kind": "fixed", "calibration": CAL}]
+
+    client.get.side_effect = roster
+    room.connected(Mock(identity="sensor:b"))
+    await pending.wait()
+    stream = MagicMock(aclose=AsyncMock())
+    stream.__aiter__.return_value = []
+    monkeypatch.setattr("draw.room.rtc.VideoStream", lambda *a, **k: stream)
+    video = asyncio.create_task(room.video("b", MagicMock()))
+    await asyncio.sleep(0)
+    release.set()
+    await video
+    assert "b" in room.roster
+    assert client.get.await_count == 2

@@ -97,7 +97,18 @@ export function shownScenes(
     .sort(older);
   // place_graph.anchor_of: the oldest scan measured into the place frame.
   const anchor = placed.find((s) => s.placement === "locked") ?? placed[0];
-  if (!anchor) return { choices: [], current: null, aligned: true, hidden: NONE };
+  if (!anchor) {
+    // History also draws approximate visits that stopped before registration.
+    // They do not create a new choice or change which elements are visible.
+    const loose = scans.some(
+      (s) =>
+        s.sensorId &&
+        s.result === "unregistered" &&
+        s.placement === "approximate" &&
+        (!s.stoppedAt || elements.some((e) => publisher(e.id) === s.sensorId)),
+    );
+    return { choices: [], current: null, aligned: !loose, hidden: NONE };
+  }
   const main = groupOf(anchor);
   const loose = new Set(placed.filter((s) => s.placement === "approximate").map(groupOf));
   // With no locked anchor the fallback can itself be GPS-only. One measured scan is

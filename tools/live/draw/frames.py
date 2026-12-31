@@ -109,6 +109,7 @@ class Frame:
     scan_revision: int | None = None  # reduced preview, fetch original only if selected
     mesh_depth: np.ndarray | None = None  # visibility on the whole scan camera, before cropping
     scan_lens: ScanLens | None = None
+    capture_sharpness: float | None = None
 
     @property
     def live(self) -> bool:
@@ -125,6 +126,8 @@ class Frame:
 
     @cached_property
     def sharp(self) -> float:
+        if self.capture_sharpness is not None:
+            return self.capture_sharpness
         return sharpness(self.thumbnail)
 
     def upright(self) -> "Frame":
@@ -236,9 +239,14 @@ class Video:
         self.read = read
         self.nbytes = sum(p.nbytes for p in planes)
 
-    @cached_property
+    @property
     def rgb(self) -> np.ndarray:
         return self.read(self.planes)
+
+    @cached_property
+    def sharp(self) -> float:
+        # Shared across retiming, late geometry and calibration replacements.
+        return sharpness(self.rgb)
 
 
 @dataclass(frozen=True)
@@ -256,9 +264,21 @@ class Capture:
     def rgb(self) -> np.ndarray:
         return self.pixels.rgb if isinstance(self.pixels, Video) else self.pixels
 
+    @cached_property
+    def sharp(self) -> float:
+        return self.pixels.sharp if isinstance(self.pixels, Video) else sharpness(self.pixels)
+
+    def is_sharp(self) -> bool:
+        return self.sharp >= 12
+
     @property
     def size(self) -> int:
-        return self.pixels.nbytes + (0 if self.depth is None else self.depth.nbytes)
+        lens = self.phone_orientation[0] if self.phone_orientation else None
+        return (
+            self.pixels.nbytes
+            + (0 if self.depth is None else self.depth.nbytes)
+            + (0 if lens is None else lens.nbytes)
+        )
 
     def place(self, sensor: str) -> Frame | SkipReason:
         cal = self.calibration
@@ -384,15 +404,12 @@ class Ring:
             return "stale"
         for t in near:
             raw = frames[t]
-            if not raw.phone_orientation:
+            # Test native pixels (before phone rotation). Reconvert only the winner.
+            if raw.is_sharp():
                 item = raw.place(sid)
                 if isinstance(item, Frame):
-                    # Rank the same native pixels later without a second Laplacian.
-                    if item.sharp >= 12:
-                        return item
-                    continue
-            if sharpness(raw.rgb) >= 12:  # phones are tested before rotation
-                return raw.place(sid)
+                    return replace(item, capture_sharpness=raw.sharp)
+                return item
         return "blurry"
 
 

@@ -5,6 +5,7 @@ import base64
 import contextlib
 import io
 import os
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,7 +20,7 @@ from draw.atlas import Atlas
 from draw.build import Estimate, PreparedViews, build, live_inputs, windows
 from draw.contract import TARGET, Adapter, Camera, DrawBundle, DrawError, ErrorCode, Model, Picture
 from draw.depth import Metric, metric
-from draw.frames import TOLERANCE_MS, Evidence, Frame, Ring, Row, collect, millis, sharpness
+from draw.frames import TOLERANCE_MS, Evidence, Frame, Ring, Row, collect, millis
 from draw.preload import Preload
 from draw.room import Room
 from draw.scene import SceneCache, original_jpeg, read_scene, scene_rows
@@ -80,6 +81,12 @@ class Client:
         self.scan_cache = SceneCache()
         self.preload = Preload(self)
         room.view = self.preload.notice
+        room.refresh = self.sensor_joined
+        self.updating: asyncio.Task[None] | None = None
+        self.arrivals: set[str] = set()
+        # A readiness timeout can leave one conversion running. Queue selection
+        # behind it so the same frame is never measured concurrently.
+        self.pixels = ThreadPoolExecutor(max_workers=1)
         self.prepared: PreparedViews = {}
         self.metric: Metric | None = None
         self.presence = False  # Legacy viewers do not send open or close.
@@ -120,6 +127,22 @@ class Client:
         self.room.roster = {r["id"]: r for r in roster}
         return roster
 
+    def sensor_joined(self, sid: str) -> asyncio.Task[None]:
+        async def update() -> None:
+            # Only repeat if an event during the read named a missing sensor.
+            while self.arrivals:
+                self.arrivals.clear()
+                with suppress(aiohttp.ClientError, TimeoutError, ValueError):
+                    await self.refresh()
+                self.arrivals.difference_update(self.room.roster)
+
+        self.arrivals.add(sid)
+        if self.updating is None or self.updating.done():
+            self.updating = asyncio.create_task(update())
+        if self.renewal:
+            self.filling = True
+        return self.updating
+
     def opened(self) -> None:
         self.presence = True
         if not self.preload.drawing:
@@ -138,8 +161,8 @@ class Client:
             # A draw already in progress can finish populating this cache
             # after the viewer closed and the renewal stopped.
             self.prepared.clear()
-            if self.metric:
-                self.metric.stop()
+        if self.metric:
+            self.metric.stop()
         if self.renewal:
             # A claimed job keeps its own reference to the capture window.
             self.renewal.cancel()
@@ -149,28 +172,36 @@ class Client:
         # The warm window ends at claim. Wait *before* claiming for the first
         # usable exposure, since later pixels cannot be moved into that window.
         ring = self.room.ring
+        loop = asyncio.get_running_loop()
         self.filling = False
-        pending = {
-            sid
-            for sid, row in self.room.roster.items()
-            if sid in self.room.cameras
-            and (
-                row.get("kind") == "phone"
-                or (row.get("calibration") or {}).get("registration") == "registered"
-            )
-        }
         with suppress(TimeoutError):
             async with asyncio.timeout(2):
+                if self.updating and not self.updating.done():
+                    await asyncio.shield(self.updating)
+                pending = {
+                    sid
+                    for sid, row in self.room.roster.items()
+                    if sid in self.room.cameras
+                    and (
+                        row.get("kind") == "phone"
+                        or (row.get("calibration") or {}).get("registration") == "registered"
+                    )
+                }
                 while pending and ring is self.room.ring:
                     ring.changed.clear()
-                    pending = {
-                        sid
-                        for sid in pending
-                        if not any(
-                            ms() - 2 * TOLERANCE_MS <= stamp <= ms() and sharpness(raw.rgb) >= 12
-                            for stamp, raw in reversed(ring.frames.get(sid, {}).items())
-                        )
-                    }
+                    for sid in list(pending):
+                        # Keep just the timestamps while the ring is changing.
+                        for stamp in reversed(list(ring.frames.get(sid, {}))):
+                            if ring is not self.room.ring:
+                                return
+                            raw = ring.frames.get(sid, {}).get(stamp)
+                            if raw is None or not ms() - 2 * TOLERANCE_MS <= stamp <= ms():
+                                continue
+                            sharp = await loop.run_in_executor(self.pixels, raw.is_sharp)
+                            del raw
+                            if sharp and stamp in ring.frames.get(sid, {}):
+                                pending.remove(sid)
+                                break
                     if pending:
                         await ring.changed.wait()
 
@@ -198,9 +229,12 @@ class Client:
         self.room.until = self.warm_until
 
     async def cool(self) -> None:
+        if self.updating:
+            self.updating.cancel()
+            await asyncio.gather(self.updating, return_exceptions=True)
         if self.metric and self.metric.starting:
             task = self.metric.starting
-            self.metric.stop()
+            self.metric.stop(shutdown=True)
             await asyncio.gather(task, return_exceptions=True)
         if self.renewal:
             self.renewal.cancel()
@@ -220,17 +254,14 @@ class Client:
     async def evidence(self, instant: int, hidden: str | None) -> Evidence:
         ring = self.claim_ring or self.room.ring
         self.claim_ring = None
-        if self.renewal or ring is not self.room.ring:
+        if ring is not self.room.ring:
+            return await self.match(ring, instant, hidden)
+        if self.renewal:
             # Older APIs may ignore warm and still choose a future instant.
             if instant > ms():
                 await asyncio.sleep((instant + TOLERANCE_MS - ms()) / 1000)
-            # Freeze this window while reading calibration. Resume video as soon
-            # as the selected frames are bound to their capture-time versions.
-            self.room.until = 0
-            try:
+            with self.room.pause():
                 return await self.match(ring, instant, hidden)
-            finally:
-                self.room.until = self.warm_until
         self.room.until = instant + TOLERANCE_MS
         try:
             await self.room.boost()
@@ -257,7 +288,9 @@ class Client:
                 if millis(cal["createdAt"]) > min(ring.frames[sid]) and cal["version"] > 1:
                     history = await self.get(f"/sensors/{sid}/calibration")
                 ring.calibrate(sid, history)
-        return collect(ring, roster, instant, hidden)
+        return await asyncio.get_running_loop().run_in_executor(
+            self.pixels, collect, ring, roster, instant, hidden
+        )
 
 
 class Deletion:
@@ -659,8 +692,8 @@ async def poll(client: Client, estimate: Estimate, simulate: bool) -> bool:
         await client.ready()
     warm = client.warm_until > ms()
     # A poll sent just before cooldown can return just after it.
-    client.claim_ring = client.room.ring if warm else None
-    claim = await client.post("/claim", {"warm": True} if warm else {})
+    with client.room.pause() if warm else contextlib.nullcontext() as client.claim_ring:
+        claim = await client.post("/claim", {"warm": True} if warm else {})
     if not claim:
         client.claim_ring = None
         return False
@@ -731,6 +764,8 @@ async def run(scene: str, simulate: bool = False) -> None:
             raise RuntimeError("Room disconnected")
         finally:
             room.view = None
+            room.refresh = None
+            client.pixels.shutdown(wait=False, cancel_futures=True)
             await client.cool()
             await client.preload.close()
             listener.cancel()
