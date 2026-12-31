@@ -71,7 +71,8 @@ private func surveyPrefix(_ tracker: isolated DroneTracker) throws {
       height: pose.position.y - world.launch.position.y, velocity: local,
       attitude: [0, heading, 0],
       gimbalPitch: pitch, sourceOrder: UInt64(i))
-    let fix = tracker.track(f, telemetry: readings.sample(packet))
+    readings.enqueue(packet)
+    let fix = tracker.track(f, telemetry: readings.receive(at: f.time))
     let z = tracker.takeDepth()
     if (101...107).contains(i) { #expect(!fix.usableLock && z == nil) }
     if fix.usableLock {

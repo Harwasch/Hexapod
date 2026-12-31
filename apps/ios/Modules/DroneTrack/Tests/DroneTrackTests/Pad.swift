@@ -22,7 +22,12 @@ func ninthSpin(_ world: SimulatedWorld, arc: Bool = false) -> SpinScan {
     let t = Double(scan.keyframes.count) / 2
     var key = world.render(camera: camera, time: t, rgb: false)
     var d = world.phoneDepth(camera: camera, time: t)
-    if bound > 0 { d.positionBound = 0.06 }
+    // Reserve the 6 cm marker for the explorer-only clearance rays.
+    // The seven-view one-metre hand arc has its own 4 cm survey
+    // requirement in addition to the receiver's pose uncertainty.
+    if bound > 0 {
+      d.positionBound = arc ? max(bound, d.positionBound ?? .infinity) : 0.06
+    }
     key.depth = d
     scan.keyframes.append(key)
   }
@@ -140,7 +145,7 @@ private func walk(_ tracker: isolated DroneTracker) throws {
       <= pose.positionBound(age: 0))
   picture.time += 0.1
   #expect(!tracker.track(picture, telemetry: t).usableLock)
-  for kind in 0...5 {
+  for kind in 0...6 {
     var bad = scan
     for i in bad.keyframes.indices {
       switch kind {
@@ -149,6 +154,7 @@ private func walk(_ tracker: isolated DroneTracker) throws {
       case 2: bad.keyframes[i].picture.luma = Array(repeating: 120, count: 480 * 270)
       case 3: bad.keyframes[i].depth.positionBound = .nan
       case 4: bad.keyframes[i].depth.positionBound = nil
+      case 5: bad.keyframes[i].depth.positionBound = 0.06
       default: bad.keyframes[i].depth.time += 5
       }
     }
