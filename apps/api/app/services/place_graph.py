@@ -1565,13 +1565,16 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
     scan.realigned_at = now
     # Photos that matched may move a scan placed by its phone's recognition alone, and any
     # scan once its path was put right. The founding scan never moves: when its own path
-    # was, the scans just measured against it do.
-    movers: set[UUID] = set()
+    # was, the scans just measured against it do. Either scan of a pair can be the one that
+    # was compared, so a recognised scan moves from the other side too.
     anchor = anchor_of(scans)
-    if plan.again and anchor is not None and scan.id == anchor.id:
-        movers = measured
-    elif measured and (plan.again or scan.placement == "relocalized"):
+    founding = anchor is not None and scan.id == anchor.id
+    if measured and not founding and (plan.again or scan.placement == "relocalized"):
         movers = {scan.id}
+    elif founding and plan.again:
+        movers = measured
+    else:
+        movers = {k for k in measured if by_id[k].placement == "relocalized"}
     if held:
         try:
             with db.begin_nested():

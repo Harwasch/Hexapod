@@ -239,16 +239,20 @@ def test_relocalized_scan_shares_the_earlier_scan_frame(rooms: TestClient, db: S
     assert scan_of(rooms, place, other["scan"])["sceneGroup"] == other["scan"]
 
 
-@pytest.mark.parametrize(("off", "moves"), [(0.3, True), (3.0, False)])
+@pytest.mark.parametrize(
+    ("off", "moves", "compared"),
+    [(0.3, True, "visit"), (0.3, True, "front"), (3.0, False, "visit")],
+)
 def test_photos_move_a_scan_its_phone_recognised(
     rooms: TestClient,
     db: Session,
     monkeypatch: pytest.MonkeyPatch,
     off: float,
     moves: bool,
+    compared: str,
 ) -> None:
     """Tracking puts a scan down a little wrong; its photos, once they match, put it right,
-    along with a scan that hangs on it. Photos that say metres are a lookalike's."""
+    along with a scan that hangs on it, whichever scan was compared. Photos that say metres are a lookalike's."""
     from app.api.v1 import places
 
     front = walk(rooms, "front")
@@ -275,7 +279,7 @@ def test_photos_move_a_scan_its_phone_recognised(
     photos = keyframe_poses(rooms, place, visit["sensor"])
     assert error(before["pose"], pose_of(real))[0] == pytest.approx(off, abs=0.01)
 
-    summary = realign(rooms, visit)
+    summary = realign(rooms, {"visit": visit, "front": front}[compared])
     links = rooms.get(f"{PLACES}/{place}/scenes").json()["links"]
     assert any(x["kind"] == "vision" for x in links)
     after = scan_of(rooms, place, visit["scan"])
