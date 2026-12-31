@@ -392,7 +392,11 @@ def test_link_policy(api: TestClient, db: Session) -> None:
     for days in (7, 30, 90):
         assert make(days=days).is_success
     assert api.patch(V + "/organization", headers=a, json={"maxLinkDays": 365}).is_success
-    assert make(days=365).is_success
+    long = make(days=365).json()
+    assert api.patch(V + "/organization", headers=a, json={"maxLinkDays": 30}).is_success
+    assert "link.shortened" in actions(db, p.owner_id)
+    expires = db.get_one(PlaceShare, UUID(long["id"])).expires_at
+    assert expires and timedelta(days=29) < expires - utcnow() <= timedelta(days=30)
     data = make().json()
     share = db.get_one(PlaceShare, UUID(data["id"]))
     assert share.expires_at and timedelta(days=6) < share.expires_at - utcnow() <= timedelta(days=7)
@@ -836,3 +840,49 @@ def test_browser_build_budget(api: TestClient, db: Session, via_key: bool) -> No
     assert api.post(V + f"/scenes/{q.id}/build", json={}, headers=other).status_code != 429
     browser_scan.start_build(db, settings, p, scan, Mock())
     assert scan.build_job_id is None
+
+
+def test_replacement_signs_in_first(api: TestClient, db: Session) -> None:
+    from app.services import organizations
+
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    old = login(api, "old")
+    previous = UUID(profile(api, old)["id"])
+    new = login(api, "new")
+    payload = {"operatorToken": settings.api_write_token}
+    assert api.post(V + "/me/founder", headers=old, json=payload).is_success
+    assert "founder.linked" in actions(db, FOUNDER_ACCOUNT_ID)
+    settings.organizations = False
+    assert api.post(V + "/me/founder", headers=new, json=payload).is_success
+    settings.organizations = True
+    assert api.get(V + "/me", headers=new).json()["founder"]
+    assert db.get(Membership, (FOUNDER_ACCOUNT_ID, previous)) is None
+    assert organizations.sync(db, settings, write=False) == 0
+    assert not api.get(V + "/me", headers=old).json()["founder"]
+
+
+def test_claimed_key_and_recording(api: TestClient, db: Session, sent: list[str]) -> None:
+    from app.models.scene import Sensor
+    from tests.test_browser_scan import recording
+
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    settings.guest_scans = True
+    a = team(api, login(api, "a"))
+    b = login(api, "b")
+    issue(api, a, "b", "editor")
+    assert accept(api, b, sent[-1]).is_success
+    who = UUID(profile(api, b)["id"])
+    guest = api.post(V + "/guest-scans").json()
+    p = db.get_one(Scene, UUID(guest["placeId"]))
+    sensor = Sensor(scene_id=p.id, kind="browser", name="Camera", simulated=False)
+    db.add(sensor)
+    db.flush()
+    cap, _ = recording(db, p, sensor)
+    key = guest["key"]
+    assert api.post(V + "/guest-scans/claim", json={"key": key}, headers=b).is_success
+    db.expire_all()
+    assert cap.build_person_id == who
+    assert "key.changed" in actions(db, p.owner_id)
+    assert api.get(V + f"/scenes/{p.id}", headers=bearer(key)).is_success
+    assert api.delete(V + f"/memberships/{who}", headers=a).is_success
+    assert api.get(V + f"/scenes/{p.id}", headers=bearer(key)).status_code == 401

@@ -68,6 +68,7 @@ def reconcile(
     person = db.scalar(
         select(Person)
         .where(Person.principal_id == principal)
+        .with_for_update()
         .execution_options(populate_existing=True)
     )
     home = db.scalar(
@@ -109,15 +110,18 @@ def reconcile(
     # The legacy binding tracks identity changes, independently of role changes.
     # Repeating a sync must never restore a deliberately removed membership.
     if person.legacy_account_id and (not home or home.id != person.legacy_account_id):
-        stale = db.get(Membership, (person.legacy_account_id, person.id))
-        if stale:
-            revoke_issued(db, stale.account_id, person.id)
-            db.delete(stale)
-            audit.record(db, stale.account_id, "membership.removed", person.id)
-        person.legacy_account_id = None
-        if not home and not person.deleted_at:
-            new_home(db, person)
+        detach_legacy(db, person, replace=home is None)
     if home and person.legacy_account_id != home.id:
+        # Whichever principal signs in first, move the legacy binding atomically.
+        for previous in db.scalars(
+            select(Person)
+            .where(Person.legacy_account_id == home.id, Person.id != person.id)
+            .with_for_update()
+        ):
+            existing = db.scalar(
+                select(Account.id).where(Account.principal_id == previous.principal_id)
+            )
+            detach_legacy(db, previous, replace=existing is None)
         person.legacy_account_id = home.id
         ensure_owner(db, home, person)
         if home.id == FOUNDER_ACCOUNT_ID:
@@ -126,6 +130,18 @@ def reconcile(
         ensure_owner(db, db.get_one(Account, FOUNDER_ACCOUNT_ID), person)
         person.founder_checked = True
     db.flush()
+
+
+def detach_legacy(db: Session, person: Person, *, replace: bool) -> None:
+    if person.legacy_account_id:
+        stale = db.get(Membership, (person.legacy_account_id, person.id))
+        if stale:
+            revoke_issued(db, stale.account_id, person.id)
+            db.delete(stale)
+            audit.record(db, stale.account_id, "membership.removed", person.id)
+        person.legacy_account_id = None
+        if replace and not person.deleted_at:
+            new_home(db, person)
 
 
 def ensure_owner(db: Session, org: Account, person: Person) -> None:

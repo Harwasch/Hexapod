@@ -162,11 +162,12 @@ def claim(
     if owner_id != FOUNDER_ACCOUNT_ID:
         usage.admit_new_place(db, settings, owner_id)
     place.owner_id = owner_id
+    actor = db.info.get("audit") if settings.organizations else None
+    person = actor["actor_id"] if actor and actor["actor_kind"] == "person" else None
     for capture in db.scalars(browser_scan.recordings_of(place.id)):
         capture.owner_id = owner_id
-        actor = db.info.get("audit")
-        if settings.organizations and actor and actor["actor_kind"] == "person":
-            capture.build_person_id = actor["actor_id"]
+        if person:
+            capture.build_person_id = person
     # Every camera key ends. The page that made the place may be the computer showing the scan
     # while a phone claims it, so its own key goes on watching, and only that, for a while.
     now = utcnow()
@@ -175,6 +176,8 @@ def claim(
     ):
         if LINK in row.scopes:
             audit.record(db, owner_id, "key.changed", row.id)
+            if person:
+                row.issued_by = person
             row.scopes, row.owner_id = [VIEW], owner_id
             row.expires_at = min(row.expires_at, now + WATCH_AFTER)
         else:
