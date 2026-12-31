@@ -139,8 +139,9 @@ public struct MissionGuide: Sendable {
     if phase == .landed, question == nil, !muted, now - lastAsk >= 60 {
       while !unanswered.isEmpty {
         let missed = unanswered.removeFirst()
-        if eligible(missed.target) {
-          present(missed.target, now, missed.pictureID)
+        // A new question can quote a fresh cost for the same frozen outline.
+        if let latest = current[missed.target.id], latest.area == missed.target.area, eligible(latest) {
+          present(latest, now, missed.pictureID)
           break
         }
       }
@@ -280,11 +281,15 @@ extension Mission {
       }
       if inside { return false }
     }
-    return mayFly.contains { permission in
+    func fits(_ permission: Area) -> Bool {
       let region = Mission(scan: scan, mayFly: [permission], avoid: avoid, heightLimit: heightLimit)
       return points.indices.allSatisfy { i in
         region.allows(from: points[i], to: points[(i + 1) % points.count], halfExtents: box)
       }
     }
+    // FlightGuard independently fences against the original parcel, even
+    // when that parcel was supplied as a scan target only.
+    let parcels = (mayFly + scan).filter { $0.source == .parcel }
+    return mayFly.contains(where: fits) && (parcels.isEmpty || parcels.contains(where: fits))
   }
 }

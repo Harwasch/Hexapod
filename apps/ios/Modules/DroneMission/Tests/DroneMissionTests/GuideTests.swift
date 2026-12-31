@@ -83,6 +83,30 @@ private func start() -> MissionGuide {
   #expect(!m.containsTarget(found().area, halfExtents: h))
 }
 
+@Test func questionRespectsSeparateParcelAndRefreshesCostAfterLanding() throws {
+  let parcel = press(AreaProposal(id: "parcel", name: "Lot", source: .parcel,
+    outline: [[0,0],[5,0],[5,9],[0,9]], error: 0.1))
+  let m = Mission(scan: [parcel], mayFly: flight.mayFly, heightLimit: 4)
+  #expect(m.containsTarget(found(x: 2).area, halfExtents: h))
+  #expect(!m.containsTarget(found().area, halfExtents: h))
+  var restricted = MissionGuide(mission: m, halfExtents: h)
+  restricted.update(phase: .flying, areas: [found()], batteryPercent: 45, now: 0)
+  restricted.observe(.adjacent("shed"), now: 1, online: false)
+  #expect(restricted.question == nil)
+
+  var g = start()
+  g.observe(.adjacent("shed"), now: 1, online: false)
+  let original = try #require(g.question)
+  let revised = FoundArea(area: found().area, kind: .room, coverage: 0.5, batteryPercent: 7)
+  g.update(phase: .flying, areas: [revised], batteryPercent: 40, now: 2)
+  #expect(g.question == nil)
+  g.update(phase: .landed, areas: [revised], batteryPercent: 0, now: 61)
+  let retry = try #require(g.question)
+  #expect(retry.target == revised && retry.id != original.id)
+  g.tick(now: 121)
+  #expect(g.question == nil)
+}
+
 private let profile = DroneProfile(model: "Simulated", simulated: true, halfExtents: h,
   lens: Lens(fx: 1, fy: 1, cx: 0.5, cy: 0.5, calibrated: true), gimbalRange: -1...1,
   fullStick: StickCalibration(right: 1, up: 1, forward: 1, turn: 1, braking: 1, takeOffExcursion: 1),
@@ -166,6 +190,17 @@ private struct Grid: MissionMap {
   #expect(events.changes(areas, mission: flight, now: 1, batteryPercent: 5).isEmpty)
   #expect(events.changes(areas, mission: flight, now: 61, batteryPercent: 5,
     spoken: "Stop") == [.stalled("hall"),.spoken("Stop")])
+}
+
+@Test func adjacentNeedsNewGround() {
+  var events = MissionEvents()
+  // Found cells can have a different ID from the plan already being scanned.
+  let same = found("new", x: 2)
+  #expect(events.changes([same], mission: flight, now: 1, batteryPercent: 50).isEmpty)
+  let crossing = AreaProposal(id: "new", name: "Passage", source: .found,
+    outline: [[1,3],[6,3],[6,4],[1,4]], error: 0.1, floor: 1, ceiling: 2)
+  let extended = FoundArea(area: crossing, kind: .gap, coverage: 0, batteryPercent: 5)
+  #expect(events.changes([extended], mission: flight, now: 2, batteryPercent: 50) == [.adjacent("new")])
 }
 
 @Test func planningAndWire() throws {
