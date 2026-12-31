@@ -97,3 +97,12 @@ def tenant_suite(request: pytest.FixtureRequest) -> Iterator[None]:
             yield
     else:
         yield
+
+
+def read_scope_cost(statements: list[str]) -> int:
+    """One transaction-local scope SELECT is the entire RLS allowance for a read."""
+    import os
+
+    scopes = sum(sql.startswith("SELECT public.teloverse_scope(") for sql in statements)
+    assert scopes <= int(os.getenv("TENANT_RLS") == "true")
+    return scopes

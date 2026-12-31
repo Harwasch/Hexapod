@@ -24,6 +24,7 @@ from app.services import captures, handoff, place_keys, usage
 from app.services import entitlements as rights
 from app.services.errors import InvalidInputError
 from app.services.ratelimit import RateLimited
+from tests.rlson import read_scope_cost
 from tests.test_billing_limits import options
 from tests.test_organization_rules import place
 from tests.test_organizations import V, accept, issue, login, profile, team
@@ -78,7 +79,7 @@ def test_gate(api: TestClient, db: Session, engine: Engine, sent: list[str]) -> 
     assert accept(api, c, invite).status_code == 403
     with counting(engine) as sql:
         assert api.get(V + f"/scenes/{p.id}", headers=a).is_success
-    assert len(sql) <= 5
+    assert len(sql) <= 5 + read_scope_cost(sql)
     assert api.delete(path, headers=a).status_code == 204
     assert api.post(path + "/restore", headers=a).status_code == 403
     assert api.post(V + "/organization/leave", headers=a).status_code == 409

@@ -14,6 +14,7 @@ from app.config import AuthIssuer, Settings
 from app.main import create_app
 from app.services import customer_auth
 from app.services.errors import UnauthorizedError
+from tests.rlson import read_scope_cost
 from tests.test_scan_lockdown import KEY, ORIGIN, _Jwks, bearer, token
 
 SITE = "https://app.example.com"
@@ -334,7 +335,7 @@ def test_one_live_authority_read(api: TestClient, db: Session, engine: Engine) -
     for path, limit in [("/scenes", 7), ("/memberships", 2)]:
         with counting(engine) as statements:
             assert api.get("/api/v1" + path, headers=h).is_success
-        assert len(statements) <= limit
+        assert len(statements) <= limit + read_scope_cost(statements)
         assert (
             sum(
                 all(
@@ -778,7 +779,7 @@ def test_shared_place_applies_source_policy(api: TestClient, db: Session, engine
     assert api.get(path, headers=b).status_code == 200
     with counting(engine) as sql:
         assert api.get(path, headers=b).status_code == 200
-    assert len(sql) <= 6
+    assert len(sql) <= 6 + read_scope_cost(sql)
     assert sum("place_shares" in stmt and "signin_allowed" in stmt for stmt in sql) == 1
     db.execute(
         text("INSERT INTO signin_policy(account_id,require_two) VALUES(:org,true)"), dict(org=org)

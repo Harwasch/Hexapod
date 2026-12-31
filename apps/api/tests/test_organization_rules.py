@@ -23,6 +23,7 @@ from app.models.account import (
 from app.models.base import utcnow
 from app.models.scene import Scene, SceneScan
 from app.services import full_delete, place_keys, place_retention
+from tests.rlson import read_scope_cost
 from tests.test_organizations import Headers, V, accept, issue, login, profile, team
 from tests.test_organizations import api as api
 from tests.test_organizations import sent as sent
@@ -88,14 +89,14 @@ def test_request_costs(api: TestClient, db: Session, engine: Engine) -> None:
             )
             if enabled:
                 assert all(s.startswith("SELECT") for s in sql), name
-                assert len(sql) <= on, (name, len(sql))
+                assert len(sql) <= on + read_scope_cost(sql), (name, len(sql))
                 if name != "guest":
                     assert (
                         sum("people" in s and "memberships" in s and "accounts" in s for s in sql)
                         == 1
                     )
             else:
-                assert len(sql) == off, (name, len(sql))
+                assert len(sql) == off + read_scope_cost(sql), (name, len(sql))
 
 
 def test_legacy_founder_sync(api: TestClient, db: Session) -> None:
