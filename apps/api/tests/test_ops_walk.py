@@ -38,6 +38,8 @@ def test_walk(engine: Engine, protected: None) -> None:
         )
         c.execute(text("SELECT public.teloverse_scope(:accounts,:scenes)"), ids)
         for name in [
+            "accounts",
+            "usage_events",
             "people",
             "memberships",
             "organization_invites",
@@ -54,3 +56,7 @@ def test_walk(engine: Engine, protected: None) -> None:
         ]:
             assert not c.exec_driver_sql(f"SELECT count(*) FROM public.{name}").scalar_one(), name
         assert c.scalar(text("SELECT count(*) FROM captures")) == 1
+        assert c.scalar(text("SELECT count(*) FROM agent_runs")) == 1
+        c.execute(text("SELECT set_config('teloverse.place',:pin,true)"), dict(pin=str(uuid4())))
+        assert not c.scalar(text("SELECT count(*) FROM agent_runs"))
+        assert not c.scalar(text("SELECT count(*) FROM captures"))

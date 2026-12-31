@@ -151,3 +151,28 @@ def test_two_cameras(scoped: TestClient, db: Session) -> None:
             json={"startedAt": utcnow().isoformat(), "durationS": 1},
         )
         assert response.status_code == 201
+
+
+def test_retire(engine: Engine, protected: None) -> None:
+    from app.scripts.tenant_security import uninstall
+
+    with engine.connect() as c:
+        uninstall(c)
+        assert not c.scalar(
+            text("""SELECT count(*) FROM pg_class
+          WHERE relkind='S' AND relnamespace='public'::regnamespace
+            AND CASE WHEN relkind='S' THEN has_sequence_privilege('teloverse_tenant',oid,'USAGE') END""")
+        )
+        assert not c.scalar(
+            text("""SELECT count(*) FROM pg_proc
+          WHERE proname IN ('teloverse_hidden','teloverse_total')""")
+        )
+
+
+def test_guest_camera(scoped: TestClient) -> None:
+    from tests.test_guest_scans import DEVICE, begin, camera_path
+
+    state(scoped).settings.browser_camera = "on"
+    place, who, _ = begin(scoped)
+    result = scoped.post(camera_path(place), headers=who, json=DEVICE)
+    assert result.status_code == 201

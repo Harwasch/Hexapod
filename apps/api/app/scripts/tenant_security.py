@@ -5,12 +5,15 @@ import argparse
 from sqlalchemy import Connection, text
 
 from app.db import get_engine
+from app.models.account import GUEST_ACCOUNT_ID
 from app.services.tenant_totals import install_totals
 
 TENANT = "nullif(current_setting('teloverse.tenant',true),'')::uuid"
 PLACE = "nullif(current_setting('teloverse.place',true),'')::uuid"
 OWNER = f"owner_id = {TENANT}"
 ORG = f"account_id = {TENANT} AND {PLACE} IS NULL"
+# The guest camera locks its shared account and records one usage event.
+BUDGET = f"({PLACE} IS NULL OR {TENANT}='{GUEST_ACCOUNT_ID}'::uuid)"
 SCENE = "scene_id IN (SELECT id FROM public.scenes)"
 CAPTURE = "capture_id IN (SELECT id FROM public.captures)"
 JOB = "job_id IN (SELECT id FROM public.jobs)"
@@ -20,8 +23,8 @@ POLICIES = {
         OR id IN (SELECT capture_id FROM public.scene_scans)
         OR id IN (SELECT capture_id FROM public.scenes))""",  # noqa: S608 - static policy fragments
     "agent_runs": f"{OWNER} AND ({PLACE} IS NULL OR scene_id={PLACE})",
-    "usage_events": OWNER,
-    "accounts": f"id = {TENANT}",
+    "usage_events": f"{OWNER} AND {BUDGET}",
+    "accounts": f"id = {TENANT} AND {BUDGET}",
     "scenes": f"{OWNER} AND ({PLACE} IS NULL OR id = {PLACE})",
     **dict.fromkeys(
         [
