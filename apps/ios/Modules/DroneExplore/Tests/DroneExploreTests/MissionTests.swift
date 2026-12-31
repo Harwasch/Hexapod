@@ -100,3 +100,15 @@ import Testing
     from: Point(0, 1, 0), along: Point(1, 0, 0), halfExtents: .zero, limit: 1)
   #expect(old == 0)
 }
+
+@Test func missionDiscoveryOmitsUnknownAndReportsIntervals() async throws {
+  let e = DroneExplorer()
+  #expect(await e.missionMap().cells.isEmpty)
+  let world = SimulatedWorld()
+  try await e.begin(
+    scan: world.spinScan(), space: world.space, profile: SimulatedWorld.profile, resume: nil)
+  let map = await e.missionMap()
+  #expect(map.step == 0.32)
+  #expect(map.cells.contains { $0.x == 0 && $0.z == 0 && $0.lower < 1.26 && $0.upper > 1.26 })
+  #expect(!map.cells.contains { $0.x == 20 })
+}

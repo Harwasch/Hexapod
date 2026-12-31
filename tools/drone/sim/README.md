@@ -64,6 +64,9 @@ sampled every 0.7 s and replayed at 24 Hz. Choose individual worlds with
   before `begin` and after confirmed additions. Ceilings are absolute
   world Y. Mapped wires go in confirmed avoid strips. Detected pole pairs
   close intervening air. Unmeasured poles and wires remain hazards.
+- On map changes pass `await explorer.missionMap()` to DroneMission's
+  `AreaDiscovery.discover`. It includes observed physical intervals beyond
+  the current permission for display. It cannot authorize flight.
 - DroneExplore's `LaunchPlan(mission:profile:sightRadius:visible:)` assigns
   provisional stations to confirmed launches within sight and battery.
   Supply an independent line-of-sight check. Review `unserved` before

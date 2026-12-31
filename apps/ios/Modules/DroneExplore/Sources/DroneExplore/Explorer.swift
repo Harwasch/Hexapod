@@ -162,6 +162,11 @@ public actor DroneExplorer: DroneExploring {
     return survey.volume
   }
 
+  public func missionMap() -> ExplorationMap {
+    guard let profile, let survey else { return ExplorationMap(cells: []) }
+    return survey.topView(profile: profile)
+  }
+
   public func progress() -> ScanProgress {
     .init(coverage: survey?.coverage ?? 0, secondsLeft: budget, path: path)
   }
