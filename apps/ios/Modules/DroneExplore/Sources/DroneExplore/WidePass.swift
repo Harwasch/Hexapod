@@ -36,7 +36,6 @@ struct WidePass {
   var start = 0.0
   var previous = Point.zero
   var lastMotion = 0.0
-  private var motion = MotionEvidence()
   var length = 0.0
   var turnUntil = 0.0
   var remembered = -Double.infinity
@@ -64,7 +63,6 @@ struct WidePass {
     advanced = now
     lastMotion = now
     previous = p
-    motion = MotionEvidence()
     weakSince = nil
     searchingYaw = false
     blockedSide = nil
@@ -220,11 +218,9 @@ struct WidePass {
         horizonUntil = now + 16
       }
     }
-    if motion.moved(at: p, bound: pose.positionBound(age: age), picture: pose.time) {
-      lastMotion = now
-    }
     if (previous - p).length > 0.8 {
       length += (previous - p).length
+      lastMotion = now
       previous = p
     }
     let deltaHome = p - home
@@ -430,8 +426,7 @@ struct WidePass {
     }
     // Count only actual attempts to progress. A slow turn or an
     // initial cautious lift says nothing about the next swath.
-    let pinched =
-      now - max(advanced, triedSince ?? now) > 1.2 && now - lastMotion > 3 && speed < 0.38
+    let pinched = now - max(advanced, triedSince ?? now) > 1.2 && speed < 0.38
     if !returning && lanes.count == 1 && range > 4 && pose.source == .camera {
       // A narrow side or overhead beam may limit speed long before it
       // obstructs the lane. Centre within the measured cross-section,
@@ -566,23 +561,5 @@ struct WidePass {
     speedRule = move < speed ? "standoff" : "clearance"
     return .init(
       phase: returning ? .goHome : .explore, velocity: direction * move, gimbalPitch: pitch)
-  }
-}
-
-/// Estimate pace on long chords, but recognize slow progress as soon
-/// as two distinct pictures give disjoint position uncertainty balls.
-struct MotionEvidence {
-  private var origin: Point?
-  private var error = 0.0
-  private var last = -Double.infinity
-
-  mutating func moved(at p: Point, bound: Double, picture: Double) -> Bool {
-    guard p.sane, bound.isFinite, bound >= 0, picture.isFinite, picture > last else { return false }
-    last = picture
-    if let origin, (p - origin).length <= max(Key.size, error + bound) { return false }
-    let moved = origin != nil
-    origin = p
-    error = bound
-    return moved
   }
 }

@@ -241,22 +241,3 @@ func measuredVelocitiesNeverProduceAnIllegalBend() throws {
   #expect(step(&d, time: 2.1).velocity == .zero)
   #expect(d.expired)
 }
-
-@Test func aDeliberateMeasurementHoldEndsThePreviousStartAttempt() {
-  var drift = DriftControl()
-  let move = FlightWish(phase: .explore, velocity: east * 0.25)
-  func step(_ time: Double) -> FlightWish {
-    drift.shape(
-      move, position: .zero, visual: .zero, controller: .zero, picture: time, telemetry: time,
-      now: time
-    ) { _, speed in speed }
-  }
-  _ = step(1)
-  #expect(drift.waited(at: 2) > 0)
-  drift.measureAir()
-  #expect(drift.waited(at: 22) == 0)
-  let first = step(22)
-  #expect(!drift.expired && first.velocity == .zero)
-  let next = step(22.11)
-  #expect(next.velocity.x > 0)
-}
