@@ -292,19 +292,22 @@ public actor SimulatedDrone: Drone {
 
   private func integrate(until end: Double) {
     while now < end {
-      let dt = min(0.01, end - now)
+      let start = now
+      var dt = min(0.01, end - now)
+      // Split a tick at onset so no part of the preceding calm interval feels the jet.
+      if let onset = world.draught?.start, onset > now { dt = min(dt, onset - now) }
       now += dt
       if faults.contains(.vehicle) && now - enteredAt > 3 { world.moveVehicle(to: nil) }
       if faults.contains(.person) {
         world.movePerson(to: personStart + personMotion * min(3, now - enteredAt))
       }
-      if flight != .grounded { move(dt) }
+      if flight != .grounded { move(dt, from: start) }
       pitch += max(-1.5 * dt, min(1.5 * dt, pitchTarget - pitch))
       if connected { deliver() }
     }
   }
 
-  private func move(_ dt: Double) {
+  private func move(_ dt: Double, from start: Double) {
     battery = max(0, battery - dt * 100 / profile.flightSeconds)
     if battery <= 10 || (!connected && now - lostAt >= 2) { flight = .landing }
     let ground = world.groundHeight(x: position.x) + profile.halfExtents.y
@@ -327,17 +330,22 @@ public actor SimulatedDrone: Drone {
       target = V(x * cos(yaw) + z * sin(yaw), lag.y * (rates?.up ?? 0), x * sin(yaw) - z * cos(yaw))
       let speed = (target * target).sum().squareRoot()
       if speed > profile.speedCap { target *= profile.speedCap / speed }
-      // Residual after the simulated aircraft's position controller.
-      target += world.wind * (0.012 * sin(now * 0.7))
-      if now - gustAt < 0.65 { target += V(0.34, 0, -0.12) }
-      target += V(0.006 * sin(now), 0.019 * cos(2.7 * now), 0.007 * sin(now * 0.6))
-      target += V(rng.sample(), rng.sample(), rng.sample()) * 0.018
-      for box in world.boxes where box.high.y > 0 {
-        let delta = position - position.clamped(lowerBound: box.low, upperBound: box.high)
-        let d = sqrt((delta * delta).sum())
-        if d > 0 && d < 0.47 { target += delta * ((0.47 - d) * 0.25 / d) }
+      if world.draught == nil {
+        // Residual after the simulated aircraft's position controller.
+        target += world.wind * (0.012 * sin(now * 0.7))
+        target += V(0.006 * sin(now), 0.019 * cos(2.7 * now), 0.007 * sin(now * 0.6))
+        target += V(rng.sample(), rng.sample(), rng.sample()) * 0.018
       }
     }
+    var air = world.doorwayDraught(at: position, time: start)
+    if flight == .flying && now - gustAt < 0.65 {
+      air += V(0.34, 0, -0.12)
+      let speed = sqrt((air * air).sum())
+      if speed > profile.wind { air *= profile.wind / speed }
+    }
+    target += air + world.rotorWash(at: position)
+    if flight == .takingOff { target.y = min(0.60, target.y) }
+    if flight == .landing && world.vehicle != nil { target.y = 0 }
     velocity += (target - velocity) * (dt / 0.16)
     let old = position
     position += velocity * dt

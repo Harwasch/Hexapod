@@ -526,3 +526,16 @@ The four-way direction run is historical. To score a stopped run use
 `python3 tools/drone/e2e/direction_report.py "$out/direction" --finished-only`
 with the comparison environment. Completed flights appear individually,
 and only complete groups of four enter the paired comparison.
+
+## Doorway and surface air
+
+A and G can pass `try world.withDoorwayDraught(startingAt: 4, velocity: [0.45, 0, 0])`
+to `SimulatedDrone(world:)`. Time is on the aircraft clock in seconds.
+Use the virtual clock for reproducibility. The scheduled trial removes
+background wind and jitter. The jet is confined to an open doorway’s
+12 cm wall thickness and closes with the door. Velocity is in world m/s.
+`doorwayDraught(at:time:)` and `rotorWash(at:)` expose the two components
+to simulation tests. The assumed wash rises linearly from zero at 47 cm
+centre distance, at 0.25 per second. Multiple nearby surfaces share the
+nearest surface’s allowance. The body uses A’s guarded Neo 2 dimensions
+with a 5 mm installation tolerance per face.
