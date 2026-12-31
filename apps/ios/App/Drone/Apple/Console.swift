@@ -106,7 +106,7 @@
       if stage == .ready, let mission {
         return DroneEntry.readyTitle(mission.profile, canLaunch: display.canLaunch)
       }
-      return stage.rawValue
+      return display.flow.title
     }
     #if DEBUG
       private var demo = DroneWalkthrough()
@@ -175,7 +175,7 @@
 
     /// The person looked: the drone may come down where it is. One press, one landing.
     func landHere() {
-      guard stage == .obstructed, let mission else { return }
+      guard stage.offersLandHere, let mission else { return }
       Task { await mission.landHere() }
     }
 

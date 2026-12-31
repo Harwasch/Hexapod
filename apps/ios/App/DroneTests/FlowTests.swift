@@ -166,19 +166,45 @@ func placedFlow() -> DroneFlow {
   t.velocity = World(0, -0.3, 0)
   f.receive(t, now: 2)
   f.stop()
-  f.heed(landing: true, needsHelp: true, now: 2)
+  f.heed(landing: true, help: .below, now: 2)
   t.receivedAt = 3
   f.receive(t, now: 3)
-  f.heed(landing: true, needsHelp: true, now: 3)
+  f.heed(landing: true, help: .below, now: 3)
   #expect(f.stage == .stop)
   for i in 0..<3 {
     let now = 4 + 0.3 * Double(i)
     f.receive(sample(now, .flying), now: now)
-    f.heed(landing: true, needsHelp: true, now: now)
+    f.heed(landing: true, help: .below, now: now)
   }
   #expect(f.stage == .obstructed && f.stage.needsStop)
-  f.heed(landing: true, needsHelp: false, now: 4.6)
+  f.heed(landing: true, help: nil, now: 4.6)
   #expect(f.stage == .stop)
+}
+
+@Test func helpWithoutALandingComesAndGoes() {
+  var f = placedFlow()
+  f.receive(sample(1), now: 1)
+  #expect(f.slide(1, now: 1) == true)
+  for i in 0..<3 {
+    let now = 2 + 0.3 * Double(i)
+    f.receive(sample(now, .flying), now: now)
+    f.heed(landing: false, help: .wayBack, now: now)
+  }
+  #expect(f.stage == .held && f.stage.needsStop && f.stage.offersLandHere)
+  #expect(f.title == "Finding the way back")
+  // The guard found a way: the flight goes on as if nothing happened.
+  f.heed(landing: false, help: nil, now: 2.7)
+  #expect(f.stage != .held && f.stage != .stop && f.help == nil)
+  f.receive(sample(3, .flying), now: 3)
+  #expect(f.stage != .stop)
+}
+
+@Test(arguments: [
+  (FlightGuardCore.HelpReason.landingSiteUnverified, FlightHelp.below), (.noSafeDiversion, .spot),
+  (.reentryBlocked, .edge), (.descentStalled, .below),
+])
+func everyHelpHasFewWords(reason: FlightGuardCore.HelpReason, help: FlightHelp) {
+  #expect(FlightHelp(reason) == help && help.rawValue.count <= 20)
 }
 
 private struct NoBLE: Neo2BLE {

@@ -23,11 +23,11 @@ enum FlightNotice: String, Sendable {
   init?(_ reason: FlightGuardCore.Reason) { return nil }
 }
 
-/// The guard's word on the landing. Nothing else may call a flight over.
+/// The guard's word on the flight. Nothing else may call a flight over.
 struct GuardStatus: Sendable, Equatable {
   var notice: FlightNotice?
   var landing = false
-  var needsHelp = false
+  var help: FlightHelp?
   var landed = false
 }
 
@@ -63,7 +63,8 @@ extension FlightGuard: MissionGuard {
   func status() -> GuardStatus {
     guard let decision else { return GuardStatus() }
     return GuardStatus(
-      notice: FlightNotice(decision.reason), landing: decision.landing, needsHelp: decision.needsHelp, landed: decision.landed)
+      notice: FlightNotice(decision.reason), landing: decision.landing,
+      help: decision.helpReason.map(FlightHelp.init), landed: decision.landed)
   }
 }
 
@@ -391,9 +392,9 @@ actor DroneMission {
   /// The app is on screen again. The landing goes on, now with pictures of the ground.
   nonisolated func resume() { away.withLock { $0 = false } }
 
-  /// Only while the drone hovers over ground the guard cannot clear, and only from a person's press.
+  /// Only while the guard waits for help, and only from a person's press.
   @discardableResult func landHere() async -> Bool {
-    guard display.flow.stage == .obstructed else { return false }
+    guard display.flow.stage.offersLandHere else { return false }
     cancelled.withLock { $0 = true }
     await safety.landHere()
     return true
@@ -489,7 +490,7 @@ actor DroneMission {
     if status.landed && display.flow.landed(now: now) {
       await finish()
     } else {
-      display.flow.heed(landing: status.landing, needsHelp: status.needsHelp, now: now)
+      display.flow.heed(landing: status.landing, help: status.help, now: now)
     }
   }
 

@@ -91,11 +91,15 @@ actor CoreGuard: MissionGuard {
   func tick() async { if running { await run(.none) } }
   func setRecording(_ on: Bool) {}
   private var notice: FlightNotice?
+  private var held: FlightHelp?
+  /// As a guard that has no way home says it, before that guard is joined.
+  func lose(_ value: FlightHelp?) { held = value }
   func warn(_ value: FlightNotice?) { notice = value }
   func status() -> GuardStatus {
     guard let decision else { return GuardStatus() }
     return GuardStatus(
-      notice: notice, landing: decision.landing, needsHelp: decision.needsHelp, landed: decision.landed)
+      notice: notice, landing: decision.landing,
+      help: held ?? decision.helpReason.map(FlightHelp.init), landed: decision.landed)
   }
   private func decide(_ command: FlightGuardCore.OperatorCommand) -> FlightGuardCore.Decision {
     let value = core.step(
@@ -478,6 +482,23 @@ func flying(
   #expect(await s.aircraft.lands == 0)
   #expect(await s.mission.landHere() == true)
   try await s.pump { await s.aircraft.lands > 0 }
+  try await s.land()
+}
+
+@Test func aHeldDroneSaysWhyAndLandsWhereAPersonSays() async throws {
+  let s = try await flying()
+  await s.guardian.lose(.wayBack)
+  try await s.pump { await s.screen.stage == .held }
+  #expect(await s.screen.last?.flow.title == "Finding the way back")
+  #expect(await s.aircraft.lands == 0)
+  await s.guardian.lose(nil)
+  try await s.pump { await s.screen.stage == .explore }
+  #expect(await s.mission.landHere() == false)
+  await s.guardian.lose(.wayBack)
+  try await s.pump { await s.screen.stage == .held }
+  #expect(await s.mission.landHere() == true)
+  try await s.pump { await s.aircraft.lands > 0 }
+  await s.guardian.lose(nil)
   try await s.land()
 }
 

@@ -41,6 +41,8 @@ enum DroneStage: String, CaseIterable, Sendable {
   case stop = "Stopping"
   /// Hovering over something. Only a person may say "land here".
   case obstructed = "Not clear below"
+  /// Hovering without a landing, because the guard has nowhere to go. It may still sort itself out.
+  case held = "Holding"
   /// The link dropped in flight. It comes back for landing only.
   case reconnecting = "Reconnecting"
   /// An earlier run of the app never saw this drone land.
@@ -59,13 +61,31 @@ enum DroneStage: String, CaseIterable, Sendable {
     case .space: 2
     case .searching, .confirm, .joining, .missing, .place: 3
     case .ready, .launch, .turn, .lock, .explore, .lost, .low, .land, .stop, .home, .obstructed,
-      .reconnecting,
-      .unresolved:
+      .held, .reconnecting, .unresolved:
       4
     case .swap, .battery, .copy, .wifi, .done, .retry: 5
     }
   }
   var needsStop: Bool { step == 4 && self != .ready }
+  /// The guard waits for a person, who may land it right here.
+  var offersLandHere: Bool { self == .obstructed || self == .held }
+}
+
+/// What the guard needs help with, in the words over the flight.
+enum FlightHelp: String, Sendable {
+  case below = "Not clear below"
+  case spot = "No clear spot"
+  case edge = "Way back blocked"
+  case wayBack = "Finding the way back"
+
+  init(_ reason: FlightGuardCore.HelpReason) {
+    switch reason {
+    case .noSafeDiversion: self = .spot
+    case .reentryBlocked: self = .edge
+    // By name, because only the coming landing guard has this case.
+    default: self = "\(reason)" == "noWayHome" ? .wayBack : .below
+    }
+  }
 }
 
 extension Telemetry {
@@ -106,6 +126,10 @@ struct DroneFlow: Sendable {
   private var met = false
   private var helpSince: Double?
   private var stuck = false
+  /// Why the guard is waiting for a person, while the screen says so.
+  private(set) var help: FlightHelp?
+  /// The words at the top while flying.
+  var title: String { stage.offersLandHere ? (help?.rawValue ?? stage.rawValue) : stage.rawValue }
   /// Landing a drone left over from an earlier run. There is no scan to save afterwards.
   private(set) var recovered = false
 
@@ -180,7 +204,7 @@ struct DroneFlow: Sendable {
   mutating func stop() {
     guard stage.needsStop else { return }
     interrupted = true
-    if [.lost, .low].contains(stage) { stage = .stop }
+    if [.lost, .low, .held].contains(stage) { stage = .stop }
     settle()
   }
 
@@ -203,22 +227,23 @@ struct DroneFlow: Sendable {
     }
   }
 
-  /// The guard's view of the landing. It asks for help in many cases that solve themselves; the
-  /// person is asked only when the drone has stopped coming down.
-  mutating func heed(landing: Bool, needsHelp: Bool, now: Double) {
+  /// The guard's view of the flight. It asks for help in many cases that solve themselves; the
+  /// person is asked only when the drone has stopped where it is, landing or not.
+  mutating func heed(landing: Bool, help reason: FlightHelp?, now: Double) {
     guard stage.needsStop else { return }
     let hovering =
       telemetry.map {
         Self.fresh($0.receivedAt, at: now) && ($0.flight == .flying || $0.flight == .landing)
           && ($0.confirmationRequestedAt != nil || ($0.velocity?.y ?? 0) > -0.03)
       } == true
-    helpSince = landing && needsHelp && connected && hovering ? helpSince ?? now : nil
+    helpSince = reason != nil && connected && hovering ? helpSince ?? now : nil
     stuck = helpSince.map { now - $0 >= 0.5 } ?? false
+    help = stuck ? reason : nil
     if landing && !interrupted {
       interrupted = true
       if ![.low, .lost].contains(stage) { stage = .land }
     }
-    if interrupted { settle() }
+    if interrupted { settle() } else if stuck || stage == .held { refresh(now: now) }
   }
 
   /// Only the guard ends a flight: one report of ground can be false.
@@ -275,6 +300,10 @@ struct DroneFlow: Sendable {
       return
     }
     lastClock = now
+    if stuck {
+      stage = .held
+      return
+    }
     if t.batteryCritical || (t.batteryPercent ?? 100) <= 20 {
       stage = .low
       return

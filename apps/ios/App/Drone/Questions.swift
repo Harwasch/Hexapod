@@ -68,7 +68,8 @@ struct FlightTalk: Sendable {
   static func phase(_ stage: DroneStage) -> MissionGuide.Phase {
     switch stage {
     case .turn, .lock, .explore: .flying
-    case .lost: .fault
+    // A held drone may go on, so it is not landing yet. A question waits.
+    case .lost, .held: .fault
     case .swap, .battery, .copy, .wifi, .done, .retry: .landed
     case .home, .low, .land, .stop, .obstructed, .reconnecting, .unresolved: .landing
     default: .takingOff

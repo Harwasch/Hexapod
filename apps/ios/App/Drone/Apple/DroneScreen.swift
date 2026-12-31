@@ -575,7 +575,7 @@
     @ViewBuilder private var controls: some View {
       if stage.needsStop {
         if previewStage == nil && !console.isFixture {
-          if stage == .obstructed {
+          if stage.offersLandHere {
             Button {
               impact(.medium)
               console.landHere()
