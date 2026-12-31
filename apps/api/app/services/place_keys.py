@@ -19,7 +19,7 @@ from sqlalchemy import CursorResult, select, update
 from sqlalchemy.orm import Session
 from starlette.routing import compile_path
 
-from app.models.account import PlaceKey
+from app.models.account import Account, Membership, PlaceKey
 from app.models.agent_run import LIVE_STATUSES, AgentRun
 from app.models.base import utcnow
 from app.services import audit
@@ -103,6 +103,7 @@ class PlaceGrant:
     owner_id: uuid.UUID
     scene_id: uuid.UUID
     scopes: tuple[str, ...]
+    issued_by: uuid.UUID | None = None
 
 
 def digest(key: str) -> str:
@@ -123,6 +124,23 @@ def issue(
         raise InvalidInputError(f"Unknown scopes: {', '.join(unknown) or 'none given'}")
     if not timedelta(minutes=1) <= ttl <= MAX_TTL:
         raise InvalidInputError("A key lasts between a minute and 30 days.")
+    issuer = None
+    context = db.info.get("audit")
+    if context:
+        account = db.get_one(Account, owner_id, with_for_update=True, populate_existing=True)
+        if account.deleted_at or account.suspended_at:
+            raise ForbiddenError("Organization unavailable.")
+        if "place:view" in scopes and not account.settings.get("linksAllowed", True):
+            raise ForbiddenError("Links disabled.")
+        if context["actor_kind"] == "person":
+            issuer = context["actor_id"]
+            role = db.scalar(
+                select(Membership.role).where(
+                    Membership.account_id == owner_id, Membership.person_id == issuer
+                )
+            )
+            if role not in ("owner", "admin", "editor"):
+                raise ForbiddenError("Insufficient role.")
     now = utcnow()
     live = db.scalars(
         select(PlaceKey.id).where(
@@ -138,6 +156,7 @@ def issue(
         owner_id=owner_id,
         scene_id=scene_id,
         key_hash=digest(key),
+        issued_by=issuer,
         label=label[:80],
         scopes=sorted(set(scopes)),
         created_at=now,
@@ -149,13 +168,42 @@ def issue(
     return row, key
 
 
-def authenticate(db: Session, key: str) -> PlaceGrant:
+def authenticate(db: Session, key: str, *, organizations: bool = False) -> PlaceGrant:
     if not key.startswith(PREFIX) or len(key) > 128:
         raise UnauthorizedError("That key is not valid.")
     now = utcnow()
-    row = db.scalar(select(PlaceKey).where(PlaceKey.key_hash == digest(key)))
+    if organizations:
+        active = (
+            select(AgentRun.id)
+            .where(
+                AgentRun.key_id == PlaceKey.id,
+                AgentRun.route == "computer",
+                AgentRun.status.in_(LIVE_STATUSES),
+            )
+            .exists()
+        )
+        result = db.execute(
+            select(PlaceKey, Account, active)
+            .join(Account, Account.id == PlaceKey.owner_id)
+            .where(PlaceKey.key_hash == digest(key))
+        ).first()
+        if not result:
+            raise UnauthorizedError("That key is not valid.")
+        row, owner, heartbeat = result
+        if (
+            owner.suspended_at
+            or owner.deleted_at
+            or ("place:view" in row.scopes and not owner.settings.get("linksAllowed", True))
+        ):
+            raise UnauthorizedError("That key is not valid.")
+    else:
+        heartbeat = True
+        row = db.scalar(select(PlaceKey).where(PlaceKey.key_hash == digest(key)))
     if row is None or row.revoked_at is not None or row.expires_at <= now:
         raise UnauthorizedError("That key is not valid.")
+    grant = PlaceGrant(row.id, row.owner_id, row.scene_id, tuple(row.scopes), row.issued_by)
+    if not heartbeat:
+        return grant
     # A stock client sends no beats. Claude's heartbeat is also its billing clock.
     activity = db.scalar(
         update(AgentRun)
@@ -173,7 +221,7 @@ def authenticate(db: Session, key: str) -> PlaceGrant:
         db.execute(update(PlaceKey).where(PlaceKey.id == row.id).values(last_used_at=now))
     if touch or activity:
         db.commit()
-    return PlaceGrant(row.id, row.owner_id, row.scene_id, tuple(row.scopes))
+    return grant
 
 
 def allow(grant: PlaceGrant, method: str, path: str, params: dict[str, object]) -> None:

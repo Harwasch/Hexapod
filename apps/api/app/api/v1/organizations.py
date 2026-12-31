@@ -8,14 +8,14 @@ from collections.abc import Iterator
 from datetime import timedelta
 from uuid import UUID
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import AwareDatetime
-from sqlalchemy import Select, delete, select, text
+from sqlalchemy import Select, delete, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep
-from app.api.gate import LINK_PREFIX, lock_member
+from app.api.gate import LINK_PREFIX, RANK, lock_member
 from app.api.v1.account import SignedIn, own_place
 from app.models.account import (
     Account,
@@ -23,15 +23,26 @@ from app.models.account import (
     Membership,
     OrganizationInvite,
     Person,
+    PlaceKey,
     PlaceShare,
+    ShareSession,
 )
 from app.models.base import utcnow
 from app.models.scene import Scene
 from app.schemas import organizations as schema
-from app.services import audit, invite_mail, place_keys, signin, usage
+from app.services import (
+    account_deletion,
+    audit,
+    invite_mail,
+    place_keys,
+    place_retention,
+    signin,
+    usage,
+)
 from app.services import organizations as teams
 from app.services.entitlements import limits
 from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
+from app.services.ratelimit import client_key, limits_of
 
 router = APIRouter(tags=["organizations"])
 
@@ -44,6 +55,8 @@ def describe(org: Account, role: str) -> schema.OrganizationRead:
             kind=org.kind,
             role=role,
             links_allowed=org.settings.get("linksAllowed", True),
+            max_link_days=org.settings.get("maxLinkDays", 90),
+            purge_after=org.deleted_at + place_retention.RETENTION if org.deleted_at else None,
             suspended=org.suspended_at is not None,
             plan=org.plan,
         )
@@ -75,7 +88,13 @@ def organizations(caller: SignedIn, db: DbSession) -> list[schema.OrganizationRe
     rows = db.execute(
         select(Account, Membership.role)
         .join(Membership)
-        .where(Membership.person_id == caller.person_id, Account.deleted_at.is_(None))
+        .where(
+            Membership.person_id == caller.person_id,
+            or_(
+                Account.deleted_at.is_(None),
+                (Membership.role == "owner") & (Account.kind == "team"),
+            ),
+        )
         .order_by(Membership.joined_at)
     )
     return [describe(org, role) for org, role in rows]
@@ -83,17 +102,82 @@ def organizations(caller: SignedIn, db: DbSession) -> list[schema.OrganizationRe
 
 @router.post("/organizations")
 def create_team(
-    caller: SignedIn, value: schema.NameInput, db: DbSession, settings: SettingsDep
+    caller: SignedIn,
+    value: schema.NameInput,
+    db: DbSession,
+    settings: SettingsDep,
+    request: Request,
 ) -> schema.OrganizationRead:
     person = db.get_one(Person, caller.person_id, with_for_update=True)
     if person.deleted_at:
         raise ForbiddenError("Account unavailable.")
-    usage.admit_new_account(db, settings)
+    limits_of(request).new_teams.take(client_key(request, settings))
+    usage.admit_team(db, settings, person.id)
     org = Account(kind="team", name=value.name)
     db.add(org)
     db.flush()
     teams.add_owner(db, org, person)
     audit.record(db, org.id, "organization.created", org.id)
+    db.commit()
+    return describe(org, "owner")
+
+
+def require_fresh_sign_in(caller: SignedIn, db: DbSession, request: Request) -> None:
+    action = "delete" if request.method == "DELETE" else "transfer"
+    signin.fresh(db, caller.signin_session, action, team=True, legacy_time=caller.auth_time)
+
+
+@router.post("/organization/transfer", dependencies=[Depends(require_fresh_sign_in)])
+def transfer(
+    caller: SignedIn, value: schema.Transfer, db: DbSession, settings: SettingsDep
+) -> schema.OrganizationRead:
+    org = lock_member(db, caller)
+    if org.kind != "team" or value.person_id == caller.person_id:
+        raise ConflictError("Choose another team member.")
+    assert caller.person_id
+    recipient = db.get(Membership, (org.id, value.person_id))
+    if not recipient or db.get_one(Person, value.person_id, with_for_update=True).deleted_at:
+        raise NotFoundError("member", value.person_id)
+    if caller.signin_session is not None:
+        signin.check_recovery(db, org.id, value.person_id)
+    if recipient.role != "owner":
+        usage.admit_owner(db, settings, value.person_id)
+        recipient.role = "owner"
+        audit.record(db, org.id, "membership.role", value.person_id, role="owner")
+    db.get_one(Membership, (org.id, caller.person_id)).role = "admin"
+    teams.revoke_issued(db, org.id, caller.person_id)
+    audit.record(db, org.id, "membership.role", caller.person_id, role="admin")
+    audit.record(db, org.id, "organization.transferred", value.person_id)
+    db.commit()
+    return describe(org, "admin")
+
+
+@router.delete("/organization", status_code=202, dependencies=[Depends(require_fresh_sign_in)])
+def delete_organization(caller: SignedIn, db: DbSession) -> schema.OrganizationDeletion:
+    org = lock_member(db, caller)
+    if org.kind != "team":
+        raise ConflictError("Use account deletion.")
+    deadline = account_deletion.request(db, org.id)
+    db.commit()
+    return schema.OrganizationDeletion(purge_after=deadline)
+
+
+@router.post("/organization/cancel-deletion")
+def cancel_deletion(caller: SignedIn, db: DbSession) -> schema.OrganizationRead:
+    org = db.get_one(Account, caller.owner_id, with_for_update=True)
+    member = db.get(Membership, (org.id, caller.person_id))
+    if org.kind != "team" or not member or member.role != "owner" or org.suspended_at:
+        raise NotFoundError("organization", "")
+    now = utcnow()
+    place_retention.restorable(org.deleted_at, now)
+    for place in db.scalars(
+        select(Scene)
+        .where(Scene.owner_id == org.id, Scene.deleted_at == org.deleted_at)
+        .with_for_update()
+    ):
+        place_retention.restore_place(db, place, now)
+    org.deleted_at = None
+    audit.record(db, org.id, "organization.restored", org.id)
     db.commit()
     return describe(org, "owner")
 
@@ -105,9 +189,28 @@ def edit_organization(
     org = lock_member(db, caller)
     if value.name is not None:
         org.name = value.name
+    if value.max_link_days is not None:
+        org.settings = {**org.settings, "maxLinkDays": value.max_link_days}
+        for share in db.scalars(
+            select(PlaceShare).where(
+                PlaceShare.account_id == org.id,
+                PlaceShare.expires_at > utcnow() + timedelta(days=value.max_link_days),
+            )
+        ):
+            share.expires_at = utcnow() + timedelta(days=value.max_link_days)
+            audit.record(db, org.id, "link.shortened", share.id)
     if value.links_allowed is not None:
         org.settings = {**org.settings, "linksAllowed": value.links_allowed}
         if not value.links_allowed:
+            for issued in db.scalars(
+                select(PlaceKey).where(
+                    PlaceKey.owner_id == org.id,
+                    PlaceKey.revoked_at.is_(None),
+                    PlaceKey.scopes.contains(["place:view"]),
+                )
+            ):
+                issued.revoked_at = utcnow()
+                audit.record(db, org.id, "key.revoked", issued.id)
             for key in db.scalars(
                 delete(PlaceShare)
                 .where(PlaceShare.account_id == org.id, PlaceShare.email.is_(None))
@@ -146,7 +249,7 @@ def check_role(caller: SignedIn, role: str) -> None:
 
 
 def change(
-    db: Session, caller: SignedIn, person_id: UUID, role: str | None
+    db: Session, caller: SignedIn, person_id: UUID, role: str | None, settings: SettingsDep
 ) -> schema.OrganizationMember:
     org = lock_member(db, caller)
     row = db.get(Membership, (org.id, person_id))
@@ -172,6 +275,10 @@ def change(
     person = db.get_one(Person, person_id, with_for_update=True)
     if caller.signin_session is not None and role == "owner":
         signin.check_recovery(db, org.id, person.id)
+    if role == "owner" and row.role != "owner" and org.kind == "team":
+        usage.admit_owner(db, settings, person_id)
+    if not role or RANK[role] < RANK[row.role]:
+        teams.revoke_issued(db, org.id, person_id)
     if role:
         row.role = role
         audit.record(db, org.id, "membership.role", person_id, role=role)
@@ -211,20 +318,24 @@ def change(
 
 @router.patch("/memberships/{person_id}")
 def change_role(
-    caller: SignedIn, person_id: UUID, value: schema.RoleChange, db: DbSession
+    caller: SignedIn,
+    person_id: UUID,
+    value: schema.RoleChange,
+    db: DbSession,
+    settings: SettingsDep,
 ) -> schema.OrganizationMember:
-    return change(db, caller, person_id, value.role)
+    return change(db, caller, person_id, value.role, settings)
 
 
 @router.delete("/memberships/{person_id}", status_code=204)
-def remove_member(caller: SignedIn, person_id: UUID, db: DbSession) -> None:
-    change(db, caller, person_id, None)
+def remove_member(caller: SignedIn, person_id: UUID, db: DbSession, settings: SettingsDep) -> None:
+    change(db, caller, person_id, None, settings)
 
 
 @router.post("/organization/leave", status_code=204)
-def leave(caller: SignedIn, db: DbSession) -> None:
+def leave(caller: SignedIn, db: DbSession, settings: SettingsDep) -> None:
     assert caller.person_id
-    change(db, caller, caller.person_id, None)
+    change(db, caller, caller.person_id, None, settings)
 
 
 @router.get("/invites")
@@ -238,7 +349,19 @@ def invites(caller: SignedIn, db: DbSession) -> list[schema.OrganizationInviteRe
 
 
 def send(request: Request, db: Session, row: OrganizationInvite) -> schema.OrganizationInviteRead:
+    settings = request.app.state.settings
+    actor = request.state.caller.person_id
+    with db.no_autoflush:
+        usage.reserve_delivery(db, settings, row.account_id, actor, place_keys.digest(row.email))
+    row.invited_by = actor
     sender: invite_mail.Sender | None = getattr(request.app.state, "invite_sender", None)
+    if sender is None and settings.invite_smtp_host and settings.invite_from:
+        sender = invite_mail.SMTP(
+            settings.invite_smtp_host,
+            settings.invite_smtp_port,
+            settings.invite_from,
+            settings.public_web_base,
+        )
     if sender is None:
         if request.app.state.settings.is_production:
             raise ConflictError("Invite delivery unavailable.")
@@ -304,7 +427,7 @@ def revoke_invite(caller: SignedIn, invite_id: UUID, db: DbSession) -> None:
 
 @router.post("/invites/accept")
 def accept_invite(
-    caller: SignedIn, value: schema.RedeemToken, db: DbSession
+    caller: SignedIn, value: schema.RedeemToken, db: DbSession, settings: SettingsDep
 ) -> schema.OrganizationRead:
     match = OrganizationInvite.token_hash == place_keys.digest(value.token.get_secret_value())
     org_id = db.scalar(select(OrganizationInvite.account_id).where(match))
@@ -321,6 +444,17 @@ def accept_invite(
     )
     if not row:
         raise NotFoundError("invitation", "")
+    inviter = db.scalar(
+        select(Membership.role)
+        .join(Person)
+        .where(
+            Membership.account_id == org.id,
+            Membership.person_id == row.invited_by,
+            Person.deleted_at.is_(None),
+        )
+    )
+    if inviter not in ("admin", "owner") or (row.role == "owner" and inviter != "owner"):
+        raise NotFoundError("invitation", "")
     person = db.get_one(Person, caller.person_id, with_for_update=True)
     if caller.signin_session is not None:
         if row.role == "owner":
@@ -335,6 +469,8 @@ def accept_invite(
         raise NotFoundError("invitation", "")
     if db.get(Membership, (org.id, person.id)):
         raise ConflictError("Already a member.")
+    if org.kind == "team" and row.role == "owner":
+        usage.admit_owner(db, settings, person.id)
     db.add(Membership(account_id=org.id, person_id=person.id, role=row.role))
     person.last_account_id = org.id
     db.delete(row)
@@ -388,14 +524,14 @@ def create_link(
     own_place(db, caller, scene_id)
     if not org.settings.get("linksAllowed", True):
         raise ForbiddenError("Links disabled.")
-    if value.expires_at <= utcnow():
-        raise InvalidInputError("Expiry must be in the future.")
+    if value.days > org.settings.get("maxLinkDays", 90):
+        raise InvalidInputError("Choose a shorter duration.")
     secret = secrets.token_urlsafe(32)
     row = PlaceShare(
         scene_id=scene_id,
         account_id=org.id,
         role="viewer",
-        expires_at=value.expires_at,
+        expires_at=utcnow() + timedelta(days=value.days),
         token_hash=place_keys.digest(secret),
     )
     db.add(row)
@@ -426,7 +562,9 @@ def open_link(value: schema.RedeemToken, db: DbSession, response: Response) -> s
     owner = db.scalar(select(PlaceShare.account_id).where(match))
     if not owner:
         raise NotFoundError("link", "")
-    org = teams.locked(db, owner)
+    org = db.get(Account, owner, with_for_update=True)
+    if not org or org.deleted_at or org.suspended_at:
+        raise NotFoundError("link", "")
     row = db.scalar(
         select(PlaceShare)
         .join(Scene)
@@ -442,9 +580,26 @@ def open_link(value: schema.RedeemToken, db: DbSession, response: Response) -> s
     if not row or not org.settings.get("linksAllowed", True):
         raise NotFoundError("link", "")
     session = LINK_PREFIX + secrets.token_urlsafe(32)
-    row.token_hash = None
-    row.session_hash = place_keys.digest(session)
-    audit.record(db, org.id, "link.opened", row.id)
+    db.add(ShareSession(share_id=row.id, session_hash=place_keys.digest(session)))
+    # The organization lock serializes simultaneous opens. Use only the
+    # permitted audit fields, without an extra cookie or visitor identifier.
+    visitor = db.info["audit"]
+    today = utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    seen = db.scalar(
+        select(AuditEvent.id)
+        .where(
+            AuditEvent.account_id == org.id,
+            AuditEvent.action == "link.opened",
+            AuditEvent.target_id == row.id,
+            AuditEvent.at >= today,
+            AuditEvent.actor_id == visitor["actor_id"],
+            AuditEvent.ip == visitor["ip"],
+            AuditEvent.user_agent == visitor["user_agent"],
+        )
+        .limit(1)
+    )
+    if not seen:
+        audit.record(db, org.id, "link.opened", row.id)
     db.commit()
     response.headers["Cache-Control"] = "no-store"
     assert row.expires_at

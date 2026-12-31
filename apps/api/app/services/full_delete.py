@@ -26,18 +26,28 @@ from datetime import datetime, timedelta
 from typing import NamedTuple
 
 from botocore.exceptions import ClientError
-from sqlalchemy import ColumnElement, and_, delete, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from app.models import Artifact, BundleSegment, Capture, CaptureFile, Job, JobStep
-from app.models.account import Account, DeletionReceipt, PlaceKey, SupportGrant
+from app.models.account import (
+    Account,
+    DeletionReceipt,
+    InviteDelivery,
+    Membership,
+    OrganizationInvite,
+    Person,
+    PlaceKey,
+    PlaceShare,
+    SupportGrant,
+)
 from app.models.agent_run import AgentRun
 from app.models.base import utcnow
 from app.models.draw import DrawView
 from app.models.enums import RunStatus
 from app.models.scene import Scene, SceneEvent, ScenePreview, SceneScan
 from app.models.scene_library import LibraryEntry
-from app.services import browser_scan, draw, jobs, live_build
+from app.services import audit, browser_scan, draw, jobs, live_build
 from app.services.bundle_segments import bundle_of
 from app.services.db_backup import KEEP_DAILY, KEEP_WEEKLY
 from app.services.scene_history import MOVES, without_scan
@@ -424,12 +434,76 @@ def finish_accounts(db: Session, now: datetime | None = None) -> int:
     and write the account's receipt. The row stays as a tombstone for the receipts."""
     now = now or utcnow()
     done = 0
-    pending = select(Account).where(
-        Account.deleted_at.is_not(None), Account.principal_id.is_not(None)
+    from app.config import get_settings
+    from app.services import place_keys, place_retention
+
+    hosted = get_settings().auth_self_hosted
+    pending = (
+        select(Account)
+        .where(
+            Account.deleted_at.is_not(None),
+            or_(
+                Account.principal_id.is_not(None),
+                (Account.kind == "team")
+                & (Account.deleted_at <= now - place_retention.RETENTION)
+                & select(Membership.person_id).where(Membership.account_id == Account.id).exists(),
+            ),
+        )
+        .with_for_update()
     )
     for account in db.scalars(pending):
+        if hosted and account.deleted_at and account.deleted_at > now - place_retention.RETENTION:
+            continue
         if db.scalar(select(Scene.id).where(Scene.owner_id == account.id).limit(1)):
             continue
+        if account.kind == "team":
+            db.execute(delete(Membership).where(Membership.account_id == account.id))
+            db.execute(
+                delete(OrganizationInvite).where(OrganizationInvite.account_id == account.id)
+            )
+            db.execute(delete(InviteDelivery).where(InviteDelivery.account_id == account.id))
+            audit.record(db, account.id, "organization.purged", account.id)
+        else:
+            person = db.scalar(
+                select(Person).where(Person.principal_id == account.principal_id).with_for_update()
+            )
+            addresses = {
+                email.lower()
+                for email in (account.email, person.email if person else None)
+                if email
+            }
+            for model, action in (
+                (OrganizationInvite, "invite.revoked"),
+                (PlaceShare, "share.revoked"),
+            ):
+                for tenant, key in db.execute(
+                    delete(model)
+                    .where(func.lower(model.email).in_(addresses))
+                    .returning(model.account_id, model.id)
+                ):
+                    audit.record(db, tenant, action, key)
+            db.execute(
+                delete(InviteDelivery).where(
+                    InviteDelivery.address_hash.in_(
+                        [place_keys.digest(email) for email in addresses]
+                    )
+                )
+            )
+            if person:
+                from app.services.organizations import revoke_issued
+
+                for tenant in db.scalars(
+                    select(Membership.account_id).where(Membership.person_id == person.id)
+                ):
+                    revoke_issued(db, tenant, person.id)
+                    audit.record(db, tenant, "membership.removed", person.id)
+                if hosted:
+                    db.execute(text("SELECT auth.erase_user(:person)"), {"person": person.id})
+                db.delete(person)
+            audit.record(db, account.id, "account.purged", account.id)
+        account.settings = {}
+        account.name = "Deleted"
+        account.suspension_reason = None
         account.principal_id = None
         account.email = None
         db.add(

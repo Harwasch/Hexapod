@@ -37,12 +37,16 @@ def upgrade() -> None:
     )
     """)
     op.execute("""
-    CREATE FUNCTION signin_fresh(action text, session_id text) RETURNS boolean
+    CREATE FUNCTION signin_fresh(action text, session_id text, legacy_time bigint DEFAULT NULL) RETURNS boolean
     LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
-        SELECT EXISTS(SELECT FROM public.signin_sessions
-          WHERE sid=session_id AND action IN ('delete','email','password','disable','transfer')
-            AND login_at > statement_timestamp()-interval '5 minutes'
-            AND login_at <= statement_timestamp() AND expires_at > statement_timestamp())
+        SELECT action IN ('delete','email','password','disable','transfer') AND EXISTS (
+          SELECT FROM (
+            SELECT extract(epoch FROM login_at) AS stamp FROM public.signin_sessions
+              WHERE sid=session_id AND expires_at>statement_timestamp()
+            UNION ALL SELECT legacy_time WHERE session_id IS NULL
+          ) AS proof
+          WHERE stamp > extract(epoch FROM statement_timestamp())-300
+            AND stamp <= extract(epoch FROM statement_timestamp()))
     $$
     """)
     op.execute("""
@@ -96,7 +100,16 @@ def upgrade() -> None:
       THEN RAISE EXCEPTION 'Transfer ownership first'; END IF;
       INSERT INTO public.signin_removed VALUES(org,person) ON CONFLICT DO NOTHING;
       DELETE FROM public.memberships WHERE account_id=org AND person_id=person;
-      DELETE FROM public.organization_invites WHERE account_id=org AND email=lower(address);
+      WITH ended AS (
+        UPDATE public.place_keys SET revoked_at=now()
+          WHERE owner_id=org AND issued_by=person AND revoked_at IS NULL RETURNING id
+      ) INSERT INTO public.audit_events(account_id,actor_kind,action,target_id)
+        SELECT org,'system','key.revoked',id FROM ended;
+      WITH withdrawn AS (
+        DELETE FROM public.organization_invites
+          WHERE account_id=org AND (email=lower(address) OR invited_by=person) RETURNING id
+      ) INSERT INTO public.audit_events(account_id,actor_kind,action,target_id)
+        SELECT org,'system','invite.revoked',id FROM withdrawn;
       DELETE FROM public.place_shares WHERE account_id=org AND (person_id=person OR email=lower(address));
       UPDATE public.accounts SET principal_id=NULL,email=NULL WHERE id=org AND principal_id=principal;
       UPDATE public.signin_links SET revoked=true WHERE person_id=person AND NOT hosted;

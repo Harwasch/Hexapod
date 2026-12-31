@@ -8,25 +8,20 @@ from sqlalchemy.orm import Session
 from app.services.errors import ConflictError, ForbiddenError, UnauthorizedError
 
 
-def fresh(db: Session, sid: str | None, action: str) -> None:
-    # None is the off path. During coexistence a legacy token has no hosted session.
-    if sid is not None and not db.scalar(
-        text("SELECT signin_fresh(:action,:sid)"), {"action": action, "sid": sid}
+def fresh(
+    db: Session, sid: str | None, action: str, *, team: bool = False, legacy_time: int | None = None
+) -> None:
+    # A null sid is the original Neon path. Only core's two team operations
+    # already require verified auth_time there. Never substitute it for login_at.
+    if sid is None and not team:
+        return
+    if not db.scalar(
+        text("SELECT signin_fresh(:action,:sid,:stamp)"),
+        {"action": action, "sid": sid, "stamp": legacy_time if sid is None else None},
     ):
+        if team:
+            raise ForbiddenError("Sign in again.")
         raise UnauthorizedError("Sign in again.", code="fresh_sign_in")
-
-
-def method(db: Session, claims: dict[str, object]) -> str:
-    if "sid" not in claims:
-        return "legacy"
-    result = db.scalar(
-        text("""SELECT method FROM signin_sessions WHERE sid=:sid AND subject=:sub
-      AND expires_at>statement_timestamp()"""),
-        claims,
-    )
-    if not result:
-        raise UnauthorizedError("Sign in again.")
-    return str(result)
 
 
 def allowed(db: Session, org: UUID, role: str, login: str, email: str | None) -> None:

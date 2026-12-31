@@ -408,8 +408,11 @@ editor PUT /api/v1/scenes/{scene_id}/draw/jobs/{draw_id}/score
 editor PUT /api/v1/scenes/{scene_id}/sensors/{sensor_id}/calibration
 editor PUT /v1/scenes/{scene_id}/sensors/{sensor_id}/calibration
 owner DELETE /api/v1/me
+owner DELETE /api/v1/organization
 owner PATCH /api/v1/organization
 owner POST /api/v1/me/founder
+owner POST /api/v1/organization/cancel-deletion
+owner POST /api/v1/organization/transfer
 public POST /api/v1/shares/open
 viewer GET /api/v1/captures/{capture_id}
 viewer GET /api/v1/captures/{capture_id}/model.glb

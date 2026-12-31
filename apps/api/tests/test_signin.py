@@ -77,6 +77,8 @@ def test_switch_selects_only_configured_keys(monkeypatch: pytest.MonkeyPatch) ->
 
 @pytest.fixture
 def api(engine: Engine, db: Session, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    db.execute(text("DELETE FROM people"))
+    db.commit()
     app = create_app(config())
     monkeypatch.setattr(customer_auth, "_jwks", lambda url: _Jwks())
 
@@ -248,22 +250,32 @@ def test_a_new_jwt_cannot_authorize_stale_owner_routes(api: TestClient, db: Sess
     )
     db.commit()
     address = "member@example.com"
-    h = bearer(token(subject, email=address, iss=SITE, aud=SITE, sid=sid))
+    h = bearer(
+        token(subject, email=address, iss=SITE, aud=SITE, sid=sid, auth_time=int(time.time()))
+    )
     assert api.post(ME + "/age", headers=h, json={"confirmed": True}).is_success
     profile = api.get("/api/v1/people/me", headers=h).json()
     member = "/api/v1/memberships/" + profile["id"]
     invite_id, code = uuid4(), uuid4().hex + uuid4().hex[:11]
     db.execute(
-        text("""INSERT INTO organization_invites VALUES
-      (:id,:org,:email,'owner',:digest,now()+interval '7 days')"""),
+        text("""INSERT INTO organization_invites(id,account_id,email,role,token_hash,expires_at,invited_by) VALUES
+      (:id,:org,:email,'owner',:digest,now()+interval '7 days',:inviter)"""),
         dict(
             id=invite_id,
+            inviter=profile["id"],
             org=profile["organization"]["id"],
             email=address,
             digest=place_keys.digest(code),
         ),
     )
     db.commit()
+    assert api.delete("/api/v1/organization", headers=h).status_code == 403
+    assert (
+        api.post(
+            "/api/v1/organization/transfer", headers=h, json={"personId": str(uuid4())}
+        ).status_code
+        == 403
+    )
     cases = [
         ("DELETE", ME, None),
         ("PATCH", member, {"role": "viewer"}),
@@ -276,3 +288,120 @@ def test_a_new_jwt_cannot_authorize_stale_owner_routes(api: TestClient, db: Sess
     for method, path, payload in cases:
         response = api.request(method, path, headers=h, json=payload)
         assert response.status_code == 401, (method, path, response.status_code)
+
+
+def test_one_live_authority_read(api: TestClient, db: Session, engine: Engine) -> None:
+    from tests.test_query_counts import counting
+
+    sid, sub = uuid4().hex, uuid4().hex
+    db.execute(
+        text(
+            "INSERT INTO signin_sessions VALUES (:sid,:sub,now(),now()+interval '1 day','passkey')"
+        ),
+        dict(sid=sid, sub=sub),
+    )
+    db.commit()
+    h = bearer(token(sub, email="query@example.com", iss=SITE, aud=SITE, sid=sid))
+    assert api.post(ME + "/age", headers=h, json={"confirmed": True}).is_success
+    for path, limit in [("/scenes", 7), ("/memberships", 2)]:
+        with counting(engine) as statements:
+            assert api.get("/api/v1" + path, headers=h).is_success
+        assert len(statements) <= limit
+        assert (
+            sum(
+                all(
+                    t in sql
+                    for t in (
+                        "signin_links",
+                        "signin_sessions",
+                        "people",
+                        "memberships",
+                        "accounts",
+                    )
+                )
+                for sql in statements
+            )
+            == 1
+        )
+
+
+def test_directory_revokes_issued_access(api: TestClient, db: Session) -> None:
+    from app.services.identity import principal_id
+
+    sid, sub = uuid4().hex, uuid4().hex
+    db.execute(
+        text(
+            "INSERT INTO signin_sessions VALUES (:sid,:sub,now(),now()+interval '1 day','passkey')"
+        ),
+        dict(sid=sid, sub=sub),
+    )
+    db.commit()
+    h = bearer(token(sub, email="member@example.com", iss=SITE, aud=SITE, sid=sid))
+    assert api.post(ME + "/age", headers=h, json={"confirmed": True}).is_success
+    who = api.get("/api/v1/people/me", headers=h).json()["id"]
+    org, place = uuid4(), uuid4()
+    args = dict(
+        org=org,
+        place=place,
+        who=who,
+        uid=sub,
+        legacy=principal_id(ORIGIN, sub),
+        connection=uuid4().hex,
+    )
+    for stmt in [
+        "INSERT INTO accounts(id,created_at,kind) VALUES (:org,now(),'team')",
+        "INSERT INTO memberships VALUES(:org,:who,'admin',now())",
+        "INSERT INTO signin_links VALUES(:legacy,:who,:uid,false,false)",
+        "INSERT INTO signin_policy(account_id,directory,entitled_plan) VALUES(:org,:connection,'default')",
+        """INSERT INTO scenes(id,name,created_at,version,phone_owned,keep_improving,owner_id)
+        VALUES(:place,'Sample',now(),0,false,false,:org)""",
+        """INSERT INTO place_keys(id,owner_id,scene_id,issued_by,key_hash,label,scopes,created_at,expires_at)
+            VALUES(gen_random_uuid(),:org,:place,:who,repeat('a',64),'demo',ARRAY['place:view'],
+            now(),now()+interval '1 day')""",
+        """INSERT INTO organization_invites VALUES(
+            gen_random_uuid(),:org,'other@example.com','viewer',:who,repeat('a',64),now()+interval '1 day')""",
+        "SELECT signin_remove(:connection,:uid)",
+    ]:
+        db.execute(text(stmt), args)
+    assert db.scalar(text("SELECT revoked_at FROM place_keys WHERE issued_by=:who"), args)
+    assert not db.scalar(text("SELECT id FROM organization_invites WHERE invited_by=:who"), args)
+    assert db.scalar(text("SELECT revoked FROM signin_links WHERE principal_id=:legacy"), args)
+    assert not db.scalar(
+        text("SELECT role FROM memberships WHERE account_id=:org AND person_id=:who"), args
+    )
+
+
+def test_hosted_erasure_waits_then_calls_narrow_function(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.config import get_settings
+    from app.services.full_delete import finish_accounts
+
+    monkeypatch.setattr(get_settings(), "auth_self_hosted", True)
+    args = {"org": uuid4(), "who": uuid4(), "key": uuid4().hex}
+    db.execute(text("CREATE SCHEMA auth"))
+    db.execute(
+        text("""CREATE FUNCTION auth.erase_user(person uuid) RETURNS int LANGUAGE sql AS $$
+      UPDATE public.signin_links SET revoked=true WHERE person_id=person RETURNING 1 $$""")
+    )
+    db.execute(
+        text(
+            "INSERT INTO accounts(id,principal_id,created_at,deleted_at) VALUES(:org,:key,now(),now())"
+        ),
+        args,
+    )
+    db.execute(
+        text(
+            "INSERT INTO people(id,principal_id,created_at,deleted_at) VALUES(:who,:key,now(),now())"
+        ),
+        args,
+    )
+    db.execute(text("INSERT INTO signin_links VALUES(:key,:who,'local',true,false)"), args)
+    assert finish_accounts(db) == 0
+    for table in ["people", "accounts"]:
+        db.execute(
+            text(f"UPDATE {table} SET deleted_at=now()-interval '8 days' WHERE principal_id=:key"),
+            args,
+        )
+    assert finish_accounts(db) == 1
+    assert db.scalar(text("SELECT revoked FROM signin_links WHERE person_id=:who"), args)

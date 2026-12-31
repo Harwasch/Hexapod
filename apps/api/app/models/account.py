@@ -60,7 +60,13 @@ class UsageEvent(Base):
     """One costly thing a customer started (a build, a scan), for the daily caps."""
 
     __tablename__ = "usage_events"
-    __table_args__ = (Index("usage_events_owner", "owner_id", "kind", "at"),)
+    person_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("people.id", ondelete="SET NULL")
+    )
+    __table_args__ = (
+        Index("usage_events_owner", "owner_id", "kind", "at"),
+        Index("usage_person", "person_id", "kind", "at"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     owner_id: Mapped[uuid.UUID] = mapped_column(
@@ -77,6 +83,9 @@ class PlaceKey(UUIDPrimaryKeyMixin, Base):
     """
 
     __tablename__ = "place_keys"
+    issued_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("people.id", ondelete="SET NULL")
+    )
 
     owner_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="CASCADE"), index=True
@@ -159,6 +168,9 @@ class RetentionPass(Base):
 
 class Person(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "people"
+    # Last reconciled legacy binding. It must survive deletion of that account.
+    legacy_account_id: Mapped[uuid.UUID | None]
+    founder_checked: Mapped[bool] = mapped_column(server_default="false")
     principal_id: Mapped[str] = mapped_column(String(64), unique=True)
     email: Mapped[str | None] = mapped_column(String(320))
     name: Mapped[str] = mapped_column(String(100), server_default="")
@@ -186,6 +198,7 @@ class Membership(Base):
 
 class OrganizationInvite(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "organization_invites"
+    invited_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("people.id", ondelete="CASCADE"))
     __table_args__ = (UniqueConstraint("account_id", "email"),)
     account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"))
     email: Mapped[str] = mapped_column(String(320))
@@ -203,7 +216,6 @@ class PlaceShare(UUIDPrimaryKeyMixin, Base):
     person_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("people.id", ondelete="CASCADE"))
     role: Mapped[str] = mapped_column(String(16))
     token_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
-    session_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
@@ -220,3 +232,19 @@ class AuditEvent(Base):
     user_agent: Mapped[str | None] = mapped_column(String(160))
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     detail: Mapped[dict[str, str]] = mapped_column(JSONB, default=dict)
+
+
+class ShareSession(Base):
+    __tablename__ = "share_sessions"
+    session_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    share_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("place_shares.id", ondelete="CASCADE"), index=True
+    )
+
+
+class InviteDelivery(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "invite_deliveries"
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"))
+    sender_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("people.id", ondelete="CASCADE"))
+    address_hash: Mapped[str] = mapped_column(String(64))
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)

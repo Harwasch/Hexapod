@@ -36,6 +36,8 @@ def context(db: Session, request: Request) -> None:
         actor_id=person or getattr(key, "key_id", None),
         actor_kind="person"
         if person
+        else "staff"
+        if caller and caller.kind == "operator"
         else "key"
         if caller and caller.kind != "anonymous"
         else "system",

@@ -290,6 +290,8 @@ def scenes(
     capture_id: Annotated[UUID | None, Query(alias="captureId")] = None,
     deleted: bool = False,
 ) -> list[s.SceneRead]:
+    if deleted and gate.caller_of(request).role == "viewer":
+        raise ForbiddenError("Insufficient role.")
     if deleted and device:
         return []
     if deleted:

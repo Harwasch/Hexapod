@@ -137,6 +137,9 @@ drafts, not linked as in force, until Harrison's lawyer has approved them.
 - Postgres row-level security on tenant tables as a second lock behind the gate, tested by asking
   with the wrong organization set.
 - Alerts for: erase overdue, backup overdue, webhook failures, sign-in failures rising, API down.
+- Capacity: the database's monthly compute, storage and transfer against its plan, checked daily, with
+  an alert at 70% and 90%. A used-up allowance must never be how we find out. The app shows a clear
+  "temporarily unavailable" page and keeps phone recordings safe while the database can't be reached.
 - Backups written with a key that can't delete; a second copy of raw recordings.
 - Dependabot security updates, incident and breach runbook, access review checklist, SOC 2 control
   list mapped to what exists.

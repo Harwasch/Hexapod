@@ -26,7 +26,7 @@ from pydantic import Field
 from sqlalchemy import select
 
 from app.api.deps import DbSession, SettingsDep
-from app.api.gate import Caller, caller_of, creator
+from app.api.gate import Caller, caller_of, creator, lock_member
 from app.api.v1.account import own_place
 from app.api.v1.scenes import mint, operator, scene
 from app.config import Settings
@@ -244,6 +244,10 @@ def add_browser_recording(
         ),
     )
     capture.owner_id = place.owner_id
+    if settings.organizations:
+        capture.build_person_id = (
+            caller.place_key.issued_by if caller.place_key else caller.person_id
+        )
     db.commit()
     token = handoff.issue(handoff.key_for(settings), capture.id, now=int(time.time()))
     return BrowserRecordingUpload(capture_id=capture.id, token=token)
@@ -290,7 +294,10 @@ def claim_guest_scan(
     background: BackgroundTasks,
 ) -> ClaimedPlace:
     """Move a visitor's place, named by its key, to the account that signed in."""
-    grant = place_keys.authenticate(db, value.key)
+    caller = caller_of(request)
+    if caller.person_id:
+        lock_member(db, caller)
+    grant = place_keys.authenticate(db, value.key, organizations=settings.organizations)
     if guest_scans.LINK not in grant.scopes and guest_scans.VIEW not in grant.scopes:
         raise ForbiddenError("This key cannot claim a place.")
     place = scene(db, grant.scene_id, lock=True)
