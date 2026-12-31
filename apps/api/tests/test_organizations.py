@@ -75,6 +75,7 @@ def login(
             subject or str(uuid4()),
             email=f"{name}@example.com",
             emailVerified=verified,
+            auth_time=int(utcnow().timestamp()),
             iss="https://example.com",
             aud="https://example.com",
         )

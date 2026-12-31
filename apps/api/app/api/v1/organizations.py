@@ -100,6 +100,7 @@ def create_team(
     settings: SettingsDep,
     request: Request,
 ) -> schema.OrganizationRead:
+    require_fresh_sign_in(caller)
     person = db.get_one(Person, caller.person_id, with_for_update=True)
     if person.deleted_at:
         raise ForbiddenError("Account unavailable.")
@@ -116,8 +117,8 @@ def create_team(
 
 def require_fresh_sign_in(caller: SignedIn) -> None:
     """Use the verified authentication time. Refreshing a token does not refresh sign-in."""
-    if caller.auth_time is None or not 0 <= utcnow().timestamp() - caller.auth_time <= 300:
-        raise ForbiddenError("Sign in again.")
+    if caller.auth_time is None or not -10 <= utcnow().timestamp() - caller.auth_time <= 300:
+        raise ForbiddenError("Sign in again. A recent sign-in must be verified.")
 
 
 @router.post("/organization/transfer", dependencies=[Depends(require_fresh_sign_in)])
@@ -242,7 +243,7 @@ def check_role(caller: SignedIn, role: str) -> None:
 def change(
     db: Session, caller: SignedIn, person_id: UUID, role: str | None, settings: SettingsDep
 ) -> schema.OrganizationMember:
-    org = lock_member(db, caller)
+    org = lock_member(db, caller, leaving=role is None and person_id == caller.person_id)
     row = db.get(Membership, (org.id, person_id))
     if not row:
         raise NotFoundError("member", person_id)
@@ -262,7 +263,7 @@ def change(
     ):
         raise ConflictError("Keep at least one Owner.")
     person = db.get_one(Person, person_id, with_for_update=True)
-    if role == "owner" and row.role != "owner" and org.kind == "team":
+    if role == "owner" and row.role != "owner":
         usage.admit_owner(db, settings, person_id)
     if not role or RANK[role] < RANK[row.role]:
         teams.revoke_issued(db, org.id, person_id)
@@ -274,6 +275,8 @@ def change(
         # Disconnect the legacy sign-in mapping too, including during a rollback.
         if org.principal_id == person.principal_id:
             org.principal_id = org.email = None
+            org.kind = "team"
+            audit.record(db, org.id, "organization.converted", org.id)
             db.flush()
             teams.new_home(db, person)
         audit.record(db, org.id, "membership.removed", person_id)
@@ -442,7 +445,7 @@ def accept_invite(
         raise NotFoundError("invitation", "")
     if db.get(Membership, (org.id, person.id)):
         raise ConflictError("Already a member.")
-    if org.kind == "team" and row.role == "owner":
+    if row.role == "owner":
         usage.admit_owner(db, settings, person.id)
     db.add(Membership(account_id=org.id, person_id=person.id, role=row.role))
     person.last_account_id = org.id
