@@ -6,7 +6,7 @@ import Testing
 
 /// One connected loopback socket per channel. GATT notification chunks travel on a distinct port.
 private actor Socket: Neo2BLE, Neo2UDP {
-  private(set) var sentForce = false
+  private(set) var actions: [DUML.Action] = []
   var fd: Int32 = -1
   var task: Task<Void, Never>?
 
@@ -52,11 +52,15 @@ private actor Socket: Neo2BLE, Neo2UDP {
     let n = data.withUnsafeBytes { Glibc.send(fd, $0.baseAddress, $0.count, 0) }
     if n != data.count { throw DroneFailure.notConnected }
     // Capture actual socket submission. Polling the latest decision can miss a single tick.
-    // Each QoS datagram ends in a length-prefixed DUML frame. An action has one body byte.
-    if data.count >= 24, data[6] == 4, data.suffix(16).prefix(2).elementsEqual([14, 0]),
-      let packet = DUML.decode(Bytes(data.suffix(14))),
-      packet == .action(.forceLand, packet.seq) {
-      sentForce = true
+    // The QoS suffix is a forwarded DUML action (13 bytes of framing, 14 bytes for
+    // the inner action and 22 routing bytes). Validate both CRCs and both headers.
+    if data.count >= 59, data[6] == 4, data.suffix(51).prefix(2).elementsEqual([49, 0]),
+      let outer = DUML.decode(Bytes(data.suffix(49))),
+      outer.from == 0x3b, outer.to == 0xe9, outer.set == 0x51, outer.id == 1,
+      let packet = DUML.decode(Bytes(outer.body.dropLast(22))),
+      let byte = packet.body.first, let action = DUML.Action(rawValue: byte),
+      packet == .action(action, packet.seq) {
+      actions.append(action)
     }
   }
 
@@ -179,7 +183,11 @@ func isolatedNeoFlight() async throws {
   }
   #expect(await pilot.decision?.landed == true)
   let shouldForce = scenario == "stall" || scenario == "protected"
-  #expect(await radio.sentForce == shouldForce)
+  let actions = await radio.actions
+  #expect(actions.filter { $0 == .takeOff }.count == 1)
+  #expect(actions.contains(.land))
+  #expect(actions.contains(.forceLand) == shouldForce)
+  #expect(actions.contains(.confirmLanding) == (scenario == "confirm"))
   try await aircraft.disconnect()
 }
 
