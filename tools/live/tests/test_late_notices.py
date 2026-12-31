@@ -37,7 +37,7 @@ def test_photos_get_their_own_moment_however_late_the_data(behind: int, monkeypa
     poses = {stamp: pose for stamp, pose, _ in frames}
     came = [(i * PERIOD + behind * i / len(frames), i) for i in range(len(frames))]
     named: list[tuple[int, int]] = []  # stamp given, true stamp
-    truth = {}
+    truth: dict[int, int] = {}
     for step in range(len(frames) + behind // PERIOD + 10):
         clock[0] = 1_000_000 + step * PERIOD
         while came and came[0][0] <= step * PERIOD:
@@ -53,6 +53,7 @@ def test_photos_get_their_own_moment_however_late_the_data(behind: int, monkeypa
             given, planes = track.resolve(camera, event)
             if track.guessed:
                 truth[clock[0]] = stamp
+                assert planes is not None
                 camera.hold(planes, False)
             else:
                 named.append((given, stamp))
