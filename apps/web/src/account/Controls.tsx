@@ -119,6 +119,7 @@ export function Page({
 }) {
   const online = useSyncExternalStore(network, () => navigator.onLine);
   const [confirm, setConfirm] = useState<Action>();
+  const [signIn, offer] = useState<() => void>();
   const [status, setStatus] = useState("");
   const [failed, setFailed] = useState(false);
   const [revision, refresh] = useState(0);
@@ -158,8 +159,21 @@ export function Page({
       .catch((error: unknown) => {
         if (!active.current) return;
         const stale = error instanceof Refused && [401, 403, 404, 409].includes(error.status);
+        if (error instanceof Refused && error.status === 403 && action.signIn) {
+          offer(() => action.signIn);
+          setStatus("Sign in again");
+          setFailed(true);
+          refresh((n) => n + 1);
+          return;
+        }
         setFailed(true);
-        setStatus(stale ? "No longer available" : "Couldn’t complete");
+        setStatus(
+          error instanceof Refused && error.status === 429
+            ? "Limit reached"
+            : stale
+              ? "No longer available"
+              : "Couldn’t complete",
+        );
         if (stale) refresh((n) => n + 1);
       })
       .finally(() => {
@@ -189,9 +203,11 @@ export function Page({
           </h1>
           <div className="tv-notice" role={failed ? "alert" : "status"}>
             {status}
+            {signIn && online && <button onClick={signIn}>Sign in</button>}
           </div>
           <Actions.Provider
             value={(action) => {
+              offer(undefined);
               setStatus("");
               setFailed(false);
               if (action.confirm) setConfirm(action);
@@ -207,6 +223,13 @@ export function Page({
       {confirm && online && (
         <Dialog confirm close={() => setConfirm(undefined)}>
           <h2 id="tv-question">{confirm.confirm}</h2>
+          {confirm.impact && (
+            <ul>
+              {confirm.impact.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          )}
           <div className="tv-actions">
             <button onClick={() => setConfirm(undefined)}>Cancel</button>
             <button onClick={() => execute(confirm)}>{confirm.label ?? "Confirm"}</button>

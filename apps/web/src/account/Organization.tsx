@@ -41,7 +41,11 @@ export function Account({
         </Form>
       )}
       <h2>Organization</h2>
-      <button className="tv-row" onClick={choose}>
+      <button
+        className="tv-row"
+        aria-label={org.name + " " + (org.suspended ? "Suspended" : title(org.role))}
+        onClick={choose}
+      >
         {org.name}
         <span className="tv-muted">{org.suspended ? "Suspended" : title(org.role)}</span>
         <ChevronRight aria-hidden />
@@ -79,7 +83,31 @@ export function Organizations({ workspace }: { workspace: Workspace }) {
         <>
           {rows.length === 0 && <p>No organizations</p>}
           {rows.map((row) =>
-            row.id === profile.organization.id ? (
+            row.purgeAfter ? (
+              <div className="tv-row" key={row.id}>
+                <div>
+                  <span>{row.name}</span>
+                  <div className="tv-muted">{date(row.purgeAfter)}</div>
+                </div>
+                {row.kind === "team" &&
+                  row.role === "owner" &&
+                  !row.suspended &&
+                  Date.parse(row.purgeAfter) > Date.now() && (
+                    <button
+                      onClick={() =>
+                        act({
+                          confirm: "Restore " + row.name + "?",
+                          label: "Restore",
+                          impact: ["Places return.", "Keys and support access stay off."],
+                          run: () => api.cancelDeletion(row.id),
+                        })
+                      }
+                    >
+                      Cancel deletion
+                    </button>
+                  )}
+              </div>
+            ) : row.id === profile.organization.id ? (
               <div className="tv-row" key={row.id}>
                 {row.name}
                 <Check aria-label="Current" />
@@ -126,13 +154,24 @@ function Roles({ roles }: { roles: Role[] }) {
     </>
   );
 }
-export function Team({ workspace }: { workspace: Workspace }) {
+const durations = [7, 30, 90, 365] as const;
+function Days({ max = 365 }: { max?: number }) {
+  return durations
+    .filter((n) => n <= max)
+    .map((n) => (
+      <option key={n} value={n}>
+        {n} days
+      </option>
+    ));
+}
+export function Team({ workspace, signIn }: { workspace: Workspace; signIn: () => void }) {
   const { api, profile, allowed, select } = workspace;
   const act = useAction();
   const org = profile.organization;
   return (
     <Load read={() => Promise.all([api.members(), api.invites()])}>
       {([members, invites]) => {
+        const others = members.filter((m) => m.id !== profile.id);
         const owners = members.filter((m) => m.role === "owner").length;
         return (
           <>
@@ -256,10 +295,99 @@ export function Team({ workspace }: { workspace: Workspace }) {
                   change={() =>
                     act({
                       confirm: org.linksAllowed ? "Revoke all links?" : undefined,
+                      impact: org.linksAllowed
+                        ? [
+                            "Shared links stop working.",
+                            "View keys and camera codes with view access are revoked.",
+                          ]
+                        : undefined,
                       run: () => api.configure({ linksAllowed: !org.linksAllowed }),
                     })
                   }
                 />
+                {org.linksAllowed && (
+                  <label className="tv-duration">
+                    Maximum link duration
+                    <select
+                      value={org.maxLinkDays ?? 90}
+                      onChange={(e) => {
+                        const maxLinkDays = durations.find((n) => String(n) === e.target.value);
+                        if (maxLinkDays)
+                          act({
+                            confirm:
+                              maxLinkDays < (org.maxLinkDays ?? 90)
+                                ? "Shorten existing links to " + String(maxLinkDays) + " days?"
+                                : undefined,
+                            label: "Shorten",
+                            run: () => api.configure({ maxLinkDays }),
+                            success: "Saved",
+                          });
+                      }}
+                    >
+                      <Days />
+                    </select>
+                  </label>
+                )}
+                {org.kind === "team" && (
+                  <>
+                    {!!others.length && (
+                      <Form
+                        submit={(data) => {
+                          const next = others.find((m) => m.id === field(data, "owner"));
+                          if (!next) return;
+                          const name = next.name || (next.email ?? "Member");
+                          act({
+                            confirm: "Transfer " + org.name + "?",
+                            label: "Transfer",
+                            impact: [
+                              name + " becomes Owner.",
+                              "You become Admin.",
+                              "Your pending invitations and place keys are revoked.",
+                            ],
+                            signIn,
+                            run: () => api.transfer(next.id),
+                          });
+                        }}
+                      >
+                        <label>
+                          New owner
+                          <select required name="owner" defaultValue="">
+                            <option value="" disabled>
+                              Choose member
+                            </option>
+                            {others.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.name || (m.email ?? "Member")}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <button>Transfer</button>
+                      </Form>
+                    )}
+                    <button
+                      className="tv-logout"
+                      onClick={() =>
+                        act({
+                          confirm: "Delete " + org.name + "?",
+                          label: "Delete organization",
+                          signIn,
+                          impact: [
+                            "Members lose access.",
+                            "Keys and support access are revoked.",
+                            "The organization and its places are erased in 7 days.",
+                          ],
+                          run: async () => {
+                            await api.deleteOrganization();
+                            await select();
+                          },
+                        })
+                      }
+                    >
+                      Delete organization
+                    </button>
+                  </>
+                )}
               </>
             )}
             {org.kind === "team" && canManage(allowed, org.role, owners) && (
@@ -339,13 +467,14 @@ function Place({ workspace, places }: { workspace: Workspace; places: Schema["Sc
                   <Roles roles={["viewer", "editor"]} />
                 </select>
               </label>
-              <button className="tv-main">Share</button>
+              <button className={issued ? undefined : "tv-main"}>Share</button>
             </Form>
             {allowed.links && (
               <>
                 <h2>View link</h2>
                 {issued ? (
                   <button
+                    className="tv-main"
                     onClick={() =>
                       act({
                         run: () => navigator.clipboard.writeText(issued),
@@ -361,10 +490,13 @@ function Place({ workspace, places }: { workspace: Workspace; places: Schema["Sc
                     submit={(data) =>
                       act({
                         run: async () => {
-                          const result = await api.link(
-                            place,
-                            new Date(field(data, "expires")).toISOString(),
+                          const days = durations.find(
+                            (n) =>
+                              n <= (workspace.profile.organization.maxLinkDays ?? 90) &&
+                              String(n) === field(data, "expires"),
                           );
+                          if (!days) throw Error();
+                          const result = await api.link(place, days);
                           setIssued(shareUrl(result.token));
                         },
                         after: () => reload(version + 1),
@@ -373,7 +505,9 @@ function Place({ workspace, places }: { workspace: Workspace; places: Schema["Sc
                   >
                     <label>
                       Expires
-                      <input type="datetime-local" name="expires" required />
+                      <select name="expires" defaultValue="7">
+                        <Days max={workspace.profile.organization.maxLinkDays ?? 90} />
+                      </select>
                     </label>
                     <button>Create link</button>
                   </Form>

@@ -222,9 +222,9 @@ it("asks once for deletion with the impact and time", async () => {
   click("Privacy");
   fireEvent.click(await screen.findByRole("button", { name: "Delete account" }));
   const question = screen.getByRole("alertdialog");
-  expect(question).toHaveTextContent(/personal places.*2099/);
+  expect(question).toHaveTextContent(/Personal places.*2099/);
   expect(request).not.toHaveBeenCalled();
-  fireEvent.click(within(question).getByRole("button", { name: "Confirm" }));
+  fireEvent.click(within(question).getByRole("button", { name: "Delete account" }));
   await waitFor(() => expect(request).toHaveBeenCalledWith("lake", { type: "delete" }));
 });
 it("uses a selected place and never writes an issued secret to the DOM", async () => {
@@ -233,7 +233,7 @@ it("uses a selected place and never writes an issued secret to the DOM", async (
   await screen.findByLabelText("Email");
   fireEvent.change(screen.getByLabelText("Place"), { target: { value: "shed" } });
   fireEvent.change(await screen.findByLabelText("Expires"), {
-    target: { value: "2099-01-01T12:30" },
+    target: { value: "30" },
   });
   click("Create link");
   await screen.findByText("Copy link");
@@ -263,4 +263,141 @@ it("retains a redeemed link offline without replaying it on reconnect", async ()
     online.mockRestore();
     click("Close");
   }
+});
+
+it.each(["admin", "personal", "suspended"])(
+  "withholds team lifecycle actions from %s",
+  async (mode) => {
+    await open(mode);
+    click("Team");
+    await screen.findByText("Members");
+    expect(screen.queryByText("Transfer")).toBeNull();
+    expect(screen.queryByText("Delete organization")).toBeNull();
+  },
+);
+it("transfers to another current member atomically after confirmation", async () => {
+  const fake = await open();
+  const request = vi.fn(fake.fetch);
+  vi.stubGlobal("fetch", request);
+  click("Team");
+  const owner = await screen.findByLabelText("New owner");
+  expect(within(owner).queryByText("Sky Lane")).toBeNull();
+  fireEvent.change(owner, { target: { value: "jules" } });
+  click("Transfer");
+  const dialog = within(screen.getByRole("alertdialog"));
+  expect(dialog.getByText(/Jules Park becomes Owner/)).toBeInTheDocument();
+  expect(dialog.getByText(/become Admin/)).toBeInTheDocument();
+  expect(fake.writes).toHaveLength(0);
+  fireEvent.click(dialog.getByRole("button", { name: "Transfer" }));
+  await waitFor(() =>
+    expect(fake.writes).toEqual([{ path: "/organization/transfer", method: "POST" }]),
+  );
+  expect(request).toHaveBeenCalledWith(
+    "/api/v1/organization/transfer",
+    expect.objectContaining({ body: JSON.stringify({ personId: "jules" }) }),
+  );
+  await waitFor(() => expect(screen.queryByText("Delete organization")).toBeNull());
+});
+it.each(["Delete organization", "Transfer"])(
+  "requires sign-in and never retries %s automatically on 403",
+  async (label) => {
+    const fake = await open();
+    const send = vi.fn(fake.fetch);
+    vi.stubGlobal("fetch", send);
+    click("Team");
+    await screen.findByText("Members");
+    if (label === "Transfer")
+      fireEvent.change(screen.getByLabelText("New owner"), { target: { value: "jules" } });
+    click(label);
+    const dialog = within(screen.getByRole("alertdialog"));
+    if (label === "Delete organization") expect(dialog.getByText(/7 days/)).toBeInTheDocument();
+    send.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    fireEvent.click(dialog.getByRole("button", { name: label }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(props.signIn).toHaveBeenCalledTimes(1));
+    expect(send.mock.calls.filter(([, init]) => init?.method !== "GET")).toHaveLength(1);
+  },
+);
+it("deletes only the confirmed organization and drops its selection", async () => {
+  const fake = await open();
+  click("Team");
+  fireEvent.click(await screen.findByRole("button", { name: "Delete organization" }));
+  expect(fake.writes).toHaveLength(0);
+  fireEvent.click(
+    within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete organization" }),
+  );
+  await waitFor(() => expect(fake.writes).toEqual([{ method: "DELETE", path: "/organization" }]));
+  await waitFor(() => expect(props.changed).toHaveBeenCalledTimes(1));
+});
+it("isolates pending teams and cancels only in the pending owner's organization", async () => {
+  const fake = await open("pending");
+  const send = vi.fn(fake.fetch);
+  vi.stubGlobal("fetch", send);
+  click("Lake Studio Owner");
+  await screen.findByText("Field Studio");
+  expect(screen.queryByRole("button", { name: /Field Studio/ })).toBeNull();
+  click("Cancel deletion");
+  expect(fake.writes).toHaveLength(0);
+  click("Restore");
+  await waitFor(() =>
+    expect(send).toHaveBeenCalledWith(
+      "/api/v1/organization/cancel-deletion",
+      expect.objectContaining({
+        method: "POST",
+        headers: { "X-Organization": "field", Authorization: "Bearer person" },
+      }),
+    ),
+  );
+});
+it.each(["expired", "non-owner", "frozen"])(
+  "does not select or restore a pending %s membership",
+  async (mode) => {
+    await open(mode);
+    click("Lake Studio Owner");
+    await screen.findByText("Personal");
+    expect(screen.queryByRole("button", { name: /Field Studio|Cancel deletion/ })).toBeNull();
+  },
+);
+it("asks before shortening current links", async () => {
+  const fake = await open();
+  click("Team");
+  fireEvent.change(await screen.findByLabelText("Maximum link duration"), {
+    target: { value: "30" },
+  });
+  expect(fake.writes).toHaveLength(0);
+  click("Shorten");
+  await waitFor(() => expect(fake.writes).toEqual([{ method: "PATCH", path: "/organization" }]));
+});
+it.each([7, 30, 90, 365])("limits link choices to %i days", async (max) => {
+  const fake = await open("limit-" + String(max));
+  const send = vi.fn(fake.fetch);
+  vi.stubGlobal("fetch", send);
+  click("Share place");
+  const durations = await screen.findByLabelText("Expires");
+  expect(durations).toHaveValue("7");
+  expect(
+    within(durations)
+      .getAllByRole("option")
+      .map((o) => o.textContent),
+  ).toEqual([7, 30, 90, 365].filter((n) => n <= max).map((n) => String(n) + " days"));
+  fireEvent.change(durations, { target: { value: String(max) } });
+  click("Create link");
+  expect(await screen.findByText("Copy link")).toHaveClass("tv-main");
+  expect(screen.getByText("Share")).not.toHaveClass("tv-main");
+  expect(send).toHaveBeenCalledWith(
+    "/api/v1/places/garden/links",
+    expect.objectContaining({ body: JSON.stringify({ days: max }) }),
+  );
+});
+it("permits an admin to grant support while retaining owner-only retention", async () => {
+  const fake = await open("admin");
+  const change = vi.spyOn(fake.services.privacy!, "change");
+  click("Privacy");
+  fireEvent.click(await screen.findByRole("button", { name: "Grant" }));
+  expect(screen.queryByText("Retention")).toBeNull();
+  expect(change).not.toHaveBeenCalled();
+  click("Confirm");
+  await waitFor(() =>
+    expect(change).toHaveBeenCalledWith("lake", { type: "support", place: null, hours: 24 }),
+  );
 });

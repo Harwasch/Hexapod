@@ -266,7 +266,13 @@ function Session({ session, ...props }: Props & { session: string }) {
                           }}
                         />
                       ) : screen === "Team" ? (
-                        <Team workspace={workspace} />
+                        <Team
+                          workspace={workspace}
+                          signIn={() => {
+                            go(undefined);
+                            void Promise.resolve(signOut()).then(props.signIn, props.changed);
+                          }}
+                        />
                       ) : screen === "Choose organization" ? (
                         <Organizations workspace={workspace} />
                       ) : screen === "Share place" ? (

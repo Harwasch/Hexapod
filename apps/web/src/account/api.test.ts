@@ -102,3 +102,32 @@ it.each(["2000-01-01", "bad"])("does not use an expired grant %s", async (expire
   await expect(shared("x".repeat(43))).rejects.toThrow();
   expect(send).toHaveBeenCalledTimes(1);
 });
+it("clears the emailed invitation fragment before routing", () => {
+  const value = "b".repeat(43);
+  history.replaceState(null, "", "/#invite=" + value);
+  expect(receive()).toEqual({ kind: "invite", token: value });
+  expect(location.hash).toBe("");
+});
+it("rejects pending teams even if returned as the current profile", async () => {
+  vi.stubGlobal(
+    "fetch",
+    send.mockResolvedValue(
+      Response.json({ organization: { id: "lake", purgeAfter: "2099-01-01" } }),
+    ),
+  );
+  await expect(client("first").profile()).rejects.toThrow();
+});
+it("opens a reusable link with a separate session on each visit", async () => {
+  vi.stubGlobal(
+    "fetch",
+    send.mockImplementation(() =>
+      Promise.resolve(
+        Response.json({ sceneId: "garden", expiresAt: "2099-01-01", bearer: "session" }),
+      ),
+    ),
+  );
+  const token = "b".repeat(43);
+  await shared(token);
+  await shared(token);
+  expect(send).toHaveBeenCalledTimes(2);
+});

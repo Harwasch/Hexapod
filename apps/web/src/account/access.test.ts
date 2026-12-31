@@ -8,6 +8,8 @@ const org: Organization = {
   kind: "team",
   role: "owner",
   linksAllowed: true,
+  maxLinkDays: 90,
+  purgeAfter: null,
   suspended: false,
 };
 const limits = { activityLog: true, sso: true };

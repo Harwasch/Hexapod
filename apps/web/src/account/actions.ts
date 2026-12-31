@@ -3,6 +3,8 @@ export interface Action {
   run: () => Promise<unknown>;
   confirm?: string;
   label?: string;
+  impact?: string[];
+  signIn?: () => void;
   success?: string;
   after?: () => void;
 }

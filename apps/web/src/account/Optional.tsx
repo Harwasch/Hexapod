@@ -227,7 +227,6 @@ function PrivacyPage({
       run: () => service.change(org, action),
       confirm,
       success: "Saved",
-      after: action.type === "delete" ? changed : undefined,
     });
   return (
     <Load read={() => service.read(org)}>
@@ -243,7 +242,7 @@ function PrivacyPage({
                   on={data.recording}
                   change={() => change({ type: "recording", enabled: !data.recording })}
                 />
-                {provider && (
+                {provider?.name.trim() && (
                   <Toggle
                     label={provider.name}
                     on={provider.enabled}
@@ -315,7 +314,7 @@ function PrivacyPage({
             {allowed.team && support && (
               <>
                 <h2>Support access</h2>
-                {allowed.configure && (
+                {allowed.write && (
                   <Form
                     submit={(f) =>
                       change(
@@ -383,14 +382,13 @@ function PrivacyPage({
               <button
                 className="tv-logout tv-delete"
                 onClick={() =>
-                  change(
-                    { type: "delete" },
-                    "Delete " +
-                      deletion.items.join(", ").toLowerCase() +
-                      " on " +
-                      date(deletion.eraseAt) +
-                      "?",
-                  )
+                  act({
+                    confirm: "Delete account?",
+                    label: "Delete account",
+                    impact: [...deletion.items, date(deletion.eraseAt)],
+                    run: () => service.change(org, { type: "delete" }),
+                    after: changed,
+                  })
                 }
               >
                 Delete account

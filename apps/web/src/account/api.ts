@@ -4,7 +4,7 @@ import type { Schema, Role } from "./access";
 const base = (import.meta.env.VITE_API_BASE_URL ?? "") + "/api/v1";
 const valid = /^[A-Za-z0-9_-]{43}$/;
 export function receive() {
-  const match = /^#(invite|share|link)(?:\/|$)/.exec(location.hash);
+  const match = /^#(invite|share|link)(?:[/=]|$)/.exec(location.hash);
   if (!match) return null;
   const value = location.hash.slice(match[0].length);
   const url = new URL(location.href);
@@ -49,11 +49,16 @@ export function client(session: string, org?: string) {
   function check() {
     if (!session || customerToken() !== session) throw new Refused(401);
   }
-  async function call<T = void>(path: string, method = "GET", body?: object): Promise<T> {
+  async function call<T = void>(
+    path: string,
+    method = "GET",
+    body?: object,
+    tenant = org,
+  ): Promise<T> {
     await accountReady();
     check();
     const headers: Record<string, string> = { Authorization: "Bearer " + session };
-    if (org) headers["X-Organization"] = org;
+    if (tenant) headers["X-Organization"] = tenant;
     const response = await request(path, headers, method, body);
     const value: unknown =
       response.status === 204
@@ -68,13 +73,19 @@ export function client(session: string, org?: string) {
   return {
     async profile() {
       const profile = await call<Schema["MyProfile"]>("/people/me");
-      if (org && org !== profile.organization.id) throw new Refused(404);
+      if (profile.organization.purgeAfter || (org && org !== profile.organization.id))
+        throw new Refused(404);
       return profile;
     },
     rename: (name: string) => call("/people/me", "PATCH", { name }),
     organizations: () => call<Schema["OrganizationRead"][]>("/organizations"),
     create: (name: string) => call<Schema["OrganizationRead"]>("/organizations", "POST", { name }),
     configure: (body: Schema["OrganizationUpdate"]) => call("/organization", "PATCH", body),
+    transfer: (personId: string) =>
+      call<Schema["OrganizationRead"]>("/organization/transfer", "POST", { personId }),
+    deleteOrganization: () => call<Schema["OrganizationDeletion"]>("/organization", "DELETE"),
+    cancelDeletion: (id: string) =>
+      call<Schema["OrganizationRead"]>("/organization/cancel-deletion", "POST", undefined, id),
     leave: () => call("/organization/leave", "POST"),
     limits: () => call<Schema["Entitlements"]>("/entitlements"),
     members: () => call<Schema["OrganizationMember"][]>("/memberships"),
@@ -94,9 +105,9 @@ export function client(session: string, org?: string) {
     shares: (place: string) => call<Schema["PlaceShareRead"][]>(shares(place)),
     share: (place: string, email: string, role: "viewer" | "editor") =>
       call(shares(place), "POST", { email, role }),
-    link: (place: string, expiresAt: string) =>
+    link: (place: string, days: Schema["OrganizationRead"]["maxLinkDays"]) =>
       call<Schema["IssuedShareLink"]>("/places/" + segment(place) + "/links", "POST", {
-        expiresAt,
+        days,
       }),
     unshare: (place: string, id: string) => call(shares(place) + "/" + segment(id), "DELETE"),
     async activity(query: string) {

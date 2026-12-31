@@ -18,7 +18,9 @@ export function fixture(mode: string) {
     id: "lake",
     name: "Lake Studio",
     role,
-    kind: "team",
+    kind: mode === "personal" ? "personal" : "team",
+    purgeAfter: null,
+    maxLinkDays: ([7, 30, 90, 365] as const).find((n) => mode === "limit-" + String(n)) ?? 90,
     linksAllowed: mode !== "no-links",
     suspended: mode === "suspended",
     plan: "Studio",
@@ -64,6 +66,7 @@ export function fixture(mode: string) {
     plan: "Studio",
     activityLog: true,
     sso: true,
+    ownedTeams: 3,
     seats: 8,
     storageBytes: 100000000000,
     dailyBuilds: 10,
@@ -179,6 +182,37 @@ export function fixture(mode: string) {
       open: done,
     },
   };
+  const orgs: Organization[] = [org, personal];
+  if (["pending", "expired", "frozen", "non-owner"].includes(mode)) {
+    orgs.push({
+      ...org,
+      id: "field",
+      name: "Field Studio",
+      purgeAfter: mode === "expired" ? "2000-01-01" : expiresAt,
+      role: mode === "non-owner" ? "admin" : "owner",
+      suspended: mode === "frozen",
+    });
+  }
+  let selected = org;
+  const invites = empty
+    ? []
+    : [{ id: "invite", email: "finn@example.com", role: "viewer", expiresAt }];
+  const places = rows.map((row) => ({
+    ...row,
+    shares:
+      empty || mode === "unshared"
+        ? []
+        : [
+            {
+              id: "one",
+              role: "viewer",
+              email: "river@example.com" as string | null,
+              expiresAt: null,
+            },
+            { id: "two", role: "viewer", email: null, expiresAt },
+          ],
+  }));
+  let next = 3;
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input, location.href);
     const path = url.pathname.replace("/api/v1", "");
@@ -192,29 +226,94 @@ export function fixture(mode: string) {
     if (method !== "GET") writes.push({ method, path });
     if (mode === "refused") return new Response(init?.body, { status: 404 });
     await wait();
-    const team = new Headers(init?.headers).get("X-Organization") === "sky" ? personal : org;
-    if (path.endsWith("/links")) return Response.json({ token: "a".repeat(43), expiresAt });
-    if (path.endsWith("/shares"))
-      return Response.json(
-        empty || mode === "unshared"
-          ? []
-          : [
-              { id: "one", role: "viewer", email: "river@example.com" },
-              { id: "two", role: "viewer", email: null, expiresAt },
-            ],
-      );
+    const id = new Headers(init?.headers).get("X-Organization");
+    const team = orgs.find((o) => o.id === id) ?? selected;
+    const data = (typeof init?.body === "string" ? JSON.parse(init.body) : {}) as Record<
+      string,
+      string
+    >;
+    if (method !== "GET") {
+      if (path === "/organization/transfer") {
+        const member = members.find((m) => m.id === data.personId);
+        if (!member) return new Response(null, { status: 404 });
+        member.role = "owner";
+        team.role = "admin";
+        if (members[0]) members[0].role = "admin";
+      }
+      if (path === "/organization" && method === "DELETE") {
+        team.purgeAfter = expiresAt;
+        selected = personal;
+        return Response.json({ purgeAfter: expiresAt }, { status: 202 });
+      }
+      if (path === "/organization/cancel-deletion") team.purgeAfter = null;
+      if (path === "/organization" && method === "PATCH") Object.assign(team, data);
+      if (path === "/people/me") profile.name = data.name ?? "";
+      if (path === "/organizations") {
+        const created: Organization = {
+          ...org,
+          id: String(next++),
+          name: data.name ?? "",
+          role: "owner",
+          kind: "team",
+          purgeAfter: null,
+        };
+        orgs.push(created);
+        return Response.json(created);
+      }
+      if (path === "/organization/leave") {
+        orgs.splice(orgs.indexOf(team), 1);
+        selected = personal;
+      }
+      if (path === "/invites")
+        invites.push({
+          id: String(next++),
+          email: data.email ?? "",
+          role: data.role ?? "viewer",
+          expiresAt,
+        });
+      if (path.startsWith("/invites/") && method === "DELETE")
+        invites.splice(
+          invites.findIndex((i) => i.id === path.split("/")[2]),
+          1,
+        );
+      if (path.startsWith("/memberships/")) {
+        const m = members.find((m) => m.id === path.split("/")[2]);
+        if (m && method === "DELETE") members.splice(members.indexOf(m), 1);
+        else if (m) {
+          m.role = data.role as Organization["role"];
+          if (m.id === profile.id) team.role = m.role;
+        }
+      }
+    }
+    if (path === "/people/me") selected = team;
+    const place = places.find((p) => p.id === path.split("/")[2]);
+    if (place && path.endsWith("/links")) {
+      const end = new Date(Date.now() + Number(data.days) * 86400000).toISOString();
+      place.shares.push({ id: String(next++), role: "viewer", email: null, expiresAt: end });
+      return Response.json({ token: "a".repeat(43), expiresAt: end });
+    }
+    if (place && path.endsWith("/shares")) {
+      if (method === "POST")
+        place.shares.push({
+          id: String(next++),
+          email: data.email ?? "",
+          role: data.role ?? "viewer",
+          expiresAt: null,
+        });
+      return Response.json(place.shares);
+    }
+    if (place && method === "DELETE")
+      place.shares = place.shares.filter((s) => s.id !== path.split("/")[4]);
     if (path === "/shares/open")
       return Response.json({ sceneId: "garden", bearer: "preview", expiresAt });
     if (path === "/scenes/garden") return Response.json(rows[0]);
-    if (method !== "GET") return Response.json(org);
-    const data: Record<string, unknown> = {
+    if (method !== "GET") return Response.json(team);
+    const results: Record<string, unknown> = {
       "/people/me": { ...profile, organization: team },
       "/entitlements": limits,
-      "/organizations": empty ? [] : [org, personal],
+      "/organizations": empty ? [] : orgs,
       "/memberships": empty ? [] : members,
-      "/invites": empty
-        ? []
-        : [{ id: "invite", email: "finn@example.com", role: "viewer", expiresAt }],
+      "/invites": invites,
       "/scenes": empty ? [] : rows,
       "/activity": empty
         ? []
@@ -229,7 +328,7 @@ export function fixture(mode: string) {
             }),
           ),
     };
-    return Response.json(data[path] ?? {});
+    return Response.json(results[path] ?? {});
   };
   return { services, env, fetch, writes, controls };
 }
