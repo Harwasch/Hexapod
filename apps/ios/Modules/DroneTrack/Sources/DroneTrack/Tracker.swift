@@ -241,7 +241,8 @@ public actor DroneTracker: DroneTracking {
       velocity: DTVec(x: .nan, y: .nan, z: .nan),
       offset: DTVec(x: cameraOffset.x, y: cameraOffset.y, z: cameraOffset.z), altitude: .nan,
       pitch: .nan, gimbal: .nan, yaw: .nan, hint: DTPose(), hasHint: 0,
-      grounded: telemetry?.flight == .grounded ? 1 : 0, landing: telemetry?.flight == .landing ? 1 : 0)
+      grounded: telemetry?.flight == .grounded ? 1 : 0,
+      landing: telemetry?.flight == .landing ? 1 : 0)
     if let hint = navigation.camera(offset: cameraOffset)?.checked {
       prior.hint = hint
       prior.hasHint = 1
@@ -377,6 +378,57 @@ public actor DroneTracker: DroneTracking {
   // Read only after the timed call. These counters let replay tests
   // distinguish registrations from propagation through the local map.
   var mapStats: DTMapStats? { engine.map { dt_stats($0.handle) } }
+
+  /// Score a proposed optical pose, in spin coordinates, at the 480x270
+  /// tracking resolution. A prediction cannot grant a lock or motion.
+  public func forecast(camera: Pose, lens: Lens) -> TrackingForecast {
+    guard let engine, calibrated, lens.calibrated, let pose = camera.checked,
+      let k = lens.checked(480, 270, count: 480 * 270)
+    else {
+      return TrackingForecast(landmarks: [], regions: 0, spinVisible: false, likelyToHold: false)
+    }
+    var points = [DTLandmark](repeating: DTLandmark(), count: 576)
+    var regions: Int32 = 0
+    var anchors: Int32 = 0
+    let n = Int(dt_forecast(engine.handle, pose, k, &points, 576, &regions, &anchors))
+    let landmarks = points.prefix(n).map { m in
+      TrackingLandmark(
+        position: [m.point.x, m.point.y, m.point.z],
+        viewpoint: [m.origin.x, m.origin.y, m.origin.z], viewRange: m.minimum...m.maximum,
+        quality: m.quality, poseError: m.sigma, fixed: m.fixed != 0)
+    }
+    return TrackingForecast(
+      landmarks: landmarks, regions: Int(regions),
+      spinVisible: anchors >= 5 && landmarks.filter { $0.fixed }.count >= 24,
+      likelyToHold: n >= 36 && regions >= 6)
+  }
+
+  /// Evaluate up to 32 proposed optical poses, starting at the last camera
+  /// measurement. Return nil for an invalid path or an unavailable lock.
+  /// The bound assumes continued tracking. It never proves clearance.
+  public func forecast(path: [Pose], lens: Lens) -> [PathForecast]? {
+    guard let engine, path.count <= 32, calibrated, lens.calibrated,
+      lens.checked(480, 270, count: 480 * 270) != nil,
+      evidence == .camera, let current = lastAccepted, current.usableLock, current.time == lastTime,
+      var previous = current.camera?.position
+    else { return nil }
+    var result = [PathForecast]()
+    var distance = 0.0
+    let base = current.positionBound(age: 0)
+    for pose in path {
+      guard pose.checked != nil else { return nil }
+      let view = forecast(camera: pose, lens: lens)
+      let d = pose.position - previous
+      distance += sqrt((d * d).sum())
+      previous = pose.position
+      let bound = dt_projected_bound(engine.handle, base, distance)
+      result.append(
+        PathForecast(
+          distance: distance, positionBound: bound,
+          spinVisible: view.spinVisible, likelyToHold: view.likelyToHold && bound <= 0.3))
+    }
+    return result
+  }
 
   public func takeDepth() -> DepthView? {
     defer { pending = nil }

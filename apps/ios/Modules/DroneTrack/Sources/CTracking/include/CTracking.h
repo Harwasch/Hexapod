@@ -54,6 +54,12 @@ void dt_commit(DTState *, double, double, int);
 double dt_projected_bound(const DTState *, double, double);
 void dt_drop_bridge(DTState *, double);
 int dt_rotation(DTLens, const uint8_t *, const uint8_t *, double, double, double);
+typedef struct {
+  DTVec point, origin;
+  double minimum, maximum, quality, sigma;
+  int fixed;
+} DTLandmark;
+int dt_forecast(const DTState *, DTPose, DTLens, DTLandmark *, int, int *, int *);
 DTMapStats dt_stats(const DTState *);
 DTState *dt_create(void);
 void dt_free(DTState *);

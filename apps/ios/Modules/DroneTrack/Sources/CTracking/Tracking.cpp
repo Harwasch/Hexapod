@@ -707,3 +707,63 @@ DTField dt_field(DTState *s, DTLens l, const uint8_t *y, double time, DTPose pos
   return s->field.measure({Image(l, y), Pose(pose), {}, time}, scaleNoise, speedNoise, yawNoise,
                           depth, width, height);
 }
+
+// A forecast is conditional on visibility. It cannot anticipate occlusion,
+// blur, people or lighting. Deduplicate rays on the proposed image before
+// predicting spread. Query cost is independent of total flight duration.
+int dt_forecast(const DTState *s, DTPose candidate, DTLens lens, DTLandmark *out, int capacity,
+                int *regions, int *anchors) {
+  Pose pose(candidate);
+  Camera k(lens);
+  int count = 0;
+  unsigned mask = 0;
+  std::array<bool, 32 * 18> used{};
+  auto project = [&](const auto &source, const auto &points, double sigma, bool fixed) {
+    if (!std::isfinite(sigma) || sigma > .1)
+      return;
+    auto &ref = source.pose;
+    const size_t n = std::min<size_t>(points.size(), 180);
+    for (size_t i = 0; i < n && count < capacity; i++) {
+      const auto &m = points[i * points.size() / n];
+      V v = pose.local(m.point);
+      if (v.z < .2)
+        continue;
+      auto p = k.project(v);
+      if (!k.inside(p, 16))
+        continue;
+      V a = m.point - ref.p, b = m.point - pose.p;
+      double distance = norm(a), current = norm(b);
+      // Require similar view incidence and stay inside the patch
+      // sampler's scale range, with headroom for foreshortening.
+      double alignment = dot(a, b) / (distance * current);
+      double scale = current / distance;
+      if (!(alignment > .92 && scale >= .65 && scale <= 1.5 &&
+            norm((ref.q.inverse() * pose.q).v) < .45))
+        continue;
+      auto &occupied = used[int(32 * p.x / k.w) + 32 * int(18 * p.y / k.h)];
+      if (occupied)
+        continue;
+      double contrast = Patch(source.image, m.pixel).energy;
+      if (contrast < 1600)
+        continue;
+      double quality = std::min(1., contrast / 8000) * alignment * std::min(scale, 1 / scale) /
+                       (1 + sigma / .05);
+      if (quality < .2)
+        continue;
+      occupied = true;
+      mask |= 1u << (int(4 * p.x / k.w) + 4 * int(3 * p.y / k.h));
+      out[count++] = {flip(m.point), flip(ref.p), .65 * distance, 1.5 * distance,
+                      quality,       sigma,       int(fixed)};
+    }
+  };
+  for (auto &r : s->spin) {
+    if (count >= capacity)
+      break;
+    project(r, r.points, r.bound / 3, true);
+  }
+  *anchors = __builtin_popcount(mask);
+  for (auto it = s->chain.map.rbegin(); it != s->chain.map.rend() && count < capacity; ++it)
+    project(it->view, it->view.points, std::sqrt(it->variance), false);
+  *regions = __builtin_popcount(mask);
+  return count;
+}

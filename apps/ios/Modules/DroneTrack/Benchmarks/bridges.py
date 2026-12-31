@@ -9,15 +9,19 @@ import sys
 
 def summary(files):
     ratios = defaultdict(list)
+    failed = False
     for file in files:
         with file.open() as fp:
             for row in csv.DictReader(fp):
                 r = float(row["ratio"])
                 ratios[row["case"]].append(r)
                 if not 0 <= r <= 1:
+                    failed = True
                     print("MISS", file.name, row)
     for label, samples in sorted(ratios.items()):
         print(label, len(samples), max(samples))
+    if failed or not ratios:
+        raise ValueError("Missing or unsafe hover measurements")
 
 
 def recorded(folder, replay):
@@ -47,4 +51,7 @@ def recorded(folder, replay):
 if __name__ == "__main__":
     recorded(Path(sys.argv[1]), Path(sys.argv[2]))
     if len(sys.argv) == 4:
-        summary(Path(sys.argv[3]).glob("seed-*.bridges"))
+        files = sorted(Path(sys.argv[3]).glob("seed-*.bridges"))
+        if len(files) != 40:
+            raise ValueError("Incomplete wide-seed audit")
+        summary(files)

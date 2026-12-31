@@ -487,3 +487,85 @@ that hall. Prefer a pad facing a textured object in LiDAR range. Wide
 steps are a request for more evidence when the scan lacks depth.
 They do not reliably solve a factory start. Sparse triangulation is
 skipped where ordinary LiDAR support suffices.
+
+## Hover through a short dropout
+
+The bridge requires adjacent pictures at most 210 ms apart, telemetry
+no older than 150 ms, a camera anchor within a 15 cm bound, measured
+speed ≤0.10 m/s, and at least 18 rotation-consistent matches spanning
+five regions. The centre and timestamp stay at the last camera fix.
+A weak result has no camera, velocity, depth, or lock. `positionBound`
+remains infinite for control. For auditing only, the bridge radius is
+three times `error`. It starts at the previous bound plus 32 cm for
+two exposure offsets of up to 80 ms at 2 m/s. For each pair add
+
+```
+2 dt + (norm(reportedVelocity) + sqrt(3) × 0.05 + 0.05) × (dt + sampleAge)
+```
+
+The two allowances cover half a 0.1 m/s bin per axis and 5 cm/s bias.
+The full reachable ball remains even when speed is stuck at zero.
+End at 350 ms or 1 m, whichever comes first. Only a new camera
+measurement can restart. The model assumes a verified total speed
+cap of 2 m/s and bounded exposure skew. Outside that envelope the
+bridge must not be used for control. It does not extend any timeout.
+
+`Benchmarks/bridges.py` distinguishes actual weak outputs, the original
+recording's dropout mask and a missed metric observation injected at
+the current picture. For injection the five telemetry streams run
+independently on the same frames. They test original readings, sign
+reversal with 4 cm/s bias, stuck zero, one-packet delay and rounding
+to 0.1 m/s. An additional 160 ms stale stream must produce no bridges.
+
+### Simulated replay of F’s first three recordings
+
+These compare like-for-like replays with the real tracker before the
+pivot change and after this round. Counts include absent deliveries.
+For the original home recording the decoded pivot loss fell from
+546/1,675 to 3/1,675. The later optics recording behaved differently.
+There, five of the ten fast pitch changes lacked a decoded lock.
+
+| Trace | Locked | Missing | Few corners | Pivot | Other |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Home decoded | 1,036 → 1,615 | 31 | 1 | 546 → 3 | 61 → 25 |
+| Home raw | 881 → 1,643 | 0 | 1 | 702 → 4 | 91 → 27 |
+| Aisle decoded | 0 → 0 | 0 | 0 | 0 | 100 |
+| Aisle raw | 0 → 0 | 0 | 0 | 0 | 100 |
+| Centre decoded | 0 → 4 | 1 | 0 | 0 | 99 → 95 |
+| Centre raw | 0 → 1 | 0 | 0 | 0 | 100 → 99 |
+
+Of F’s original 207 decoded dropout spells, camera tracking recovered
+some pictures in 193 and every picture in 175. With the original losses
+reimposed, the weak bridge spanned part of 161 and all of 44. It needs
+a delivered picture and fresh telemetry, so it cannot bridge all 207.
+In the direct replay there were five actual weak bridges decoded and
+six raw. The maximum true error divided by bridge radius was 0.0141
+(rounded up). All five injected sensor modes stayed below 0.040.
+
+The 40 further replays span 17,120 pictures over seven homes, the yard,
+the factory and the ranch. All 10,680 actual and injected bridge estimates
+were within their respective radii. These include repeated trials on
+the same picture with different speed readings.
+
+## Planning a return
+
+G can query the actor using optical poses in the spin frame. For example,
+
+```swift
+let view = await tracker.forecast(camera: candidate, lens: drone.profile.lens)
+let steps = await tracker.forecast(path: outboundAndReturn, lens: drone.profile.lens)
+```
+
+A single view returns up to 576 distinct projected feature bins, fixed
+phone points first, then the newest retained flight keys. Each observation
+includes its position and original viewpoint, matching range in metres,
+a heuristic quality from zero to one and the capture position error in
+metres (one sigma). The score tests contrast, scale, direction and spread.
+It cannot predict occlusion or lighting. A path accepts up to 32 samples
+while the last frame has a camera lock. It returns cumulative distance,
+a projected three-sigma position bound and a spin visibility flag per
+sample. This extrapolates correlated scale and independent variance from
+the current estimate assuming continued matching. Budget for the entire
+return leg. Even a view with 24 fixed points across five regions cannot
+reset the bound until live camera confirmation. Neither forecast supplies
+evidence of free space or a substitute for FlightGuard.
