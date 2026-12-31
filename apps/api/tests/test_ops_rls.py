@@ -429,6 +429,6 @@ def test_camera_parents(engine: Engine, db: Session, protected: None) -> None:
     db.commit()
     with Session(engine) as session:
         bind(session, one.owner_id, None)
-        assert session.execute(select(PhotoPose.job_id, PhotoPose.capture_id)).all() == [
+        assert session.execute(select(PhotoPose.job_id, PhotoPose.capture_id)).tuples().all() == [
             (job.id, one.id)
         ]
