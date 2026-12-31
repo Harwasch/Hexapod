@@ -250,6 +250,7 @@ final class LossFlight {
   private var surface: Surface?
   private let encoder = JSONEncoder()
   private let audit = Audit()
+  private let metre: MetreLog?
   private let mode: DeliveryMode
   private var order = PhoneOrder()
 
@@ -263,6 +264,7 @@ final class LossFlight {
     self.mode = mode
     self.site = site
     self.directory = directory
+    metre = try MetreLog(directory)
     sensor = try VirtualCamera(
       seed: site.world.seed, without: ProcessInfo.processInfo.environment["SORTIE_WITHOUT"] ?? "")
     codec = try Codec(directory, python, script)
@@ -383,6 +385,10 @@ final class LossFlight {
       command: command,
       returnBudget: order.budget)
     let refusal = try audit.inspect(input, wish: wish, decision: decision, delivered: result != nil)
+    try metre?.append(
+      input, wish: wish, decision: decision, options: refusal?.options, truth: state.truth,
+      n: arriving?.row.n,
+      received: result == nil ? nil : arriving?.exposure)
     if var row = arriving?.row {
       row.refusal = refusal
       row.pitch = wish.gimbalPitch

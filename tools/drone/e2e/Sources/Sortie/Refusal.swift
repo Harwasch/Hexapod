@@ -29,7 +29,7 @@ struct Sweep: Encodable {
   let limit, proved: Double
 }
 
-private final class Recorder: FreeSpace {
+final class Recorder: FreeSpace {
   struct Calls: Sendable {
     var tracked = false
     var limit: Double?
