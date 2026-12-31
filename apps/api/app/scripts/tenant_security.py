@@ -5,6 +5,7 @@ import argparse
 from sqlalchemy import Connection, text
 
 from app.db import get_engine
+from app.services.tenant_totals import install_totals
 
 TENANT = "nullif(current_setting('teloverse.tenant',true),'')::uuid"
 PLACE = "nullif(current_setting('teloverse.place',true),'')::uuid"
@@ -141,6 +142,7 @@ def install(c: Connection) -> None:
             f"CREATE POLICY scoped ON public.{table} USING (current_user <> 'teloverse_tenant' OR ({condition}))"
         )
         c.exec_driver_sql(f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY")
+    install_totals(c)
     sequences(c, grant=True)
     # Only the ids already present in a movement event of the pinned source.
     c.execute(
@@ -169,6 +171,7 @@ def uninstall(c: Connection) -> None:
         c.exec_driver_sql(f"DROP POLICY scoped ON public.{table}")
         c.exec_driver_sql(f"ALTER TABLE public.{table} DISABLE ROW LEVEL SECURITY")
     sequences(c, grant=False)
+    c.exec_driver_sql("DROP FUNCTION public.teloverse_total(text,timestamptz,uuid,text)")
     c.execute(text("DROP FUNCTION public.teloverse_hidden()"))
 
 

@@ -17,6 +17,7 @@ from app.models.scene import Calibration, SceneScan, Sensor
 from app.schemas import draw as s
 from app.schemas.scene import CalibrationCreate
 from app.services import blob_store
+from app.services import tenant_totals as totals
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.scene_history import hidden_publishers
 from app.storage import ObjectStorage
@@ -114,9 +115,13 @@ def remaining(db: Session, settings: Settings, now: datetime, model: s.DrawModel
         (DrawView.status.in_(("queued", "collecting")) & (now >= EXPIRES), 0),
         else_=func.coalesce(DrawView.cost_micros, DrawView.reserved_micros),
     )
-    spent = db.scalar(
-        select(func.sum(charged)).where(
-            DrawView.created_at >= start, DrawView.request["model"].astext == model
+    spent = (
+        totals.total(db, "draw", now=now, bucket=model)
+        if totals.scoped(db)
+        else db.scalar(
+            select(func.sum(charged)).where(
+                DrawView.created_at >= start, DrawView.request["model"].astext == model
+            )
         )
     )
     return max(0, settings.draw_daily_cap_cents * CENT - int(spent or 0))
@@ -125,11 +130,15 @@ def remaining(db: Session, settings: Settings, now: datetime, model: s.DrawModel
 def picture_usd(db: Session, settings: Settings, now: datetime, model: s.DrawModel) -> float | None:
     if model == "atlas":
         return settings.draw_atlas_picture_cents / 100 or None
-    average = db.scalar(
-        select(func.avg(DrawView.cost_micros)).where(
-            DrawView.created_at >= now.replace(hour=0, minute=0, second=0, microsecond=0),
-            DrawView.request["model"].astext == model,
-            DrawView.status == "done",
+    average = (
+        totals.number(db, "average", now=now, bucket=model)
+        if totals.scoped(db)
+        else db.scalar(
+            select(func.avg(DrawView.cost_micros)).where(
+                DrawView.created_at >= now.replace(hour=0, minute=0, second=0, microsecond=0),
+                DrawView.request["model"].astext == model,
+                DrawView.status == "done",
+            )
         )
     )
     if average is None:
